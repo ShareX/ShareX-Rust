@@ -8,6 +8,8 @@ pub mod menus;
 mod platform;
 pub mod state;
 pub mod tasks;
+pub mod tray;
+pub(crate) mod tray_menu;
 
 use gpui::App;
 use sharex_core::AppPaths;
@@ -51,7 +53,9 @@ pub fn run(options: StartOptions, cx: &mut App) {
     sharex_ui::Theme::init(cx, theme);
 
     hotkeys::init(cx);
-    if !silent {
+    tray::init(cx);
+    // Without a tray icon a silent start would leave no way to reach ShareX.
+    if !silent || !tray::is_active(cx) {
         if let Err(e) = main_window::open(cx) {
             log::error!("opening the main window failed: {e:#}");
         }

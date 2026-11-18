@@ -73,10 +73,15 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
     };
     let handle = cx.open_window(options, |window, cx| {
         window.set_window_title(&title(cx));
-        window.on_window_should_close(cx, |_, cx| {
-            // Without a tray icon, closing the main window exits ShareX.
-            crate::exit(cx);
-            true
+        window.on_window_should_close(cx, |window, cx| {
+            // With the tray icon the window hides (`FirstTimeMinimizeToTray`); without it ShareX exits.
+            if crate::tray::is_active(cx) {
+                crate::platform::set_window_visible(window, false);
+                false
+            } else {
+                crate::exit(cx);
+                true
+            }
         });
         cx.new(|_| MainWindow { flyout: None, message: None, message_version: 0, thumbnails: HashMap::new(), title_icon: None, topmost: false })
     })?;
@@ -296,9 +301,9 @@ impl MainWindow {
                 .when(is_menu, |d| d.child(div().ml(px(5.0)).opacity(0.7).child(icon(i::CHEVRON_RIGHT, 14.0, p.accent_icon))));
             match section.action {
                 NavAction::Command(run) => {
-                    button = button.on_click(cx.listener(move |v, _, window, cx| {
+                    button = button.on_click(cx.listener(move |v, _, _, cx| {
                         v.flyout = None;
-                        run(window, cx);
+                        run(cx);
                         cx.notify();
                     }));
                 }

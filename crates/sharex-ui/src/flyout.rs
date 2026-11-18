@@ -13,7 +13,8 @@ use gpui::{
 };
 use std::rc::Rc;
 
-pub type Action = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type Action = Rc<dyn Fn(&mut App)>;
+type CloseAction = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type Builder = Rc<dyn Fn(&App) -> Vec<FlyoutEntry>>;
 
 /// How an item shows a checked state.
@@ -61,7 +62,7 @@ pub enum FlyoutEntry {
 }
 
 impl FlyoutEntry {
-    pub fn item(label: impl Into<SharedString>, icon: &'static str, action: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+    pub fn item(label: impl Into<SharedString>, icon: &'static str, action: impl Fn(&mut App) + 'static) -> Self {
         FlyoutEntry::Item(FlyoutItem {
             label: label.into(),
             accent_text: None,
@@ -95,7 +96,7 @@ impl FlyoutEntry {
 
     /// A disabled placeholder item ("No windows found").
     pub fn disabled(label: impl Into<SharedString>, icon: &'static str) -> Self {
-        Self::item(label, icon, |_, _| {}).enabled(false)
+        Self::item(label, icon, |_| {}).enabled(false)
     }
 
     fn map_item(self, f: impl FnOnce(&mut FlyoutItem)) -> Self {
@@ -158,7 +159,7 @@ const ITEM_HEIGHT: f32 = 28.0;
 pub struct FlyoutMenu {
     source: Builder,
     open_child: Option<(usize, Entity<FlyoutMenu>)>,
-    on_close: Action,
+    on_close: CloseAction,
     id: SharedString,
 }
 
@@ -276,7 +277,7 @@ impl Render for FlyoutMenu {
                                 if !stays_open {
                                     on_close(window, cx);
                                 }
-                                a(window, cx);
+                                a(cx);
                                 if stays_open {
                                     entity.update(cx, |_, cx| cx.notify());
                                 }

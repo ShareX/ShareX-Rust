@@ -39,6 +39,10 @@ pub fn execute_job(job: HotkeyType, task: Option<TaskSettings>, cx: &mut App) {
             state.config.disable_hotkeys = !state.config.disable_hotkeys;
         }
         HotkeyType::ExitShareX => crate::exit(cx),
+        HotkeyType::ToggleTrayMenu => {
+            let p = sharex_capture::cursor_position().unwrap_or((0, 0));
+            crate::tray_menu::show(p, cx);
+        }
         HotkeyType::None => {}
         other => {
             log::warn!("job {} is not ported yet", other.name());

@@ -14,7 +14,7 @@ use std::rc::Rc;
 /// A navigation button: a submenu, or a command.
 pub enum NavAction {
     Menu(Rc<dyn Fn(&App) -> Vec<FlyoutEntry>>),
-    Command(Rc<dyn Fn(&mut gpui::Window, &mut App)>),
+    Command(Rc<dyn Fn(&mut App)>),
 }
 
 pub struct NavSection {
@@ -27,16 +27,16 @@ fn menu(label: &'static str, icon: &'static str, build: impl Fn(&App) -> Vec<Fly
     NavSection { label, icon, action: NavAction::Menu(Rc::new(build)) }
 }
 
-fn command(label: &'static str, icon: &'static str, run: impl Fn(&mut gpui::Window, &mut App) + 'static) -> NavSection {
+fn command(label: &'static str, icon: &'static str, run: impl Fn(&mut App) + 'static) -> NavSection {
     NavSection { label, icon, action: NavAction::Command(Rc::new(run)) }
 }
 
-fn job(job: HotkeyType) -> impl Fn(&mut gpui::Window, &mut App) + 'static {
-    move |_, cx| jobs::execute_job(job, None, cx)
+fn job(job: HotkeyType) -> impl Fn(&mut App) + 'static {
+    move |cx| jobs::execute_job(job, None, cx)
 }
 
-fn not_ported(name: &'static str) -> impl Fn(&mut gpui::Window, &mut App) + 'static {
-    move |_, cx| crate::main_window::show_message(&format!("{name}: not available yet in this version."), cx)
+fn not_ported(name: &'static str) -> impl Fn(&mut App) + 'static {
+    move |cx| crate::main_window::show_message(&format!("{name}: not available yet in this version."), cx)
 }
 
 /// `BuildNavigation`. Separators go before items 4, 7, 12 and 16.
@@ -67,9 +67,9 @@ pub fn navigation(cx: &App) -> Vec<NavSection> {
     v.push(command(tr(m::MainMenuBuilder_ImageHistory), i::IMAGE_HISTORY, not_ported("Image history")));
     v.push(command(tr(m::MainMenuBuilder_Stats), i::BAR_CHART, not_ported("Stats")));
     v.push(menu(tr(m::MainMenuBuilder_Debug), i::BUG, debug_menu));
-    v.push(command(tr(m::MainMenuBuilder_Donate), i::HEART, |_, _| open_url("https://getsharex.com/donate")));
-    v.push(command(tr(m::MainMenuBuilder_FollowShareX), i::FOLLOW, |_, _| open_url("https://x.com/ShareX")));
-    v.push(command(tr(m::MainMenuBuilder_Discord), i::DISCORD, |_, _| open_url("https://discord.gg/ShareX")));
+    v.push(command(tr(m::MainMenuBuilder_Donate), i::HEART, |_| open_url("https://getsharex.com/donate")));
+    v.push(command(tr(m::MainMenuBuilder_FollowShareX), i::FOLLOW, |_| open_url("https://x.com/ShareX")));
+    v.push(command(tr(m::MainMenuBuilder_Discord), i::DISCORD, |_| open_url("https://discord.gg/ShareX")));
     v.push(command(tr(m::MainMenuBuilder_About), i::INFO, not_ported("About")));
     v
 }
@@ -86,8 +86,8 @@ pub fn open_url(url: &str) {
     }
 }
 
-fn capture(kind: CaptureKind) -> impl Fn(&mut gpui::Window, &mut App) + 'static {
-    move |_, cx| {
+fn capture(kind: CaptureKind) -> impl Fn(&mut App) + 'static {
+    move |cx| {
         let task = AppState::get(cx).default_task_settings();
         jobs::capture(kind, task, cx);
     }
@@ -108,7 +108,7 @@ fn capture_menu(cx: &App) -> Vec<FlyoutEntry> {
         FlyoutEntry::item(tr(m::MainMenuBuilder_ScrollingCapture), i::SCROLLING_CAPTURE, not_ported("Scrolling capture")),
         FlyoutEntry::item(tr(m::MainMenuBuilder_AutoCapture), i::AUTO_CAPTURE, not_ported("Auto capture")),
         FlyoutEntry::Separator,
-        FlyoutEntry::item(tr(m::MainMenuBuilder_ShowCursor), i::POINTER, |_, cx| {
+        FlyoutEntry::item(tr(m::MainMenuBuilder_ShowCursor), i::POINTER, |cx| {
             let c = AppState::get_mut(cx).config.default_task_settings.capture_settings.get_or_insert_with(Default::default);
             c.show_cursor = !c.show_cursor;
         })
@@ -131,7 +131,7 @@ fn window_menu(_: &App) -> Vec<FlyoutEntry> {
         .map(|w| {
             let title: String = if w.title.chars().count() > 50 { w.title.chars().take(50).collect::<String>() + "..." } else { w.title.clone() };
             let rect = w.bounds;
-            FlyoutEntry::item(title, "", move |_, cx| {
+            FlyoutEntry::item(title, "", move |cx| {
                 let mut task = AppState::get(cx).default_task_settings();
                 task.job = HotkeyType::CustomWindow;
                 window_capture(rect, task, cx);
@@ -157,7 +157,7 @@ fn monitor_menu(_: &App) -> Vec<FlyoutEntry> {
         .iter()
         .enumerate()
         .map(|(index, mon)| {
-            FlyoutEntry::item(format!("{}. {}x{}", index + 1, mon.bounds.width, mon.bounds.height), i::MONITOR, move |_, cx| {
+            FlyoutEntry::item(format!("{}. {}x{}", index + 1, mon.bounds.width, mon.bounds.height), i::MONITOR, move |cx| {
                 let task = AppState::get(cx).default_task_settings();
                 jobs::capture(CaptureKind::Monitor(index), task, cx);
             })
@@ -170,7 +170,7 @@ fn delay_menu(cx: &App) -> Vec<FlyoutEntry> {
     let current = config.default_task_settings.capture().screenshot_delay;
     let mut items: Vec<FlyoutEntry> = (0..6)
         .map(|d| {
-            FlyoutEntry::item(tr(m::ScreenshotDelay0S).replace("{0}", &d.to_string()), if d == 0 { i::TIMER_OFF } else { i::TIMER }, move |_, cx| {
+            FlyoutEntry::item(tr(m::ScreenshotDelay0S).replace("{0}", &d.to_string()), if d == 0 { i::TIMER_OFF } else { i::TIMER }, move |cx| {
                 AppState::get_mut(cx).config.default_task_settings.capture_settings.get_or_insert_with(Default::default).screenshot_delay = d as f64;
             })
             .toggle(Toggle::Radio((current - d as f64).abs() < 0.01))
@@ -178,7 +178,7 @@ fn delay_menu(cx: &App) -> Vec<FlyoutEntry> {
         .collect();
     items.push(FlyoutEntry::Separator);
     items.push(
-        FlyoutEntry::item(tr(m::MainMenuBuilder_ScreenshotDelayJustOnce), i::TIMER, |_, cx| {
+        FlyoutEntry::item(tr(m::MainMenuBuilder_ScreenshotDelayJustOnce), i::TIMER, |cx| {
             let c = &mut AppState::get_mut(cx).config;
             c.screenshot_delay_just_once = !c.screenshot_delay_just_once;
         })
@@ -215,7 +215,7 @@ fn workflows_menu(cx: &App) -> Vec<FlyoutEntry> {
         if hotkey.hotkey_info.is_valid() {
             title.push_str(&format!("    {}", hotkey.hotkey_info.display()));
         }
-        items.push(FlyoutEntry::item(title, job_icon(t.job), move |_, cx| {
+        items.push(FlyoutEntry::item(title, job_icon(t.job), move |cx| {
             let Some(h) = AppState::get(cx).hotkeys.hotkeys.get(index).cloned() else { return };
             jobs::execute_job(h.task_settings.job, Some(h.task_settings), cx);
         }));
@@ -348,7 +348,7 @@ fn after_capture_menu(cx: &App) -> Vec<FlyoutEntry> {
         .filter(|(f, _)| uploads || !(*f == AfterCaptureTasks::ShowBeforeUploadWindow || *f == AfterCaptureTasks::UploadImageToHost))
         .map(|(flag, _)| {
             let flag = *flag;
-            FlyoutEntry::item(sharex_core::text::after_capture_task_description(flag), after_capture_icon(flag), move |_, cx| {
+            FlyoutEntry::item(sharex_core::text::after_capture_task_description(flag), after_capture_icon(flag), move |cx| {
                 AppState::get_mut(cx).config.default_task_settings.after_capture_job.toggle(flag);
             })
             .toggle(Toggle::CheckBox(value.contains(flag)))
@@ -375,7 +375,7 @@ fn after_upload_menu(cx: &App) -> Vec<FlyoutEntry> {
         .iter()
         .map(|(flag, _)| {
             let flag = *flag;
-            FlyoutEntry::item(sharex_core::text::after_upload_task_description(flag), after_upload_icon(flag), move |_, cx| {
+            FlyoutEntry::item(sharex_core::text::after_upload_task_description(flag), after_upload_icon(flag), move |cx| {
                 AppState::get_mut(cx).config.default_task_settings.after_upload_job.toggle(flag);
             })
             .toggle(Toggle::CheckBox(value.contains(flag)))
@@ -389,7 +389,7 @@ type Setter = fn(&mut TaskSettings, &str);
 fn enum_destinations(list: &'static DestinationList, selected: String, set: Setter) -> Vec<FlyoutEntry> {
     list.names()
         .map(|name| {
-            FlyoutEntry::item(list.describe(name), "", move |_, cx| set(&mut AppState::get_mut(cx).config.default_task_settings, name))
+            FlyoutEntry::item(list.describe(name), "", move |cx| set(&mut AppState::get_mut(cx).config.default_task_settings, name))
                 .toggle(Toggle::Radio(selected == name))
                 .bold_when_checked()
         })
@@ -451,7 +451,7 @@ fn typed_destinations(cx: &App, list: &'static DestinationList, get: fn(&TaskSet
     let (selected, selected_file) = get(&AppState::get(cx).config.default_task_settings);
     list.names()
         .map(|name| {
-            let mut e = FlyoutEntry::item(list.describe(name), "", move |_, cx| set(&mut AppState::get_mut(cx).config.default_task_settings, name))
+            let mut e = FlyoutEntry::item(list.describe(name), "", move |cx| set(&mut AppState::get_mut(cx).config.default_task_settings, name))
                 .toggle(Toggle::Radio(selected == name))
                 .bold_when_checked();
             if name == "FileUploader" {
