@@ -12,16 +12,11 @@ path = "src/main.rs"
 [dependencies]
 gpui.workspace = true
 sharex-annotate.workspace = true
+sharex-app.workspace = true
 sharex-editor.workspace = true
 sharex-imaging.workspace = true
 sharex-theme.workspace = true
 sharex-ui.workspace = true
 image.workspace = true
-anyhow.workspace = true
 log.workspace = true
 env_logger.workspace = true
-sharex-capture.workspace = true
-sharex-region.workspace = true
-arboard.workspace = true
-dirs.workspace = true
-chrono.workspace = true

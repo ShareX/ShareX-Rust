@@ -35,6 +35,10 @@ pub struct EditorConfig {
     pub has_app_services: bool,
 }
 
+/// Called once when an editor opened for a task (`ShowTaskButtons`) finishes: the edited image, or `None` when
+/// cancelled.
+pub type TaskCallback = Box<dyn FnOnce(Option<image::RgbaImage>, &mut App)>;
+
 impl Default for EditorConfig {
     fn default() -> Self {
         Self { show_file_menu: true, show_bottom_toolbar: true, has_app_services: false }
@@ -45,6 +49,8 @@ pub struct EditorView {
     pub editor: Editor,
     pub config: EditorConfig,
     pub file_path: Option<PathBuf>,
+    /// Set when the editor runs as an after capture task.
+    pub task: Option<TaskCallback>,
     renderer: Renderer,
     focus: FocusHandle,
     zoom: f32,
@@ -129,6 +135,7 @@ impl EditorView {
             editor,
             config,
             file_path: None,
+            task: None,
             renderer: Renderer::new(),
             focus: cx.focus_handle(),
             zoom: 1.0,
@@ -450,6 +457,14 @@ impl EditorView {
             }
             (true, false, "-") => {
                 self.step_zoom(false, None, cx);
+                Changes::NONE
+            }
+            (false, false, "enter") if self.task.is_some() && self.editor.pending_crop.is_none() => {
+                self.finish_task(true, window, cx);
+                Changes::NONE
+            }
+            (false, false, "escape") if self.task.is_some() && !self.editor.is_interacting() && self.editor.pending_crop.is_none() && self.editor.selected().is_none() && self.popup.is_none() && self.modal.is_none() && self.context_menu.is_none() => {
+                self.finish_task(false, window, cx);
                 Changes::NONE
             }
             (false, false, "enter") => {
@@ -1038,6 +1053,7 @@ impl EditorView {
             .rounded_tr(px(4.0))
             .child(zoom)
             .child(div().mx(px(4.0)).h(px(38.0)).child(v_separator(&p).h(px(38.0))))
+            .children(self.task.is_some().then(|| task_buttons(&p, cx)))
             .child(IconButton::new("copy", sharex_icons::app::CLIPBOARD).tooltip(tr(s::EditorView_CopyimagetoclipboardCtrlC)).on_click(cx.listener(|v, _, _, cx| v.copy_to_clipboard(cx))))
             .child(IconButton::new("save", sharex_icons::app::SAVE).tooltip(tr(s::EditorView_SaveimageCtrlS)).on_click(cx.listener(|v, _, window, cx| v.save(false, window, cx))))
             .child(IconButton::new("save-as", sharex_icons::app::SAVE_AS).tooltip(tr(s::EditorView_SaveimageasEllipsisCtrlShiftS)).on_click(cx.listener(|v, _, window, cx| v.save(true, window, cx))))
@@ -1295,4 +1311,72 @@ impl EditorView {
         }
         Some(text.into_any_element())
     }
+}
+
+impl EditorView {
+    /// Ends a task-mode session: Continue runs the remaining tasks with the edited image, Cancel stops them.
+    pub fn finish_task(&mut self, continue_task: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(done) = self.task.take() {
+            let image = continue_task.then(|| self.flattened());
+            window.remove_window();
+            cx.defer(move |cx| done(image, cx));
+        }
+    }
+}
+
+/// The task mode buttons (`ShowTaskButtons`): Cancel (red, 55x40, radius 0,4,4,0, icon on its right part) under a
+/// round 56px green Continue button that overlaps its left end and sticks out 8px above and below.
+fn task_buttons(p: &sharex_theme::Palette, cx: &mut Context<EditorView>) -> impl IntoElement {
+    let _ = p;
+    let (cancel_bg, cancel_border) = (Rgba8::rgb(0xDC2626), Rgba8::rgb(0xEF4444));
+    let (continue_bg, continue_border) = (Rgba8::rgb(0x10B981), Rgba8::rgb(0x13DD9A));
+    let fg = Rgba8::WHITE;
+    div()
+        .relative()
+        .w(px(90.0))
+        .h(px(40.0))
+        .ml(px(4.0))
+        .mr(px(10.0))
+        .child(
+            div()
+                .id("task-cancel")
+                .absolute()
+                .right_0()
+                .top_0()
+                .w(px(55.0))
+                .h(px(40.0))
+                .pl(px(27.0))
+                .pr(px(10.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(hsla(cancel_bg))
+                .border_1()
+                .border_color(hsla(cancel_border))
+                .rounded_tr(px(4.0))
+                .rounded_br(px(4.0))
+                .hover(move |s| s.bg(hsla(cancel_border)))
+                .tooltip(|window, cx| sharex_ui::tooltip::Tooltip::view(SharedString::from(tr(s::EditorView_CancelEsc)), window, cx))
+                .child(icon(sharex_icons::app::CLOSE, 20.0, fg))
+                .on_click(cx.listener(|v, _, window, cx| v.finish_task(false, window, cx))),
+        )
+        .child(
+            div()
+                .id("task-continue")
+                .absolute()
+                .left_0()
+                .bottom(px(-8.0))
+                .size(px(56.0))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(hsla(continue_bg))
+                .border_1()
+                .border_color(hsla(continue_border))
+                .hover(move |s| s.bg(hsla(continue_border)))
+                .tooltip(|window, cx| sharex_ui::tooltip::Tooltip::view(SharedString::from(tr(s::MainViewModel_RunAfterCaptureTasksEnter)), window, cx))
+                .child(div().ml(px(4.0)).child(icon(sharex_icons::app::PLAY, 20.0, fg)))
+                .on_click(cx.listener(|v, _, window, cx| v.finish_task(true, window, cx))),
+        )
 }

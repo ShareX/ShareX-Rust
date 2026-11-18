@@ -143,3 +143,44 @@ pub fn window_rectangles(include_controls: bool) -> Vec<WindowInfo> {
     unsafe { EnumWindows(Some(enum_window), &mut state as *mut State as LPARAM) };
     state.out
 }
+
+/// The executable name of a process without extension (`Process.ProcessName`).
+pub fn process_name(pid: u32) -> String {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return String::new();
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(handle);
+        if !ok {
+            return String::new();
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+}
+
+/// The foreground window (`GetForegroundWindow`) with its frame bounds and client area.
+pub fn foreground_window() -> Option<(WindowInfo, PixelRect)> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_null() {
+        return None;
+    }
+    let bounds = window_rect(hwnd);
+    let client = client_rect(hwnd).unwrap_or(bounds);
+    let window_pid = pid(hwnd);
+    Some((WindowInfo { title: text(hwnd), app_name: process_name(window_pid), pid: window_pid, bounds }, client))
+}
+
+/// The pointer position in desktop pixels.
+pub fn cursor_position() -> Option<(i32, i32)> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut p = POINT { x: 0, y: 0 };
+    (unsafe { GetCursorPos(&mut p) } != 0).then_some((p.x, p.y))
+}

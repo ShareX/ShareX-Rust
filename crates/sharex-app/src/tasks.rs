@@ -1,0 +1,266 @@
+//! Capture tasks (`WorkerTask`): after a capture, the after capture tasks run in ShareX's order and the
+//! result is listed in the main window.
+
+use crate::state::AppState;
+use gpui::App;
+use sharex_core::settings::TaskSettings;
+use sharex_core::task_helpers::{self, ExistingFile, TaskMetadata};
+use sharex_core::{AfterCaptureTasks, ImageFormat, TaskStatus};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// A task listed in the main window.
+#[derive(Clone)]
+pub struct TaskItem {
+    pub id: u64,
+    pub file_name: String,
+    pub file_path: Option<PathBuf>,
+    pub url: Option<String>,
+    pub status: TaskStatus,
+    pub error: Option<String>,
+    /// The captured image, for the thumbnail and the task actions.
+    pub image: Option<Arc<image::RgbaImage>>,
+    pub thumbnail_file: Option<PathBuf>,
+    pub started: chrono::DateTime<chrono::Local>,
+}
+
+fn image_format(f: ImageFormat) -> image::ImageFormat {
+    match f {
+        ImageFormat::JPEG => image::ImageFormat::Jpeg,
+        ImageFormat::WEBP => image::ImageFormat::WebP,
+        ImageFormat::GIF => image::ImageFormat::Gif,
+        ImageFormat::BMP => image::ImageFormat::Bmp,
+        ImageFormat::PNG => image::ImageFormat::Png,
+    }
+}
+
+/// Copies an image to the clipboard (`ClipboardHelpers.CopyImage`).
+pub fn copy_image(image: &image::RgbaImage) -> anyhow::Result<()> {
+    let mut c = arboard::Clipboard::new()?;
+    c.set_image(arboard::ImageData { width: image.width() as usize, height: image.height() as usize, bytes: image.as_raw().into() })?;
+    Ok(())
+}
+
+pub fn copy_text(text: &str) -> anyhow::Result<()> {
+    arboard::Clipboard::new()?.set_text(text.to_string())?;
+    Ok(())
+}
+
+pub fn copy_file(path: &Path) -> anyhow::Result<()> {
+    arboard::Clipboard::new()?.set().file_list(&[path])?;
+    Ok(())
+}
+
+/// Opens the folder of `path` with the file selected (`FileHelpers.OpenFolderWithFile`).
+pub fn show_in_explorer(path: &Path) {
+    #[cfg(target_os = "windows")]
+    let result = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let result = std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn();
+    if let Err(e) = result {
+        log::error!("cannot show {}: {e}", path.display());
+    }
+}
+
+/// Opens a file or folder with its default application (`FileHelpers.OpenFile`/`OpenFolder`).
+pub fn open_path(path: &Path) {
+    #[cfg(target_os = "windows")]
+    let result = std::process::Command::new("explorer").arg(path).spawn();
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let result = std::process::Command::new("xdg-open").arg(path).spawn();
+    if let Err(e) = result {
+        log::error!("cannot open {}: {e}", path.display());
+    }
+}
+
+/// Runs the after capture tasks for a captured image (`WorkerTask.DoAfterCaptureJobs` and `DoFileJobs`).
+pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+    let jobs = task.after_capture_job;
+    if jobs.contains(AfterCaptureTasks::AnnotateImage) {
+        // `TaskHelpers.AnnotateImage`: the editor opens in task mode and the task continues with the result.
+        let options = task.image_editor_options();
+        let mut rest = task.clone();
+        rest.after_capture_job.set(AfterCaptureTasks::AnnotateImage, false);
+        let config = sharex_editor::EditorConfig { show_file_menu: false, ..Default::default() };
+        let result = sharex_editor::open_editor_task(image, options, config, cx, move |edited, cx| {
+            if let Some(edited) = edited {
+                run_capture_task(edited, metadata, rest, cx);
+            }
+        });
+        if let Err(e) = result {
+            log::error!("opening the editor failed: {e:#}");
+        }
+        return;
+    }
+    let skipped = [
+        AfterCaptureTasks::ShowQuickTaskMenu,
+        AfterCaptureTasks::ShowAfterCaptureWindow,
+        AfterCaptureTasks::BeautifyImage,
+        AfterCaptureTasks::AddImageEffects,
+        AfterCaptureTasks::OpenInPhotoEditor,
+        AfterCaptureTasks::PinToScreen,
+        AfterCaptureTasks::SendImageToPrinter,
+        AfterCaptureTasks::PerformActions,
+        AfterCaptureTasks::AnalyzeImage,
+        AfterCaptureTasks::ScanQRCode,
+        AfterCaptureTasks::DoOCR,
+        AfterCaptureTasks::ShowBeforeUploadWindow,
+        AfterCaptureTasks::UploadImageToHost,
+        AfterCaptureTasks::DeleteFile,
+    ];
+    for flag in skipped {
+        if jobs.contains(flag) {
+            log::warn!("after capture task {} is not ported yet", sharex_core::AfterCaptureTasks::name_of(flag));
+        }
+    }
+
+    let id = {
+        let state = AppState::get_mut(cx);
+        let id = state.next_task_id;
+        state.next_task_id += 1;
+        id
+    };
+    let mut item = TaskItem {
+        id,
+        file_name: String::new(),
+        file_path: None,
+        url: None,
+        status: TaskStatus::Working,
+        error: None,
+        image: Some(Arc::new(image.clone())),
+        thumbnail_file: None,
+        started: chrono::Local::now(),
+    };
+    let metadata = TaskMetadata { image_size: Some((image.width(), image.height())), ..metadata };
+
+    if jobs.contains(AfterCaptureTasks::CopyImageToClipboard) {
+        if let Err(e) = copy_image(&image) {
+            log::error!("copying the image failed: {e:#}");
+        }
+    }
+
+    let image_settings = task.image();
+    let saves = jobs.contains(AfterCaptureTasks::SaveImageToFile)
+        || jobs.contains(AfterCaptureTasks::SaveImageToFileWithDialog)
+        || jobs.contains(AfterCaptureTasks::SaveThumbnailImageToFile);
+    let mut encoded = None;
+    if saves {
+        let auto_jpeg = (image_settings.image_auto_use_jpeg && image_settings.image_format != ImageFormat::JPEG)
+            .then_some(image_settings.image_auto_use_jpeg_size.max(0) as u64);
+        match sharex_imaging::prepare_image(&image, image_format(image_settings.image_format), image_settings.image_jpeg_quality.clamp(1, 100) as u8, auto_jpeg) {
+            Ok(e) => encoded = Some(e),
+            Err(e) => item.error = Some(format!("{e:#}")),
+        }
+    }
+    let state = AppState::get_mut(cx);
+    let extension = encoded.as_ref().map(|e| e.extension()).unwrap_or("png");
+    item.file_name = task_helpers::get_file_name(&mut state.config, &task, Some(extension), &metadata);
+
+    if let Some(encoded) = &encoded {
+        if jobs.contains(AfterCaptureTasks::SaveImageToFile) {
+            let folder = task_helpers::get_screenshots_folder(&state.paths, &state.config, &task, &metadata);
+            match task_helpers::handle_exists_file(folder.join(&item.file_name), image_settings.file_exist_action) {
+                // The "file exists" dialog is not ported yet; a unique name is used instead of asking.
+                ExistingFile::Use(path) | ExistingFile::Ask(path) => {
+                    let path = if path.exists() && image_settings.file_exist_action == sharex_core::FileExistAction::Ask {
+                        task_helpers::unique_file_path(&path)
+                    } else {
+                        path
+                    };
+                    match write_file(&path, &encoded.bytes) {
+                        Ok(()) => {
+                            log::info!("Image saved to file: {}", path.display());
+                            item.file_path = Some(path);
+                        }
+                        Err(e) => item.error = Some(format!("{e:#}")),
+                    }
+                }
+                ExistingFile::Cancel => {}
+            }
+        }
+        if jobs.contains(AfterCaptureTasks::SaveThumbnailImageToFile) {
+            let (folder, name) = match &item.file_path {
+                Some(p) => (p.parent().map(Path::to_path_buf).unwrap_or_default(), p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                None => (task_helpers::get_screenshots_folder(&state.paths, &state.config, &task, &metadata), item.file_name.clone()),
+            };
+            item.thumbnail_file = create_thumbnail(&image, &folder, &name, &task);
+        }
+    }
+
+    if let Some(path) = item.file_path.clone() {
+        if jobs.contains(AfterCaptureTasks::CopyFileToClipboard) {
+            let _ = copy_file(&path);
+        } else if jobs.contains(AfterCaptureTasks::CopyFilePathToClipboard) {
+            let _ = copy_text(&path.to_string_lossy());
+        } else if jobs.contains(AfterCaptureTasks::CopyFolderPathToClipboard) {
+            let _ = copy_text(&path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
+        }
+        if jobs.contains(AfterCaptureTasks::ShowInExplorer) {
+            show_in_explorer(&path);
+        }
+    }
+
+    item.status = if item.error.is_some() { TaskStatus::Failed } else { TaskStatus::Completed };
+    let save_dialog = jobs.contains(AfterCaptureTasks::SaveImageToFileWithDialog).then(|| encoded.map(|e| e.bytes)).flatten();
+    AppState::get_mut(cx).tasks.push(item.clone());
+    crate::main_window::refresh(cx);
+
+    if let Some(bytes) = save_dialog {
+        let dir = item.file_path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| AppState::get(cx).screenshots_folder());
+        let _ = std::fs::create_dir_all(&dir);
+        let receiver = cx.prompt_for_new_path(&dir, Some(&item.file_name));
+        cx.spawn(async move |cx| {
+            if let Ok(Ok(Some(path))) = receiver.await {
+                match write_file(&path, &bytes) {
+                    Ok(()) => {
+                        let _ = cx.update(|cx| {
+                            if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == id) {
+                                t.file_path = Some(path);
+                            }
+                            crate::main_window::refresh(cx);
+                        });
+                    }
+                    Err(e) => log::error!("saving failed: {e:#}"),
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+fn write_file(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, bytes)?;
+    Ok(())
+}
+
+/// `TaskHelpers.CreateThumbnail`: a JPEG at most `ThumbnailWidth` x `ThumbnailHeight`, named `<name>-thumbnail.jpg`.
+fn create_thumbnail(image: &image::RgbaImage, folder: &Path, file_name: &str, task: &TaskSettings) -> Option<PathBuf> {
+    let s = task.image();
+    let (tw, th) = (s.thumbnail_width.max(0) as u32, s.thumbnail_height.max(0) as u32);
+    if tw == 0 && th == 0 {
+        return None;
+    }
+    if s.thumbnail_check_size && !(image.width() > tw && image.height() > th) {
+        return None;
+    }
+    let (w, h) = (image.width() as f32, image.height() as f32);
+    let scale = match (tw, th) {
+        (0, th) => th as f32 / h,
+        (tw, 0) => tw as f32 / w,
+        (tw, th) => (tw as f32 / w).min(th as f32 / h),
+    };
+    let (nw, nh) = (((w * scale).round() as u32).max(1), ((h * scale).round() as u32).max(1));
+    let thumb = image::imageops::resize(image, nw, nh, image::imageops::FilterType::CatmullRom);
+    let stem = Path::new(file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let path = folder.join(format!("{stem}{}.jpg", s.thumbnail_name));
+    let bytes = sharex_imaging::encode(&thumb, image::ImageFormat::Jpeg, 90).ok()?;
+    write_file(&path, &bytes).ok()?;
+    Some(path)
+}

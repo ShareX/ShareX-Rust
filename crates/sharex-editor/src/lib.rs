@@ -35,3 +35,40 @@ pub fn open_editor_window(image: image::RgbaImage, path: Option<PathBuf>, option
     })?;
     Ok(())
 }
+
+/// Opens the editor for an after capture task (`TaskHelpers.AnnotateImage`): Continue or Enter calls `done` with
+/// the edited image, Cancel, Escape or closing the window with `None`.
+pub fn open_editor_task(
+    image: image::RgbaImage,
+    options: EditorOptions,
+    config: EditorConfig,
+    cx: &mut App,
+    done: impl FnOnce(Option<image::RgbaImage>, &mut App) + 'static,
+) -> anyhow::Result<()> {
+    let bounds = Bounds::centered(None, size(px(1280.0), px(720.0)), cx);
+    let window_options = WindowOptions {
+        window_bounds: Some(WindowBounds::Maximized(bounds)),
+        titlebar: Some(TitlebarOptions { title: None, appears_transparent: false, traffic_light_position: None }),
+        window_min_size: Some(size(px(640.0), px(360.0))),
+        ..Default::default()
+    };
+    gpui::open_window(window_options, cx, |window, cx| {
+        let view = cx.new(|cx| {
+            let mut v = EditorView::new(image, options, config, cx);
+            v.task = Some(Box::new(done));
+            v
+        });
+        window.set_window_title(&view.read(cx).title());
+        let handle = view.focus_handle(cx);
+        window.focus(&handle, cx);
+        let v = view.clone();
+        window.on_window_should_close(cx, move |_, cx| {
+            if let Some(done) = v.update(cx, |v, _| v.task.take()) {
+                cx.defer(move |cx| done(None, cx));
+            }
+            true
+        });
+        view
+    })?;
+    Ok(())
+}

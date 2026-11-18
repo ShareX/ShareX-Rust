@@ -100,28 +100,28 @@ Linux and macOS have a CI build configured but have not been built or tested on 
 
 | Feature | Status | Notes |
 | --- | --- | --- |
-| Fullscreen, monitor, active monitor, window, active window | Not started | `sharex-capture` has the primitives |
-| Last region, custom region | Not started | |
+| Fullscreen, monitor, active monitor, window (Capture > Window menu), active window | Partial | Work from menus, hotkeys and `-PrintScreen`-style arguments; shadow, transparent and client area options partly; cursor not drawn into captures yet |
+| Last region, custom region | Partial | Last region is remembered for the session only (ShareX keeps it in settings) |
 | Scrolling capture | Not started | |
 | Auto capture | Not started | |
 | Screen recording (FFmpeg, MP4/GIF, region/window/monitor, recorder bar) | Not started | |
 | HDR screen capture | Not started | |
-| Capture delays, show cursor, transparent window capture | Not started | |
+| Capture delays, show cursor, transparent window capture | Partial | Screenshot delay and "just once" work; showing the cursor and transparent capture are not ported |
 
 ## Main application
 
 | Feature | Status | Notes |
 | --- | --- | --- |
-| Main window (title bar, theme toggle, always on top, navigation panel, task list, thumbnails, hotkey panel) | Not started | |
+| Main window (title bar, theme toggle, always on top, navigation panel, task list, thumbnails, hotkey panel) | Partial | Title bar, caption buttons, navigation, Capture flyout and hotkey panel pixel-compared (text antialiasing differs); thumbnail view works but is not compared; list view, thumbnail context menu, drag and drop, combine images, image preview pane missing; Tools opens a flat menu instead of the category grid |
 | Tray icon and tray menu | Not started | |
-| Global hotkeys and hotkey settings | Not started | |
-| Task pipeline: after capture tasks, after upload tasks, destinations, workflows | Not started | |
-| Application settings, task settings | Not started | |
+| Global hotkeys and hotkey settings | Partial | Hotkeys from `HotkeysConfig.json` are registered (`global-hotkey`), repeat limit and Disable hotkeys work; the hotkey settings window is missing |
+| Task pipeline: after capture tasks, after upload tasks, destinations, workflows | Partial | Copy image, save (patterns, sub folders, auto JPEG, file exists rule), save with dialog, thumbnail, copy file/path/folder, show in explorer, annotate (editor task mode) work. Not ported: quick task menu, after capture window, beautify, effects, photo editor, pin, print, actions, analyze, QR, OCR, before upload window, upload, delete file, file exists dialog (unique name used). Workflows menu runs hotkey workflows; After capture/upload task and destination menus edit the default task settings |
+| Application settings, task settings | Partial | `ApplicationConfig.json`, `HotkeysConfig.json` read and written compatibly (unknown values kept; a real ShareX config round-trips unchanged), with backups; the settings windows are missing |
 | History and image history | Not started | |
 | Uploaders (image, text, file, URL shorteners, sharing services, custom uploaders) | Not started | |
 | Tools (color picker, ruler, pin to screen, OCR, QR code, hash checker, image combiner/splitter/resizer/converter/thumbnailer, video tools, monitor test, ...) | Not started | |
 | Photo editor, pixel editor | Not started | |
-| Watch folders, CLI arguments, single instance | Partial | `--image-editor` and `--region` only |
+| Watch folders, CLI arguments, single instance | Partial | `-portable`, `-sandbox`, `-silent`, job arguments (`-RectangleRegion`, ...), `-ImageEditor [file]`; single instance and watch folders missing |
 | Localization (all ShareX languages) | Partial | String catalogs for the editor and screen capture are generated from the RESX files; language selection UI missing |
 | Themes (dark, light, accent color, density), icon packs (Modern, Legacy) | Partial | Dark/Light palettes and both icon packs exist; switching UI and accent customization missing |
 | Settings files compatible with ShareX JSON | Partial | `ImageEditorOptions` reads ShareX's JSON |

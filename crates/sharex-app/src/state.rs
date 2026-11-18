@@ -1,0 +1,72 @@
+//! The application state (`ApplicationState` in ShareX): paths, settings and the task list.
+
+use gpui::{App, Global};
+use sharex_core::settings::{self, ApplicationConfig, HotkeysConfig, TaskSettings};
+use sharex_core::AppPaths;
+use std::path::PathBuf;
+
+pub struct AppState {
+    pub paths: AppPaths,
+    pub config: ApplicationConfig,
+    pub hotkeys: HotkeysConfig,
+    /// Finished and running tasks shown in the main window, oldest first.
+    pub tasks: Vec<crate::tasks::TaskItem>,
+    pub next_task_id: u64,
+    /// The last region captured, for `LastRegion`.
+    pub last_region: Option<sharex_capture::PixelRect>,
+}
+
+impl Global for AppState {}
+
+impl AppState {
+    pub fn load(paths: AppPaths) -> Self {
+        let backup = paths.backup_folder();
+        let config: ApplicationConfig = settings::load(&paths.application_config_file(), Some(&backup));
+        let hotkeys_path = paths.hotkeys_config_file(config.custom_hotkeys_config_path.as_deref().unwrap_or(""));
+        let hotkeys: HotkeysConfig = settings::load(&hotkeys_path, Some(&backup));
+        Self { paths, config, hotkeys, tasks: Vec::new(), next_task_id: 1, last_region: None }
+    }
+
+    pub fn get(cx: &App) -> &AppState {
+        cx.global::<AppState>()
+    }
+
+    pub fn get_mut(cx: &mut App) -> &mut AppState {
+        cx.global_mut::<AppState>()
+    }
+
+    /// Saves the application and hotkey settings (`SettingManager.SaveAllSettings`), unless in sandbox mode.
+    pub fn save(&mut self) {
+        if self.paths.sandbox {
+            return;
+        }
+        let backup = self.paths.backup_folder();
+        self.config.application_version = settings::SHAREX_VERSION.into();
+        if let Err(e) = settings::save(&self.config, &self.paths.application_config_file(), Some(&backup)) {
+            log::error!("saving application settings failed: {e:#}");
+        }
+        let mut hotkeys = self.hotkeys.clone();
+        hotkeys.application_version = settings::SHAREX_VERSION.into();
+        for h in &mut hotkeys.hotkeys {
+            h.task_settings.cleanup();
+        }
+        let path = self.paths.hotkeys_config_file(self.config.custom_hotkeys_config_path.as_deref().unwrap_or(""));
+        if let Err(e) = settings::save(&hotkeys, &path, Some(&backup)) {
+            log::error!("saving hotkey settings failed: {e:#}");
+        }
+    }
+
+    /// The default task settings for jobs started from menus (`TaskSettings.GetDefaultTaskSettings`).
+    pub fn default_task_settings(&self) -> TaskSettings {
+        self.config.default_task_settings.clone()
+    }
+
+    /// A workflow's settings resolved against the defaults.
+    pub fn resolve(&self, task: &TaskSettings) -> TaskSettings {
+        task.resolved(&self.config.default_task_settings)
+    }
+
+    pub fn screenshots_folder(&self) -> PathBuf {
+        self.paths.screenshots_parent_folder(&self.config)
+    }
+}

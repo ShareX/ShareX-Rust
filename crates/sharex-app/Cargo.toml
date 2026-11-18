@@ -1,0 +1,30 @@
+[package]
+name = "sharex-app"
+description = "The ShareX application: main window, tray icon, hotkeys and the capture and upload tasks."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui.workspace = true
+sharex-annotate.workspace = true
+sharex-capture.workspace = true
+sharex-core.workspace = true
+sharex-editor.workspace = true
+sharex-icons.workspace = true
+sharex-imaging.workspace = true
+sharex-l10n.workspace = true
+sharex-region.workspace = true
+sharex-theme.workspace = true
+sharex-ui.workspace = true
+image.workspace = true
+anyhow.workspace = true
+log.workspace = true
+arboard.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+global-hotkey = "0.7"
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

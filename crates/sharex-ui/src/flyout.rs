@@ -35,7 +35,7 @@ impl Toggle {
 pub enum EntryIcon {
     None,
     Key(&'static str),
-    Image(Rc<gpui::RenderImage>),
+    Image(std::sync::Arc<gpui::RenderImage>),
 }
 
 #[derive(Clone)]
@@ -147,7 +147,7 @@ impl FlyoutEntry {
         self.map_item(|i| i.children = Some(Rc::new(children)))
     }
 
-    pub fn image_icon(self, image: Rc<gpui::RenderImage>) -> Self {
+    pub fn image_icon(self, image: std::sync::Arc<gpui::RenderImage>) -> Self {
         self.map_item(|i| i.icon = EntryIcon::Image(image))
     }
 }
@@ -250,7 +250,8 @@ impl Render for FlyoutMenu {
                         .child(div().w(px(16.0)).mr(px(12.0)).flex().justify_center().children(checked.then(|| icon(sharex_icons::app::CHECK, 16.0, accent))))
                         .child(div().w(px(16.0)).mr(px(12.0)).flex().justify_center().child(icon_el))
                         .child(label)
-                        .children(item.gesture.clone().map(|g| div().ml(px(24.0)).text_color(hsla(p.text_secondary)).child(g)))
+                        // The input gesture TextBlock keeps its 24px margin even when empty.
+                        .child(div().ml(px(24.0)).text_color(hsla(p.text_secondary)).children(item.gesture.clone()))
                         .when(any_children, |d| {
                             d.child(div().ml(px(24.0)).w(px(8.0)).flex().justify_center().children(item.children.is_some().then(|| {
                                 icon(sharex_icons::app::CHEVRON_RIGHT, 16.0, fg)

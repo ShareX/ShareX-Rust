@@ -4,10 +4,14 @@
 
 ```sh
 cargo build -p sharex
-cargo run -p sharex -- --image-editor path/to/image.png   # Image Editor
-cargo run -p sharex -- --region                            # Region Capture: saves to Documents/ShareX/Screenshots and copies to the clipboard
+cargo run -p sharex -- -portable                           # ShareX; settings and screenshots in target/debug/ShareX
+cargo run -p sharex -- -portable -RectangleRegion          # ShareX, starting a region capture
+cargo run -p sharex -- -ImageEditor path/to/image.png      # the standalone Image Editor
 cargo test --workspace
 ```
+
+Without `-portable` (or `-sandbox`, which saves nothing) ShareX uses the real personal folder (`Documents/ShareX` or the
+path in `PersonalPath.cfg`) and writes its settings there on exit, like the C# ShareX: use `-portable` while developing.
 
 Dependencies are optimized in debug builds (`[profile.dev.package."*"]`) because GPUI is slow unoptimized; the
 workspace crates stay fast to compile.

@@ -234,3 +234,42 @@ mod tests {
         assert!(!a.contains(100, 0));
     }
 }
+
+/// The active (foreground) window and its client area, for `ActiveWindow` captures.
+pub fn active_window() -> Option<(WindowInfo, PixelRect)> {
+    #[cfg(target_os = "windows")]
+    {
+        windows_list::foreground_window()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let w = xcap::Window::all().ok()?.into_iter().find(|w| w.is_focused().unwrap_or(false))?;
+        let bounds = PixelRect { x: w.x().ok()?, y: w.y().ok()?, width: w.width().ok()?, height: w.height().ok()? };
+        Some((WindowInfo { title: w.title().unwrap_or_default(), app_name: w.app_name().unwrap_or_default(), pid: w.pid().unwrap_or(0), bounds }, bounds))
+    }
+}
+
+/// The pointer position in desktop pixels, where the platform allows reading it.
+pub fn cursor_position() -> Option<(i32, i32)> {
+    #[cfg(target_os = "windows")]
+    {
+        windows_list::cursor_position()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+/// The name of a process for file name patterns (`%pn`).
+pub fn process_name(pid: u32) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        windows_list::process_name(pid)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = pid;
+        String::new()
+    }
+}

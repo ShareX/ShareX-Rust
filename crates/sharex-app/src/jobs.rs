@@ -1,0 +1,192 @@
+//! Running jobs (`TaskHelpers.ExecuteJob`): what hotkeys, workflows, menus and the tray start.
+
+use crate::state::AppState;
+use crate::tasks;
+use gpui::App;
+use sharex_capture::{PixelRect, Screenshot};
+use sharex_core::settings::TaskSettings;
+use sharex_core::task_helpers::TaskMetadata;
+use sharex_core::HotkeyType;
+use std::time::Duration;
+
+/// Runs `job` with `task` (resolved against the defaults), or with the default task settings.
+pub fn execute_job(job: HotkeyType, task: Option<TaskSettings>, cx: &mut App) {
+    let task = match task {
+        Some(t) => AppState::get(cx).resolve(&t),
+        None => {
+            let mut t = AppState::get(cx).default_task_settings();
+            t.job = job;
+            t
+        }
+    };
+    log::info!("executing job: {}", job.name());
+    match job {
+        HotkeyType::PrintScreen => capture(CaptureKind::Fullscreen, task, cx),
+        HotkeyType::ActiveWindow => capture(CaptureKind::ActiveWindow, task, cx),
+        HotkeyType::ActiveMonitor => capture(CaptureKind::ActiveMonitor, task, cx),
+        HotkeyType::RectangleRegion => capture(CaptureKind::Region, task, cx),
+        HotkeyType::CustomRegion => capture(CaptureKind::CustomRegion, task, cx),
+        HotkeyType::LastRegion => capture(CaptureKind::LastRegion, task, cx),
+        HotkeyType::ImageEditor => open_image_editor(cx),
+        HotkeyType::OpenMainWindow => crate::main_window::activate(cx),
+        HotkeyType::OpenScreenshotsFolder => {
+            let folder = AppState::get(cx).screenshots_folder();
+            let _ = std::fs::create_dir_all(&folder);
+            tasks::open_path(&folder);
+        }
+        HotkeyType::DisableHotkeys => {
+            let state = AppState::get_mut(cx);
+            state.config.disable_hotkeys = !state.config.disable_hotkeys;
+        }
+        HotkeyType::ExitShareX => crate::exit(cx),
+        HotkeyType::None => {}
+        other => {
+            log::warn!("job {} is not ported yet", other.name());
+            crate::main_window::show_message(&format!("{}: not available yet in this version.", sharex_core::text::hotkey_type_description(other)), cx);
+        }
+    }
+}
+
+/// The capture modes (`CaptureType`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureKind {
+    Fullscreen,
+    ActiveWindow,
+    ActiveMonitor,
+    Monitor(usize),
+    Region,
+    CustomRegion,
+    LastRegion,
+}
+
+/// `CaptureBase.Capture`: hides the main window when the capture was started from it, waits for the screenshot
+/// delay, captures and runs the after capture tasks.
+pub fn capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
+    let capture_settings = task.capture();
+    let mut delay = capture_settings.screenshot_delay.max(0.0);
+    {
+        let state = AppState::get_mut(cx);
+        if state.config.screenshot_delay_just_once && delay > 0.0 {
+            state.config.default_task_settings.capture_settings.get_or_insert_with(Default::default).screenshot_delay = 0.0;
+        }
+    }
+    let hide = crate::main_window::hide_for_capture(cx);
+    if hide {
+        // Let the window disappear from the screen before capturing (`CaptureBase` waits 250 ms).
+        delay = delay.max(0.25);
+    }
+    cx.spawn(async move |cx| {
+        if delay > 0.0 {
+            cx.background_executor().timer(Duration::from_secs_f64(delay)).await;
+        }
+        let _ = cx.update(|cx| {
+            run_capture(kind, task, cx);
+            if hide {
+                crate::main_window::restore_after_capture(cx);
+            }
+        });
+    })
+    .detach();
+}
+
+fn run_capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
+    let screenshot = match sharex_capture::capture_all() {
+        Ok(s) => s,
+        Err(e) => {
+            log::error!("capture failed: {e:#}");
+            return;
+        }
+    };
+    let cursor = sharex_capture::cursor_position();
+    let finish = |image: Option<image::RgbaImage>, meta: TaskMetadata, task: TaskSettings, cx: &mut App| {
+        if let Some(image) = image {
+            tasks::run_capture_task(image, meta, task, cx);
+        }
+    };
+    match kind {
+        CaptureKind::Fullscreen => {
+            let image = screenshot.image.clone();
+            finish(Some(image), TaskMetadata::default(), task, cx);
+        }
+        CaptureKind::ActiveMonitor => {
+            let (x, y) = cursor.unwrap_or(screenshot.origin);
+            let rect = screenshot.monitor_at(x, y).map(|m| m.bounds);
+            let image = rect.and_then(|r| screenshot.crop(r));
+            finish(image, TaskMetadata::default(), task, cx);
+        }
+        CaptureKind::Monitor(index) => {
+            let image = screenshot.monitors.get(index).and_then(|m| screenshot.crop(m.bounds));
+            finish(image, TaskMetadata::default(), task, cx);
+        }
+        CaptureKind::ActiveWindow => {
+            let Some((window, client)) = sharex_capture::active_window() else { return };
+            let rect = if task.capture().capture_client_area { client } else { window.bounds };
+            let image = screenshot.crop(rect);
+            let meta = TaskMetadata { window_title: Some(window.title), process_name: Some(window.app_name), ..Default::default() };
+            finish(image, meta, task, cx);
+        }
+        CaptureKind::CustomRegion => {
+            let r = task.capture().capture_custom_region;
+            let rect = PixelRect { x: r.x, y: r.y, width: r.width.max(0) as u32, height: r.height.max(0) as u32 };
+            let image = (rect.width > 0 && rect.height > 0).then(|| screenshot.crop(rect)).flatten();
+            finish(image, TaskMetadata::default(), task, cx);
+        }
+        CaptureKind::LastRegion => match AppState::get(cx).last_region {
+            Some(rect) => {
+                let image = screenshot.crop(rect);
+                finish(image, TaskMetadata::default(), task, cx);
+            }
+            None => region_capture(screenshot, task, cx),
+        },
+        CaptureKind::Region => region_capture(screenshot, task, cx),
+    }
+}
+
+/// Region Capture with the task's options; the selection becomes the last region.
+fn region_capture(screenshot: Screenshot, task: TaskSettings, cx: &mut App) {
+    let rc = task.capture().region_capture_options;
+    let options = sharex_region::RegionOptions {
+        quick_capture: rc.quick_capture,
+        detect_windows: rc.detect_windows,
+        background_dim_strength: rc.background_dim_strength.clamp(0, 100) as u8,
+        show_info: rc.show_info,
+        show_magnifier: rc.show_magnifier,
+        use_square_magnifier: rc.use_square_magnifier,
+        magnifier_size: rc.magnifier_size.clamp(50, 500) as u32,
+        magnifier_pixel_count: rc.magnifier_pixel_count.clamp(3, 35) as u32,
+        show_center_crosshair: rc.show_center_crosshair,
+        show_screen_crosshair: rc.show_screen_crosshair,
+    };
+    let editor_options = task.image_editor_options();
+    let result = sharex_region::start(screenshot, options, editor_options, cx, move |result, cx| {
+        if let sharex_region::RegionResult::Captured { image, rect } = result {
+            AppState::get_mut(cx).last_region = Some(rect);
+            tasks::run_capture_task(image, TaskMetadata::default(), task, cx);
+        }
+    });
+    if let Err(e) = result {
+        log::error!("region capture failed: {e:#}");
+    }
+}
+
+/// `TaskHelpers.OpenImageEditor`: picks an image and opens it in the editor.
+pub fn open_image_editor(cx: &mut App) {
+    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+    cx.spawn(async move |cx| {
+        if let Ok(Ok(Some(paths))) = receiver.await {
+            if let Some(path) = paths.into_iter().next() {
+                let _ = cx.update(|cx| match sharex_imaging::load_image(&path) {
+                    Ok(image) => {
+                        let options = AppState::get(cx).config.default_task_settings.image_editor_options();
+                        let config = sharex_editor::EditorConfig::default();
+                        if let Err(e) = sharex_editor::open_editor_window(image, Some(path), options, config, cx) {
+                            log::error!("{e:#}");
+                        }
+                    }
+                    Err(e) => log::error!("{e:#}"),
+                });
+            }
+        }
+    })
+    .detach();
+}

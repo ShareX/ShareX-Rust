@@ -1,0 +1,524 @@
+//! The main window navigation and the tray menu (`MainMenuBuilder`).
+
+use crate::jobs::{self, CaptureKind};
+use crate::state::AppState;
+use gpui::App;
+use sharex_core::destinations::{self, DestinationList};
+use sharex_core::settings::TaskSettings;
+use sharex_core::{AfterCaptureTasks, AfterUploadTasks, HotkeyType};
+use sharex_icons::app as i;
+use sharex_l10n::{main as m, tr};
+use sharex_ui::flyout::{FlyoutEntry, Toggle};
+use std::rc::Rc;
+
+/// A navigation button: a submenu, or a command.
+pub enum NavAction {
+    Menu(Rc<dyn Fn(&App) -> Vec<FlyoutEntry>>),
+    Command(Rc<dyn Fn(&mut gpui::Window, &mut App)>),
+}
+
+pub struct NavSection {
+    pub label: &'static str,
+    pub icon: &'static str,
+    pub action: NavAction,
+}
+
+fn menu(label: &'static str, icon: &'static str, build: impl Fn(&App) -> Vec<FlyoutEntry> + 'static) -> NavSection {
+    NavSection { label, icon, action: NavAction::Menu(Rc::new(build)) }
+}
+
+fn command(label: &'static str, icon: &'static str, run: impl Fn(&mut gpui::Window, &mut App) + 'static) -> NavSection {
+    NavSection { label, icon, action: NavAction::Command(Rc::new(run)) }
+}
+
+fn job(job: HotkeyType) -> impl Fn(&mut gpui::Window, &mut App) + 'static {
+    move |_, cx| jobs::execute_job(job, None, cx)
+}
+
+fn not_ported(name: &'static str) -> impl Fn(&mut gpui::Window, &mut App) + 'static {
+    move |_, cx| crate::main_window::show_message(&format!("{name}: not available yet in this version."), cx)
+}
+
+/// `BuildNavigation`. Separators go before items 4, 7, 12 and 16.
+pub fn navigation(cx: &App) -> Vec<NavSection> {
+    let uploads = !AppState::get(cx).config.disable_upload;
+    let mut v = vec![
+        menu(tr(m::MainMenuBuilder_Capture), i::CAMERA, capture_menu),
+    ];
+    if uploads {
+        v.push(menu(tr(m::MainMenuBuilder_Upload), i::UPLOAD, upload_menu));
+    }
+    v.push(menu(tr(m::MainMenuBuilder_Workflows), i::WORKFLOWS, workflows_menu));
+    v.push(menu(tr(m::MainMenuBuilder_Tools), i::WRENCH, tools_menu));
+    v.push(menu(tr(m::MainMenuBuilder_AfterCaptureTasks), i::AFTER_CAPTURE_TASKS, after_capture_menu));
+    if uploads {
+        v.push(menu(tr(m::MainMenuBuilder_AfterUploadTasks), i::AFTER_UPLOAD_TASKS, after_upload_menu));
+        v.push(menu(tr(m::MainMenuBuilder_Destinations), i::DESTINATIONS, destinations_menu));
+    }
+    v.push(command(tr(m::MainMenuBuilder_ApplicationSettings), i::SETTINGS, not_ported("Application settings")));
+    v.push(command(tr(m::MainMenuBuilder_TaskSettings), i::SLIDERS, not_ported("Task settings")));
+    v.push(command(tr(m::MainMenuBuilder_HotkeySettings), i::KEYBOARD, not_ported("Hotkey settings")));
+    if uploads {
+        v.push(command(tr(m::MainMenuBuilder_DestinationSettings), i::DESTINATION_SETTINGS, not_ported("Destination settings")));
+        v.push(command(tr(m::MainMenuBuilder_CustomUploaderSettings), i::CUSTOM_UPLOADER_SETTINGS, not_ported("Custom uploader settings")));
+    }
+    v.push(command(tr(m::MainMenuBuilder_ScreenshotsFolder), i::SCREENSHOTS_FOLDER, job(HotkeyType::OpenScreenshotsFolder)));
+    v.push(command(tr(m::MainMenuBuilder_History), i::HISTORY, not_ported("History")));
+    v.push(command(tr(m::MainMenuBuilder_ImageHistory), i::IMAGE_HISTORY, not_ported("Image history")));
+    v.push(command(tr(m::MainMenuBuilder_Stats), i::BAR_CHART, not_ported("Stats")));
+    v.push(menu(tr(m::MainMenuBuilder_Debug), i::BUG, debug_menu));
+    v.push(command(tr(m::MainMenuBuilder_Donate), i::HEART, |_, _| open_url("https://getsharex.com/donate")));
+    v.push(command(tr(m::MainMenuBuilder_FollowShareX), i::FOLLOW, |_, _| open_url("https://x.com/ShareX")));
+    v.push(command(tr(m::MainMenuBuilder_Discord), i::DISCORD, |_, _| open_url("https://discord.gg/ShareX")));
+    v.push(command(tr(m::MainMenuBuilder_About), i::INFO, not_ported("About")));
+    v
+}
+
+pub fn open_url(url: &str) {
+    #[cfg(target_os = "windows")]
+    let r = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(url).spawn();
+    if let Err(e) = r {
+        log::error!("cannot open {url}: {e}");
+    }
+}
+
+fn capture(kind: CaptureKind) -> impl Fn(&mut gpui::Window, &mut App) + 'static {
+    move |_, cx| {
+        let task = AppState::get(cx).default_task_settings();
+        jobs::capture(kind, task, cx);
+    }
+}
+
+fn capture_menu(cx: &App) -> Vec<FlyoutEntry> {
+    let capture = AppState::get(cx).config.default_task_settings.capture();
+    let delay = capture.screenshot_delay;
+    vec![
+        FlyoutEntry::item(tr(m::MainMenuBuilder_Fullscreen), i::FULLSCREEN, self::capture(CaptureKind::Fullscreen)),
+        FlyoutEntry::parent(tr(m::MainMenuBuilder_Window), i::WINDOW, window_menu),
+        FlyoutEntry::parent(tr(m::MainMenuBuilder_Monitor), i::MONITOR, monitor_menu),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_Region), i::REGION, self::capture(CaptureKind::Region)),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_RegionTransparent), i::REGION_TRANSPARENT, not_ported("Region (Transparent)")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_LastRegion), i::LAST_REGION, self::capture(CaptureKind::LastRegion)),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_ScreenRecording), i::SCREEN_RECORDING, not_ported("Screen recording")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_ScreenRecordingGif), i::FILM, not_ported("Screen recording (GIF)")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_ScrollingCapture), i::SCROLLING_CAPTURE, not_ported("Scrolling capture")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_AutoCapture), i::AUTO_CAPTURE, not_ported("Auto capture")),
+        FlyoutEntry::Separator,
+        FlyoutEntry::item(tr(m::MainMenuBuilder_ShowCursor), i::POINTER, |_, cx| {
+            let c = AppState::get_mut(cx).config.default_task_settings.capture_settings.get_or_insert_with(Default::default);
+            c.show_cursor = !c.show_cursor;
+        })
+        .toggle(Toggle::CheckBox(capture.show_cursor)),
+        FlyoutEntry::parent(tr(m::ScreenshotDelay0S).replace("{0}", &format_delay(delay)), i::TIMER, delay_menu),
+    ]
+}
+
+fn format_delay(v: f64) -> String {
+    let s = format!("{v:.1}");
+    s.trim_end_matches(".0").to_string()
+}
+
+fn window_menu(_: &App) -> Vec<FlyoutEntry> {
+    let windows: Vec<_> = sharex_capture::windows();
+    let mut seen = std::collections::HashSet::new();
+    let mut items: Vec<FlyoutEntry> = windows
+        .into_iter()
+        .filter(|w| !w.title.trim().is_empty() && seen.insert(w.title.clone()))
+        .map(|w| {
+            let title: String = if w.title.chars().count() > 50 { w.title.chars().take(50).collect::<String>() + "..." } else { w.title.clone() };
+            let rect = w.bounds;
+            FlyoutEntry::item(title, "", move |_, cx| {
+                let mut task = AppState::get(cx).default_task_settings();
+                task.job = HotkeyType::CustomWindow;
+                window_capture(rect, task, cx);
+            })
+        })
+        .collect();
+    if items.is_empty() {
+        items.push(FlyoutEntry::disabled(tr(m::MainMenuBuilder_NoWindowsFound), i::WINDOW));
+    }
+    items
+}
+
+fn window_capture(rect: sharex_capture::PixelRect, task: TaskSettings, cx: &mut App) {
+    let mut task = task;
+    let cs = task.capture_settings.get_or_insert_with(Default::default);
+    cs.capture_custom_region = sharex_core::drawing::DRect { x: rect.x, y: rect.y, width: rect.width as i32, height: rect.height as i32 };
+    jobs::capture(CaptureKind::CustomRegion, task, cx);
+}
+
+fn monitor_menu(_: &App) -> Vec<FlyoutEntry> {
+    let monitors = sharex_capture::monitors().unwrap_or_default();
+    monitors
+        .iter()
+        .enumerate()
+        .map(|(index, mon)| {
+            FlyoutEntry::item(format!("{}. {}x{}", index + 1, mon.bounds.width, mon.bounds.height), i::MONITOR, move |_, cx| {
+                let task = AppState::get(cx).default_task_settings();
+                jobs::capture(CaptureKind::Monitor(index), task, cx);
+            })
+        })
+        .collect()
+}
+
+fn delay_menu(cx: &App) -> Vec<FlyoutEntry> {
+    let config = &AppState::get(cx).config;
+    let current = config.default_task_settings.capture().screenshot_delay;
+    let mut items: Vec<FlyoutEntry> = (0..6)
+        .map(|d| {
+            FlyoutEntry::item(tr(m::ScreenshotDelay0S).replace("{0}", &d.to_string()), if d == 0 { i::TIMER_OFF } else { i::TIMER }, move |_, cx| {
+                AppState::get_mut(cx).config.default_task_settings.capture_settings.get_or_insert_with(Default::default).screenshot_delay = d as f64;
+            })
+            .toggle(Toggle::Radio((current - d as f64).abs() < 0.01))
+        })
+        .collect();
+    items.push(FlyoutEntry::Separator);
+    items.push(
+        FlyoutEntry::item(tr(m::MainMenuBuilder_ScreenshotDelayJustOnce), i::TIMER, |_, cx| {
+            let c = &mut AppState::get_mut(cx).config;
+            c.screenshot_delay_just_once = !c.screenshot_delay_just_once;
+        })
+        .toggle(Toggle::CheckBox(config.screenshot_delay_just_once)),
+    );
+    items
+}
+
+fn upload_menu(_: &App) -> Vec<FlyoutEntry> {
+    vec![
+        FlyoutEntry::item(tr(m::MainMenuBuilder_UploadFile), i::FILE_UPLOAD, not_ported("Upload file")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_UploadFolder), i::FOLDER_UPLOAD, not_ported("Upload folder")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_UploadClipboard), i::UPLOAD_CLIPBOARD, not_ported("Upload from clipboard")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_UploadText), i::FILE_TEXT, not_ported("Upload text")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_UploadUrl), i::LINK, not_ported("Upload from URL")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_DragAndDropUpload), i::DRAG_DROP_UPLOAD, not_ported("Drag and drop upload")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_ShortenUrl), i::SHORT_LINK, not_ported("Shorten URL")),
+    ]
+}
+
+/// `BuildWorkflowsMenu`: the hotkeys' jobs, with their hotkeys.
+fn workflows_menu(cx: &App) -> Vec<FlyoutEntry> {
+    let state = AppState::get(cx);
+    let mut items = Vec::new();
+    for (index, hotkey) in state.hotkeys.hotkeys.iter().enumerate() {
+        let t = &hotkey.task_settings;
+        if t.job == HotkeyType::None || (state.config.workflows_only_show_edited && t.is_using_default_settings()) {
+            continue;
+        }
+        let mut title = t.display_name();
+        if !t.is_using_default_settings() {
+            title.push('*');
+        }
+        if hotkey.hotkey_info.is_valid() {
+            title.push_str(&format!("    {}", hotkey.hotkey_info.display()));
+        }
+        items.push(FlyoutEntry::item(title, job_icon(t.job), move |_, cx| {
+            let Some(h) = AppState::get(cx).hotkeys.hotkeys.get(index).cloned() else { return };
+            jobs::execute_job(h.task_settings.job, Some(h.task_settings), cx);
+        }));
+    }
+    if !items.is_empty() {
+        items.push(FlyoutEntry::Separator);
+    }
+    items.push(FlyoutEntry::item(tr(m::MainMenuBuilder_AddWorkflowsFromHotkeySettings), i::KEYBOARD, not_ported("Hotkey settings")));
+    items
+}
+
+/// `TaskHelpers.FindMenuIcon`.
+pub fn job_icon(job: HotkeyType) -> &'static str {
+    use HotkeyType::*;
+    match job {
+        FileUpload => i::FILE_UPLOAD,
+        FolderUpload => i::FOLDER_UPLOAD,
+        ClipboardUpload | ClipboardUploadWithContentViewer => i::UPLOAD_CLIPBOARD,
+        UploadText => i::FILE_TEXT,
+        UploadURL => i::LINK,
+        DragDropUpload => i::DRAG_DROP_UPLOAD,
+        ShortenURL => i::SHORT_LINK,
+        PrintScreen => i::FULLSCREEN,
+        ActiveWindow | CustomWindow => i::WINDOW,
+        ActiveMonitor => i::MONITOR,
+        RectangleRegion => i::REGION,
+        RectangleTransparent => i::REGION_TRANSPARENT,
+        LastRegion => i::LAST_REGION,
+        ScrollingCapture => i::SCROLLING_CAPTURE,
+        AutoCapture | StartAutoCapture | StopAutoCapture => i::AUTO_CAPTURE,
+        ScreenRecorder | ScreenRecorderActiveWindow | ScreenRecorderCustomRegion | StartScreenRecorder => i::SCREEN_RECORDING,
+        ScreenRecorderGIF | ScreenRecorderGIFActiveWindow | ScreenRecorderGIFCustomRegion | StartScreenRecorderGIF => i::FILM,
+        ImageEditor => i::IMAGE_EDITOR,
+        OpenScreenshotsFolder => i::SCREENSHOTS_FOLDER,
+        OpenHistory => i::HISTORY,
+        OpenImageHistory => i::IMAGE_HISTORY,
+        OpenMainWindow => i::WINDOW,
+        DisableHotkeys => i::KEYBOARD_OFF,
+        ExitShareX => i::EXIT,
+        _ => i::WRENCH,
+    }
+}
+
+/// `BuildToolsMenu`: the tool categories one after another.
+fn tools_menu(_: &App) -> Vec<FlyoutEntry> {
+    let tool = |label: &'static str, icon: &'static str| FlyoutEntry::item(label, icon, not_ported(label));
+    vec![
+        tool(tr(m::MainMenuBuilder_ColorPicker), i::PALETTE),
+        tool(tr(m::MainMenuBuilder_Ruler), i::MEASURE),
+        tool(tr(m::MainMenuBuilder_MouseHighlighter), i::MOUSE_HIGHLIGHTER),
+        tool(tr(m::MainMenuBuilder_PinToScreenDialog), i::PIN),
+        tool(tr(m::MainMenuBuilder_ClassicRuler), i::RULER),
+        tool(tr(m::MainMenuBuilder_ScreenColorPicker), i::SCREEN_COLOR_PICKER),
+        FlyoutEntry::Separator,
+        tool(tr(m::MainMenuBuilder_BackgroundRemover), i::BACKGROUND_REMOVER),
+        tool(tr(m::MainMenuBuilder_IconConverter), i::ICON_CONVERTER),
+        tool(tr(m::MainMenuBuilder_ImageBeautifier), i::IMAGE_BEAUTIFIER),
+        tool(tr(m::MainMenuBuilder_ImageCombiner), i::COMBINE),
+        tool(tr(m::MainMenuBuilder_ImageComparer), i::IMAGE_COMPARER),
+        tool(tr(m::MainMenuBuilder_ImageConverter), i::IMAGE_CONVERTER),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_ImageEditor), i::IMAGE_EDITOR, job(HotkeyType::ImageEditor)),
+        tool(tr(m::MainMenuBuilder_ImageEffects), i::MAGIC_WAND),
+        tool(tr(m::MainMenuBuilder_ImageResizer), i::RESIZE),
+        tool(tr(m::MainMenuBuilder_ImageSplitter), i::SPLIT),
+        tool(tr(m::MainMenuBuilder_ImageThumbnailer), i::IMAGE_THUMBNAILER),
+        tool(tr(m::MainMenuBuilder_PhotoEditor), i::LAYERS).badge(tr(m::MainMenuBuilder_NewBadge)),
+        tool(tr(m::MainMenuBuilder_PixelEditor), i::PIXEL_EDITOR).badge(tr(m::MainMenuBuilder_NewBadge)),
+        tool(tr(m::MainMenuBuilder_ImageViewer), i::EYE),
+        tool(tr(m::MainMenuBuilder_ImageWatermark), i::STAMP),
+        FlyoutEntry::Separator,
+        tool(tr(m::MainMenuBuilder_AnimatedGifMaker), i::ANIMATED_GIF_MAKER),
+        tool(tr(m::MainMenuBuilder_AnimatedGifTrimmer), i::SCISSORS_FRAME),
+        tool(tr(m::MainMenuBuilder_VideoConverter), i::VIDEO_CONVERTER),
+        tool(tr(m::MainMenuBuilder_VideoPlayer), i::CIRCLE_PLAY),
+        tool(tr(m::MainMenuBuilder_VideoThumbnailer), i::CLAPPERBOARD),
+        tool(tr(m::MainMenuBuilder_VideoTrimmer), i::SCISSORS),
+        FlyoutEntry::Separator,
+        tool(tr(m::MainMenuBuilder_AnalyzeImage), i::ROBOT),
+        tool(tr(m::MainMenuBuilder_HashChecker), i::HASH),
+        tool(tr(m::MainMenuBuilder_IndexFolder), i::FOLDER_TREE),
+        tool(tr(m::MainMenuBuilder_Metadata), i::TAG),
+        tool(tr(m::MainMenuBuilder_OCR), i::TEXT_RECOGNITION),
+        tool(tr(m::MainMenuBuilder_QRCode), i::QR_CODE),
+        tool(tr(m::MainMenuBuilder_RemoteStorageBrowser), i::REMOTE_STORAGE_BROWSER),
+        FlyoutEntry::Separator,
+        tool(tr(m::MainMenuBuilder_BorderlessWindow), i::BORDERLESS_WINDOW),
+        tool(tr(m::MainMenuBuilder_ClipboardViewer), i::CLIPBOARD_VIEWER),
+        tool(tr(m::MainMenuBuilder_InspectWindow), i::INSPECT_WINDOW),
+        tool(tr(m::MainMenuBuilder_MonitorTest), i::MONITOR_TEST),
+        tool(tr(m::MainMenuBuilder_NetworkMonitor), i::ACTIVITY),
+    ]
+}
+
+/// `GetAfterCaptureTaskIcon`.
+fn after_capture_icon(t: AfterCaptureTasks) -> &'static str {
+    let table: [(AfterCaptureTasks, &'static str); 23] = [
+        (AfterCaptureTasks::ShowQuickTaskMenu, i::MENU),
+        (AfterCaptureTasks::ShowAfterCaptureWindow, i::WINDOW),
+        (AfterCaptureTasks::BeautifyImage, i::IMAGE_BEAUTIFIER),
+        (AfterCaptureTasks::AddImageEffects, i::MAGIC_WAND),
+        (AfterCaptureTasks::AnnotateImage, i::IMAGE_EDITOR),
+        (AfterCaptureTasks::OpenInPhotoEditor, i::LAYERS),
+        (AfterCaptureTasks::CopyImageToClipboard, i::CLIPBOARD_IMAGE),
+        (AfterCaptureTasks::PinToScreen, i::PIN),
+        (AfterCaptureTasks::SendImageToPrinter, i::PRINTER),
+        (AfterCaptureTasks::SaveImageToFile, i::SAVE),
+        (AfterCaptureTasks::SaveImageToFileWithDialog, i::SAVE_AS),
+        (AfterCaptureTasks::SaveThumbnailImageToFile, i::IMAGE_DOWNLOAD),
+        (AfterCaptureTasks::PerformActions, i::TERMINAL),
+        (AfterCaptureTasks::CopyFileToClipboard, i::CLIPBOARD_COPY),
+        (AfterCaptureTasks::CopyFilePathToClipboard, i::CLIPBOARD_LIST),
+        (AfterCaptureTasks::CopyFolderPathToClipboard, i::FOLDER_BOOKMARK),
+        (AfterCaptureTasks::ShowInExplorer, i::FOLDER_OPEN),
+        (AfterCaptureTasks::AnalyzeImage, i::ROBOT),
+        (AfterCaptureTasks::ScanQRCode, i::QR_CODE),
+        (AfterCaptureTasks::DoOCR, i::TEXT_RECOGNITION),
+        (AfterCaptureTasks::ShowBeforeUploadWindow, i::WINDOW),
+        (AfterCaptureTasks::UploadImageToHost, i::CLOUD_UPLOAD),
+        (AfterCaptureTasks::DeleteFile, i::TRASH),
+    ];
+    table.iter().find(|(f, _)| *f == t).map(|(_, i)| *i).unwrap_or(i::CIRCLE)
+}
+
+fn after_capture_menu(cx: &App) -> Vec<FlyoutEntry> {
+    let state = AppState::get(cx);
+    let value = state.config.default_task_settings.after_capture_job;
+    let uploads = !state.config.disable_upload;
+    AfterCaptureTasks::ALL
+        .iter()
+        .filter(|(f, _)| uploads || !(*f == AfterCaptureTasks::ShowBeforeUploadWindow || *f == AfterCaptureTasks::UploadImageToHost))
+        .map(|(flag, _)| {
+            let flag = *flag;
+            FlyoutEntry::item(sharex_core::text::after_capture_task_description(flag), after_capture_icon(flag), move |_, cx| {
+                AppState::get_mut(cx).config.default_task_settings.after_capture_job.toggle(flag);
+            })
+            .toggle(Toggle::CheckBox(value.contains(flag)))
+            .bold_when_checked()
+        })
+        .collect()
+}
+
+fn after_upload_icon(t: AfterUploadTasks) -> &'static str {
+    match AfterUploadTasks::name_of(t) {
+        "ShowAfterUploadWindow" => i::WINDOW,
+        "UseURLShortener" => i::SHORT_LINK,
+        "ShareURL" => i::SHARE,
+        "CopyURLToClipboard" => i::CLIPBOARD_LINK,
+        "OpenURL" => i::EXTERNAL_LINK,
+        "ShowQRCode" => i::QR_CODE,
+        _ => i::CIRCLE,
+    }
+}
+
+fn after_upload_menu(cx: &App) -> Vec<FlyoutEntry> {
+    let value = AppState::get(cx).config.default_task_settings.after_upload_job;
+    AfterUploadTasks::ALL
+        .iter()
+        .map(|(flag, _)| {
+            let flag = *flag;
+            FlyoutEntry::item(sharex_core::text::after_upload_task_description(flag), after_upload_icon(flag), move |_, cx| {
+                AppState::get_mut(cx).config.default_task_settings.after_upload_job.toggle(flag);
+            })
+            .toggle(Toggle::CheckBox(value.contains(flag)))
+            .bold_when_checked()
+        })
+        .collect()
+}
+
+type Setter = fn(&mut TaskSettings, &str);
+
+fn enum_destinations(list: &'static DestinationList, selected: String, set: Setter) -> Vec<FlyoutEntry> {
+    list.names()
+        .map(|name| {
+            FlyoutEntry::item(list.describe(name), "", move |_, cx| set(&mut AppState::get_mut(cx).config.default_task_settings, name))
+                .toggle(Toggle::Radio(selected == name))
+                .bold_when_checked()
+        })
+        .collect()
+}
+
+/// `BuildDestinationsMenu`: the uploaders of each data type; the selected one is in the accent color.
+fn destinations_menu(cx: &App) -> Vec<FlyoutEntry> {
+    let t = &AppState::get(cx).config.default_task_settings;
+    let image_name = if t.image_destination == "FileUploader" {
+        destinations::FILE_DESTINATIONS.describe(&t.image_file_destination)
+    } else {
+        destinations::IMAGE_DESTINATIONS.describe(&t.image_destination)
+    };
+    let text_name = if t.text_destination == "FileUploader" {
+        destinations::FILE_DESTINATIONS.describe(&t.text_file_destination)
+    } else {
+        destinations::TEXT_DESTINATIONS.describe(&t.text_destination)
+    };
+    let file_name = destinations::FILE_DESTINATIONS.describe(&t.file_destination);
+    let shortener = destinations::URL_SHORTENERS.describe(&t.url_shortener_destination);
+    let sharing = destinations::URL_SHARING_SERVICES.describe(&t.url_sharing_service_destination);
+    let header = |key, accent: &'static str| tr(key).replace("{0}", accent);
+    vec![
+        FlyoutEntry::parent(header(m::TaskSettingsForm_UpdateUploaderMenuNames_Image_uploader___0_, image_name), i::IMAGE, |cx| {
+            typed_destinations(cx, &destinations::IMAGE_DESTINATIONS, |t| (t.image_destination.clone(), t.image_file_destination.clone()), |t, v| t.image_destination = v.into(), |t, v| {
+                t.image_destination = "FileUploader".into();
+                t.image_file_destination = v.into();
+            })
+        })
+        .accent_text(image_name),
+        FlyoutEntry::parent(header(m::TaskSettingsForm_UpdateUploaderMenuNames_Text_uploader___0_, text_name), i::FILE_TEXT, |cx| {
+            typed_destinations(cx, &destinations::TEXT_DESTINATIONS, |t| (t.text_destination.clone(), t.text_file_destination.clone()), |t, v| t.text_destination = v.into(), |t, v| {
+                t.text_destination = "FileUploader".into();
+                t.text_file_destination = v.into();
+            })
+        })
+        .accent_text(text_name),
+        FlyoutEntry::parent(header(m::TaskSettingsForm_UpdateUploaderMenuNames_File_uploader___0_, file_name), i::FILE_UPLOAD, |cx| {
+            let selected = AppState::get(cx).config.default_task_settings.file_destination.clone();
+            enum_destinations(&destinations::FILE_DESTINATIONS, selected, |t, v| t.file_destination = v.into())
+        })
+        .accent_text(file_name),
+        FlyoutEntry::parent(header(m::TaskSettingsForm_UpdateUploaderMenuNames_URL_shortener___0_, shortener), i::SHORT_LINK, |cx| {
+            let selected = AppState::get(cx).config.default_task_settings.url_shortener_destination.clone();
+            enum_destinations(&destinations::URL_SHORTENERS, selected, |t, v| t.url_shortener_destination = v.into())
+        })
+        .accent_text(shortener),
+        FlyoutEntry::parent(header(m::TaskSettingsForm_UpdateUploaderMenuNames_URL_sharing_service___0_, sharing), i::SHARE, |cx| {
+            let selected = AppState::get(cx).config.default_task_settings.url_sharing_service_destination.clone();
+            enum_destinations(&destinations::URL_SHARING_SERVICES, selected, |t, v| t.url_sharing_service_destination = v.into())
+        })
+        .accent_text(sharing),
+    ]
+}
+
+/// Image and text destinations: "File uploader" opens the file destinations.
+fn typed_destinations(cx: &App, list: &'static DestinationList, get: fn(&TaskSettings) -> (String, String), set: Setter, set_file: Setter) -> Vec<FlyoutEntry> {
+    let (selected, selected_file) = get(&AppState::get(cx).config.default_task_settings);
+    list.names()
+        .map(|name| {
+            let mut e = FlyoutEntry::item(list.describe(name), "", move |_, cx| set(&mut AppState::get_mut(cx).config.default_task_settings, name))
+                .toggle(Toggle::Radio(selected == name))
+                .bold_when_checked();
+            if name == "FileUploader" {
+                let selected_file = selected_file.clone();
+                e = e.with_children(move |_| enum_destinations(&destinations::FILE_DESTINATIONS, selected_file.clone(), set_file));
+            }
+            e
+        })
+        .collect()
+}
+
+fn debug_menu(cx: &App) -> Vec<FlyoutEntry> {
+    let uploads = !AppState::get(cx).config.disable_upload;
+    let mut v = vec![
+        FlyoutEntry::item(tr(m::MainMenuBuilder_ShowDebugLog), i::FILE_TEXT, not_ported("Debug log")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_DisplayDiagnostics), i::MONITOR, not_ported("Display diagnostics")),
+    ];
+    if uploads {
+        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestImageUpload), i::IMAGE_UPLOAD, not_ported("Test image upload")));
+        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestTextUpload), i::FILE_UPLOAD, not_ported("Test text upload")));
+        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestFileUpload), i::UPLOAD, not_ported("Test file upload")));
+        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestUrlShortener), i::SHORT_LINK, not_ported("Test URL shortener")));
+        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestUrlSharing), i::SHARE, not_ported("Test URL sharing")));
+    }
+    v
+}
+
+/// `BuildTrayMenu`.
+pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
+    let state = AppState::get(cx);
+    let uploads = !state.config.disable_upload;
+    let hotkeys_disabled = state.config.disable_hotkeys;
+    let mut v = vec![
+        FlyoutEntry::parent(tr(m::MainMenuBuilder_Capture), i::CAMERA, capture_menu),
+    ];
+    if uploads {
+        v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Upload), i::UPLOAD, upload_menu));
+    }
+    v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Workflows), i::WORKFLOWS, workflows_menu));
+    v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Tools), i::WRENCH, tools_menu));
+    v.push(FlyoutEntry::Separator);
+    v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_AfterCaptureTasks), i::AFTER_CAPTURE_TASKS, after_capture_menu));
+    if uploads {
+        v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_AfterUploadTasks), i::AFTER_UPLOAD_TASKS, after_upload_menu));
+        v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Destinations), i::DESTINATIONS, destinations_menu));
+    }
+    v.push(FlyoutEntry::Separator);
+    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ApplicationSettings), i::SETTINGS, not_ported("Application settings")));
+    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TaskSettings), i::SLIDERS, not_ported("Task settings")));
+    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_HotkeySettings), i::KEYBOARD, not_ported("Hotkey settings")));
+    v.push(FlyoutEntry::item(
+        if hotkeys_disabled { tr(m::MainMenuBuilder_EnableHotkeys) } else { tr(m::MainMenuBuilder_DisableHotkeys) },
+        if hotkeys_disabled { i::KEYBOARD } else { i::KEYBOARD_OFF },
+        job(HotkeyType::DisableHotkeys),
+    ));
+    if uploads {
+        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_DestinationSettings), i::DESTINATION_SETTINGS, not_ported("Destination settings")));
+        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_CustomUploaderSettings), i::CUSTOM_UPLOADER_SETTINGS, not_ported("Custom uploader settings")));
+    }
+    v.push(FlyoutEntry::Separator);
+    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ScreenshotsFolder), i::SCREENSHOTS_FOLDER, job(HotkeyType::OpenScreenshotsFolder)));
+    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_History), i::HISTORY, not_ported("History")));
+    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ImageHistory), i::IMAGE_HISTORY, not_ported("Image history")));
+    v.push(FlyoutEntry::Separator);
+    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_RestartAsAdministrator), i::RESTART_AS_ADMIN, not_ported("Restart as administrator")));
+    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ActionsToolbar), i::TOOLBAR, not_ported("Actions toolbar")));
+    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ShowShareX), i::WINDOW, job(HotkeyType::OpenMainWindow)));
+    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_Exit), i::EXIT, job(HotkeyType::ExitShareX)));
+    v
+}

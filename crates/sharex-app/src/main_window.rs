@@ -1,0 +1,550 @@
+//! The main window (`MainWindow.axaml`): a 38px title bar with the theme, always on top and caption buttons, the
+//! navigation panel on the left, and the tasks (or the hotkey panel when there are none) on the right.
+
+use crate::menus::{self, NavAction};
+use crate::state::AppState;
+use gpui::{
+    div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, Entity, FontWeight, Global,
+    ImageSource, InteractiveElement, IntoElement, ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement,
+    Styled, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowHandle, WindowOptions,
+};
+use sharex_icons::app as i;
+use sharex_l10n::{main as m, tr};
+use sharex_ui::flyout::{dismiss_layer, FlyoutMenu};
+use sharex_ui::{hsla, icon, Theme};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+const TITLE_BAR_HEIGHT: f32 = 38.0;
+const NAV_BUTTON_HEIGHT: f32 = 30.0;
+const NAV_MIN_WIDTH: f32 = 210.0;
+const WINDOW_WIDTH: f32 = 900.0;
+
+/// The open main window.
+#[derive(Default)]
+struct MainWindowGlobal {
+    handle: Option<WindowHandle<MainWindow>>,
+    /// Hidden for a capture started from it.
+    hidden_for_capture: bool,
+}
+
+impl Global for MainWindowGlobal {}
+
+pub struct MainWindow {
+    flyout: Option<(usize, Entity<FlyoutMenu>)>,
+    message: Option<SharedString>,
+    message_version: u64,
+    thumbnails: HashMap<u64, Arc<RenderImage>>,
+    title_icon: Option<Arc<RenderImage>>,
+    topmost: bool,
+}
+
+/// `ApplicationInfo.Title`: `ShareX 22.4 Dev Portable`.
+pub fn title(cx: &App) -> String {
+    let mut t = String::from("ShareX 22.4 Dev");
+    if AppState::get(cx).paths.portable {
+        t.push_str(" Portable");
+    }
+    t
+}
+
+/// The navigation panel height: 6px top margin, 30px buttons, 5px separators (`ConfigureWindowHeightFromNavigation`).
+fn navigation_height(cx: &App) -> f32 {
+    let n = menus::navigation(cx).len();
+    // The reference window is 8px taller than the sum of its parts; matched by measurement.
+    6.0 + n as f32 * NAV_BUTTON_HEIGHT + 4.0 * 5.0 + 8.0
+}
+
+pub fn open(cx: &mut App) -> anyhow::Result<()> {
+    cx.default_global::<MainWindowGlobal>();
+    if let Some(handle) = cx.global::<MainWindowGlobal>().handle {
+        if handle.update(cx, |_, window, _| window.activate_window()).is_ok() {
+            return Ok(());
+        }
+    }
+    let height = navigation_height(cx) + TITLE_BAR_HEIGHT + 2.0;
+    let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(height)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions { title: Some(title(cx).into()), appears_transparent: true, traffic_light_position: None }),
+        window_min_size: Some(size(px(760.0), px(height))),
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let handle = cx.open_window(options, |window, cx| {
+        window.set_window_title(&title(cx));
+        window.on_window_should_close(cx, |_, cx| {
+            // Without a tray icon, closing the main window exits ShareX.
+            crate::exit(cx);
+            true
+        });
+        cx.new(|_| MainWindow { flyout: None, message: None, message_version: 0, thumbnails: HashMap::new(), title_icon: None, topmost: false })
+    })?;
+    cx.global_mut::<MainWindowGlobal>().handle = Some(handle);
+    Ok(())
+}
+
+/// Brings the main window to the front, opening it if needed.
+pub fn activate(cx: &mut App) {
+    if let Err(e) = open(cx) {
+        log::error!("{e:#}");
+    }
+}
+
+/// Redraws the main window after the tasks or settings changed.
+pub fn refresh(cx: &mut App) {
+    if let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) {
+        let _ = handle.update(cx, |_, _, cx| cx.notify());
+    }
+}
+
+/// Shows a short message in the main window.
+pub fn show_message(text: &str, cx: &mut App) {
+    let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) else {
+        log::info!("{text}");
+        return;
+    };
+    let text = SharedString::from(text.to_string());
+    let _ = handle.update(cx, |v, _, cx| {
+        v.message = Some(text);
+        v.message_version += 1;
+        let version = v.message_version;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+            let _ = this.update(cx, |v, cx| {
+                if v.message_version == version {
+                    v.message = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    });
+}
+
+/// Hides the main window while capturing (`CaptureBase` with `autoHideForm`); returns whether it was visible.
+pub fn hide_for_capture(cx: &mut App) -> bool {
+    let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) else { return false };
+    let hidden = handle.update(cx, |_, window, _| crate::platform::set_window_visible(window, false)).unwrap_or(false);
+    if hidden {
+        cx.global_mut::<MainWindowGlobal>().hidden_for_capture = true;
+    }
+    hidden
+}
+
+pub fn restore_after_capture(cx: &mut App) {
+    let Some(g) = cx.try_global::<MainWindowGlobal>() else { return };
+    if !g.hidden_for_capture {
+        return;
+    }
+    let handle = g.handle;
+    cx.global_mut::<MainWindowGlobal>().hidden_for_capture = false;
+    if let Some(handle) = handle {
+        let _ = handle.update(cx, |_, window, _| {
+            crate::platform::set_window_visible(window, true);
+        });
+    }
+}
+
+impl MainWindow {
+    fn open_flyout(&mut self, index: usize, cx: &mut Context<Self>) {
+        let sections = menus::navigation(cx);
+        let Some(NavAction::Menu(build)) = sections.into_iter().nth(index).map(|s| s.action) else { return };
+        let entity = cx.entity();
+        let menu = cx.new(|_| {
+            FlyoutMenu::new(format!("nav-menu-{index}"), move |cx| build(cx), move |_, cx| {
+                entity.update(cx, |v, cx| {
+                    v.flyout = None;
+                    cx.notify();
+                })
+            })
+        });
+        self.flyout = Some((index, menu));
+        cx.notify();
+    }
+
+    fn title_icon(&mut self, window: &Window) -> Option<Arc<RenderImage>> {
+        if self.title_icon.is_none() {
+            let size = (20.0 * window.scale_factor()).round() as u32;
+            self.title_icon = app_icon(size);
+        }
+        self.title_icon.clone()
+    }
+
+    fn thumbnail(&mut self, task: &crate::tasks::TaskItem, width: u32, height: u32) -> Option<Arc<RenderImage>> {
+        if let Some(t) = self.thumbnails.get(&task.id) {
+            return Some(t.clone());
+        }
+        let image = task.image.as_ref()?;
+        let scale = (width as f32 / image.width() as f32).min(height as f32 / image.height() as f32).min(1.0);
+        let (w, h) = (((image.width() as f32 * scale).round() as u32).max(1), ((image.height() as f32 * scale).round() as u32).max(1));
+        let resized = image::imageops::resize(&**image, w, h, image::imageops::FilterType::Triangle);
+        let render = sharex_editor::surface::render_image(&resized, 0, 0, w, h);
+        self.thumbnails.insert(task.id, render.clone());
+        Some(render)
+    }
+
+    fn title_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Theme::get(cx).palette.clone();
+        let maximized = window.is_maximized();
+        let is_dark = p.is_dark();
+        let caption = |id: &'static str, area: Option<WindowControlArea>| {
+            let mut b = div().id(id).w(px(46.0)).h(px(TITLE_BAR_HEIGHT)).flex().items_center().justify_center();
+            if let Some(a) = area {
+                b = b.window_control_area(a);
+            }
+            b
+        };
+        let hover = hsla(p.control_background_hover);
+        let show_caption_buttons = !cfg!(target_os = "macos");
+        div()
+            .id("title-bar")
+            .h(px(TITLE_BAR_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .bg(hsla(p.background_toolbar))
+            .border_b_1()
+            .border_color(hsla(p.separator))
+            .window_control_area(WindowControlArea::Drag)
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap(px(9.0))
+                    .ml(px(if cfg!(target_os = "macos") { 80.0 } else { 14.0 }))
+                    .mr(px(12.0))
+                    .children(self.title_icon(window).map(|icon| img(ImageSource::Render(icon)).size(px(20.0))))
+                    // GPUI places the centered line 1px lower than Avalonia.
+                    .child(div().mt(px(-1.0)).text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(title(cx))),
+            )
+            .child(
+                caption("theme-toggle", None)
+                    .hover(move |s| s.bg(hover))
+                    .child(icon(if is_dark { i::CAPTION_MOON } else { i::CAPTION_SUN }, 16.0, p.text))
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        let dark = !Theme::get(cx).palette.is_dark();
+                        sharex_ui::Theme::init(cx, if dark { sharex_theme::ThemeKind::Dark } else { sharex_theme::ThemeKind::Light });
+                        AppState::get_mut(cx).config.theme_options.theme = if dark { "Dark".into() } else { "Light".into() };
+                        window.refresh();
+                    })),
+            )
+            .child(
+                caption("topmost", None)
+                    .hover(move |s| s.bg(hover))
+                    .child(icon(if self.topmost { i::CAPTION_UNPIN } else { i::CAPTION_PIN }, 16.0, p.text))
+                    .on_click(cx.listener(|v, _, window, cx| {
+                        v.topmost = !v.topmost;
+                        crate::platform::set_topmost(window, v.topmost);
+                        cx.notify();
+                    })),
+            )
+            .when(show_caption_buttons, |d| {
+                d.child(
+                    caption("minimize", Some(WindowControlArea::Min))
+                        .hover(move |s| s.bg(hover))
+                        .child(icon(i::CAPTION_MINIMIZE, 16.0, p.text))
+                        .on_click(|_, window, _| window.minimize_window()),
+                )
+                .child(
+                    caption("maximize", Some(WindowControlArea::Max))
+                        .hover(move |s| s.bg(hover))
+                        .child(icon(if maximized { i::CAPTION_RESTORE } else { i::CAPTION_MAXIMIZE }, 16.0, p.text))
+                        .on_click(|_, window, _| window.zoom_window()),
+                )
+                .child(
+                    caption("close", Some(WindowControlArea::Close))
+                        .when(!maximized, |d| d.rounded_tr(px(7.0)))
+                        .group("close")
+                        .hover(|s| s.bg(hsla(sharex_theme::Rgba8::rgb(0xC42B1C))))
+                        .child(
+                            div()
+                                .relative()
+                                .size(px(16.0))
+                                .child(icon(i::CAPTION_CLOSE, 16.0, p.text))
+                                .child(div().absolute().inset_0().invisible().group_hover("close", |s| s.visible()).child(icon(i::CAPTION_CLOSE, 16.0, sharex_theme::Rgba8::WHITE))),
+                        )
+                        .on_click(|_, window, _| window.remove_window()),
+                )
+            })
+    }
+
+    fn navigation(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Theme::get(cx).palette.clone();
+        let sections = menus::navigation(cx);
+        let mut panel = div().flex().flex_col().pt(px(6.0)).px(px(6.0));
+        let hover = hsla(p.control_background_hover);
+        for (index, section) in sections.into_iter().enumerate() {
+            if matches!(index, 4 | 7 | 12 | 16) {
+                panel = panel.child(div().mx(px(5.0)).my(px(2.0)).h(px(1.0)).bg(hsla(p.separator)));
+            }
+            let is_menu = matches!(section.action, NavAction::Menu(_));
+            let mut button = div()
+                .id(("nav", index))
+                .relative()
+                .h(px(NAV_BUTTON_HEIGHT))
+                .px(px(8.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .flex()
+                .items_center()
+                .hover(move |s| s.bg(hover))
+                .child(div().w(px(20.0)).flex().items_center().justify_center().child(icon(section.icon, 16.0, p.accent_icon)))
+                .child(div().flex_1().ml(px(7.0)).whitespace_nowrap().text_color(hsla(p.text_secondary)).child(section.label))
+                .when(is_menu, |d| d.child(div().ml(px(5.0)).opacity(0.7).child(icon(i::CHEVRON_RIGHT, 14.0, p.accent_icon))));
+            match section.action {
+                NavAction::Command(run) => {
+                    button = button.on_click(cx.listener(move |v, _, window, cx| {
+                        v.flyout = None;
+                        run(window, cx);
+                        cx.notify();
+                    }));
+                }
+                NavAction::Menu(_) => {
+                    button = button.on_click(cx.listener(move |v, _, _, cx| {
+                        if v.flyout.as_ref().is_some_and(|(i, _)| *i == index) {
+                            v.flyout = None;
+                            cx.notify();
+                        } else {
+                            v.open_flyout(index, cx);
+                        }
+                    }));
+                }
+            }
+            let mut wrapper = div().relative().child(button);
+            if let Some((open_index, menu)) = &self.flyout {
+                if *open_index == index {
+                    // `PlacementMode.RightEdgeAlignedTop`: the menu's top-left at the button's top-right.
+                    wrapper = wrapper.child(
+                        div().absolute().top_0().right_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)),
+                    );
+                }
+            }
+            panel = panel.child(wrapper);
+        }
+        div()
+            .id("navigation")
+            .flex_none()
+            .min_w(px(NAV_MIN_WIDTH))
+            .h_full()
+            .bg(hsla(p.background_toolbar))
+            .border_r_1()
+            .border_color(hsla(p.border))
+            .overflow_y_scroll()
+            .text_size(px(13.0))
+            .child(panel)
+    }
+
+    /// `Border.hotkey-panel`: the configured hotkeys, shown until there are tasks.
+    fn hotkey_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Theme::get(cx).palette.clone();
+        let state = AppState::get(cx);
+        // The hotkey column is as wide as the widest hotkey (`SharedSizeGroup="HotkeyTipHotkey"`), at least 155px.
+        let font = gpui::Font { family: monospace_font().into(), weight: FontWeight::SEMIBOLD, ..gpui::font(monospace_font()) };
+        let hotkey_width = state
+            .hotkeys
+            .hotkeys
+            .iter()
+            .filter(|h| h.hotkey_info.is_valid())
+            .map(|h| {
+                let text = SharedString::from(h.hotkey_info.display());
+                let run = gpui::TextRun { len: text.len(), font: font.clone(), color: hsla(p.text), background_color: None, underline: None, strikethrough: None };
+                f32::from(window.text_system().shape_line(text, px(13.0), &[run], None).width).ceil()
+            })
+            .fold(155.0f32, f32::max);
+        let mut rows = div().flex().flex_col();
+        for h in state.hotkeys.hotkeys.iter().filter(|h| h.hotkey_info.is_valid()) {
+            let registered = crate::hotkeys::is_registered(&h.hotkey_info, cx);
+            rows = rows.child(
+                div()
+                    .border_t_1()
+                    .border_color(hsla(p.border))
+                    .px(px(6.0))
+                    .py(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        // An IconPresenter with FontSize 17 measures 18px high, which sets the row height.
+                        div()
+                            .w(px(24.0))
+                            .h(px(18.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(if registered { i::CIRCLE_CHECK } else { i::CIRCLE_X }, 17.0, if registered { p.accent_icon } else { sharex_theme::Rgba8::rgb(0xC65F5F) })),
+                    )
+                    .child(
+                        div()
+                            .w(px(hotkey_width))
+                            .font_family(monospace_font())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hsla(p.text_secondary))
+                            .child(h.hotkey_info.display()),
+                    )
+                    .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(p.text_secondary)).child(h.task_settings.display_name())),
+            );
+        }
+        div().size_full().p(px(28.0)).flex().items_center().justify_center().child(
+            div()
+                .w_full()
+                .max_w(px(530.0))
+                .max_h(px(430.0))
+                .bg(hsla(p.background_panel))
+                .border_1()
+                .border_color(hsla(p.border))
+                .rounded(px(8.0))
+                .p(px(18.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .h(px(26.0))
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .gap(px(9.0))
+                        .child(icon(i::KEYBOARD, 22.0, p.accent_icon))
+                        .child(div().text_size(px(19.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(tr(m::MainWindow_ShareXHotkeys))),
+                )
+                .child(div().mx(px(8.0)).mb(px(8.0)).h(px(18.0)).flex().justify_center().text_color(hsla(p.text_secondary)).child(tr(m::MainWindow_HotkeyHint)))
+                .child(rows),
+        )
+    }
+
+    /// The thumbnail view (`TaskViewMode.ThumbnailView`): cards with the title above the image.
+    fn thumbnails(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Theme::get(cx).palette.clone();
+        let state = AppState::get(cx);
+        let size = state.config.thumbnail_size;
+        let (w, h) = (size.width.max(50) as u32, size.height.max(50) as u32);
+        let mut tasks = state.tasks.clone();
+        if !state.config.show_most_recent_task_first {
+            tasks.reverse();
+        }
+        let show_title = state.config.show_thumbnail_title;
+        let mut grid = div().flex().flex_wrap().p(px(6.0));
+        for task in tasks {
+            let thumb = self.thumbnail(&task, w, h);
+            let path = task.file_path.clone();
+            let title = div()
+                .w(px(w as f32))
+                .flex()
+                .justify_center()
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_color(hsla(p.text))
+                .child(task.file_name.clone());
+            let hover_bg = hsla(p.control_background_hover);
+            let hover_border = hsla(p.accent_border);
+            grid = grid.child(
+                div()
+                    .id(("task", task.id as usize))
+                    .m(px(4.0))
+                    .p(px(4.0))
+                    .bg(hsla(p.control_background))
+                    .border_1()
+                    .border_color(hsla(p.border))
+                    .rounded(px(6.0))
+                    .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .when(show_title, |d| d.child(title))
+                    .child(
+                        div()
+                            .w(px(w as f32))
+                            .h(px(h as f32))
+                            .bg(hsla(p.background_panel))
+                            .rounded(px(4.0))
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .children(thumb.map(|t| img(ImageSource::Render(t)))),
+                    )
+                    .on_click(move |e, _, _| {
+                        if e.click_count() == 2 {
+                            if let Some(p) = &path {
+                                crate::tasks::open_path(p);
+                            }
+                        }
+                    }),
+            );
+        }
+        div().id("thumbnails").size_full().overflow_y_scroll().child(grid)
+    }
+}
+
+impl Render for MainWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        let title_bar = self.title_bar(window, cx);
+        let navigation = self.navigation(cx);
+        let content: AnyElement = if AppState::get(cx).tasks.is_empty() {
+            self.hotkey_panel(window, cx).into_any_element()
+        } else {
+            self.thumbnails(cx).into_any_element()
+        };
+        let entity = cx.entity();
+        div()
+            .id("main-window")
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .line_height(gpui::relative(theme.line_height))
+            .text_color(hsla(p.text))
+            .bg(hsla(p.background_main))
+            .border_1()
+            .border_color(hsla(p.border))
+            .child(div().h(px(1.0)).flex_none().bg(hsla(p.border)))
+            .child(title_bar)
+            .child(div().flex_1().flex().min_h_0().child(navigation).child(div().flex_1().min_w_0().relative().child(content)))
+            .when(self.flyout.is_some(), |d| {
+                d.child(dismiss_layer(move |_, cx| {
+                    entity.update(cx, |v, cx| {
+                        v.flyout = None;
+                        cx.notify();
+                    })
+                }))
+            })
+            .children(self.message.clone().map(|text| {
+                div().absolute().bottom(px(20.0)).left_0().right_0().flex().justify_center().child(
+                    div()
+                        .bg(hsla(p.background_popup))
+                        .border_1()
+                        .border_color(hsla(p.border))
+                        .rounded(px(8.0))
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .child(text),
+                )
+            }))
+    }
+}
+
+/// `ShareX.FontFamily.Monospace`.
+fn monospace_font() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "Cascadia Mono"
+    } else if cfg!(target_os = "macos") {
+        "Menlo"
+    } else {
+        "DejaVu Sans Mono"
+    }
+}
+
+/// The ShareX icon (`ShareX.HelpersLib/Resources/ShareX_Icon.ico`) at `size` pixels.
+pub fn app_icon(size: u32) -> Option<Arc<RenderImage>> {
+    static ICO: &[u8] = include_bytes!("../../../ShareX.HelpersLib/Resources/ShareX_Icon.ico");
+    let image = image::load_from_memory_with_format(ICO, image::ImageFormat::Ico).ok()?.into_rgba8();
+    let resized = image::imageops::resize(&image, size, size, image::imageops::FilterType::Lanczos3);
+    Some(sharex_editor::surface::render_image(&resized, 0, 0, size, size))
+}
