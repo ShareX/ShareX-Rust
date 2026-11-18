@@ -1,0 +1,268 @@
+//! Editor commands that change the image or move annotations between documents: the annotation
+//! clipboard, inserted images, Clone, Cut out and canvas resizing.
+
+use super::{Changes, Editor};
+use crate::geometry::{Point, Rect};
+use crate::model::*;
+use image::{Rgba, RgbaImage};
+use sharex_theme::Rgba8;
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
+
+/// Offset of pasted and duplicated annotations (`OffsetClonedAnnotation`).
+pub const PASTE_OFFSET: f32 = 20.0;
+
+/// The annotation clipboard, shared by every editor of the process (`EditorView._clipboardAnnotation`).
+static CLIPBOARD: Mutex<Option<Annotation>> = Mutex::new(None);
+
+/// Whether an annotation was copied or cut.
+pub fn has_clipboard_annotation() -> bool {
+    CLIPBOARD.lock().map(|c| c.is_some()).unwrap_or(false)
+}
+
+/// Drags shorter than this in both directions do not pick a Cut out direction yet.
+const CUT_OUT_DIRECTION_THRESHOLD: f32 = 15.0;
+/// The square shown at the start point before a direction is picked.
+const CUT_OUT_PREVIEW_SIZE: f32 = 30.0;
+
+/// The Cut out overlay for a drag from `origin` to `p`: a full-height strip for a vertical cut (dragged
+/// mostly sideways), a full-width strip for a horizontal one, and a small square until the drag passes the
+/// threshold. The direction is kept once picked until the drag direction changes.
+pub fn cut_out_rect(origin: Point, p: Point, vertical: Option<bool>, image: Rect) -> (Rect, Option<bool>) {
+    let dx = (p.x - origin.x).abs();
+    let dy = (p.y - origin.y).abs();
+    if dx < CUT_OUT_DIRECTION_THRESHOLD && dy < CUT_OUT_DIRECTION_THRESHOLD {
+        let half = CUT_OUT_PREVIEW_SIZE / 2.0;
+        return (Rect::from_xywh(origin.x - half, origin.y - half, CUT_OUT_PREVIEW_SIZE, CUT_OUT_PREVIEW_SIZE), None);
+    }
+    let _ = vertical;
+    let vertical = dx > dy;
+    let rect = if vertical {
+        Rect::new(origin.x.min(p.x), image.top, origin.x.max(p.x), image.bottom)
+    } else {
+        Rect::new(image.left, origin.y.min(p.y), image.right, origin.y.max(p.y))
+    };
+    (rect, Some(vertical))
+}
+
+impl Editor {
+    // ----- annotation clipboard -----
+
+    /// Copies the selected annotation to the annotation clipboard.
+    pub fn copy_selected(&mut self) -> bool {
+        let Some(a) = self.selected().cloned() else { return false };
+        if let Ok(mut c) = CLIPBOARD.lock() {
+            *c = Some(a);
+        }
+        true
+    }
+
+    /// Copies the selected annotation and deletes it (one undo step).
+    pub fn cut_selected(&mut self) -> Changes {
+        if !self.copy_selected() {
+            return Changes::NONE;
+        }
+        self.delete_selected()
+    }
+
+    /// Pastes the clipboard annotation 20px off its original position and selects it.
+    pub fn paste_annotation(&mut self) -> Changes {
+        let Some(mut a) = CLIPBOARD.lock().ok().and_then(|c| c.clone()) else { return Changes::NONE };
+        a.id = Uuid::new_v4();
+        a.move_by(PASTE_OFFSET, PASTE_OFFSET);
+        self.add_annotation(a)
+    }
+
+    /// Adds an annotation as one undo step and selects it.
+    pub fn add_annotation(&mut self, a: Annotation) -> Changes {
+        let before = self.snapshot();
+        self.selected = Some(a.id);
+        self.document.annotations.push(a);
+        self.push_undo(before);
+        Changes::SELECTION
+    }
+
+    // ----- images -----
+
+    /// Inserts `image` as an annotation of `tool` (Image, Clone, Emoji, Cursor) with its top-left at
+    /// `top_left`, at its own size, and selects it (`InsertImageAnnotationCore`). Inserting an image switches
+    /// to the Select tool, cloning keeps the Clone tool.
+    pub fn insert_image(&mut self, image: RgbaImage, top_left: Point, tool: EditorTool, path: Option<String>) -> Changes {
+        let (w, h) = (image.width() as f32, image.height() as f32);
+        let mut a = Annotation::new(tool, Kind::Image { image: SharedImage::new(image), path }, top_left);
+        a.end = Point::new(top_left.x + w, top_left.y + h);
+        a.stroke_width = 0.0;
+        a.stroke_color = Rgba8::TRANSPARENT;
+        if tool == EditorTool::Image {
+            self.cancel_interaction();
+            self.tool = EditorTool::Select;
+        }
+        self.add_annotation(a)
+    }
+
+    /// Copies `rect` of the image (not the annotations) into a Clone annotation at the same place
+    /// (`CloneRegion`).
+    pub fn clone_region(&mut self, rect: Rect) -> Changes {
+        let image = &self.document.image;
+        let left = rect.left.max(0.0).floor();
+        let top = rect.top.max(0.0).floor();
+        let right = rect.right.min(image.width() as f32).ceil();
+        let bottom = rect.bottom.min(image.height() as f32).ceil();
+        if right <= left || bottom <= top {
+            return Changes::CONTENT;
+        }
+        let region = image::imageops::crop_imm(&**image, left as u32, top as u32, (right - left) as u32, (bottom - top) as u32).to_image();
+        self.insert_image(region, Point::new(left, top), EditorTool::Clone, None)
+    }
+
+    /// Adds `left`, `top`, `right` and `bottom` pixels around the image, filled with `color`, moving the
+    /// annotations with the image (`EditorCore.ResizeCanvas`). Negative values crop.
+    pub fn resize_canvas(&mut self, left: i64, top: i64, right: i64, bottom: i64, color: Rgba8) -> Changes {
+        let image = &self.document.image;
+        let new_w = image.width() as i64 + left + right;
+        let new_h = image.height() as i64 + top + bottom;
+        if new_w <= 0 || new_h <= 0 || (left, top, right, bottom) == (0, 0, 0, 0) {
+            return Changes::NONE;
+        }
+        let mut out = RgbaImage::from_pixel(new_w as u32, new_h as u32, Rgba([color.r, color.g, color.b, color.a]));
+        image::imageops::replace(&mut out, &**image, left, top);
+        let before = self.snapshot();
+        self.document.image = Arc::new(out);
+        let (dx, dy) = (left as f32, top as f32);
+        for a in &mut self.document.annotations {
+            a.transform_points(|p| Point::new(p.x + dx, p.y + dy));
+        }
+        self.pending_crop = None;
+        self.push_undo(before);
+        Changes::ALL
+    }
+
+    /// Removes the columns (`vertical`) or rows from `start` to `end` and joins the remaining parts;
+    /// annotations inside the strip are removed and the ones after it move back (`EditorCore.CutOut`).
+    pub fn cut_out(&mut self, start: i64, end: i64, vertical: bool) -> Changes {
+        let (start, end) = if start > end { (end, start) } else { (start, end) };
+        let image = self.document.image.clone();
+        let length = if vertical { image.width() } else { image.height() } as i64;
+        if start < 0 || end > length || start >= end || end - start >= length {
+            return Changes::CONTENT;
+        }
+        let cut = end - start;
+        let (w, h) = (image.width() as i64, image.height() as i64);
+        let mut out = if vertical { RgbaImage::new((w - cut) as u32, h as u32) } else { RgbaImage::new(w as u32, (h - cut) as u32) };
+        if vertical {
+            let left = image::imageops::crop_imm(&*image, 0, 0, start as u32, h as u32).to_image();
+            let right = image::imageops::crop_imm(&*image, end as u32, 0, (w - end) as u32, h as u32).to_image();
+            image::imageops::replace(&mut out, &left, 0, 0);
+            image::imageops::replace(&mut out, &right, start, 0);
+        } else {
+            let upper = image::imageops::crop_imm(&*image, 0, 0, w as u32, start as u32).to_image();
+            let lower = image::imageops::crop_imm(&*image, 0, end as u32, w as u32, (h - end) as u32).to_image();
+            image::imageops::replace(&mut out, &upper, 0, 0);
+            image::imageops::replace(&mut out, &lower, 0, start);
+        }
+
+        let before = self.snapshot();
+        let (s, e) = (start as f32, end as f32);
+        let bounds: Vec<Rect> = self.document.annotations.iter().map(|a| self.bounds_of(a)).collect();
+        let mut kept = Vec::with_capacity(bounds.len());
+        for (mut a, b) in std::mem::take(&mut self.document.annotations).into_iter().zip(bounds) {
+            if adjust_for_cut_out(&mut a, b, s, e, vertical) {
+                kept.push(a);
+            }
+        }
+        self.document.annotations = kept;
+        self.document.image = Arc::new(out);
+        if self.selected.is_some_and(|id| self.document.find(id).is_none()) {
+            self.selected = None;
+        }
+        self.push_undo(before);
+        Changes::ALL
+    }
+}
+
+/// `CutOutAnnotation.AdjustAnnotation`: false when the annotation lies inside the removed strip.
+fn adjust_for_cut_out(a: &mut Annotation, bounds: Rect, start: f32, end: f32, vertical: bool) -> bool {
+    let (leading, trailing) = if vertical { (bounds.left, bounds.right) } else { (bounds.top, bounds.bottom) };
+    if leading >= start && trailing <= end {
+        return false;
+    }
+    let after = leading >= end;
+    if !(after || trailing > end) {
+        return true;
+    }
+    let cut = end - start;
+    let get = |p: Point| if vertical { p.x } else { p.y };
+    let set = |p: Point, v: f32| if vertical { Point::new(v, p.y) } else { Point::new(p.x, v) };
+    let shift_endpoint = |p: Point| {
+        let mut v = get(p);
+        if !after && v > start && v < end {
+            v = start;
+        }
+        set(p, v - cut)
+    };
+    a.start = shift_endpoint(a.start);
+    a.end = shift_endpoint(a.end);
+    a.transform_extra_points(|p| {
+        let v = get(p);
+        let v = if v >= end {
+            v - cut
+        } else if v > start {
+            start
+        } else {
+            v
+        };
+        set(p, v)
+    });
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::options::EditorOptions;
+
+    fn editor(w: u32, h: u32) -> Editor {
+        let mut img = RgbaImage::new(w, h);
+        for (x, _, p) in img.enumerate_pixels_mut() {
+            *p = Rgba([x as u8, 0, 0, 255]);
+        }
+        Editor::new(img, EditorOptions::default())
+    }
+
+    #[test]
+    fn cut_out_joins_columns_and_moves_annotations() {
+        let mut e = editor(100, 50);
+        let mut a = Annotation::new(EditorTool::Rectangle, Kind::Rectangle { corner_radius: 0.0, border_style: BorderStyle::Solid }, Point::new(60.0, 10.0));
+        a.end = Point::new(80.0, 20.0);
+        e.document.annotations.push(a);
+        e.cut_out(20, 40, true);
+        assert_eq!(e.document.width(), 80);
+        assert_eq!(e.document.image.get_pixel(20, 0)[0], 40);
+        assert_eq!(e.document.annotations[0].start.x, 40.0);
+        e.undo();
+        assert_eq!(e.document.width(), 100);
+    }
+
+    #[test]
+    fn resize_canvas_translates() {
+        let mut e = editor(10, 10);
+        let a = Annotation::new(EditorTool::Step, Kind::Highlight, Point::new(1.0, 1.0));
+        e.document.annotations.push(a);
+        e.resize_canvas(5, 6, 0, 0, Rgba8::TRANSPARENT);
+        assert_eq!((e.document.width(), e.document.height()), (15, 16));
+        assert_eq!(e.document.annotations[0].start, Point::new(6.0, 7.0));
+    }
+
+    #[test]
+    fn copy_paste_offsets() {
+        let mut e = editor(10, 10);
+        let a = Annotation::new(EditorTool::Rectangle, Kind::Highlight, Point::new(1.0, 1.0));
+        let id = a.id;
+        e.document.annotations.push(a);
+        e.select(Some(id));
+        assert!(e.copy_selected());
+        e.paste_annotation();
+        assert_eq!(e.document.annotations.len(), 2);
+        assert_eq!(e.selected().unwrap().start, Point::new(21.0, 21.0));
+    }
+}

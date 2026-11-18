@@ -2,11 +2,44 @@
 
 use crate::geometry::{distance_to_segment, sample_quadratic, Point, Rect};
 use sharex_theme::Rgba8;
+use std::sync::Arc;
 use uuid::Uuid;
 
+/// An image owned by an annotation (inserted images, clones, emoji, cursors). Shared between undo snapshots;
+/// two values are equal when they are the same image.
+#[derive(Clone)]
+pub struct SharedImage(pub Arc<image::RgbaImage>);
+
+impl SharedImage {
+    pub fn new(image: image::RgbaImage) -> Self {
+        Self(Arc::new(image))
+    }
+
+    pub fn width(&self) -> u32 {
+        self.0.width()
+    }
+
+    pub fn height(&self) -> u32 {
+        self.0.height()
+    }
+}
+
+impl PartialEq for SharedImage {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for SharedImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SharedImage({}x{})", self.0.width(), self.0.height())
+    }
+}
+
 /// The editor tools, in the order of `EditorTool.cs`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum EditorTool {
+    #[default]
     Select,
     Rectangle,
     Ellipse,
@@ -136,6 +169,73 @@ impl StepType {
     }
 }
 
+/// The cursor images of the Cursor tool (`CursorType.cs`), named after the Windows cursors.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CursorType {
+    AppStarting,
+    Arrow,
+    Cross,
+    #[default]
+    Default,
+    Hand,
+    Help,
+    HSplit,
+    IBeam,
+    No,
+    NoMove2D,
+    NoMoveHoriz,
+    NoMoveVert,
+    PanEast,
+    PanNE,
+    PanNorth,
+    PanNW,
+    PanSE,
+    PanSouth,
+    PanSW,
+    PanWest,
+    SizeAll,
+    SizeNESW,
+    SizeNS,
+    SizeNWSE,
+    SizeWE,
+    UpArrow,
+    VSplit,
+    WaitCursor,
+}
+
+impl CursorType {
+    pub const ALL: [CursorType; 28] = [
+        CursorType::AppStarting,
+        CursorType::Arrow,
+        CursorType::Cross,
+        CursorType::Default,
+        CursorType::Hand,
+        CursorType::Help,
+        CursorType::HSplit,
+        CursorType::IBeam,
+        CursorType::No,
+        CursorType::NoMove2D,
+        CursorType::NoMoveHoriz,
+        CursorType::NoMoveVert,
+        CursorType::PanEast,
+        CursorType::PanNE,
+        CursorType::PanNorth,
+        CursorType::PanNW,
+        CursorType::PanSE,
+        CursorType::PanSouth,
+        CursorType::PanSW,
+        CursorType::PanWest,
+        CursorType::SizeAll,
+        CursorType::SizeNESW,
+        CursorType::SizeNS,
+        CursorType::SizeNWSE,
+        CursorType::SizeWE,
+        CursorType::UpArrow,
+        CursorType::VSplit,
+        CursorType::WaitCursor,
+    ];
+}
+
 fn alphabetic(value: i32) -> String {
     let mut out = Vec::new();
     let mut current = value;
@@ -234,6 +334,9 @@ pub enum Kind {
     SmartEraser,
     Step { number: i32, step_type: StepType, text: TextStyle, tail: Option<Point>, tail_enabled: bool },
     Text { text: String, style: TextStyle },
+    /// A bitmap stretched over the annotation's rectangle: the Image, Clone, Emoji and Cursor tools
+    /// (`ImageAnnotation` and its subclasses); `path` is the source file, if any.
+    Image { image: SharedImage, path: Option<String> },
 }
 
 /// One annotation drawn on the image. Coordinates are image pixels.
@@ -391,10 +494,31 @@ impl Annotation {
         }
     }
 
+    /// The text formatting of text, step and speech balloon annotations.
+    pub fn text_style(&self) -> Option<&TextStyle> {
+        match &self.kind {
+            Kind::Text { style, .. } | Kind::Step { text: style, .. } => Some(style),
+            _ => None,
+        }
+    }
+
+    pub fn text_style_mut(&mut self) -> Option<&mut TextStyle> {
+        match &mut self.kind {
+            Kind::Text { style, .. } | Kind::Step { text: style, .. } => Some(style),
+            _ => None,
+        }
+    }
+
     /// Applies `f` to every point (used for crop, rotate and resize of the image).
     pub fn transform_points(&mut self, f: impl Fn(Point) -> Point) {
         self.start = f(self.start);
         self.end = f(self.end);
+        self.transform_extra_points(f);
+    }
+
+    /// Applies `f` to the points besides start and end: freehand points, curve anchors, tails
+    /// (`TransformAdditionalPoints`).
+    pub fn transform_extra_points(&mut self, f: impl Fn(Point) -> Point) {
         match &mut self.kind {
             Kind::Freehand { points, .. } => points.iter_mut().for_each(|p| *p = f(*p)),
             Kind::Line { curve, .. } | Kind::Arrow { curve, .. } => curve.point = f(curve.point),

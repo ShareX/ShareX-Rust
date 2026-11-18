@@ -2,6 +2,7 @@
 //! ShareX controls (`ShareX.Avalonia/Theming/ControlStyles.axaml`).
 
 pub mod controls;
+pub mod dialog;
 pub mod icon;
 pub mod menu;
 pub mod tooltip;

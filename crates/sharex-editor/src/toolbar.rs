@@ -220,7 +220,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
     }
     if vis.font_family {
         // `FontFamilyPickerDropdown`: the family name in its own font, 12px; MinWidth 180, MaxWidth 240.
-        let family = o.text_font_family.clone();
+        let family = o.text_style_for(tool).font_family;
         row = row.child(
             DropdownButton::new(
                 "font-family",
@@ -238,7 +238,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
         );
     }
     if vis.text_alignment {
-        let align = o.text_horizontal_alignment;
+        let align = o.text_style_for(tool).alignment;
         let icon_key = alignment_icon(align);
         let mut wrapper = div().relative().child(
             DropdownButton::new("text-align", div().mr(px(8.0)).child(icon(icon_key, 18.0, p.text)))
@@ -257,9 +257,10 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                         .justify_center()
                         .child(icon(alignment_icon(option), 18.0, if option == align { p.accent_foreground } else { p.text }))
                         .on_click(cx.listener(move |host: &mut H, _, window, cx| {
-                            host.editor_mut().options.text_horizontal_alignment = option;
+                            let tool = effective_tool(host.editor());
+                            host.editor_mut().options.update_text_style_for(tool, |s| s.alignment = option);
                             let mut changes = host.editor_mut().modify_selected(|a| {
-                                if let Kind::Text { style, .. } = &mut a.kind {
+                                if let Some(style) = a.text_style_mut() {
                                     style.alignment = option;
                                 }
                             });
@@ -283,10 +284,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
         row = row.child(arrow_style_dropdown(style, popup == Some(Popup::ArrowStyle), &p, cx));
     }
     if vis.font_size {
-        let size = match tool {
-            EditorTool::Step => o.step_font_size,
-            _ => o.text_font_size,
-        };
+        let size = o.text_style_for(tool).font_size;
         let mut wrapper = div().relative().child(
             DropdownButton::new("font-size", div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).mr(px(6.0)).child(format!("{size} pt")))
                 .min_width(70.0)
@@ -308,14 +306,11 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                         .on_click(cx.listener(move |host: &mut H, _, window, cx| {
                             let tool = effective_tool(host.editor());
                             let e = host.editor_mut();
-                            match tool {
-                                EditorTool::Step => e.options.step_font_size = option,
-                                _ => e.options.text_font_size = option,
-                            }
-                            let mut changes = e.modify_selected(|a| match &mut a.kind {
-                                Kind::Text { style, .. } => style.font_size = option,
-                                Kind::Step { text, .. } => text.font_size = option,
-                                _ => {}
+                            e.options.update_text_style_for(tool, |s| s.font_size = option);
+                            let mut changes = e.modify_selected(|a| {
+                                if let Some(style) = a.text_style_mut() {
+                                    style.font_size = option;
+                                }
                             });
                             changes |= Changes::SELECTION;
                             host.set_popup(None, cx);
@@ -328,10 +323,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
         row = row.child(wrapper);
     }
     if vis.text_style {
-        let bold = match tool {
-            EditorTool::Step => o.step_text_bold,
-            _ => o.text_bold,
-        };
+        let bold = o.text_style_for(tool).bold;
         row = row.child(
             IconButton::new("text-bold", sharex_icons::app::BOLD)
                 .active(bold)
@@ -339,25 +331,29 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                 .on_click(cx.listener(move |host: &mut H, _, window, cx| {
                     let tool = effective_tool(host.editor());
                     let e = host.editor_mut();
-                    match tool {
-                        EditorTool::Step => e.options.step_text_bold = !e.options.step_text_bold,
-                        _ => e.options.text_bold = !e.options.text_bold,
-                    }
-                    host.apply(Changes::SELECTION, window, cx);
+                    e.options.update_text_style_for(tool, |s| s.bold = !bold);
+                    let mut changes = e.modify_selected(|a| {
+                        if let Some(style) = a.text_style_mut() {
+                            style.bold = !bold;
+                        }
+                    });
+                    changes |= Changes::SELECTION;
+                    host.apply(changes, window, cx);
                 })),
         );
     }
     if vis.text_style && tool != EditorTool::Step {
-        let italic = o.text_italic;
+        let italic = o.text_style_for(tool).italic;
         row = row.child(
             IconButton::new("text-italic", sharex_icons::app::ITALIC)
                 .active(italic)
                 .tooltip(tr(s::AnnotationToolbar_Toggleitalic))
                 .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                    let tool = effective_tool(host.editor());
                     let e = host.editor_mut();
-                    e.options.text_italic = !italic;
+                    e.options.update_text_style_for(tool, |s| s.italic = !italic);
                     let mut changes = e.modify_selected(|a| {
-                        if let Kind::Text { style, .. } = &mut a.kind {
+                        if let Some(style) = a.text_style_mut() {
                             style.italic = !italic;
                         }
                     });

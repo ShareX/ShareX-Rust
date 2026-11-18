@@ -5,6 +5,7 @@ pub mod surface;
 pub mod toolbar;
 pub mod tools;
 pub mod view;
+mod overlays;
 
 pub use view::{EditorConfig, EditorView};
 

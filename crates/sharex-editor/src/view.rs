@@ -58,12 +58,37 @@ pub struct EditorView {
     popup: Option<Popup>,
     pointer_down: bool,
     panning: Option<(Point<Pixels>, Point<f32>)>,
-    toolbars_hidden: bool,
-    notification: Option<SharedString>,
+    pub(crate) toolbars_hidden: bool,
+    pub(crate) notification: Option<Notification>,
+    pub(crate) notification_hovered: bool,
+    /// Where the context menu is open, in window coordinates.
+    pub(crate) context_menu: Option<Point<Pixels>>,
+    pub(crate) modal: Option<Modal>,
     /// Content placement from the last layout, used to map pointer positions.
     placement: Placement,
     /// The text box over a text annotation being edited.
     text_input: Option<TextInput>,
+}
+
+/// A toast above the bottom toolbar (`EditorNotificationHost`).
+pub(crate) struct Notification {
+    pub(crate) icon: Option<&'static str>,
+    pub(crate) text: SharedString,
+    pub(crate) version: u64,
+}
+
+/// A dialog shown over the editor.
+pub(crate) enum Modal {
+    /// Where to put an inserted image (`InsertImageDialogView`).
+    InsertImage { image: image::RgbaImage, path: Option<String> },
+}
+
+/// Where an inserted image goes (`InsertImagePlacement`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InsertPlacement {
+    Center,
+    CanvasExpandDown,
+    CanvasExpandRight,
 }
 
 struct TextInput {
@@ -118,6 +143,9 @@ impl EditorView {
             panning: None,
             toolbars_hidden: false,
             notification: None,
+            notification_hovered: false,
+            context_menu: None,
+            modal: None,
             placement: Placement::default(),
             text_input: None,
         }
@@ -231,16 +259,27 @@ impl EditorView {
                     self.editor.pending_crop = None;
                     Changes::CONTENT
                 } else if self.editor.options.right_click_deletes_shape {
+                    // Shapes of other tools are ignored, like empty space.
                     let p = self.placement.to_image(e.position);
                     match self.editor.hit_test(p, Some(self.editor.tool)) {
                         Some(id) => {
                             self.editor.select(Some(id));
                             self.editor.delete_selected()
                         }
-                        None => Changes::NONE,
+                        None => {
+                            self.open_context_menu(e.position, cx);
+                            Changes::NONE
+                        }
                     }
                 } else {
-                    Changes::NONE
+                    // Selects the shape under the pointer, then opens the context menu.
+                    let p = self.placement.to_image(e.position);
+                    let changes = match self.editor.hit_test(p, None) {
+                        Some(id) => self.editor.select(Some(id)),
+                        None => Changes::NONE,
+                    };
+                    self.open_context_menu(e.position, cx);
+                    changes
                 };
                 self.apply(changes, window, cx);
             }
@@ -314,8 +353,16 @@ impl EditorView {
         if e.button == MouseButton::Left && self.pointer_down {
             self.pointer_down = false;
             let p = self.placement.to_image(e.position);
+            let tool = self.editor.tool;
             let changes = self.editor.release(p, modifiers(&e.modifiers));
             self.apply(changes | Changes::SELECTION, window, cx);
+            if changes.image {
+                match tool {
+                    EditorTool::Crop => self.notify_size(sharex_icons::image_editor::CROP, tr(s::MainViewModel_ImageCropped), cx),
+                    EditorTool::CutOut => self.notify_size(sharex_icons::image_editor::CUT_OUT, tr(s::MainViewModel_ImageCutOut), cx),
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -363,6 +410,19 @@ impl EditorView {
                 self.copy_to_clipboard(cx);
                 Changes::NONE
             }
+            (true, true, "c") => {
+                self.copy_annotation();
+                Changes::NONE
+            }
+            (true, false, "x") => self.editor.cut_selected(),
+            (true, false, "v") => {
+                self.paste(window, cx);
+                Changes::NONE
+            }
+            (true, true, "f") => {
+                self.flatten_image(window, cx);
+                Changes::NONE
+            }
             (true, false, "s") => {
                 self.save(false, window, cx);
                 Changes::NONE
@@ -392,7 +452,20 @@ impl EditorView {
                 self.step_zoom(false, None, cx);
                 Changes::NONE
             }
-            (false, false, "enter") => self.editor.confirm_crop(),
+            (false, false, "enter") => {
+                let changes = self.editor.confirm_crop();
+                if changes.image {
+                    self.apply(changes, window, cx);
+                    self.notify_size(sharex_icons::image_editor::CROP, tr(s::MainViewModel_ImageCropped), cx);
+                }
+                changes
+            }
+            (false, false, "escape") if self.modal.is_some() || self.context_menu.is_some() => {
+                self.modal = None;
+                self.context_menu = None;
+                cx.notify();
+                Changes::NONE
+            }
             (false, false, "escape") => {
                 let (handled, changes) = self.editor.escape();
                 if !handled && self.popup.is_none() {
@@ -413,10 +486,10 @@ impl EditorView {
             }
             (false, false, _) => {
                 let name = if key.starts_with("numpad") { format!("NumPad{}", &key[6..]) } else { key.to_uppercase() };
-                match tools::tool_for_hotkey(&name).and_then(|d| d.item.tool()) {
-                    Some(t) => self.editor.set_tool(t),
-                    None => Changes::NONE,
+                if let Some(t) = tools::tool_for_hotkey(&name).and_then(|d| d.item.tool()) {
+                    self.activate_tool(t, window, cx);
                 }
+                Changes::NONE
             }
             _ => Changes::NONE,
         };
@@ -430,22 +503,175 @@ impl EditorView {
         match arboard::Clipboard::new().and_then(|mut c| {
             c.set_image(arboard::ImageData { width: image.width() as usize, height: image.height() as usize, bytes: image.into_raw().into() })
         }) {
-            Ok(()) => self.notify(tr(s::EditorView_CopyimagetoclipboardCtrlC), cx),
+            Ok(()) => {
+                if !self.editor.options.auto_close_editor_on_task {
+                    self.notify(Some(sharex_icons::app::CLIPBOARD), tr(s::MainViewModel_ImageCopiedToClipboard), cx);
+                }
+            }
             Err(e) => log::error!("copy failed: {e}"),
         }
     }
 
-    fn notify(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.notification = Some(SharedString::from(text.to_string()));
+    /// Shows a toast for 2.4 seconds, kept open while hovered (`MainViewModel.ShowNotification`).
+    fn notify(&mut self, icon: Option<&'static str>, text: &str, cx: &mut Context<Self>) {
+        if !self.editor.options.show_notifications || text.trim().is_empty() {
+            return;
+        }
+        let version = self.notification.as_ref().map_or(0, |n| n.version) + 1;
+        self.notification = Some(Notification { icon, text: SharedString::from(text.to_string()), version });
         cx.notify();
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+            cx.background_executor().timer(std::time::Duration::from_millis(2400)).await;
+            loop {
+                let hovered = this.update(cx, |v, _| v.notification.as_ref().map(|n| (n.version, v.notification_hovered)));
+                match hovered {
+                    Ok(Some((v, true))) if v == version => cx.background_executor().timer(std::time::Duration::from_millis(50)).await,
+                    _ => break,
+                }
+            }
             let _ = this.update(cx, |v, cx| {
-                v.notification = None;
-                cx.notify();
+                if v.notification.as_ref().is_some_and(|n| n.version == version) {
+                    v.notification = None;
+                    cx.notify();
+                }
             });
         })
         .detach();
+    }
+
+    fn notify_size(&mut self, icon: &'static str, headline: &str, cx: &mut Context<Self>) {
+        let (w, h) = (self.editor.document.width(), self.editor.document.height());
+        let size = tr(s::MainViewModel_SizeFormat).replace("{0}", &w.to_string()).replace("{1}", &h.to_string());
+        self.notify(Some(icon), &format!("{headline}\n{size}"), cx);
+    }
+
+    pub(crate) fn apply_changes(&mut self, changes: Changes, window: &mut Window, cx: &mut Context<Self>) {
+        ToolbarHost::apply(self, changes, window, cx);
+    }
+
+    /// Opens the context menu at `position` (`EditorView.OpenContextMenu`).
+    fn open_context_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.popup = None;
+        self.context_menu = Some(position);
+        cx.notify();
+    }
+
+    pub fn cut_annotation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let changes = self.editor.cut_selected();
+        self.apply(changes, window, cx);
+    }
+
+    pub fn copy_annotation(&mut self) {
+        self.editor.copy_selected();
+    }
+
+    /// Ctrl+V: image files or an image on the system clipboard first, then a copied annotation
+    /// (`OnPasteRequested`).
+    pub fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Ok(mut clipboard) = arboard::Clipboard::new() {
+            if let Ok(files) = clipboard.get().file_list() {
+                for file in files {
+                    let ext = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                    if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "gif" | "webp" | "ico") {
+                        if let Ok(image) = sharex_imaging::load_image(&file) {
+                            self.insert_external_image(image, Some(file.to_string_lossy().into_owned()), window, cx);
+                            return;
+                        }
+                    }
+                }
+            }
+            if let Ok(data) = clipboard.get_image() {
+                if let Some(image) = image::RgbaImage::from_raw(data.width as u32, data.height as u32, data.bytes.into_owned()) {
+                    self.insert_external_image(image, None, window, cx);
+                    return;
+                }
+            }
+        }
+        let changes = self.editor.paste_annotation();
+        self.apply(changes, window, cx);
+    }
+
+    pub fn flatten_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.document.annotations.is_empty() {
+            return;
+        }
+        let flat = self.flattened();
+        let changes = self.editor.flatten(flat);
+        self.apply(changes, window, cx);
+    }
+
+    /// The Image tool: picks an image file and inserts it (`OnImageInsertionRequested`).
+    pub fn insert_image_from_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(SharedString::from(tr(s::EditorView_SelectImage).to_string())),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await {
+                if let Some(path) = paths.into_iter().next() {
+                    match sharex_imaging::load_image(&path) {
+                        Ok(image) => {
+                            let _ = this.update_in(cx, |v, window, cx| {
+                                v.insert_external_image(image, Some(path.to_string_lossy().into_owned()), window, cx)
+                            });
+                        }
+                        Err(e) => log::warn!("cannot open {}: {e:#}", path.display()),
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Inserts an image from outside (file, clipboard, drop), asking where to put it when
+    /// `ShowInsertImageDialog` is on (`InsertExternalImageAsync`).
+    pub fn insert_external_image(&mut self, image: image::RgbaImage, path: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.options.show_insert_image_dialog && self.config.show_file_menu {
+            self.modal = Some(Modal::InsertImage { image, path });
+            cx.notify();
+        } else {
+            self.insert_image_with(image, path, InsertPlacement::Center, window, cx);
+        }
+    }
+
+    pub(crate) fn insert_image_with(&mut self, image: image::RgbaImage, path: Option<String>, placement: InsertPlacement, window: &mut Window, cx: &mut Context<Self>) {
+        let (cw, ch) = (self.editor.document.width() as i64, self.editor.document.height() as i64);
+        let (w, h) = (image.width() as i64, image.height() as i64);
+        let top_left = match placement {
+            InsertPlacement::Center => {
+                // Centered on the visible part of the canvas.
+                let pl = self.placement;
+                let host_center = point(pl.host.origin.x + pl.host.size.width / 2.0, pl.host.origin.y + pl.host.size.height / 2.0);
+                let c = pl.to_image(host_center);
+                let c = sharex_annotate::Point::new(c.x.clamp(0.0, cw as f32), c.y.clamp(0.0, ch as f32));
+                sharex_annotate::Point::new(c.x - w as f32 / 2.0, c.y - h as f32 / 2.0)
+            }
+            InsertPlacement::CanvasExpandDown => {
+                let changes = self.editor.resize_canvas(0, 0, (w - cw).max(0), h, Rgba8::TRANSPARENT);
+                self.apply(changes, window, cx);
+                sharex_annotate::Point::new(0.0, ch as f32)
+            }
+            InsertPlacement::CanvasExpandRight => {
+                let changes = self.editor.resize_canvas(0, 0, w, (h - ch).max(0), Rgba8::TRANSPARENT);
+                self.apply(changes, window, cx);
+                sharex_annotate::Point::new(cw as f32, 0.0)
+            }
+        };
+        let changes = self.editor.insert_image(image, top_left, EditorTool::Image, path);
+        self.apply(changes, window, cx);
+        self.notify(Some(sharex_icons::image_editor::IMAGE), tr(s::MainViewModel_ImageInserted), cx);
+    }
+
+    /// Files dropped on the editor: the first image is inserted.
+    fn on_drop_paths(&mut self, paths: &gpui::ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        for path in paths.paths() {
+            if let Ok(image) = sharex_imaging::load_image(path) {
+                self.insert_external_image(image, Some(path.to_string_lossy().into_owned()), window, cx);
+                return;
+            }
+        }
     }
 
     pub fn save(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -474,7 +700,13 @@ impl EditorView {
         let image = self.flattened();
         let result = sharex_imaging::save_image(&image, &path);
         match result {
-            Ok(()) => self.notify(&format!("{}", path.display()), cx),
+            Ok(()) => {
+                if !self.editor.options.auto_close_editor_on_task {
+                    let line = tr(s::MainViewModel_FilePathFormat).replace("{0}", &path.display().to_string());
+                    self.notify(Some(sharex_icons::app::SAVE), &format!("{}
+{line}", tr(s::MainViewModel_ImageSavedToFile)), cx);
+                }
+            }
             Err(e) => log::error!("save failed: {e:#}"),
         }
     }
@@ -577,6 +809,7 @@ impl EditorView {
             tiles: self.tiles.iter().map(|t| (t.x, t.y, t.width, t.height, t.image.clone())).collect(),
             layer: self.layer.clone(),
             crop: self.editor.crop_rect(),
+            region: self.editor.region_rect(),
             handles: self.editor.handles().into_iter().map(|(_, p)| p).collect(),
             cursor,
             content: self.content_size(),
@@ -592,6 +825,7 @@ struct CanvasFrame {
     tiles: Vec<(u32, u32, u32, u32, Arc<RenderImage>)>,
     layer: Option<Layer>,
     crop: Option<sharex_annotate::Rect>,
+    region: Option<(EditorTool, sharex_annotate::Rect)>,
     handles: Vec<sharex_annotate::Point>,
     cursor: CursorStyle,
     content: (f32, f32),
@@ -655,6 +889,17 @@ impl CanvasFrame {
             let b = pl.to_window(r.bottom_right());
             let bounds = Bounds::from_corners(a, b);
             window.paint_quad(gpui::quad(bounds, Corners::default(), hsla(Rgba8::argb(0x80000000)), Edges::all(px(2.0)), hsla(Rgba8::WHITE), BorderStyle::Dashed));
+        }
+
+        // Clone overlay: #280078D7 with a 1px DodgerBlue dashed outline; Cut out overlay: #96000000 with a 1px
+        // white dashed outline (`EditorInputController`).
+        if let Some((tool, r)) = self.region {
+            let (bg, border) = match tool {
+                EditorTool::Clone => (Rgba8::argb(0x280078D7), Rgba8::rgb(0x1E90FF)),
+                _ => (Rgba8::argb(0x96000000), Rgba8::WHITE),
+            };
+            let bounds = Bounds::from_corners(pl.to_window(r.top_left()), pl.to_window(r.bottom_right()));
+            window.paint_quad(gpui::quad(bounds, Corners::default(), hsla(bg), Edges::all(px(pl.zoom.max(1.0))), hsla(border), BorderStyle::Dashed));
         }
 
         // Selection handles: white 15px circles with a soft shadow.
@@ -830,6 +1075,25 @@ impl ToolbarHost for EditorView {
         cx.notify();
     }
 
+    /// The Image tool inserts an image instead of becoming active (`MainViewModel.SelectTool`).
+    fn activate_tool(&mut self, tool: EditorTool, window: &mut Window, cx: &mut Context<Self>) {
+        self.popup = None;
+        if tool == EditorTool::Image {
+            let changes = self.editor.select(None);
+            self.apply(changes, window, cx);
+            if self.modal.is_none() {
+                self.insert_image_from_file(window, cx);
+            }
+            return;
+        }
+        // Choosing the active crop or cut out tool again keeps the operation in progress.
+        if self.editor.tool == tool && matches!(tool, EditorTool::Crop | EditorTool::CutOut) {
+            return;
+        }
+        let changes = self.editor.set_tool(tool) | self.editor.select(None);
+        self.apply(changes, window, cx);
+    }
+
     fn file_menu(&self, cx: &mut Context<Self>) -> Vec<MenuEntry> {
         let view = cx.entity();
         let v1 = view.clone();
@@ -919,6 +1183,7 @@ impl Render for EditorView {
             .key_context("ImageEditor")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| this.on_drop_paths(paths, window, cx)))
             .size_full()
             .relative()
             .font_family(theme.font_family)
@@ -945,19 +1210,9 @@ impl Render for EditorView {
                 )
                 .children(bottom.map(|b| div().absolute().bottom_0().left_0().right(px(-1.0)).flex().justify_center().child(b)))
             })
-            .children(self.notification.clone().map(|text| {
-                div().absolute().bottom(px(68.0)).left_0().right_0().flex().justify_center().child(
-                    div()
-                        .bg(hsla(p.background_popup))
-                        .border_1()
-                        .border_color(hsla(p.border))
-                        .rounded(px(8.0))
-                        .px(px(14.0))
-                        .py(px(10.0))
-                        .text_color(hsla(p.text))
-                        .child(text),
-                )
-            }))
+            .children(self.notification_element(&p, cx))
+            .children(self.context_menu_element(cx))
+            .children(self.modal_element(cx))
     }
 }
 

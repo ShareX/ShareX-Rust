@@ -31,12 +31,12 @@ Linux and macOS have a CI build configured but have not been built or tested on 
 | Shadow toggle and shadow options popup (right click) | Partial | Toggle works; options popup not ported |
 | Bottom toolbar (zoom, copy, save, save as, pin, print, upload) | Partial | Pin/print/upload need the main app (disabled in the standalone editor, as in ShareX) |
 | File menu (New, Open, Open recent, New from screenshot, Save, Save as, Exit) | Partial | Open, Save, Save as, Exit work; New, Open recent and New from screenshot missing |
-| Context menu (undo, redo, delete, flatten, cut, copy, paste, duplicate, z-order, toggle toolbars) | Not started | The commands exist (keyboard); the menu is missing |
+| Context menu (undo, redo, delete, flatten, cut, copy, paste, duplicate, z-order, toggle toolbars) | Partial | All entries work, enabled states follow `CanExecute`; not pixel-compared yet |
 | Undo / redo (Ctrl+Z, Ctrl+Y) | Done | Snapshot history, 100 steps |
 | Delete, delete all (Delete, Shift+Delete) | Done | |
 | Duplicate (Ctrl+D), z-order (Home, End, PageUp, PageDown), nudge with arrows | Done | |
-| Copy / paste annotations (Ctrl+Shift+C, Ctrl+V) | Not started | |
-| Paste image from clipboard, drag & drop images | Not started | |
+| Copy / cut / paste annotations (Ctrl+Shift+C, Ctrl+X, Ctrl+V), flatten (Ctrl+Shift+F) | Done | Process-wide annotation clipboard, 20px paste offset |
+| Paste image from clipboard (bitmap or image files), drag & drop images | Done | Goes through the insert image dialog |
 | Selection: click to select, move, 8 resize handles, rotate handle | Done | Handles drawn as in `SelectionResizeNode` |
 | Hover outline (black/white dashes) | Not started | |
 | Rectangle | Done | Pixel-compared with the reference |
@@ -47,8 +47,8 @@ Linux and macOS have a CI build configured but have not been built or tested on 
 | Text (outlined text, editing, fonts) | Partial | Click to create, type, Enter/Esc/click away to commit, double click to edit; rendered as stroked glyph outlines like `OutlinedTextControl` (pixel-compared). Missing: rotation of the edit box, the creation preview rectangle |
 | Speech balloon (tail, auto size) | Not started | |
 | Step (number styles, tail) | Partial | Drawing, numbering and tail handle work; step type picker missing |
-| Image (insert image, insert dialog) | Not started | |
-| Clone | Not started | |
+| Image (insert image, insert dialog: center, expand down, expand right) | Partial | Insert, move, resize, rotate work; replacing the image of an existing annotation (double click) missing |
+| Clone | Done | Copies the image region into a movable image annotation |
 | Emoji (picker dialog) | Not started | |
 | Cursor | Not started | |
 | Highlight | Done | `HighlightAnnotation` per-pixel math |
@@ -57,14 +57,14 @@ Linux and macOS have a CI build configured but have not been built or tested on 
 | Pixelate | Done | Linear downscale + nearest upscale, as Skia |
 | Magnify | Done | |
 | Spotlight (darken, blur, ellipse) | Partial | Strength/blur sliders missing |
-| Crop (drag, Shift square, Enter/double-click confirm, right-click cancel) | Done | Crop adorner handles missing |
-| Cut out | Not started | |
-| Canvas size, auto expand canvas | Not started | |
+| Crop (quick crop on release, or drag, Shift square, Enter/double-click confirm, right-click cancel) | Partial | Crop adorner handles for the non-quick mode missing |
+| Cut out | Done | Direction picked after 15px, strip overlay, annotations shifted or removed |
+| Canvas size, auto expand canvas | Partial | `resize_canvas` exists (used by image insertion); the canvas size panel and auto expand are missing |
 | Background panel (margin, padding, smart padding, corners, shadow, gradients, image) | Not started | |
 | Image effects browser and the ~90 image effects (`Core/ImageEffects`) | Not started | |
 | Toolbar customization dialog | Not started | |
 | Start screen, new image dialog | Not started | |
-| Notifications (toast) | Partial | Shown for copy/save; styling not compared |
+| Notifications (toast with icon, hover keeps it open, click dismisses) | Partial | Copy, save, insert, crop, cut out; open/rotate/flip ones come with those features; not pixel-compared |
 | Exit confirmation | Not started | |
 | Annotation shadows (`DropShadowEffect`) | Done | Blur sigma from Skia's radius conversion |
 | Print, pin to screen, upload from editor | Not started | |

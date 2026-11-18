@@ -1,0 +1,204 @@
+//! The editor's overlays: the toast, the context menu and the dialogs.
+
+use crate::view::{EditorView, InsertPlacement, Modal};
+use gpui::{
+    div, point, px, App, BoxShadow, Context, CursorStyle, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, Window,
+};
+use sharex_l10n::{image_editor as s, tr};
+use sharex_ui::menu::{Menu, MenuEntry, MenuStyle};
+use sharex_ui::{hsla, icon, Theme};
+use sharex_theme::Rgba8;
+
+impl EditorView {
+    /// The toast (`Border.app-toast`): `Background.Popup`, 1px border, radius 8, padding 14,10, shadow
+    /// `0 14 28 -16 #70000000`; an 18px accent icon 10px from the wrapped text, whose first line is in
+    /// `Accent.Text`; 68px above the bottom.
+    pub(crate) fn notification_element(&self, p: &sharex_theme::Palette, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let n = self.notification.as_ref()?;
+        let mut lines = n.text.split('\n');
+        let first = lines.next().unwrap_or_default().to_string();
+        let rest: Vec<String> = lines.map(str::to_string).collect();
+        Some(
+            div()
+                .absolute()
+                .bottom(px(68.0))
+                .left(px(16.0))
+                .right(px(16.0))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("notification")
+                        .cursor(CursorStyle::PointingHand)
+                        .bg(hsla(p.background_popup))
+                        .border_1()
+                        .border_color(hsla(p.border))
+                        .rounded(px(8.0))
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .shadow(vec![BoxShadow {
+                            color: hsla(Rgba8::argb(0x70000000)),
+                            offset: point(px(0.0), px(14.0)),
+                            blur_radius: px(28.0),
+                            spread_radius: px(-16.0),
+                            inset: false,
+                        }])
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .on_hover(cx.listener(|this, hovered: &bool, _, _| this.notification_hovered = *hovered))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.notification = None;
+                                this.notification_hovered = false;
+                                cx.notify();
+                            }),
+                        )
+                        .children(n.icon.map(|k| icon(k, 18.0, p.accent_icon)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .text_color(hsla(p.text))
+                                .child(div().text_color(hsla(p.accent_text)).child(first))
+                                .children(rest.into_iter().map(|l| div().child(l))),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// `EditorContextMenu`.
+    pub(crate) fn context_menu_element(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        use sharex_icons::app as i;
+        let position = self.context_menu?;
+        let view = cx.entity();
+        let has_selection = self.editor.selected().is_some();
+        let has_annotations = !self.editor.document.annotations.is_empty();
+        type Command = fn(&mut EditorView, &mut Window, &mut Context<EditorView>);
+        let item = |icon: &'static str, label: &'static str, gesture: &'static str, f: Command| {
+            let v = view.clone();
+            MenuEntry::item(Some(icon), label, Some(gesture), move |w, cx| v.update(cx, |this, cx| f(this, w, cx)))
+        };
+        let toggle_label = if self.toolbars_hidden { tr(s::MainViewModel_ShowToolbars) } else { tr(s::MainViewModel_HideToolbars) };
+        let entries = vec![
+            item(i::UNDO, tr(s::EditorView_Undo), "Ctrl+Z", |v, w, cx| {
+                let c = v.editor.undo();
+                v.apply_changes(c, w, cx)
+            })
+            .enabled(self.editor.can_undo()),
+            item(i::REDO, tr(s::EditorView_Redo), "Ctrl+Y", |v, w, cx| {
+                let c = v.editor.redo();
+                v.apply_changes(c, w, cx)
+            })
+            .enabled(self.editor.can_redo()),
+            MenuEntry::Separator,
+            item(i::TRASH, tr(s::EditorView_Delete), "Delete", |v, w, cx| {
+                let c = v.editor.delete_selected();
+                v.apply_changes(c, w, cx)
+            })
+            .enabled(has_selection),
+            item(i::CLEAR_ALL, tr(s::EditorView_Deleteall), "Shift+Delete", |v, w, cx| {
+                let c = v.editor.clear_annotations();
+                v.apply_changes(c, w, cx)
+            })
+            .enabled(has_annotations),
+            item(i::LAYERS, tr(s::EditorView_Flatten), "Ctrl+Shift+F", |v, w, cx| v.flatten_image(w, cx)).enabled(has_annotations),
+            MenuEntry::Separator,
+            item(i::SCISSORS, tr(s::EditorView_Cut), "Ctrl+X", |v, w, cx| v.cut_annotation(w, cx)).enabled(has_selection),
+            item(i::CLIPBOARD, tr(s::EditorView_Copy), "Ctrl+Shift+C", |v, _, _| v.copy_annotation()).enabled(has_selection),
+            item(i::CLIPBOARD_PASTE, tr(s::EditorView_Paste), "Ctrl+V", |v, w, cx| v.paste(w, cx)),
+            item(i::DUPLICATE, tr(s::EditorView_Duplicate), "Ctrl+D", |v, w, cx| {
+                let c = v.editor.duplicate_selected();
+                v.apply_changes(c, w, cx)
+            })
+            .enabled(has_selection),
+            MenuEntry::Separator,
+            item(i::BRING_TO_FRONT, tr(s::EditorView_Bringtofront), "Home", |v, w, cx| {
+                let c = v.editor.reorder_selected(true, true);
+                v.apply_changes(c, w, cx)
+            })
+            .enabled(has_selection),
+            item(i::BRING_FORWARD, tr(s::EditorView_Bringforward), "PageUp", |v, w, cx| {
+                let c = v.editor.reorder_selected(true, false);
+                v.apply_changes(c, w, cx)
+            })
+            .enabled(has_selection),
+            item(i::SEND_BACKWARD, tr(s::EditorView_Sendbackward), "PageDown", |v, w, cx| {
+                let c = v.editor.reorder_selected(false, false);
+                v.apply_changes(c, w, cx)
+            })
+            .enabled(has_selection),
+            item(i::SEND_TO_BACK, tr(s::EditorView_Sendtoback), "End", |v, w, cx| {
+                let c = v.editor.reorder_selected(false, true);
+                v.apply_changes(c, w, cx)
+            })
+            .enabled(has_selection),
+            MenuEntry::Separator,
+            item(i::CHEVRONS_UP_DOWN, toggle_label, "Ctrl+H", |v, _, cx| {
+                v.toolbars_hidden = !v.toolbars_hidden;
+                cx.notify();
+            }),
+        ];
+        let dismiss = view.clone();
+        Some(
+            gpui::deferred(
+                gpui::anchored().position(position).snap_to_window().child(Menu::new("editor-context-menu", entries, MenuStyle::Context).on_dismiss(
+                    move |_, cx| {
+                        dismiss.update(cx, |v, cx| {
+                            v.context_menu = None;
+                            cx.notify();
+                        })
+                    },
+                )),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
+    }
+
+    /// The open dialog over the editor.
+    pub(crate) fn modal_element(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        use sharex_ui::dialog::{dialog_frame, modal, option_button};
+        let Some(Modal::InsertImage { .. }) = &self.modal else { return None };
+        let p = Theme::get(cx).palette.clone();
+        let view = cx.entity();
+        fn choose(placement: InsertPlacement, cx: &mut Context<EditorView>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+            cx.listener(move |this: &mut EditorView, _: &gpui::ClickEvent, window, cx| {
+                if let Some(Modal::InsertImage { image, path }) = this.modal.take() {
+                    this.insert_image_with(image, path, placement, window, cx);
+                }
+            })
+        }
+        // `InsertImageDialogView`: width 380, margin 20, spacing 12.
+        let body = div()
+            .m(px(20.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                option_button("insert-center", sharex_icons::app::LOCATE, tr(s::InsertImageDialogView_Center), tr(s::InsertImageDialogView_CenterDescription), &p)
+                    .on_click(choose(InsertPlacement::Center, cx)),
+            )
+            .child(
+                option_button("insert-below", sharex_icons::app::ARROW_DOWN_TO_LINE, tr(s::InsertImageDialogView_Below), tr(s::InsertImageDialogView_BelowDescription), &p)
+                    .on_click(choose(InsertPlacement::CanvasExpandDown, cx)),
+            )
+            .child(
+                option_button("insert-right", sharex_icons::app::ARROW_RIGHT_TO_LINE, tr(s::InsertImageDialogView_Right), tr(s::InsertImageDialogView_RightDescription), &p)
+                    .on_click(choose(InsertPlacement::CanvasExpandRight, cx)),
+            );
+        let close = move |_: &mut Window, cx: &mut App| {
+            view.update(cx, |v, cx| {
+                v.modal = None;
+                cx.notify();
+            })
+        };
+        let close = std::rc::Rc::new(close);
+        let c1 = close.clone();
+        let frame = dialog_frame(tr(s::InsertImageDialogView_Title), 380.0, body, cx, move |w, cx| c1(w, cx));
+        Some(modal(frame, &p, move |w, cx| close(w, cx)).into_any_element())
+    }
+}

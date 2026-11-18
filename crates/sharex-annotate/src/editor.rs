@@ -9,6 +9,9 @@ use image::RgbaImage;
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod commands;
+pub use commands::{cut_out_rect, has_clipboard_annotation, PASTE_OFFSET};
+
 /// Shapes smaller than this in both directions are discarded when released (`MinShapeSize`).
 pub const MIN_SHAPE_SIZE: f32 = 5.0;
 /// Hit tolerance in image pixels.
@@ -152,7 +155,9 @@ enum Interaction {
     Drawing { id: Uuid, origin: Point, last: Point, moving: bool, ctrl_was_held: bool },
     Moving { id: Uuid, last: Point, before: Snapshot },
     Handle { id: Uuid, handle: Handle, origin: Point, original: Annotation, before: Snapshot },
-    Cropping { origin: Point, rect: Rect },
+    /// A rectangle dragged for the Crop, Clone or Cut out tool.
+    /// For Cut out, `vertical` is the cut direction once the drag passed the direction threshold.
+    Region { tool: EditorTool, origin: Point, rect: Rect, vertical: Option<bool> },
 }
 
 /// Something views must react to after an editor call.
@@ -260,10 +265,18 @@ impl Editor {
         }
     }
 
+    /// The rectangle being dragged for the Clone or Cut out tool, with its tool.
+    pub fn region_rect(&self) -> Option<(EditorTool, Rect)> {
+        match self.interaction {
+            Interaction::Region { tool, rect, .. } if tool != EditorTool::Crop => Some((tool, rect)),
+            _ => None,
+        }
+    }
+
     /// The crop rectangle being dragged or awaiting confirmation.
     pub fn crop_rect(&self) -> Option<Rect> {
         match self.interaction {
-            Interaction::Cropping { rect, .. } => Some(rect),
+            Interaction::Region { tool: EditorTool::Crop, rect, .. } => Some(rect),
             _ => self.pending_crop,
         }
     }
@@ -468,7 +481,7 @@ impl Editor {
         let before = self.snapshot();
         let mut copy = a;
         copy.id = Uuid::new_v4();
-        copy.move_by(10.0, 10.0);
+        copy.move_by(PASTE_OFFSET, PASTE_OFFSET);
         self.selected = Some(copy.id);
         self.document.annotations.push(copy);
         self.push_undo(before);
@@ -563,8 +576,11 @@ impl Editor {
                 }
             }
             self.pending_crop = None;
+        }
+        if matches!(self.tool, EditorTool::Crop | EditorTool::CutOut) {
             let p = clamp_to(p, self.document.image_rect());
-            self.interaction = Interaction::Cropping { origin: p, rect: Rect::from_points(p, p) };
+            self.selected = None;
+            self.interaction = Interaction::Region { tool: self.tool, origin: p, rect: Rect::from_points(p, p), vertical: None };
             return PressResult::Cropping;
         }
 
@@ -578,6 +594,13 @@ impl Editor {
             self.selected = Some(id);
             self.interaction = Interaction::Moving { id, last: p, before: self.snapshot() };
             return PressResult::Moving;
+        }
+
+        if self.tool == EditorTool::Clone {
+            let p = clamp_to(p, self.document.image_rect());
+            self.selected = None;
+            self.interaction = Interaction::Region { tool: EditorTool::Clone, origin: p, rect: Rect::from_points(p, p), vertical: None };
+            return PressResult::Cropping;
         }
 
         if self.tool == EditorTool::Select || !self.tool.creates_annotation() {
@@ -627,10 +650,14 @@ impl Editor {
         let image_rect = self.document.image_rect();
         match self.interaction.clone() {
             Interaction::Idle => Changes::NONE,
-            Interaction::Cropping { origin, .. } => {
+            Interaction::Region { tool, origin, vertical, .. } => {
                 let p = clamp_to(p, image_rect);
-                let rect = shift_square(origin, p, mods.shift);
-                self.interaction = Interaction::Cropping { origin, rect };
+                let (rect, vertical) = match tool {
+                    EditorTool::CutOut => cut_out_rect(origin, p, vertical, image_rect),
+                    EditorTool::Crop => (shift_square(origin, p, mods.shift), None),
+                    _ => (Rect::from_points(origin, p), None),
+                };
+                self.interaction = Interaction::Region { tool, origin, rect, vertical };
                 Changes::CONTENT
             }
             Interaction::Moving { id, last, before } => {
@@ -690,12 +717,26 @@ impl Editor {
     pub fn release(&mut self, p: Point, _mods: Modifiers) -> Changes {
         match std::mem::replace(&mut self.interaction, Interaction::Idle) {
             Interaction::Idle => Changes::NONE,
-            Interaction::Cropping { rect, .. } => {
+            Interaction::Region { tool: EditorTool::Crop, rect, .. } => {
                 if rect.width() >= MIN_SHAPE_SIZE && rect.height() >= MIN_SHAPE_SIZE {
+                    if self.options.quick_crop {
+                        return self.crop(rect);
+                    }
                     self.pending_crop = Some(rect);
                 }
                 Changes::CONTENT
             }
+            Interaction::Region { tool: EditorTool::Clone, rect, .. } => {
+                if rect.width() >= MIN_SHAPE_SIZE && rect.height() >= MIN_SHAPE_SIZE {
+                    return self.clone_region(rect);
+                }
+                Changes::CONTENT
+            }
+            Interaction::Region { rect, vertical, .. } => match vertical {
+                Some(true) if rect.width() > 0.0 => self.cut_out(rect.left.round() as i64, rect.right.round() as i64, true),
+                Some(false) if rect.height() > 0.0 => self.cut_out(rect.top.round() as i64, rect.bottom.round() as i64, false),
+                _ => Changes::CONTENT,
+            },
             Interaction::Moving { id, before, .. } => {
                 let moved = self.document.find(id) != before.annotations.iter().find(|a| a.id == id);
                 if moved {
@@ -759,7 +800,7 @@ impl Editor {
                 self.document.annotations = before.annotations;
                 Changes::CONTENT
             }
-            Interaction::Cropping { .. } => Changes::CONTENT,
+            Interaction::Region { .. } => Changes::CONTENT,
         }
     }
 
@@ -808,28 +849,11 @@ impl Editor {
                 ellipse: o.spotlight_ellipse,
             },
             EditorTool::SmartEraser => Kind::SmartEraser,
-            EditorTool::Text => Kind::Text {
-                text: String::new(),
-                style: TextStyle {
-                    color: o.text_text_color,
-                    font_family: o.text_font_family.clone(),
-                    font_size: o.text_font_size,
-                    bold: o.text_bold,
-                    italic: o.text_italic,
-                    alignment: o.text_alignment(),
-                },
-            },
+            EditorTool::Text => Kind::Text { text: String::new(), style: o.text_style_for(EditorTool::Text) },
             EditorTool::Step => Kind::Step {
                 number: self.next_step_number,
                 step_type: o.step_type,
-                text: TextStyle {
-                    color: o.step_text_color,
-                    font_family: o.text_font_family.clone(),
-                    font_size: o.step_font_size,
-                    bold: o.step_text_bold,
-                    italic: false,
-                    alignment: TextAlignment::Center,
-                },
+                text: o.text_style_for(EditorTool::Step),
                 tail: None,
                 tail_enabled: o.step_tail,
             },
@@ -865,8 +889,15 @@ use sharex_theme::Rgba8;
 fn supports_rotation(a: &Annotation) -> bool {
     matches!(
         a.kind,
-        Kind::Rectangle { .. } | Kind::Ellipse { .. } | Kind::Blur { .. } | Kind::Pixelate { .. } | Kind::Highlight | Kind::Magnify { .. } | Kind::Text { .. }
-    )
+        Kind::Rectangle { .. }
+            | Kind::Ellipse { .. }
+            | Kind::Blur { .. }
+            | Kind::Pixelate { .. }
+            | Kind::Highlight
+            | Kind::Magnify { .. }
+            | Kind::Text { .. }
+            | Kind::SmartEraser
+    ) || (matches!(a.kind, Kind::Image { .. }) && a.tool != EditorTool::Cursor)
 }
 
 fn clamp_to(p: Point, r: Rect) -> Point {

@@ -1,0 +1,133 @@
+//! Standard buttons and in-window dialogs.
+
+use crate::{controls::button_frame, hsla, icon, Theme};
+use gpui::{
+    div, px, AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window,
+};
+use sharex_theme::{Palette, Rgba8};
+
+/// A standard `Button`: height 40 (`MinHeight` where the content is taller), padding 10,6, 13px text.
+pub fn button(id: impl Into<ElementId>, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    button_frame(id, p, false, false)
+        .min_h(px(40.0))
+        .px(px(10.0))
+        .py(px(6.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(13.0))
+        .text_color(hsla(p.text))
+}
+
+/// A `Button.primary`: the accent fill.
+pub fn primary_button(id: impl Into<ElementId>, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    button_frame(id, p, true, false)
+        .min_h(px(40.0))
+        .px(px(10.0))
+        .py(px(6.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(13.0))
+        .text_color(hsla(p.accent_foreground))
+}
+
+/// The modal scrim (`Border.modal-scrim`, `Overlay.Modal`) with `content` centered on it. Clicking the scrim
+/// runs `on_dismiss`.
+pub fn modal(content: impl IntoElement, p: &Palette, on_dismiss: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+    div()
+        .id("modal-scrim")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(hsla(p.overlay_modal))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| on_dismiss(w, cx))
+        .child(div().id("modal-content").occlude().on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(content))
+}
+
+/// The frame of the editor's dialogs (`InsertImageDialogView`, `NewImageDialogView`, ...): `Background.Popup`,
+/// 1px border, radius 4, shadow `0 8 24 #50000000`; a `Background.Toolbar` title bar (padding 14,8, 15px title,
+/// 32px close button) above the body on `Background.Panel`.
+pub fn dialog_frame(
+    title: impl Into<SharedString>,
+    width: f32,
+    body: impl IntoElement,
+    cx: &App,
+    on_close: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let theme = Theme::get(cx);
+    let p = theme.palette.clone();
+    div()
+        .w(px(width))
+        .bg(hsla(p.background_panel))
+        .border_1()
+        .border_color(hsla(p.border))
+        .rounded(px(4.0))
+        .overflow_hidden()
+        .shadow(vec![gpui::BoxShadow {
+            color: hsla(Rgba8::argb(0x50000000)),
+            offset: gpui::point(px(0.0), px(8.0)),
+            blur_radius: px(24.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }])
+        .font_family(theme.font_family)
+        .line_height(gpui::relative(theme.line_height))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .bg(hsla(p.background_toolbar))
+                .border_b_1()
+                .border_color(hsla(p.border))
+                .px(px(14.0))
+                .py(px(8.0))
+                .flex()
+                .items_center()
+                .child(div().flex_1().text_size(px(15.0)).text_color(hsla(p.text)).child(title.into()))
+                .child(
+                    crate::controls::button_frame("dialog-close", &p, false, false)
+                        .size(px(32.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(sharex_icons::app::CLOSE, 16.0, p.text))
+                        .on_click(move |_, w, cx| on_close(w, cx)),
+                ),
+        )
+        .child(body)
+        .into_any_element()
+}
+
+/// A two-line option button of the dialogs: an 18px icon, a title and an 11px secondary description
+/// (`InsertImageDialogView`'s buttons: padding 14,10, MinHeight 58, spacing 12).
+pub fn option_button(
+    id: impl Into<ElementId>,
+    icon_key: &'static str,
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    p: &Palette,
+) -> gpui::Stateful<gpui::Div> {
+    button_frame(id, p, false, false)
+        .w_full()
+        .min_h(px(58.0))
+        .px(px(14.0))
+        .py(px(10.0))
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .text_size(px(13.0))
+        .child(icon(icon_key, 18.0, p.text))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(div().text_color(hsla(p.text)).child(title.into()))
+                .child(div().text_size(px(11.0)).text_color(hsla(p.text_secondary)).child(description.into())),
+        )
+}

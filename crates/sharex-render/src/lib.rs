@@ -45,6 +45,8 @@ pub struct Renderer {
     source: Option<(usize, Arc<Pixmap>)>,
     blurred: HashMap<u32, Arc<Pixmap>>,
     regions: HashMap<(Uuid, u64), Arc<(Pixmap, IntRect)>>,
+    /// Pixmaps of image annotations, by image identity.
+    images: HashMap<usize, Arc<Pixmap>>,
 }
 
 /// Where and how to draw.
@@ -277,6 +279,27 @@ impl Renderer {
                 }
                 draw_text(target, transform, a.stroke_color, style.color);
             }
+            Kind::Image { image, .. } => {
+                let key = Arc::as_ptr(&image.0) as usize;
+                let pixmap = self
+                    .images
+                    .entry(key)
+                    .or_insert_with(|| {
+                        Arc::new(pixmap_from_rgba(image.width().max(1), image.height().max(1), image.0.as_raw()).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()))
+                    })
+                    .clone();
+                // Stretched over the annotation rectangle (`Image` with `Stretch.Fill`).
+                let (sx, sy) = (rect.width() / pixmap.width() as f32, rect.height() / pixmap.height() as f32);
+                if let Some(path) = region_path(rect, false) {
+                    let pattern = transform.pre_concat(Transform::from_row(sx, 0.0, 0.0, sy, rect.left, rect.top));
+                    let paint = Paint {
+                        shader: Pattern::new(pixmap.as_ref().as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1.0, pattern),
+                        anti_alias: true,
+                        ..Default::default()
+                    };
+                    target.fill_path(&path, &paint, FillRule::Winding, transform, None);
+                }
+            }
             Kind::Spotlight { .. } => {}
             _ => {
                 let Some((figures, pen)) = outline(a) else { return };
@@ -303,6 +326,15 @@ impl Renderer {
     pub fn retain(&mut self, document: &Document) {
         let ids: std::collections::HashSet<Uuid> = document.annotations.iter().map(|a| a.id).collect();
         self.regions.retain(|(id, _), _| ids.contains(id));
+        let images: std::collections::HashSet<usize> = document
+            .annotations
+            .iter()
+            .filter_map(|a| match &a.kind {
+                Kind::Image { image, .. } => Some(Arc::as_ptr(&image.0) as usize),
+                _ => None,
+            })
+            .collect();
+        self.images.retain(|k, _| images.contains(k));
     }
 }
 

@@ -1,6 +1,6 @@
 //! The remembered tool options (`ImageEditorOptions` in ShareX), and how each tool uses them.
 
-use crate::model::{ArrowStyle, BorderStyle, EditorTool, Shadow, StepType, TextAlignment};
+use crate::model::{ArrowStyle, BorderStyle, CursorType, EditorTool, Shadow, StepType, TextAlignment};
 use serde::{Deserialize, Serialize};
 use sharex_theme::Rgba8;
 
@@ -27,10 +27,26 @@ mod hex {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct EditorOptions {
+    #[serde(with = "tool_serde")]
+    pub last_used_annotation_tool: EditorTool,
+    pub remember_window_state: bool,
+    pub is_window_maximized: bool,
+    pub window_width: f64,
+    pub window_height: f64,
+    pub window_x: Option<i32>,
+    pub window_y: Option<i32>,
+    pub auto_size_window: bool,
     pub show_exit_confirmation: bool,
     pub zoom_to_fit_on_open: bool,
+    pub quick_crop: bool,
     pub right_click_deletes_shape: bool,
+    pub auto_close_editor_on_task: bool,
     pub auto_copy_image_to_clipboard: bool,
+    pub show_insert_image_dialog: bool,
+    pub show_notifications: bool,
+    pub auto_expand_canvas: bool,
+    #[serde(rename = "CanvasFillColorHex", with = "hex")]
+    pub canvas_fill_color: Rgba8,
 
     // Shared
     #[serde(rename = "BorderColorHex", with = "hex")]
@@ -52,6 +68,8 @@ pub struct EditorOptions {
     pub arrow_style: ArrowStyle,
     pub arrow_rounded_corners: bool,
     pub freehand_arrow: bool,
+    #[serde(with = "cursor_type_serde")]
+    pub cursor_type: CursorType,
 
     // Text
     #[serde(rename = "TextBorderColorHex", with = "hex")]
@@ -65,6 +83,23 @@ pub struct EditorOptions {
     pub text_italic: bool,
     #[serde(with = "text_alignment_serde")]
     pub text_horizontal_alignment: TextAlignment,
+
+    // Speech balloon
+    #[serde(rename = "SpeechBalloonBorderColorHex", with = "hex")]
+    pub speech_balloon_border_color: Rgba8,
+    #[serde(rename = "SpeechBalloonFillColorHex", with = "hex")]
+    pub speech_balloon_fill_color: Rgba8,
+    #[serde(rename = "SpeechBalloonTextColorHex", with = "hex")]
+    pub speech_balloon_text_color: Rgba8,
+    pub speech_balloon_thickness: i32,
+    pub speech_balloon_font_size: f32,
+    pub speech_balloon_font_family: String,
+    #[serde(with = "text_alignment_serde")]
+    pub speech_balloon_text_horizontal_alignment: TextAlignment,
+    pub speech_balloon_text_bold: bool,
+    pub speech_balloon_text_italic: bool,
+    pub speech_balloon_tail: bool,
+    pub speech_balloon_auto_size: bool,
 
     // Step
     #[serde(rename = "StepBorderColorHex", with = "hex")]
@@ -92,20 +127,57 @@ pub struct EditorOptions {
     #[serde(rename = "MagnifierBorderColorHex", with = "hex")]
     pub magnifier_border_color: Rgba8,
     pub magnifier_thickness: i32,
+    #[serde(with = "border_style_serde")]
+    pub magnifier_border_style: BorderStyle,
     pub spotlight_strength: f32,
     pub spotlight_blur: f32,
     pub spotlight_ellipse: bool,
 
+    // Background (`BackgroundSettingsPanel`)
+    pub background_margin: f64,
+    pub background_padding: f64,
+    pub background_smart_padding: bool,
+    pub background_rounded_corner: f64,
+    pub background_shadow_radius: f64,
+    pub background_type: String,
+    #[serde(rename = "BackgroundGradientColor1Hex", with = "hex")]
+    pub background_gradient_color1: Rgba8,
+    #[serde(rename = "BackgroundGradientColor2Hex", with = "hex")]
+    pub background_gradient_color2: Rgba8,
+    #[serde(rename = "BackgroundColorHex", with = "hex")]
+    pub background_color: Rgba8,
+    pub background_image_path: String,
+
     pub recent_image_files: Vec<String>,
+    pub max_recent_image_files: usize,
+
+    /// Settings of ShareX this port does not model yet (toolbar items, effects, ...), kept so saving does not
+    /// drop them.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for EditorOptions {
     fn default() -> Self {
         Self {
+            last_used_annotation_tool: EditorTool::Rectangle,
+            remember_window_state: true,
+            is_window_maximized: true,
+            window_width: 1280.0,
+            window_height: 720.0,
+            window_x: None,
+            window_y: None,
+            auto_size_window: false,
             show_exit_confirmation: true,
             zoom_to_fit_on_open: false,
+            quick_crop: true,
             right_click_deletes_shape: false,
+            auto_close_editor_on_task: false,
             auto_copy_image_to_clipboard: false,
+            show_insert_image_dialog: true,
+            show_notifications: true,
+            auto_expand_canvas: true,
+            canvas_fill_color: Rgba8::TRANSPARENT,
             border_color: PRIMARY_COLOR,
             fill_color: Rgba8::TRANSPARENT,
             thickness: 4,
@@ -120,6 +192,7 @@ impl Default for EditorOptions {
             arrow_style: ArrowStyle::Classic,
             arrow_rounded_corners: true,
             freehand_arrow: false,
+            cursor_type: CursorType::Default,
             text_border_color: PRIMARY_COLOR,
             text_text_color: SECONDARY_COLOR,
             text_thickness: 8,
@@ -128,6 +201,17 @@ impl Default for EditorOptions {
             text_bold: true,
             text_italic: false,
             text_horizontal_alignment: TextAlignment::Center,
+            speech_balloon_border_color: Rgba8::TRANSPARENT,
+            speech_balloon_fill_color: PRIMARY_COLOR,
+            speech_balloon_text_color: SECONDARY_COLOR,
+            speech_balloon_thickness: 4,
+            speech_balloon_font_size: 48.0,
+            speech_balloon_font_family: "Segoe UI".into(),
+            speech_balloon_text_horizontal_alignment: TextAlignment::Center,
+            speech_balloon_text_bold: true,
+            speech_balloon_text_italic: false,
+            speech_balloon_tail: true,
+            speech_balloon_auto_size: false,
             step_border_color: Rgba8::TRANSPARENT,
             step_fill_color: PRIMARY_COLOR,
             step_text_color: SECONDARY_COLOR,
@@ -143,10 +227,23 @@ impl Default for EditorOptions {
             magnifier_ellipse: false,
             magnifier_border_color: Rgba8::TRANSPARENT,
             magnifier_thickness: 4,
+            magnifier_border_style: BorderStyle::Solid,
             spotlight_strength: 30.0,
             spotlight_blur: 0.0,
             spotlight_ellipse: false,
+            background_margin: 80.0,
+            background_padding: 40.0,
+            background_smart_padding: true,
+            background_rounded_corner: 20.0,
+            background_shadow_radius: 30.0,
+            background_type: "Transparent".into(),
+            background_gradient_color1: Rgba8::rgb(0xDD2476),
+            background_gradient_color2: Rgba8::rgb(0xFF512F),
+            background_color: Rgba8::rgb(0x222222),
+            background_image_path: String::new(),
             recent_image_files: Vec::new(),
+            max_recent_image_files: 10,
+            other: serde_json::Map::new(),
         }
     }
 }
@@ -177,6 +274,8 @@ enum_serde!(border_style_serde, BorderStyle, [Solid, Dash, Dot, DashDot, DashDot
 enum_serde!(arrow_style_serde, ArrowStyle, [Classic, Modern, Double, Basic, Line]);
 enum_serde!(step_type_serde, StepType, [Numeric, UppercaseLetter, LowercaseLetter, UppercaseRoman, LowercaseRoman]);
 enum_serde!(text_alignment_serde, TextAlignment, [Left, Center, Right]);
+enum_serde!(cursor_type_serde, CursorType, [AppStarting, Arrow, Cross, Default, Hand, Help, HSplit, IBeam, No, NoMove2D, NoMoveHoriz, NoMoveVert, PanEast, PanNE, PanNorth, PanNW, PanSE, PanSouth, PanSW, PanWest, SizeAll, SizeNESW, SizeNS, SizeNWSE, SizeWE, UpArrow, VSplit, WaitCursor]);
+enum_serde!(tool_serde, EditorTool, [Select, Rectangle, Ellipse, Line, Arrow, Freehand, Text, SpeechBalloon, Step, Image, Clone, Emoji, Cursor, Highlight, SmartEraser, Blur, Pixelate, Magnify, Spotlight, Crop, CutOut]);
 
 /// Which option controls a tool shows (`MainViewModel.ToolOptions`: ShowBorderColor, ShowFillColor, ...).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -324,6 +423,7 @@ impl EditorOptions {
     pub fn border_color_for(&self, tool: EditorTool) -> Rgba8 {
         match tool {
             EditorTool::Text => self.text_border_color,
+            EditorTool::SpeechBalloon => self.speech_balloon_border_color,
             EditorTool::Step => self.step_border_color,
             EditorTool::Magnify => self.magnifier_border_color,
             _ => self.border_color,
@@ -333,6 +433,7 @@ impl EditorOptions {
     pub fn set_border_color_for(&mut self, tool: EditorTool, color: Rgba8) {
         match tool {
             EditorTool::Text => self.text_border_color = color,
+            EditorTool::SpeechBalloon => self.speech_balloon_border_color = color,
             EditorTool::Step => self.step_border_color = color,
             EditorTool::Magnify => self.magnifier_border_color = color,
             _ => self.border_color = color,
@@ -342,6 +443,7 @@ impl EditorOptions {
     pub fn fill_color_for(&self, tool: EditorTool) -> Rgba8 {
         match tool {
             EditorTool::Step => self.step_fill_color,
+            EditorTool::SpeechBalloon => self.speech_balloon_fill_color,
             EditorTool::Highlight => self.highlight_fill_color,
             _ => self.fill_color,
         }
@@ -350,6 +452,7 @@ impl EditorOptions {
     pub fn set_fill_color_for(&mut self, tool: EditorTool, color: Rgba8) {
         match tool {
             EditorTool::Step => self.step_fill_color = color,
+            EditorTool::SpeechBalloon => self.speech_balloon_fill_color = color,
             EditorTool::Highlight => self.highlight_fill_color = color,
             _ => self.fill_color = color,
         }
@@ -358,6 +461,7 @@ impl EditorOptions {
     pub fn text_color_for(&self, tool: EditorTool) -> Rgba8 {
         match tool {
             EditorTool::Step => self.step_text_color,
+            EditorTool::SpeechBalloon => self.speech_balloon_text_color,
             _ => self.text_text_color,
         }
     }
@@ -365,6 +469,7 @@ impl EditorOptions {
     pub fn set_text_color_for(&mut self, tool: EditorTool, color: Rgba8) {
         match tool {
             EditorTool::Step => self.step_text_color = color,
+            EditorTool::SpeechBalloon => self.speech_balloon_text_color = color,
             _ => self.text_text_color = color,
         }
     }
@@ -372,6 +477,7 @@ impl EditorOptions {
     pub fn thickness_for(&self, tool: EditorTool) -> i32 {
         match tool {
             EditorTool::Text => self.text_thickness,
+            EditorTool::SpeechBalloon => self.speech_balloon_thickness,
             EditorTool::Step => self.step_thickness,
             EditorTool::Magnify => self.magnifier_thickness,
             _ => self.thickness,
@@ -381,6 +487,7 @@ impl EditorOptions {
     pub fn set_thickness_for(&mut self, tool: EditorTool, value: i32) {
         match tool {
             EditorTool::Text => self.text_thickness = value,
+            EditorTool::SpeechBalloon => self.speech_balloon_thickness = value,
             EditorTool::Step => self.step_thickness = value,
             EditorTool::Magnify => self.magnifier_thickness = value,
             _ => self.thickness = value,
@@ -418,6 +525,66 @@ impl EditorOptions {
 
     pub fn text_alignment(&self) -> TextAlignment {
         self.text_horizontal_alignment
+    }
+
+    /// The text formatting a text-bearing tool (text, speech balloon, step) creates annotations with.
+    pub fn text_style_for(&self, tool: EditorTool) -> crate::model::TextStyle {
+        use crate::model::TextStyle;
+        match tool {
+            EditorTool::SpeechBalloon => TextStyle {
+                color: self.speech_balloon_text_color,
+                font_family: self.speech_balloon_font_family.clone(),
+                font_size: self.speech_balloon_font_size,
+                bold: self.speech_balloon_text_bold,
+                italic: self.speech_balloon_text_italic,
+                alignment: self.speech_balloon_text_horizontal_alignment,
+            },
+            EditorTool::Step => TextStyle {
+                color: self.step_text_color,
+                font_family: self.text_font_family.clone(),
+                font_size: self.step_font_size,
+                bold: self.step_text_bold,
+                italic: false,
+                alignment: TextAlignment::Center,
+            },
+            _ => TextStyle {
+                color: self.text_text_color,
+                font_family: self.text_font_family.clone(),
+                font_size: self.text_font_size,
+                bold: self.text_bold,
+                italic: self.text_italic,
+                alignment: self.text_horizontal_alignment,
+            },
+        }
+    }
+
+    /// Changes the remembered text formatting of `tool`.
+    pub fn update_text_style_for(&mut self, tool: EditorTool, f: impl FnOnce(&mut crate::model::TextStyle)) {
+        let mut s = self.text_style_for(tool);
+        f(&mut s);
+        match tool {
+            EditorTool::SpeechBalloon => {
+                self.speech_balloon_text_color = s.color;
+                self.speech_balloon_font_family = s.font_family;
+                self.speech_balloon_font_size = s.font_size;
+                self.speech_balloon_text_bold = s.bold;
+                self.speech_balloon_text_italic = s.italic;
+                self.speech_balloon_text_horizontal_alignment = s.alignment;
+            }
+            EditorTool::Step => {
+                self.step_text_color = s.color;
+                self.step_font_size = s.font_size;
+                self.step_text_bold = s.bold;
+            }
+            _ => {
+                self.text_text_color = s.color;
+                self.text_font_family = s.font_family;
+                self.text_font_size = s.font_size;
+                self.text_bold = s.bold;
+                self.text_italic = s.italic;
+                self.text_horizontal_alignment = s.alignment;
+            }
+        }
     }
 }
 

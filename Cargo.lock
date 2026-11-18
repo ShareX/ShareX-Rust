@@ -6382,6 +6382,7 @@ dependencies = [
  "sharex-theme",
  "sharex-ui",
  "tiny-skia",
+ "uuid",
 ]
 
 [[package]]
