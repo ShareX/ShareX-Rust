@@ -256,7 +256,28 @@ impl Renderer {
                 let p = view.transform.apply(top_left);
                 engine.draw(target, &spec, text.color, p.0, p.1, view.scale);
             }
-            Kind::Text { .. } | Kind::Spotlight { .. } => {}
+            Kind::Text { text, style } => {
+                if text.is_empty() {
+                    return;
+                }
+                let layout = text_layout(a, text, style);
+                let Some((path, clip)) = layout else { return };
+                let draw_text = |t: &mut Pixmap, offset: Transform, stroke_c: Rgba8, fill_c: Rgba8| {
+                    let mask = clip_mask(t, &clip, offset);
+                    if a.stroke_width > 0.0 && stroke_c.a > 0 {
+                        let stroke = tiny_skia::Stroke { width: a.stroke_width, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
+                        t.stroke_path(&path, &solid(stroke_c), &stroke, offset, mask.as_ref());
+                    }
+                    if fill_c.a > 0 {
+                        t.fill_path(&path, &solid(fill_c), FillRule::Winding, offset, mask.as_ref());
+                    }
+                };
+                if let Some(shadow) = a.shadow {
+                    draw_shadow(target, view, &shadow, |t, offset| draw_text(t, offset.pre_concat(rotation), Rgba8::BLACK, Rgba8::BLACK));
+                }
+                draw_text(target, transform, a.stroke_color, style.color);
+            }
+            Kind::Spotlight { .. } => {}
             _ => {
                 let Some((figures, pen)) = outline(a) else { return };
                 if let Some(shadow) = a.shadow {
@@ -372,4 +393,52 @@ mod tests {
         assert_eq!(out.get_pixel(50, 50).0, [255, 255, 255, 255]);
         assert_eq!(out.get_pixel(8, 50).0, [255, 255, 255, 255]);
     }
+}
+
+/// `OutlinedTextControl.TextPadding`.
+pub const TEXT_PADDING: f32 = 8.0;
+
+/// The bounds of a text annotation (`TextAnnotation.GetBounds`: at least 10x10).
+pub fn text_bounds(a: &Annotation) -> Rect {
+    let r = a.rect();
+    Rect::new(r.left, r.top, r.right.max(r.left + 10.0), r.bottom.max(r.top + 10.0))
+}
+
+fn text_spec<'a>(text: &'a str, style: &'a sharex_annotate::TextStyle) -> text::TextSpec<'a> {
+    text::TextSpec { text, family: &style.font_family, size: style.font_size, bold: style.bold, italic: style.italic }
+}
+
+/// The text outline placed in its annotation as `OutlinedTextControl.Render` places it, and the clip rectangle.
+fn text_layout(a: &Annotation, text: &str, style: &sharex_annotate::TextStyle) -> Option<(Path, Rect)> {
+    let bounds = text_bounds(a);
+    let pad = TEXT_PADDING + a.stroke_width;
+    let max_width = (bounds.width() - 2.0 * pad).max(0.0);
+    let align = match style.alignment {
+        sharex_annotate::TextAlignment::Left => text::LineAlign::Left,
+        sharex_annotate::TextAlignment::Center => text::LineAlign::Center,
+        sharex_annotate::TextAlignment::Right => text::LineAlign::Right,
+    };
+    let outline = text::engine().lock().unwrap().outline(&text_spec(text, style), (max_width > 0.0).then_some(max_width), align);
+    let path = outline.path?;
+    let mut y = pad.max((bounds.height() - outline.height) / 2.0);
+    y = y.min(pad.max(bounds.height() - outline.height - pad));
+    let path = path.transform(Transform::from_translate(bounds.left + pad, bounds.top + y))?;
+    Some((path, bounds))
+}
+
+/// The natural size of a text annotation's text box (`OutlinedTextControl.MeasureNaturalSize`).
+pub fn text_natural_size(text: &str, style: &sharex_annotate::TextStyle, stroke_width: f32) -> (f32, f32) {
+    if text.is_empty() {
+        return (0.0, 0.0);
+    }
+    let (w, h) = text::engine().lock().unwrap().measure_wrapped(&text_spec(text, style), None);
+    let pad = TEXT_PADDING * 2.0 + stroke_width * 2.0;
+    (w + pad, h + pad)
+}
+
+fn clip_mask(target: &Pixmap, clip: &Rect, transform: Transform) -> Option<Mask> {
+    let mut mask = Mask::new(target.width(), target.height())?;
+    let r = tiny_skia::Rect::from_ltrb(clip.left, clip.top, clip.right, clip.bottom)?;
+    mask.fill_path(&tiny_skia::PathBuilder::from_rect(r), FillRule::Winding, true, transform);
+    Some(mask)
 }

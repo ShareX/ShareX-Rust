@@ -120,3 +120,85 @@ fn blend(dst: PremultipliedColorU8, r: u8, g: u8, b: u8, a: u8) -> Premultiplied
     PremultipliedColorU8::from_rgba(c(r, dst.red()).min(out_a), c(g, dst.green()).min(out_a), c(b, dst.blue()).min(out_a), out_a)
         .unwrap_or(dst)
 }
+
+/// Horizontal alignment of text lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// Laid-out text as glyph outlines.
+pub struct TextOutline {
+    /// Outlines with the layout box's top-left at (0, 0), y down, in the spec's units.
+    pub path: Option<tiny_skia::Path>,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl TextEngine {
+    /// Width and height of `spec` wrapped at `max_width` (Avalonia `FormattedText` with `MaxTextWidth`).
+    pub fn measure_wrapped(&mut self, spec: &TextSpec, max_width: Option<f32>) -> (f32, f32) {
+        let buffer = self.buffer(spec, 1.0, max_width);
+        let mut width: f32 = 0.0;
+        let mut lines = 0;
+        for run in buffer.layout_runs() {
+            width = width.max(run.line_w);
+            lines += 1;
+        }
+        (width, lines.max(1) as f32 * spec.size * LINE_HEIGHT)
+    }
+
+    /// The glyph outlines of `spec`, wrapped at `max_width`, lines aligned within `max_width` (or the widest line).
+    pub fn outline(&mut self, spec: &TextSpec, max_width: Option<f32>, align: LineAlign) -> TextOutline {
+        use cosmic_text::Command;
+        let buffer = self.buffer(spec, 1.0, max_width);
+        let runs: Vec<(f32, f32, Vec<cosmic_text::LayoutGlyph>)> =
+            buffer.layout_runs().map(|r| (r.line_y, r.line_w, r.glyphs.to_vec())).collect();
+        let text_width = runs.iter().map(|r| r.1).fold(0.0f32, f32::max);
+        let box_width = max_width.unwrap_or(text_width).max(text_width);
+        let mut pb = tiny_skia::PathBuilder::new();
+        for (line_y, line_w, glyphs) in &runs {
+            let dx = match align {
+                LineAlign::Left => 0.0,
+                LineAlign::Center => (box_width - line_w) / 2.0,
+                LineAlign::Right => box_width - line_w,
+            };
+            for g in glyphs {
+                let physical = g.physical((0.0, 0.0), 1.0);
+                let Some(commands) = self.cache.get_outline_commands(&mut self.fonts, physical.cache_key) else { continue };
+                let ox = physical.x as f32 + dx;
+                let oy = physical.y as f32 + line_y;
+                // Outlines are y-up around the baseline.
+                let p = |v: [f32; 2]| (ox + v[0], oy - v[1]);
+                for c in commands {
+                    match *c {
+                        Command::MoveTo(v) => {
+                            let (x, y) = p([v.x, v.y]);
+                            pb.move_to(x, y);
+                        }
+                        Command::LineTo(v) => {
+                            let (x, y) = p([v.x, v.y]);
+                            pb.line_to(x, y);
+                        }
+                        Command::QuadTo(c1, v) => {
+                            let (cx, cy) = p([c1.x, c1.y]);
+                            let (x, y) = p([v.x, v.y]);
+                            pb.quad_to(cx, cy, x, y);
+                        }
+                        Command::CurveTo(c1, c2, v) => {
+                            let (ax, ay) = p([c1.x, c1.y]);
+                            let (bx, by) = p([c2.x, c2.y]);
+                            let (x, y) = p([v.x, v.y]);
+                            pb.cubic_to(ax, ay, bx, by, x, y);
+                        }
+                        Command::Close => pb.close(),
+                    }
+                }
+            }
+        }
+        let height = runs.len().max(1) as f32 * spec.size * LINE_HEIGHT;
+        TextOutline { path: pb.finish(), width: text_width, height }
+    }
+}

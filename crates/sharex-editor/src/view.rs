@@ -4,6 +4,7 @@
 use crate::surface::{self, ImageTile, Layer};
 use crate::toolbar::{self, Popup, ToolbarHost};
 use crate::tools;
+use gpui::AppContext as _;
 use gpui::{
     canvas, div, fill, point, prelude::FluentBuilder, px, size, App, BorderStyle, Bounds, BoxShadow, Context, Corners,
     CursorStyle, DispatchPhase, Edges, Entity, FocusHandle, Focusable, Hitbox, HitboxBehavior, InteractiveElement,
@@ -61,6 +62,14 @@ pub struct EditorView {
     notification: Option<SharedString>,
     /// Content placement from the last layout, used to map pointer positions.
     placement: Placement,
+    /// The text box over a text annotation being edited.
+    text_input: Option<TextInput>,
+}
+
+struct TextInput {
+    id: uuid::Uuid,
+    state: Entity<gpui::component::input::InputState>,
+    _subscription: gpui::Subscription,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -110,6 +119,7 @@ impl EditorView {
             toolbars_hidden: false,
             notification: None,
             placement: Placement::default(),
+            text_input: None,
         }
     }
 
@@ -236,6 +246,20 @@ impl EditorView {
             }
             MouseButton::Left => {
                 let p = self.placement.to_image(e.position);
+                if self.text_input.is_some() {
+                    self.commit_text(window, cx);
+                }
+                // Double click on a text annotation edits it.
+                if e.click_count == 2 {
+                    if let Some(id) = self.editor.hit_test(p, None) {
+                        if matches!(self.editor.document.find(id).map(|a| &a.kind), Some(sharex_annotate::Kind::Text { .. })) {
+                            let changes = self.editor.begin_text_edit(id);
+                            self.apply(changes, window, cx);
+                            return;
+                        }
+                    }
+                }
+                let p = self.placement.to_image(e.position);
                 if self.editor.tool == EditorTool::Crop && e.click_count == 2 {
                     if let Some(r) = self.editor.pending_crop {
                         if r.contains(p) {
@@ -245,8 +269,15 @@ impl EditorView {
                         }
                     }
                 }
+                let handle = self.handle_at(e.position);
+                // Presses outside the image only deselect: the annotation canvas covers the image (`AnnotationCanvas`).
+                if handle.is_none() && !self.editor.document.image_rect().contains(p) {
+                    let changes = self.editor.select(None);
+                    self.apply(changes, window, cx);
+                    return;
+                }
                 self.pointer_down = true;
-                if let Some(h) = self.handle_at(e.position) {
+                if let Some(h) = handle {
                     self.editor.press_handle(h, p);
                 } else {
                     let result = self.editor.press(p, modifiers(&e.modifiers));
@@ -307,6 +338,13 @@ impl EditorView {
     }
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Keys typed into a text box are not editor hotkeys; Escape ends the edit.
+        if self.text_input.is_some() {
+            if e.keystroke.key == "escape" {
+                self.commit_text(window, cx);
+            }
+            return;
+        }
         let k = &e.keystroke;
         let ctrl = k.modifiers.control || k.modifiers.platform;
         let shift = k.modifiers.shift;
@@ -516,7 +554,8 @@ impl EditorView {
         let oy = f32::from(pl.origin.y) * scale - dy0;
         let view = View { transform: tiny_skia::Transform::from_row(s, 0.0, 0.0, s, ox, oy), scale: s };
         let editor = &self.editor;
-        self.renderer.draw(&mut pixmap, &editor.document, &editor.document.annotations, view, &|a| editor.step_radius(a));
+        let editing = editor.editing_text();
+        self.renderer.draw(&mut pixmap, &editor.document, editor.document.annotations.iter().filter(|a| Some(a.id) != editing), view, &|a| editor.step_radius(a));
 
         self.layer = Some(Layer {
             image: surface::pixmap_image(&pixmap),
@@ -823,6 +862,7 @@ impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
+        self.sync_text_input(window, cx);
         let pl = self.layout(window);
         self.ensure_tiles();
         self.ensure_layer(pl, window);
@@ -887,6 +927,7 @@ impl Render for EditorView {
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
             .child(canvas_el)
+            .children(self.text_input_element())
             .when(show_toolbars, |d| {
                 d.child(
                     // One pixel wider than the window: GPUI rounds a centered half-pixel position down where
@@ -917,5 +958,86 @@ impl Render for EditorView {
                         .child(text),
                 )
             }))
+    }
+}
+
+impl EditorView {
+    /// Opens or closes the text box to match the editor's text editing state.
+    fn sync_text_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editing = self.editor.editing_text();
+        if self.text_input.as_ref().map(|t| t.id) == editing {
+            return;
+        }
+        self.text_input = None;
+        let Some(id) = editing else { return };
+        let text = match self.editor.document.find(id).map(|a| &a.kind) {
+            Some(sharex_annotate::Kind::Text { text, .. }) => text.clone(),
+            _ => String::new(),
+        };
+        let state = cx.new(|cx| gpui::component::input::InputState::new(window, cx).default_value(text));
+        let subscription = cx.subscribe_in(&state, window, |this: &mut Self, state, event: &gpui::component::input::InputEvent, window, cx| {
+            use gpui::component::input::InputEvent;
+            match event {
+                InputEvent::Change => {
+                    let value = state.read(cx).value().to_string();
+                    let changes = this.editor.set_editing_text(&value);
+                    this.apply(changes, window, cx);
+                }
+                InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_text(window, cx),
+                _ => {}
+            }
+        });
+        state.update(cx, |s, cx| s.focus(window, cx));
+        self.text_input = Some(TextInput { id, state, _subscription: subscription });
+    }
+
+    /// Ends text editing with the text box's text (`TextAnnotation.SetCreatedText`).
+    fn commit_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.text_input.take() else { return };
+        let value = input.state.read(cx).value().to_string();
+        let changes = self.editor.finish_text_edit(&value, |a| match &a.kind {
+            sharex_annotate::Kind::Text { text, style } => sharex_render::text_natural_size(text, style, a.stroke_width),
+            _ => (0.0, 0.0),
+        });
+        self.apply(changes, window, cx);
+        window.focus(&self.focus, cx);
+    }
+
+    /// The text box over the annotation being edited: transparent, 1px white border, padding 4, in the
+    /// annotation's font and text color, scaled with the zoom (`CreateCreationTextEditor`).
+    fn text_input_element(&self) -> Option<gpui::AnyElement> {
+        let input = self.text_input.as_ref()?;
+        let a = self.editor.document.find(input.id)?;
+        let sharex_annotate::Kind::Text { style, .. } = &a.kind else { return None };
+        let pl = self.placement;
+        let bounds = sharex_render::text_bounds(a);
+        let origin = pl.to_window(bounds.top_left());
+        let zoom = pl.zoom;
+        let font_size = style.font_size * zoom;
+        let line = font_size * 1.33;
+        let width = (bounds.width() * zoom).max(line * 2.0);
+        let height = (bounds.height() * zoom).max(line + 8.0 * zoom + 2.0);
+        let mut text = div()
+            .absolute()
+            .left(origin.x)
+            .top(origin.y)
+            .w(px(width))
+            .h(px(height))
+            .border_1()
+            .border_color(hsla(Rgba8::WHITE))
+            .p(px(4.0 * zoom))
+            .flex()
+            .items_center()
+            .font_family(SharedString::from(style.font_family.clone()))
+            .text_size(px(font_size))
+            .text_color(hsla(style.color))
+            .child(gpui::component::input::Input::new(&input.state).appearance(false).text_size(px(font_size)));
+        if style.bold {
+            text = text.font_weight(gpui::FontWeight::BOLD);
+        }
+        if style.italic {
+            text = text.italic();
+        }
+        Some(text.into_any_element())
     }
 }

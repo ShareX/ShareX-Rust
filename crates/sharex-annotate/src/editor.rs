@@ -206,6 +206,8 @@ pub struct Editor {
     measure: Box<dyn TextMeasure>,
     /// A pending crop rectangle awaiting confirmation (Enter or double click).
     pub pending_crop: Option<Rect>,
+    /// The text annotation being edited, and the document before the edit for undo.
+    text_edit: Option<(Uuid, Snapshot)>,
 }
 
 impl Editor {
@@ -220,6 +222,7 @@ impl Editor {
             next_step_number: 1,
             measure: Box::new(ApproximateMeasure),
             pending_crop: None,
+            text_edit: None,
         }
     }
 
@@ -726,6 +729,14 @@ impl Editor {
                 if let Some(Kind::Step { .. }) = self.document.find(id).map(|a| &a.kind) {
                     self.next_step_number += 1;
                 }
+                // A new text box is edited first; it enters the history when the text is committed.
+                if tool == EditorTool::Text {
+                    let before = self.history.undo.pop();
+                    if let Some(before) = before {
+                        self.text_edit = Some((id, before));
+                    }
+                    return Changes::SELECTION;
+                }
                 // Freehand paths are not resizable with handles, so they are not left selected.
                 if tool == EditorTool::Freehand {
                     self.selected = None;
@@ -797,6 +808,17 @@ impl Editor {
                 ellipse: o.spotlight_ellipse,
             },
             EditorTool::SmartEraser => Kind::SmartEraser,
+            EditorTool::Text => Kind::Text {
+                text: String::new(),
+                style: TextStyle {
+                    color: o.text_text_color,
+                    font_family: o.text_font_family.clone(),
+                    font_size: o.text_font_size,
+                    bold: o.text_bold,
+                    italic: o.text_italic,
+                    alignment: o.text_alignment(),
+                },
+            },
             EditorTool::Step => Kind::Step {
                 number: self.next_step_number,
                 step_type: o.step_type,
@@ -1055,5 +1077,70 @@ mod tests {
             })
             .collect();
         assert_eq!(numbers, vec![1, 2]);
+    }
+}
+
+impl Editor {
+    /// The text annotation being edited.
+    pub fn editing_text(&self) -> Option<Uuid> {
+        self.text_edit.as_ref().map(|(id, _)| *id)
+    }
+
+    /// Starts editing an existing text annotation (double click).
+    pub fn begin_text_edit(&mut self, id: Uuid) -> Changes {
+        if !matches!(self.document.find(id).map(|a| &a.kind), Some(Kind::Text { .. })) {
+            return Changes::NONE;
+        }
+        self.finish_pending();
+        let before = self.snapshot();
+        self.selected = Some(id);
+        self.text_edit = Some((id, before));
+        Changes::SELECTION
+    }
+
+    fn finish_pending(&mut self) {
+        self.cancel_interaction();
+    }
+
+    /// Commits the edited text. `natural_size` is the text box size for the text (`MeasureNaturalSize`). Empty
+    /// text removes the annotation. Returns the changes.
+    pub fn finish_text_edit(&mut self, text: &str, natural_size: impl Fn(&Annotation) -> (f32, f32)) -> Changes {
+        let Some((id, before)) = self.text_edit.take() else { return Changes::NONE };
+        if text.trim().is_empty() {
+            self.document.annotations.retain(|a| a.id != id);
+            self.selected = None;
+            // An edit that removed existing text is undoable; a new empty box leaves no trace.
+            if before.annotations.iter().any(|a| a.id == id) {
+                self.push_undo(before);
+            }
+            return Changes::SELECTION;
+        }
+        let Some(a) = self.document.find_mut(id) else { return Changes::NONE };
+        if let Kind::Text { text: t, .. } = &mut a.kind {
+            *t = text.to_string();
+        }
+        let (w, h) = natural_size(a);
+        if w > 0.0 && h > 0.0 {
+            let start = Point::new(a.start.x.min(a.end.x), a.start.y.min(a.end.y));
+            a.start = start;
+            a.end = Point::new(start.x + w, start.y + h);
+        }
+        let changed = before.annotations.iter().find(|b| b.id == id) != Some(&*a);
+        if changed {
+            self.push_undo(before);
+        }
+        self.selected = Some(id);
+        Changes::SELECTION
+    }
+
+    /// Updates the text while it is typed, so the annotation previews it.
+    pub fn set_editing_text(&mut self, text: &str) -> Changes {
+        let Some((id, _)) = &self.text_edit else { return Changes::NONE };
+        let id = *id;
+        if let Some(Kind::Text { text: t, .. }) = self.document.find_mut(id).map(|a| &mut a.kind) {
+            *t = text.to_string();
+            return Changes::CONTENT;
+        }
+        Changes::NONE
     }
 }

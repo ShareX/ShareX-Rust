@@ -19,3 +19,4 @@ tiny-skia.workspace = true
 arboard.workspace = true
 log.workspace = true
 anyhow.workspace = true
+uuid.workspace = true

@@ -24,8 +24,8 @@ Linux and macOS have a CI build configured but have not been built or tested on 
 | Border style picker | Done | |
 | Corner radius picker | Done | |
 | Arrow style picker | Partial | Names are not localized; popup style not compared |
-| Font size, font family, text alignment pickers | Not started | Font size shows the value only |
-| Bold / italic toggles | Partial | Bold toggles the option; italic not shown |
+| Font size, font family, text alignment pickers | Partial | Font size and alignment work; the font family popup (system font list) is missing |
+| Bold / italic toggles | Done | |
 | Step type and start number pickers | Not started | |
 | Effect strength slider | Partial | Shows the value; dragging not ported |
 | Shadow toggle and shadow options popup (right click) | Partial | Toggle works; options popup not ported |
@@ -44,7 +44,7 @@ Linux and macOS have a CI build configured but have not been built or tested on 
 | Line (with curve handle) | Done | |
 | Arrow: Classic, Modern, Double, Basic, Line; rounded corners; curve | Done | |
 | Freehand (smoothing, Shift for straight segments, arrow head) | Done | |
-| Text (outlined text, editing, fonts) | Not started | |
+| Text (outlined text, editing, fonts) | Partial | Click to create, type, Enter/Esc/click away to commit, double click to edit; rendered as stroked glyph outlines like `OutlinedTextControl` (pixel-compared). Missing: rotation of the edit box, the creation preview rectangle |
 | Speech balloon (tail, auto size) | Not started | |
 | Step (number styles, tail) | Partial | Drawing, numbering and tail handle work; step type picker missing |
 | Image (insert image, insert dialog) | Not started | |

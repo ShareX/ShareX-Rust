@@ -7,7 +7,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use sharex_annotate::{
-    ArrowStyle, BorderStyle, Changes, Editor, EditorTool, Kind, Rgba8, StepType, ToolOptionVisibility,
+    ArrowStyle, BorderStyle, Changes, Editor, EditorTool, Kind, Rgba8, StepType, TextAlignment, ToolOptionVisibility,
 };
 use sharex_l10n::{image_editor as s, tr};
 use sharex_ui::controls::{button_frame, color_swatch, v_separator, DropdownButton, IconButton};
@@ -28,6 +28,7 @@ pub enum Popup {
     ArrowStyle,
     StepType,
     FontSize,
+    TextAlignment,
     Shadow,
     Zoom,
 }
@@ -217,6 +218,61 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
             .unwrap_or(o.corner_radius);
         row = row.child(corner_radius_dropdown(radius, popup == Some(Popup::CornerRadius), &p, cx));
     }
+    if vis.font_family {
+        // `FontFamilyPickerDropdown`: the family name in its own font, 12px; MinWidth 180, MaxWidth 240.
+        let family = o.text_font_family.clone();
+        row = row.child(
+            DropdownButton::new(
+                "font-family",
+                div()
+                    .text_size(px(12.0))
+                    .text_color(hsla(p.text_secondary))
+                    .font_family(SharedString::from(family.clone()))
+                    .mr(px(6.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(family),
+            )
+            .min_width(180.0)
+            .tooltip(tr(s::AnnotationToolbar_Fontfamily)),
+        );
+    }
+    if vis.text_alignment {
+        let align = o.text_horizontal_alignment;
+        let icon_key = alignment_icon(align);
+        let mut wrapper = div().relative().child(
+            DropdownButton::new("text-align", div().mr(px(8.0)).child(icon(icon_key, 18.0, p.text)))
+                .min_width(58.0)
+                .open(popup == Some(Popup::TextAlignment))
+                .tooltip(tr(s::AnnotationToolbar_Horizontalalignment))
+                .on_click(cx.listener(toggle_popup::<H>(Popup::TextAlignment))),
+        );
+        if popup == Some(Popup::TextAlignment) {
+            let mut list = div().flex().flex_row();
+            for (i, option) in [TextAlignment::Left, TextAlignment::Center, TextAlignment::Right].into_iter().enumerate() {
+                list = list.child(
+                    picker_button(("align-option", i), 36.0, 36.0, option == align, &p)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(alignment_icon(option), 18.0, if option == align { p.accent_foreground } else { p.text }))
+                        .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                            host.editor_mut().options.text_horizontal_alignment = option;
+                            let mut changes = host.editor_mut().modify_selected(|a| {
+                                if let Kind::Text { style, .. } = &mut a.kind {
+                                    style.alignment = option;
+                                }
+                            });
+                            changes |= Changes::SELECTION;
+                            host.set_popup(None, cx);
+                            host.apply(changes, window, cx);
+                        })),
+                );
+            }
+            wrapper = wrapper.child(popup_panel(list, &p, cx));
+        }
+        row = row.child(wrapper);
+    }
     if vis.arrow_style {
         let style = selected
             .and_then(|a| match a.kind {
@@ -231,11 +287,45 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
             EditorTool::Step => o.step_font_size,
             _ => o.text_font_size,
         };
-        row = row.child(
-            DropdownButton::new("font-size", div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(format!("{}", size)))
+        let mut wrapper = div().relative().child(
+            DropdownButton::new("font-size", div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).mr(px(6.0)).child(format!("{size} pt")))
                 .min_width(70.0)
-                .tooltip(tr(s::AnnotationToolbar_Fontsize)),
+                .open(popup == Some(Popup::FontSize))
+                .tooltip(tr(s::AnnotationToolbar_Fontsize))
+                .on_click(cx.listener(toggle_popup::<H>(Popup::FontSize))),
         );
+        if popup == Some(Popup::FontSize) {
+            let mut grid = div().flex().flex_col();
+            for (i, option) in [10.0f32, 13.0, 16.0, 20.0, 24.0, 30.0, 48.0, 72.0, 96.0, 144.0, 216.0, 288.0].into_iter().enumerate() {
+                grid = grid.child(
+                    picker_button(("font-size-option", i), 80.0, 28.0, option == size, &p)
+                        .px(px(8.0))
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.0))
+                        .text_color(hsla(if option == size { p.accent_foreground } else { p.text }))
+                        .child(format!("{option} pt"))
+                        .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                            let tool = effective_tool(host.editor());
+                            let e = host.editor_mut();
+                            match tool {
+                                EditorTool::Step => e.options.step_font_size = option,
+                                _ => e.options.text_font_size = option,
+                            }
+                            let mut changes = e.modify_selected(|a| match &mut a.kind {
+                                Kind::Text { style, .. } => style.font_size = option,
+                                Kind::Step { text, .. } => text.font_size = option,
+                                _ => {}
+                            });
+                            changes |= Changes::SELECTION;
+                            host.set_popup(None, cx);
+                            host.apply(changes, window, cx);
+                        })),
+                );
+            }
+            wrapper = wrapper.child(popup_panel(grid, &p, cx));
+        }
+        row = row.child(wrapper);
     }
     if vis.text_style {
         let bold = match tool {
@@ -257,12 +347,54 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                 })),
         );
     }
+    if vis.text_style && tool != EditorTool::Step {
+        let italic = o.text_italic;
+        row = row.child(
+            IconButton::new("text-italic", sharex_icons::app::ITALIC)
+                .active(italic)
+                .tooltip(tr(s::AnnotationToolbar_Toggleitalic))
+                .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                    let e = host.editor_mut();
+                    e.options.text_italic = !italic;
+                    let mut changes = e.modify_selected(|a| {
+                        if let Kind::Text { style, .. } = &mut a.kind {
+                            style.italic = !italic;
+                        }
+                    });
+                    changes |= Changes::SELECTION;
+                    host.apply(changes, window, cx);
+                })),
+        );
+    }
     if vis.step_type {
         row = row.child(
             DropdownButton::new("step-type", div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(o.step_type.preview_text()))
                 .min_width(90.0)
                 .tooltip(tr(s::AnnotationToolbar_Steptype))
                 .on_click(cx.listener(toggle_popup::<H>(Popup::StepType))),
+        );
+    }
+    if vis.effect_ellipse {
+        let on = o.effect_ellipse_for(tool);
+        row = row.child(
+            IconButton::new("effect-ellipse", sharex_icons::image_editor::ELLIPSE)
+                .active(on)
+                .tooltip(tr(s::AnnotationToolbar_Toggleellipseshape))
+                .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                    let tool = effective_tool(host.editor());
+                    let e = host.editor_mut();
+                    match tool {
+                        EditorTool::Magnify => e.options.magnifier_ellipse = !on,
+                        EditorTool::Spotlight => e.options.spotlight_ellipse = !on,
+                        _ => {}
+                    }
+                    let mut changes = e.modify_selected(|a| match &mut a.kind {
+                        Kind::Magnify { ellipse, .. } | Kind::Spotlight { ellipse, .. } => *ellipse = !on,
+                        _ => {}
+                    });
+                    changes |= Changes::SELECTION;
+                    host.apply(changes, window, cx);
+                })),
         );
     }
     if vis.arrow_rounded_corners {
@@ -310,29 +442,6 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                 .on_click(cx.listener(move |host: &mut H, _, window, cx| {
                     host.editor_mut().options.step_tail = !on;
                     host.apply(Changes::SELECTION, window, cx);
-                })),
-        );
-    }
-    if vis.effect_ellipse {
-        let on = o.effect_ellipse_for(tool);
-        row = row.child(
-            IconButton::new("effect-ellipse", sharex_icons::image_editor::ELLIPSE)
-                .active(on)
-                .tooltip(tr(s::AnnotationToolbar_Toggleellipseshape))
-                .on_click(cx.listener(move |host: &mut H, _, window, cx| {
-                    let tool = effective_tool(host.editor());
-                    let e = host.editor_mut();
-                    match tool {
-                        EditorTool::Magnify => e.options.magnifier_ellipse = !on,
-                        EditorTool::Spotlight => e.options.spotlight_ellipse = !on,
-                        _ => {}
-                    }
-                    let mut changes = e.modify_selected(|a| match &mut a.kind {
-                        Kind::Magnify { ellipse, .. } | Kind::Spotlight { ellipse, .. } => *ellipse = !on,
-                        _ => {}
-                    });
-                    changes |= Changes::SELECTION;
-                    host.apply(changes, window, cx);
                 })),
         );
     }
@@ -753,4 +862,12 @@ fn strength_slider<H: ToolbarHost>(value: f32, max: f32, p: &sharex_theme::Palet
 #[allow(dead_code)]
 fn step_types() -> [StepType; 5] {
     StepType::ALL
+}
+
+fn alignment_icon(align: TextAlignment) -> &'static str {
+    match align {
+        TextAlignment::Left => sharex_icons::app::ALIGN_LEFT,
+        TextAlignment::Center => sharex_icons::app::ALIGN_CENTER,
+        TextAlignment::Right => sharex_icons::app::ALIGN_RIGHT,
+    }
 }

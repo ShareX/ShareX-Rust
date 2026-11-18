@@ -63,6 +63,8 @@ pub struct EditorOptions {
     pub text_font_family: String,
     pub text_bold: bool,
     pub text_italic: bool,
+    #[serde(with = "text_alignment_serde")]
+    pub text_horizontal_alignment: TextAlignment,
 
     // Step
     #[serde(rename = "StepBorderColorHex", with = "hex")]
@@ -125,6 +127,7 @@ impl Default for EditorOptions {
             text_font_family: "Segoe UI".into(),
             text_bold: true,
             text_italic: false,
+            text_horizontal_alignment: TextAlignment::Center,
             step_border_color: Rgba8::TRANSPARENT,
             step_fill_color: PRIMARY_COLOR,
             step_text_color: SECONDARY_COLOR,
@@ -173,6 +176,7 @@ macro_rules! enum_serde {
 enum_serde!(border_style_serde, BorderStyle, [Solid, Dash, Dot, DashDot, DashDotDot]);
 enum_serde!(arrow_style_serde, ArrowStyle, [Classic, Modern, Double, Basic, Line]);
 enum_serde!(step_type_serde, StepType, [Numeric, UppercaseLetter, LowercaseLetter, UppercaseRoman, LowercaseRoman]);
+enum_serde!(text_alignment_serde, TextAlignment, [Left, Center, Right]);
 
 /// Which option controls a tool shows (`MainViewModel.ToolOptions`: ShowBorderColor, ShowFillColor, ...).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -413,7 +417,7 @@ impl EditorOptions {
     }
 
     pub fn text_alignment(&self) -> TextAlignment {
-        TextAlignment::Center
+        self.text_horizontal_alignment
     }
 }
 
