@@ -1,0 +1,236 @@
+//! Screen capture: monitors, the virtual screen and top-level windows.
+//!
+//! Captures use xcap (Windows: DXGI/GDI, macOS: CoreGraphics, Linux: X11 or the XDG desktop portal on Wayland).
+//! The virtual screen is composed in capture pixels, the physical pixels on Windows and X11; on macOS monitor
+//! positions are in points and are scaled by the largest monitor scale.
+
+use anyhow::{Context, Result};
+use image::RgbaImage;
+
+#[cfg(target_os = "windows")]
+mod windows_list;
+
+/// A rectangle in capture pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PixelRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl PixelRect {
+    pub fn right(&self) -> i32 {
+        self.x + self.width as i32
+    }
+
+    pub fn bottom(&self) -> i32 {
+        self.y + self.height as i32
+    }
+
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.x && y >= self.y && x < self.right() && y < self.bottom()
+    }
+
+    pub fn contains_rect(&self, other: &PixelRect) -> bool {
+        other.x >= self.x && other.y >= self.y && other.right() <= self.right() && other.bottom() <= self.bottom()
+    }
+
+    pub fn intersect(&self, other: &PixelRect) -> Option<PixelRect> {
+        let x = self.x.max(other.x);
+        let y = self.y.max(other.y);
+        let r = self.right().min(other.right());
+        let b = self.bottom().min(other.bottom());
+        (r > x && b > y).then(|| PixelRect { x, y, width: (r - x) as u32, height: (b - y) as u32 })
+    }
+
+    pub fn union(&self, other: &PixelRect) -> PixelRect {
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        PixelRect { x, y, width: (self.right().max(other.right()) - x) as u32, height: (self.bottom().max(other.bottom()) - y) as u32 }
+    }
+
+    pub fn offset(&self, dx: i32, dy: i32) -> PixelRect {
+        PixelRect { x: self.x + dx, y: self.y + dy, ..*self }
+    }
+}
+
+/// A monitor of the virtual screen.
+#[derive(Clone, Debug)]
+pub struct MonitorInfo {
+    pub name: String,
+    pub primary: bool,
+    /// Bounds in capture pixels (desktop coordinates).
+    pub bounds: PixelRect,
+    /// The monitor's scale factor (1.0 = 96 DPI on Windows).
+    pub scale_factor: f32,
+    /// Bounds in the platform's logical desktop coordinates, to match with UI displays.
+    pub logical: (f32, f32, f32, f32),
+}
+
+/// A visible top-level window.
+#[derive(Clone, Debug)]
+pub struct WindowInfo {
+    pub title: String,
+    pub app_name: String,
+    pub pid: u32,
+    /// Bounds in capture pixels (desktop coordinates), without invisible resize borders.
+    pub bounds: PixelRect,
+}
+
+/// A frozen image of every monitor.
+pub struct Screenshot {
+    /// The composed virtual screen.
+    pub image: RgbaImage,
+    /// Desktop position of the image's top-left pixel.
+    pub origin: (i32, i32),
+    pub monitors: Vec<MonitorInfo>,
+    /// Top-level windows, topmost first, in desktop coordinates.
+    pub windows: Vec<WindowInfo>,
+}
+
+impl Screenshot {
+    /// The virtual screen in desktop coordinates.
+    pub fn bounds(&self) -> PixelRect {
+        PixelRect { x: self.origin.0, y: self.origin.1, width: self.image.width(), height: self.image.height() }
+    }
+
+    /// The monitor containing a desktop point, or the nearest one.
+    pub fn monitor_at(&self, x: i32, y: i32) -> Option<&MonitorInfo> {
+        self.monitors.iter().find(|m| m.bounds.contains(x, y)).or_else(|| {
+            self.monitors.iter().min_by_key(|m| {
+                let cx = x.clamp(m.bounds.x, m.bounds.right() - 1);
+                let cy = y.clamp(m.bounds.y, m.bounds.bottom() - 1);
+                ((cx - x) as i64).pow(2) + ((cy - y) as i64).pow(2)
+            })
+        })
+    }
+
+    /// Crops a desktop rectangle out of the screenshot.
+    pub fn crop(&self, rect: PixelRect) -> Option<RgbaImage> {
+        let local = rect.offset(-self.origin.0, -self.origin.1);
+        let image_rect = PixelRect { x: 0, y: 0, width: self.image.width(), height: self.image.height() };
+        let r = local.intersect(&image_rect)?;
+        Some(image::imageops::crop_imm(&self.image, r.x as u32, r.y as u32, r.width, r.height).to_image())
+    }
+}
+
+/// Multiplier from xcap monitor coordinates to capture pixels.
+fn coordinate_scale(monitor_scale: f32, max_scale: f32) -> f32 {
+    if cfg!(target_os = "macos") {
+        let _ = monitor_scale;
+        max_scale
+    } else {
+        1.0
+    }
+}
+
+/// Lists the monitors.
+pub fn monitors() -> Result<Vec<MonitorInfo>> {
+    let list = xcap::Monitor::all().context("listing monitors")?;
+    let max_scale = list.iter().filter_map(|m| m.scale_factor().ok()).fold(1.0f32, f32::max);
+    let mut out = Vec::new();
+    for m in list {
+        let scale = m.scale_factor().unwrap_or(1.0);
+        let (x, y, w, h) = (m.x()?, m.y()?, m.width()?, m.height()?);
+        let k = coordinate_scale(scale, max_scale);
+        let bounds = PixelRect {
+            x: (x as f32 * k).round() as i32,
+            y: (y as f32 * k).round() as i32,
+            width: (w as f32 * k).round() as u32,
+            height: (h as f32 * k).round() as u32,
+        };
+        let logical = if cfg!(target_os = "macos") {
+            (x as f32, y as f32, w as f32, h as f32)
+        } else {
+            (x as f32 / scale, y as f32 / scale, w as f32 / scale, h as f32 / scale)
+        };
+        out.push(MonitorInfo { name: m.name().unwrap_or_default(), primary: m.is_primary().unwrap_or(false), bounds, scale_factor: scale, logical });
+    }
+    Ok(out)
+}
+
+/// Lists the rectangles Region Capture can select by hovering: visible top-level windows topmost first, with
+/// their client areas and (on Windows) child controls. Minimized and empty windows are skipped.
+pub fn windows() -> Vec<WindowInfo> {
+    #[cfg(target_os = "windows")]
+    {
+        windows_list::window_rectangles(true)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        xcap_windows()
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn xcap_windows() -> Vec<WindowInfo> {
+    let max_scale = if cfg!(target_os = "macos") {
+        xcap::Monitor::all().ok().map(|l| l.iter().filter_map(|m| m.scale_factor().ok()).fold(1.0f32, f32::max)).unwrap_or(1.0)
+    } else {
+        1.0
+    };
+    let Ok(list) = xcap::Window::all() else { return Vec::new() };
+    let own_pid = std::process::id();
+    list.into_iter()
+        .filter_map(|w| {
+            if w.is_minimized().unwrap_or(true) || w.pid().ok() == Some(own_pid) {
+                return None;
+            }
+            let (x, y, wd, ht) = (w.x().ok()?, w.y().ok()?, w.width().ok()?, w.height().ok()?);
+            if wd == 0 || ht == 0 {
+                return None;
+            }
+            let k = max_scale;
+            Some(WindowInfo {
+                title: w.title().unwrap_or_default(),
+                app_name: w.app_name().unwrap_or_default(),
+                pid: w.pid().unwrap_or(0),
+                bounds: PixelRect {
+                    x: (x as f32 * k).round() as i32,
+                    y: (y as f32 * k).round() as i32,
+                    width: (wd as f32 * k).round() as u32,
+                    height: (ht as f32 * k).round() as u32,
+                },
+            })
+        })
+        .collect()
+}
+
+/// Captures every monitor and composes the virtual screen.
+pub fn capture_all() -> Result<Screenshot> {
+    let windows = windows();
+    let list = xcap::Monitor::all().context("listing monitors")?;
+    let infos = monitors()?;
+    let mut captures = Vec::new();
+    for (m, info) in list.iter().zip(infos.iter()) {
+        let image = m.capture_image().with_context(|| format!("capturing {}", info.name))?;
+        captures.push((info.clone(), image));
+    }
+    let bounds = infos.iter().map(|m| m.bounds).reduce(|a, b| a.union(&b)).context("no monitors")?;
+    let mut image = RgbaImage::new(bounds.width, bounds.height);
+    for (info, shot) in &captures {
+        let shot = if shot.width() != info.bounds.width || shot.height() != info.bounds.height {
+            image::imageops::resize(shot, info.bounds.width, info.bounds.height, image::imageops::FilterType::Triangle)
+        } else {
+            shot.clone()
+        };
+        image::imageops::replace(&mut image, &shot, (info.bounds.x - bounds.x) as i64, (info.bounds.y - bounds.y) as i64);
+    }
+    Ok(Screenshot { image, origin: (bounds.x, bounds.y), monitors: infos, windows })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rect_math() {
+        let a = PixelRect { x: 0, y: 0, width: 100, height: 50 };
+        let b = PixelRect { x: 50, y: 25, width: 100, height: 50 };
+        assert_eq!(a.intersect(&b), Some(PixelRect { x: 50, y: 25, width: 50, height: 25 }));
+        assert_eq!(a.union(&b), PixelRect { x: 0, y: 0, width: 150, height: 75 });
+        assert!(a.contains(99, 49));
+        assert!(!a.contains(100, 0));
+    }
+}

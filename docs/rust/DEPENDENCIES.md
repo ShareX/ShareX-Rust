@@ -1,0 +1,27 @@
+# Dependencies
+
+Each dependency is here because it solves something hard that would be worse to rebuild. Versions are in the
+workspace `Cargo.toml`.
+
+| Crate | Used for | Why this one |
+| --- | --- | --- |
+| `gpui-kit` (as `gpui`) | UI framework: windows, layout, GPU rendering (DirectX 11 on Windows, Metal on macOS, Vulkan via wgpu on Linux X11/Wayland), input, text. | Required by the project. Pinned exactly: GPUI Kit pins the GPUI snapshot it was built against. Its styled components are only used where they fit ShareX's look; ShareX controls are drawn with GPUI elements to match Avalonia 1:1. |
+| `tiny-skia` | Annotation and effect rendering, magnifier. | A Rust port of Skia's rasterizer, the renderer Avalonia uses, so strokes, dashes and antialiasing look the same. Pure Rust, no system dependency. |
+| `resvg` | SVG icons and small vector previews. | The most complete Rust SVG renderer (masks, gradients, opacity used by the ShareX icon packs); built on tiny-skia. |
+| `cosmic-text` | Text in annotations (steps, text, speech balloons). | Shaping (rustybuzz), font fallback and system font loading on all platforms, with swash rasterization into our own pixmaps for exports. |
+| `image` | Decoding/encoding PNG, JPEG, GIF, BMP, WebP, TIFF, ICO; pixel buffers. | The standard; GPUI and xcap use the same version, so buffers move between them without conversion. |
+| `xcap` | Monitor and window capture. | One API over Windows (DXGI/GDI), macOS (CoreGraphics) and Linux (X11, Wayland portal). |
+| `windows-sys` | Window detection on Windows (client areas, child controls, DWM frame bounds, cloaked windows). | xcap does not expose client areas or controls, which ShareX's window selection uses. |
+| `arboard` | Copying images to the clipboard. | Writes the native image formats (DIB on Windows) other applications read. |
+| `serde`, `serde_json` | Settings, compatible with ShareX's JSON files. | |
+| `uuid` | Annotation identities. | |
+| `roxmltree` (build) | Reading RESX catalogs at build time. | Small, read-only XML. |
+| `dirs`, `chrono` | Default folders and file names. | |
+| `log`, `env_logger`, `anyhow` | Logging and error context. | |
+
+Rejected or deferred:
+
+- **GPU paths for annotations** (GPUI `paint_path`): fast, but the antialiasing and stroking would differ from the
+  exported image and from Skia. See ARCHITECTURE.md.
+- **`tray-icon`, `global-hotkey`**: will be evaluated with the main application (Linux needs a StatusNotifierItem
+  implementation such as `ksni`, and Wayland global shortcuts go through the XDG portal).

@@ -1,0 +1,127 @@
+# Feature parity checklist
+
+The Rust port is complete when every item here is **Done**: implemented, tested, and compared against the
+Avalonia ShareX on screen. A feature is not done because a placeholder exists.
+
+Status: **Done** · **Partial** (what is missing is listed) · **Not started**
+
+Platforms: implementation is cross-platform unless noted. Windows is the only platform verified on screen so far;
+Linux and macOS have a CI build configured but have not been built or tested on screen yet (see [PLATFORMS.md](PLATFORMS.md)).
+
+## Image Editor (`ShareX.ImageEditor`)
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| Editor window (maximized, title `ShareX - Image Editor - WxH - name`) | Done | |
+| Canvas: centered image, checkerboard, 1px border, 8px margin | Done | Pixel-compared |
+| Zoom (Ctrl+wheel, Ctrl +/-, Ctrl+0 fit, zoom picker with levels and Zoom to Fit) | Partial | Picker popup position and hover state not compared yet |
+| Scrolling (wheel, Shift+wheel, middle-button pan), collapsed scroll bars | Partial | Fluent's expanding scroll bars on hover and dragging the thumb are missing |
+| Main toolbar (File, tools, groups, separators, tooltips with hotkeys) | Done | Pixel-compared; sub-1px icon antialiasing differs from Skia |
+| Tool hotkeys (V R E L A F T O N I D J K H W B P M S C U X, numpad) | Partial | X (canvas size) has no action yet |
+| Tool options row (per-tool visibility from `MainViewModel.ToolOptions`) | Done | |
+| Border/fill/text color dropdowns | Partial | Popup is a quick palette; `ColorPickerPanel` (HSV, hex, recent colors, screen color picker) not ported |
+| Thickness picker | Done | |
+| Border style picker | Done | |
+| Corner radius picker | Done | |
+| Arrow style picker | Partial | Names are not localized; popup style not compared |
+| Font size, font family, text alignment pickers | Not started | Font size shows the value only |
+| Bold / italic toggles | Partial | Bold toggles the option; italic not shown |
+| Step type and start number pickers | Not started | |
+| Effect strength slider | Partial | Shows the value; dragging not ported |
+| Shadow toggle and shadow options popup (right click) | Partial | Toggle works; options popup not ported |
+| Bottom toolbar (zoom, copy, save, save as, pin, print, upload) | Partial | Pin/print/upload need the main app (disabled in the standalone editor, as in ShareX) |
+| File menu (New, Open, Open recent, New from screenshot, Save, Save as, Exit) | Partial | Open, Save, Save as, Exit work; New, Open recent and New from screenshot missing |
+| Context menu (undo, redo, delete, flatten, cut, copy, paste, duplicate, z-order, toggle toolbars) | Not started | The commands exist (keyboard); the menu is missing |
+| Undo / redo (Ctrl+Z, Ctrl+Y) | Done | Snapshot history, 100 steps |
+| Delete, delete all (Delete, Shift+Delete) | Done | |
+| Duplicate (Ctrl+D), z-order (Home, End, PageUp, PageDown), nudge with arrows | Done | |
+| Copy / paste annotations (Ctrl+Shift+C, Ctrl+V) | Not started | |
+| Paste image from clipboard, drag & drop images | Not started | |
+| Selection: click to select, move, 8 resize handles, rotate handle | Done | Handles drawn as in `SelectionResizeNode` |
+| Hover outline (black/white dashes) | Not started | |
+| Rectangle | Done | Pixel-compared with the reference |
+| Ellipse | Done | |
+| Line (with curve handle) | Done | |
+| Arrow: Classic, Modern, Double, Basic, Line; rounded corners; curve | Done | |
+| Freehand (smoothing, Shift for straight segments, arrow head) | Done | |
+| Text (outlined text, editing, fonts) | Not started | |
+| Speech balloon (tail, auto size) | Not started | |
+| Step (number styles, tail) | Partial | Drawing, numbering and tail handle work; step type picker missing |
+| Image (insert image, insert dialog) | Not started | |
+| Clone | Not started | |
+| Emoji (picker dialog) | Not started | |
+| Cursor | Not started | |
+| Highlight | Done | `HighlightAnnotation` per-pixel math |
+| Smart eraser | Partial | Draws the placeholder fill; edge sampling fill (`ConfigureFill`) not ported |
+| Blur | Done | Triple box blur approximating Skia's Gaussian |
+| Pixelate | Done | Linear downscale + nearest upscale, as Skia |
+| Magnify | Done | |
+| Spotlight (darken, blur, ellipse) | Partial | Strength/blur sliders missing |
+| Crop (drag, Shift square, Enter/double-click confirm, right-click cancel) | Done | Crop adorner handles missing |
+| Cut out | Not started | |
+| Canvas size, auto expand canvas | Not started | |
+| Background panel (margin, padding, smart padding, corners, shadow, gradients, image) | Not started | |
+| Image effects browser and the ~90 image effects (`Core/ImageEffects`) | Not started | |
+| Toolbar customization dialog | Not started | |
+| Start screen, new image dialog | Not started | |
+| Notifications (toast) | Partial | Shown for copy/save; styling not compared |
+| Exit confirmation | Not started | |
+| Annotation shadows (`DropShadowEffect`) | Done | Blur sigma from Skia's radius conversion |
+| Print, pin to screen, upload from editor | Not started | |
+| Save formats (PNG, JPEG, BMP, GIF, WebP, TIFF, ICO) | Done | JPEG/BMP flattened onto white |
+| Easter eggs (shader overlay) | Not started | |
+
+## Region Capture (`ShareX.ScreenCaptureLib/Presentation/RegionCapture`)
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| Frozen screenshot of all monitors, one borderless topmost window per monitor | Done | Windows: fullscreen popups; Linux/macOS untested |
+| Dim outside the selection (`BackgroundDimStrength`, 20%) | Done | Pixel-compared |
+| Window and client-area detection on hover | Done | Windows: `WindowsRectangleList` port (client areas, controls, cloaked/tool windows skipped) |
+| Ant outline (accent + halo dashes 5/5), center crosshair | Done | |
+| Rectangle selection (inclusive pixels, Shift square, minimum size 5) | Done | |
+| Quick capture (release captures) | Done | |
+| Click on a hovered window selects it | Done | |
+| Magnifier (circle/square, pixel grid, center highlight, size/pixel count via wheel) | Done | |
+| Pointer and selection info labels | Done | Pointer label text is 1px higher than the reference |
+| Toolbar (drag handle, region tool, annotation tools, options row) | Partial | Toolbar dragging and button size scaling not ported |
+| Annotating in Region Capture (shared editor tools) | Partial | Same status as the editor tools |
+| Resize nodes on the selection (non-quick mode), moving the selection | Partial | Moving works; resize nodes missing |
+| Right click: remove shape / cancel capture; middle click: swap tool | Done | |
+| X1/X2 buttons (fullscreen / active monitor) | Not started | |
+| Enter captures the selection or the monitor under the pointer; Esc cancels | Done | |
+| Multi-region mode, ellipse and freehand regions | Not started | |
+| Last region, custom region, transparent region capture | Not started | |
+| Screen crosshair option | Not started | |
+| Custom info text (`$x $y $r $g $b $hex`) | Not started | |
+| Custom cursors (Crosshair.cur, open/closed hand) | Partial | System cursors are used |
+
+## Capture
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| Fullscreen, monitor, active monitor, window, active window | Not started | `sharex-capture` has the primitives |
+| Last region, custom region | Not started | |
+| Scrolling capture | Not started | |
+| Auto capture | Not started | |
+| Screen recording (FFmpeg, MP4/GIF, region/window/monitor, recorder bar) | Not started | |
+| HDR screen capture | Not started | |
+| Capture delays, show cursor, transparent window capture | Not started | |
+
+## Main application
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| Main window (title bar, theme toggle, always on top, navigation panel, task list, thumbnails, hotkey panel) | Not started | |
+| Tray icon and tray menu | Not started | |
+| Global hotkeys and hotkey settings | Not started | |
+| Task pipeline: after capture tasks, after upload tasks, destinations, workflows | Not started | |
+| Application settings, task settings | Not started | |
+| History and image history | Not started | |
+| Uploaders (image, text, file, URL shorteners, sharing services, custom uploaders) | Not started | |
+| Tools (color picker, ruler, pin to screen, OCR, QR code, hash checker, image combiner/splitter/resizer/converter/thumbnailer, video tools, monitor test, ...) | Not started | |
+| Photo editor, pixel editor | Not started | |
+| Watch folders, CLI arguments, single instance | Partial | `--image-editor` and `--region` only |
+| Localization (all ShareX languages) | Partial | String catalogs for the editor and screen capture are generated from the RESX files; language selection UI missing |
+| Themes (dark, light, accent color, density), icon packs (Modern, Legacy) | Partial | Dark/Light palettes and both icon packs exist; switching UI and accent customization missing |
+| Settings files compatible with ShareX JSON | Partial | `ImageEditorOptions` reads ShareX's JSON |

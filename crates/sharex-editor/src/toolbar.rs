@@ -46,6 +46,20 @@ pub trait ToolbarHost: 'static + Sized {
     }
     /// A host-specific action for toolbar items that are not tools (canvas size, background, effects).
     fn toolbar_action(&mut self, _item: ToolbarItem, _window: &mut Window, _cx: &mut Context<Self>) {}
+    /// The toolbar items to show, in order.
+    fn toolbar_items(&self) -> Vec<&'static tools::ItemDefinition> {
+        tools::DEFAULT_ITEMS.iter().collect()
+    }
+    /// Whether a tool button shows as active.
+    fn is_tool_active(&self, tool: EditorTool) -> bool {
+        self.editor().tool == tool
+    }
+    /// Activates a tool from its toolbar button or hotkey.
+    fn activate_tool(&mut self, tool: EditorTool, window: &mut Window, cx: &mut Context<Self>) {
+        let changes = self.editor_mut().set_tool(tool);
+        self.set_popup(None, cx);
+        self.apply(changes, window, cx);
+    }
 }
 
 fn toggle_popup<H: ToolbarHost>(popup: Popup) -> impl Fn(&mut H, &gpui::ClickEvent, &mut Window, &mut Context<H>) {
@@ -60,16 +74,14 @@ fn toggle_popup<H: ToolbarHost>(popup: Popup) -> impl Fn(&mut H, &gpui::ClickEve
 pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_file_menu: bool, window: &mut Window, cx: &mut Context<H>) -> impl IntoElement + use<H> {
     let theme = Theme::get(cx).clone();
     let p = &theme.palette;
-    let editor = host.editor();
-    let tool = editor.tool;
-
     let mut row = div().flex().flex_row().gap(px(4.0)).items_stretch();
+    let has_leading = leading.is_some();
     if let Some(l) = leading {
         row = row.child(l);
     }
 
-    for (index, item) in tools::DEFAULT_ITEMS.iter().enumerate() {
-        if item.begin_group && index > 0 {
+    for (index, item) in host.toolbar_items().into_iter().enumerate() {
+        if item.begin_group && (index > 0 || has_leading) {
             row = row.child(v_separator(p));
         }
         match item.item {
@@ -105,7 +117,7 @@ pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_
                 row = row.child(wrapper);
             }
             other => {
-                let active = other.tool() == Some(tool);
+                let active = other.tool().is_some_and(|t| host.is_tool_active(t));
                 let label = tools::tooltip_with_hotkey(item);
                 row = row.child(
                     IconButton::new(SharedString::from(format!("tool-{index}")), item.icon)
@@ -113,11 +125,7 @@ pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_
                         .tooltip(label)
                         .on_click(cx.listener(move |host: &mut H, _, window, cx| {
                             match other.tool() {
-                                Some(t) => {
-                                    let changes = host.editor_mut().set_tool(t);
-                                    host.set_popup(None, cx);
-                                    host.apply(changes, window, cx);
-                                }
+                                Some(t) => host.activate_tool(t, window, cx),
                                 None => host.toolbar_action(other, window, cx),
                             }
                         })),

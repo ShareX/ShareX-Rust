@@ -1,0 +1,145 @@
+//! Window detection on Windows, following `WindowsRectangleList` of ShareX: visible, uncloaked top-level windows
+//! in z-order, each preceded by its client area when that differs from the window, and optionally its child
+//! controls clipped to the window.
+
+use crate::{PixelRect, WindowInfo};
+use windows_sys::core::BOOL;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+};
+
+struct State {
+    out: Vec<WindowInfo>,
+    include_controls: bool,
+    own_pid: u32,
+}
+
+fn rect(r: RECT) -> PixelRect {
+    PixelRect { x: r.left, y: r.top, width: (r.right - r.left).max(0) as u32, height: (r.bottom - r.top).max(0) as u32 }
+}
+
+fn text(hwnd: HWND) -> String {
+    let mut buf = [0u16; 512];
+    let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+fn class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 256];
+    let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+fn pid(hwnd: HWND) -> u32 {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    pid
+}
+
+/// `CaptureHelpers.GetWindowRectangle`: the DWM frame bounds (without invisible resize borders).
+fn window_rect(hwnd: HWND) -> PixelRect {
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let ok = unsafe {
+        DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS as u32, &mut r as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32)
+    } == 0;
+    if !ok || r.right <= r.left {
+        unsafe { GetWindowRect(hwnd, &mut r) };
+    }
+    rect(r)
+}
+
+fn client_rect(hwnd: HWND) -> Option<PixelRect> {
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if unsafe { GetClientRect(hwnd, &mut r) } == 0 {
+        return None;
+    }
+    let mut p = POINT { x: 0, y: 0 };
+    unsafe { ClientToScreen(hwnd, &mut p) };
+    Some(rect(r).offset(p.x, p.y)).filter(|r| r.width > 0 && r.height > 0)
+}
+
+/// `IsSameAsWindowRectangle`: within 8px of the window on every side (a thin border, not a title bar).
+fn same_as_window(client: &PixelRect, window: &PixelRect) -> bool {
+    const TOLERANCE: i32 = 8;
+    match client.intersect(window) {
+        Some(v) => v.x - window.x <= TOLERANCE && v.y - window.y <= TOLERANCE && window.right() - v.right() <= TOLERANCE && window.bottom() - v.bottom() <= TOLERANCE,
+        None => false,
+    }
+}
+
+unsafe extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let state = unsafe { &mut *(lparam as *mut State) };
+    if unsafe { IsWindowVisible(hwnd) } == 0 || unsafe { IsIconic(hwnd) } != 0 {
+        return 1;
+    }
+    let mut cloaked = 0u32;
+    unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, &mut cloaked as *mut u32 as *mut _, 4) };
+    if cloaked != 0 {
+        return 1;
+    }
+    let class = class_name(hwnd);
+    if class.eq_ignore_ascii_case("CEF-OSC-WIDGET") {
+        return 1;
+    }
+    let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+    if ex_style & WS_EX_TOOLWINDOW != 0 && ex_style & WS_EX_NOACTIVATE != 0 {
+        return 1;
+    }
+    let window_pid = pid(hwnd);
+    if window_pid == state.own_pid {
+        return 1;
+    }
+    let bounds = window_rect(hwnd);
+    if bounds.width == 0 || bounds.height == 0 {
+        return 1;
+    }
+    let title = text(hwnd);
+
+    if state.include_controls {
+        let mut controls = ControlState { clip: bounds, out: Vec::new(), pid: window_pid };
+        unsafe { EnumChildWindows(hwnd, Some(enum_control), &mut controls as *mut ControlState as LPARAM) };
+        // A control hidden inside a rectangle found before it is not reachable (`GetWindowInfoList`).
+        for c in controls.out {
+            if !state.out.iter().any(|w| w.bounds.contains_rect(&c.bounds)) {
+                state.out.push(c);
+            }
+        }
+    }
+    if let Some(client) = client_rect(hwnd) {
+        if !same_as_window(&client, &bounds) {
+            state.out.push(WindowInfo { title: title.clone(), app_name: String::new(), pid: window_pid, bounds: client });
+        }
+    }
+    state.out.push(WindowInfo { title, app_name: String::new(), pid: window_pid, bounds });
+    1
+}
+
+struct ControlState {
+    clip: PixelRect,
+    out: Vec<WindowInfo>,
+    pid: u32,
+}
+
+unsafe extern "system" fn enum_control(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let state = unsafe { &mut *(lparam as *mut ControlState) };
+    if unsafe { IsWindowVisible(hwnd) } == 0 {
+        return 1;
+    }
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    unsafe { GetWindowRect(hwnd, &mut r) };
+    if let Some(bounds) = rect(r).intersect(&state.clip) {
+        state.out.push(WindowInfo { title: text(hwnd), app_name: String::new(), pid: state.pid, bounds });
+    }
+    1
+}
+
+/// Window and control rectangles under which the pointer can select, topmost first.
+pub fn window_rectangles(include_controls: bool) -> Vec<WindowInfo> {
+    let mut state = State { out: Vec::new(), include_controls, own_pid: std::process::id() };
+    unsafe { EnumWindows(Some(enum_window), &mut state as *mut State as LPARAM) };
+    state.out
+}

@@ -1,0 +1,63 @@
+# Architecture
+
+ShareX in Rust is a Cargo workspace (`crates/`). The C# + Avalonia sources stay in the repository as the reference
+for behavior and appearance until the port replaces them.
+
+## Crates
+
+| Crate | Role | Depends on UI? |
+| --- | --- | --- |
+| `sharex` | The application binary: startup, command line, wiring of the features. | yes |
+| `sharex-theme` | Theme tokens: the ShareX Dark/Light palettes, fonts, density (`ShareXTheme.axaml`, `ControlStyles.axaml`). | no |
+| `sharex-icons` | The Modern and Legacy SVG icon packs embedded at build time, key constants generated from `AppIcons.cs`, rasterization with resvg. | no |
+| `sharex-l10n` | UI strings generated from the original RESX catalogs at build time, every ShareX language. | no |
+| `sharex-annotate` | The annotation model, geometry, hit testing, tool options (`ImageEditorOptions` JSON) and the editing session (`Editor`: tools, selection, pointer interactions, undo). | no |
+| `sharex-render` | CPU rendering of annotations and effects with tiny-skia; text with cosmic-text. Used for the screen and for export. | no |
+| `sharex-imaging` | Image loading/saving and pixel operations. | no |
+| `sharex-capture` | Monitors, virtual screen capture, window detection. | no |
+| `sharex-ui` | GPUI building blocks styled like the Avalonia controls: theme global, icons, buttons, dropdowns, menus, tooltips. | yes |
+| `sharex-editor` | The Image Editor view and window, and the annotation toolbar shared with Region Capture. | yes |
+| `sharex-region` | Region Capture. | yes |
+| `devtools` | Screenshot diffing and alignment tools for visual comparison (not shipped). | no |
+
+Everything below the UI crates is plain Rust with unit tests and no GPU or windowing dependency.
+
+## Image Editor and Region Capture share one editing core
+
+`sharex_annotate::Editor` holds the document (image + annotations), the active tool, the selection and the
+interaction in progress. Views translate pointer positions to image pixels and call `press`, `drag`, `release`,
+`press_handle`, and the commands (`undo`, `delete_selected`, ...). Each call returns `Changes` telling the view what
+to redraw. The same `Editor` drives the Image Editor canvas and the Region Capture windows, and the toolbar
+(`sharex_editor::toolbar`) is generic over a `ToolbarHost` trait implemented by both.
+
+## Rendering
+
+- **Base image**: uploaded once to the GPU as 2048px tiles and drawn by GPUI at the zoom level (fast pan/zoom, no
+  texture size limits).
+- **Annotations**: rendered on the CPU by `sharex-render` into a layer covering only the visible area at device
+  resolution, then drawn as one image. Re-rendered only when annotations, zoom or scroll change. The exporter
+  (`Renderer::flatten`) runs the same code at 1:1, so the saved image matches the screen.
+- **Effects** (blur, pixelate, highlight, magnify, spotlight) read the source pixels; blurred copies of the image
+  and processed regions are cached per setting.
+- **Chrome** (toolbars, menus, handles, overlays) is drawn by GPUI elements. Icons are rasterized by resvg at their
+  exact device-pixel position, so they are not resampled.
+
+Why a CPU layer for annotations instead of GPU paths: Avalonia renders the original with Skia, and tiny-skia is a
+port of Skia's rasterizer. Using it for both screen and export gives Skia-like antialiasing, strokes, dashes and
+joins, and makes the editor's view and the exported file identical.
+
+## Region Capture windows
+
+The screen is captured before any window opens and composed into one virtual-screen image (capture pixels).
+One borderless, topmost GPUI window opens per monitor; all of them render the same `RegionCapture` entity, which
+maps each window to its monitor's slice of the image. Selections and annotations live in image pixels, so they can
+span monitors with different scale factors.
+
+## Visual parity
+
+The Avalonia app is the specification. Values come from its XAML/C# (sizes, paddings, colors, fonts, the
+geometry each annotation builds), and every screen is checked by screenshotting both apps and diffing them
+pixel by pixel (`devtools`: `imgdiff`, `imgalign`). See [DEVELOPMENT.md](DEVELOPMENT.md).
+
+Text uses the font's natural line spacing (Segoe UI: 1.33) like Avalonia `TextBlock`s, not GPUI's default line
+height, so text sits at the same baseline.
