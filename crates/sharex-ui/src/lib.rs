@@ -3,6 +3,7 @@
 
 pub mod controls;
 pub mod dialog;
+pub mod flyout;
 pub mod icon;
 pub mod menu;
 pub mod tooltip;

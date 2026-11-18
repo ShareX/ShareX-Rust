@@ -6366,6 +6366,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharex-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs 6.0.0",
+ "fastrand",
+ "log",
+ "serde",
+ "serde_json",
+ "sharex-annotate",
+ "sharex-l10n",
+ "uuid",
+]
+
+[[package]]
 name = "sharex-editor"
 version = "0.1.0"
 dependencies = [

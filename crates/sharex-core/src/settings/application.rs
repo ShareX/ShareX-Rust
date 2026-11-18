@@ -1,0 +1,244 @@
+//! `ApplicationConfig.json`.
+
+use super::task::TaskSettings;
+use crate::drawing::{DPoint, DSize};
+use crate::enums::*;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct ApplicationConfig {
+    pub default_task_settings: TaskSettings,
+    pub show_start_screen: bool,
+    pub show_icon_pack_prompt: bool,
+    pub file_upload_default_directory: String,
+    pub name_parser_auto_increment_number: i64,
+    pub first_time_minimize_to_tray: bool,
+    pub screenshot_delay_just_once: bool,
+
+    // General
+    pub language: SupportedLanguage,
+    pub show_tray: bool,
+    pub silent_run: bool,
+    pub tray_icon_progress_enabled: bool,
+    pub taskbar_progress_enabled: bool,
+    pub use_white_share_x_icon: bool,
+    pub remember_main_form_position: bool,
+    pub main_form_position: DPoint,
+    pub remember_main_form_size: bool,
+    pub main_form_size: DSize,
+    pub tray_left_click_action: HotkeyType,
+    pub tray_left_double_click_action: HotkeyType,
+    pub tray_middle_click_action: HotkeyType,
+    pub auto_check_update: bool,
+    pub update_channel: UpdateChannel,
+
+    pub theme_options: ThemeOptions,
+
+    // Paths
+    pub use_custom_screenshots_path: bool,
+    pub custom_screenshots_path: String,
+    pub save_image_sub_folder_pattern: String,
+    pub save_image_sub_folder_pattern_window: String,
+
+    // Main window
+    pub task_view_mode: TaskViewMode,
+    pub show_columns: bool,
+    pub task_list_view_column_widths: Vec<i32>,
+    pub image_preview: ImagePreviewVisibility,
+    pub image_preview_location: ImagePreviewLocation,
+    pub image_preview_width: i32,
+    pub image_preview_height: i32,
+    pub show_thumbnail_title: bool,
+    pub thumbnail_title_location: ThumbnailTitleLocation,
+    pub thumbnail_size: DSize,
+    pub thumbnail_click_action: ThumbnailViewClickAction,
+    pub hidden_tools: Vec<String>,
+
+    // Upload
+    pub upload_limit: i32,
+    pub buffer_size_power: i32,
+    pub max_upload_fail_retry: i32,
+
+    // History
+    pub history_save_tasks: bool,
+    #[serde(rename = "HistoryCheckURL")]
+    pub history_check_url: bool,
+    #[serde(rename = "HistorySaveOCRText")]
+    pub history_save_ocr_text: bool,
+    pub recent_tasks_save: bool,
+    pub recent_tasks_max_count: i32,
+    pub recent_tasks_show_in_main_window: bool,
+    pub recent_tasks_show_in_tray_menu: bool,
+    pub recent_tasks_tray_menu_most_recent_first: bool,
+
+    // Advanced
+    pub binary_units: bool,
+    pub show_most_recent_task_first: bool,
+    pub workflows_only_show_edited: bool,
+    pub tray_auto_expand_capture_menu: bool,
+    pub browser_path: String,
+    pub save_settings_after_task_completed: bool,
+    pub dev_mode: bool,
+    pub disable_hotkeys: bool,
+    pub disable_hotkeys_on_fullscreen: bool,
+    pub hotkey_repeat_limit: i32,
+    pub show_clipboard_content_viewer: bool,
+    pub show_file_delete_confirmation: bool,
+    pub disable_upload: bool,
+    pub show_multi_upload_warning: bool,
+    pub show_large_file_size_warning: i32,
+    pub use_machine_specific_uploaders_config: bool,
+    pub custom_uploaders_config_path: Option<String>,
+    pub custom_hotkeys_config_path: Option<String>,
+    pub custom_screenshots_path2: Option<String>,
+
+    // Actions toolbar
+    pub actions_toolbar_list: Vec<HotkeyType>,
+    pub actions_toolbar_run_at_startup: bool,
+    pub actions_toolbar_position: DPoint,
+    pub actions_toolbar_lock_position: bool,
+    pub actions_toolbar_stay_top_most: bool,
+
+    /// `SettingsBase.ApplicationVersion`: empty on the first run.
+    pub application_version: String,
+
+    /// Settings this port does not model yet, kept so saving does not drop them.
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
+}
+
+impl Default for ApplicationConfig {
+    fn default() -> Self {
+        Self {
+            default_task_settings: TaskSettings::default(),
+            show_start_screen: true,
+            show_icon_pack_prompt: true,
+            file_upload_default_directory: String::new(),
+            name_parser_auto_increment_number: 0,
+            first_time_minimize_to_tray: true,
+            screenshot_delay_just_once: false,
+            language: SupportedLanguage::Automatic,
+            show_tray: true,
+            silent_run: false,
+            tray_icon_progress_enabled: true,
+            taskbar_progress_enabled: true,
+            use_white_share_x_icon: false,
+            remember_main_form_position: false,
+            main_form_position: DPoint::default(),
+            remember_main_form_size: false,
+            main_form_size: DSize::default(),
+            tray_left_click_action: HotkeyType::RectangleRegion,
+            tray_left_double_click_action: HotkeyType::OpenMainWindow,
+            tray_middle_click_action: HotkeyType::ClipboardUploadWithContentViewer,
+            auto_check_update: true,
+            update_channel: UpdateChannel::Release,
+            theme_options: ThemeOptions::default(),
+            use_custom_screenshots_path: false,
+            custom_screenshots_path: String::new(),
+            save_image_sub_folder_pattern: "%y-%mo".into(),
+            save_image_sub_folder_pattern_window: String::new(),
+            task_view_mode: TaskViewMode::ThumbnailView,
+            show_columns: true,
+            task_list_view_column_widths: Vec::new(),
+            image_preview: ImagePreviewVisibility::Automatic,
+            image_preview_location: ImagePreviewLocation::Side,
+            image_preview_width: 300,
+            image_preview_height: 250,
+            show_thumbnail_title: true,
+            thumbnail_title_location: ThumbnailTitleLocation::Top,
+            thumbnail_size: DSize { width: 200, height: 150 },
+            thumbnail_click_action: ThumbnailViewClickAction::Default,
+            hidden_tools: Vec::new(),
+            upload_limit: 0,
+            buffer_size_power: 5,
+            max_upload_fail_retry: 1,
+            history_save_tasks: true,
+            history_check_url: false,
+            history_save_ocr_text: false,
+            recent_tasks_save: false,
+            recent_tasks_max_count: 10,
+            recent_tasks_show_in_main_window: true,
+            recent_tasks_show_in_tray_menu: true,
+            recent_tasks_tray_menu_most_recent_first: false,
+            binary_units: false,
+            show_most_recent_task_first: false,
+            workflows_only_show_edited: false,
+            tray_auto_expand_capture_menu: false,
+            browser_path: String::new(),
+            save_settings_after_task_completed: false,
+            dev_mode: false,
+            disable_hotkeys: false,
+            disable_hotkeys_on_fullscreen: false,
+            hotkey_repeat_limit: 500,
+            show_clipboard_content_viewer: true,
+            show_file_delete_confirmation: true,
+            disable_upload: false,
+            show_multi_upload_warning: true,
+            show_large_file_size_warning: 100,
+            use_machine_specific_uploaders_config: false,
+            custom_uploaders_config_path: None,
+            custom_hotkeys_config_path: None,
+            custom_screenshots_path2: None,
+            actions_toolbar_list: vec![
+                HotkeyType::RectangleRegion,
+                HotkeyType::PrintScreen,
+                HotkeyType::ScreenRecorder,
+                HotkeyType::None,
+                HotkeyType::FileUpload,
+                HotkeyType::ClipboardUploadWithContentViewer,
+            ],
+            actions_toolbar_run_at_startup: false,
+            actions_toolbar_position: DPoint::default(),
+            actions_toolbar_lock_position: false,
+            actions_toolbar_stay_top_most: true,
+            application_version: String::new(),
+            other: Map::new(),
+        }
+    }
+}
+
+/// `ApplicationThemeOptions`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct ThemeOptions {
+    pub theme: String,
+    pub use_system_theme: bool,
+    pub accent_color_hex: String,
+    pub use_system_accent_color: bool,
+    pub icon_pack: String,
+    pub compact_mode: bool,
+    pub always_expand_scroll_bars: bool,
+    pub sidebar_spacing: Option<i32>,
+    pub menu_spacing: Option<i32>,
+    pub tool_menu_spacing: Option<i32>,
+    pub settings_spacing: Option<i32>,
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
+}
+
+impl Default for ThemeOptions {
+    fn default() -> Self {
+        Self {
+            theme: "Dark".into(),
+            use_system_theme: false,
+            accent_color_hex: "#09AAFF".into(),
+            use_system_accent_color: false,
+            icon_pack: "Modern".into(),
+            compact_mode: false,
+            always_expand_scroll_bars: false,
+            sidebar_spacing: None,
+            menu_spacing: None,
+            tool_menu_spacing: None,
+            settings_spacing: None,
+            other: Map::new(),
+        }
+    }
+}
+
+impl ThemeOptions {
+    pub fn is_dark(&self) -> bool {
+        !self.theme.eq_ignore_ascii_case("Light")
+    }
+}

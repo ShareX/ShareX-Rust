@@ -23,6 +23,7 @@ sharex-imaging = { path = "crates/sharex-imaging" }
 sharex-editor = { path = "crates/sharex-editor" }
 sharex-capture = { path = "crates/sharex-capture" }
 sharex-region = { path = "crates/sharex-region" }
+sharex-core = { path = "crates/sharex-core" }
 
 # Imaging.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico", "tiff"] }

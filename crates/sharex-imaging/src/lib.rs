@@ -35,6 +35,58 @@ pub fn save_image(image: &RgbaImage, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// An encoded image and its format.
+pub struct Encoded {
+    pub bytes: Vec<u8>,
+    pub format: ImageFormat,
+}
+
+impl Encoded {
+    pub fn extension(&self) -> &'static str {
+        match self.format {
+            ImageFormat::Jpeg => "jpg",
+            ImageFormat::Gif => "gif",
+            ImageFormat::Bmp => "bmp",
+            ImageFormat::WebP => "webp",
+            ImageFormat::Tiff => "tif",
+            ImageFormat::Ico => "ico",
+            _ => "png",
+        }
+    }
+}
+
+/// Encodes `image` as `format`; JPEG and BMP are flattened onto white.
+pub fn encode(image: &RgbaImage, format: ImageFormat, jpeg_quality: u8) -> Result<Vec<u8>> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    match format {
+        ImageFormat::Jpeg => {
+            let rgb = flatten_onto(image, [255, 255, 255]);
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, jpeg_quality.clamp(1, 100)).encode_image(&rgb)?;
+        }
+        ImageFormat::Bmp => flatten_onto(image, [255, 255, 255]).write_to(&mut out, format)?,
+        ImageFormat::Png => {
+            use image::ImageEncoder;
+            // ShareX's default PNG compression level 1 is a fast compression.
+            image::codecs::png::PngEncoder::new_with_quality(&mut out, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Adaptive)
+                .write_image(image.as_raw(), image.width(), image.height(), image::ExtendedColorType::Rgba8)?;
+        }
+        _ => image.write_to(&mut out, format)?,
+    }
+    Ok(out.into_inner())
+}
+
+/// `TaskHelpers.PrepareImage`: encodes in `format`, switching to JPEG when the result is larger than
+/// `auto_jpeg_size_kb` (`ImageAutoUseJPEG`, sizes in kB of 1000 bytes).
+pub fn prepare_image(image: &RgbaImage, format: ImageFormat, jpeg_quality: u8, auto_jpeg_size_kb: Option<u64>) -> Result<Encoded> {
+    let bytes = encode(image, format, jpeg_quality)?;
+    if let Some(limit) = auto_jpeg_size_kb {
+        if format != ImageFormat::Jpeg && bytes.len() as u64 > limit * 1000 {
+            return Ok(Encoded { bytes: encode(image, ImageFormat::Jpeg, jpeg_quality)?, format: ImageFormat::Jpeg });
+        }
+    }
+    Ok(Encoded { bytes, format })
+}
+
 /// Composites onto an opaque background color.
 pub fn flatten_onto(image: &RgbaImage, background: [u8; 3]) -> image::RgbImage {
     let mut out = image::RgbImage::new(image.width(), image.height());

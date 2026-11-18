@@ -1,0 +1,618 @@
+//! `TaskSettings`: what a capture or upload job does. The default task settings live in the application
+//! settings; each hotkey has its own, falling back to the defaults section by section (`UseDefault*`).
+
+use crate::drawing::{DPoint, DRect, DSize};
+use crate::enums::*;
+use crate::named_enum;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+type Other = Map<String, Value>;
+
+named_enum! {
+    pub enum RegionCaptureAction { None, CancelCapture, RemoveShapeCancelCapture, RemoveShape, SwapToolType, CaptureFullscreen, CaptureActiveMonitor, CaptureLastRegion }
+}
+
+named_enum! {
+    pub enum RegionCaptureMagnifierScrollAction { Resize, Zoom }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct TaskSettings {
+    pub description: String,
+    pub job: HotkeyType,
+    pub use_default_after_capture_job: bool,
+    pub after_capture_job: AfterCaptureTasks,
+    pub use_default_after_upload_job: bool,
+    pub after_upload_job: AfterUploadTasks,
+    pub use_default_destinations: bool,
+    pub image_destination: String,
+    pub image_file_destination: String,
+    pub text_destination: String,
+    pub text_file_destination: String,
+    pub file_destination: String,
+    #[serde(rename = "URLShortenerDestination")]
+    pub url_shortener_destination: String,
+    #[serde(rename = "URLSharingServiceDestination")]
+    pub url_sharing_service_destination: String,
+    #[serde(rename = "OverrideFTP")]
+    pub override_ftp: bool,
+    #[serde(rename = "FTPIndex")]
+    pub ftp_index: i32,
+    pub override_custom_uploader: bool,
+    pub custom_uploader_index: i32,
+    pub override_screenshots_folder: bool,
+    pub screenshots_folder: String,
+    pub use_default_general_settings: bool,
+    pub general_settings: Option<TaskSettingsGeneral>,
+    pub use_default_image_settings: bool,
+    pub image_settings: Option<TaskSettingsImage>,
+    pub use_default_capture_settings: bool,
+    pub capture_settings: Option<TaskSettingsCapture>,
+    pub use_default_upload_settings: bool,
+    pub upload_settings: Option<TaskSettingsUpload>,
+    pub use_default_actions: bool,
+    pub external_programs: Option<Value>,
+    pub use_default_tools_settings: bool,
+    pub tools_settings: Option<Value>,
+    pub use_default_advanced_settings: bool,
+    pub advanced_settings: Option<TaskSettingsAdvanced>,
+    pub watch_folder_enabled: bool,
+    pub watch_folder_list: Value,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for TaskSettings {
+    fn default() -> Self {
+        Self {
+            description: String::new(),
+            job: HotkeyType::None,
+            use_default_after_capture_job: true,
+            after_capture_job: AfterCaptureTasks::CopyImageToClipboard | AfterCaptureTasks::SaveImageToFile,
+            use_default_after_upload_job: true,
+            after_upload_job: AfterUploadTasks::CopyURLToClipboard,
+            use_default_destinations: true,
+            image_destination: "Imgur".into(),
+            image_file_destination: "Dropbox".into(),
+            text_destination: "Pastebin".into(),
+            text_file_destination: "Dropbox".into(),
+            file_destination: "Dropbox".into(),
+            url_shortener_destination: "BITLY".into(),
+            url_sharing_service_destination: "Email".into(),
+            override_ftp: false,
+            ftp_index: 0,
+            override_custom_uploader: false,
+            custom_uploader_index: 0,
+            override_screenshots_folder: false,
+            screenshots_folder: String::new(),
+            use_default_general_settings: true,
+            general_settings: Some(TaskSettingsGeneral::default()),
+            use_default_image_settings: true,
+            image_settings: Some(TaskSettingsImage::default()),
+            use_default_capture_settings: true,
+            capture_settings: Some(TaskSettingsCapture::default()),
+            use_default_upload_settings: true,
+            upload_settings: Some(TaskSettingsUpload::default()),
+            use_default_actions: true,
+            external_programs: Some(Value::Array(Vec::new())),
+            use_default_tools_settings: true,
+            tools_settings: Some(Value::Object(Map::new())),
+            use_default_advanced_settings: true,
+            advanced_settings: Some(TaskSettingsAdvanced::default()),
+            watch_folder_enabled: false,
+            watch_folder_list: Value::Array(Vec::new()),
+            other: Other::new(),
+        }
+    }
+}
+
+impl TaskSettings {
+    /// A hotkey's task settings for `job`, using the defaults for everything.
+    pub fn for_job(job: HotkeyType) -> Self {
+        let mut t = Self { job, ..Self::default() };
+        t.cleanup();
+        t
+    }
+
+    /// `TaskSettings.IsUsingDefaultSettings`.
+    pub fn is_using_default_settings(&self) -> bool {
+        self.use_default_after_capture_job
+            && self.use_default_after_upload_job
+            && self.use_default_destinations
+            && !self.override_ftp
+            && !self.override_custom_uploader
+            && !self.override_screenshots_folder
+            && self.use_default_general_settings
+            && self.use_default_image_settings
+            && self.use_default_capture_settings
+            && self.use_default_upload_settings
+            && self.use_default_actions
+            && self.use_default_tools_settings
+            && self.use_default_advanced_settings
+            && !self.watch_folder_enabled
+    }
+
+    /// The settings a job runs with: each section this task uses the defaults for comes from `defaults`
+    /// (`TaskSettings.GetSafeTaskSettings`).
+    pub fn resolved(&self, defaults: &TaskSettings) -> TaskSettings {
+        let mut t = if self.is_using_default_settings() {
+            let mut t = defaults.clone();
+            t.description = self.description.clone();
+            t.job = self.job;
+            t
+        } else {
+            self.clone()
+        };
+        if t.use_default_after_capture_job {
+            t.after_capture_job = defaults.after_capture_job;
+        }
+        if t.use_default_after_upload_job {
+            t.after_upload_job = defaults.after_upload_job;
+        }
+        if t.use_default_destinations {
+            t.image_destination = defaults.image_destination.clone();
+            t.image_file_destination = defaults.image_file_destination.clone();
+            t.text_destination = defaults.text_destination.clone();
+            t.text_file_destination = defaults.text_file_destination.clone();
+            t.file_destination = defaults.file_destination.clone();
+            t.url_shortener_destination = defaults.url_shortener_destination.clone();
+            t.url_sharing_service_destination = defaults.url_sharing_service_destination.clone();
+        }
+        if t.use_default_general_settings || t.general_settings.is_none() {
+            t.general_settings = defaults.general_settings.clone();
+        }
+        if t.use_default_image_settings || t.image_settings.is_none() {
+            t.image_settings = defaults.image_settings.clone();
+        }
+        if t.use_default_capture_settings || t.capture_settings.is_none() {
+            t.capture_settings = defaults.capture_settings.clone();
+        }
+        if t.use_default_upload_settings || t.upload_settings.is_none() {
+            t.upload_settings = defaults.upload_settings.clone();
+        }
+        if t.use_default_actions || t.external_programs.is_none() {
+            t.external_programs = defaults.external_programs.clone();
+        }
+        if t.use_default_tools_settings || t.tools_settings.is_none() {
+            t.tools_settings = defaults.tools_settings.clone();
+        }
+        if t.use_default_advanced_settings || t.advanced_settings.is_none() {
+            t.advanced_settings = defaults.advanced_settings.clone();
+        }
+        t
+    }
+
+    /// Drops the sections that come from the defaults, as ShareX does before saving hotkeys (`Cleanup`).
+    pub fn cleanup(&mut self) {
+        if self.use_default_general_settings {
+            self.general_settings = None;
+        }
+        if self.use_default_image_settings {
+            self.image_settings = None;
+        }
+        if self.use_default_capture_settings {
+            self.capture_settings = None;
+        }
+        if self.use_default_upload_settings {
+            self.upload_settings = None;
+        }
+        if self.use_default_actions {
+            self.external_programs = None;
+        }
+        if self.use_default_tools_settings {
+            self.tools_settings = None;
+        }
+        if self.use_default_advanced_settings {
+            self.advanced_settings = None;
+        }
+    }
+
+    pub fn general(&self) -> TaskSettingsGeneral {
+        self.general_settings.clone().unwrap_or_default()
+    }
+
+    pub fn image(&self) -> TaskSettingsImage {
+        self.image_settings.clone().unwrap_or_default()
+    }
+
+    pub fn capture(&self) -> TaskSettingsCapture {
+        self.capture_settings.clone().unwrap_or_default()
+    }
+
+    pub fn upload(&self) -> TaskSettingsUpload {
+        self.upload_settings.clone().unwrap_or_default()
+    }
+
+    pub fn advanced(&self) -> TaskSettingsAdvanced {
+        self.advanced_settings.clone().unwrap_or_default()
+    }
+
+    /// The Image Editor options stored in the tools settings (`ToolsSettings.ImageEditorOptions`).
+    pub fn image_editor_options(&self) -> sharex_annotate::EditorOptions {
+        self.tools_settings
+            .as_ref()
+            .and_then(|t| t.get("ImageEditorOptions"))
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn set_image_editor_options(&mut self, options: &sharex_annotate::EditorOptions) {
+        let tools = self.tools_settings.get_or_insert_with(|| Value::Object(Map::new()));
+        if let (Value::Object(map), Ok(v)) = (tools, serde_json::to_value(options)) {
+            map.insert("ImageEditorOptions".into(), v);
+        }
+    }
+
+    /// The text shown for a workflow (`TaskSettings.ToString`): the description or the job's name.
+    pub fn display_name(&self) -> String {
+        if !self.description.is_empty() { self.description.clone() } else { crate::text::hotkey_type_description(self.job).to_string() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct TaskSettingsGeneral {
+    pub play_sound_after_capture: bool,
+    pub play_sound_after_upload: bool,
+    pub play_sound_after_action: bool,
+    pub show_toast_notification_after_task_completed: bool,
+    pub toast_window_duration: f32,
+    pub toast_window_fade_duration: f32,
+    pub toast_window_placement: ContentAlignment,
+    pub toast_window_monitor: ToastWindowMonitor,
+    pub toast_window_monitor_device_name: String,
+    pub toast_window_size: DSize,
+    pub toast_window_left_click_action: ToastClickAction,
+    pub toast_window_right_click_action: ToastClickAction,
+    pub toast_window_middle_click_action: ToastClickAction,
+    pub toast_window_button_size: i32,
+    pub toast_window_buttons: Vec<NotificationActionButton>,
+    pub toast_window_auto_hide: bool,
+    pub disable_notifications_on_fullscreen: bool,
+    pub use_custom_capture_sound: bool,
+    pub custom_capture_sound_path: String,
+    pub use_custom_task_completed_sound: bool,
+    pub custom_task_completed_sound_path: String,
+    pub use_custom_action_completed_sound: bool,
+    pub custom_action_completed_sound_path: String,
+    pub use_custom_error_sound: bool,
+    pub custom_error_sound_path: String,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for TaskSettingsGeneral {
+    fn default() -> Self {
+        Self {
+            play_sound_after_capture: true,
+            play_sound_after_upload: true,
+            play_sound_after_action: true,
+            show_toast_notification_after_task_completed: true,
+            toast_window_duration: 3.0,
+            toast_window_fade_duration: 1.0,
+            toast_window_placement: ContentAlignment::BottomRight,
+            toast_window_monitor: ToastWindowMonitor::ActiveMonitor,
+            toast_window_monitor_device_name: String::new(),
+            toast_window_size: DSize { width: 400, height: 300 },
+            toast_window_left_click_action: ToastClickAction::OpenUrl,
+            toast_window_right_click_action: ToastClickAction::CloseNotification,
+            toast_window_middle_click_action: ToastClickAction::AnnotateImage,
+            toast_window_button_size: 40,
+            toast_window_buttons: NotificationActionButton::defaults(),
+            toast_window_auto_hide: true,
+            disable_notifications_on_fullscreen: false,
+            use_custom_capture_sound: false,
+            custom_capture_sound_path: String::new(),
+            use_custom_task_completed_sound: false,
+            custom_task_completed_sound_path: String::new(),
+            use_custom_action_completed_sound: false,
+            custom_action_completed_sound_path: String::new(),
+            use_custom_error_sound: false,
+            custom_error_sound_path: String::new(),
+            other: Other::new(),
+        }
+    }
+}
+
+/// A button on the toast notification (`NotificationActionButton`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct NotificationActionButton {
+    pub action: ToastClickAction,
+    pub label: Option<String>,
+    pub icon: Option<String>,
+    pub dismiss_notification: bool,
+}
+
+impl Default for NotificationActionButton {
+    fn default() -> Self {
+        Self { action: ToastClickAction::CloseNotification, label: None, icon: None, dismiss_notification: true }
+    }
+}
+
+impl NotificationActionButton {
+    pub fn defaults() -> Vec<Self> {
+        [ToastClickAction::CopyImageToClipboard, ToastClickAction::AnnotateImage, ToastClickAction::PinToScreen, ToastClickAction::Upload]
+            .into_iter()
+            .map(|action| Self { action, ..Self::default() })
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct TaskSettingsImage {
+    pub image_format: ImageFormat,
+    #[serde(rename = "ImageJPEGQuality")]
+    pub image_jpeg_quality: i32,
+    pub image_web_p_quality: i32,
+    pub image_web_p_lossless: bool,
+    #[serde(rename = "ImageAutoUseJPEG")]
+    pub image_auto_use_jpeg: bool,
+    #[serde(rename = "ImageAutoUseJPEGSize")]
+    pub image_auto_use_jpeg_size: i32,
+    #[serde(rename = "ImageAutoJPEGQuality")]
+    pub image_auto_jpeg_quality: bool,
+    pub file_exist_action: FileExistAction,
+    pub selected_image_effect_preset: i32,
+    pub show_image_effects_window_after_capture: bool,
+    pub image_effect_only_region_capture: bool,
+    pub use_random_image_effect: bool,
+    pub thumbnail_width: i32,
+    pub thumbnail_height: i32,
+    pub thumbnail_name: String,
+    pub thumbnail_check_size: bool,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for TaskSettingsImage {
+    fn default() -> Self {
+        Self {
+            image_format: ImageFormat::PNG,
+            image_jpeg_quality: 90,
+            image_web_p_quality: 90,
+            image_web_p_lossless: true,
+            image_auto_use_jpeg: true,
+            image_auto_use_jpeg_size: 2048,
+            image_auto_jpeg_quality: false,
+            file_exist_action: FileExistAction::Ask,
+            selected_image_effect_preset: 0,
+            show_image_effects_window_after_capture: false,
+            image_effect_only_region_capture: false,
+            use_random_image_effect: false,
+            thumbnail_width: 200,
+            thumbnail_height: 0,
+            thumbnail_name: "-thumbnail".into(),
+            thumbnail_check_size: false,
+            other: Other::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct TaskSettingsCapture {
+    pub show_cursor: bool,
+    pub screenshot_delay: f64,
+    pub capture_transparent: bool,
+    pub capture_shadow: bool,
+    pub capture_shadow_offset: i32,
+    pub capture_client_area: bool,
+    pub capture_auto_hide_taskbar: bool,
+    pub capture_auto_hide_desktop_icons: bool,
+    #[serde(rename = "HDRScreenshotColorCorrection")]
+    pub hdr_screenshot_color_correction: bool,
+    pub capture_custom_region: DRect,
+    pub capture_custom_window: String,
+    pub region_capture_options: RegionCaptureOptions,
+    #[serde(rename = "ScreenRecordFPS")]
+    pub screen_record_fps: i32,
+    #[serde(rename = "GIFFPS")]
+    pub gif_fps: i32,
+    pub screen_record_show_cursor: bool,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for TaskSettingsCapture {
+    fn default() -> Self {
+        Self {
+            show_cursor: true,
+            screenshot_delay: 0.0,
+            capture_transparent: false,
+            capture_shadow: true,
+            capture_shadow_offset: 100,
+            capture_client_area: false,
+            capture_auto_hide_taskbar: false,
+            capture_auto_hide_desktop_icons: false,
+            hdr_screenshot_color_correction: false,
+            capture_custom_region: DRect::default(),
+            capture_custom_window: String::new(),
+            region_capture_options: RegionCaptureOptions::default(),
+            screen_record_fps: 30,
+            gif_fps: 15,
+            screen_record_show_cursor: true,
+            other: Other::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct RegionCaptureOptions {
+    pub quick_capture: bool,
+    pub multi_region_mode: bool,
+    pub detect_windows: bool,
+    pub detect_controls: bool,
+    pub active_monitor_mode: bool,
+    pub background_dim_strength: i32,
+    pub dim_all_except_selection: bool,
+    pub toolbar_items: Value,
+    pub compact_toolbar: bool,
+    pub use_custom_toolbar_button_size: bool,
+    pub toolbar_button_size: i32,
+    pub region_capture_action_right_click: RegionCaptureAction,
+    pub region_capture_action_middle_click: RegionCaptureAction,
+    #[serde(rename = "RegionCaptureActionX1Click")]
+    pub region_capture_action_x1_click: RegionCaptureAction,
+    #[serde(rename = "RegionCaptureActionX2Click")]
+    pub region_capture_action_x2_click: RegionCaptureAction,
+    pub magnifier_scroll_action: RegionCaptureMagnifierScrollAction,
+    pub show_info: bool,
+    pub use_custom_info_text: bool,
+    pub custom_info_text: String,
+    pub show_magnifier: bool,
+    pub use_square_magnifier: bool,
+    pub magnifier_size: i32,
+    pub magnifier_pixel_count: i32,
+    pub show_center_crosshair: bool,
+    pub show_screen_crosshair: bool,
+    pub toolbar_position: DPoint,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for RegionCaptureOptions {
+    fn default() -> Self {
+        Self {
+            quick_capture: true,
+            multi_region_mode: false,
+            detect_windows: true,
+            detect_controls: true,
+            active_monitor_mode: false,
+            background_dim_strength: 20,
+            dim_all_except_selection: false,
+            toolbar_items: Value::Array(Vec::new()),
+            compact_toolbar: false,
+            use_custom_toolbar_button_size: false,
+            toolbar_button_size: 32,
+            region_capture_action_right_click: RegionCaptureAction::RemoveShapeCancelCapture,
+            region_capture_action_middle_click: RegionCaptureAction::SwapToolType,
+            region_capture_action_x1_click: RegionCaptureAction::CaptureFullscreen,
+            region_capture_action_x2_click: RegionCaptureAction::CaptureActiveMonitor,
+            magnifier_scroll_action: RegionCaptureMagnifierScrollAction::Resize,
+            show_info: true,
+            use_custom_info_text: false,
+            custom_info_text: "X: $x, Y: $y$nR: $r, G: $g, B: $b$nHex: $hex".into(),
+            show_magnifier: true,
+            use_square_magnifier: false,
+            magnifier_size: 150,
+            magnifier_pixel_count: 15,
+            show_center_crosshair: true,
+            show_screen_crosshair: false,
+            toolbar_position: DPoint::default(),
+            other: Other::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct TaskSettingsUpload {
+    pub use_custom_time_zone: bool,
+    pub name_format_pattern: String,
+    pub name_format_pattern_active_window: String,
+    pub file_upload_use_name_pattern: bool,
+    pub file_upload_replace_problematic_characters: bool,
+    #[serde(rename = "URLRegexReplace")]
+    pub url_regex_replace: bool,
+    #[serde(rename = "URLRegexReplacePattern")]
+    pub url_regex_replace_pattern: String,
+    #[serde(rename = "URLRegexReplaceReplacement")]
+    pub url_regex_replace_replacement: String,
+    #[serde(rename = "ClipboardUploadURLContents")]
+    pub clipboard_upload_url_contents: bool,
+    #[serde(rename = "ClipboardUploadShortenURL")]
+    pub clipboard_upload_shorten_url: bool,
+    #[serde(rename = "ClipboardUploadShareURL")]
+    pub clipboard_upload_share_url: bool,
+    pub clipboard_upload_auto_index_folder: bool,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for TaskSettingsUpload {
+    fn default() -> Self {
+        Self {
+            use_custom_time_zone: false,
+            name_format_pattern: "%ra{10}".into(),
+            name_format_pattern_active_window: "%pn_%ra{10}".into(),
+            file_upload_use_name_pattern: false,
+            file_upload_replace_problematic_characters: false,
+            url_regex_replace: false,
+            url_regex_replace_pattern: "^https?://(.+)$".into(),
+            url_regex_replace_replacement: "https://$1".into(),
+            clipboard_upload_url_contents: false,
+            clipboard_upload_shorten_url: false,
+            clipboard_upload_share_url: false,
+            clipboard_upload_auto_index_folder: false,
+            other: Other::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct TaskSettingsAdvanced {
+    pub process_images_during_file_upload: bool,
+    pub process_images_during_clipboard_upload: bool,
+    pub process_images_during_extension_upload: bool,
+    pub use_after_capture_tasks_during_file_upload: bool,
+    pub text_task_save_as_file: bool,
+    pub auto_clear_clipboard: bool,
+    pub region_capture_disable_annotation: bool,
+    pub image_extensions: Vec<String>,
+    pub text_extensions: Vec<String>,
+    #[serde(rename = "EarlyCopyURL")]
+    pub early_copy_url: bool,
+    pub text_file_extension: String,
+    pub text_format: String,
+    pub text_custom: String,
+    pub text_custom_encode_input: bool,
+    #[serde(rename = "ResultForceHTTPS")]
+    pub result_force_https: bool,
+    pub clipboard_content_format: String,
+    pub balloon_tip_content_format: String,
+    #[serde(rename = "OpenURLFormat")]
+    pub open_url_format: String,
+    #[serde(rename = "AutoShortenURLLength")]
+    pub auto_shorten_url_length: i32,
+    pub auto_close_after_upload_form: bool,
+    pub name_pattern_max_length: i32,
+    pub name_pattern_max_title_length: i32,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for TaskSettingsAdvanced {
+    fn default() -> Self {
+        Self {
+            process_images_during_file_upload: false,
+            process_images_during_clipboard_upload: false,
+            process_images_during_extension_upload: false,
+            use_after_capture_tasks_during_file_upload: true,
+            text_task_save_as_file: true,
+            auto_clear_clipboard: false,
+            region_capture_disable_annotation: false,
+            image_extensions: crate::files::IMAGE_EXTENSIONS.iter().map(|s| s.to_string()).collect(),
+            text_extensions: crate::files::TEXT_EXTENSIONS.iter().map(|s| s.to_string()).collect(),
+            early_copy_url: false,
+            text_file_extension: "txt".into(),
+            text_format: "text".into(),
+            text_custom: String::new(),
+            text_custom_encode_input: true,
+            result_force_https: false,
+            clipboard_content_format: "$result".into(),
+            balloon_tip_content_format: "$result".into(),
+            open_url_format: "$result".into(),
+            auto_shorten_url_length: 0,
+            auto_close_after_upload_form: false,
+            name_pattern_max_length: 100,
+            name_pattern_max_title_length: 50,
+            other: Other::new(),
+        }
+    }
+}

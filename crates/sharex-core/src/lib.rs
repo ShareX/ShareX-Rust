@@ -1,0 +1,17 @@
+//! ShareX application logic without UI (`ShareX` and the non-UI parts of `ShareX.HelpersLib`): settings
+//! compatible with ShareX's JSON files, enums, paths, file naming and the task pipeline.
+
+pub mod drawing;
+pub mod enums;
+pub mod files;
+pub mod input_key;
+pub mod name_parser;
+pub mod paths;
+mod serde_enum;
+pub mod settings;
+pub mod task_helpers;
+pub mod text;
+
+pub use enums::*;
+pub use input_key::{HotkeyInfo, InputKey};
+pub use paths::AppPaths;

@@ -52,6 +52,19 @@ pub fn tr(key: Key) -> &'static str {
         .unwrap_or("")
 }
 
+/// Looks a string up by its RESX name in a catalog (`helpers::CATALOG`), for names built at run time like
+/// ShareX's `EnumExtensions.GetLocalizedDescription` (`"{EnumType}_{Value}"`).
+pub fn tr_name(catalog: usize, name: &str) -> Option<&'static str> {
+    let index = NAMES.get(catalog)?.binary_search(&name).ok()?;
+    let s = tr(Key { catalog, index });
+    (!s.is_empty()).then_some(s)
+}
+
+/// The localized description of an enum value: `{type_name}_{value}` in the HelpersLib catalog, or `fallback`.
+pub fn enum_description(type_name: &str, value: &str, fallback: &'static str) -> &'static str {
+    tr_name(helpers::CATALOG, &format!("{type_name}_{value}")).unwrap_or(fallback)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
