@@ -1,0 +1,1059 @@
+//! The editing session: a document, the active tool and the pointer interactions that create and change
+//! annotations. It has no UI dependency, so the Image Editor and Region Capture share it; views translate
+//! pointer positions into image pixels and draw what [`Editor`] describes.
+
+use crate::geometry::{Point, Rect};
+use crate::model::*;
+use crate::options::EditorOptions;
+use image::RgbaImage;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Shapes smaller than this in both directions are discarded when released (`MinShapeSize`).
+pub const MIN_SHAPE_SIZE: f32 = 5.0;
+/// Hit tolerance in image pixels.
+pub const HIT_TOLERANCE: f32 = 5.0;
+/// Distance of the rotate handle above the top edge, in image pixels.
+pub const ROTATE_HANDLE_OFFSET: f32 = 30.0;
+
+/// Keyboard modifiers relevant to drawing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+}
+
+/// A selection handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Handle {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    RightCenter,
+    BottomRight,
+    BottomCenter,
+    BottomLeft,
+    LeftCenter,
+    Rotate,
+    SegmentStart,
+    SegmentEnd,
+    SegmentCenter,
+    StepTail,
+}
+
+impl Handle {
+    fn direction(self) -> (i32, i32) {
+        match self {
+            Handle::TopLeft => (-1, -1),
+            Handle::TopCenter => (0, -1),
+            Handle::TopRight => (1, -1),
+            Handle::RightCenter => (1, 0),
+            Handle::BottomRight => (1, 1),
+            Handle::BottomCenter => (0, 1),
+            Handle::BottomLeft => (-1, 1),
+            Handle::LeftCenter => (-1, 0),
+            _ => (0, 0),
+        }
+    }
+
+    pub const RESIZE: [Handle; 8] = [
+        Handle::TopLeft,
+        Handle::TopCenter,
+        Handle::TopRight,
+        Handle::RightCenter,
+        Handle::BottomRight,
+        Handle::BottomCenter,
+        Handle::BottomLeft,
+        Handle::LeftCenter,
+    ];
+}
+
+/// The image and its annotations.
+#[derive(Clone)]
+pub struct Document {
+    pub image: Arc<RgbaImage>,
+    pub annotations: Vec<Annotation>,
+}
+
+impl Document {
+    pub fn new(image: RgbaImage) -> Self {
+        Self { image: Arc::new(image), annotations: Vec::new() }
+    }
+
+    pub fn width(&self) -> u32 {
+        self.image.width()
+    }
+
+    pub fn height(&self) -> u32 {
+        self.image.height()
+    }
+
+    pub fn image_rect(&self) -> Rect {
+        Rect::from_xywh(0.0, 0.0, self.width() as f32, self.height() as f32)
+    }
+
+    pub fn find(&self, id: Uuid) -> Option<&Annotation> {
+        self.annotations.iter().find(|a| a.id == id)
+    }
+
+    pub fn find_mut(&mut self, id: Uuid) -> Option<&mut Annotation> {
+        self.annotations.iter_mut().find(|a| a.id == id)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Snapshot {
+    image: Arc<RgbaImage>,
+    annotations: Vec<Annotation>,
+    selected: Option<Uuid>,
+}
+
+/// Undo and redo stacks of whole-document snapshots. Images are shared, so a snapshot is cheap.
+#[derive(Default)]
+struct History {
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+}
+
+const MAX_HISTORY: usize = 100;
+
+/// Measures text for annotations whose size depends on it (the step circle).
+pub trait TextMeasure {
+    /// Width and height of `text` drawn with `font_size` pixels.
+    fn measure(&self, text: &str, font_size: f32, bold: bool) -> (f32, f32);
+}
+
+/// A rough measurer used when the renderer's is not available (tests).
+pub struct ApproximateMeasure;
+
+impl TextMeasure for ApproximateMeasure {
+    fn measure(&self, text: &str, font_size: f32, _bold: bool) -> (f32, f32) {
+        (text.chars().count() as f32 * font_size * 0.55, font_size * 1.33)
+    }
+}
+
+/// What a pointer press did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PressResult {
+    /// Nothing happened (outside anything interactive).
+    None,
+    /// A new annotation is being drawn.
+    Drawing,
+    /// An annotation was selected and is being moved.
+    Moving,
+    /// A crop rectangle is being drawn.
+    Cropping,
+}
+
+#[derive(Clone, Debug)]
+enum Interaction {
+    Idle,
+    Drawing { id: Uuid, origin: Point, last: Point, moving: bool, ctrl_was_held: bool },
+    Moving { id: Uuid, last: Point, before: Snapshot },
+    Handle { id: Uuid, handle: Handle, origin: Point, original: Annotation, before: Snapshot },
+    Cropping { origin: Point, rect: Rect },
+}
+
+/// Something views must react to after an editor call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// Annotations or the image changed: redraw.
+    pub content: bool,
+    /// The selection or tool changed: update the toolbars.
+    pub selection: bool,
+    /// The image itself was replaced (crop, ...): refit the view.
+    pub image: bool,
+}
+
+impl Changes {
+    pub const NONE: Changes = Changes { content: false, selection: false, image: false };
+    pub const CONTENT: Changes = Changes { content: true, selection: false, image: false };
+    pub const SELECTION: Changes = Changes { content: true, selection: true, image: false };
+    pub const ALL: Changes = Changes { content: true, selection: true, image: true };
+
+    pub fn any(&self) -> bool {
+        self.content || self.selection || self.image
+    }
+}
+
+impl std::ops::BitOr for Changes {
+    type Output = Changes;
+    fn bitor(mut self, rhs: Self) -> Changes {
+        self |= rhs;
+        self
+    }
+}
+
+impl std::ops::BitOrAssign for Changes {
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.content |= rhs.content;
+        self.selection |= rhs.selection;
+        self.image |= rhs.image;
+    }
+}
+
+/// An editing session.
+pub struct Editor {
+    pub document: Document,
+    pub tool: EditorTool,
+    pub options: EditorOptions,
+    selected: Option<Uuid>,
+    interaction: Interaction,
+    history: History,
+    /// The number the next step annotation gets.
+    pub next_step_number: i32,
+    measure: Box<dyn TextMeasure>,
+    /// A pending crop rectangle awaiting confirmation (Enter or double click).
+    pub pending_crop: Option<Rect>,
+}
+
+impl Editor {
+    pub fn new(image: RgbaImage, options: EditorOptions) -> Self {
+        Self {
+            document: Document::new(image),
+            tool: EditorTool::Rectangle,
+            options,
+            selected: None,
+            interaction: Interaction::Idle,
+            history: History::default(),
+            next_step_number: 1,
+            measure: Box::new(ApproximateMeasure),
+            pending_crop: None,
+        }
+    }
+
+    pub fn set_text_measure(&mut self, measure: Box<dyn TextMeasure>) {
+        self.measure = measure;
+    }
+
+    // ----- queries -----
+
+    pub fn selected(&self) -> Option<&Annotation> {
+        self.selected.and_then(|id| self.document.find(id))
+    }
+
+    pub fn selected_id(&self) -> Option<Uuid> {
+        self.selected
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.history.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.history.redo.is_empty()
+    }
+
+    pub fn is_interacting(&self) -> bool {
+        !matches!(self.interaction, Interaction::Idle)
+    }
+
+    /// The annotation being drawn right now.
+    pub fn drawing_id(&self) -> Option<Uuid> {
+        match self.interaction {
+            Interaction::Drawing { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The crop rectangle being dragged or awaiting confirmation.
+    pub fn crop_rect(&self) -> Option<Rect> {
+        match self.interaction {
+            Interaction::Cropping { rect, .. } => Some(rect),
+            _ => self.pending_crop,
+        }
+    }
+
+    pub fn step_radius(&self, a: &Annotation) -> f32 {
+        if let Kind::Step { number, step_type, text, .. } = &a.kind {
+            let label = step_type.format(*number);
+            let (w, h) = self.measure.measure(&label, (text.font_size * 0.6).max(1.0), text.bold);
+            Annotation::step_radius(text.font_size, w, h)
+        } else {
+            0.0
+        }
+    }
+
+    pub fn bounds_of(&self, a: &Annotation) -> Rect {
+        a.bounds(|a| self.step_radius(a))
+    }
+
+    /// The topmost annotation under `p`; with `only_tool`, ignores annotations of other tools.
+    pub fn hit_test(&self, p: Point, only_tool: Option<EditorTool>) -> Option<Uuid> {
+        self.document
+            .annotations
+            .iter()
+            .rev()
+            .filter(|a| only_tool.is_none_or(|t| a.tool == t))
+            .find(|a| a.hit_test(p, HIT_TOLERANCE, |a| self.step_radius(a)))
+            .map(|a| a.id)
+    }
+
+    /// The handles of the selected annotation, in image pixels.
+    pub fn handles(&self) -> Vec<(Handle, Point)> {
+        let Some(a) = self.selected() else { return Vec::new() };
+        if self.drawing_id() == Some(a.id) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        match &a.kind {
+            Kind::Line { .. } | Kind::Arrow { .. } => {
+                out.push((Handle::SegmentStart, a.start));
+                out.push((Handle::SegmentEnd, a.end));
+                if a.curve().is_some() {
+                    let anchor = match a.curve() {
+                        Some(c) if c.activated => c.point,
+                        _ => a.start.midpoint(a.end),
+                    };
+                    out.push((Handle::SegmentCenter, anchor));
+                }
+            }
+            Kind::Freehand { .. } => {}
+            Kind::Step { tail, tail_enabled, .. } => {
+                if *tail_enabled {
+                    let b = self.bounds_of(a);
+                    out.push((Handle::StepTail, tail.unwrap_or(b.bottom_right())));
+                }
+            }
+            _ => {
+                let b = self.bounds_of(a);
+                let c = b.center();
+                let corner = |h: Handle| {
+                    let (dx, dy) = h.direction();
+                    let x = match dx {
+                        -1 => b.left,
+                        1 => b.right,
+                        _ => c.x,
+                    };
+                    let y = match dy {
+                        -1 => b.top,
+                        1 => b.bottom,
+                        _ => c.y,
+                    };
+                    Point::new(x, y).rotate_around(c, a.rotation)
+                };
+                for h in Handle::RESIZE {
+                    out.push((h, corner(h)));
+                }
+                if supports_rotation(a) {
+                    out.push((Handle::Rotate, Point::new(c.x, b.top - ROTATE_HANDLE_OFFSET).rotate_around(c, a.rotation)));
+                }
+            }
+        }
+        out
+    }
+
+    // ----- commands -----
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot { image: self.document.image.clone(), annotations: self.document.annotations.clone(), selected: self.selected }
+    }
+
+    fn push_undo(&mut self, snapshot: Snapshot) {
+        self.history.undo.push(snapshot);
+        if self.history.undo.len() > MAX_HISTORY {
+            self.history.undo.remove(0);
+        }
+        self.history.redo.clear();
+    }
+
+    fn restore(&mut self, s: Snapshot) -> Changes {
+        let image_changed = !Arc::ptr_eq(&s.image, &self.document.image);
+        self.document.image = s.image;
+        self.document.annotations = s.annotations;
+        self.selected = s.selected.filter(|id| self.document.find(*id).is_some());
+        self.interaction = Interaction::Idle;
+        self.pending_crop = None;
+        Changes { content: true, selection: true, image: image_changed }
+    }
+
+    pub fn undo(&mut self) -> Changes {
+        if self.is_interacting() {
+            return Changes::NONE;
+        }
+        match self.history.undo.pop() {
+            Some(s) => {
+                let current = self.snapshot();
+                self.history.redo.push(current);
+                self.restore(s)
+            }
+            None => Changes::NONE,
+        }
+    }
+
+    pub fn redo(&mut self) -> Changes {
+        if self.is_interacting() {
+            return Changes::NONE;
+        }
+        match self.history.redo.pop() {
+            Some(s) => {
+                let current = self.snapshot();
+                self.history.undo.push(current);
+                self.restore(s)
+            }
+            None => Changes::NONE,
+        }
+    }
+
+    pub fn set_tool(&mut self, tool: EditorTool) -> Changes {
+        self.cancel_interaction();
+        self.pending_crop = None;
+        self.tool = tool;
+        if tool != EditorTool::Select {
+            // Keep a selection of the new tool's kind, like the toolbar does for the options row.
+            if self.selected().is_some_and(|a| a.tool != tool) {
+                self.selected = None;
+            }
+        }
+        Changes::SELECTION
+    }
+
+    pub fn select(&mut self, id: Option<Uuid>) -> Changes {
+        if self.selected == id {
+            return Changes::NONE;
+        }
+        self.selected = id;
+        Changes::SELECTION
+    }
+
+    pub fn delete_selected(&mut self) -> Changes {
+        let Some(id) = self.selected else { return Changes::NONE };
+        let before = self.snapshot();
+        self.document.annotations.retain(|a| a.id != id);
+        self.selected = None;
+        self.push_undo(before);
+        self.renumber_steps();
+        Changes::SELECTION
+    }
+
+    pub fn clear_annotations(&mut self) -> Changes {
+        if self.document.annotations.is_empty() {
+            return Changes::NONE;
+        }
+        let before = self.snapshot();
+        self.document.annotations.clear();
+        self.selected = None;
+        self.next_step_number = 1;
+        self.push_undo(before);
+        Changes::SELECTION
+    }
+
+    /// Changes the selected annotation's z-order: `to_end` moves it all the way, `forward` toward the top.
+    pub fn reorder_selected(&mut self, forward: bool, to_end: bool) -> Changes {
+        let Some(id) = self.selected else { return Changes::NONE };
+        let list = &mut self.document.annotations;
+        let Some(index) = list.iter().position(|a| a.id == id) else { return Changes::NONE };
+        let target = match (forward, to_end) {
+            (true, true) => list.len() - 1,
+            (false, true) => 0,
+            (true, false) => (index + 1).min(list.len() - 1),
+            (false, false) => index.saturating_sub(1),
+        };
+        if target == index {
+            return Changes::NONE;
+        }
+        let before = self.snapshot();
+        let a = self.document.annotations.remove(index);
+        self.document.annotations.insert(target, a);
+        self.push_undo(before);
+        Changes::CONTENT
+    }
+
+    pub fn duplicate_selected(&mut self) -> Changes {
+        let Some(a) = self.selected().cloned() else { return Changes::NONE };
+        let before = self.snapshot();
+        let mut copy = a;
+        copy.id = Uuid::new_v4();
+        copy.move_by(10.0, 10.0);
+        self.selected = Some(copy.id);
+        self.document.annotations.push(copy);
+        self.push_undo(before);
+        Changes::SELECTION
+    }
+
+    /// Applies a change to the selected annotation as one undo step (used by the option controls).
+    pub fn modify_selected(&mut self, f: impl FnOnce(&mut Annotation)) -> Changes {
+        let Some(id) = self.selected else { return Changes::NONE };
+        let before = self.snapshot();
+        let Some(a) = self.document.find_mut(id) else { return Changes::NONE };
+        let old = a.clone();
+        f(a);
+        if *a == old {
+            return Changes::NONE;
+        }
+        self.push_undo(before);
+        Changes::CONTENT
+    }
+
+    /// Replaces the image, keeping annotations (used after effects and resizes), as one undo step.
+    pub fn replace_image(&mut self, image: RgbaImage) -> Changes {
+        let before = self.snapshot();
+        self.document.image = Arc::new(image);
+        self.push_undo(before);
+        Changes::ALL
+    }
+
+    /// Bakes `flattened` (the rendered image with annotations) in and removes the annotations.
+    pub fn flatten(&mut self, flattened: RgbaImage) -> Changes {
+        let before = self.snapshot();
+        self.document.image = Arc::new(flattened);
+        self.document.annotations.clear();
+        self.selected = None;
+        self.push_undo(before);
+        Changes::ALL
+    }
+
+    fn renumber_steps(&mut self) {
+        let max = self
+            .document
+            .annotations
+            .iter()
+            .filter_map(|a| match a.kind {
+                Kind::Step { number, .. } => Some(number),
+                _ => None,
+            })
+            .max();
+        self.next_step_number = max.map_or(1, |m| m + 1);
+    }
+
+    // ----- crop -----
+
+    /// Crops the image to `rect` (image pixels), moving annotations with it.
+    pub fn crop(&mut self, rect: Rect) -> Changes {
+        let bounds = rect.round_out();
+        let image_rect = crate::geometry::IntRect { x: 0, y: 0, width: self.document.width(), height: self.document.height() };
+        let Some(r) = bounds.intersect(&image_rect) else { return Changes::NONE };
+        if r.width < 1 || r.height < 1 {
+            return Changes::NONE;
+        }
+        let before = self.snapshot();
+        let cropped = image::imageops::crop_imm(&*self.document.image, r.x as u32, r.y as u32, r.width, r.height).to_image();
+        self.document.image = Arc::new(cropped);
+        let (dx, dy) = (r.x as f32, r.y as f32);
+        for a in &mut self.document.annotations {
+            a.transform_points(|p| Point::new(p.x - dx, p.y - dy));
+        }
+        self.pending_crop = None;
+        self.push_undo(before);
+        Changes::ALL
+    }
+
+    pub fn confirm_crop(&mut self) -> Changes {
+        match self.pending_crop.take() {
+            Some(r) => self.crop(r),
+            None => Changes::NONE,
+        }
+    }
+
+    // ----- pointer -----
+
+    /// Left button pressed at `p` (image pixels). Handles are hit-tested by the view in screen space and
+    /// reported with [`Editor::press_handle`] instead.
+    pub fn press(&mut self, p: Point, mods: Modifiers) -> PressResult {
+        self.cancel_interaction();
+
+        if self.tool == EditorTool::Crop {
+            if let Some(r) = self.pending_crop {
+                if r.contains(p) {
+                    return PressResult::None;
+                }
+            }
+            self.pending_crop = None;
+            let p = clamp_to(p, self.document.image_rect());
+            self.interaction = Interaction::Cropping { origin: p, rect: Rect::from_points(p, p) };
+            return PressResult::Cropping;
+        }
+
+        // Selecting: the Select tool picks any annotation, a drawing tool only its own kind (not freehand).
+        let pick = match self.tool {
+            EditorTool::Select | EditorTool::Spotlight => self.hit_test(p, None),
+            EditorTool::Freehand | EditorTool::CutOut => None,
+            t => self.hit_test(p, Some(t)),
+        };
+        if let Some(id) = pick {
+            self.selected = Some(id);
+            self.interaction = Interaction::Moving { id, last: p, before: self.snapshot() };
+            return PressResult::Moving;
+        }
+
+        if self.tool == EditorTool::Select || !self.tool.creates_annotation() {
+            self.selected = None;
+            return PressResult::None;
+        }
+
+        let p = if matches!(self.tool, EditorTool::SmartEraser | EditorTool::Clone) {
+            clamp_to(p, self.document.image_rect())
+        } else {
+            p
+        };
+        let Some(annotation) = self.create_annotation(p) else {
+            return PressResult::None;
+        };
+        let id = annotation.id;
+        // The new shape is added to the document right away so it is drawn with the others; it is
+        // committed to the history on release.
+        self.document.annotations.push(annotation);
+        self.selected = Some(id);
+        self.interaction = Interaction::Drawing { id, origin: p, last: p, moving: false, ctrl_was_held: mods.control };
+        PressResult::Drawing
+    }
+
+    /// Left button pressed on a selection handle of the selected annotation.
+    pub fn press_handle(&mut self, handle: Handle, p: Point) {
+        let Some(a) = self.selected().cloned() else { return };
+        let before = self.snapshot();
+        if handle == Handle::SegmentCenter {
+            if let Some(id) = self.selected {
+                if let Some(a) = self.document.find_mut(id) {
+                    let mid = a.start.midpoint(a.end);
+                    if let Some(c) = a.curve_mut() {
+                        if !c.activated {
+                            c.point = mid;
+                            c.activated = true;
+                        }
+                    }
+                }
+            }
+        }
+        self.interaction = Interaction::Handle { id: a.id, handle, origin: p, original: a, before };
+    }
+
+    /// Pointer moved with the left button down.
+    pub fn drag(&mut self, p: Point, mods: Modifiers) -> Changes {
+        let image_rect = self.document.image_rect();
+        match self.interaction.clone() {
+            Interaction::Idle => Changes::NONE,
+            Interaction::Cropping { origin, .. } => {
+                let p = clamp_to(p, image_rect);
+                let rect = shift_square(origin, p, mods.shift);
+                self.interaction = Interaction::Cropping { origin, rect };
+                Changes::CONTENT
+            }
+            Interaction::Moving { id, last, before } => {
+                if let Some(a) = self.document.find_mut(id) {
+                    a.move_by(p.x - last.x, p.y - last.y);
+                }
+                self.interaction = Interaction::Moving { id, last: p, before };
+                Changes::CONTENT
+            }
+            Interaction::Handle { id, handle, origin, original, before } => {
+                let rotation_center = self.bounds_of(&original).center();
+                if let Some(a) = self.document.find_mut(id) {
+                    apply_handle(a, &original, handle, origin, p, mods, rotation_center);
+                }
+                self.interaction = Interaction::Handle { id, handle, origin, original, before };
+                Changes::CONTENT
+            }
+            Interaction::Drawing { id, origin, last, moving, ctrl_was_held } => {
+                let tool = self.tool;
+                let p = if matches!(tool, EditorTool::SmartEraser | EditorTool::Clone) { clamp_to(p, image_rect) } else { p };
+
+                // Ctrl moves the shape being drawn instead of resizing it.
+                if mods.control && (moving || !ctrl_was_held) && !matches!(tool, EditorTool::Freehand) {
+                    let (dx, dy) = (p.x - last.x, p.y - last.y);
+                    if let Some(a) = self.document.find_mut(id) {
+                        a.move_by(dx, dy);
+                    }
+                    let origin = Point::new(origin.x + dx, origin.y + dy);
+                    self.interaction = Interaction::Drawing { id, origin, last: p, moving: true, ctrl_was_held: true };
+                    return Changes::CONTENT;
+                }
+
+                if let Some(a) = self.document.find_mut(id) {
+                    match &mut a.kind {
+                        Kind::Freehand { points, .. } => {
+                            add_freehand_point(points, p, mods.shift);
+                        }
+                        Kind::Line { .. } | Kind::Arrow { .. } => {
+                            let end = if mods.shift { snap_45(origin, p) } else { p };
+                            a.set_segment_ends(origin, end);
+                        }
+                        Kind::Step { .. } => {}
+                        _ => {
+                            let r = shift_square(origin, p, mods.shift);
+                            a.start = r.top_left();
+                            a.end = r.bottom_right();
+                        }
+                    }
+                }
+                self.interaction = Interaction::Drawing { id, origin, last: p, moving: false, ctrl_was_held: mods.control };
+                Changes::CONTENT
+            }
+        }
+    }
+
+    /// Left button released.
+    pub fn release(&mut self, p: Point, _mods: Modifiers) -> Changes {
+        match std::mem::replace(&mut self.interaction, Interaction::Idle) {
+            Interaction::Idle => Changes::NONE,
+            Interaction::Cropping { rect, .. } => {
+                if rect.width() >= MIN_SHAPE_SIZE && rect.height() >= MIN_SHAPE_SIZE {
+                    self.pending_crop = Some(rect);
+                }
+                Changes::CONTENT
+            }
+            Interaction::Moving { id, before, .. } => {
+                let moved = self.document.find(id) != before.annotations.iter().find(|a| a.id == id);
+                if moved {
+                    self.push_undo(before);
+                }
+                Changes::SELECTION
+            }
+            Interaction::Handle { id, original, before, .. } => {
+                if self.document.find(id) != Some(&original) {
+                    self.push_undo(before);
+                }
+                Changes::SELECTION
+            }
+            Interaction::Drawing { id, origin, .. } => {
+                let tool = self.tool;
+                let size_based = !matches!(tool, EditorTool::Step | EditorTool::Freehand | EditorTool::Text | EditorTool::Cursor);
+                let too_small = size_based && (p.x - origin.x).abs() < MIN_SHAPE_SIZE && (p.y - origin.y).abs() < MIN_SHAPE_SIZE;
+                let freehand_empty = matches!(self.document.find(id).map(|a| &a.kind), Some(Kind::Freehand { points, .. }) if points.len() < 2);
+                if too_small || freehand_empty {
+                    self.document.annotations.retain(|a| a.id != id);
+                    self.selected = None;
+                    return Changes::SELECTION;
+                }
+
+                // Committed: the snapshot before the shape existed goes to the undo stack.
+                let mut before = self.snapshot();
+                before.annotations.retain(|a| a.id != id);
+                before.selected = None;
+                self.push_undo(before);
+
+                if let Some(Kind::Step { .. }) = self.document.find(id).map(|a| &a.kind) {
+                    self.next_step_number += 1;
+                }
+                // Freehand paths are not resizable with handles, so they are not left selected.
+                if tool == EditorTool::Freehand {
+                    self.selected = None;
+                }
+                Changes::SELECTION
+            }
+        }
+    }
+
+    /// Cancels the interaction in progress (right click or Escape while drawing).
+    pub fn cancel_interaction(&mut self) -> Changes {
+        match std::mem::replace(&mut self.interaction, Interaction::Idle) {
+            Interaction::Idle => Changes::NONE,
+            Interaction::Drawing { id, .. } => {
+                self.document.annotations.retain(|a| a.id != id);
+                self.selected = None;
+                Changes::SELECTION
+            }
+            Interaction::Moving { before, .. } | Interaction::Handle { before, .. } => {
+                self.document.annotations = before.annotations;
+                Changes::CONTENT
+            }
+            Interaction::Cropping { .. } => Changes::CONTENT,
+        }
+    }
+
+    /// Escape: cancels drawing or a pending crop, else deselects. Returns false when there was nothing to do,
+    /// so the host can close the editor.
+    pub fn escape(&mut self) -> (bool, Changes) {
+        if self.is_interacting() {
+            return (true, self.cancel_interaction());
+        }
+        if self.pending_crop.take().is_some() {
+            return (true, Changes::CONTENT);
+        }
+        if self.selected.take().is_some() {
+            return (true, Changes::SELECTION);
+        }
+        (false, Changes::NONE)
+    }
+
+    /// Moves the selection with the arrow keys.
+    pub fn nudge_selected(&mut self, dx: f32, dy: f32) -> Changes {
+        self.modify_selected(|a| a.move_by(dx, dy))
+    }
+
+    fn create_annotation(&mut self, p: Point) -> Option<Annotation> {
+        let o = &self.options;
+        let tool = self.tool;
+        let thickness = o.thickness_for(tool) as f32;
+        let shadow = o.shadow.then(|| o.shadow_settings());
+        let kind = match tool {
+            EditorTool::Rectangle => Kind::Rectangle { corner_radius: o.corner_radius as f32, border_style: o.border_style },
+            EditorTool::Ellipse => Kind::Ellipse { border_style: o.border_style },
+            EditorTool::Line => Kind::Line { border_style: o.border_style, curve: Curve { point: p, activated: false } },
+            EditorTool::Arrow => Kind::Arrow {
+                style: o.arrow_style,
+                rounded_corners: o.arrow_rounded_corners,
+                curve: Curve { point: p, activated: false },
+            },
+            EditorTool::Freehand => Kind::Freehand { points: vec![p], border_style: o.border_style, arrow_head: o.freehand_arrow },
+            EditorTool::Highlight => Kind::Highlight,
+            EditorTool::Blur => Kind::Blur { amount: o.blur_strength, ellipse: false },
+            EditorTool::Pixelate => Kind::Pixelate { amount: o.pixelate_strength, ellipse: false },
+            EditorTool::Magnify => Kind::Magnify { zoom: o.magnifier_strength, ellipse: o.magnifier_ellipse, border_style: o.border_style },
+            EditorTool::Spotlight => Kind::Spotlight {
+                darken_opacity: (o.spotlight_strength / 100.0 * 255.0).round().clamp(0.0, 255.0) as u8,
+                blur: o.spotlight_blur,
+                ellipse: o.spotlight_ellipse,
+            },
+            EditorTool::SmartEraser => Kind::SmartEraser,
+            EditorTool::Step => Kind::Step {
+                number: self.next_step_number,
+                step_type: o.step_type,
+                text: TextStyle {
+                    color: o.step_text_color,
+                    font_family: o.text_font_family.clone(),
+                    font_size: o.step_font_size,
+                    bold: o.step_text_bold,
+                    italic: false,
+                    alignment: TextAlignment::Center,
+                },
+                tail: None,
+                tail_enabled: o.step_tail,
+            },
+            // Tools whose annotations are not ported yet create nothing.
+            _ => return None,
+        };
+        let mut a = Annotation::new(tool, kind, p);
+        a.stroke_color = o.border_color_for(tool);
+        a.stroke_width = thickness;
+        a.fill_color = o.fill_color_for(tool);
+        a.shadow = shadow;
+        match tool {
+            EditorTool::Highlight | EditorTool::Blur | EditorTool::Pixelate | EditorTool::Spotlight => {
+                a.stroke_color = Rgba8::TRANSPARENT;
+                a.stroke_width = 0.0;
+                a.shadow = None;
+            }
+            EditorTool::Magnify => a.shadow = None,
+            EditorTool::SmartEraser => {
+                a.stroke_color = Rgba8::argb(0x80FF0000);
+                a.fill_color = Rgba8::argb(0x80FF0000);
+                a.stroke_width = 0.0;
+                a.shadow = None;
+            }
+            _ => {}
+        }
+        Some(a)
+    }
+}
+
+use sharex_theme::Rgba8;
+
+fn supports_rotation(a: &Annotation) -> bool {
+    matches!(
+        a.kind,
+        Kind::Rectangle { .. } | Kind::Ellipse { .. } | Kind::Blur { .. } | Kind::Pixelate { .. } | Kind::Highlight | Kind::Magnify { .. } | Kind::Text { .. }
+    )
+}
+
+fn clamp_to(p: Point, r: Rect) -> Point {
+    Point::new(p.x.clamp(r.left, r.right), p.y.clamp(r.top, r.bottom))
+}
+
+/// The rectangle from `origin` to `p`, squared with Shift (keeping the drag direction).
+fn shift_square(origin: Point, p: Point, shift: bool) -> Rect {
+    let mut left = origin.x.min(p.x);
+    let mut top = origin.y.min(p.y);
+    let mut w = (p.x - origin.x).abs();
+    let mut h = (p.y - origin.y).abs();
+    if shift {
+        w = w.max(h);
+        h = w;
+        if p.x < origin.x {
+            left = origin.x - w;
+        }
+        if p.y < origin.y {
+            top = origin.y - h;
+        }
+    }
+    Rect::from_xywh(left, top, w, h)
+}
+
+/// Snaps the direction from `origin` to `p` to the nearest 45 degrees.
+pub fn snap_45(origin: Point, p: Point) -> Point {
+    let d = p - origin;
+    let len = d.length();
+    if len == 0.0 {
+        return p;
+    }
+    let angle = d.y.atan2(d.x);
+    let step = std::f32::consts::FRAC_PI_4;
+    let snapped = (angle / step).round() * step;
+    Point::new(origin.x + len * snapped.cos(), origin.y + len * snapped.sin())
+}
+
+fn add_freehand_point(points: &mut Vec<Point>, p: Point, straight: bool) {
+    if straight && points.len() >= 2 {
+        // Shift draws a straight segment from the last committed point.
+        *points.last_mut().unwrap() = p;
+        return;
+    }
+    if let Some(last) = points.last() {
+        if last.distance(p) < 1.0 {
+            return;
+        }
+    }
+    points.push(p);
+}
+
+fn apply_handle(a: &mut Annotation, original: &Annotation, handle: Handle, origin: Point, p: Point, mods: Modifiers, center: Point) {
+    let delta = p - origin;
+    match handle {
+        Handle::SegmentStart => {
+            let start = if mods.shift { snap_45(original.end, p) } else { p };
+            a.set_segment_ends(start, original.end);
+        }
+        Handle::SegmentEnd => {
+            let end = if mods.shift { snap_45(original.start, p) } else { p };
+            a.set_segment_ends(original.start, end);
+        }
+        Handle::SegmentCenter => {
+            if let Some(c) = a.curve_mut() {
+                c.point = p;
+                c.activated = true;
+            }
+        }
+        Handle::StepTail => {
+            if let Kind::Step { tail, .. } = &mut a.kind {
+                *tail = Some(p);
+            }
+        }
+        Handle::Rotate => {
+            let angle = (p.y - center.y).atan2(p.x - center.x).to_degrees() + 90.0;
+            let mut angle = angle.rem_euclid(360.0);
+            if mods.shift {
+                angle = (angle / 15.0).round() * 15.0;
+            }
+            a.rotation = if angle > 180.0 { angle - 360.0 } else { angle };
+        }
+        _ => {
+            // Resize in the annotation's own (unrotated) frame.
+            let r = original.rect();
+            let local = if original.rotation != 0.0 {
+                let (sin, cos) = (-original.rotation).to_radians().sin_cos();
+                Point::new(delta.x * cos - delta.y * sin, delta.x * sin + delta.y * cos)
+            } else {
+                delta
+            };
+            let (hx, hy) = handle.direction();
+            let (mut left, mut top, mut right, mut bottom) = (r.left, r.top, r.right, r.bottom);
+            if hx > 0 {
+                right = (right + local.x).max(left + 1.0);
+            } else if hx < 0 {
+                left = (left + local.x).min(right - 1.0);
+            }
+            if hy > 0 {
+                bottom = (bottom + local.y).max(top + 1.0);
+            } else if hy < 0 {
+                top = (top + local.y).min(bottom - 1.0);
+            }
+            if mods.shift && hx != 0 && hy != 0 {
+                let size = (right - left).max(bottom - top);
+                if hx > 0 { right = left + size } else { left = right - size }
+                if hy > 0 { bottom = top + size } else { top = bottom - size }
+            }
+            let mut new_rect = Rect::new(left, top, right, bottom);
+            if original.rotation != 0.0 {
+                // Keep the opposite edge fixed on screen: shift by how far the rotated center moved.
+                let old_c = r.center();
+                let new_c = new_rect.center();
+                let moved = new_c.rotate_around(old_c, original.rotation) - new_c;
+                new_rect = new_rect.offset(moved.x, moved.y);
+            }
+            a.start = new_rect.top_left();
+            a.end = new_rect.bottom_right();
+            if let Kind::Step { .. } = a.kind {
+                a.start = original.start + delta;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor() -> Editor {
+        Editor::new(RgbaImage::new(200, 100), EditorOptions::default())
+    }
+
+    #[test]
+    fn draw_undo_redo() {
+        let mut e = editor();
+        e.press(Point::new(10.0, 10.0), Modifiers::default());
+        e.drag(Point::new(60.0, 50.0), Modifiers::default());
+        e.release(Point::new(60.0, 50.0), Modifiers::default());
+        assert_eq!(e.document.annotations.len(), 1);
+        assert_eq!(e.document.annotations[0].rect(), Rect::new(10.0, 10.0, 60.0, 50.0));
+        assert!(e.selected().is_some());
+
+        e.undo();
+        assert!(e.document.annotations.is_empty());
+        e.redo();
+        assert_eq!(e.document.annotations.len(), 1);
+    }
+
+    #[test]
+    fn small_shapes_are_discarded() {
+        let mut e = editor();
+        e.press(Point::new(10.0, 10.0), Modifiers::default());
+        e.drag(Point::new(12.0, 12.0), Modifiers::default());
+        e.release(Point::new(12.0, 12.0), Modifiers::default());
+        assert!(e.document.annotations.is_empty());
+        assert!(!e.can_undo());
+    }
+
+    #[test]
+    fn press_on_same_tool_shape_moves_it() {
+        let mut e = editor();
+        e.press(Point::new(10.0, 10.0), Modifiers::default());
+        e.drag(Point::new(60.0, 50.0), Modifiers::default());
+        e.release(Point::new(60.0, 50.0), Modifiers::default());
+        assert_eq!(e.press(Point::new(30.0, 30.0), Modifiers::default()), PressResult::Moving);
+        e.drag(Point::new(40.0, 35.0), Modifiers::default());
+        e.release(Point::new(40.0, 35.0), Modifiers::default());
+        assert_eq!(e.document.annotations[0].rect(), Rect::new(20.0, 15.0, 70.0, 55.0));
+        e.undo();
+        assert_eq!(e.document.annotations[0].rect(), Rect::new(10.0, 10.0, 60.0, 50.0));
+    }
+
+    #[test]
+    fn shift_squares_and_snaps() {
+        assert_eq!(shift_square(Point::new(0.0, 0.0), Point::new(-10.0, 4.0), true), Rect::new(-10.0, 0.0, 0.0, 10.0));
+        let s = snap_45(Point::new(0.0, 0.0), Point::new(10.0, 1.0));
+        assert!((s.y).abs() < 0.001);
+    }
+
+    #[test]
+    fn crop_moves_annotations() {
+        let mut e = editor();
+        e.press(Point::new(50.0, 50.0), Modifiers::default());
+        e.drag(Point::new(80.0, 80.0), Modifiers::default());
+        e.release(Point::new(80.0, 80.0), Modifiers::default());
+        e.crop(Rect::new(40.0, 40.0, 140.0, 90.0));
+        assert_eq!(e.document.width(), 100);
+        assert_eq!(e.document.height(), 50);
+        assert_eq!(e.document.annotations[0].start, Point::new(10.0, 10.0));
+    }
+
+    #[test]
+    fn step_numbers_increment() {
+        let mut e = editor();
+        e.set_tool(EditorTool::Step);
+        for x in [20.0, 80.0] {
+            e.press(Point::new(x, 20.0), Modifiers::default());
+            e.release(Point::new(x, 20.0), Modifiers::default());
+        }
+        let numbers: Vec<i32> = e
+            .document
+            .annotations
+            .iter()
+            .map(|a| match a.kind {
+                Kind::Step { number, .. } => number,
+                _ => 0,
+            })
+            .collect();
+        assert_eq!(numbers, vec![1, 2]);
+    }
+}

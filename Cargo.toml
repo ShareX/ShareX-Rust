@@ -1,0 +1,50 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/sharex"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+# UI. GPUI Kit pins the exact GPUI snapshot it was built against; pin GPUI Kit exactly as well.
+gpui = { package = "gpui-kit", version = "=0.10.0", default-features = false, features = ["component"] }
+
+# Internal crates.
+sharex-theme = { path = "crates/sharex-theme" }
+sharex-icons = { path = "crates/sharex-icons" }
+sharex-l10n = { path = "crates/sharex-l10n" }
+sharex-annotate = { path = "crates/sharex-annotate" }
+sharex-render = { path = "crates/sharex-render" }
+sharex-ui = { path = "crates/sharex-ui" }
+sharex-imaging = { path = "crates/sharex-imaging" }
+sharex-editor = { path = "crates/sharex-editor" }
+
+# Imaging.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico", "tiff"] }
+tiny-skia = "0.11"
+resvg = "0.45"
+xcap = "0.9"
+
+# General.
+anyhow = "1"
+log = "0.4"
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+arboard = { version = "3", default-features = false, features = ["image-data"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[profile.dev]
+# GPUI is slow in unoptimized builds; optimize dependencies but keep our own crates fast to compile.
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

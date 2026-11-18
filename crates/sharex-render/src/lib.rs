@@ -1,0 +1,375 @@
+//! CPU rendering of annotations with tiny-skia.
+//!
+//! The same code renders the live editor view (a viewport of the image at the current zoom) and exports
+//! (the whole image at 1:1), so what the user sees is what gets saved.
+
+pub mod effects;
+pub mod shapes;
+pub mod text;
+
+use effects::{crop, gaussian_blur, highlight, pixelate, pixmap_from_rgba, radius_to_sigma};
+use image::RgbaImage;
+use sharex_annotate::{Annotation, Document, IntRect, Kind, Point, Rect, Rgba8, TextMeasure};
+use shapes::{outline, region_path, step_path, Figure};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tiny_skia::{
+    BlendMode, Color, FillRule, FilterQuality, Mask, Paint, Path, Pattern, Pixmap, PixmapPaint, Shader, SpreadMode, Transform,
+};
+use uuid::Uuid;
+
+fn color(c: Rgba8) -> Color {
+    Color::from_rgba8(c.r, c.g, c.b, c.a)
+}
+
+fn solid(c: Rgba8) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color(color(c));
+    p.anti_alias = true;
+    p
+}
+
+/// Text measurement backed by the shared text engine, for the editor's step radius.
+pub struct EngineMeasure;
+
+impl TextMeasure for EngineMeasure {
+    fn measure(&self, text: &str, font_size: f32, bold: bool) -> (f32, f32) {
+        let mut engine = text::engine().lock().unwrap();
+        engine.measure(&text::TextSpec { text, family: "Segoe UI", size: font_size, bold, italic: false })
+    }
+}
+
+/// Caches derived from the source image, reused across frames.
+#[derive(Default)]
+pub struct Renderer {
+    source: Option<(usize, Arc<Pixmap>)>,
+    blurred: HashMap<u32, Arc<Pixmap>>,
+    regions: HashMap<(Uuid, u64), Arc<(Pixmap, IntRect)>>,
+}
+
+/// Where and how to draw.
+#[derive(Clone, Copy, Debug)]
+pub struct View {
+    /// Image pixels to device pixels.
+    pub transform: Transform,
+    /// Uniform scale of `transform` (zoom times display scale), for text and pens.
+    pub scale: f32,
+}
+
+impl View {
+    pub fn identity() -> Self {
+        Self { transform: Transform::identity(), scale: 1.0 }
+    }
+
+    /// Image point (`origin`) at device (0, 0), then scaled.
+    pub fn new(scale: f32, origin_x: f32, origin_y: f32) -> Self {
+        Self { transform: Transform::from_row(scale, 0.0, 0.0, scale, -origin_x * scale, -origin_y * scale), scale }
+    }
+}
+
+impl Renderer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The source image as a premultiplied pixmap, cached while the image is unchanged.
+    pub fn source(&mut self, image: &Arc<RgbaImage>) -> Arc<Pixmap> {
+        let key = Arc::as_ptr(image) as usize;
+        if let Some((k, p)) = &self.source {
+            if *k == key {
+                return p.clone();
+            }
+        }
+        let pixmap = Arc::new(
+            pixmap_from_rgba(image.width().max(1), image.height().max(1), image.as_raw())
+                .unwrap_or_else(|| Pixmap::new(1, 1).unwrap()),
+        );
+        self.source = Some((key, pixmap.clone()));
+        self.blurred.clear();
+        self.regions.clear();
+        pixmap
+    }
+
+    fn blurred(&mut self, source: &Arc<Pixmap>, sigma: f32) -> Arc<Pixmap> {
+        let key = (sigma * 100.0) as u32;
+        self.blurred.entry(key).or_insert_with(|| Arc::new(gaussian_blur(source, sigma))).clone()
+    }
+
+    /// A processed copy of the pixels under an effect annotation, cached by its geometry and settings.
+    fn region(&mut self, a: &Annotation, source: &Arc<Pixmap>, bounds: IntRect, make: impl FnOnce(&Pixmap) -> Pixmap) -> Option<Arc<(Pixmap, IntRect)>> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        bounds.hash(&mut h);
+        format!("{:?}{:?}", a.kind, a.fill_color).hash(&mut h);
+        let key = (a.id, h.finish());
+        if let Some(r) = self.regions.get(&key) {
+            return Some(r.clone());
+        }
+        let (cropped, rect) = crop(source, bounds)?;
+        let processed = Arc::new((make(&cropped), rect));
+        self.regions.retain(|(id, _), _| *id != a.id);
+        self.regions.insert(key, processed.clone());
+        Some(processed)
+    }
+
+    /// Draws `annotations` onto `target` through `view`. `source` is the document image the effects read.
+    pub fn draw<'a>(
+        &mut self,
+        target: &mut Pixmap,
+        document: &Document,
+        annotations: impl IntoIterator<Item = &'a Annotation>,
+        view: View,
+        step_radius: &dyn Fn(&Annotation) -> f32,
+    ) {
+        let source = self.source(&document.image);
+        let all: Vec<&Annotation> = annotations.into_iter().collect();
+
+        // Spotlights darken everything outside all spotlight areas at once, below the other annotations
+        // (`SpotlightOverlayControl`).
+        let spotlights: Vec<&&Annotation> = all.iter().filter(|a| matches!(a.kind, Kind::Spotlight { .. })).collect();
+        if !spotlights.is_empty() {
+            self.draw_spotlights(target, document, &source, &spotlights, view);
+        }
+
+        for a in all {
+            if matches!(a.kind, Kind::Spotlight { .. }) {
+                continue;
+            }
+            self.draw_annotation(target, &source, a, view, step_radius);
+        }
+    }
+
+    fn draw_spotlights(&mut self, target: &mut Pixmap, document: &Document, source: &Arc<Pixmap>, spots: &[&&Annotation], view: View) {
+        let image = document.image_rect();
+        let mut pb = tiny_skia::PathBuilder::new();
+        if let Some(r) = tiny_skia::Rect::from_ltrb(image.left, image.top, image.right, image.bottom) {
+            pb.push_rect(r);
+        }
+        let mut darken = 0u8;
+        let mut blur = 0.0f32;
+        for a in spots {
+            if let Kind::Spotlight { darken_opacity, blur: b, ellipse } = a.kind {
+                darken = darken.max(darken_opacity);
+                blur = blur.max(b);
+                if let Some(p) = region_path(a.rect(), ellipse) {
+                    pb.push_path(&p);
+                }
+            }
+        }
+        let Some(path) = pb.finish() else { return };
+        if blur > 0.0 {
+            let blurred = self.blurred(source, blur);
+            let paint = Paint {
+                shader: Pattern::new(blurred.as_ref().as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1.0, Transform::identity()),
+                anti_alias: true,
+                ..Default::default()
+            };
+            target.fill_path(&path, &paint, FillRule::EvenOdd, view.transform, None);
+        }
+        target.fill_path(&path, &solid(Rgba8::BLACK.with_alpha(darken)), FillRule::EvenOdd, view.transform, None);
+    }
+
+    fn draw_annotation(&mut self, target: &mut Pixmap, source: &Arc<Pixmap>, a: &Annotation, view: View, step_radius: &dyn Fn(&Annotation) -> f32) {
+        let rect = a.rect();
+        let rotation = if a.rotation != 0.0 {
+            let c = rect.center();
+            Transform::from_rotate_at(a.rotation, c.x, c.y)
+        } else {
+            Transform::identity()
+        };
+        let transform = view.transform.pre_concat(rotation);
+
+        match &a.kind {
+            Kind::Blur { amount, ellipse } => {
+                let blurred = self.blurred(source, amount.max(0.0));
+                if let Some(path) = region_path(rect, *ellipse) {
+                    fill_pattern(target, &path, &blurred, view.transform, transform);
+                }
+            }
+            Kind::Pixelate { amount, ellipse } => {
+                let amount = *amount;
+                if let Some(region) = self.region(a, source, rect.round_out(), |p| pixelate(p, amount)) {
+                    if let Some(path) = region_path(rect, *ellipse) {
+                        let offset = view.transform.pre_translate(region.1.x as f32, region.1.y as f32);
+                        fill_pattern(target, &path, &region.0, offset, transform);
+                    }
+                }
+            }
+            Kind::Highlight => {
+                let fill = a.fill_color;
+                if let Some(region) = self.region(a, source, rect.round_out(), |p| highlight(p, fill)) {
+                    if let Some(path) = region_path(rect, false) {
+                        let offset = view.transform.pre_translate(region.1.x as f32, region.1.y as f32);
+                        fill_pattern(target, &path, &region.0, offset, transform);
+                    }
+                }
+            }
+            Kind::Magnify { zoom, ellipse, border_style } => {
+                let zoom = zoom.max(1.0);
+                // Shows the area around the center scaled by `zoom` (`MagnifyAnnotation.UpdateEffectCore`).
+                let c = rect.center();
+                let pattern_transform = view.transform.pre_concat(Transform::from_row(zoom, 0.0, 0.0, zoom, c.x - c.x * zoom, c.y - c.y * zoom));
+                if let Some(path) = region_path(rect, *ellipse) {
+                    let paint = Paint {
+                        shader: Pattern::new(source.as_ref().as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, 1.0, pattern_transform),
+                        anti_alias: true,
+                        ..Default::default()
+                    };
+                    target.fill_path(&path, &paint, FillRule::Winding, transform, None);
+                }
+                if a.stroke_color.a > 0 && a.stroke_width > 0.0 {
+                    let w = a.stroke_width;
+                    let inner = rect.inflate(-w / 2.0, -w / 2.0);
+                    let path = if *ellipse { shapes::ellipse(inner) } else { shapes::rounded_rect(inner, 0.0) };
+                    if let Some(path) = path {
+                        let pen = shapes::Pen::new(w, if border_style.round_cap() { tiny_skia::LineCap::Round } else { tiny_skia::LineCap::Butt }, tiny_skia::LineJoin::Miter, *border_style);
+                        target.stroke_path(&path, &solid(a.stroke_color), &pen.to_stroke(), transform, None);
+                    }
+                }
+            }
+            Kind::SmartEraser => {
+                if let Some(path) = region_path(rect, false) {
+                    target.fill_path(&path, &solid(a.fill_color), FillRule::Winding, transform, None);
+                }
+            }
+            Kind::Step { number, step_type, text, tail, tail_enabled } => {
+                let radius = step_radius(a);
+                let tail = if *tail_enabled { *tail } else { None };
+                let Some(path) = step_path(a.start, radius, tail) else { return };
+                let draw_body = |t: &mut Pixmap, offset: Transform, c: Option<Rgba8>| {
+                    let fill = c.unwrap_or(a.fill_color);
+                    t.fill_path(&path, &solid(fill), FillRule::Winding, offset, None);
+                    if a.stroke_width > 0.0 {
+                        let stroke = tiny_skia::Stroke { width: a.stroke_width, ..Default::default() };
+                        t.stroke_path(&path, &solid(c.unwrap_or(a.stroke_color)), &stroke, offset, None);
+                    }
+                };
+                if let Some(shadow) = a.shadow {
+                    draw_shadow(target, view, &shadow, |mask, t| draw_body(mask, t, Some(Rgba8::BLACK)));
+                }
+                draw_body(target, view.transform, None);
+                let label = step_type.format(*number);
+                let spec = text::TextSpec { text: &label, family: "Segoe UI", size: text.font_size * 0.6, bold: text.bold, italic: false };
+                let mut engine = text::engine().lock().unwrap();
+                let (w, h) = engine.measure(&spec);
+                let top_left = Point::new(a.start.x - w / 2.0, a.start.y - h / 2.0);
+                let p = view.transform.apply(top_left);
+                engine.draw(target, &spec, text.color, p.0, p.1, view.scale);
+            }
+            Kind::Text { .. } | Kind::Spotlight { .. } => {}
+            _ => {
+                let Some((figures, pen)) = outline(a) else { return };
+                if let Some(shadow) = a.shadow {
+                    draw_shadow(target, view, &shadow, |t, offset| {
+                        let offset = offset.pre_concat(rotation);
+                        paint_figures(t, &figures, &pen, Rgba8::BLACK, filled_color(a).map(|_| Rgba8::BLACK), offset)
+                    });
+                }
+                paint_figures(target, &figures, &pen, a.stroke_color, filled_color(a), transform);
+            }
+        }
+    }
+
+    /// Renders the document (image and annotations) at 1:1, for saving, copying and uploading.
+    pub fn flatten(&mut self, document: &Document, step_radius: &dyn Fn(&Annotation) -> f32) -> RgbaImage {
+        let source = self.source(&document.image);
+        let mut target = (*source).clone();
+        self.draw(&mut target, document, &document.annotations, View::identity(), step_radius);
+        RgbaImage::from_raw(target.width(), target.height(), effects::rgba_from_pixmap(&target)).unwrap()
+    }
+
+    /// Drops cached effect regions of annotations that no longer exist.
+    pub fn retain(&mut self, document: &Document) {
+        let ids: std::collections::HashSet<Uuid> = document.annotations.iter().map(|a| a.id).collect();
+        self.regions.retain(|(id, _), _| ids.contains(id));
+    }
+}
+
+trait ApplyPoint {
+    fn apply(&self, p: Point) -> (f32, f32);
+}
+
+impl ApplyPoint for Transform {
+    fn apply(&self, p: Point) -> (f32, f32) {
+        let mut pts = [tiny_skia::Point::from_xy(p.x, p.y)];
+        self.map_points(&mut pts);
+        (pts[0].x, pts[0].y)
+    }
+}
+
+/// The fill color of figures marked filled: arrows and freehand heads take the stroke color.
+fn filled_color(a: &Annotation) -> Option<Rgba8> {
+    match a.kind {
+        Kind::Arrow { .. } | Kind::Freehand { .. } => Some(a.stroke_color),
+        _ => (a.fill_color.a > 0).then_some(a.fill_color),
+    }
+}
+
+fn paint_figures(target: &mut Pixmap, figures: &[Figure], pen: &shapes::Pen, stroke: Rgba8, fill: Option<Rgba8>, transform: Transform) {
+    if let Some(fill) = fill {
+        let paint = solid(fill);
+        for f in figures.iter().filter(|f| f.filled) {
+            target.fill_path(&f.path, &paint, FillRule::Winding, transform, None);
+        }
+    }
+    if stroke.a > 0 && pen.width > 0.0 {
+        let paint = solid(stroke);
+        let s = pen.to_stroke();
+        for f in figures {
+            target.stroke_path(&f.path, &paint, &s, transform, None);
+        }
+    }
+}
+
+fn fill_pattern(target: &mut Pixmap, path: &Path, pixmap: &Pixmap, pattern_transform: Transform, path_transform: Transform) {
+    let paint = Paint {
+        shader: Pattern::new(pixmap.as_ref(), SpreadMode::Pad, FilterQuality::Nearest, 1.0, pattern_transform),
+        anti_alias: true,
+        ..Default::default()
+    };
+    target.fill_path(path, &paint, FillRule::Winding, path_transform, None);
+}
+
+/// Draws a blurred, tinted, offset copy of what `paint` draws, like Avalonia's `DropShadowEffect`.
+fn draw_shadow(target: &mut Pixmap, view: View, shadow: &sharex_annotate::Shadow, paint: impl FnOnce(&mut Pixmap, Transform)) {
+    let (w, h) = (target.width(), target.height());
+    let Some(mut layer) = Pixmap::new(w, h) else { return };
+    let offset = Transform::from_translate(shadow.offset_x * view.scale, shadow.offset_y * view.scale).pre_concat(view.transform);
+    paint(&mut layer, offset);
+    let sigma = radius_to_sigma(shadow.blur_radius * view.scale);
+    let mut layer = if sigma > 0.0 { gaussian_blur(&layer, sigma) } else { layer };
+    // Tint: keep the coverage, take the shadow color.
+    let c = shadow.color;
+    let opacity = (shadow.opacity.clamp(0.0, 1.0) * c.a as f32 / 255.0).clamp(0.0, 1.0);
+    for p in layer.pixels_mut() {
+        let a = (p.alpha() as f32 * opacity).round() as u8;
+        *p = tiny_skia::ColorU8::from_rgba(c.r, c.g, c.b, a).premultiply();
+    }
+    target.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint { blend_mode: BlendMode::SourceOver, ..Default::default() }, Transform::identity(), None);
+}
+
+#[allow(dead_code)]
+fn unused(_: Mask, _: Shader, _: Rect) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sharex_annotate::{Editor, EditorOptions, EditorTool, Modifiers};
+
+    #[test]
+    fn flatten_draws_rectangle_border() {
+        let mut image = RgbaImage::new(100, 100);
+        image.pixels_mut().for_each(|p| *p = image::Rgba([255, 255, 255, 255]));
+        let mut e = Editor::new(image, EditorOptions::default());
+        e.set_tool(EditorTool::Rectangle);
+        e.press(Point::new(10.0, 10.0), Modifiers::default());
+        e.drag(Point::new(90.0, 90.0), Modifiers::default());
+        e.release(Point::new(90.0, 90.0), Modifiers::default());
+        let mut r = Renderer::new();
+        let out = r.flatten(&e.document, &|a| e.step_radius(a));
+        // The 4px border is drawn inside the bounds: x 10..14.
+        assert_eq!(out.get_pixel(11, 50).0, [0xF2, 0x3C, 0x3C, 255]);
+        assert_eq!(out.get_pixel(50, 50).0, [255, 255, 255, 255]);
+        assert_eq!(out.get_pixel(8, 50).0, [255, 255, 255, 255]);
+    }
+}

@@ -1,0 +1,434 @@
+//! The remembered tool options (`ImageEditorOptions` in ShareX), and how each tool uses them.
+
+use crate::model::{ArrowStyle, BorderStyle, EditorTool, Shadow, StepType, TextAlignment};
+use serde::{Deserialize, Serialize};
+use sharex_theme::Rgba8;
+
+/// `ImageEditorOptions.PrimaryColor`.
+pub const PRIMARY_COLOR: Rgba8 = Rgba8::rgb(0xF23C3C);
+/// `ImageEditorOptions.SecondaryColor`.
+pub const SECONDARY_COLOR: Rgba8 = Rgba8::rgb(0xFAFAFA);
+
+mod hex {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use sharex_theme::Rgba8;
+
+    pub fn serialize<S: Serializer>(c: &Rgba8, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&c.to_hex_argb())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Rgba8, D::Error> {
+        let text = String::deserialize(d)?;
+        Ok(Rgba8::parse(&text).unwrap_or(Rgba8::TRANSPARENT))
+    }
+}
+
+/// Serialized with the property names of ShareX's `ImageEditorOptions`, so settings carry over.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct EditorOptions {
+    pub show_exit_confirmation: bool,
+    pub zoom_to_fit_on_open: bool,
+    pub right_click_deletes_shape: bool,
+    pub auto_copy_image_to_clipboard: bool,
+
+    // Shared
+    #[serde(rename = "BorderColorHex", with = "hex")]
+    pub border_color: Rgba8,
+    #[serde(rename = "FillColorHex", with = "hex")]
+    pub fill_color: Rgba8,
+    pub thickness: i32,
+    pub corner_radius: i32,
+    pub shadow: bool,
+    #[serde(rename = "ShadowColorHex", with = "hex")]
+    pub shadow_color: Rgba8,
+    pub shadow_blur_radius: f64,
+    pub shadow_opacity: f64,
+    pub shadow_offset_x: f64,
+    pub shadow_offset_y: f64,
+    #[serde(with = "border_style_serde")]
+    pub border_style: BorderStyle,
+    #[serde(with = "arrow_style_serde")]
+    pub arrow_style: ArrowStyle,
+    pub arrow_rounded_corners: bool,
+    pub freehand_arrow: bool,
+
+    // Text
+    #[serde(rename = "TextBorderColorHex", with = "hex")]
+    pub text_border_color: Rgba8,
+    #[serde(rename = "TextTextColorHex", with = "hex")]
+    pub text_text_color: Rgba8,
+    pub text_thickness: i32,
+    pub text_font_size: f32,
+    pub text_font_family: String,
+    pub text_bold: bool,
+    pub text_italic: bool,
+
+    // Step
+    #[serde(rename = "StepBorderColorHex", with = "hex")]
+    pub step_border_color: Rgba8,
+    #[serde(rename = "StepFillColorHex", with = "hex")]
+    pub step_fill_color: Rgba8,
+    #[serde(rename = "StepTextColorHex", with = "hex")]
+    pub step_text_color: Rgba8,
+    pub step_thickness: i32,
+    pub step_font_size: f32,
+    pub step_text_bold: bool,
+    #[serde(with = "step_type_serde")]
+    pub step_type: StepType,
+    pub step_tail: bool,
+
+    // Highlight
+    #[serde(rename = "HighlightFillColorHex", with = "hex")]
+    pub highlight_fill_color: Rgba8,
+
+    // Effects
+    pub blur_strength: f32,
+    pub pixelate_strength: f32,
+    pub magnifier_strength: f32,
+    pub magnifier_ellipse: bool,
+    #[serde(rename = "MagnifierBorderColorHex", with = "hex")]
+    pub magnifier_border_color: Rgba8,
+    pub magnifier_thickness: i32,
+    pub spotlight_strength: f32,
+    pub spotlight_blur: f32,
+    pub spotlight_ellipse: bool,
+
+    pub recent_image_files: Vec<String>,
+}
+
+impl Default for EditorOptions {
+    fn default() -> Self {
+        Self {
+            show_exit_confirmation: true,
+            zoom_to_fit_on_open: false,
+            right_click_deletes_shape: false,
+            auto_copy_image_to_clipboard: false,
+            border_color: PRIMARY_COLOR,
+            fill_color: Rgba8::TRANSPARENT,
+            thickness: 4,
+            corner_radius: 4,
+            shadow: false,
+            shadow_color: Rgba8::argb(0x80000000),
+            shadow_blur_radius: 4.0,
+            shadow_opacity: 1.0,
+            shadow_offset_x: 3.0,
+            shadow_offset_y: 3.0,
+            border_style: BorderStyle::Solid,
+            arrow_style: ArrowStyle::Classic,
+            arrow_rounded_corners: true,
+            freehand_arrow: false,
+            text_border_color: PRIMARY_COLOR,
+            text_text_color: SECONDARY_COLOR,
+            text_thickness: 8,
+            text_font_size: 48.0,
+            text_font_family: "Segoe UI".into(),
+            text_bold: true,
+            text_italic: false,
+            step_border_color: Rgba8::TRANSPARENT,
+            step_fill_color: PRIMARY_COLOR,
+            step_text_color: SECONDARY_COLOR,
+            step_thickness: 4,
+            step_font_size: 30.0,
+            step_text_bold: true,
+            step_type: StepType::Numeric,
+            step_tail: true,
+            highlight_fill_color: Rgba8::rgb(0xFFFF00),
+            blur_strength: 30.0,
+            pixelate_strength: 20.0,
+            magnifier_strength: 2.0,
+            magnifier_ellipse: false,
+            magnifier_border_color: Rgba8::TRANSPARENT,
+            magnifier_thickness: 4,
+            spotlight_strength: 30.0,
+            spotlight_blur: 0.0,
+            spotlight_ellipse: false,
+            recent_image_files: Vec::new(),
+        }
+    }
+}
+
+macro_rules! enum_serde {
+    ($module:ident, $ty:ty, [$($variant:ident),*]) => {
+        mod $module {
+            use serde::{Deserialize, Deserializer, Serializer};
+            use crate::model::*;
+            pub fn serialize<S: Serializer>(v: &$ty, s: S) -> Result<S::Ok, S::Error> {
+                s.serialize_str(match v { $(<$ty>::$variant => stringify!($variant),)* })
+            }
+            pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<$ty, D::Error> {
+                // ShareX writes enums as names; numbers are accepted too.
+                let v = serde_json::Value::deserialize(d)?;
+                let all = [$(<$ty>::$variant),*];
+                Ok(match v {
+                    serde_json::Value::String(s) => all.into_iter().find(|x| format!("{x:?}") == s).unwrap_or_default(),
+                    serde_json::Value::Number(n) => n.as_u64().and_then(|i| all.get(i as usize).copied()).unwrap_or_default(),
+                    _ => Default::default(),
+                })
+            }
+        }
+    };
+}
+
+enum_serde!(border_style_serde, BorderStyle, [Solid, Dash, Dot, DashDot, DashDotDot]);
+enum_serde!(arrow_style_serde, ArrowStyle, [Classic, Modern, Double, Basic, Line]);
+enum_serde!(step_type_serde, StepType, [Numeric, UppercaseLetter, LowercaseLetter, UppercaseRoman, LowercaseRoman]);
+
+/// Which option controls a tool shows (`MainViewModel.ToolOptions`: ShowBorderColor, ShowFillColor, ...).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ToolOptionVisibility {
+    pub strength: bool,
+    pub border_color: bool,
+    pub fill_color: bool,
+    pub text_color: bool,
+    pub thickness: bool,
+    pub border_style: bool,
+    pub corner_radius: bool,
+    pub font_family: bool,
+    pub text_alignment: bool,
+    pub arrow_style: bool,
+    pub cursor_type: bool,
+    pub font_size: bool,
+    pub text_style: bool,
+    pub step_type: bool,
+    pub step_start: bool,
+    pub spotlight_blur: bool,
+    pub effect_ellipse: bool,
+    pub arrow_rounded_corners: bool,
+    pub freehand_arrow: bool,
+    pub speech_balloon_tail: bool,
+    pub shadow: bool,
+}
+
+impl ToolOptionVisibility {
+    pub fn for_tool(tool: EditorTool) -> Self {
+        let mut v = Self::default();
+        match tool {
+            EditorTool::Rectangle => {
+                v.border_color = true;
+                v.fill_color = true;
+                v.thickness = true;
+                v.border_style = true;
+                v.corner_radius = true;
+                v.shadow = true;
+            }
+            EditorTool::Ellipse => {
+                v.border_color = true;
+                v.fill_color = true;
+                v.thickness = true;
+                v.border_style = true;
+                v.shadow = true;
+            }
+            EditorTool::Line => {
+                v.border_color = true;
+                v.thickness = true;
+                v.border_style = true;
+                v.shadow = true;
+            }
+            EditorTool::Arrow => {
+                v.border_color = true;
+                v.thickness = true;
+                v.arrow_style = true;
+                v.arrow_rounded_corners = true;
+                v.shadow = true;
+            }
+            EditorTool::Freehand => {
+                v.border_color = true;
+                v.thickness = true;
+                v.border_style = true;
+                v.freehand_arrow = true;
+                v.shadow = true;
+            }
+            EditorTool::Text => {
+                v.border_color = true;
+                v.text_color = true;
+                v.thickness = true;
+                v.font_family = true;
+                v.text_alignment = true;
+                v.font_size = true;
+                v.text_style = true;
+                v.shadow = true;
+            }
+            EditorTool::SpeechBalloon => {
+                v.border_color = true;
+                v.fill_color = true;
+                v.text_color = true;
+                v.thickness = true;
+                v.font_family = true;
+                v.text_alignment = true;
+                v.font_size = true;
+                v.text_style = true;
+                v.speech_balloon_tail = true;
+                v.shadow = true;
+            }
+            EditorTool::Step => {
+                v.border_color = true;
+                v.fill_color = true;
+                v.text_color = true;
+                v.thickness = true;
+                v.font_size = true;
+                v.text_style = true;
+                v.speech_balloon_tail = true;
+                v.step_type = true;
+                v.step_start = true;
+                v.shadow = true;
+            }
+            EditorTool::Cursor => v.cursor_type = true,
+            EditorTool::Highlight => v.fill_color = true,
+            EditorTool::Blur | EditorTool::Pixelate => v.strength = true,
+            EditorTool::Magnify => {
+                v.strength = true;
+                v.border_color = true;
+                v.thickness = true;
+                v.border_style = true;
+                v.effect_ellipse = true;
+            }
+            EditorTool::Spotlight => {
+                v.strength = true;
+                v.spotlight_blur = true;
+                v.effect_ellipse = true;
+            }
+            EditorTool::Select
+            | EditorTool::Image
+            | EditorTool::Emoji
+            | EditorTool::Clone
+            | EditorTool::SmartEraser
+            | EditorTool::Crop
+            | EditorTool::CutOut => {}
+        }
+        v
+    }
+
+    /// Whether the options row is shown at all.
+    pub fn any(&self) -> bool {
+        *self != Self::default()
+    }
+}
+
+impl EditorOptions {
+    pub fn shadow_settings(&self) -> Shadow {
+        Shadow {
+            color: self.shadow_color,
+            blur_radius: self.shadow_blur_radius as f32,
+            opacity: self.shadow_opacity as f32,
+            offset_x: self.shadow_offset_x as f32,
+            offset_y: self.shadow_offset_y as f32,
+        }
+    }
+
+    /// The border color the tool uses.
+    pub fn border_color_for(&self, tool: EditorTool) -> Rgba8 {
+        match tool {
+            EditorTool::Text => self.text_border_color,
+            EditorTool::Step => self.step_border_color,
+            EditorTool::Magnify => self.magnifier_border_color,
+            _ => self.border_color,
+        }
+    }
+
+    pub fn set_border_color_for(&mut self, tool: EditorTool, color: Rgba8) {
+        match tool {
+            EditorTool::Text => self.text_border_color = color,
+            EditorTool::Step => self.step_border_color = color,
+            EditorTool::Magnify => self.magnifier_border_color = color,
+            _ => self.border_color = color,
+        }
+    }
+
+    pub fn fill_color_for(&self, tool: EditorTool) -> Rgba8 {
+        match tool {
+            EditorTool::Step => self.step_fill_color,
+            EditorTool::Highlight => self.highlight_fill_color,
+            _ => self.fill_color,
+        }
+    }
+
+    pub fn set_fill_color_for(&mut self, tool: EditorTool, color: Rgba8) {
+        match tool {
+            EditorTool::Step => self.step_fill_color = color,
+            EditorTool::Highlight => self.highlight_fill_color = color,
+            _ => self.fill_color = color,
+        }
+    }
+
+    pub fn text_color_for(&self, tool: EditorTool) -> Rgba8 {
+        match tool {
+            EditorTool::Step => self.step_text_color,
+            _ => self.text_text_color,
+        }
+    }
+
+    pub fn set_text_color_for(&mut self, tool: EditorTool, color: Rgba8) {
+        match tool {
+            EditorTool::Step => self.step_text_color = color,
+            _ => self.text_text_color = color,
+        }
+    }
+
+    pub fn thickness_for(&self, tool: EditorTool) -> i32 {
+        match tool {
+            EditorTool::Text => self.text_thickness,
+            EditorTool::Step => self.step_thickness,
+            EditorTool::Magnify => self.magnifier_thickness,
+            _ => self.thickness,
+        }
+    }
+
+    pub fn set_thickness_for(&mut self, tool: EditorTool, value: i32) {
+        match tool {
+            EditorTool::Text => self.text_thickness = value,
+            EditorTool::Step => self.step_thickness = value,
+            EditorTool::Magnify => self.magnifier_thickness = value,
+            _ => self.thickness = value,
+        }
+    }
+
+    /// The strength slider value of an effect tool and its maximum.
+    pub fn strength_for(&self, tool: EditorTool) -> Option<(f32, f32)> {
+        match tool {
+            EditorTool::Blur => Some((self.blur_strength, 200.0)),
+            EditorTool::Pixelate => Some((self.pixelate_strength, 200.0)),
+            EditorTool::Magnify => Some((self.magnifier_strength, 10.0)),
+            EditorTool::Spotlight => Some((self.spotlight_strength, 100.0)),
+            _ => None,
+        }
+    }
+
+    pub fn set_strength_for(&mut self, tool: EditorTool, value: f32) {
+        match tool {
+            EditorTool::Blur => self.blur_strength = value,
+            EditorTool::Pixelate => self.pixelate_strength = value,
+            EditorTool::Magnify => self.magnifier_strength = value,
+            EditorTool::Spotlight => self.spotlight_strength = value,
+            _ => {}
+        }
+    }
+
+    pub fn effect_ellipse_for(&self, tool: EditorTool) -> bool {
+        match tool {
+            EditorTool::Magnify => self.magnifier_ellipse,
+            EditorTool::Spotlight => self.spotlight_ellipse,
+            _ => false,
+        }
+    }
+
+    pub fn text_alignment(&self) -> TextAlignment {
+        TextAlignment::Center
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_sharex_json() {
+        let json = r##"{"BorderColorHex":"#FF00FF00","Thickness":7,"ArrowStyle":"Modern","StepType":3,"Unknown":1}"##;
+        let o: EditorOptions = serde_json::from_str(json).unwrap();
+        assert_eq!(o.border_color, Rgba8::rgb(0x00FF00));
+        assert_eq!(o.thickness, 7);
+        assert_eq!(o.arrow_style, ArrowStyle::Modern);
+        assert_eq!(o.step_type, StepType::UppercaseRoman);
+        assert_eq!(o.text_font_size, 48.0);
+    }
+}

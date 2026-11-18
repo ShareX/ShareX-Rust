@@ -1,0 +1,9 @@
+[package]
+name = "sharex-icons"
+description = "ShareX icon packs (Modern and Legacy SVG icons) embedded in the binary."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+resvg.workspace = true

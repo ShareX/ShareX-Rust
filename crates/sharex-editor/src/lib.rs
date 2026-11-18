@@ -1,0 +1,36 @@
+//! The ShareX Image Editor (`ShareX.ImageEditor`): the editor view, its window, and the annotation toolbar that
+//! Region Capture shares.
+
+pub mod surface;
+pub mod toolbar;
+pub mod tools;
+pub mod view;
+
+pub use view::{EditorConfig, EditorView};
+
+use gpui::{px, size, App, AppContext, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowOptions};
+use sharex_annotate::EditorOptions;
+use std::path::PathBuf;
+
+/// Opens an Image Editor window, maximized like `EditorWindow` (`WindowState="Maximized"`).
+pub fn open_editor_window(image: image::RgbaImage, path: Option<PathBuf>, options: EditorOptions, config: EditorConfig, cx: &mut App) -> anyhow::Result<()> {
+    let bounds = Bounds::centered(None, size(px(1280.0), px(720.0)), cx);
+    let window_options = WindowOptions {
+        window_bounds: Some(WindowBounds::Maximized(bounds)),
+        titlebar: Some(TitlebarOptions { title: None, appears_transparent: false, traffic_light_position: None }),
+        window_min_size: Some(size(px(640.0), px(360.0))),
+        ..Default::default()
+    };
+    gpui::open_window(window_options, cx, |window, cx| {
+        let view = cx.new(|cx| {
+            let mut v = EditorView::new(image, options, config, cx);
+            v.file_path = path;
+            v
+        });
+        window.set_window_title(&view.read(cx).title());
+        let handle = view.focus_handle(cx);
+        window.focus(&handle, cx);
+        view
+    })?;
+    Ok(())
+}

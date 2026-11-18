@@ -1,0 +1,748 @@
+//! The annotation toolbar (`AnnotationToolbar.axaml`): the main row of tools and the tool options row below
+//! it. It is generic over its host so the Image Editor and Region Capture share it.
+
+use crate::tools::{self, ToolbarItem};
+use gpui::{
+    deferred, div, prelude::FluentBuilder, px, AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window,
+};
+use sharex_annotate::{
+    ArrowStyle, BorderStyle, Changes, Editor, EditorTool, Kind, Rgba8, StepType, ToolOptionVisibility,
+};
+use sharex_l10n::{image_editor as s, tr};
+use sharex_ui::controls::{button_frame, color_swatch, v_separator, DropdownButton, IconButton};
+use sharex_ui::menu::{Menu, MenuEntry, MenuStyle};
+use sharex_ui::vector::{svg_hex, vector};
+use sharex_ui::{hsla, icon, Theme};
+
+/// A popup opened from a toolbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Popup {
+    FileMenu,
+    BorderColor,
+    FillColor,
+    TextColor,
+    Width,
+    BorderStyle,
+    CornerRadius,
+    ArrowStyle,
+    StepType,
+    FontSize,
+    Shadow,
+    Zoom,
+}
+
+/// What hosts the toolbar: the Image Editor view or a Region Capture window.
+pub trait ToolbarHost: 'static + Sized {
+    fn editor(&self) -> &Editor;
+    fn editor_mut(&mut self) -> &mut Editor;
+    /// Reacts to editor changes (redraw, history, ...).
+    fn apply(&mut self, changes: Changes, window: &mut Window, cx: &mut Context<Self>);
+    fn popup(&self) -> Option<Popup>;
+    fn set_popup(&mut self, popup: Option<Popup>, cx: &mut Context<Self>);
+    /// File menu entries, when the host has a File menu.
+    fn file_menu(&self, _cx: &mut Context<Self>) -> Vec<MenuEntry> {
+        Vec::new()
+    }
+    /// A host-specific action for toolbar items that are not tools (canvas size, background, effects).
+    fn toolbar_action(&mut self, _item: ToolbarItem, _window: &mut Window, _cx: &mut Context<Self>) {}
+}
+
+fn toggle_popup<H: ToolbarHost>(popup: Popup) -> impl Fn(&mut H, &gpui::ClickEvent, &mut Window, &mut Context<H>) {
+    move |host, _, _, cx| {
+        let next = if host.popup() == Some(popup) { None } else { Some(popup) };
+        host.set_popup(next, cx);
+    }
+}
+
+/// The main toolbar row. `leading` is extra content before the tools (Region Capture's drag handle and
+/// region tool).
+pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_file_menu: bool, window: &mut Window, cx: &mut Context<H>) -> impl IntoElement + use<H> {
+    let theme = Theme::get(cx).clone();
+    let p = &theme.palette;
+    let editor = host.editor();
+    let tool = editor.tool;
+
+    let mut row = div().flex().flex_row().gap(px(4.0)).items_stretch();
+    if let Some(l) = leading {
+        row = row.child(l);
+    }
+
+    for (index, item) in tools::DEFAULT_ITEMS.iter().enumerate() {
+        if item.begin_group && index > 0 {
+            row = row.child(v_separator(p));
+        }
+        match item.item {
+            ToolbarItem::File => {
+                if !show_file_menu {
+                    continue;
+                }
+                let open = host.popup() == Some(Popup::FileMenu);
+                let entity = cx.entity();
+                let mut wrapper = div().relative().child(
+                    button_frame("file-menu", p, false, false)
+                        .h(px(40.0))
+                        .min_w(px(54.0))
+                        .px(px(6.0))
+                        .flex()
+                        .items_center()
+                        .child(icon(item.icon, 24.0, p.text))
+                        .child(div().flex_1())
+                        .child(icon(sharex_icons::app::CHEVRON_DOWN, 10.0, p.text_secondary))
+                        .tooltip(tooltip(tr(item.name).to_string()))
+                        .on_click(cx.listener(toggle_popup::<H>(Popup::FileMenu))),
+                );
+                if open {
+                    let entries = host.file_menu(cx);
+                    wrapper = wrapper.child(deferred(
+                        div().absolute().top(px(44.0)).left_0().occlude().child(
+                            Menu::new("file-menu-popup", entries, MenuStyle::Flyout).on_dismiss(move |_, cx| {
+                                entity.update(cx, |h, cx| h.set_popup(None, cx));
+                            }),
+                        ),
+                    ));
+                }
+                row = row.child(wrapper);
+            }
+            other => {
+                let active = other.tool() == Some(tool);
+                let label = tools::tooltip_with_hotkey(item);
+                row = row.child(
+                    IconButton::new(SharedString::from(format!("tool-{index}")), item.icon)
+                        .active(active)
+                        .tooltip(label)
+                        .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                            match other.tool() {
+                                Some(t) => {
+                                    let changes = host.editor_mut().set_tool(t);
+                                    host.set_popup(None, cx);
+                                    host.apply(changes, window, cx);
+                                }
+                                None => host.toolbar_action(other, window, cx),
+                            }
+                        })),
+                );
+            }
+        }
+    }
+    let _ = window;
+
+    // `Border#MainToolbarBorder`: Background.Toolbar, 1px border, corner radius 0,0,4,4, padding 4.
+    div()
+        .id("main-toolbar")
+        .occlude()
+        .bg(hsla(p.background_toolbar))
+        .border_1()
+        .border_color(hsla(p.border))
+        .rounded_bl(px(4.0))
+        .rounded_br(px(4.0))
+        .p(px(4.0))
+        .child(row)
+}
+
+fn tooltip(text: String) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
+    let text = SharedString::from(text);
+    move |window, cx| sharex_ui::tooltip::Tooltip::view(text.clone(), window, cx)
+}
+
+/// The tool options row, or `None` when the tool has no options.
+pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<impl IntoElement + use<H>> {
+    let theme = Theme::get(cx).clone();
+    let p = theme.palette.clone();
+    let editor = host.editor();
+    let tool = effective_tool(editor);
+    let vis = ToolOptionVisibility::for_tool(tool);
+    if !vis.any() {
+        return None;
+    }
+    let o = &editor.options;
+    let selected = editor.selected().filter(|a| editor.tool == EditorTool::Select || a.tool == editor.tool);
+    let popup = host.popup();
+
+    let mut row = div().flex().flex_row().gap(px(4.0)).items_center();
+
+    // `Border.option-indicator`: the active tool's icon in the accent color.
+    row = row.child(
+        div()
+            .id("option-indicator")
+            .size(px(40.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .tooltip(tooltip(tr(tools::item_for_tool(tool).name).to_string()))
+            .child(icon(tools::item_for_tool(tool).icon, 24.0, p.accent_icon)),
+    );
+
+    if vis.strength {
+        if let Some((value, max)) = o.strength_for(tool) {
+            let value = selected.and_then(effect_strength).unwrap_or(value);
+            row = row.child(strength_slider(value, max, &p, cx));
+        }
+    }
+
+    if vis.border_color {
+        let color = selected.map(|a| a.stroke_color).unwrap_or_else(|| o.border_color_for(tool));
+        row = row.child(color_dropdown(Popup::BorderColor, "border-color", color, true, false, popup, tr(s::AnnotationToolbar_Bordercolor), &p, cx));
+    }
+    if vis.fill_color {
+        let color = selected.map(|a| a.fill_color).unwrap_or_else(|| o.fill_color_for(tool));
+        row = row.child(color_dropdown(Popup::FillColor, "fill-color", color, false, false, popup, tr(s::AnnotationToolbar_Fillcolor), &p, cx));
+    }
+    if vis.text_color {
+        let color = o.text_color_for(tool);
+        row = row.child(color_dropdown(Popup::TextColor, "text-color", color, false, true, popup, tr(s::AnnotationToolbar_Textcolor), &p, cx));
+    }
+    if vis.thickness {
+        let width = selected.map(|a| a.stroke_width as i32).unwrap_or_else(|| o.thickness_for(tool));
+        row = row.child(width_dropdown(width, popup == Some(Popup::Width), &p, cx));
+    }
+    if vis.border_style {
+        let style = selected.and_then(border_style_of).unwrap_or(o.border_style);
+        row = row.child(border_style_dropdown(style, popup == Some(Popup::BorderStyle), &p, cx));
+    }
+    if vis.corner_radius {
+        let radius = selected
+            .and_then(|a| match a.kind {
+                Kind::Rectangle { corner_radius, .. } => Some(corner_radius as i32),
+                _ => None,
+            })
+            .unwrap_or(o.corner_radius);
+        row = row.child(corner_radius_dropdown(radius, popup == Some(Popup::CornerRadius), &p, cx));
+    }
+    if vis.arrow_style {
+        let style = selected
+            .and_then(|a| match a.kind {
+                Kind::Arrow { style, .. } => Some(style),
+                _ => None,
+            })
+            .unwrap_or(o.arrow_style);
+        row = row.child(arrow_style_dropdown(style, popup == Some(Popup::ArrowStyle), &p, cx));
+    }
+    if vis.font_size {
+        let size = match tool {
+            EditorTool::Step => o.step_font_size,
+            _ => o.text_font_size,
+        };
+        row = row.child(
+            DropdownButton::new("font-size", div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(format!("{}", size)))
+                .min_width(70.0)
+                .tooltip(tr(s::AnnotationToolbar_Fontsize)),
+        );
+    }
+    if vis.text_style {
+        let bold = match tool {
+            EditorTool::Step => o.step_text_bold,
+            _ => o.text_bold,
+        };
+        row = row.child(
+            IconButton::new("text-bold", sharex_icons::app::BOLD)
+                .active(bold)
+                .tooltip(tr(s::AnnotationToolbar_Togglebold))
+                .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                    let tool = effective_tool(host.editor());
+                    let e = host.editor_mut();
+                    match tool {
+                        EditorTool::Step => e.options.step_text_bold = !e.options.step_text_bold,
+                        _ => e.options.text_bold = !e.options.text_bold,
+                    }
+                    host.apply(Changes::SELECTION, window, cx);
+                })),
+        );
+    }
+    if vis.step_type {
+        row = row.child(
+            DropdownButton::new("step-type", div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(o.step_type.preview_text()))
+                .min_width(90.0)
+                .tooltip(tr(s::AnnotationToolbar_Steptype))
+                .on_click(cx.listener(toggle_popup::<H>(Popup::StepType))),
+        );
+    }
+    if vis.arrow_rounded_corners {
+        let on = selected
+            .and_then(|a| match a.kind {
+                Kind::Arrow { rounded_corners, .. } => Some(rounded_corners),
+                _ => None,
+            })
+            .unwrap_or(o.arrow_rounded_corners);
+        row = row.child(
+            IconButton::new("arrow-rounded", sharex_icons::image_effect::ROUNDED_CORNER)
+                .active(on)
+                .tooltip(tr(s::AnnotationToolbar_Roundedcorners))
+                .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                    let e = host.editor_mut();
+                    e.options.arrow_rounded_corners = !on;
+                    let mut changes = e.modify_selected(|a| {
+                        if let Kind::Arrow { rounded_corners, .. } = &mut a.kind {
+                            *rounded_corners = !on;
+                        }
+                    });
+                    changes |= Changes::SELECTION;
+                    host.apply(changes, window, cx);
+                })),
+        );
+    }
+    if vis.freehand_arrow {
+        let on = o.freehand_arrow;
+        row = row.child(
+            IconButton::new("freehand-arrow", sharex_icons::image_editor::ARROW)
+                .active(on)
+                .tooltip(tr(s::AnnotationToolbar_Freehandarrow))
+                .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                    host.editor_mut().options.freehand_arrow = !on;
+                    host.apply(Changes::SELECTION, window, cx);
+                })),
+        );
+    }
+    if vis.speech_balloon_tail {
+        let on = o.step_tail;
+        row = row.child(
+            IconButton::new("tail", sharex_icons::app::MESSAGE_CHECK)
+                .active(on)
+                .tooltip(tr(s::AnnotationToolbar_Toggletail))
+                .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                    host.editor_mut().options.step_tail = !on;
+                    host.apply(Changes::SELECTION, window, cx);
+                })),
+        );
+    }
+    if vis.effect_ellipse {
+        let on = o.effect_ellipse_for(tool);
+        row = row.child(
+            IconButton::new("effect-ellipse", sharex_icons::image_editor::ELLIPSE)
+                .active(on)
+                .tooltip(tr(s::AnnotationToolbar_Toggleellipseshape))
+                .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                    let tool = effective_tool(host.editor());
+                    let e = host.editor_mut();
+                    match tool {
+                        EditorTool::Magnify => e.options.magnifier_ellipse = !on,
+                        EditorTool::Spotlight => e.options.spotlight_ellipse = !on,
+                        _ => {}
+                    }
+                    let mut changes = e.modify_selected(|a| match &mut a.kind {
+                        Kind::Magnify { ellipse, .. } | Kind::Spotlight { ellipse, .. } => *ellipse = !on,
+                        _ => {}
+                    });
+                    changes |= Changes::SELECTION;
+                    host.apply(changes, window, cx);
+                })),
+        );
+    }
+    if vis.shadow {
+        let on = selected.map(|a| a.shadow.is_some()).unwrap_or(o.shadow);
+        row = row.child(
+            IconButton::new("shadow", sharex_icons::app::THEME)
+                .active(on)
+                .tooltip(tr(s::AnnotationToolbar_ToggleshadowShadowoptionsRightclick))
+                .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                    let e = host.editor_mut();
+                    e.options.shadow = !on;
+                    let settings = e.options.shadow_settings();
+                    let mut changes = e.modify_selected(|a| a.shadow = (!on).then_some(settings));
+                    changes |= Changes::SELECTION;
+                    host.apply(changes, window, cx);
+                })),
+        );
+    }
+
+    // `Border#ToolOptionsBorder`: attached under the main toolbar (margin -1 top), border 1,0,1,1, radius 0,0,4,4,
+    // padding 4,0,4,4.
+    Some(
+        div()
+            .id("tool-options")
+            .occlude()
+            .mt(px(-1.0))
+            .bg(hsla(p.background_toolbar))
+            .border_l_1()
+            .border_r_1()
+            .border_b_1()
+            .border_color(hsla(p.border))
+            .rounded_bl(px(4.0))
+            .rounded_br(px(4.0))
+            .pl(px(4.0))
+            .pr(px(4.0))
+            .pb(px(4.0))
+            .child(row),
+    )
+}
+
+/// The tool whose options show: the selected annotation's when the Select tool is active.
+pub fn effective_tool(editor: &Editor) -> EditorTool {
+    if editor.tool == EditorTool::Select {
+        if let Some(a) = editor.selected() {
+            return a.tool;
+        }
+    }
+    editor.tool
+}
+
+fn effect_strength(a: &sharex_annotate::Annotation) -> Option<f32> {
+    match a.kind {
+        Kind::Blur { amount, .. } | Kind::Pixelate { amount, .. } => Some(amount),
+        Kind::Magnify { zoom, .. } => Some(zoom),
+        Kind::Spotlight { darken_opacity, .. } => Some(darken_opacity as f32 / 255.0 * 100.0),
+        _ => None,
+    }
+}
+
+fn border_style_of(a: &sharex_annotate::Annotation) -> Option<BorderStyle> {
+    match a.kind {
+        Kind::Rectangle { border_style, .. }
+        | Kind::Ellipse { border_style }
+        | Kind::Line { border_style, .. }
+        | Kind::Freehand { border_style, .. }
+        | Kind::Magnify { border_style, .. } => Some(border_style),
+        _ => None,
+    }
+}
+
+/// A popup panel below a dropdown, centered on it (`Placement="Bottom"`, `VerticalOffset="4"`), in the
+/// `Border.popup-border` style: Control.Background, 1px border, radius 4, padding 8, shadow `0 4 16 #40000000`.
+fn popup_panel<H: ToolbarHost>(content: impl IntoElement, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
+    let entity = cx.entity();
+    deferred(
+        div().absolute().top(px(44.0)).left_0().right_0().flex().justify_center().child(
+            div()
+                .id("popup")
+                .occlude()
+                .bg(hsla(p.control_background))
+                .border_1()
+                .border_color(hsla(p.border))
+                .rounded(px(4.0))
+                .p(px(8.0))
+                .shadow(vec![gpui::BoxShadow {
+                    color: hsla(Rgba8::argb(0x40000000)),
+                    offset: gpui::point(px(0.0), px(4.0)),
+                    blur_radius: px(16.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                }])
+                .on_mouse_down_out(move |_, _, cx| entity.update(cx, |h, cx| h.set_popup(None, cx)))
+                .child(content),
+        ),
+    )
+    .with_priority(1)
+}
+
+/// The colors of the quick palette (`ColorPickerPanel`'s swatches).
+const PALETTE: [u32; 24] = [
+    0xFFFFFFFF, 0xFFC0C0C0, 0xFF808080, 0xFF404040, 0xFF000000, 0x00000000, 0xFFF23C3C, 0xFFFF8C00, 0xFFFFD700, 0xFF32CD32,
+    0xFF00CED1, 0xFF1E90FF, 0xFF8A2BE2, 0xFFFF69B4, 0xFF8B4513, 0xFFFFFF00, 0xFF00FF00, 0xFF00FFFF, 0xFF0000FF, 0xFFFF00FF,
+    0xFFFF0000, 0xFF800000, 0xFF008000, 0xFF000080,
+];
+
+#[allow(clippy::too_many_arguments)]
+fn color_dropdown<H: ToolbarHost>(
+    which: Popup,
+    id: &'static str,
+    color: Rgba8,
+    hole: bool,
+    text_label: bool,
+    popup: Option<Popup>,
+    tip: &'static str,
+    p: &sharex_theme::Palette,
+    cx: &mut Context<H>,
+) -> impl IntoElement {
+    let mut swatch = color_swatch(color, 24.0, 4.0, hole, p);
+    if text_label {
+        let fg = if color.luminance() > 0.5 { Rgba8::BLACK } else { Rgba8::WHITE };
+        swatch = swatch.child(
+            div().absolute().inset_0().flex().items_center().justify_center().text_size(px(14.0)).font_weight(gpui::FontWeight::BOLD).text_color(hsla(fg)).child("A"),
+        );
+    }
+    let mut wrapper = div().relative().child(
+        DropdownButton::new(id, div().mr(px(6.0)).child(swatch))
+            .min_width(60.0)
+            .open(popup == Some(which))
+            .tooltip(tip)
+            .on_click(cx.listener(toggle_popup::<H>(which))),
+    );
+    if popup == Some(which) {
+        let mut grid = div().flex().flex_wrap().w(px(6.0 * 28.0)).gap(px(4.0));
+        for (i, c) in PALETTE.iter().enumerate() {
+            let c = Rgba8::argb(*c);
+            grid = grid.child(
+                div()
+                    .id(("swatch", i))
+                    .cursor_pointer()
+                    .child(color_swatch(c, 24.0, 4.0, false, p))
+                    .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                        let tool = effective_tool(host.editor());
+                        let e = host.editor_mut();
+                        let mut changes = match which {
+                            Popup::BorderColor => {
+                                e.options.set_border_color_for(tool, c);
+                                e.modify_selected(|a| a.stroke_color = c)
+                            }
+                            Popup::FillColor => {
+                                e.options.set_fill_color_for(tool, c);
+                                e.modify_selected(|a| a.fill_color = c)
+                            }
+                            _ => {
+                                e.options.set_text_color_for(tool, c);
+                                e.modify_selected(|a| {
+                                    if let Kind::Step { text, .. } = &mut a.kind {
+                                        text.color = c;
+                                    }
+                                })
+                            }
+                        };
+                        changes |= Changes::SELECTION;
+                        host.set_popup(None, cx);
+                        host.apply(changes, window, cx);
+                    })),
+            );
+        }
+        wrapper = wrapper.child(popup_panel(grid, p, cx));
+    }
+    wrapper
+}
+
+fn width_dropdown<H: ToolbarHost>(width: i32, open: bool, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
+    let dot = |w: i32, color: Rgba8| {
+        div()
+            .size(px(24.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().size(px(w.clamp(1, 24) as f32)).rounded_full().bg(hsla(color)))
+    };
+    let mut wrapper = div().relative().child(
+        DropdownButton::new("width", div().mr(px(6.0)).child(dot(width, p.text_secondary)))
+            .min_width(60.0)
+            .open(open)
+            .tooltip(tr(s::AnnotationToolbar_Thickness))
+            .on_click(cx.listener(toggle_popup::<H>(Popup::Width))),
+    );
+    if open {
+        let mut grid = div().flex().flex_wrap().w(px(5.0 * 32.0));
+        for w in [2, 4, 6, 8, 10, 12, 14, 16, 18, 20] {
+            grid = grid.child(
+                picker_button(("width-option", w as usize), 32.0, 32.0, w == width, p)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .tooltip(tooltip(format!("{w} px")))
+                    .child(dot(w, p.text_secondary))
+                    .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                        let tool = effective_tool(host.editor());
+                        let e = host.editor_mut();
+                        e.options.set_thickness_for(tool, w);
+                        let mut changes = e.modify_selected(|a| a.stroke_width = w as f32);
+                        changes |= Changes::SELECTION;
+                        host.set_popup(None, cx);
+                        host.apply(changes, window, cx);
+                    })),
+            );
+        }
+        wrapper = wrapper.child(popup_panel(grid, p, cx));
+    }
+    wrapper
+}
+
+/// `Button.picker-button`: transparent, `Control.Background.Disabled` while hovered, accent when active.
+fn picker_button(id: impl Into<gpui::ElementId>, w: f32, h: f32, active: bool, p: &sharex_theme::Palette) -> gpui::Stateful<gpui::Div> {
+    let hover = hsla(p.control_background_disabled);
+    div()
+        .id(id)
+        .w(px(w))
+        .h(px(h))
+        .rounded(px(4.0))
+        .when(active, |d| d.bg(sharex_ui::accent_gradient(p)))
+        .when(!active, move |d| d.hover(move |s| s.bg(hover)))
+}
+
+fn dash_svg(style: BorderStyle, color: Rgba8) -> String {
+    // `BorderStylePreviewDashArrayConverter`: the dash pattern in stroke widths, on a 36x14 path M 2,7 L 34,7.
+    let dash: Vec<String> = style.dash_pattern().iter().map(|d| format!("{}", d * 1.75)).collect();
+    let dash_attr = if dash.is_empty() { String::new() } else { format!(" stroke-dasharray=\"{}\"", dash.join(" ")) };
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 36 14\" width=\"36\" height=\"14\"><path d=\"M 2,7 L 34,7\" stroke=\"{}\" stroke-width=\"1.75\" stroke-linecap=\"butt\"{dash_attr}/></svg>",
+        svg_hex(color)
+    )
+}
+
+fn border_style_name(style: BorderStyle) -> &'static str {
+    tr(match style {
+        BorderStyle::Solid => s::BorderStyleDisplayConverter_Solid,
+        BorderStyle::Dash => s::BorderStyleDisplayConverter_Dash,
+        BorderStyle::Dot => s::BorderStyleDisplayConverter_Dot,
+        BorderStyle::DashDot => s::BorderStyleDisplayConverter_DashDot,
+        BorderStyle::DashDotDot => s::BorderStyleDisplayConverter_DashDotDot,
+    })
+}
+
+fn border_style_dropdown<H: ToolbarHost>(style: BorderStyle, open: bool, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
+    let content = div()
+        .flex()
+        .items_center()
+        .child(div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).mr(px(6.0)).child(border_style_name(style)))
+        .child(div().mx(px(8.0)).child(vector(dash_svg(style, p.text_secondary), 36.0, 14.0)));
+    let mut wrapper = div().relative().child(
+        DropdownButton::new("border-style", content)
+            .min_width(92.0)
+            .open(open)
+            .tooltip(tr(s::AnnotationToolbar_Borderstyle))
+            .on_click(cx.listener(toggle_popup::<H>(Popup::BorderStyle))),
+    );
+    if open {
+        let mut list = div().flex().flex_col();
+        for (i, option) in BorderStyle::ALL.into_iter().enumerate() {
+            list = list.child(
+                picker_button(("border-style-option", i), 132.0, 32.0, option == style, p)
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .child(div().flex_1().text_size(px(14.0)).text_color(hsla(p.text)).child(border_style_name(option)))
+                    .child(div().ml(px(16.0)).child(vector(dash_svg(option, p.text), 36.0, 14.0)))
+                    .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                        let e = host.editor_mut();
+                        e.options.border_style = option;
+                        let mut changes = e.modify_selected(|a| match &mut a.kind {
+                            Kind::Rectangle { border_style, .. }
+                            | Kind::Ellipse { border_style }
+                            | Kind::Line { border_style, .. }
+                            | Kind::Freehand { border_style, .. }
+                            | Kind::Magnify { border_style, .. } => *border_style = option,
+                            _ => {}
+                        });
+                        changes |= Changes::SELECTION;
+                        host.set_popup(None, cx);
+                        host.apply(changes, window, cx);
+                    })),
+            );
+        }
+        wrapper = wrapper.child(popup_panel(list, p, cx));
+    }
+    wrapper
+}
+
+fn corner_svg(radius: i32, color: Rgba8) -> String {
+    // `CornerRadiusPreviewGeometryConverter` with size 20, stroked 2.5 with round joins, centered in 24.
+    let size = 20.0;
+    let r = (radius as f32).clamp(0.0, size);
+    let d = if r <= 0.01 {
+        format!("M 0,{size} L 0,0 L {size},0")
+    } else {
+        format!("M 0,{size} L 0,{r} A {r},{r} 0 0 1 {r},0 L {size},0")
+    };
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-2 -2 24 24\" width=\"24\" height=\"24\"><path d=\"{d}\" fill=\"none\" stroke=\"{}\" stroke-width=\"2.5\" stroke-linejoin=\"round\"/></svg>",
+        svg_hex(color)
+    )
+}
+
+fn corner_radius_dropdown<H: ToolbarHost>(radius: i32, open: bool, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
+    let mut wrapper = div().relative().child(
+        DropdownButton::new("corner-radius", div().mr(px(6.0)).child(vector(corner_svg(radius, p.text_secondary), 24.0, 24.0)))
+            .min_width(60.0)
+            .open(open)
+            .tooltip(tr(s::AnnotationToolbar_Cornerradius))
+            .on_click(cx.listener(toggle_popup::<H>(Popup::CornerRadius))),
+    );
+    if open {
+        let mut grid = div().flex().flex_wrap().w(px(5.0 * 36.0));
+        for r in [0, 2, 4, 6, 8, 10, 15, 20, 25, 30] {
+            grid = grid.child(
+                picker_button(("corner-option", r as usize), 36.0, 36.0, r == radius, p)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .tooltip(tooltip(format!("{r} px")))
+                    .child(vector(corner_svg(r, p.text_secondary), 24.0, 24.0))
+                    .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                        let e = host.editor_mut();
+                        e.options.corner_radius = r;
+                        let mut changes = e.modify_selected(|a| {
+                            if let Kind::Rectangle { corner_radius, .. } = &mut a.kind {
+                                *corner_radius = r as f32;
+                            }
+                        });
+                        changes |= Changes::SELECTION;
+                        host.set_popup(None, cx);
+                        host.apply(changes, window, cx);
+                    })),
+            );
+        }
+        wrapper = wrapper.child(popup_panel(grid, p, cx));
+    }
+    wrapper
+}
+
+fn arrow_style_name(style: ArrowStyle) -> &'static str {
+    match style {
+        ArrowStyle::Classic => "Classic",
+        ArrowStyle::Modern => "Modern",
+        ArrowStyle::Double => "Double",
+        ArrowStyle::Basic => "Basic",
+        ArrowStyle::Line => "Line",
+    }
+}
+
+fn arrow_style_dropdown<H: ToolbarHost>(style: ArrowStyle, open: bool, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
+    let mut wrapper = div().relative().child(
+        DropdownButton::new("arrow-style", div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).mr(px(6.0)).child(arrow_style_name(style)))
+            .min_width(80.0)
+            .open(open)
+            .tooltip(tr(s::AnnotationToolbar_Arrowstyle))
+            .on_click(cx.listener(toggle_popup::<H>(Popup::ArrowStyle))),
+    );
+    if open {
+        let mut list = div().flex().flex_col();
+        for (i, option) in ArrowStyle::ALL.into_iter().enumerate() {
+            list = list.child(
+                picker_button(("arrow-style-option", i), 132.0, 32.0, option == style, p)
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .text_size(px(14.0))
+                    .text_color(hsla(p.text))
+                    .child(arrow_style_name(option))
+                    .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                        let e = host.editor_mut();
+                        e.options.arrow_style = option;
+                        let mut changes = e.modify_selected(|a| {
+                            if let Kind::Arrow { style, curve, .. } = &mut a.kind {
+                                *style = option;
+                                if option == ArrowStyle::Modern {
+                                    curve.activated = false;
+                                }
+                            }
+                        });
+                        changes |= Changes::SELECTION;
+                        host.set_popup(None, cx);
+                        host.apply(changes, window, cx);
+                    })),
+            );
+        }
+        wrapper = wrapper.child(popup_panel(list, p, cx));
+    }
+    wrapper
+}
+
+fn strength_slider<H: ToolbarHost>(value: f32, max: f32, p: &sharex_theme::Palette, _cx: &mut Context<H>) -> impl IntoElement {
+    // `StrengthSlider`: a track with the value; dragging is not ported yet.
+    let fraction = (value / max).clamp(0.0, 1.0);
+    div()
+        .id("strength")
+        .h(px(40.0))
+        .w(px(140.0))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .tooltip(tooltip(tr(s::AnnotationToolbar_Effectstrength).to_string()))
+        .child(
+            div()
+                .flex_1()
+                .h(px(4.0))
+                .rounded_full()
+                .bg(hsla(p.control_background_disabled))
+                .child(div().h_full().w(gpui::relative(fraction)).rounded_full().bg(hsla(p.accent_start))),
+        )
+        .child(div().text_size(px(12.0)).text_color(hsla(p.text)).child(format!("{}", value.round() as i32)))
+}
+
+#[allow(dead_code)]
+fn step_types() -> [StepType; 5] {
+    StepType::ALL
+}

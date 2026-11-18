@@ -1,0 +1,13 @@
+[package]
+name = "sharex-ui"
+description = "ShareX UI building blocks for GPUI: theme, icons and controls."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui.workspace = true
+sharex-theme.workspace = true
+sharex-icons.workspace = true
+image.workspace = true
+resvg.workspace = true

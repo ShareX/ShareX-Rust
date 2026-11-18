@@ -1,0 +1,8 @@
+[package]
+name = "sharex-theme"
+description = "ShareX theme tokens: colors, fonts and spacing."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

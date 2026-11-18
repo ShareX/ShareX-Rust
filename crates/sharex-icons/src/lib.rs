@@ -1,0 +1,152 @@
+//! ShareX icons.
+//!
+//! The two icon packs of ShareX are embedded as SVG files:
+//!
+//! - **Modern**: line art drawn in `currentColor`, so it follows the theme's text color. Shading uses
+//!   `currentColor` at partial opacity, and a fixed color is only used for what a tool puts on the image.
+//! - **Legacy**: full-colour icons on a 16x16 grid, with an optional `-white` variant for dark backgrounds.
+//!   A key with no Legacy file falls back to its Modern icon, and some keys are Modern in both packs.
+//!
+//! An icon key is a path such as `app/camera`; its file is `app.camera.svg` in each pack folder.
+//! [`rasterize`] renders an icon at an exact pixel size with resvg, so the UI can draw it pixel-aligned.
+
+mod keys;
+
+pub use keys::*;
+
+include!(concat!(env!("OUT_DIR"), "/icon_files.rs"));
+
+/// The icon pack the user picks in Application settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum IconPack {
+    #[default]
+    Modern,
+    Legacy,
+}
+
+fn file(pack: &str, name: &str) -> Option<&'static [u8]> {
+    let key = format!("{pack}/{name}.svg");
+    ICON_FILES
+        .binary_search_by(|(k, _)| (*k).cmp(key.as_str()))
+        .ok()
+        .map(|i| ICON_FILES[i].1)
+}
+
+/// Keys that stay Modern in both packs: the title bar caption buttons, and the photo and pixel editor icons.
+pub fn is_modern_only(key: &str) -> bool {
+    key.starts_with("app/caption-") || key.starts_with("photo-editor/") || key.starts_with("pixel-editor/")
+}
+
+/// The SVG source of `key` in `pack`. `dark_background` selects a Legacy icon's `-white` variant when it has one.
+pub fn svg_source(key: &str, pack: IconPack, dark_background: bool) -> Option<&'static [u8]> {
+    let name = key.replace('/', ".");
+    let modern = file("modern", &name)?;
+
+    if pack == IconPack::Legacy && !is_modern_only(key) {
+        if let Some(light) = file("legacy", &name) {
+            if dark_background {
+                if let Some(dark) = file("legacy", &format!("{name}-white")) {
+                    return Some(dark);
+                }
+            }
+            return Some(light);
+        }
+    }
+
+    Some(modern)
+}
+
+/// Whether `key` is a ShareX icon key.
+pub fn exists(key: &str) -> bool {
+    file("modern", &key.replace('/', ".")).is_some()
+}
+
+/// A rasterized icon: straight (not premultiplied) RGBA pixels.
+pub struct IconBitmap {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Renders `key` into a `size_px` square, with `currentColor` set to `color` (straight RGBA).
+pub fn rasterize(key: &str, pack: IconPack, dark_background: bool, color: [u8; 4], size_px: u32) -> Option<IconBitmap> {
+    rasterize_at(key, pack, dark_background, color, size_px as f32, 0.0, 0.0)
+}
+
+/// Renders `key` at `size` pixels, offset by the sub-pixel `dx`, `dy` (0..1), into a bitmap large enough to hold
+/// it, so an icon at a fractional position is drawn exactly where a vector renderer would draw it.
+pub fn rasterize_at(key: &str, pack: IconPack, dark_background: bool, color: [u8; 4], size: f32, dx: f32, dy: f32) -> Option<IconBitmap> {
+    let source = svg_source(key, pack, dark_background)?;
+    let canvas_w = (size + dx).ceil().max(1.0) as u32;
+    let canvas_h = (size + dy).ceil().max(1.0) as u32;
+
+    let text = std::str::from_utf8(source).ok()?;
+    let hex = format!("#{:02x}{:02x}{:02x}", color[0], color[1], color[2]);
+    let text = text.replace("currentColor", &hex);
+
+    let tree = resvg::usvg::Tree::from_str(&text, &resvg::usvg::Options::default()).ok()?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(canvas_w, canvas_h)?;
+    let view = tree.size();
+    let scale = size / view.width().max(view.height());
+    let transform = resvg::tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, dx, dy);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+
+    // Demultiply, then apply the color's own alpha.
+    let alpha = color[3] as u32;
+    let mut rgba = pixmap.take();
+    for px in rgba.chunks_exact_mut(4) {
+        let a = px[3] as u32;
+        if a == 0 {
+            continue;
+        }
+        if a < 255 {
+            px[0] = ((px[0] as u32 * 255 + a / 2) / a).min(255) as u8;
+            px[1] = ((px[1] as u32 * 255 + a / 2) / a).min(255) as u8;
+            px[2] = ((px[2] as u32 * 255 + a / 2) / a).min(255) as u8;
+        }
+        px[3] = ((a * alpha + 127) / 255) as u8;
+    }
+
+    Some(IconBitmap { width: canvas_w, height: canvas_h, rgba })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_editor_key_exists() {
+        for key in [
+            image_editor::SELECT,
+            image_editor::RECTANGLE,
+            image_editor::REGION,
+            app::CHEVRON_DOWN,
+            app::FILE,
+            app::CLIPBOARD,
+            app::SAVE,
+            app::SAVE_AS,
+            app::PIN,
+            app::PRINTER,
+            app::CLOUD_UPLOAD,
+            app::ZOOM_IN,
+        ] {
+            assert!(exists(key), "missing icon {key}");
+        }
+    }
+
+    #[test]
+    fn legacy_falls_back_to_modern() {
+        assert!(svg_source(app::CAPTION_CLOSE, IconPack::Legacy, true).is_some());
+        assert_eq!(
+            svg_source(app::CAPTION_CLOSE, IconPack::Legacy, false),
+            svg_source(app::CAPTION_CLOSE, IconPack::Modern, false)
+        );
+    }
+
+    #[test]
+    fn rasterizes_in_color() {
+        let bmp = rasterize(image_editor::RECTANGLE, IconPack::Modern, true, [255, 0, 0, 255], 20).unwrap();
+        assert_eq!(bmp.rgba.len(), 20 * 20 * 4);
+        assert!(bmp.rgba.chunks_exact(4).any(|p| p[3] == 255 && p[0] == 255 && p[1] == 0));
+    }
+}

@@ -333,3 +333,5 @@ Output/
 APIKeysLocal.cs
 ResXManager.config.xml
 .claude/skills
+# Rust
+/target/

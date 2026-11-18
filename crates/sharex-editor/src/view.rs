@@ -1,0 +1,921 @@
+//! `EditorView`: the image canvas with zoom and scrolling, pointer input for the annotation tools, and the
+//! built-in toolbars of the Image Editor window.
+
+use crate::surface::{self, ImageTile, Layer};
+use crate::toolbar::{self, Popup, ToolbarHost};
+use crate::tools;
+use gpui::{
+    canvas, div, fill, point, prelude::FluentBuilder, px, size, App, BorderStyle, Bounds, BoxShadow, Context, Corners,
+    CursorStyle, DispatchPhase, Edges, Entity, FocusHandle, Focusable, Hitbox, HitboxBehavior, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window,
+};
+use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Handle, Modifiers, PressResult, Rgba8};
+use sharex_l10n::{image_editor as s, tr};
+use sharex_render::{EngineMeasure, Renderer, View};
+use sharex_ui::controls::{v_separator, DropdownButton, IconButton};
+use sharex_ui::menu::MenuEntry;
+use sharex_ui::{hsla, icon, Theme};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// `EditorView`'s canvas margin.
+const CANVAS_MARGIN: f32 = 8.0;
+/// Selection handle diameter (`SelectionResizeNode`).
+const HANDLE_SIZE: f32 = 15.0;
+const ZOOM_LEVELS: [f32; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
+
+/// How the editor is hosted.
+#[derive(Clone, Debug)]
+pub struct EditorConfig {
+    pub show_file_menu: bool,
+    pub show_bottom_toolbar: bool,
+    /// Whether pin, print and upload are available (they need the main application).
+    pub has_app_services: bool,
+}
+
+impl Default for EditorConfig {
+    fn default() -> Self {
+        Self { show_file_menu: true, show_bottom_toolbar: true, has_app_services: false }
+    }
+}
+
+pub struct EditorView {
+    pub editor: Editor,
+    pub config: EditorConfig,
+    pub file_path: Option<PathBuf>,
+    renderer: Renderer,
+    focus: FocusHandle,
+    zoom: f32,
+    /// Scroll offset into the zoomed content, in logical pixels.
+    scroll: Point<f32>,
+    tiles: Vec<ImageTile>,
+    tiles_key: usize,
+    layer: Option<Layer>,
+    layer_dirty: bool,
+    stale: Vec<Arc<RenderImage>>,
+    popup: Option<Popup>,
+    pointer_down: bool,
+    panning: Option<(Point<Pixels>, Point<f32>)>,
+    toolbars_hidden: bool,
+    notification: Option<SharedString>,
+    /// Content placement from the last layout, used to map pointer positions.
+    placement: Placement,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Placement {
+    host: Bounds<Pixels>,
+    origin: Point<Pixels>,
+    zoom: f32,
+}
+
+impl Placement {
+    fn to_image(&self, p: Point<Pixels>) -> sharex_annotate::Point {
+        sharex_annotate::Point::new(
+            f32::from(p.x - self.origin.x) / self.zoom,
+            f32::from(p.y - self.origin.y) / self.zoom,
+        )
+    }
+
+    fn to_window(&self, p: sharex_annotate::Point) -> Point<Pixels> {
+        point(self.origin.x + px(p.x * self.zoom), self.origin.y + px(p.y * self.zoom))
+    }
+}
+
+fn modifiers(m: &gpui::Modifiers) -> Modifiers {
+    Modifiers { shift: m.shift, control: m.control || m.platform, alt: m.alt }
+}
+
+impl EditorView {
+    pub fn new(image: image::RgbaImage, options: EditorOptions, config: EditorConfig, cx: &mut Context<Self>) -> Self {
+        let mut editor = Editor::new(image, options);
+        editor.set_text_measure(Box::new(EngineMeasure));
+        Self {
+            editor,
+            config,
+            file_path: None,
+            renderer: Renderer::new(),
+            focus: cx.focus_handle(),
+            zoom: 1.0,
+            scroll: Point::default(),
+            tiles: Vec::new(),
+            tiles_key: 0,
+            layer: None,
+            layer_dirty: true,
+            stale: Vec::new(),
+            popup: None,
+            pointer_down: false,
+            panning: None,
+            toolbars_hidden: false,
+            notification: None,
+            placement: Placement::default(),
+        }
+    }
+
+    pub fn title(&self) -> String {
+        let (w, h) = (self.editor.document.width(), self.editor.document.height());
+        let name = self.file_path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+        match name {
+            Some(n) => format!("ShareX - Image Editor - {w}x{h} - {n}"),
+            None => format!("ShareX - Image Editor - {w}x{h}"),
+        }
+    }
+
+    /// The rendered image with annotations.
+    pub fn flattened(&mut self) -> image::RgbaImage {
+        let editor = &self.editor;
+        self.renderer.flatten(&editor.document, &|a| editor.step_radius(a))
+    }
+
+    fn content_size(&self) -> (f32, f32) {
+        (self.editor.document.width() as f32 * self.zoom, self.editor.document.height() as f32 * self.zoom)
+    }
+
+    fn layout(&mut self, window: &Window) -> Placement {
+        let viewport = window.viewport_size();
+        let host = Bounds::new(
+            point(px(CANVAS_MARGIN), px(CANVAS_MARGIN)),
+            size(viewport.width - px(2.0 * CANVAS_MARGIN), viewport.height - px(2.0 * CANVAS_MARGIN)),
+        );
+        let (cw, ch) = self.content_size();
+        let (hw, hh) = (f32::from(host.size.width), f32::from(host.size.height));
+        let scale = window.scale_factor();
+        let snap = |v: f32| (v * scale).round() / scale;
+        let place = |content: f32, available: f32, scroll: &mut f32| -> f32 {
+            if content <= available {
+                *scroll = 0.0;
+                snap((available - content) / 2.0)
+            } else {
+                *scroll = scroll.clamp(0.0, content - available);
+                snap(-*scroll)
+            }
+        };
+        let x = place(cw, hw, &mut self.scroll.x);
+        let y = place(ch, hh, &mut self.scroll.y);
+        let placement = Placement { host, origin: point(host.origin.x + px(x), host.origin.y + px(y)), zoom: self.zoom };
+        self.placement = placement;
+        placement
+    }
+
+    fn set_zoom(&mut self, zoom: f32, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let zoom = zoom.clamp(0.05, 32.0);
+        if (zoom - self.zoom).abs() < f32::EPSILON {
+            return;
+        }
+        let pl = self.placement;
+        let anchor = anchor.unwrap_or_else(|| pl.host.center());
+        let image_point = pl.to_image(anchor);
+        self.zoom = zoom;
+        // Keep the image point under the anchor.
+        let ax = f32::from(anchor.x - pl.host.origin.x);
+        let ay = f32::from(anchor.y - pl.host.origin.y);
+        self.scroll = Point { x: image_point.x * zoom - ax, y: image_point.y * zoom - ay };
+        self.layer_dirty = true;
+        cx.notify();
+    }
+
+    pub fn zoom_to_fit(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let viewport = window.viewport_size();
+        let w = f32::from(viewport.width) - 2.0 * CANVAS_MARGIN;
+        let h = f32::from(viewport.height) - 2.0 * CANVAS_MARGIN;
+        let (iw, ih) = (self.editor.document.width() as f32, self.editor.document.height() as f32);
+        let zoom = (w / iw).min(h / ih).min(1.0);
+        self.zoom = zoom;
+        self.layer_dirty = true;
+        cx.notify();
+    }
+
+    fn step_zoom(&mut self, up: bool, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let next = if up {
+            ZOOM_LEVELS.iter().copied().find(|z| *z > self.zoom + 0.001).unwrap_or(self.zoom * 1.25)
+        } else {
+            ZOOM_LEVELS.iter().rev().copied().find(|z| *z < self.zoom - 0.001).unwrap_or(self.zoom / 1.25)
+        };
+        self.set_zoom(next, anchor, cx);
+    }
+
+    fn handle_at(&self, p: Point<Pixels>) -> Option<Handle> {
+        let pl = self.placement;
+        self.editor.handles().into_iter().rev().find_map(|(h, ip)| {
+            let wp = pl.to_window(ip);
+            let d = ((f32::from(wp.x - p.x)).powi(2) + (f32::from(wp.y - p.y)).powi(2)).sqrt();
+            (d <= HANDLE_SIZE / 2.0 + 2.0).then_some(h)
+        })
+    }
+
+    fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if self.popup.is_some() {
+            self.popup = None;
+            cx.notify();
+        }
+        match e.button {
+            MouseButton::Middle => {
+                self.panning = Some((e.position, self.scroll));
+            }
+            MouseButton::Right => {
+                let changes = if self.editor.is_interacting() {
+                    self.editor.cancel_interaction()
+                } else if self.editor.pending_crop.is_some() {
+                    self.editor.pending_crop = None;
+                    Changes::CONTENT
+                } else if self.editor.options.right_click_deletes_shape {
+                    let p = self.placement.to_image(e.position);
+                    match self.editor.hit_test(p, Some(self.editor.tool)) {
+                        Some(id) => {
+                            self.editor.select(Some(id));
+                            self.editor.delete_selected()
+                        }
+                        None => Changes::NONE,
+                    }
+                } else {
+                    Changes::NONE
+                };
+                self.apply(changes, window, cx);
+            }
+            MouseButton::Left => {
+                let p = self.placement.to_image(e.position);
+                if self.editor.tool == EditorTool::Crop && e.click_count == 2 {
+                    if let Some(r) = self.editor.pending_crop {
+                        if r.contains(p) {
+                            let changes = self.editor.confirm_crop();
+                            self.apply(changes, window, cx);
+                            return;
+                        }
+                    }
+                }
+                self.pointer_down = true;
+                if let Some(h) = self.handle_at(e.position) {
+                    self.editor.press_handle(h, p);
+                } else {
+                    let result = self.editor.press(p, modifiers(&e.modifiers));
+                    if result == PressResult::None {
+                        self.apply(Changes::SELECTION, window, cx);
+                    }
+                }
+                self.layer_dirty = true;
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((start, scroll)) = self.panning {
+            self.scroll = Point { x: scroll.x - f32::from(e.position.x - start.x), y: scroll.y - f32::from(e.position.y - start.y) };
+            self.layer_dirty = true;
+            cx.notify();
+            return;
+        }
+        if self.pointer_down && e.pressed_button == Some(MouseButton::Left) {
+            let p = self.placement.to_image(e.position);
+            let changes = self.editor.drag(p, modifiers(&e.modifiers));
+            self.apply(changes, window, cx);
+        }
+    }
+
+    fn on_mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.button == MouseButton::Middle {
+            self.panning = None;
+            return;
+        }
+        if e.button == MouseButton::Left && self.pointer_down {
+            self.pointer_down = false;
+            let p = self.placement.to_image(e.position);
+            let changes = self.editor.release(p, modifiers(&e.modifiers));
+            self.apply(changes | Changes::SELECTION, window, cx);
+        }
+    }
+
+    fn on_scroll(&mut self, e: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let (dx, dy) = match e.delta {
+            ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)),
+            ScrollDelta::Lines(l) => (l.x * 48.0, l.y * 48.0),
+        };
+        if e.modifiers.control || e.modifiers.platform {
+            if dy != 0.0 {
+                self.step_zoom(dy > 0.0, Some(e.position), cx);
+            }
+            return;
+        }
+        let (dx, dy) = if e.modifiers.shift && dx == 0.0 { (dy, 0.0) } else { (dx, dy) };
+        self.scroll.x -= dx;
+        self.scroll.y -= dy;
+        self.layer_dirty = true;
+        cx.notify();
+    }
+
+    fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        let ctrl = k.modifiers.control || k.modifiers.platform;
+        let shift = k.modifiers.shift;
+        let key = k.key.as_str();
+        let changes = match (ctrl, shift, key) {
+            (true, false, "z") => self.editor.undo(),
+            (true, false, "y") | (true, true, "z") => self.editor.redo(),
+            (false, false, "delete") => self.editor.delete_selected(),
+            (false, true, "delete") => self.editor.clear_annotations(),
+            (true, false, "d") => self.editor.duplicate_selected(),
+            (false, false, "home") => self.editor.reorder_selected(true, true),
+            (false, false, "end") => self.editor.reorder_selected(false, true),
+            (false, false, "pageup") => self.editor.reorder_selected(true, false),
+            (false, false, "pagedown") => self.editor.reorder_selected(false, false),
+            (true, false, "c") => {
+                self.copy_to_clipboard(cx);
+                Changes::NONE
+            }
+            (true, false, "s") => {
+                self.save(false, window, cx);
+                Changes::NONE
+            }
+            (true, true, "s") => {
+                self.save(true, window, cx);
+                Changes::NONE
+            }
+            (true, false, "o") => {
+                self.open(window, cx);
+                Changes::NONE
+            }
+            (true, false, "h") => {
+                self.toolbars_hidden = !self.toolbars_hidden;
+                cx.notify();
+                Changes::NONE
+            }
+            (true, false, "0") => {
+                self.zoom_to_fit(window, cx);
+                Changes::NONE
+            }
+            (true, false, "+") | (true, false, "=") => {
+                self.step_zoom(true, None, cx);
+                Changes::NONE
+            }
+            (true, false, "-") => {
+                self.step_zoom(false, None, cx);
+                Changes::NONE
+            }
+            (false, false, "enter") => self.editor.confirm_crop(),
+            (false, false, "escape") => {
+                let (handled, changes) = self.editor.escape();
+                if !handled && self.popup.is_none() {
+                    window.remove_window();
+                }
+                self.popup = None;
+                changes
+            }
+            (false, s, "up" | "down" | "left" | "right") => {
+                let step = if s { 10.0 } else { 1.0 };
+                let (dx, dy) = match key {
+                    "up" => (0.0, -step),
+                    "down" => (0.0, step),
+                    "left" => (-step, 0.0),
+                    _ => (step, 0.0),
+                };
+                self.editor.nudge_selected(dx, dy)
+            }
+            (false, false, _) => {
+                let name = if key.starts_with("numpad") { format!("NumPad{}", &key[6..]) } else { key.to_uppercase() };
+                match tools::tool_for_hotkey(&name).and_then(|d| d.item.tool()) {
+                    Some(t) => self.editor.set_tool(t),
+                    None => Changes::NONE,
+                }
+            }
+            _ => Changes::NONE,
+        };
+        self.apply(changes, window, cx);
+    }
+
+    // ----- commands -----
+
+    pub fn copy_to_clipboard(&mut self, cx: &mut Context<Self>) {
+        let image = self.flattened();
+        match arboard::Clipboard::new().and_then(|mut c| {
+            c.set_image(arboard::ImageData { width: image.width() as usize, height: image.height() as usize, bytes: image.into_raw().into() })
+        }) {
+            Ok(()) => self.notify(tr(s::EditorView_CopyimagetoclipboardCtrlC), cx),
+            Err(e) => log::error!("copy failed: {e}"),
+        }
+    }
+
+    fn notify(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.notification = Some(SharedString::from(text.to_string()));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+            let _ = this.update(cx, |v, cx| {
+                v.notification = None;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn save(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let target = if save_as { None } else { self.file_path.clone() };
+        match target {
+            Some(path) => self.write_to(path, cx),
+            None => {
+                let dir = self.file_path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(|| std::env::temp_dir());
+                let name = self.file_path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "image.png".into());
+                let receiver = cx.prompt_for_new_path(&dir, Some(&name));
+                cx.spawn_in(window, async move |this, cx| {
+                    if let Ok(Ok(Some(path))) = receiver.await {
+                        let _ = this.update(cx, |v, cx| {
+                            v.write_to(path.clone(), cx);
+                            v.file_path = Some(path);
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn write_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let image = self.flattened();
+        let result = sharex_imaging::save_image(&image, &path);
+        match result {
+            Ok(()) => self.notify(&format!("{}", path.display()), cx),
+            Err(e) => log::error!("save failed: {e:#}"),
+        }
+    }
+
+    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await {
+                if let Some(path) = paths.into_iter().next() {
+                    if let Ok(image) = sharex_imaging::load_image(&path) {
+                        let _ = this.update_in(cx, |v, window, cx| {
+                            v.load(image, Some(path), window, cx);
+                        });
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn load(&mut self, image: image::RgbaImage, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let options = self.editor.options.clone();
+        let tool = self.editor.tool;
+        self.editor = Editor::new(image, options);
+        self.editor.set_text_measure(Box::new(EngineMeasure));
+        self.editor.set_tool(tool);
+        self.file_path = path;
+        self.zoom = 1.0;
+        self.scroll = Point::default();
+        self.layer_dirty = true;
+        window.set_window_title(&self.title());
+        cx.notify();
+    }
+
+    // ----- rendering -----
+
+    fn ensure_tiles(&mut self) {
+        let key = Arc::as_ptr(&self.editor.document.image) as usize;
+        if key != self.tiles_key {
+            self.stale.extend(self.tiles.drain(..).map(|t| t.image));
+            self.tiles = surface::tiles(&self.editor.document.image);
+            self.tiles_key = key;
+            self.layer_dirty = true;
+        }
+    }
+
+    /// Renders the annotations of the visible image area at device resolution.
+    fn ensure_layer(&mut self, pl: Placement, window: &Window) {
+        if !self.layer_dirty && self.layer.is_some() {
+            return;
+        }
+        self.layer_dirty = false;
+        if let Some(old) = self.layer.take() {
+            self.stale.push(old.image);
+        }
+        if self.editor.document.annotations.is_empty() && self.editor.crop_rect().is_none() {
+            return;
+        }
+        let scale = window.scale_factor();
+        let (iw, ih) = (self.editor.document.width() as f32, self.editor.document.height() as f32);
+        let image_bounds = Bounds::new(pl.origin, size(px(iw * pl.zoom), px(ih * pl.zoom)));
+        let visible = image_bounds.intersect(&pl.host);
+        if visible.size.width <= px(0.0) || visible.size.height <= px(0.0) {
+            return;
+        }
+        // Device-pixel aligned layer rectangle.
+        let dx0 = (f32::from(visible.origin.x) * scale).floor();
+        let dy0 = (f32::from(visible.origin.y) * scale).floor();
+        let dx1 = (f32::from(visible.origin.x + visible.size.width) * scale).ceil();
+        let dy1 = (f32::from(visible.origin.y + visible.size.height) * scale).ceil();
+        let (w, h) = ((dx1 - dx0) as u32, (dy1 - dy0) as u32);
+        let Some(mut pixmap) = tiny_skia::Pixmap::new(w.max(1), h.max(1)) else { return };
+
+        // Image pixel -> layer device pixel.
+        let s = pl.zoom * scale;
+        let ox = f32::from(pl.origin.x) * scale - dx0;
+        let oy = f32::from(pl.origin.y) * scale - dy0;
+        let view = View { transform: tiny_skia::Transform::from_row(s, 0.0, 0.0, s, ox, oy), scale: s };
+        let editor = &self.editor;
+        self.renderer.draw(&mut pixmap, &editor.document, &editor.document.annotations, view, &|a| editor.step_radius(a));
+
+        self.layer = Some(Layer {
+            image: surface::pixmap_image(&pixmap),
+            bounds: Bounds::new(point(px(dx0 / scale), px(dy0 / scale)), size(px(w as f32 / scale), px(h as f32 / scale))),
+        });
+    }
+
+    fn canvas_frame(&self, p: sharex_theme::Palette) -> CanvasFrame {
+        let cursor = if self.panning.is_some() || (self.editor.is_interacting() && self.editor.drawing_id().is_none()) {
+            CursorStyle::ClosedHand
+        } else if self.editor.tool == EditorTool::Select {
+            CursorStyle::Arrow
+        } else {
+            CursorStyle::Crosshair
+        };
+        CanvasFrame {
+            palette: p,
+            image_size: (self.editor.document.width() as f32, self.editor.document.height() as f32),
+            tiles: self.tiles.iter().map(|t| (t.x, t.y, t.width, t.height, t.image.clone())).collect(),
+            layer: self.layer.clone(),
+            crop: self.editor.crop_rect(),
+            handles: self.editor.handles().into_iter().map(|(_, p)| p).collect(),
+            cursor,
+            content: self.content_size(),
+            scroll: self.scroll,
+        }
+    }
+}
+
+/// What the canvas paints, captured from the view so painting does not borrow it.
+struct CanvasFrame {
+    palette: sharex_theme::Palette,
+    image_size: (f32, f32),
+    tiles: Vec<(u32, u32, u32, u32, Arc<RenderImage>)>,
+    layer: Option<Layer>,
+    crop: Option<sharex_annotate::Rect>,
+    handles: Vec<sharex_annotate::Point>,
+    cursor: CursorStyle,
+    content: (f32, f32),
+    scroll: Point<f32>,
+}
+
+impl CanvasFrame {
+    fn paint(&self, pl: Placement, hitbox: &Hitbox, window: &mut Window) {
+        let p = &self.palette;
+        let (iw, ih) = self.image_size;
+        let image_bounds = Bounds::new(pl.origin, size(px(iw * pl.zoom), px(ih * pl.zoom)));
+        let clip = pl.host;
+
+        window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+            // Checkered background (30px tiles of 15px squares, scaled with the zoom) and its 1px border.
+            let visible = image_bounds.intersect(&clip);
+            window.paint_quad(fill(image_bounds, hsla(p.checker_base)));
+            let cell = 15.0 * pl.zoom;
+            if cell >= 1.0 {
+                let x0 = ((f32::from(visible.origin.x - image_bounds.origin.x)) / cell).floor() as i32;
+                let y0 = ((f32::from(visible.origin.y - image_bounds.origin.y)) / cell).floor() as i32;
+                let x1 = ((f32::from(visible.origin.x + visible.size.width - image_bounds.origin.x)) / cell).ceil() as i32;
+                let y1 = ((f32::from(visible.origin.y + visible.size.height - image_bounds.origin.y)) / cell).ceil() as i32;
+                for y in y0.max(0)..y1 {
+                    for x in x0.max(0)..x1 {
+                        if (x + y) % 2 == 0 {
+                            let b = Bounds::new(
+                                point(image_bounds.origin.x + px(x as f32 * cell), image_bounds.origin.y + px(y as f32 * cell)),
+                                size(px(cell), px(cell)),
+                            )
+                            .intersect(&image_bounds);
+                            window.paint_quad(fill(b, hsla(p.checker_alt)));
+                        }
+                    }
+                }
+            }
+            window.paint_quad(gpui::quad(image_bounds, Corners::default(), gpui::transparent_black(), Edges::all(px(1.0)), hsla(p.border), BorderStyle::Solid));
+
+            // The image.
+            for (tx, ty, tw, th, image) in &self.tiles {
+                let b = Bounds::new(
+                    point(pl.origin.x + px(*tx as f32 * pl.zoom), pl.origin.y + px(*ty as f32 * pl.zoom)),
+                    size(px(*tw as f32 * pl.zoom), px(*th as f32 * pl.zoom)),
+                );
+                if b.intersects(&clip) {
+                    let _ = window.paint_image(b, b, Corners::default(), image.clone(), 0, false);
+                }
+            }
+
+            // Annotations.
+            if let Some(layer) = &self.layer {
+                let _ = window.paint_image(layer.bounds, layer.bounds, Corners::default(), layer.image.clone(), 0, false);
+            }
+        });
+
+        self.paint_scroll_bars(pl, window);
+
+        // Crop overlay: `Rectangle CropOverlay`, #80000000 with a white 2px dashed outline.
+        if let Some(r) = self.crop {
+            let a = pl.to_window(r.top_left());
+            let b = pl.to_window(r.bottom_right());
+            let bounds = Bounds::from_corners(a, b);
+            window.paint_quad(gpui::quad(bounds, Corners::default(), hsla(Rgba8::argb(0x80000000)), Edges::all(px(2.0)), hsla(Rgba8::WHITE), BorderStyle::Dashed));
+        }
+
+        // Selection handles: white 15px circles with a soft shadow.
+        for ip in &self.handles {
+            let c = pl.to_window(*ip);
+            let b = Bounds::new(point(c.x - px(HANDLE_SIZE / 2.0), c.y - px(HANDLE_SIZE / 2.0)), size(px(HANDLE_SIZE), px(HANDLE_SIZE)));
+            let radius = Corners::all(px(HANDLE_SIZE / 2.0));
+            window.paint_drop_shadows(b, radius, &[BoxShadow { color: hsla(Rgba8::argb(0x64000000)), offset: point(px(0.0), px(0.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }]);
+            window.paint_quad(gpui::quad(b, radius, hsla(Rgba8::WHITE), Edges::default(), gpui::transparent_black(), BorderStyle::Solid));
+        }
+
+        window.set_cursor_style(self.cursor, hitbox);
+    }
+
+    /// Fluent's collapsed scroll bars: a 2px `#858585` thumb, 2px from the edge, on a track inset 17px at both ends.
+    fn paint_scroll_bars(&self, pl: Placement, window: &mut Window) {
+        let thumb = hsla(Rgba8::rgb(0x858585));
+        let host = pl.host;
+        let (hw, hh) = (f32::from(host.size.width), f32::from(host.size.height));
+        let (cw, ch) = self.content;
+        const INSET: f32 = 17.0;
+        if ch > hh {
+            let track = hh - 2.0 * INSET;
+            let len = (track * hh / ch).max(16.0);
+            let pos = (track - len) * (self.scroll.y / (ch - hh));
+            let x = host.origin.x + host.size.width - px(4.0);
+            window.paint_quad(fill(Bounds::new(point(x, host.origin.y + px(INSET + pos)), size(px(2.0), px(len))), thumb));
+        }
+        if cw > hw {
+            let track = hw - 2.0 * INSET;
+            let len = (track * hw / cw).max(16.0);
+            let pos = (track - len) * (self.scroll.x / (cw - hw));
+            let y = host.origin.y + host.size.height - px(4.0);
+            window.paint_quad(fill(Bounds::new(point(host.origin.x + px(INSET + pos), y), size(px(len), px(2.0))), thumb));
+        }
+    }
+}
+
+impl EditorView {
+
+    fn bottom_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Theme::get(cx).palette.clone();
+        let zoom_text = format!("{} %", (self.zoom * 100.0).round() as i32);
+        let services = self.config.has_app_services;
+        let zoom_open = self.popup == Some(Popup::Zoom);
+        let mut zoom = div().relative().child(
+            DropdownButton::new(
+                "zoom",
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .child(div().mr(px(6.0)).child(icon(sharex_icons::app::ZOOM_IN, 20.0, p.text_secondary)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .justify_center()
+                            .text_size(px(12.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(hsla(p.text_secondary))
+                            .child(zoom_text),
+                    ),
+            )
+            .stretch()
+            .chevron_margin(8.0, 4.0)
+            .min_width(80.0)
+            .open(zoom_open)
+            .tooltip(tr(s::EditorView_ZoomCtrlWheel))
+            .on_click(cx.listener(|v, _, _, cx| {
+                v.popup = if v.popup == Some(Popup::Zoom) { None } else { Some(Popup::Zoom) };
+                cx.notify();
+            })),
+        );
+        if zoom_open {
+            // `ZoomPickerDropdown`'s popup: transparent 32px buttons with centered 12px SemiBold text, a separator
+            // (margin 4,4) and Zoom to Fit (margin bottom 6), above the button.
+            let entity = cx.entity();
+            let item = |id: gpui::ElementId, text: String| {
+                div()
+                    .id(id)
+                    .h(px(32.0))
+                    .min_w(px(60.0))
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(hsla(p.text_secondary))
+                    .child(text)
+            };
+            let mut list = div().flex().flex_col();
+            for (i, z) in ZOOM_LEVELS.iter().copied().enumerate() {
+                list = list.child(item(("zoom-level", i).into(), format!("{} %", (z * 100.0) as i32)).on_click(cx.listener(move |v, _, _, cx| {
+                    v.popup = None;
+                    v.set_zoom(z, None, cx);
+                })));
+            }
+            list = list.child(div().mx(px(4.0)).my(px(4.0)).h(px(1.0)).bg(hsla(p.separator)));
+            list = list.child(item("zoom-fit".into(), tr(s::ZoomPickerDropdown_ZoomtoFit).to_string()).mb(px(6.0)).on_click(cx.listener(|v, _, window, cx| {
+                v.popup = None;
+                v.zoom_to_fit(window, cx);
+            })));
+            zoom = zoom.child(gpui::deferred(
+                div().absolute().bottom(px(44.0)).left_0().right_0().flex().justify_center().child(
+                    div()
+                        .id("zoom-popup")
+                        .occlude()
+                        .bg(hsla(p.control_background))
+                        .border_1()
+                        .border_color(hsla(p.border))
+                        .rounded(px(4.0))
+                        .p(px(8.0))
+                        .shadow(vec![BoxShadow { color: hsla(Rgba8::argb(0x40000000)), offset: point(px(0.0), px(4.0)), blur_radius: px(16.0), spread_radius: px(0.0), inset: false }])
+                        .on_mouse_down_out(move |_, _, cx| entity.update(cx, |v, cx| {
+                            v.popup = None;
+                            cx.notify();
+                        }))
+                        .child(list),
+                ),
+            ));
+        }
+
+        div()
+            .id("bottom-toolbar")
+            .occlude()
+            .flex()
+            .flex_row()
+            .gap(px(4.0))
+            .p(px(4.0))
+            .bg(hsla(p.background_toolbar))
+            .border_1()
+            .border_color(hsla(p.border))
+            .rounded_tl(px(4.0))
+            .rounded_tr(px(4.0))
+            .child(zoom)
+            .child(div().mx(px(4.0)).h(px(38.0)).child(v_separator(&p).h(px(38.0))))
+            .child(IconButton::new("copy", sharex_icons::app::CLIPBOARD).tooltip(tr(s::EditorView_CopyimagetoclipboardCtrlC)).on_click(cx.listener(|v, _, _, cx| v.copy_to_clipboard(cx))))
+            .child(IconButton::new("save", sharex_icons::app::SAVE).tooltip(tr(s::EditorView_SaveimageCtrlS)).on_click(cx.listener(|v, _, window, cx| v.save(false, window, cx))))
+            .child(IconButton::new("save-as", sharex_icons::app::SAVE_AS).tooltip(tr(s::EditorView_SaveimageasEllipsisCtrlShiftS)).on_click(cx.listener(|v, _, window, cx| v.save(true, window, cx))))
+            .child(IconButton::new("pin", sharex_icons::app::PIN).disabled(!services).tooltip(tr(s::EditorView_PinimagetoscreenCtrlP)))
+            .child(IconButton::new("print", sharex_icons::app::PRINTER).disabled(!services).tooltip(tr(s::EditorView_PrintimageEllipsisCtrlShiftP)))
+            .child(IconButton::new("upload", sharex_icons::app::CLOUD_UPLOAD).disabled(!services).tooltip(tr(s::EditorView_UploadimageCtrlU)))
+    }
+}
+
+impl ToolbarHost for EditorView {
+    fn editor(&self) -> &Editor {
+        &self.editor
+    }
+
+    fn editor_mut(&mut self) -> &mut Editor {
+        &mut self.editor
+    }
+
+    fn apply(&mut self, changes: Changes, _window: &mut Window, cx: &mut Context<Self>) {
+        if changes.any() {
+            self.layer_dirty = true;
+            if changes.image {
+                self.renderer.retain(&self.editor.document);
+            }
+            cx.notify();
+        }
+    }
+
+    fn popup(&self) -> Option<Popup> {
+        self.popup
+    }
+
+    fn set_popup(&mut self, popup: Option<Popup>, cx: &mut Context<Self>) {
+        self.popup = popup;
+        cx.notify();
+    }
+
+    fn file_menu(&self, cx: &mut Context<Self>) -> Vec<MenuEntry> {
+        let view = cx.entity();
+        let v1 = view.clone();
+        let v2 = view.clone();
+        let v3 = view.clone();
+        vec![
+            MenuEntry::item(Some(sharex_icons::app::FOLDER_OPEN), tr(s::AnnotationToolbar_OpenEllipsis), Some("Ctrl+O"), move |w, cx| {
+                v1.update(cx, |v, cx| v.open(w, cx))
+            }),
+            MenuEntry::Separator,
+            MenuEntry::item(Some(sharex_icons::app::SAVE), tr(s::AnnotationToolbar_Save), Some("Ctrl+S"), move |w, cx| {
+                v2.update(cx, |v, cx| v.save(false, w, cx))
+            }),
+            MenuEntry::item(Some(sharex_icons::app::SAVE_AS), tr(s::AnnotationToolbar_SaveasEllipsis), Some("Ctrl+Shift+S"), move |w, cx| {
+                v3.update(cx, |v, cx| v.save(true, w, cx))
+            }),
+            MenuEntry::Separator,
+            MenuEntry::item(Some(sharex_icons::app::EXIT), tr(s::AnnotationToolbar_Exit), Some("Escape"), move |w, _| w.remove_window()),
+        ]
+    }
+}
+
+impl Focusable for EditorView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for EditorView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        let pl = self.layout(window);
+        self.ensure_tiles();
+        self.ensure_layer(pl, window);
+        surface::drop_images(window, self.stale.drain(..));
+
+        let entity: Entity<Self> = cx.entity();
+        let paint_entity = entity.clone();
+        let frame = self.canvas_frame(p.clone());
+        let canvas_el = canvas(
+            move |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, cx| {
+                let view = paint_entity.clone();
+                frame.paint(pl, &hitbox, window);
+                let _ = cx;
+
+                let v = view.clone();
+                let hb = hitbox.clone();
+                window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble && hb.is_hovered(window) {
+                        v.update(cx, |this, cx| this.on_mouse_down(e, window, cx));
+                    }
+                });
+                let v = view.clone();
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        v.update(cx, |this, cx| this.on_mouse_move(e, window, cx));
+                    }
+                });
+                let v = view.clone();
+                window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        v.update(cx, |this, cx| this.on_mouse_up(e, window, cx));
+                    }
+                });
+                let v = view.clone();
+                let hb = hitbox.clone();
+                window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble && hb.is_hovered(window) {
+                        v.update(cx, |this, cx| this.on_scroll(e, window, cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0();
+
+        let show_toolbars = !self.toolbars_hidden;
+        let options = toolbar::options_toolbar(self, cx);
+        let main = toolbar::main_toolbar(self, None, self.config.show_file_menu, window, cx);
+        let bottom = self.config.show_bottom_toolbar.then(|| self.bottom_toolbar(cx));
+
+        div()
+            .id("editor-view")
+            .key_context("ImageEditor")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .size_full()
+            .relative()
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .line_height(gpui::relative(theme.line_height))
+            .text_color(hsla(p.text))
+            .bg(hsla(p.background_main))
+            .child(canvas_el)
+            .when(show_toolbars, |d| {
+                d.child(
+                    // One pixel wider than the window: GPUI rounds a centered half-pixel position down where
+                    // Avalonia rounds it up.
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right(px(-1.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(main)
+                        .children(options),
+                )
+                .children(bottom.map(|b| div().absolute().bottom_0().left_0().right(px(-1.0)).flex().justify_center().child(b)))
+            })
+            .children(self.notification.clone().map(|text| {
+                div().absolute().bottom(px(68.0)).left_0().right_0().flex().justify_center().child(
+                    div()
+                        .bg(hsla(p.background_popup))
+                        .border_1()
+                        .border_color(hsla(p.border))
+                        .rounded(px(8.0))
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .text_color(hsla(p.text))
+                        .child(text),
+                )
+            }))
+    }
+}

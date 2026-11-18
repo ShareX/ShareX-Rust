@@ -1,0 +1,18 @@
+//! The annotation model and editing session shared by the Image Editor and Region Capture.
+//!
+//! - [`model`]: annotations and their geometry, hit tests and transforms.
+//! - [`editor`]: the document, tools, selection, pointer interactions and undo history.
+//! - [`options`]: the remembered tool options, compatible with ShareX's `ImageEditorOptions` JSON.
+//!
+//! Everything is in image pixel coordinates and has no UI or rendering dependency.
+
+pub mod editor;
+pub mod geometry;
+pub mod model;
+pub mod options;
+
+pub use editor::{Changes, Document, Editor, Handle, Modifiers, PressResult, TextMeasure};
+pub use geometry::{IntRect, Point, Rect};
+pub use model::*;
+pub use options::{EditorOptions, ToolOptionVisibility};
+pub use sharex_theme::Rgba8;
