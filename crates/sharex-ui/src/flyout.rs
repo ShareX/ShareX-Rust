@@ -14,6 +14,10 @@ use gpui::{
 use std::rc::Rc;
 
 pub type Action = Rc<dyn Fn(&mut App)>;
+
+/// How far a submenu starts inside its item (measured on the reference: 11px into the menu, past its 1px border
+/// and 6px padding).
+const SUBMENU_OVERLAP: f32 = 4.0;
 type CloseAction = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type Builder = Rc<dyn Fn(&App) -> Vec<FlyoutEntry>>;
 
@@ -266,8 +270,8 @@ impl FlyoutMenu {
         let width = child.read(cx).size(cx).width;
         let viewport = window.viewport_size().width;
         let margin = px(4.0);
-        let fits_right = row.right() + px(14.0) + width <= viewport - margin;
-        let fits_left = row.left() - px(14.0) - width >= margin;
+        let fits_right = row.right() - px(SUBMENU_OVERLAP) + width <= viewport - margin;
+        let fits_left = row.left() + px(SUBMENU_OVERLAP) - width >= margin;
         if self.prefer_left { fits_left || !fits_right } else { !fits_right && fits_left }
     }
 
@@ -313,7 +317,7 @@ impl Render for FlyoutMenu {
                     label = if item.has_accent_header() {
                         label.font_family(theme.font_family).font_weight(FontWeight::SEMIBOLD)
                     } else {
-                        label.font_family(theme.content_font_family).font_weight(weight)
+                        label.font_family(theme.content_font_family).line_height(gpui::relative(theme.content_line_height)).font_weight(weight)
                     };
                     match &item.accent_text {
                         Some(a) if item.label.contains(a.as_ref()) => {
@@ -427,16 +431,17 @@ impl Render for FlyoutMenu {
                     );
                     if let Some((open, child)) = &self.open_child {
                         if *open == index {
-                            // The submenu opens right of the menu, aligned with the menu's top padding, or left of
-                            // it when there is no room on the right (like a native menu).
+                            // As measured on the reference: the submenu's top edge is level with the item, and it
+                            // overlaps the menu by 11px (it starts 4px before the item's right edge). Without room
+                            // on the right it opens to the left, mirrored.
                             let left = self.submenu_opens_left(index, child, window, cx);
                             child.update(cx, |c, _| c.prefer_left = left);
-                            let anchor = div().absolute().top(px(-7.0));
+                            let anchor = div().absolute().top_0();
                             let anchor = if left {
                                 let width = f32::from(child.read(cx).size(cx).width);
-                                anchor.left(px(-14.0 - width))
+                                anchor.left(px(SUBMENU_OVERLAP - width))
                             } else {
-                                anchor.right(px(-14.0))
+                                anchor.right(px(SUBMENU_OVERLAP))
                             };
                             wrapper = wrapper.child(
                                 anchor.child(
