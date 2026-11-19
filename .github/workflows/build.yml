@@ -1,15 +1,9 @@
-name: Build ShareX
+name: Build ShareX (legacy C#)
 
+# The C# sources moved to legacy/ when the Rust rewrite started, and the paths below still point at the old
+# root. Run by hand only until they are updated. The Rust build and tests are in rust.yml.
 on:
-  push:
-    branches:
-      - "**"
-    tags:
-      - "v[0-9]+.[0-9]+.[0-9]+"
-    paths-ignore:
-      - "**/*.md"
-      - "**/*.gitignore"
-      - "**/*.gitattributes"
+  workflow_dispatch:
 
 jobs:
   build:

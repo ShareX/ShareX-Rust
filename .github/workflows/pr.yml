@@ -1,9 +1,9 @@
-name: Build ShareX (PR)
+name: Build ShareX (legacy C#, PR)
 
+# The C# sources moved to legacy/, and the paths below still point at the old root. Run by hand only until they
+# are updated. The Rust build and tests are in rust.yml.
 on:
-  pull_request:
-    branches:
-      - "**"
+  workflow_dispatch:
 
 permissions:
   contents: read
