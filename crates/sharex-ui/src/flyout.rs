@@ -156,9 +156,22 @@ impl FlyoutEntry {
 const ITEM_HEIGHT: f32 = 28.0;
 
 /// One level of a cascading menu. The root level's `on_close` closes the whole menu.
+/// Opens a submenu outside the menu (in its own window): the builder, and the top of the item and the width of
+/// the menu it belongs to. `None` closes the open submenu.
+pub type SubmenuHost = Rc<dyn Fn(Option<SubmenuRequest>, &mut Window, &mut App)>;
+
+pub struct SubmenuRequest {
+    pub builder: Builder,
+    pub row_top: f32,
+    pub menu_width: f32,
+}
+
 pub struct FlyoutMenu {
     source: Builder,
     open_child: Option<(usize, Entity<FlyoutMenu>)>,
+    /// The open submenu's item when submenus open through `host`.
+    hosted_open: Option<usize>,
+    host: Option<SubmenuHost>,
     on_close: CloseAction,
     id: SharedString,
     /// The standard `ContextMenu` item style (padding 12,8, accent hover) instead of `compact-menu-item`.
@@ -167,7 +180,7 @@ pub struct FlyoutMenu {
 
 impl FlyoutMenu {
     pub fn new(id: impl Into<SharedString>, source: impl Fn(&App) -> Vec<FlyoutEntry> + 'static, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { source: Rc::new(source), open_child: None, on_close: Rc::new(on_close), id: id.into(), full: false }
+        Self { source: Rc::new(source), open_child: None, hosted_open: None, host: None, on_close: Rc::new(on_close), id: id.into(), full: false }
     }
 
     /// A menu in the standard `ContextMenu` style: 34px items with padding 12,8 and the accent gradient on hover,
@@ -176,19 +189,42 @@ impl FlyoutMenu {
         Self { full: true, ..Self::new(id, source, on_close) }
     }
 
-    fn open_submenu(&mut self, index: usize, builder: Builder, cx: &mut Context<Self>) {
+    /// Opens submenus through `host` instead of inside this menu's window.
+    pub fn with_submenu_host(mut self, host: SubmenuHost) -> Self {
+        self.host = Some(host);
+        self
+    }
+
+    fn open_submenu(&mut self, index: usize, builder: Builder, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(host) = self.host.clone() {
+            if self.hosted_open == Some(index) {
+                return;
+            }
+            self.hosted_open = Some(index);
+            let entries = (self.source)(cx);
+            let request = SubmenuRequest { builder, row_top: row_top(&entries, index, self.full), menu_width: f32::from(measure(&entries, self.full, cx).width) };
+            host(Some(request), window, cx);
+            cx.notify();
+            return;
+        }
         if self.open_child.as_ref().is_some_and(|(i, _)| *i == index) {
             return;
         }
         let on_close = self.on_close.clone();
         let id = SharedString::from(format!("{}-{index}", self.id));
         let full = self.full;
-        let child = cx.new(|_| FlyoutMenu { source: builder.clone(), open_child: None, on_close, id, full });
+        let child = cx.new(|_| FlyoutMenu { source: builder.clone(), open_child: None, hosted_open: None, host: None, on_close, id, full });
         self.open_child = Some((index, child));
         cx.notify();
     }
 
-    fn close_submenu(&mut self, cx: &mut Context<Self>) {
+    fn close_submenu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hosted_open.take().is_some() {
+            if let Some(host) = self.host.clone() {
+                host(None, window, cx);
+            }
+            cx.notify();
+        }
         if self.open_child.take().is_some() {
             cx.notify();
         }
@@ -203,7 +239,7 @@ impl Render for FlyoutMenu {
         let p = theme.palette.clone();
         let entries = (self.source)(cx);
         let any_children = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.children.is_some()));
-        let open_index = self.open_child.as_ref().map(|(i, _)| *i);
+        let open_index = self.open_child.as_ref().map(|(i, _)| *i).or(self.hosted_open);
         let full = self.full;
         let any_toggles = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle != Toggle::None));
 
@@ -286,13 +322,13 @@ impl Render for FlyoutMenu {
                             })))
                         });
                     if item.enabled {
-                        row = row.on_hover(cx.listener(move |this: &mut FlyoutMenu, hovered: &bool, _, cx| {
+                        row = row.on_hover(cx.listener(move |this: &mut FlyoutMenu, hovered: &bool, window, cx| {
                             if !*hovered {
                                 return;
                             }
                             match &has_children {
-                                Some(b) => this.open_submenu(index, b.clone(), cx),
-                                None => this.close_submenu(cx),
+                                Some(b) => this.open_submenu(index, b.clone(), window, cx),
+                                None => this.close_submenu(window, cx),
                             }
                         }));
                         let action = item.action.clone();
@@ -310,7 +346,7 @@ impl Render for FlyoutMenu {
                                 }
                             } else if let Some(b) = &children {
                                 let b = b.clone();
-                                entity.update(cx, |this, cx| this.open_submenu(index, b, cx));
+                                entity.update(cx, |this, cx| this.open_submenu(index, b, window, cx));
                             }
                         });
                     }
@@ -367,4 +403,50 @@ pub fn dismiss_layer(on_close: impl Fn(&mut Window, &mut App) + 'static) -> impl
             .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation()),
     )
     .with_priority(2)
+}
+
+/// The height of a menu row: items, or separators.
+fn entry_height(entry: &FlyoutEntry, full: bool) -> f32 {
+    match (entry, full) {
+        (FlyoutEntry::Separator, true) => 2.0,
+        (FlyoutEntry::Separator, false) => 5.0,
+        (_, true) => 34.0,
+        (_, false) => ITEM_HEIGHT,
+    }
+}
+
+/// The top of an item inside the menu: the 1px border, 2px padding and the list's 4px padding come first.
+pub fn row_top(entries: &[FlyoutEntry], index: usize, full: bool) -> f32 {
+    7.0 + entries.iter().take(index).map(|e| entry_height(e, full)).sum::<f32>()
+}
+
+/// The size a menu takes, measured with the theme's font: the widest item and the height of all rows.
+pub fn measure(entries: &[FlyoutEntry], full: bool, cx: &App) -> gpui::Size<gpui::Pixels> {
+    let theme = Theme::get(cx);
+    let text = cx.text_system();
+    let width_of = |s: &str, size: f32, weight: FontWeight| -> f32 {
+        let font = gpui::Font { weight, ..gpui::font(theme.font_family) };
+        let id = text.resolve_font(&font);
+        s.chars().map(|c| text.advance(id, px(size), c).map(|a| f32::from(a.width)).unwrap_or(0.0)).sum()
+    };
+    let any_children = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.children.is_some()));
+    let any_toggles = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle != Toggle::None));
+    let content = entries
+        .iter()
+        .filter_map(|e| match e {
+            FlyoutEntry::Item(i) => {
+                let weight = if i.bold_when_checked && i.toggle.checked() { FontWeight::BOLD } else { FontWeight::NORMAL };
+                let badge = i.badge.as_ref().map(|b| 8.0 + 10.0 + width_of(b, 10.0, FontWeight::NORMAL)).unwrap_or(0.0);
+                let gesture = i.gesture.as_ref().map(|g| width_of(g, 13.0, if full { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })).unwrap_or(0.0);
+                Some(width_of(&i.label, 13.0, weight) + badge + gesture)
+            }
+            FlyoutEntry::Separator => None,
+        })
+        .fold(0.0f32, f32::max);
+    let padding = if full { 12.0 } else { 7.0 };
+    let toggle = if !full || any_toggles { 28.0 } else { 0.0 };
+    let chevron = if any_children { (if full { 12.0 } else { 24.0 }) + 8.0 } else { 0.0 };
+    let width = 2.0 + 12.0 + padding * 2.0 + toggle + 28.0 + content + 24.0 + chevron + 2.0;
+    let height = 2.0 + 4.0 + 8.0 + entries.iter().map(|e| entry_height(e, full)).sum::<f32>();
+    gpui::size(px(width.ceil()), px(height))
 }

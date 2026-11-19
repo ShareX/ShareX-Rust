@@ -19,6 +19,8 @@ struct Tray {
     _handle: ksni::blocking::Handle<linux::ShareXTray>,
     /// A left click waiting for a possible second click.
     pending_click: Option<Instant>,
+    /// The button-up of a double click's second click arrives as one more click; it is ignored until then.
+    ignore_clicks_until: Option<Instant>,
 }
 
 impl Global for Tray {}
@@ -55,20 +57,20 @@ pub fn init(cx: &mut App) {
         };
         let tray = TrayIconBuilder::new().with_icon(icon).with_tooltip(&title).with_menu_on_left_click(false).build();
         match tray {
-            Ok(tray) => cx.set_global(Tray { _icon: tray, pending_click: None }),
+            Ok(tray) => cx.set_global(Tray { _icon: tray, pending_click: None, ignore_clicks_until: None }),
             Err(e) => {
                 log::error!("creating the tray icon failed: {e}");
                 return;
             }
         }
+        // Events arrive through a channel the moment they happen, instead of being polled.
+        let (sender, receiver) = async_channel::unbounded();
+        TrayIconEvent::set_event_handler(Some(move |event| {
+            let _ = sender.try_send(event);
+        }));
         cx.spawn(async move |cx| {
-            let receiver = TrayIconEvent::receiver();
-            loop {
-                cx.background_executor().timer(Duration::from_millis(30)).await;
-                while let Ok(event) = receiver.try_recv() {
-                    let _ = cx.update(|cx| on_event(event, cx));
-                }
-                let _ = cx.update(check_single_click);
+            while let Ok(event) = receiver.recv().await {
+                let _ = cx.update(|cx| on_event(event, cx));
             }
         })
         .detach();
@@ -96,30 +98,42 @@ fn on_event(event: TrayIconEvent, cx: &mut App) {
 }
 
 fn left_click(cx: &mut App) {
+    if cx.has_global::<Tray>() && cx.global::<Tray>().ignore_clicks_until.is_some_and(|t| Instant::now() < t) {
+        cx.global_mut::<Tray>().ignore_clicks_until = None;
+        return;
+    }
     let config = &AppState::get(cx).config;
     if config.tray_left_double_click_action == HotkeyType::None {
         let job = config.tray_left_click_action;
         crate::jobs::execute_job(job, None, cx);
     } else if cx.has_global::<Tray>() {
         // Wait for the double click time to tell a single click from a double click.
-        cx.global_mut::<Tray>().pending_click = Some(Instant::now());
+        let at = Instant::now();
+        cx.global_mut::<Tray>().pending_click = Some(at);
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(double_click_time()).await;
+            let _ = cx.update(|cx| check_single_click(at, cx));
+        })
+        .detach();
     }
 }
 
 fn left_double_click(cx: &mut App) {
     if cx.has_global::<Tray>() {
-        cx.global_mut::<Tray>().pending_click = None;
+        let tray = cx.global_mut::<Tray>();
+        tray.pending_click = None;
+        tray.ignore_clicks_until = Some(Instant::now() + double_click_time());
     }
     let job = AppState::get(cx).config.tray_left_double_click_action;
     crate::jobs::execute_job(job, None, cx);
 }
 
-fn check_single_click(cx: &mut App) {
+fn check_single_click(at: Instant, cx: &mut App) {
     if !cx.has_global::<Tray>() {
         return;
     }
-    let Some(at) = cx.global::<Tray>().pending_click else { return };
-    if at.elapsed() >= double_click_time() {
+    // A double click or a newer click took it over.
+    if cx.global::<Tray>().pending_click == Some(at) {
         cx.global_mut::<Tray>().pending_click = None;
         let job = AppState::get(cx).config.tray_left_click_action;
         crate::jobs::execute_job(job, None, cx);
@@ -285,7 +299,7 @@ mod linux {
                 return;
             }
         };
-        cx.set_global(Tray { _handle: handle.clone(), pending_click: None });
+        cx.set_global(Tray { _handle: handle.clone(), pending_click: None, ignore_clicks_until: None });
         cx.spawn(async move |cx| loop {
             cx.background_executor().timer(Duration::from_millis(30)).await;
             while let Ok(message) = rx.try_recv() {
@@ -308,7 +322,6 @@ mod linux {
                     handle.update(move |t: &mut ShareXTray| t.menu = nodes);
                 });
             }
-            let _ = cx.update(check_single_click);
         })
         .detach();
     }

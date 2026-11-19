@@ -9,7 +9,7 @@ pub mod hotkeys;
 pub mod jobs;
 pub mod main_window;
 pub mod menus;
-mod platform;
+pub(crate) mod platform;
 pub mod state;
 pub mod task_settings;
 pub mod tasks;

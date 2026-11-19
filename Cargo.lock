@@ -6910,6 +6910,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "async-channel",
  "chrono",
  "dirs 6.0.0",
  "fancy-regex",

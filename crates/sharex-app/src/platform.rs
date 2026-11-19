@@ -53,3 +53,60 @@ pub fn set_topmost(window: &mut Window, topmost: bool) {
         log::warn!("always on top is not supported on this platform yet");
     }
 }
+
+/// Makes a window a plain popup without any frame (GPUI's popups are overlapped windows, which Windows gives a
+/// border), without Windows 11's border, rounded corners and shadow, and brings it to the front.
+pub fn make_menu_popup(window: &mut Window, activate: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            WS_POPUP, WS_VISIBLE,
+        };
+        let Some(h) = hwnd(window) else { return };
+        let none: u32 = 0xFFFF_FFFE; // DWMWA_COLOR_NONE
+        let corners = DWMWCP_DONOTROUND;
+        let policy = DWMNCRP_DISABLED;
+        unsafe {
+            // GPUI placed the visible frame of an overlapped window (its invisible resize borders lie outside);
+            // a popup has no such borders, so it goes back to where the frame was.
+            let mut visible = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            let have = windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute(
+                h,
+                windows_sys::Win32::Graphics::Dwm::DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                &mut visible as *mut _ as _,
+                std::mem::size_of::<windows_sys::Win32::Foundation::RECT>() as u32,
+            ) == 0;
+            SetWindowLongPtrW(h, GWL_STYLE, (WS_POPUP | WS_VISIBLE) as isize);
+            if have {
+                SetWindowPos(h, HWND_TOPMOST, visible.left, visible.top, visible.right - visible.left, visible.bottom - visible.top, SWP_FRAMECHANGED | SWP_NOACTIVATE);
+            } else {
+                SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE);
+            }
+            DwmSetWindowAttribute(h, DWMWA_NCRENDERING_POLICY as u32, &policy as *const _ as _, 4);
+            DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR as u32, &none as *const u32 as _, 4);
+            DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &corners as *const _ as _, 4);
+            if activate {
+                SetForegroundWindow(h);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (window, activate);
+}
+
+/// Whether a mouse button is down right now (Windows), for closing menus on a click anywhere.
+pub fn any_mouse_button_down() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
+        unsafe { [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| (GetAsyncKeyState(*k as i32) as u16 & 0x8000) != 0) }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
