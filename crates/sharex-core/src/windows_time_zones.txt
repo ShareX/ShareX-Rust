@@ -1,8 +1,10 @@
 # Windows time zone ids mapped to their primary IANA zone, the CLDR windowsZones.xml
 # territory 001 entries that .NET's TimeZoneInfo uses to translate Windows ids.
 # Settings written by ShareX on Windows store these ids in CustomTimeZone.
-# Source: https://github.com/unicode-org/cldr/blob/master/common/supplemental/windowsZones.xml
-# (mapTimezones typeVersion 2021a, otherVersion 7e11800). Unicode terms of use: http://unicode.org/copyright.html
+# Source: https://github.com/unicode-org/cldr/blob/main/common/supplemental/windowsZones.xml
+# at commit c4bb2c199c5385088f52011c4d4c813f2c36db1e (2026-10-09, the last change to the file),
+# mapTimezones otherVersion 7e11800, typeVersion 2021a.
+# Unicode terms of use: http://unicode.org/copyright.html
 Dateline Standard Time = Etc/GMT+12
 UTC-11 = Etc/GMT+11
 Aleutian Standard Time = America/Adak

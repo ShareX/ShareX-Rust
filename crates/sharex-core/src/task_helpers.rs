@@ -26,8 +26,9 @@ fn parser_for(kind: NameParserType, metadata: &TaskMetadata) -> NameParser {
     p
 }
 
-/// The file name of a task's output, from the name patterns; advances the auto increment number in `config`.
-pub fn get_file_name(config: &mut ApplicationConfig, task: &TaskSettings, extension: Option<&str>, metadata: &TaskMetadata) -> String {
+/// The parser `TaskHelpers.GetFileName` builds: the metadata, the name length limits and, when the task uses
+/// one, its custom time zone.
+fn file_name_parser(config: &ApplicationConfig, task: &TaskSettings, metadata: &TaskMetadata) -> NameParser {
     let advanced = task.advanced();
     let upload = task.upload();
     let mut p = parser_for(NameParserType::FileName, metadata);
@@ -36,6 +37,13 @@ pub fn get_file_name(config: &mut ApplicationConfig, task: &TaskSettings, extens
     p.max_title_length = advanced.name_pattern_max_title_length.max(0) as usize;
     // `TaskHelpers.GetFileName`: the custom zone names the file only when the task uses one.
     p.custom_time_zone = upload.use_custom_time_zone.then(|| upload.custom_time_zone.clone());
+    p
+}
+
+/// The file name of a task's output, from the name patterns; advances the auto increment number in `config`.
+pub fn get_file_name(config: &mut ApplicationConfig, task: &TaskSettings, extension: Option<&str>, metadata: &TaskMetadata) -> String {
+    let upload = task.upload();
+    let mut p = file_name_parser(config, task, metadata);
     let pattern = if !upload.name_format_pattern_active_window.is_empty() && p.window_text.is_some() {
         &upload.name_format_pattern_active_window
     } else {
@@ -117,7 +125,6 @@ pub fn handle_exists_file(path: PathBuf, action: FileExistAction) -> ExistingFil
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Datelike, Timelike};
 
     #[test]
     fn unique_names() {
@@ -143,41 +150,17 @@ mod tests {
     }
 
     #[test]
-    fn file_name_uses_the_custom_time_zone_when_on() {
-        let mut config = ApplicationConfig::default();
+    fn file_name_parser_wires_the_custom_time_zone() {
+        let config = ApplicationConfig::default();
         let mut task = TaskSettings::default();
         task.upload_settings.as_mut().unwrap().use_custom_time_zone = true;
         task.upload_settings.as_mut().unwrap().custom_time_zone = crate::name_parser::TimeZone::parse("Asia/Tokyo");
-        task.upload_settings.as_mut().unwrap().name_format_pattern = "%y-%mo-%d_%h-%mi".into();
-        let expected = |now: chrono::DateTime<chrono_tz::Tz>| {
-            format!("{}-{:02}-{:02}_{:02}-{:02}", now.year(), now.month(), now.day(), now.hour(), now.minute())
-        };
-        let zone = "Asia/Tokyo".parse().unwrap();
-        let before = chrono::Local::now().with_timezone(&zone);
-        let name = get_file_name(&mut config, &task, None, &TaskMetadata::default());
-        let after = chrono::Local::now().with_timezone(&zone);
-        // The clock can tick a minute between the two reads; both sides are then correct.
-        assert!(
-            name == expected(before) || name == expected(after),
-            "{name} is neither {} (before) nor {} (after)",
-            expected(before),
-            expected(after)
-        );
-    }
-
-    #[test]
-    fn file_name_stays_local_when_the_custom_time_zone_is_off() {
-        let mut config = ApplicationConfig::default();
-        let mut task = TaskSettings::default();
-        // A chosen zone that is switched off must not change the name.
-        task.upload_settings.as_mut().unwrap().custom_time_zone = crate::name_parser::TimeZone::parse("Pacific/Kiritimati");
-        task.upload_settings.as_mut().unwrap().name_format_pattern = "%y-%mo-%d_%h-%mi".into();
-        let expected = |now: chrono::DateTime<chrono::Local>| {
-            format!("{}-{:02}-{:02}_{:02}-{:02}", now.year(), now.month(), now.day(), now.hour(), now.minute())
-        };
-        let before = chrono::Local::now();
-        let name = get_file_name(&mut config, &task, None, &TaskMetadata::default());
-        let after = chrono::Local::now();
-        assert!(name == expected(before) || name == expected(after));
+        // On: the zone the task chose names the file, as in TaskHelpers.GetFileName.
+        let p = file_name_parser(&config, &task, &TaskMetadata::default());
+        assert_eq!(p.custom_time_zone, Some(crate::name_parser::TimeZone::parse("Asia/Tokyo")));
+        // Off: a stored zone is not used.
+        task.upload_settings.as_mut().unwrap().use_custom_time_zone = false;
+        let p = file_name_parser(&config, &task, &TaskMetadata::default());
+        assert_eq!(p.custom_time_zone, None);
     }
 }

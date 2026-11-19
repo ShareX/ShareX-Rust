@@ -683,18 +683,21 @@ mod path_tests {
 #[cfg(test)]
 mod upload_tests {
     use super::*;
+    use chrono::TimeZone as _;
 
     /// The upload section of a ShareX settings file with the time zone option in use, as the C# app
     /// writes it on Linux (an IANA id) and on Windows (a Windows id).
     #[test]
     fn custom_time_zone_reads_and_writes() {
+        // 2026-07-15T12:00:00Z is CEST, so the naming entries in Tokyo are at 21:00 that day.
+        let summer = chrono::Utc.with_ymd_and_hms(2026, 7, 15, 12, 0, 0).unwrap().with_timezone(&chrono::Local);
         let json = r#"{"UseCustomTimeZone":true,"CustomTimeZone":{"Id":"Asia/Tokyo","DisplayName":null,
             "StandardName":null,"DaylightName":null,"BaseUtcOffset":"09:00:00","AdjustmentRules":null,
             "SupportsDaylightSavingTime":false},"NameFormatPattern":"%y-%mo-%d"}"#;
         let upload: TaskSettingsUpload = serde_json::from_str(json).unwrap();
         assert!(upload.use_custom_time_zone);
         assert_eq!(upload.custom_time_zone.id(), "Asia/Tokyo");
-        assert_eq!(upload.custom_time_zone.zone(), "Asia/Tokyo".parse().unwrap());
+        assert_eq!(upload.custom_time_zone.convert(summer).to_string(), "2026-07-15 21:00:00");
         // Written back unchanged, in the same place ShareX keeps it.
         let out = serde_json::to_value(&upload).unwrap();
         assert_eq!(out["CustomTimeZone"]["Id"], "Asia/Tokyo");
@@ -705,7 +708,7 @@ mod upload_tests {
             "StandardName":null,"DaylightName":null,"BaseUtcOffset":"01:00:00","AdjustmentRules":null,
             "SupportsDaylightSavingTime":false}}"#;
         let upload: TaskSettingsUpload = serde_json::from_str(windows).unwrap();
-        assert_eq!(upload.custom_time_zone.zone(), "Europe/Berlin".parse().unwrap());
+        assert_eq!(upload.custom_time_zone.convert(summer).to_string(), "2026-07-15 14:00:00"); // CEST.
         let out = serde_json::to_value(&upload).unwrap();
         assert_eq!(out["CustomTimeZone"]["Id"], "W. Europe Standard Time");
 
