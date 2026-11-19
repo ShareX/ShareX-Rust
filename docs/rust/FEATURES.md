@@ -5,8 +5,9 @@ Avalonia ShareX on screen. A feature is not done because a placeholder exists.
 
 Status: **Done** · **Partial** (what is missing is listed) · **Not started**
 
-Platforms: implementation is cross-platform unless noted. Windows is the only platform verified on screen so far;
-Linux and macOS have a CI build configured but have not been built or tested on screen yet (see [PLATFORMS.md](PLATFORMS.md)).
+Platforms: implementation is cross-platform unless noted. Windows is the only platform verified on screen so far. Linux
+and macOS build and pass tests in CI, and the Linux tray was checked on Hyprland, but no Linux or macOS window has been
+compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 
 ## Image Editor (`ShareX.ImageEditor`)
 
@@ -110,18 +111,251 @@ Linux and macOS have a CI build configured but have not been built or tested on 
 
 ## Main application
 
-| Feature | Status | Notes |
-| --- | --- | --- |
-| Main window (title bar, theme toggle, always on top, navigation panel, task list, thumbnails, hotkey panel) | Partial | Title bar, caption buttons, navigation, Capture flyout and hotkey panel pixel-compared (text antialiasing differs); thumbnail view works but is not compared; list view, thumbnail context menu, drag and drop, combine images, image preview pane missing; Tools opens a flat menu instead of the category grid |
-| Tray icon and tray menu | Partial | Windows: tray icon with left, double, middle and right click actions and ShareX's own menu at the pointer (verified on screen). macOS (`tray-icon`) and Linux (`ksni`) use native menus built from the same entries, untested; tray progress icon and balloon tips missing |
-| Global hotkeys and hotkey settings | Partial | Hotkeys from `HotkeysConfig.json` are registered (`global-hotkey`), repeat limit and Disable hotkeys work. Hotkey settings window: add, remove, edit task, duplicate, move, reset, task picker by category, hotkey recording (Windows reads virtual keys, so Print Screen, Pause and numpad keys work; elsewhere letters, digits, F keys and navigation keys), registration state (pixel-compared). Disable hotkeys on fullscreen not implemented |
-| Task pipeline: after capture tasks, after upload tasks, destinations, workflows | Partial | Copy image, save (patterns, sub folders, auto JPEG, file exists rule), save with dialog, thumbnail, copy file/path/folder, show in explorer, annotate (editor task mode) work. Not ported: quick task menu, after capture window, beautify, effects, photo editor, pin, print, actions, analyze, QR, OCR, before upload window, upload, delete file, file exists dialog (unique name used). Workflows menu runs hotkey workflows; After capture/upload task and destination menus edit the default task settings |
-| Application settings, task settings | Partial | `ApplicationConfig.json`, `HotkeysConfig.json` read and written compatibly (unknown values kept; a real ShareX config round-trips unchanged), with backups. Application settings window: General, Theme (theme, icon pack), Paths, Settings, Main window, Upload, History, Print, Proxy and Advanced pages with search (General page pixel-compared). Missing: Integration page (startup shortcut, shell menus, browser extensions, Steam), Clipboard formats page, spacing sliders, accent color, Edit quick task menu, Install dev build, personal folder editing, export/import/reset. Task settings window (default and per hotkey, with Override sections and a page tree): Task, Notifications, Image, Thumbnail, Capture, Region capture, File naming, Clipboard upload and Advanced pages (Notifications pixel-compared). Missing pages: Effects, Screen recorder, OCR, Uploader filters, Tools, Image editor, Mouse highlighter, Actions, Watch folders; missing rows: PNG/BMP/GIF/JPEG encoder options, preconfigured region, notification buttons, custom sounds, time zone, destination menu and uploader accounts on the Task page |
-| History and image history | Partial | Finished tasks are saved to `History.db` (same SQLite schema and value formats as ShareX). History window (`sharex-history-ui`, pixel-compared): search with process name suggestions, Advanced filters (file name, URL, type, host, date range), Favorites, Stats, Import folder, Settings (remember search text and window state, saved in `ApplicationConfig.HistorySettings`); list with configurable, resizable columns (header context menu) and multi-selection; image preview; the item context menu (open and copy submenus, favorite, edit tag, edit item, rename file, delete from history, delete file) and its shortcuts; window size, position and list width remembered. Missing: dragging files out of the list, previews of remote image URLs, the actions that need features not ported yet (upload, photo editor, video/GIF trimming, pin to screen, analyze image, image viewer). Image history window (pixel-compared): thumbnail cards (file name above, below or hidden, favorite star) loaded in batches as the list scrolls with thumbnails decoded in the background, multi-selection, keyboard navigation, the same dialogs and its own context menu and settings (thumbnail size, header, batch size, auto load, hide missing files, images and videos only); clicking an image opens it with the system viewer until the image viewer is ported; no video thumbnails. Stats window (pixel-compared): totals with the split bar, Today, Past 7 days, Streak and Busiest day, the calendar heat map (past year, all years, single years), the time of day chart with filters, and the day of week, top apps, destinations and file types breakdowns, with hover tooltips and the region date formats. Missing: the Share button (needs the image upload task) |
-| Uploaders (image, text, file, URL shorteners, sharing services, custom uploaders) | Partial | `sharex-uploaders`: `UploadersConfig.json` read and written compatibly (a ShareX config round-trips unchanged); HTTP uploads with streamed bodies, upload progress, cancellation and ShareX's error report; custom uploaders (`.sxcu` read and written, old syntax migrated, request URL, parameters, headers, multipart, form, JSON, XML and binary bodies; `{response}`, `{responseurl}`, `{header}`, `{json}` (JSONPath subset), `{xml}` (XPath subset), `{regex}` with lookarounds and named groups, `{filename}`, `{input}`, `{base64}`, `{random}`, `{select}`, `{inputbox}`, `{outputbox}`); Imgur (anonymous; no client ID is built in, like ShareX's source), Pomf, Uguu, Hastebin, shared folder; URL shorteners is.gd, v.gd, TinyURL, turl.ca, vurl, 2.gp, qr.net, YOURLS, Polr, Kutt, Zero Width Shortener and custom. Capture tasks upload with progress on the thumbnail, a failure badge, URL regex replace, force HTTPS, URL shortening (also automatic by length), copy URL with the clipboard content format and open URL; uploads go to the history with their URLs (tested end to end against a local server). Upload jobs: file upload and folder upload (pickers, more than 10 files confirmed, last folder remembered), files and folders passed on the command line, clipboard upload (image with or without the after capture tasks, files, text with the custom text format and `TextTaskSaveAsFile`, URLs shortened with `ClipboardUploadShortenURL`), URL shortening tasks and Stop all uploads. Missing: OAuth uploaders (Imgur accounts, Dropbox, Google Drive, OneDrive, Box, Gist, bit.ly, ...), FTP and SFTP, Amazon S3, Azure, Backblaze B2, Google Cloud Storage, ownCloud, Seafile, Immich, Email, the other text and file hosts, URL sharing services, uploader filters, the input box and select prompts (they use their defaults), proxy settings, the Upload text, Upload URL and Shorten URL dialogs, the clipboard content viewer, drag and drop upload, URL contents download, folder indexing, the Destination settings window, the response window, the syntax token menus of the Custom uploader settings text boxes. Custom uploader settings window (compared with the reference): library with search, New, Import (and dropping `.sxcu` files), Duplicate, Export, Remove, Export all and Clear all; the Overview, Request (method, URL, parameters, headers), Body (type, arguments, file form name, JSON/XML data with Beautify and Minify), Response (URLs, error message, Test URL syntax dialog) and Test sections (uploads the ShareX logo, a sample text or the ShareX URL with the uploader chosen for each kind and shows the result); changes apply immediately |
-| Tools (color picker, ruler, pin to screen, OCR, QR code, hash checker, image combiner/splitter/resizer/converter/thumbnailer, video tools, monitor test, ...) | Not started | |
-| Photo editor, pixel editor | Not started | |
-| Watch folders, CLI arguments, single instance | Partial | `-portable`, `-sandbox`, `-silent`, job arguments (`-RectangleRegion`, ...), `-ImageEditor [file]`; single instance and watch folders missing |
-| Localization (all ShareX languages) | Partial | All eleven RESX catalogs are compiled in; the language setting (and Automatic) applies to every ported window; strings of unported windows are naturally unused |
-| Themes (dark, light, accent color, density), icon packs (Modern, Legacy) | Partial | Dark/Light and Modern/Legacy switch from the title bar and Application settings; system theme, accent color and compact density missing |
-| Settings files compatible with ShareX JSON | Partial | `ImageEditorOptions` reads ShareX's JSON |
+Broken into tasks of about a week or less (the sections below replace one row per area). Each task has an **ID** to use in
+issues and branches, a **size**, and what it **needs** first. Sizes are estimates for one developer, not measurements:
+**S** up to 1 day, **M** 2 to 4 days, **L** 1 to 2 weeks, **XL** more than 2 weeks (split it before starting). "Legacy" is
+the folder or file under `legacy/` to read first.
+
+### Main window
+
+The window you see first (`legacy/ShareX/Forms/MainWindow`).
+
+| ID | Task | Status | Size | Needs | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| MW-01 | Title bar, caption buttons, theme toggle, always on top, navigation panel, Capture flyout, hotkey panel | Done |  |  | Forms/MainWindow | Pixel-compared; text antialiasing differs |
+| MW-02 | Task thumbnail view | Partial | M |  | Forms/MainWindow | Works, not compared with the reference |
+| MW-03 | Task list view | Not started | M | MW-02 | Forms/MainWindow |  |
+| MW-04 | Thumbnail and list context menu | Not started | M | MW-02, TP-05 | Forms/MainWindow | Many entries need features from other rows: upload again, copy URL, open, delete, analyze |
+| MW-05 | Drag and drop onto the main window | Not started | S | UP-28 | Forms/MainWindow |  |
+| MW-06 | Combine images from the thumbnail list | Not started | S | TL-10 | Forms/MainWindow |  |
+| MW-07 | Image preview pane | Not started | M | MW-02 | Forms/MainWindow |  |
+| MW-08 | Tools opens the category grid | Partial | S | TL-01 to TL-35 | Forms/MainWindow | A flat menu today |
+| MW-09 | Per-task progress, speed and status text in the list | Partial | S | MW-03 | Forms/MainWindow | Thumbnails show progress and failure; the list has no columns yet |
+
+### Tray and notifications
+
+`legacy/ShareX/Forms/Notification`, `ActionsToolbar`, `Infrastructure`.
+
+| ID | Task | Status | Size | Needs | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| TR-01 | Windows tray icon, click actions and ShareX menu at the pointer | Done |  |  | Forms/MainWindow | Verified on screen |
+| TR-02 | Linux tray icon and menu (`ksni`) | Partial | S |  |  | Registers with the host and the whole menu reads over D-Bus (checked on Hyprland); not checked on GNOME, KDE or in a real right click |
+| TR-03 | macOS tray icon and menu (`tray-icon`) | Partial | S |  |  | Builds in CI, never run |
+| TR-04 | Tray progress icon (percentage while uploading) | Not started | M |  | Infrastructure |  |
+| TR-05 | Balloon tips and toast notification window | Not started | M |  | Forms/Notification | Linux uses `org.freedesktop.Notifications` (session plan: Notifications) |
+| TR-06 | Actions toolbar | Not started | M | HK-02 | Forms/ActionsToolbar |  |
+
+### Hotkeys
+
+`HotkeyManager.cs`, `Forms/HotkeySettings`.
+
+| ID | Task | Status | Size | Needs | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| HK-01 | Register hotkeys from `HotkeysConfig.json`, repeat limit, Disable hotkeys | Done |  |  | HotkeyManager.cs | Windows verified |
+| HK-02 | Hotkey settings window (add, remove, edit task, duplicate, move, reset, record) | Done |  |  | Forms/HotkeySettings | Pixel-compared; recording off Windows covers letters, digits, F keys and navigation keys only |
+| HK-03 | Disable hotkeys while a fullscreen app is active | Not started | S |  | HotkeyManager.cs | Per platform: foreground window API on Windows, X11, none on Wayland |
+| HK-04 | Linux hotkeys: GlobalShortcuts portal, compositor binding with the trigger client | Not started | L | sharex-session |  | R002 P3. Needs `sharex-ipc` and the trigger binary (R003 §5.3) |
+| HK-05 | Single instance and handing arguments to the running instance | Not started | M | HK-04 | Program.cs | Same `sharex-ipc` |
+| HK-06 | macOS hotkey permissions and first-run prompt | Not started | S |  |  | `global-hotkey` registers; the permission prompt is not handled |
+
+### Task pipeline
+
+What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `TaskHelpers.cs`).
+
+| ID | Task | Status | Size | Needs | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| TP-01 | Copy image, save (patterns, sub folders, auto JPEG, file exists rule), save with dialog, thumbnail | Done |  |  | WorkerTask.cs |  |
+| TP-02 | Copy file, path and folder; show in file manager; annotate in the editor | Done |  |  | WorkerTask.cs |  |
+| TP-03 | Workflows menu and the After capture, After upload and Destinations menus (edit default task settings) | Done |  |  | Forms/MainWindow |  |
+| TP-04 | Upload as an after capture task, with progress and history | Partial | S | UP-01 | WorkerTask.cs | Works for the ported destinations |
+| TP-05 | Delete file after upload | Not started | S | TP-04 | WorkerTask.cs |  |
+| TP-06 | File exists dialog (a unique name is used today) | Not started | S |  | Forms/FileExist |  |
+| TP-07 | After capture window | Not started | M |  | Forms/AfterCapture |  |
+| TP-08 | Before upload window and upload confirmation | Not started | S | TP-04 | Forms/BeforeUpload, UploadConfirmation |  |
+| TP-09 | Quick task menu | Not started | M |  | QuickTaskMenu.cs |  |
+| TP-10 | Image effects as an after capture task, and beautify | Not started | M | image effects (Image Editor table) |  |  |
+| TP-11 | Pin to screen and print as after capture tasks | Not started | S | TL-08 |  |  |
+| TP-12 | Actions: run external programs after capture | Not started | M |  | Forms/TaskSettings | Includes the Actions page of task settings, TS-14 |
+| TP-13 | Analyze image, QR code and OCR as after capture tasks | Not started | S | TL-20, TL-24, TL-33 |  |  |
+
+### Application settings
+
+`Forms/ApplicationSettings`. Pages General, Theme, Paths, Settings, Main window, Upload, History, Print, Proxy and Advanced exist, with search.
+
+| ID | Task | Status | Size | Needs | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| AS-01 | Pages General, Theme, Paths, Settings, Main window, Upload, History, Print, Proxy, Advanced and search | Done |  |  | Forms/ApplicationSettings | General page pixel-compared |
+| AS-02 | Integration page: start with the system (startup shortcut) | Not started | S |  | StartupManager.cs | Per platform: Windows shortcut, Linux autostart `.desktop`, macOS login item |
+| AS-03 | Integration page: file manager and shell menu entries | Not started | M |  | IntegrationHelpers.cs | Per platform; needs a design for Linux file managers |
+| AS-04 | Integration page: browser extensions and the native messaging host | Not started | M |  | NativeMessageInput.cs | `ShareX.NativeMessagingHost`, Chrome and Firefox manifests |
+| AS-05 | Integration page: Steam | Not started | S |  |  |  |
+| AS-06 | Clipboard formats page | Not started | S |  |  |  |
+| AS-07 | Theme: accent color, spacing sliders, compact density, system theme | Not started | M |  | ShareX.Avalonia/Theming | AccentPalette, SpacingArea, CompactMode |
+| AS-08 | Edit quick task menu | Not started | S | TP-09 | Forms/QuickTaskMenuEditor |  |
+| AS-09 | Personal folder editing | Not started | S |  |  |  |
+| AS-10 | Export, import and reset settings | Not started | M |  | SettingManager.cs |  |
+| AS-11 | Update check and Install dev build | Not started | M |  | ShareXUpdateManager.cs | Needs a release feed decision (team) |
+
+### Task settings
+
+`Forms/TaskSettings`, default and per hotkey, with Override sections and a page tree.
+
+| ID | Task | Status | Size | Needs | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| TS-01 | Pages Task, Notifications, Image, Thumbnail, Capture, Region capture, File naming, Clipboard upload, Advanced | Done |  |  | Forms/TaskSettings | Notifications pixel-compared |
+| TS-02 | Task page: destination menu and uploader accounts | Not started | M | UP-30 |  |  |
+| TS-03 | Image page: PNG, BMP, GIF and JPEG encoder options | Not started | S |  |  |  |
+| TS-04 | Capture page: preconfigured region | Not started | S |  |  |  |
+| TS-05 | Notifications: notification buttons, custom sounds | Not started | S | TR-05 |  |  |
+| TS-06 | File naming: time zone | Not started | S |  |  |  |
+| TS-07 | Effects page | Not started | M | image effects (Image Editor table) |  |  |
+| TS-08 | Screen recorder page | Not started | M | screen recording (Capture table) |  |  |
+| TS-09 | OCR page | Not started | S | TL-24 |  |  |
+| TS-10 | Uploader filters page | Not started | S | UP-23 |  |  |
+| TS-11 | Tools page | Not started | S |  |  |  |
+| TS-12 | Image editor page | Not started | S |  |  |  |
+| TS-13 | Mouse highlighter page | Not started | S | TL-15 |  |  |
+| TS-14 | Actions page | Not started | M | TP-12 |  |  |
+| TS-15 | Watch folders page | Not started | M | WF-01 |  |  |
+
+### History
+
+`ShareX.HistoryLib`, `legacy/ShareX/Forms` history windows. Stored in the same `History.db`.
+
+| ID | Task | Status | Size | Needs | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| HI-01 | History window: search, filters, favorites, columns, preview, context menu, remembered state | Done |  |  | ShareX.HistoryLib | Pixel-compared |
+| HI-02 | Image history window: thumbnail cards, batches, selection, settings | Done |  |  | ShareX.HistoryLib | Pixel-compared; opens the system viewer until TL-28 |
+| HI-03 | Stats window | Partial | S | UP-34 | ShareX.HistoryLib | Share button needs the image upload task |
+| HI-04 | Drag files out of the history list | Not started | S |  |  |  |
+| HI-05 | Previews of remote image URLs | Not started | S |  |  |  |
+| HI-06 | Video thumbnails in image history | Not started | M | screen recording (Capture table) |  |  |
+| HI-07 | History actions that need other features: upload, photo editor, trim, pin, analyze, image viewer | Not started | M | TL-*, PE-* |  | Wire each in as its feature lands |
+
+### Uploaders and destinations
+
+`ShareX.UploadersLib`. The service lists below are the destination enums in `legacy/ShareX.UploadersLib/Enums.cs`. Before porting a host, check it is still live.
+
+| ID | Task | Status | Size | Needs | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| UP-01 | Config compatible with ShareX, HTTP engine with progress and cancel, error report | Done |  |  | UploadersConfig.cs |  |
+| UP-02 | Custom uploaders (`.sxcu`, all body types and syntax tokens) | Done |  |  | CustomUploader |  |
+| UP-03 | Destinations: Imgur (anonymous), Pomf, Uguu, Hastebin, Shared folder | Done |  |  |  |  |
+| UP-04 | URL shorteners: is.gd, v.gd, TinyURL, turl.ca, vurl, 2.gp, qr.net, YOURLS, Polr, Kutt, Zero Width, custom | Done |  |  | URLShorteners |  |
+| UP-05 | Custom uploader settings window | Done |  |  | Forms/CustomUploaderSettings | Compared with the reference |
+| UP-06 | Upload jobs: file, folder, clipboard, URL shortening, command line files | Done |  |  | UploadManager.cs |  |
+| UP-07 | OAuth foundation: OAuth 1 and 2, browser sign-in with a local redirect, token storage (secrets stay out of the settings file, R008 §3.9) | Not started | L |  | OAuth | Unblocks UP-08 to UP-16 |
+| UP-08 | Imgur accounts | Not started | M | UP-07 | ImageUploaders/Imgur |  |
+| UP-09 | Dropbox | Not started | M | UP-07 | FileUploaders/Dropbox |  |
+| UP-10 | Google Drive | Not started | M | UP-07 | FileUploaders/GoogleDrive |  |
+| UP-11 | OneDrive | Not started | M | UP-07 | FileUploaders/OneDrive |  |
+| UP-12 | Box | Not started | M | UP-07 | FileUploaders/Box |  |
+| UP-13 | GitHub Gist | Not started | S | UP-07 | TextUploaders/GitHubGist |  |
+| UP-14 | bit.ly and Firebase Dynamic Links shorteners | Not started | S | UP-07 | URLShorteners |  |
+| UP-15 | YouTube | Not started | M | UP-07 | FileUploaders/YouTube |  |
+| UP-16 | Google Cloud Storage | Not started | M | UP-07 | FileUploaders/GoogleCloudStorage |  |
+| UP-17 | FTP, FTPS and SFTP | Not started | L |  | FileUploaders/FTP, SFTP | Pick a Rust SFTP crate (team, DEPENDENCIES.md) |
+| UP-18 | Amazon S3 and S3-compatible (also Lambda) | Not started | M |  | FileUploaders/AmazonS3 |  |
+| UP-19 | Azure Storage | Not started | M |  | FileUploaders/AzureStorage |  |
+| UP-20 | Backblaze B2 | Not started | M |  | FileUploaders/BackblazeB2 |  |
+| UP-21 | ownCloud, Seafile, Immich | Not started | M |  | FileUploaders | Three small WebDAV and REST clients |
+| UP-22 | Email (SMTP) uploader and email sharing | Not started | M |  | FileUploaders/Email |  |
+| UP-23 | Uploader filters | Not started | S |  | UploaderFilter.cs |  |
+| UP-24 | Other image hosts: ImageShack, Flickr, Photobucket, Chevereto, vgy.me | Not started | M | UP-07 (Flickr, Photobucket) | ImageUploaders | One row until each host is checked |
+| UP-25 | Other text hosts: Pastebin, Paste2, Slexy, Paste.ee, Upaste, OneTimeSecret, Pastie, PrivateBin | Not started | M |  | TextUploaders |  |
+| UP-26 | Other file hosts: Puush, Mega, MediaFire, SendSpace, ImgFish, Streamable, Sul, Lithiio, Transfersh, Plik, Pushbullet | Not started | M |  | FileUploaders |  |
+| UP-27 | URL sharing services (Facebook, Reddit, Pinterest, Tumblr, LinkedIn, VK, Google Lens, Bing and others) and custom sharing | Not started | S |  | SharingServices |  |
+| UP-28 | Drag and drop upload window | Not started | S |  | Forms/DragDropUpload |  |
+| UP-29 | Upload text, Upload URL and Shorten URL dialogs | Not started | M |  | Forms/ClipboardUpload, URLUpload, ShortenURL |  |
+| UP-30 | Destination settings window (instances and routes, R008) | Not started | L | UP-07 | Forms/ApplicationSettings | Design is R008; the C# app has per-uploader settings pages |
+| UP-31 | Input box and select prompts in custom uploaders (defaults used today) | Not started | S |  |  |  |
+| UP-32 | Proxy settings applied to uploads | Not started | S |  |  |  |
+| UP-33 | Download URL contents and the response window | Not started | S |  |  |  |
+| UP-34 | Share button of the Stats window | Not started | S | TP-04 |  |  |
+| UP-35 | Syntax token menus in the Custom uploader settings text boxes | Not started | S |  |  |  |
+
+### Tools
+
+`legacy/ShareX.Tools/Tools`. One tool per row. "overlay" means it draws on the screen like Region Capture, so it uses the capture surface per platform (R005). The Linux side of each overlay tool follows the overlay backends in [PLATFORMS.md](PLATFORMS.md). FFmpeg tools wait for the recording decision (screen recording (Capture table)).
+
+| ID | Task | Status | Size | Needs | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| TL-01 | Color picker | Not started | M | overlay | Tools |  |
+| TL-02 | Screen color picker | Not started | M | overlay | ShareX.Avalonia/Windows |  |
+| TL-03 | Ruler | Not started | M | overlay | Tools/Ruler |  |
+| TL-04 | Classic ruler | Not started | S | overlay | Tools/ClassicRuler |  |
+| TL-05 | Mouse highlighter | Not started | M | overlay | Tools/MouseHighlighter |  |
+| TL-06 | Inspect window | Not started | S | window list | Tools/InspectWindow |  |
+| TL-07 | Borderless window | Not started | S | window list | Tools/BorderlessWindow |  |
+| TL-08 | Pin to screen | Not started | M | overlay | Tools/PinToScreen |  |
+| TL-09 | Image beautifier | Not started | M | image effects (Image Editor table) | Tools |  |
+| TL-10 | Image combiner | Not started | M |  | Tools/ImageCombiner |  |
+| TL-11 | Image splitter | Not started | S |  | Tools/ImageSplitter |  |
+| TL-12 | Image resizer | Not started | S |  | Tools/ImageResizer |  |
+| TL-13 | Image converter | Not started | S |  | Tools/ImageConverter |  |
+| TL-14 | Image thumbnailer | Not started | S |  | Tools/ImageThumbnailer |  |
+| TL-15 | Image comparer | Not started | M |  | Tools/ImageComparer |  |
+| TL-16 | Image watermark | Not started | S |  | Tools/ImageWatermark |  |
+| TL-17 | Icon converter | Not started | S |  | Tools/IconConverter |  |
+| TL-18 | Background remover | Not started | L | ONNX runner | Tools/BackgroundRemover |  |
+| TL-19 | Image effects window | Not started | M | image effects (Image Editor table) | Tools |  |
+| TL-20 | QR code (generate and scan) | Not started | M |  | Tools/QRCode |  |
+| TL-21 | Hash checker | Not started | S |  | Tools/HashChecker |  |
+| TL-22 | Metadata viewer | Not started | S |  | Tools/Metadata |  |
+| TL-23 | Analyze image | Not started | S |  | Tools/AnalyzeImage |  |
+| TL-24 | OCR (PaddleOCR through ONNX, R003 §11.1 item 12) | Not started | L | ONNX runner | Tools/OCR |  |
+| TL-25 | Directory indexer | Not started | M |  | Tools/DirectoryIndexer |  |
+| TL-26 | Clipboard viewer | Not started | S |  | Tools/ClipboardViewer |  |
+| TL-27 | Monitor test | Not started | S |  | Tools/MonitorTest |  |
+| TL-28 | Image viewer | Not started | M |  | Tools |  |
+| TL-29 | Network monitor | Not started | S |  | Tools/NetworkMonitor |  |
+| TL-30 | Remote storage browser | Not started | M | UP-09 and others | Tools/RemoteStorageBrowser |  |
+| TL-31 | Animated GIF maker | Not started | M | FFmpeg | Tools/AnimatedGifMaker |  |
+| TL-32 | Animated GIF trimmer | Not started | M | FFmpeg | Tools/AnimatedGifTrimmer |  |
+| TL-33 | Video converter | Not started | L | FFmpeg | Tools/VideoConverter |  |
+| TL-34 | Video player | Not started | L | FFmpeg | Tools/VideoPlayer |  |
+| TL-35 | Video thumbnailer and video trimmer | Not started | M | FFmpeg | Tools/VideoThumbnailer, VideoTrimmer |  |
+
+### Photo editor and pixel editor
+
+`legacy/ShareX.PhotoEditor`, `legacy/ShareX.PixelEditor`; design in planning R007 (document model split into `sharex-doc`). Each needs a task list of its own once R007 is Accepted.
+
+| ID | Task | Status | Size | Needs | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| PE-01 | Photo editor: document model, layers, undo | Not started | XL | R007 | ShareX.PhotoEditor/Core | Split further before starting |
+| PE-02 | Photo editor: window, layers panel, tool options | Not started | XL | PE-01 | ShareX.PhotoEditor/UI |  |
+| PE-03 | Photo editor: tools and imaging | Not started | XL | PE-01 | ShareX.PhotoEditor/Tools, Imaging |  |
+| PE-04 | Pixel editor: document model, palette, animation frames | Not started | XL | R007 | ShareX.PixelEditor/Core | Split further before starting |
+| PE-05 | Pixel editor: window and tools | Not started | XL | PE-04 | ShareX.PixelEditor/UI, Tools |  |
+
+### Watch folders, command line, single instance
+
+| ID | Task | Status | Size | Needs | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| WF-01 | Watch folders (settings, per-folder task, filters) | Not started | M | TP-04 | WatchFolderManager.cs |  |
+| WF-02 | Command line: `-portable`, `-sandbox`, `-silent`, job arguments, `-ImageEditor [file]` | Done |  |  | ShareXCLIManager.cs |  |
+| WF-03 | Command line: upload and other commands of `ShareXCLIManager` | Not started | S |  | ShareXCLIManager.cs | Check what the legacy CLI accepts beyond jobs |
+| WF-04 | Single instance | Not started | M | HK-05 | Program.cs | Same as HK-05 |
+
+### Smaller windows and first run
+
+`legacy/ShareX/Forms`.
+
+| ID | Task | Status | Size | Needs | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| SW-01 | About window | Not started | S |  | Forms/About |  |
+| SW-02 | Debug log window | Not started | S |  | Forms/DebugLog |  |
+| SW-03 | Display diagnostics | Not started | S | sharex-session | Forms/DisplayDiagnostics | Can show `sharex --diagnose` output on Linux |
+| SW-04 | Start screen and icon pack prompt (first run) | Not started | S |  | Forms/StartScreen, IconPackPrompt |  |
+| SW-05 | Easter eggs | Not started | S |  | EasterEggs |  |
+| SW-06 | Donate, Follow ShareX and Discord links | Done |  |  | Forms/MainWindow | In the navigation panel |
+
+### Localization, themes and settings files
+
+| ID | Task | Status | Size | Needs | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| LO-01 | All eleven RESX catalogs compiled in, language setting applies to every ported window | Done |  |  | Localization |  |
+| TH-01 | Dark and light themes, Modern and Legacy icon packs, switch from the title bar and Application settings | Done |  |  | ShareX.Avalonia/Theming |  |
+| SC-01 | `ApplicationConfig.json`, `HotkeysConfig.json`, `UploadersConfig.json`, `ImageEditorOptions` read and written compatibly | Done |  |  | SettingManager.cs | A real ShareX config round-trips unchanged |
+| SC-02 | Migrate ShareX settings to destination instances and routes, with a report | Not started | M | UP-30 |  | R008 §3.7 |
+
