@@ -112,7 +112,12 @@ pub fn hash_file(
     let mut last_report = Instant::now();
 
     loop {
-        let bytes_read = file.read(&mut chunk)?;
+        let bytes_read = match file.read(&mut chunk) {
+            Ok(n) => n,
+            // A signal during the read is not a failure; legacy's stream read does not fail on it either.
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
         if bytes_read == 0 {
             break;
         }
@@ -131,6 +136,11 @@ pub fn hash_file(
         }
     }
 
+    // Legacy checks for cancellation once more after the loop, so a cancel during the last read returns nothing.
+    if is_cancel_requested() {
+        progress(0.0);
+        return Ok(None);
+    }
     progress(100.0);
 
     Ok(Some(bytes_to_hex(&hasher.finalize())))
@@ -407,7 +417,7 @@ mod tests {
     }
 
     /// A file larger than one chunk hashes chunk by chunk to the same digest as its bytes
-    /// (values verified against coreutils: sha256sum, md5sum and zlib's crc32 of this pattern).
+    /// (values checked against coreutils sha256sum and md5sum, and zlib's crc32, of this pattern).
     #[test]
     fn hash_file_multichunk() {
         let bytes = multichunk_pattern();

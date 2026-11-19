@@ -86,6 +86,12 @@ tie, and speed (P1) comes first (R001 §8 question 1 is still open).
 Agents: before you open a PR, review your own diff for bugs with a second model if you have one, and fix what it
 confirms. Say in the PR what you ran and what you did not.
 
+**Merge your own green pull requests, and delete the branch, without waiting to be asked** (Michael, 20 Nov 2026). When
+CI is green and the review found nothing blocking, squash-merge the PR, delete its branch (remote, local and any
+worktree), pull `rust`, and say in one line what merged. Update the next PR on `rust` first if it conflicts. Do not
+leave green PRs open. Do not merge a red PR, one with a blocking finding, or one that needs a product decision (open a
+`spec-gap` issue and merge the safe default, as in #135).
+
 ## 5. Tracking
 
 - **Issues** are the work list. Labels: `area:<crate or topic>`, `platform:windows|macos|x11|wayland`, `spec-gap`,
