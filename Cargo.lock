@@ -6911,6 +6911,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "chrono",
+ "dirs 6.0.0",
  "fancy-regex",
  "global-hotkey",
  "gpui-kit",

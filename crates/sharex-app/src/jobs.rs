@@ -29,6 +29,11 @@ pub fn execute_job(job: HotkeyType, task: Option<TaskSettings>, cx: &mut App) {
         HotkeyType::LastRegion => capture(CaptureKind::LastRegion, task, cx),
         HotkeyType::ImageEditor => open_image_editor(cx),
         HotkeyType::OpenHistory => crate::history::open_history(cx),
+        HotkeyType::FileUpload => crate::upload_jobs::upload_file_dialog(task, cx),
+        HotkeyType::FolderUpload => crate::upload_jobs::upload_folder_dialog(task, cx),
+        // The clipboard content viewer is not ported yet; the clipboard is uploaded directly.
+        HotkeyType::ClipboardUpload | HotkeyType::ClipboardUploadWithContentViewer => crate::upload_jobs::clipboard_upload(task, cx),
+        HotkeyType::StopUploads => crate::upload::stop_all(cx),
         HotkeyType::OpenImageHistory => crate::history::open_image_history(cx),
         HotkeyType::OpenMainWindow => crate::main_window::activate(cx),
         HotkeyType::OpenScreenshotsFolder => {

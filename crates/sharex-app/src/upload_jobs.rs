@@ -1,0 +1,288 @@
+//! The upload jobs (`UploadManager`): uploading files and folders, the clipboard, text and URLs to shorten.
+
+use crate::state::AppState;
+use crate::tasks::TaskItem;
+use crate::upload::Payload;
+use gpui::App;
+use sharex_core::settings::TaskSettings;
+use sharex_core::task_helpers::{self, ExistingFile, TaskMetadata};
+use sharex_core::{AfterCaptureTasks, TaskStatus};
+use sharex_uploaders::DataKind;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// `TaskHelpers.FindDataType`: images and text by the task's extension lists, everything else is a file.
+pub fn find_data_type(path: &Path, task: &TaskSettings) -> DataKind {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let advanced = task.advanced();
+    if advanced.image_extensions.iter().any(|e| e.eq_ignore_ascii_case(&ext)) {
+        DataKind::Image
+    } else if advanced.text_extensions.iter().any(|e| e.eq_ignore_ascii_case(&ext)) {
+        DataKind::Text
+    } else {
+        DataKind::File
+    }
+}
+
+/// Adds a task to the task list.
+fn add_task(file_name: String, file_path: Option<PathBuf>, kind: DataKind, image: Option<Arc<image::RgbaImage>>, cx: &mut App) -> u64 {
+    let state = AppState::get_mut(cx);
+    let id = state.next_task_id;
+    state.next_task_id += 1;
+    state.tasks.push(TaskItem {
+        id,
+        file_name,
+        file_path,
+        url: None,
+        status: TaskStatus::InQueue,
+        error: None,
+        image,
+        thumbnail_file: None,
+        started: chrono::Local::now(),
+        data_kind: kind,
+        host: String::new(),
+        thumbnail_url: None,
+        deletion_url: None,
+        shortened_url: None,
+        progress: None,
+        upload_cancel: None,
+    });
+    id
+}
+
+/// `WorkerTask.CreateFileUploaderTask`: uploads a file, named by the name pattern when `FileUploadUseNamePattern`.
+pub fn upload_file(path: PathBuf, task: TaskSettings, cx: &mut App) {
+    if path.is_dir() {
+        let mut files = Vec::new();
+        collect_files(&path, &mut files);
+        upload_files(files, task, cx);
+        return;
+    }
+    if !path.is_file() {
+        return;
+    }
+    let kind = find_data_type(&path, &task);
+    let file_name = if task.upload().file_upload_use_name_pattern {
+        let ext = path.extension().map(|e| e.to_string_lossy().into_owned());
+        task_helpers::get_file_name(&mut AppState::get_mut(cx).config, &task, ext.as_deref(), &TaskMetadata::default())
+    } else {
+        path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    };
+    let data = match std::fs::read(&path) {
+        Ok(d) => Arc::<[u8]>::from(d),
+        Err(e) => {
+            log::error!("cannot read {}: {e}", path.display());
+            return;
+        }
+    };
+    // Images get a thumbnail in the task list.
+    let image = (kind == DataKind::Image).then(|| image::load_from_memory(&data).ok().map(|i| Arc::new(i.to_rgba8()))).flatten();
+    let id = add_task(file_name, Some(path), kind, image, cx);
+    crate::upload::start(id, Payload::Data(kind, data), task, TaskMetadata::default(), cx);
+}
+
+fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                collect_files(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+}
+
+/// Uploads several files; more than 10 need a confirmation while `ShowMultiUploadWarning` is on.
+pub fn upload_files(files: Vec<PathBuf>, task: TaskSettings, cx: &mut App) {
+    if files.is_empty() {
+        return;
+    }
+    if files.len() > 10 && AppState::get(cx).config.show_multi_upload_warning {
+        let message = sharex_l10n::tr(sharex_l10n::main::MultiUploadConfirmationWindow_Message).replace("{0}", &files.len().to_string());
+        confirm(&message, cx, move |cx| {
+            for f in files {
+                upload_file(f, task.clone(), cx);
+            }
+        });
+        return;
+    }
+    for f in files {
+        upload_file(f, task.clone(), cx);
+    }
+}
+
+/// Asks a yes/no question in the active window, or the main window.
+fn confirm(message: &str, cx: &mut App, on_yes: impl FnOnce(&mut App) + 'static) {
+    let Some(window) = cx.active_window().or_else(|| cx.windows().into_iter().next()) else { return };
+    let message = message.to_string();
+    let upload_label = sharex_l10n::tr(sharex_l10n::main::MultiUploadConfirmationWindow_Upload);
+    let cancel_label = sharex_l10n::tr(sharex_l10n::main::MultiUploadConfirmationWindow_Cancel);
+    let answer = window.update(cx, |_, window, cx| window.prompt(gpui::PromptLevel::Warning, &message, None, &[upload_label, cancel_label], cx));
+    if let Ok(answer) = answer {
+        cx.spawn(async move |cx| {
+            if let Ok(0) = answer.await {
+                let _ = cx.update(on_yes);
+            }
+        })
+        .detach();
+    }
+}
+
+fn start_directory(cx: &App) -> PathBuf {
+    let dir = PathBuf::from(&AppState::get(cx).config.file_upload_default_directory);
+    if dir.is_dir() { dir } else { dirs::desktop_dir().unwrap_or_default() }
+}
+
+/// `UploadManager.UploadFile`: picks files and uploads them.
+pub fn upload_file_dialog(task: TaskSettings, cx: &mut App) {
+    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+    let _ = start_directory(cx);
+    cx.spawn(async move |cx| {
+        if let Ok(Ok(Some(paths))) = receiver.await {
+            let _ = cx.update(|cx| {
+                if let Some(dir) = paths.first().and_then(|p| p.parent()) {
+                    AppState::get_mut(cx).config.file_upload_default_directory = dir.to_string_lossy().into_owned();
+                }
+                upload_files(paths, task, cx);
+            });
+        }
+    })
+    .detach();
+}
+
+/// `UploadManager.UploadFolder`: picks a folder and uploads its files.
+pub fn upload_folder_dialog(task: TaskSettings, cx: &mut App) {
+    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+    cx.spawn(async move |cx| {
+        if let Ok(Ok(Some(paths))) = receiver.await {
+            if let Some(dir) = paths.into_iter().next() {
+                let _ = cx.update(|cx| {
+                    AppState::get_mut(cx).config.file_upload_default_directory = dir.to_string_lossy().into_owned();
+                    upload_file(dir, task, cx);
+                });
+            }
+        }
+    })
+    .detach();
+}
+
+/// `URLHelpers.IsValidURL` for clipboard text: a single http, https or ftp URL.
+pub fn is_url(text: &str) -> bool {
+    let t = text.trim();
+    let lower = t.to_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("ftp://")) && !t.contains(char::is_whitespace) && t.len() > 8
+}
+
+/// `UploadManager.ClipboardUpload`: the clipboard's image, text or files.
+pub fn clipboard_upload(task: TaskSettings, cx: &mut App) {
+    let Ok(mut clipboard) = arboard::Clipboard::new() else { return };
+    if let Ok(img) = clipboard.get_image() {
+        if let Some(image) = image::RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned()) {
+            process_image_upload(image, task, cx);
+        }
+    } else if let Ok(files) = clipboard.get().file_list() {
+        upload_files(files, task, cx);
+    } else if let Ok(text) = clipboard.get_text() {
+        process_text_upload(text, task, cx);
+    }
+}
+
+/// `ProcessImageUpload`: the after capture tasks run only with `ProcessImagesDuringClipboardUpload`.
+pub fn process_image_upload(image: image::RgbaImage, mut task: TaskSettings, cx: &mut App) {
+    if !task.advanced().process_images_during_clipboard_upload {
+        task.after_capture_job = AfterCaptureTasks::UploadImageToHost;
+    }
+    crate::tasks::run_capture_task(image, TaskMetadata::default(), task, cx);
+}
+
+/// `ProcessTextUpload`: URLs can be shortened instead; text is uploaded with the custom text format.
+pub fn process_text_upload(text: String, task: TaskSettings, cx: &mut App) {
+    if text.is_empty() {
+        return;
+    }
+    let url = text.trim();
+    let upload = task.upload();
+    if is_url(url) && upload.clipboard_upload_shorten_url {
+        shorten_url(url.to_string(), task, cx);
+        return;
+    }
+    if upload.clipboard_upload_auto_index_folder && text.len() <= 260 && Path::new(&text).is_dir() {
+        log::warn!("indexing folders is not ported yet");
+    }
+    upload_text(text, task, true, cx);
+}
+
+/// `UploadManager.UploadText` and `DoTextJobs`: the text, saved as a file first with `TextTaskSaveAsFile`.
+pub fn upload_text(mut text: String, task: TaskSettings, allow_custom_text: bool, cx: &mut App) {
+    if text.is_empty() {
+        return;
+    }
+    let advanced = task.advanced();
+    if allow_custom_text && !advanced.text_custom.is_empty() {
+        if advanced.text_custom_encode_input {
+            text = html_encode(&text);
+        }
+        text = advanced.text_custom.replace("%input", &text);
+    }
+    let state = AppState::get_mut(cx);
+    let file_name = task_helpers::get_file_name(&mut state.config, &task, Some(&advanced.text_file_extension), &TaskMetadata::default());
+    let mut file_path = None;
+    if advanced.text_task_save_as_file {
+        let folder = task_helpers::get_screenshots_folder(&state.paths, &state.config, &task, &TaskMetadata::default());
+        let path = match task_helpers::handle_exists_file(folder.join(&file_name), task.image().file_exist_action) {
+            ExistingFile::Use(p) => Some(p),
+            ExistingFile::Ask(p) => Some(task_helpers::unique_file_path(&p)),
+            ExistingFile::Cancel => None,
+        };
+        if let Some(path) = path {
+            let saved = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, text.as_bytes()));
+            match saved {
+                Ok(()) => {
+                    log::info!("Text saved to file: {}", path.display());
+                    file_path = Some(path);
+                }
+                Err(e) => log::error!("saving the text failed: {e}"),
+            }
+        }
+    }
+    let id = add_task(file_name, file_path, DataKind::Text, None, cx);
+    crate::upload::start(id, Payload::Data(DataKind::Text, Arc::from(text.into_bytes())), task, TaskMetadata::default(), cx);
+}
+
+fn html_encode(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+/// `WorkerTask.CreateURLShortenerTask`.
+pub fn shorten_url(url: String, task: TaskSettings, cx: &mut App) {
+    if url.is_empty() {
+        return;
+    }
+    let destinations = crate::upload::destinations(&task);
+    let name = sharex_l10n::tr(sharex_l10n::main::UploadTask_CreateURLShortenerTask_Shorten_URL___0__).replace("{0}", &sharex_uploaders::shortener_name(&destinations));
+    let id = add_task(name, None, DataKind::File, None, cx);
+    crate::upload::start(id, Payload::ShortenUrl(url), task, TaskMetadata::default(), cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urls() {
+        assert!(is_url("https://example.com/a"));
+        assert!(is_url(" http://x.io "));
+        assert!(!is_url("https://a b"));
+        assert!(!is_url("example.com"));
+    }
+
+    #[test]
+    fn data_types() {
+        let task = TaskSettings::default();
+        assert_eq!(find_data_type(Path::new("a.PNG"), &task), DataKind::Image);
+        assert_eq!(find_data_type(Path::new("a.txt"), &task), DataKind::Text);
+        assert_eq!(find_data_type(Path::new("a.zip"), &task), DataKind::File);
+    }
+}

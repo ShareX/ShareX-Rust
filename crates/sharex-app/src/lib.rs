@@ -13,6 +13,7 @@ pub mod state;
 pub mod task_settings;
 pub mod tasks;
 pub mod upload;
+pub mod upload_jobs;
 pub mod tray;
 pub(crate) mod tray_menu;
 
@@ -28,6 +29,8 @@ pub struct StartOptions {
     pub silent: bool,
     /// A job to run right away (`-RectangleRegion`, `-PrintScreen`, ...).
     pub job: Option<sharex_core::HotkeyType>,
+    /// Files and folders to upload (arguments that are not options).
+    pub files: Vec<std::path::PathBuf>,
 }
 
 impl StartOptions {
@@ -39,6 +42,8 @@ impl StartOptions {
                 o.silent = true;
             } else if let Some(job) = sharex_core::HotkeyType::from_name(name).filter(|j| *j != sharex_core::HotkeyType::None) {
                 o.job = Some(job);
+            } else if !a.starts_with('-') && std::path::Path::new(a).exists() {
+                o.files.push(std::path::PathBuf::from(a));
             }
         }
         o
@@ -69,6 +74,10 @@ pub fn run(options: StartOptions, cx: &mut App) {
     }
     if let Some(job) = options.job {
         jobs::execute_job(job, None, cx);
+    }
+    if !options.files.is_empty() {
+        let task = AppState::get(cx).default_task_settings();
+        upload_jobs::upload_files(options.files, task, cx);
     }
 }
 

@@ -74,11 +74,23 @@ pub fn parse_upload_info(pattern: &str, item: &TaskItem, result: &UploadResult, 
 }
 
 /// Uploads the data of a task and finishes it (`DoUploadJob`).
-pub fn start(item_id: u64, kind: DataKind, data: Arc<[u8]>, task: TaskSettings, metadata: TaskMetadata, cx: &mut App) {
+/// What a task sends.
+pub enum Payload {
+    Data(DataKind, Arc<[u8]>),
+    /// A URL to shorten (`TaskJob.ShortenURL`).
+    ShortenUrl(String),
+}
+
+pub fn start(item_id: u64, payload: Payload, task: TaskSettings, metadata: TaskMetadata, cx: &mut App) {
+    let kind = match &payload {
+        Payload::Data(k, _) => *k,
+        Payload::ShortenUrl(_) => DataKind::File,
+    };
+    let shorten_only = matches!(payload, Payload::ShortenUrl(_));
     let state = AppState::get(cx);
     let destinations = destinations(&task);
     let config = config_for(&task, &state.uploaders);
-    let host = sharex_uploaders::host_name(&destinations, kind);
+    let host = if shorten_only { sharex_uploaders::shortener_name(&destinations) } else { sharex_uploaders::host_name(&destinations, kind) };
     let progress: Arc<Mutex<Option<Progress>>> = Arc::new(Mutex::new(None));
     let cancel = Arc::new(AtomicBool::new(false));
     let job = Job {
@@ -104,9 +116,12 @@ pub fn start(item_id: u64, kind: DataKind, data: Arc<[u8]>, task: TaskSettings, 
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(sharex_uploaders::NoInteraction);
     let work = cx.background_executor().spawn(async move {
         let started = std::time::Instant::now();
-        let mut result = sharex_uploaders::upload(&job, &config, &destinations, kind, data, &file_name, &interaction);
+        let mut result = match payload {
+            Payload::Data(kind, data) => sharex_uploaders::upload(&job, &config, &destinations, kind, data, &file_name, &interaction),
+            Payload::ShortenUrl(url) => sharex_uploaders::UploadResult { url, ..Default::default() },
+        };
         let elapsed = started.elapsed().as_millis();
-        if !job.is_cancelled() && !result.url.is_empty() {
+        if !job.is_cancelled() && !result.url.is_empty() && !shorten_only {
             if upload_settings.url_regex_replace {
                 if let Ok(re) = fancy_regex::Regex::new(&upload_settings.url_regex_replace_pattern) {
                     result.url = re.replace_all(&result.url, upload_settings.url_regex_replace_replacement.as_str()).into_owned();
@@ -121,6 +136,11 @@ pub fn start(item_id: u64, kind: DataKind, data: Arc<[u8]>, task: TaskSettings, 
                 result.shortened_url = short.shortened_url;
                 result.errors.extend(short.errors);
             }
+        }
+        if shorten_only && !job.is_cancelled() {
+            let short = sharex_uploaders::shorten_url(&job, &config, &destinations, &result.url, &interaction);
+            result.shortened_url = short.shortened_url;
+            result.errors.extend(short.errors);
         }
         (result, elapsed, job.is_cancelled())
     });
@@ -218,4 +238,13 @@ fn finish(
         crate::main_window::show_message(&result.errors.first().cloned().unwrap_or_default(), cx);
     }
     crate::main_window::refresh(cx);
+}
+
+/// `TaskManager.StopAllTasks`: stops the running uploads.
+pub fn stop_all(cx: &mut App) {
+    for t in &AppState::get(cx).tasks {
+        if let Some(c) = &t.upload_cancel {
+            c.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 }

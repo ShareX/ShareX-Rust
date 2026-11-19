@@ -179,9 +179,9 @@ fn delay_menu(cx: &App) -> Vec<FlyoutEntry> {
 
 fn upload_menu(_: &App) -> Vec<FlyoutEntry> {
     vec![
-        FlyoutEntry::item(tr(m::MainMenuBuilder_UploadFile), i::FILE_UPLOAD, not_ported("Upload file")),
-        FlyoutEntry::item(tr(m::MainMenuBuilder_UploadFolder), i::FOLDER_UPLOAD, not_ported("Upload folder")),
-        FlyoutEntry::item(tr(m::MainMenuBuilder_UploadClipboard), i::UPLOAD_CLIPBOARD, not_ported("Upload from clipboard")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_UploadFile), i::FILE_UPLOAD, job(HotkeyType::FileUpload)),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_UploadFolder), i::FOLDER_UPLOAD, job(HotkeyType::FolderUpload)),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_UploadClipboard), i::UPLOAD_CLIPBOARD, job(HotkeyType::ClipboardUploadWithContentViewer)),
         FlyoutEntry::item(tr(m::MainMenuBuilder_UploadText), i::FILE_TEXT, not_ported("Upload text")),
         FlyoutEntry::item(tr(m::MainMenuBuilder_UploadUrl), i::LINK, not_ported("Upload from URL")),
         FlyoutEntry::item(tr(m::MainMenuBuilder_DragAndDropUpload), i::DRAG_DROP_UPLOAD, not_ported("Drag and drop upload")),

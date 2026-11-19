@@ -186,7 +186,7 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
     let save_dialog = jobs.contains(AfterCaptureTasks::SaveImageToFileWithDialog).then(|| encoded.map(|e| e.bytes)).flatten();
     AppState::get_mut(cx).tasks.push(item.clone());
     match upload_data {
-        Some(data) => crate::upload::start(id, sharex_uploaders::DataKind::Image, data, task.clone(), metadata.clone(), cx),
+        Some(data) => crate::upload::start(id, crate::upload::Payload::Data(sharex_uploaders::DataKind::Image, data), task.clone(), metadata.clone(), cx),
         None => {
             add_to_history(&item, "Image", "", &metadata, cx);
             crate::main_window::refresh(cx);
