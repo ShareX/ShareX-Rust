@@ -1,0 +1,24 @@
+name: Linux desktop report
+description: Something works or fails on a particular Linux desktop, session or distribution
+labels: ["linux:needs-testing"]
+body:
+  - type: textarea
+    id: diagnose
+    attributes:
+      label: Output of `sharex --diagnose`
+      description: Paste it as it is. It lists the session, compositor, sandbox, distribution and the backend chosen for each feature. The issue is labelled from it.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: profile
+    attributes:
+      label: Optional, for a new desktop test fixture
+      description: The output of `sharex --diagnose --export-profile` (no paths or ids are included).
+      render: json

@@ -90,6 +90,14 @@ confirms. Say in the PR what you ran and what you did not.
 
 - **Issues** are the work list. Labels: `area:<crate or topic>`, `platform:windows|macos|x11|wayland`, `spec-gap`,
   `blocked`, `like-for-like` (needed for the first release) and `later`.
+- **Linux desktops are tracked by label, not by code.** `compositor:<name>` (gnome, kde, sway, hyprland, river, labwc,
+  wayfire, niri, cosmic, wlroots, xfce, cinnamon, mate, lxqt, i3, other), `session:wayland|x11`, `distro:<name>`,
+  `sandbox:flatpak|snap|appimage`, `portal`, and `linux:needs-testing` / `linux:tested`. Pull requests get them from the
+  files they change (`.github/labeler.yml`); issues get them from the `sharex --diagnose` output in the Linux desktop
+  report form (`.github/workflows/labels.yml`). Code for one desktop goes in a `src/sys/linux/` module named after a
+  protocol or interface, never after a distribution (R003 §3.2). A distribution matters only through the compositor,
+  portal and package it ships, so `distro:` labels sort reports and tests and never choose code. A desktop is `tested`
+  when someone ran it there and added its profile to `crates/sharex-session/tests/profiles/`.
 - **`docs/rust/STATUS.md`** is the one-screen board: per area, the owner, the state and the next step. Each of you edits
   only your own rows, in the PR that changes the state.
 - **Decisions** go in the planning repo's decision log, by the lead, and the PR or issue links to the entry.
