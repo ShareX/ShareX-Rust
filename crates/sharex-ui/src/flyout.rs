@@ -176,17 +176,25 @@ pub struct FlyoutMenu {
     id: SharedString,
     /// The standard `ContextMenu` item style (padding 12,8, accent hover) instead of `compact-menu-item`.
     full: bool,
+    /// Leaves out the check mark column when no item of this menu has a check mark.
+    trim_toggle: bool,
 }
 
 impl FlyoutMenu {
     pub fn new(id: impl Into<SharedString>, source: impl Fn(&App) -> Vec<FlyoutEntry> + 'static, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { source: Rc::new(source), open_child: None, hosted_open: None, host: None, on_close: Rc::new(on_close), id: id.into(), full: false }
+        Self { source: Rc::new(source), open_child: None, hosted_open: None, host: None, on_close: Rc::new(on_close), id: id.into(), full: false, trim_toggle: false }
     }
 
     /// A menu in the standard `ContextMenu` style: 34px items with padding 12,8 and the accent gradient on hover,
     /// the toggle column only when an item has a toggle.
     pub fn context(id: impl Into<SharedString>, source: impl Fn(&App) -> Vec<FlyoutEntry> + 'static, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         Self { full: true, ..Self::new(id, source, on_close) }
+    }
+
+    /// Leaves out the check mark column in menus without check marks.
+    pub fn trim_toggle_column(mut self) -> Self {
+        self.trim_toggle = true;
+        self
     }
 
     /// Opens submenus through `host` instead of inside this menu's window.
@@ -202,7 +210,7 @@ impl FlyoutMenu {
             }
             self.hosted_open = Some(index);
             let entries = (self.source)(cx);
-            let request = SubmenuRequest { builder, row_top: row_top(&entries, index, self.full), menu_width: f32::from(measure(&entries, self.full, cx).width) };
+            let request = SubmenuRequest { builder, row_top: row_top(&entries, index, self.full), menu_width: f32::from(measure(&entries, self.full, self.trim_toggle, cx).width) };
             host(Some(request), window, cx);
             cx.notify();
             return;
@@ -213,7 +221,8 @@ impl FlyoutMenu {
         let on_close = self.on_close.clone();
         let id = SharedString::from(format!("{}-{index}", self.id));
         let full = self.full;
-        let child = cx.new(|_| FlyoutMenu { source: builder.clone(), open_child: None, hosted_open: None, host: None, on_close, id, full });
+        let trim_toggle = self.trim_toggle;
+        let child = cx.new(|_| FlyoutMenu { source: builder.clone(), open_child: None, hosted_open: None, host: None, on_close, id, full, trim_toggle });
         self.open_child = Some((index, child));
         cx.notify();
     }
@@ -309,7 +318,7 @@ impl Render for FlyoutMenu {
                         .when(is_open && full, |d| d.bg(accent_bg).text_color(accent_fg))
                         .when(item.enabled && !full, |d| d.hover(move |s| s.bg(hover)))
                         .when(item.enabled && full, |d| d.hover(move |s| s.bg(accent_bg).text_color(accent_fg)))
-                        .when(!full || any_toggles, |d| {
+                        .when((!full && !self.trim_toggle) || any_toggles, |d| {
                             d.child(div().w(px(16.0)).mr(px(12.0)).flex().justify_center().children(checked.then(|| icon(sharex_icons::app::CHECK, 16.0, accent))))
                         })
                         .child(div().w(px(16.0)).mr(px(12.0)).flex().justify_center().child(icon_el))
@@ -421,7 +430,7 @@ pub fn row_top(entries: &[FlyoutEntry], index: usize, full: bool) -> f32 {
 }
 
 /// The size a menu takes, measured with the theme's font: the widest item and the height of all rows.
-pub fn measure(entries: &[FlyoutEntry], full: bool, cx: &App) -> gpui::Size<gpui::Pixels> {
+pub fn measure(entries: &[FlyoutEntry], full: bool, trim_toggle: bool, cx: &App) -> gpui::Size<gpui::Pixels> {
     let theme = Theme::get(cx);
     let text = cx.text_system();
     let width_of = |s: &str, size: f32, weight: FontWeight| -> f32 {
@@ -444,7 +453,7 @@ pub fn measure(entries: &[FlyoutEntry], full: bool, cx: &App) -> gpui::Size<gpui
         })
         .fold(0.0f32, f32::max);
     let padding = if full { 12.0 } else { 7.0 };
-    let toggle = if !full || any_toggles { 28.0 } else { 0.0 };
+    let toggle = if (!full && !trim_toggle) || any_toggles { 28.0 } else { 0.0 };
     let chevron = if any_children { (if full { 12.0 } else { 24.0 }) + 8.0 } else { 0.0 };
     let width = 2.0 + 12.0 + padding * 2.0 + toggle + 28.0 + content + 24.0 + chevron + 2.0;
     let height = 2.0 + 4.0 + 8.0 + entries.iter().map(|e| entry_height(e, full)).sum::<f32>();

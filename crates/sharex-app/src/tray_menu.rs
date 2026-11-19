@@ -75,7 +75,7 @@ fn display_at(p: Point<Pixels>, cx: &App) -> Option<(gpui::DisplayId, Bounds<Pix
 /// Opens one menu level with its menu's top-left corner at `origin`, moved to stay on the display.
 fn open_level(level: usize, builder: Builder, origin: Point<Pixels>, flip_above: Option<Pixels>, cx: &mut App) {
     let entries = builder(cx);
-    let menu_size = measure(&entries, false, cx);
+    let menu_size = measure(&entries, false, true, cx);
     let Some((display_id, area)) = display_at(origin, cx) else { return };
     let mut x = origin.x;
     let mut y = origin.y;
@@ -117,7 +117,7 @@ fn open_level(level: usize, builder: Builder, origin: Point<Pixels>, flip_above:
                 cx.defer(move |cx| open_submenu(level + 1, builder, origin, width, cx));
             }
         });
-        let menu = cx.new(|_| FlyoutMenu::new(format!("tray-menu-{level}"), move |cx| builder(cx), |_, cx| close_all(cx)).with_submenu_host(host));
+        let menu = cx.new(|_| FlyoutMenu::new(format!("tray-menu-{level}"), move |cx| builder(cx), |_, cx| close_all(cx)).with_submenu_host(host).trim_toggle_column());
         let view = cx.new(|cx| {
             let activation = cx.observe_window_activation(window, |_, window, cx| {
                 if !window.is_window_active() {
@@ -147,7 +147,7 @@ fn open_submenu(level: usize, builder: Builder, origin: Point<Pixels>, parent_wi
     if cx.default_global::<TrayMenus>().0.len() < level {
         return;
     }
-    let width = measure(&builder(cx), false, cx).width;
+    let width = measure(&builder(cx), false, true, cx).width;
     let mut origin = origin;
     if let Some((_, area)) = display_at(origin, cx) {
         if origin.x + width > area.origin.x + area.size.width {
