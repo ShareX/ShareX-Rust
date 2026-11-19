@@ -55,8 +55,9 @@ pub fn set_topmost(window: &mut Window, topmost: bool) {
 }
 
 /// Makes a window a plain popup without any frame (GPUI's popups are overlapped windows, which Windows gives a
-/// border), without Windows 11's border, rounded corners and shadow, and brings it to the front.
-pub fn make_menu_popup(window: &mut Window, activate: bool) {
+/// border), without Windows 11's border, rounded corners and shadow, and brings it to the front. `rect` (desktop
+/// pixels: x, y, width, height) places it exactly; otherwise it stays where its visible frame was.
+pub fn make_menu_popup(window: &mut Window, activate: bool, rect: Option<(i32, i32, i32, i32)>) {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::Graphics::Dwm::{
@@ -81,7 +82,9 @@ pub fn make_menu_popup(window: &mut Window, activate: bool) {
                 std::mem::size_of::<windows_sys::Win32::Foundation::RECT>() as u32,
             ) == 0;
             SetWindowLongPtrW(h, GWL_STYLE, (WS_POPUP | WS_VISIBLE) as isize);
-            if have {
+            if let Some((x, y, w, hgt)) = rect {
+                SetWindowPos(h, HWND_TOPMOST, x, y, w, hgt, SWP_FRAMECHANGED | SWP_NOACTIVATE);
+            } else if have {
                 SetWindowPos(h, HWND_TOPMOST, visible.left, visible.top, visible.right - visible.left, visible.bottom - visible.top, SWP_FRAMECHANGED | SWP_NOACTIVATE);
             } else {
                 SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE);
@@ -95,7 +98,7 @@ pub fn make_menu_popup(window: &mut Window, activate: bool) {
         }
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = (window, activate);
+    let _ = (window, activate, rect);
 }
 
 /// Whether a mouse button is down right now (Windows), for closing menus on a click anywhere.
