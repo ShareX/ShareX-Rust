@@ -1477,13 +1477,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "devtools"
-version = "0.1.0"
-dependencies = [
- "image",
-]
-
-[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5447,6 +5440,14 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps 6.2.2",
+]
+
+[[package]]
+name = "parity"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "image",
 ]
 
 [[package]]
