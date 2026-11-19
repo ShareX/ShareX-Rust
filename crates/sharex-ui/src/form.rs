@@ -163,3 +163,34 @@ pub fn hint(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
 pub fn palette(cx: &App) -> Palette {
     Theme::get(cx).palette.clone()
 }
+
+/// A `ToggleSwitch` (Fluent) with its header above: a 40x20 pill (1px border when off, the accent when on) with
+/// a 10px knob, in a 32px tall row.
+pub fn toggle_switch(
+    id: impl Into<ElementId>,
+    header: impl Into<SharedString>,
+    on: bool,
+    p: &Palette,
+    on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let pill = div()
+        .w(px(40.0))
+        .h(px(20.0))
+        .rounded(px(10.0))
+        .flex()
+        .items_center()
+        .px(px(4.0))
+        .when(on, |d| d.bg(accent_gradient(p)).justify_end())
+        .when(!on, |d| d.border_1().border_color(hsla(p.text_secondary)).bg(hsla(p.control_background)))
+        .child(div().size(px(10.0)).rounded_full().bg(hsla(if on { p.accent_foreground } else { p.text })));
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(hsla(p.text))
+        .child(div().mb(px(4.0)).child(header.into()))
+        .child(div().h(px(32.0)).flex().items_center().child(pill))
+        .cursor_pointer()
+        .on_click(move |_, w, cx| on_toggle(!on, w, cx))
+}

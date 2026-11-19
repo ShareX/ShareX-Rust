@@ -28,6 +28,7 @@ pub fn execute_job(job: HotkeyType, task: Option<TaskSettings>, cx: &mut App) {
         HotkeyType::CustomRegion => capture(CaptureKind::CustomRegion, task, cx),
         HotkeyType::LastRegion => capture(CaptureKind::LastRegion, task, cx),
         HotkeyType::ImageEditor => open_image_editor(cx),
+        HotkeyType::OpenHistory => crate::history::open_history(cx),
         HotkeyType::OpenMainWindow => crate::main_window::activate(cx),
         HotkeyType::OpenScreenshotsFolder => {
             let folder = AppState::get(cx).screenshots_folder();
@@ -179,18 +180,23 @@ pub fn open_image_editor(cx: &mut App) {
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await {
             if let Some(path) = paths.into_iter().next() {
-                let _ = cx.update(|cx| match sharex_imaging::load_image(&path) {
-                    Ok(image) => {
-                        let options = AppState::get(cx).config.default_task_settings.image_editor_options();
-                        let config = sharex_editor::EditorConfig::default();
-                        if let Err(e) = sharex_editor::open_editor_window(image, Some(path), options, config, cx) {
-                            log::error!("{e:#}");
-                        }
-                    }
-                    Err(e) => log::error!("{e:#}"),
-                });
+                let _ = cx.update(|cx| annotate_image_from_file(&path, cx));
             }
         }
     })
     .detach();
+}
+
+/// `TaskHelpers.AnnotateImageFromFile`: opens an image file in the editor.
+pub fn annotate_image_from_file(path: &std::path::Path, cx: &mut App) {
+    match sharex_imaging::load_image(path) {
+        Ok(image) => {
+            let options = AppState::get(cx).config.default_task_settings.image_editor_options();
+            let config = sharex_editor::EditorConfig::default();
+            if let Err(e) = sharex_editor::open_editor_window(image, Some(path.to_path_buf()), options, config, cx) {
+                log::error!("{e:#}");
+            }
+        }
+        Err(e) => log::error!("{e:#}"),
+    }
 }

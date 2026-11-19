@@ -6895,6 +6895,7 @@ dependencies = [
  "sharex-core",
  "sharex-editor",
  "sharex-history",
+ "sharex-history-ui",
  "sharex-icons",
  "sharex-imaging",
  "sharex-l10n",
@@ -6920,15 +6921,18 @@ name = "sharex-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arboard",
  "chrono",
  "dirs 6.0.0",
  "fastrand",
+ "image",
  "log",
  "serde",
  "serde_json",
  "sharex-annotate",
  "sharex-l10n",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6957,8 +6961,27 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "image",
  "rusqlite",
  "serde_json",
+ "sharex-l10n",
+]
+
+[[package]]
+name = "sharex-history-ui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "gpui-kit",
+ "image",
+ "log",
+ "sharex-core",
+ "sharex-history",
+ "sharex-icons",
+ "sharex-l10n",
+ "sharex-theme",
+ "sharex-ui",
 ]
 
 [[package]]

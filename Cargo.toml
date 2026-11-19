@@ -26,6 +26,7 @@ sharex-region = { path = "crates/sharex-region" }
 sharex-core = { path = "crates/sharex-core" }
 sharex-app = { path = "crates/sharex-app" }
 sharex-history = { path = "crates/sharex-history" }
+sharex-history-ui = { path = "crates/sharex-history-ui" }
 
 # Imaging.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico", "tiff"] }

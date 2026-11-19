@@ -3,11 +3,13 @@
 //! to the temp file, the backup and the latest weekly backup.
 
 pub mod application;
+pub mod history;
 pub mod hotkeys;
 pub mod task;
 
 pub use application::{ApplicationConfig, ThemeOptions};
 pub use hotkeys::{HotkeySettings, HotkeysConfig};
+pub use history::{HistoryColumnSettings, HistorySettings, ImageHistorySettings, WindowState};
 pub use task::*;
 
 use anyhow::Context;

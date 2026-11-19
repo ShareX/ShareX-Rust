@@ -14,6 +14,7 @@ sharex-editor.workspace = true
 sharex-icons.workspace = true
 sharex-imaging.workspace = true
 sharex-history.workspace = true
+sharex-history-ui.workspace = true
 sharex-l10n.workspace = true
 sharex-region.workspace = true
 sharex-theme.workspace = true

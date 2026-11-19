@@ -34,48 +34,8 @@ fn image_format(f: ImageFormat) -> image::ImageFormat {
     }
 }
 
-/// Copies an image to the clipboard (`ClipboardHelpers.CopyImage`).
-pub fn copy_image(image: &image::RgbaImage) -> anyhow::Result<()> {
-    let mut c = arboard::Clipboard::new()?;
-    c.set_image(arboard::ImageData { width: image.width() as usize, height: image.height() as usize, bytes: image.as_raw().into() })?;
-    Ok(())
-}
-
-pub fn copy_text(text: &str) -> anyhow::Result<()> {
-    arboard::Clipboard::new()?.set_text(text.to_string())?;
-    Ok(())
-}
-
-pub fn copy_file(path: &Path) -> anyhow::Result<()> {
-    arboard::Clipboard::new()?.set().file_list(&[path])?;
-    Ok(())
-}
-
-/// Opens the folder of `path` with the file selected (`FileHelpers.OpenFolderWithFile`).
-pub fn show_in_explorer(path: &Path) {
-    #[cfg(target_os = "windows")]
-    let result = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
-    #[cfg(target_os = "macos")]
-    let result = std::process::Command::new("open").arg("-R").arg(path).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let result = std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn();
-    if let Err(e) = result {
-        log::error!("cannot show {}: {e}", path.display());
-    }
-}
-
-/// Opens a file or folder with its default application (`FileHelpers.OpenFile`/`OpenFolder`).
-pub fn open_path(path: &Path) {
-    #[cfg(target_os = "windows")]
-    let result = std::process::Command::new("explorer").arg(path).spawn();
-    #[cfg(target_os = "macos")]
-    let result = std::process::Command::new("open").arg(path).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let result = std::process::Command::new("xdg-open").arg(path).spawn();
-    if let Err(e) = result {
-        log::error!("cannot open {}: {e}", path.display());
-    }
-}
+pub use sharex_core::clipboard::{copy_file, copy_image, copy_text};
+pub use sharex_core::shell::{open_path, show_in_explorer};
 
 /// Runs the after capture tasks for a captured image (`WorkerTask.DoAfterCaptureJobs` and `DoFileJobs`).
 pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {

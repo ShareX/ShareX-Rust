@@ -2,6 +2,7 @@
 //! tasks.
 
 pub mod app_settings;
+pub mod history;
 pub mod hotkey_settings;
 pub mod hotkeys;
 pub mod jobs;
@@ -57,6 +58,8 @@ pub fn run(options: StartOptions, cx: &mut App) {
 
     hotkeys::init(cx);
     tray::init(cx);
+    // ShareX keeps running in the tray when its windows close; `exit` quits.
+    cx.set_quit_mode(gpui::QuitMode::Explicit);
     // Without a tray icon a silent start would leave no way to reach ShareX.
     if !silent || !tray::is_active(cx) {
         if let Err(e) = main_window::open(cx) {

@@ -10,3 +10,7 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 chrono.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+sharex-l10n.workspace = true
+
+[dev-dependencies]
+image.workspace = true

@@ -63,7 +63,7 @@ pub fn navigation(cx: &App) -> Vec<NavSection> {
         v.push(command(tr(m::MainMenuBuilder_CustomUploaderSettings), i::CUSTOM_UPLOADER_SETTINGS, not_ported("Custom uploader settings")));
     }
     v.push(command(tr(m::MainMenuBuilder_ScreenshotsFolder), i::SCREENSHOTS_FOLDER, job(HotkeyType::OpenScreenshotsFolder)));
-    v.push(command(tr(m::MainMenuBuilder_History), i::HISTORY, not_ported("History")));
+    v.push(command(tr(m::MainMenuBuilder_History), i::HISTORY, job(HotkeyType::OpenHistory)));
     v.push(command(tr(m::MainMenuBuilder_ImageHistory), i::IMAGE_HISTORY, not_ported("Image history")));
     v.push(command(tr(m::MainMenuBuilder_Stats), i::BAR_CHART, not_ported("Stats")));
     v.push(menu(tr(m::MainMenuBuilder_Debug), i::BUG, debug_menu));
@@ -74,17 +74,7 @@ pub fn navigation(cx: &App) -> Vec<NavSection> {
     v
 }
 
-pub fn open_url(url: &str) {
-    #[cfg(target_os = "windows")]
-    let r = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
-    #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open").arg(url).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let r = std::process::Command::new("xdg-open").arg(url).spawn();
-    if let Err(e) = r {
-        log::error!("cannot open {url}: {e}");
-    }
-}
+pub use sharex_core::shell::open_url;
 
 fn capture(kind: CaptureKind) -> impl Fn(&mut App) + 'static {
     move |cx| {
@@ -513,7 +503,7 @@ pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
     }
     v.push(FlyoutEntry::Separator);
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ScreenshotsFolder), i::SCREENSHOTS_FOLDER, job(HotkeyType::OpenScreenshotsFolder)));
-    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_History), i::HISTORY, not_ported("History")));
+    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_History), i::HISTORY, job(HotkeyType::OpenHistory)));
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ImageHistory), i::IMAGE_HISTORY, not_ported("Image history")));
     v.push(FlyoutEntry::Separator);
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_RestartAsAdministrator), i::RESTART_AS_ADMIN, not_ported("Restart as administrator")));

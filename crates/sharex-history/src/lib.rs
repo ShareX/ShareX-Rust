@@ -7,6 +7,11 @@ use rusqlite::{params, Connection};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+pub mod filter;
+pub mod stats;
+
+pub use filter::{HistoryFilter, Wildcard};
+
 /// One history entry (`HistoryItem`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HistoryItem {

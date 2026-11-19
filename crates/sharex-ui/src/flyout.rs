@@ -161,11 +161,19 @@ pub struct FlyoutMenu {
     open_child: Option<(usize, Entity<FlyoutMenu>)>,
     on_close: CloseAction,
     id: SharedString,
+    /// The standard `ContextMenu` item style (padding 12,8, accent hover) instead of `compact-menu-item`.
+    full: bool,
 }
 
 impl FlyoutMenu {
     pub fn new(id: impl Into<SharedString>, source: impl Fn(&App) -> Vec<FlyoutEntry> + 'static, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { source: Rc::new(source), open_child: None, on_close: Rc::new(on_close), id: id.into() }
+        Self { source: Rc::new(source), open_child: None, on_close: Rc::new(on_close), id: id.into(), full: false }
+    }
+
+    /// A menu in the standard `ContextMenu` style: 34px items with padding 12,8 and the accent gradient on hover,
+    /// the toggle column only when an item has a toggle.
+    pub fn context(id: impl Into<SharedString>, source: impl Fn(&App) -> Vec<FlyoutEntry> + 'static, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        Self { full: true, ..Self::new(id, source, on_close) }
     }
 
     fn open_submenu(&mut self, index: usize, builder: Builder, cx: &mut Context<Self>) {
@@ -174,7 +182,8 @@ impl FlyoutMenu {
         }
         let on_close = self.on_close.clone();
         let id = SharedString::from(format!("{}-{index}", self.id));
-        let child = cx.new(|_| FlyoutMenu { source: builder.clone(), open_child: None, on_close, id });
+        let full = self.full;
+        let child = cx.new(|_| FlyoutMenu { source: builder.clone(), open_child: None, on_close, id, full });
         self.open_child = Some((index, child));
         cx.notify();
     }
@@ -195,14 +204,17 @@ impl Render for FlyoutMenu {
         let entries = (self.source)(cx);
         let any_children = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.children.is_some()));
         let open_index = self.open_child.as_ref().map(|(i, _)| *i);
+        let full = self.full;
+        let any_toggles = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle != Toggle::None));
 
         let mut list = div().flex().flex_col().py(px(4.0));
         for (index, entry) in entries.into_iter().enumerate() {
             let row: AnyElement = match entry {
+                FlyoutEntry::Separator if full => div().mb(px(1.0)).h(px(1.0)).bg(hsla(p.separator)).into_any_element(),
                 FlyoutEntry::Separator => div().mx(px(6.0)).my(px(2.0)).h(px(1.0)).bg(hsla(p.separator)).into_any_element(),
                 FlyoutEntry::Item(item) => {
                     let fg = if item.enabled { p.text } else { disabled_foreground(&p) };
-                    let accent = if item.enabled { p.accent_icon } else { disabled_foreground(&p) };
+                    let accent = if !item.enabled { disabled_foreground(&p) } else if full { p.text } else { p.accent_icon };
                     let checked = item.toggle.checked();
                     let is_open = open_index == Some(index);
                     let mut label = div().flex_1().flex().items_center().whitespace_nowrap();
@@ -228,7 +240,14 @@ impl Render for FlyoutMenu {
                                 .child(b.clone()),
                         );
                     }
+                    let group = SharedString::from(format!("{}-item-{index}", self.id));
                     let icon_el: AnyElement = match &item.icon {
+                        // In the full style the hovered item's icon takes the accent foreground.
+                        EntryIcon::Key(k) if full => div()
+                            .relative()
+                            .child(icon(k, 14.0, accent))
+                            .child(div().absolute().inset_0().invisible().group_hover(group.clone(), |s| s.visible()).when(is_open, |d| d.visible()).child(icon(k, 14.0, p.accent_foreground)))
+                            .into_any_element(),
                         EntryIcon::Key(k) => icon(k, 16.0, accent).into_any_element(),
                         EntryIcon::Image(img) => gpui::img(gpui::ImageSource::Render(img.clone())).size(px(16.0)).into_any_element(),
                         EntryIcon::None => div().into_any_element(),
@@ -236,25 +255,33 @@ impl Render for FlyoutMenu {
                     let hover = hsla(p.control_background_hover);
                     let has_children = item.children.clone();
                     let entity = cx.entity();
+                    let accent_bg = crate::accent_gradient(&p);
+                    let accent_fg = hsla(p.accent_foreground);
                     let mut row = div()
                         .id(index)
-                        .h(px(ITEM_HEIGHT))
-                        .px(px(7.0))
+                        .group(group)
+                        .h(px(if full { 34.0 } else { ITEM_HEIGHT }))
+                        .px(px(if full { 12.0 } else { 7.0 }))
                         .py(px(2.0))
                         .rounded(px(4.0))
                         .flex()
                         .items_center()
                         .text_color(hsla(fg))
+                        .when(full, |d| d.font_weight(FontWeight::NORMAL))
                         .when(item.bold_when_checked && checked, |d| d.font_weight(FontWeight::BOLD))
-                        .when(is_open, |d| d.bg(hover))
-                        .when(item.enabled, |d| d.hover(move |s| s.bg(hover)))
-                        .child(div().w(px(16.0)).mr(px(12.0)).flex().justify_center().children(checked.then(|| icon(sharex_icons::app::CHECK, 16.0, accent))))
+                        .when(is_open && !full, |d| d.bg(hover))
+                        .when(is_open && full, |d| d.bg(accent_bg).text_color(accent_fg))
+                        .when(item.enabled && !full, |d| d.hover(move |s| s.bg(hover)))
+                        .when(item.enabled && full, |d| d.hover(move |s| s.bg(accent_bg).text_color(accent_fg)))
+                        .when(!full || any_toggles, |d| {
+                            d.child(div().w(px(16.0)).mr(px(12.0)).flex().justify_center().children(checked.then(|| icon(sharex_icons::app::CHECK, 16.0, accent))))
+                        })
                         .child(div().w(px(16.0)).mr(px(12.0)).flex().justify_center().child(icon_el))
                         .child(label)
                         // The input gesture TextBlock keeps its 24px margin even when empty.
-                        .child(div().ml(px(24.0)).text_color(hsla(p.text_secondary)).children(item.gesture.clone()))
+                        .child(div().ml(px(24.0)).text_color(hsla(p.text_secondary)).when(full, |d| d.font_weight(FontWeight::SEMIBOLD)).children(item.gesture.clone()))
                         .when(any_children, |d| {
-                            d.child(div().ml(px(24.0)).w(px(8.0)).flex().justify_center().children(item.children.is_some().then(|| {
+                            d.child(div().ml(px(if full { 12.0 } else { 24.0 })).w(px(8.0)).flex().justify_center().children(item.children.is_some().then(|| {
                                 icon(sharex_icons::app::CHEVRON_RIGHT, 16.0, fg)
                             })))
                         });

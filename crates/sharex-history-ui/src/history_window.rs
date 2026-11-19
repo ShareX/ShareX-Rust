@@ -1,0 +1,1396 @@
+//! The History window (`HistoryWindow.axaml`): a toolbar (search, Advanced, Favorites, Stats, Import, Settings),
+//! the item list with configurable columns, and the preview pane (with the advanced filters above it).
+
+use crate::columns::{ColumnLayout, HistoryColumn, MIN_COLUMN_WIDTH};
+use crate::dialogs::Modal;
+use crate::widgets::{by_value, checkered, combo, empty_state, text_box, toolbar_button};
+use crate::{file_exists, is_image, HistoryServices};
+use chrono::{Datelike, Local, NaiveDate};
+use gpui::component::input::{InputEvent, InputState};
+use gpui::component::scroll::Scrollbar;
+use gpui::{
+    div, prelude::FluentBuilder, px, uniform_list, AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle,
+    Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement, Pixels, Point, Render, RenderImage, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription,
+    Task, UniformListScrollHandle, Window,
+};
+use sharex_core::settings::HistorySettings;
+use sharex_history::{History, HistoryFilter, HistoryItem};
+use sharex_icons::app as i;
+use sharex_l10n::{history as s, tr};
+use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu, Toggle};
+use sharex_ui::{accent_gradient, hsla, icon, Theme};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+const ROW_HEIGHT: f32 = 34.0;
+/// The window's content margin (`Margin="10,0,10,10"`) and the gap between the list and the preview.
+const MARGIN: f32 = 10.0;
+const MIN_LIST_WIDTH: f32 = 300.0;
+const MIN_PREVIEW_WIDTH: f32 = 200.0;
+
+pub(crate) struct Advanced {
+    pub filename: Entity<InputState>,
+    pub url: Entity<InputState>,
+    pub filter_type: bool,
+    pub kind: Option<String>,
+    pub filter_host: bool,
+    pub host: Entity<InputState>,
+    pub filter_date: bool,
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DatePart {
+    Year,
+    Month,
+    Day,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Popup {
+    Type,
+    Host,
+    Date { to: bool, part: DatePart },
+    Search,
+}
+
+enum Drag {
+    Column { column: HistoryColumn, start_x: f32, start_width: f32 },
+    Splitter { start_x: f32, start_width: f32 },
+}
+
+#[derive(Default)]
+struct Preview {
+    id: Option<i64>,
+    image: Option<(Arc<RenderImage>, u32, u32)>,
+    loading: Option<Task<()>>,
+}
+
+pub struct HistoryView {
+    pub(crate) db_path: PathBuf,
+    pub(crate) settings: HistorySettings,
+    on_save: Rc<dyn Fn(HistorySettings, &mut App)>,
+    pub(crate) services: HistoryServices,
+    pub(crate) window_handle: AnyWindowHandle,
+    pub(crate) focus: FocusHandle,
+
+    /// Every item, newest first.
+    pub(crate) items: Vec<HistoryItem>,
+    /// The indexes in `items` of the items that pass the filter.
+    pub(crate) filtered: Vec<usize>,
+    loaded: bool,
+    types: Vec<String>,
+    hosts: Vec<String>,
+    process_names: Vec<String>,
+    /// The ids of the selected items.
+    pub(crate) selection: BTreeSet<i64>,
+    /// The row that has the keyboard focus, and the row where a Shift selection starts.
+    cursor: Option<usize>,
+    anchor: Option<usize>,
+
+    columns: ColumnLayout,
+    list_width: f32,
+    scroll: UniformListScrollHandle,
+
+    pub(crate) search: Entity<InputState>,
+    pub(crate) advanced_visible: bool,
+    pub(crate) adv: Advanced,
+    pub(crate) popup: Option<Popup>,
+    menu: Option<(Point<Pixels>, Entity<FlyoutMenu>)>,
+    pub(crate) modal: Option<Modal>,
+    preview: Preview,
+    stale_images: Vec<Arc<RenderImage>>,
+    drag: Option<Drag>,
+    filter_task: Option<Task<()>>,
+    suppress_filter: bool,
+    title: String,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// Opens the History window (`HistoryIntegration.ShowHistoryWindow`). `on_save` receives the window settings
+/// when they change and when the window closes.
+pub fn open_history_window(
+    db_path: PathBuf,
+    settings: HistorySettings,
+    services: HistoryServices,
+    on_save: impl Fn(HistorySettings, &mut App) + 'static,
+    cx: &mut App,
+) -> anyhow::Result<gpui::WindowHandle<HistoryView>> {
+    let default_size = gpui::size(px(1300.0), px(700.0));
+    let ws = &settings.window_state;
+    let mut bounds = gpui::Bounds::centered(None, default_size, cx);
+    if settings.remember_window_state {
+        if ws.size.width > 0 && ws.size.height > 0 {
+            bounds = gpui::Bounds::centered(None, gpui::size(px(ws.size.width as f32), px(ws.size.height as f32)), cx);
+        }
+        if ws.location.x != 0 || ws.location.y != 0 {
+            let origin = gpui::point(px(ws.location.x as f32), px(ws.location.y as f32));
+            if cx.displays().iter().any(|d| d.bounds().contains(&origin)) {
+                bounds.origin = origin;
+            }
+        }
+    }
+    let window_bounds = if settings.remember_window_state && ws.is_maximized {
+        gpui::WindowBounds::Maximized(bounds)
+    } else {
+        gpui::WindowBounds::Windowed(bounds)
+    };
+    let title = SharedString::from(tr(s::HistoryWindows_ShareX_History));
+    let options = gpui::WindowOptions {
+        window_bounds: Some(window_bounds),
+        titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
+        window_min_size: Some(gpui::size(px(850.0), px(560.0))),
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let on_save: Rc<dyn Fn(HistorySettings, &mut App)> = Rc::new(on_save);
+    cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title);
+        let view = cx.new(|cx| HistoryView::new(db_path, settings, services, on_save, window, cx));
+        let v = view.clone();
+        window.on_window_should_close(cx, move |window, cx| {
+            v.update(cx, |v, cx| v.save_settings(window, cx));
+            true
+        });
+        let focus = view.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        view
+    })
+}
+
+impl HistoryView {
+    fn new(
+        db_path: PathBuf,
+        settings: HistorySettings,
+        services: HistoryServices,
+        on_save: Rc<dyn Fn(HistorySettings, &mut App)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search_text = if settings.remember_search_text { settings.search_text.clone() } else { String::new() };
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr(s::HistoryWindows_Search_file_names_and_tags)).default_value(search_text));
+        let input = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let today = Local::now().date_naive();
+        let adv = Advanced {
+            filename: input(tr(s::HistoryWindows_File_name), window, cx),
+            url: input(tr(s::HistoryWindows_URL), window, cx),
+            filter_type: false,
+            kind: None,
+            filter_host: false,
+            host: input(tr(s::HistoryWindows_All_hosts), window, cx),
+            filter_date: false,
+            from: today,
+            to: today,
+        };
+        let mut subs = vec![cx.subscribe(&search, |this: &mut Self, state, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                if this.settings.remember_search_text {
+                    this.settings.search_text = state.read(cx).value().to_string();
+                }
+                this.popup = (!state.read(cx).value().is_empty() && !this.search_suggestions(cx).is_empty()).then_some(Popup::Search);
+                this.schedule_filter(cx);
+            }
+        })];
+        for state in [&adv.filename, &adv.url, &adv.host] {
+            subs.push(cx.subscribe(state, |this: &mut Self, _, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::Change) {
+                    this.schedule_filter(cx);
+                }
+            }));
+        }
+        let columns = ColumnLayout::load(settings.columns.as_deref());
+        let list_width = if settings.remember_window_state { settings.history_list_width.max(500.0) as f32 } else { 720.0 };
+        let mut view = Self {
+            db_path,
+            settings,
+            on_save,
+            services,
+            window_handle: window.window_handle(),
+            focus: cx.focus_handle(),
+            items: Vec::new(),
+            filtered: Vec::new(),
+            loaded: false,
+            types: Vec::new(),
+            hosts: Vec::new(),
+            process_names: Vec::new(),
+            selection: BTreeSet::new(),
+            cursor: None,
+            anchor: None,
+            columns,
+            list_width,
+            scroll: UniformListScrollHandle::new(),
+            search,
+            advanced_visible: false,
+            adv,
+            popup: None,
+            menu: None,
+            modal: None,
+            preview: Preview::default(),
+            stale_images: Vec::new(),
+            drag: None,
+            filter_task: None,
+            suppress_filter: false,
+            title: String::new(),
+            _subscriptions: subs,
+        };
+        view.refresh(cx);
+        view
+    }
+
+    /// Writes the window settings back (`SaveWindowState`) and hands them to the application.
+    pub(crate) fn save_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.remember_window_state {
+            let (bounds, maximized) = match window.window_bounds() {
+                gpui::WindowBounds::Windowed(b) => (b, false),
+                gpui::WindowBounds::Maximized(b) | gpui::WindowBounds::Fullscreen(b) => (b, true),
+            };
+            let ws = &mut self.settings.window_state;
+            ws.is_maximized = maximized;
+            ws.location = sharex_core::drawing::DPoint { x: f32::from(bounds.origin.x).round() as i32, y: f32::from(bounds.origin.y).round() as i32 };
+            ws.size = sharex_core::drawing::DSize { width: f32::from(bounds.size.width).round() as i32, height: f32::from(bounds.size.height).round() as i32 };
+            self.settings.history_list_width = self.list_width.round() as f64;
+        }
+        self.settings.columns = Some(self.columns.to_settings());
+        (self.on_save)(self.settings.clone(), cx);
+    }
+
+    fn notify_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings.columns = Some(self.columns.to_settings());
+        (self.on_save)(self.settings.clone(), cx);
+    }
+
+    /// Loads the history (`RefreshHistoryAsync`).
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.loaded = false;
+        cx.notify();
+        let path = self.db_path.clone();
+        let task = cx.background_executor().spawn(async move { History::open(&path).and_then(|h| h.load()) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let mut items = match result {
+                    Ok(items) => items,
+                    Err(e) => {
+                        log::error!("loading the history failed: {e:#}");
+                        Vec::new()
+                    }
+                };
+                items.reverse();
+                this.types = sharex_history::filter::distinct_sorted(items.iter().map(|i| i.kind.as_str()));
+                this.hosts = sharex_history::filter::distinct_sorted(items.iter().map(|i| i.host.as_str()));
+                this.process_names = sharex_history::filter::process_names(&items);
+                this.items = items;
+                this.loaded = true;
+                this.apply_filter(cx);
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn schedule_filter(&mut self, cx: &mut Context<Self>) {
+        if self.suppress_filter || !self.loaded {
+            return;
+        }
+        self.filter_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(220)).await;
+            let _ = this.update(cx, |this, cx| this.apply_filter(cx));
+        }));
+    }
+
+    fn current_filter(&self, cx: &App) -> HistoryFilter {
+        let mut f = HistoryFilter::new();
+        if !self.advanced_visible {
+            f.filename = self.search.read(cx).value().to_string();
+            f.filter_favorites = self.settings.favorites;
+            return f;
+        }
+        let a = &self.adv;
+        f.filename = a.filename.read(cx).value().to_string();
+        f.url = a.url.read(cx).value().to_string();
+        f.filter_type = a.filter_type;
+        f.kind = a.kind.clone().unwrap_or_default();
+        f.filter_host = a.filter_host;
+        f.host = a.host.read(cx).value().to_string();
+        f.filter_date = a.filter_date;
+        f.from_date = Some(a.from);
+        f.to_date = Some(a.to);
+        f
+    }
+
+    /// Applies the filter and selects the first item (`ApplyFilterAsync`).
+    pub(crate) fn apply_filter(&mut self, cx: &mut Context<Self>) {
+        if !self.loaded {
+            return;
+        }
+        self.filter_task = None;
+        self.filtered = self.current_filter(cx).apply(&self.items);
+        self.selection.clear();
+        self.cursor = None;
+        self.anchor = None;
+        if let Some(&first) = self.filtered.first() {
+            self.selection.insert(self.items[first].id);
+            self.cursor = Some(0);
+            self.anchor = Some(0);
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        }
+        self.update_preview(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn item_by_id(&self, id: i64) -> Option<&HistoryItem> {
+        self.items.iter().find(|i| i.id == id)
+    }
+
+    /// The selected items in list order.
+    pub(crate) fn selected_items(&self) -> Vec<&HistoryItem> {
+        self.filtered.iter().map(|&i| &self.items[i]).filter(|i| self.selection.contains(&i.id)).collect()
+    }
+
+    /// The item the actions for a single item use: the focused row when it is selected, otherwise the first
+    /// selected item.
+    pub(crate) fn primary_item(&self) -> Option<&HistoryItem> {
+        if let Some(item) = self.cursor.and_then(|c| self.filtered.get(c)).map(|&i| &self.items[i]) {
+            if self.selection.contains(&item.id) {
+                return Some(item);
+            }
+        }
+        self.selected_items().into_iter().next()
+    }
+
+    fn select_row(&mut self, row: usize, modifiers: Modifiers, cx: &mut Context<Self>) {
+        let Some(&index) = self.filtered.get(row) else { return };
+        let id = self.items[index].id;
+        if modifiers.shift {
+            let anchor = self.anchor.unwrap_or(row);
+            if !modifiers.control {
+                self.selection.clear();
+            }
+            let (a, b) = if anchor <= row { (anchor, row) } else { (row, anchor) };
+            for r in a..=b {
+                self.selection.insert(self.items[self.filtered[r]].id);
+            }
+        } else if modifiers.control || modifiers.platform {
+            if !self.selection.remove(&id) {
+                self.selection.insert(id);
+            }
+            self.anchor = Some(row);
+        } else {
+            self.selection.clear();
+            self.selection.insert(id);
+            self.anchor = Some(row);
+        }
+        self.cursor = Some(row);
+        self.update_preview(cx);
+        cx.notify();
+    }
+
+    fn move_cursor(&mut self, row: usize, shift: bool, cx: &mut Context<Self>) {
+        if self.filtered.is_empty() {
+            return;
+        }
+        let row = row.min(self.filtered.len() - 1);
+        self.select_row(row, Modifiers { shift, ..Default::default() }, cx);
+        self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.selection = self.filtered.iter().map(|&i| self.items[i].id).collect();
+        cx.notify();
+    }
+
+    /// Shows the primary item's image: the local file, or nothing for other items (`UpdatePreviewAsync`).
+    fn update_preview(&mut self, cx: &mut Context<Self>) {
+        let item = self.primary_item().cloned();
+        let id = item.as_ref().map(|i| i.id);
+        if id == self.preview.id && (self.preview.image.is_some() || self.preview.loading.is_some()) {
+            return;
+        }
+        self.preview.id = id;
+        if let Some((img, _, _)) = self.preview.image.take() {
+            self.stale_images.push(img);
+        }
+        self.preview.loading = None;
+        let Some(item) = item else { return };
+        if !(file_exists(&item.file_path) && is_image(&item.file_path)) {
+            return;
+        }
+        let path = PathBuf::from(&item.file_path);
+        let task = cx.background_executor().spawn(async move { load_preview(&path) });
+        self.preview.loading = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.preview.loading = None;
+                if this.preview.id != id {
+                    return;
+                }
+                match result {
+                    Ok(image) => this.preview.image = Some(image),
+                    Err(e) => log::warn!("history preview: {e:#}"),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Updates an item after an edit, in the list and in the database.
+    pub(crate) fn save_item(&mut self, item: HistoryItem, cx: &mut Context<Self>) {
+        if let Err(e) = History::open(&self.db_path).and_then(|mut h| h.edit(&item)) {
+            log::error!("editing the history failed: {e:#}");
+        }
+        if let Some(slot) = self.items.iter_mut().find(|i| i.id == item.id) {
+            *slot = item;
+        }
+        self.process_names = sharex_history::filter::process_names(&self.items);
+        self.preview.id = None;
+        self.update_preview(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn delete_items(&mut self, ids: Vec<i64>, delete_files: bool, cx: &mut Context<Self>) {
+        if delete_files {
+            for item in self.items.iter().filter(|i| ids.contains(&i.id)) {
+                if file_exists(&item.file_path) {
+                    if let Err(e) = std::fs::remove_file(&item.file_path) {
+                        log::error!("cannot delete {}: {e}", item.file_path);
+                    }
+                }
+            }
+        }
+        if let Err(e) = History::open(&self.db_path).and_then(|mut h| h.delete(&ids)) {
+            log::error!("deleting from the history failed: {e:#}");
+        }
+        self.items.retain(|i| !ids.contains(&i.id));
+        self.process_names = sharex_history::filter::process_names(&self.items);
+        self.apply_filter(cx);
+    }
+
+    pub(crate) fn toggle_favorite(&mut self, cx: &mut Context<Self>) {
+        let items: Vec<HistoryItem> = self.selected_items().into_iter().cloned().collect();
+        for mut item in items {
+            item.set_favorite(!item.favorite());
+            self.save_item(item, cx);
+        }
+        if self.settings.favorites && !self.advanced_visible {
+            self.apply_filter(cx);
+        }
+    }
+
+    /// Opens the shortened URL, the URL or the file of the primary item (`TryOpen`).
+    pub(crate) fn try_open(&self) {
+        let Some(item) = self.primary_item() else { return };
+        if !item.shortened_url.trim().is_empty() {
+            sharex_core::shell::open_url(&item.shortened_url);
+        } else if !item.url.trim().is_empty() {
+            sharex_core::shell::open_url(&item.url);
+        } else if file_exists(&item.file_path) {
+            sharex_core::shell::open_path(std::path::Path::new(&item.file_path));
+        }
+    }
+
+    /// Shows the primary item's image with up to 100 image items before and after it (`ShowSelectedImage`).
+    pub(crate) fn show_selected_image(&self, cx: &mut App) {
+        let Some(show) = self.services.show_images.clone() else { return };
+        let Some(item) = self.primary_item() else { return };
+        if !(file_exists(&item.file_path) && is_image(&item.file_path)) {
+            return;
+        }
+        let current = self.filtered.iter().position(|&i| self.items[i].id == item.id).unwrap_or(0);
+        let start = current.saturating_sub(100);
+        let end = (start + 201).min(self.filtered.len());
+        let mut files = Vec::new();
+        let mut selected = 0;
+        for &index in &self.filtered[start..end] {
+            let it = &self.items[index];
+            if !(file_exists(&it.file_path) && is_image(&it.file_path)) {
+                continue;
+            }
+            if it.id == item.id {
+                selected = files.len();
+            }
+            files.push(PathBuf::from(&it.file_path));
+        }
+        show(files, selected, cx);
+    }
+
+    /// Runs an application action on the primary item's file (`InvokeFileService`).
+    pub(crate) fn run_file_service(&self, action: Option<crate::FileAction>, image_only: bool, cx: &mut App) {
+        let (Some(action), Some(item)) = (action, self.primary_item()) else { return };
+        if file_exists(&item.file_path) && (!image_only || is_image(&item.file_path)) {
+            action(std::path::Path::new(&item.file_path), cx);
+        }
+    }
+
+    pub(crate) fn close_overlays(&mut self, cx: &mut Context<Self>) {
+        self.popup = None;
+        self.menu = None;
+        cx.notify();
+    }
+
+    fn search_suggestions(&self, cx: &App) -> Vec<String> {
+        let text = self.search.read(cx).value().to_string();
+        if text.is_empty() {
+            return Vec::new();
+        }
+        // `FilterMode="ContainsOrdinal"`.
+        self.process_names.iter().filter(|n| n.contains(&text) && **n != text).take(12).cloned().collect()
+    }
+
+    pub(crate) fn set_input(&mut self, state: &Entity<InputState>, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let value = value.to_string();
+        state.update(cx, |s, cx| s.set_value(value, window, cx));
+    }
+
+    pub(crate) fn reset_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.suppress_filter = true;
+        let (filename, url, host) = (self.adv.filename.clone(), self.adv.url.clone(), self.adv.host.clone());
+        self.set_input(&filename, "", window, cx);
+        self.set_input(&url, "", window, cx);
+        self.set_input(&host, "", window, cx);
+        let today = Local::now().date_naive();
+        self.adv.filter_type = false;
+        self.adv.kind = None;
+        self.adv.filter_host = false;
+        self.adv.filter_date = false;
+        self.adv.from = today;
+        self.adv.to = today;
+        self.suppress_filter = false;
+        self.apply_filter(cx);
+    }
+
+    fn open_context_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.selection.is_empty() {
+            return;
+        }
+        let entries = crate::menu::context_menu(self, cx);
+        let view = cx.entity().downgrade();
+        let menu = cx.new(|_| {
+            FlyoutMenu::context(
+                "history-menu",
+                move |_| entries.clone(),
+                move |_, cx| {
+                    let _ = view.update(cx, |v, cx| v.close_overlays(cx));
+                },
+            )
+        });
+        self.menu = Some((position, menu));
+        cx.notify();
+    }
+
+    fn open_columns_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        let mut entries = Vec::new();
+        for column in HistoryColumn::configurable() {
+            let visible = self.columns.is_visible(column);
+            let v = view.clone();
+            entries.push(
+                FlyoutEntry::item(column.title(), "", move |cx| {
+                    let _ = v.update(cx, |this, cx| {
+                        let visible = this.columns.is_visible(column);
+                        this.columns.set_visible(column, !visible);
+                        this.notify_settings(cx);
+                        cx.notify();
+                    });
+                })
+                .toggle(Toggle::CheckBox(visible))
+                // Keep at least one text column visible.
+                .enabled(!visible || self.columns.visible_count() > 1),
+            );
+        }
+        entries.push(FlyoutEntry::Separator);
+        let v = view.clone();
+        entries.push(FlyoutEntry::item(tr(s::HistoryWindow_ResetColumns), "", move |cx| {
+            let _ = v.update(cx, |this, cx| {
+                this.columns.reset();
+                this.notify_settings(cx);
+                cx.notify();
+            });
+        }));
+        let menu = cx.new(|_| {
+            FlyoutMenu::context(
+                "history-columns-menu",
+                move |_| entries.clone(),
+                move |_, cx| {
+                    let _ = view.update(cx, |v, cx| v.close_overlays(cx));
+                },
+            )
+        });
+        self.menu = Some((position, menu));
+        cx.notify();
+    }
+
+    fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = e.keystroke.key.as_str();
+        let m = e.keystroke.modifiers;
+        match key {
+            "f5" => {
+                self.refresh(cx);
+                return cx.stop_propagation();
+            }
+            "escape" => {
+                if self.menu.is_some() || self.popup.is_some() {
+                    self.close_overlays(cx);
+                } else if self.modal.is_some() {
+                    self.close_modal(window, cx);
+                } else {
+                    self.save_settings(window, cx);
+                    window.remove_window();
+                }
+                return cx.stop_propagation();
+            }
+            _ => {}
+        }
+        // The list's shortcuts (`OnHistoryListKeyDown`) work while it has the keyboard focus.
+        if !self.focus.is_focused(window) || self.modal.is_some() {
+            return;
+        }
+        let ctrl = m.control || m.platform;
+        let row = self.cursor.unwrap_or(0);
+        let page = 10;
+        let handled = match key {
+            "enter" if ctrl => {
+                crate::menu::open_file(self);
+                true
+            }
+            "enter" if m.shift => {
+                crate::menu::open_folder(self);
+                true
+            }
+            "enter" => {
+                self.try_open();
+                true
+            }
+            "c" if ctrl && m.shift => {
+                crate::menu::copy_values(self, |i| Some(i.file_path.clone()), |i| !i.file_path.trim().is_empty());
+                true
+            }
+            "c" if ctrl => {
+                crate::menu::copy_values(self, |i| Some(i.url.clone()), |_| true);
+                true
+            }
+            "c" if m.shift => {
+                crate::menu::copy_files(self);
+                true
+            }
+            "c" if m.alt => {
+                crate::menu::copy_image(self);
+                true
+            }
+            "delete" => {
+                self.confirm_delete(m.shift, window, cx);
+                true
+            }
+            "u" if ctrl => {
+                self.run_file_service(self.services.upload_file.clone(), false, cx);
+                true
+            }
+            "e" if ctrl => {
+                self.run_file_service(self.services.edit_image.clone(), true, cx);
+                true
+            }
+            "p" if ctrl => {
+                self.run_file_service(self.services.pin_to_screen.clone(), true, cx);
+                true
+            }
+            "a" if ctrl => {
+                self.select_all(cx);
+                true
+            }
+            "up" => {
+                self.move_cursor(row.saturating_sub(1), m.shift, cx);
+                true
+            }
+            "down" => {
+                self.move_cursor(if self.cursor.is_some() { row + 1 } else { 0 }, m.shift, cx);
+                true
+            }
+            "pageup" => {
+                self.move_cursor(row.saturating_sub(page), m.shift, cx);
+                true
+            }
+            "pagedown" => {
+                self.move_cursor(row + page, m.shift, cx);
+                true
+            }
+            "home" => {
+                self.move_cursor(0, m.shift, cx);
+                true
+            }
+            "end" => {
+                self.move_cursor(usize::MAX, m.shift, cx);
+                true
+            }
+            _ => false,
+        };
+        if handled {
+            cx.stop_propagation();
+        }
+    }
+
+    fn on_mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = &self.drag else { return };
+        if e.pressed_button != Some(MouseButton::Left) {
+            self.end_drag(cx);
+            return;
+        }
+        let x = f32::from(e.position.x);
+        match *drag {
+            Drag::Column { column, start_x, start_width } => self.columns.resize(column, start_width + x - start_x),
+            Drag::Splitter { start_x, start_width } => self.list_width = (start_width + x - start_x).max(MIN_LIST_WIDTH),
+        }
+        cx.notify();
+    }
+
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
+        if self.drag.take().is_some() {
+            self.notify_settings(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn window_title(&self) -> String {
+        let base = tr(s::HistoryWindows_ShareX_History);
+        if self.loaded { format!("{base} ({})", crate::format_count(tr(s::HistoryWindow_ItemsFormat), self.filtered.len())) } else { base.to_string() }
+    }
+}
+
+/// Loads an image for the preview, scaled down to at most 4096 pixels on a side, as a GPUI image.
+fn load_preview(path: &std::path::Path) -> anyhow::Result<(Arc<RenderImage>, u32, u32)> {
+    let mut img = image::open(path)?;
+    if img.width() > 4096 || img.height() > 4096 {
+        img = img.resize(4096, 4096, image::imageops::FilterType::Triangle);
+    }
+    let mut rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    for px in rgba.pixels_mut() {
+        px.0.swap(0, 2);
+    }
+    Ok((Arc::new(RenderImage::new([image::Frame::new(rgba)])), w, h))
+}
+
+/// The date and time column (`{0:g}`).
+pub(crate) fn short_date(item: &HistoryItem) -> String {
+    item.date_time.map(|d| sharex_core::locale::short_date_time(&d.with_timezone(&Local).naive_local())).unwrap_or_default()
+}
+
+fn item_icon(item: &HistoryItem) -> &'static str {
+    if item.favorite() {
+        return i::STAR;
+    }
+    match item.kind.to_lowercase().as_str() {
+        "image" => i::IMAGE,
+        "text" => i::FILE_TEXT,
+        "file" => i::FILE,
+        _ => i::LINK,
+    }
+}
+
+fn cell_text(item: &HistoryItem, column: HistoryColumn) -> String {
+    match column {
+        HistoryColumn::Icon => String::new(),
+        HistoryColumn::Date => short_date(item),
+        HistoryColumn::FileName => item.file_name.clone(),
+        HistoryColumn::FilePath => item.file_path.clone(),
+        HistoryColumn::Type => item.kind.clone(),
+        HistoryColumn::Host => item.host.clone(),
+        HistoryColumn::URL => item.url.clone(),
+        HistoryColumn::ShortenedURL => item.shortened_url.clone(),
+        HistoryColumn::ProcessName => item.process_name().unwrap_or_default().to_string(),
+        HistoryColumn::WindowTitle => item.window_title().unwrap_or_default().to_string(),
+        HistoryColumn::Tag => item.tag().unwrap_or_default().to_string(),
+    }
+}
+
+fn secondary(column: HistoryColumn) -> bool {
+    matches!(column, HistoryColumn::FilePath | HistoryColumn::URL | HistoryColumn::ShortenedURL)
+}
+
+impl Focusable for HistoryView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl HistoryView {
+    fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Theme::get(cx).palette.clone();
+        // `Border.tool-panel.docked-top-toolbar`: padding 8, border 1,0,1,1, radius 0,0,4,4; column spacing 6.
+        div()
+            .p(px(8.0))
+            .bg(hsla(p.background_panel))
+            .border_l_1()
+            .border_r_1()
+            .border_b_1()
+            .border_color(hsla(p.border))
+            .rounded_bl(px(4.0))
+            .rounded_br(px(4.0))
+            .flex()
+            .gap(px(6.0))
+            .child(
+                // `AutoCompleteBox` (padding 12,7,38,7) with the search icon 12px from the right.
+                div()
+                    .w(px(250.0))
+                    .relative()
+                    .child(text_box(&p).h(px(40.0)).pl(px(11.0)).pr(px(30.0)).font_weight(FontWeight::SEMIBOLD).child(div().flex_1().child(crate::widgets::input(&self.search))))
+                    .child(div().absolute().right(px(12.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 14.0, p.text_secondary)))
+                    .when(self.popup == Some(Popup::Search), |d| d.child(self.search_popup(cx))),
+            )
+            .child(
+                toolbar_button("advanced", i::FILTER, tr(s::HistoryWindows_Advanced), self.advanced_visible, true, &p).on_click(cx.listener(|this, _, _, cx| {
+                    this.advanced_visible = !this.advanced_visible;
+                    this.apply_filter(cx);
+                })),
+            )
+            .child(
+                toolbar_button("favorites", i::STAR, tr(s::HistoryWindows_Favorites), self.settings.favorites, true, &p).on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.favorites = !this.settings.favorites;
+                    this.notify_settings(cx);
+                    this.apply_filter(cx);
+                })),
+            )
+            .child(toolbar_button("stats", i::BAR_CHART, tr(s::HistoryWindows_Stats), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_stats(window, cx))))
+            .child(toolbar_button("import", i::FOLDER_SEARCH, tr(s::HistoryWindows_Import), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_import(window, cx))))
+            .child(toolbar_button("settings", i::SETTINGS, tr(s::HistoryWindows_Settings), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))))
+    }
+
+    fn search_popup(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Theme::get(cx).palette.clone();
+        let items: Vec<SharedString> = self.search_suggestions(cx).into_iter().map(SharedString::from).collect();
+        let list = sharex_ui::form::combo_list(
+            "search-suggestions",
+            items.clone(),
+            usize::MAX,
+            250.0,
+            &p,
+            by_value(cx, move |this, i: usize, window, cx| {
+                if let Some(text) = items.get(i) {
+                    let search = this.search.clone();
+                    this.set_input(&search, text, window, cx);
+                }
+                this.popup = None;
+                cx.notify();
+            }),
+        );
+        gpui::deferred(gpui::anchored().child(div().pt(px(42.0)).child(list))).with_priority(2)
+    }
+
+    fn header(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Theme::get(cx).palette.clone();
+        let fill = self.columns.fill_column();
+        let mut cells = div().relative().h(px(18.0)).w(px(width));
+        for (column, x, w) in self.columns.arrange(width) {
+            if column == HistoryColumn::Icon {
+                continue;
+            }
+            let mut cell = div()
+                .absolute()
+                .left(px(x))
+                .top_0()
+                .w(px(w))
+                .h_full()
+                .flex()
+                .items_center()
+                .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(column.title()));
+            // The last visible column fills the remaining width, so its right edge has nothing to resize.
+            if Some(column) != fill {
+                let start_width = self.columns.width(column);
+                cell = cell.child(
+                    div()
+                        .id(SharedString::from(format!("resize-{}", column.name())))
+                        .absolute()
+                        .right(px(-8.0))
+                        .top(px(-8.0))
+                        .bottom(px(-8.0))
+                        .w(px(8.0))
+                        .cursor_col_resize()
+                        .flex()
+                        .justify_center()
+                        .py(px(5.0))
+                        .child(div().w(px(1.0)).h_full().bg(hsla(p.separator)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                                this.drag = Some(Drag::Column { column, start_x: f32::from(e.position.x), start_width });
+                                cx.stop_propagation();
+                            }),
+                        ),
+                );
+            }
+            cells = cells.child(cell);
+        }
+        div()
+            .id("history-header")
+            .px(px(10.0))
+            .py(px(8.0))
+            .bg(hsla(p.control_background))
+            .border_b_1()
+            .border_color(hsla(p.border))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(p.text_secondary))
+            .child(cells)
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, _, cx| this.open_columns_menu(e.position, cx)))
+    }
+
+    fn rows(&mut self, range: std::ops::Range<usize>, width: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let p = Theme::get(cx).palette.clone();
+        let cells = self.columns.arrange(width);
+        let hover = hsla(p.control_background_hover);
+        range
+            .filter_map(|row| {
+                let item = &self.items[*self.filtered.get(row)?];
+                let selected = self.selection.contains(&item.id);
+                let (fg, fg2, icon_fg) = if selected {
+                    (p.accent_foreground, p.accent_foreground, p.accent_foreground)
+                } else {
+                    (p.text, p.text_secondary, p.text_secondary)
+                };
+                let mut line = div().relative().w(px(width)).h_full();
+                for &(column, x, w) in &cells {
+                    let cell = div().absolute().left(px(x)).top_0().w(px(w)).h_full().flex().items_center();
+                    line = line.child(if column == HistoryColumn::Icon {
+                        cell.justify_center().child(icon(item_icon(item), 16.0, icon_fg))
+                    } else {
+                        cell.child(
+                            div()
+                                .w_full()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_color(hsla(if secondary(column) { fg2 } else { fg }))
+                                .child(cell_text(item, column)),
+                        )
+                    });
+                }
+                Some(
+                    div()
+                        .id(("history-row", row))
+                        .h(px(ROW_HEIGHT))
+                        .px(px(10.0))
+                        .when(selected, |d| d.bg(accent_gradient(&p)))
+                        .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                        .child(line)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                                window.focus(&this.focus, cx);
+                                this.popup = None;
+                                if e.click_count >= 2 {
+                                    this.try_open();
+                                } else {
+                                    this.select_row(row, e.modifiers, cx);
+                                }
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                                window.focus(&this.focus, cx);
+                                let id = this.filtered.get(row).map(|&i| this.items[i].id);
+                                if id.is_some_and(|id| !this.selection.contains(&id)) {
+                                    this.select_row(row, Modifiers::default(), cx);
+                                }
+                                this.open_context_menu(e.position, cx);
+                            }),
+                        )
+                        .into_any_element(),
+                )
+            })
+            .collect()
+    }
+
+    fn list_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Theme::get(cx).palette.clone();
+        // The columns panel is inside the list's 1px border and the rows' 10px margins.
+        let width = (self.list_width - 2.0 - 20.0).max(MIN_COLUMN_WIDTH);
+        let count = self.filtered.len();
+        let list = uniform_list("history-list", count, cx.processor(move |this, range, _, cx| this.rows(range, width, cx)))
+            .track_scroll(&self.scroll)
+            .size_full();
+        let empty_text = if self.items.is_empty() { tr(s::HistoryWindows_No_history_items) } else { tr(s::HistoryWindow_NoItemsMatchCurrentFilters) };
+        div()
+            .w(px(self.list_width))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(hsla(p.background_panel))
+            .border_1()
+            .border_color(hsla(p.border))
+            .rounded(px(4.0))
+            .child(self.header(width, cx))
+            .child(
+                div()
+                    .id("history-list-area")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .font_weight(FontWeight::NORMAL)
+                    .child(list)
+                    .child(Scrollbar::vertical(&self.scroll))
+                    .when(!self.loaded, |d| d.child(empty_state(i::LOADING, 44.0, p.accent_icon, tr(s::HistoryWindows_Loading), &p)))
+                    .when(self.loaded && count == 0, |d| d.child(empty_state(i::HISTORY, 44.0, p.text_secondary, empty_text, &p))),
+            )
+    }
+
+    fn advanced_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Theme::get(cx).palette.clone();
+        let a = &self.adv;
+        let check = |id: &'static str, label: &'static str, checked: bool, cx: &mut Context<Self>, set: fn(&mut Self, bool)| {
+            sharex_ui::form::check_box(id, label, checked, true, &p, by_value(cx, move |this, v: bool, _, cx| {
+                set(this, v);
+                this.schedule_filter(cx);
+                cx.notify();
+            }))
+        };
+        let date_row = |to: bool, date: NaiveDate, cx: &mut Context<Self>| self.date_picker(to, date, cx);
+        div()
+            .p(px(12.0))
+            .border_b_1()
+            .border_color(hsla(p.border))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(div().flex_1().text_size(px(15.0)).text_color(hsla(p.text)).child(tr(s::HistoryWindows_Advanced_filters)))
+                    .child(
+                        sharex_ui::controls::IconButton::new("reset-filters", i::RESET)
+                            .size(32.0)
+                            .icon_size(16.0)
+                            .tooltip(tr(s::HistoryWindows_Reset_filters))
+                            .on_click(cx.listener(|this, _, window, cx| this.reset_filters(window, cx))),
+                    ),
+            )
+            .child(text_box(&p).child(div().flex_1().child(crate::widgets::input(&a.filename))))
+            .child(text_box(&p).child(div().flex_1().child(crate::widgets::input(&a.url))))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(check("filter-type", tr(s::HistoryWindows_Type), a.filter_type, cx, |t, v| t.adv.filter_type = v))
+                    .child(
+                        div()
+                            .relative()
+                            .child(combo("type-combo", a.kind.clone().map(SharedString::from), tr(s::HistoryWindows_All_types), true, &p).on_click(cx.listener(|this, _, _, cx| {
+                                this.popup = if this.popup == Some(Popup::Type) { None } else { Some(Popup::Type) };
+                                cx.notify();
+                            })))
+                            .when(self.popup == Some(Popup::Type), |d| d.child(self.list_popup(Popup::Type, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(check("filter-host", tr(s::HistoryWindows_Host), a.filter_host, cx, |t, v| t.adv.filter_host = v))
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                text_box(&p)
+                                    .w(px(96.0))
+                                    .pr_0()
+                                    .child(div().flex_1().child(crate::widgets::input(&a.host)))
+                                    .child(
+                                        div()
+                                            .id("host-drop")
+                                            .w(px(30.0))
+                                            .h_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .child(icon(i::CHEVRON_DOWN, 14.0, p.text))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.popup = if this.popup == Some(Popup::Host) { None } else { Some(Popup::Host) };
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .when(self.popup == Some(Popup::Host), |d| d.child(self.list_popup(Popup::Host, cx))),
+                    ),
+            )
+            .child(check("filter-date", tr(s::HistoryWindows_Date_range), a.filter_date, cx, |t, v| t.adv.filter_date = v))
+            .child(date_row(false, a.from, cx))
+            .child(date_row(true, a.to, cx))
+    }
+
+    fn list_popup(&self, popup: Popup, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Theme::get(cx).palette.clone();
+        let items: Vec<String> = match popup {
+            Popup::Type => self.types.clone(),
+            _ => self.hosts.clone(),
+        };
+        let selected = match popup {
+            Popup::Type => self.adv.kind.as_ref().and_then(|k| items.iter().position(|i| i == k)).unwrap_or(usize::MAX),
+            _ => usize::MAX,
+        };
+        let labels: Vec<SharedString> = items.iter().cloned().map(SharedString::from).collect();
+        let list = sharex_ui::form::combo_list(
+            "filter-list",
+            labels,
+            selected,
+            96.0,
+            &p,
+            by_value(cx, move |this, i: usize, window, cx| {
+                if let Some(v) = items.get(i) {
+                    match popup {
+                        Popup::Type => this.adv.kind = Some(v.clone()),
+                        _ => {
+                            let host = this.adv.host.clone();
+                            this.set_input(&host, v, window, cx);
+                        }
+                    }
+                }
+                this.popup = None;
+                this.schedule_filter(cx);
+                cx.notify();
+            }),
+        );
+        gpui::deferred(gpui::anchored().child(div().pt(px(42.0)).child(list))).with_priority(2)
+    }
+
+    /// A `DatePicker`: year, month and day parts, each opening a list of values.
+    fn date_picker(&self, to: bool, date: NaiveDate, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Theme::get(cx).palette.clone();
+        let month_name = |m: u32| NaiveDate::from_ymd_opt(2000, m, 1).map(|d| d.format("%B").to_string()).unwrap_or_default();
+        let part = |part: DatePart, text: String, width: f32, cx: &mut Context<Self>| {
+            let open = self.popup == Some(Popup::Date { to, part });
+            let hover = hsla(p.control_background_hover);
+            div()
+                .relative()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("date-{to}-{}", part as u8)))
+                        .w(px(width))
+                        .h(px(38.0))
+                        .flex()
+                        .items_center()
+                        .when(part == DatePart::Month, |d| d.pl(px(9.0)))
+                        .when(part != DatePart::Month, |d| d.justify_center())
+                        .hover(move |s| s.bg(hover))
+                        .cursor_pointer()
+                        .child(text)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let p = Popup::Date { to, part };
+                            this.popup = if this.popup == Some(p) { None } else { Some(p) };
+                            cx.notify();
+                        })),
+                )
+                .when(open, |d| d.child(self.date_popup(to, part, date, cx)))
+        };
+        div()
+            .flex()
+            .w(px(296.0))
+            .h(px(40.0))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(hsla(p.text_secondary))
+            .bg(hsla(p.control_background))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(hsla(p.text))
+            .child(part(DatePart::Year, date.year().to_string(), 78.0, cx))
+            .child(div().w(px(1.0)).h_full().bg(hsla(p.border)))
+            .child(part(DatePart::Month, month_name(date.month()), 138.0, cx))
+            .child(div().w(px(1.0)).h_full().bg(hsla(p.border)))
+            .child(part(DatePart::Day, date.day().to_string(), 76.0, cx))
+    }
+
+    fn date_popup(&self, to: bool, part: DatePart, date: NaiveDate, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Theme::get(cx).palette.clone();
+        let (values, labels): (Vec<u32>, Vec<SharedString>) = match part {
+            DatePart::Year => {
+                let now = Local::now().year();
+                (2007..=now + 1).rev().map(|y| (y as u32, SharedString::from(y.to_string()))).unzip()
+            }
+            DatePart::Month => {
+                (1..=12).map(|m| (m, SharedString::from(NaiveDate::from_ymd_opt(2000, m, 1).map(|d| d.format("%B").to_string()).unwrap_or_default()))).unzip()
+            }
+            DatePart::Day => {
+                let days = days_in_month(date.year(), date.month());
+                (1..=days).map(|d| (d, SharedString::from(d.to_string()))).unzip()
+            }
+        };
+        let current = match part {
+            DatePart::Year => date.year() as u32,
+            DatePart::Month => date.month(),
+            DatePart::Day => date.day(),
+        };
+        let selected = values.iter().position(|v| *v == current).unwrap_or(usize::MAX);
+        let list = sharex_ui::form::combo_list(
+            "date-list",
+            labels,
+            selected,
+            80.0,
+            &p,
+            by_value(cx, move |this, i: usize, _, cx| {
+                if let Some(&v) = values.get(i) {
+                    let d = if to { &mut this.adv.to } else { &mut this.adv.from };
+                    let (mut y, mut m, mut day) = (d.year(), d.month(), d.day());
+                    match part {
+                        DatePart::Year => y = v as i32,
+                        DatePart::Month => m = v,
+                        DatePart::Day => day = v,
+                    }
+                    day = day.min(days_in_month(y, m));
+                    if let Some(nd) = NaiveDate::from_ymd_opt(y, m, day) {
+                        *d = nd;
+                    }
+                }
+                this.popup = None;
+                this.schedule_filter(cx);
+                cx.notify();
+            }),
+        );
+        gpui::deferred(gpui::anchored().child(div().pt(px(40.0)).child(list))).with_priority(2)
+    }
+
+    fn preview_pane(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Theme::get(cx).palette.clone();
+        let item = self.primary_item().is_some();
+        let mut pane = div().relative().flex_1().min_h_0();
+        if !item {
+            pane = pane.child(empty_state(i::POINTER_CLICK, 40.0, p.text_secondary, tr(s::HistoryWindows_Select_an_item_to_preview), &p));
+        } else {
+            let mut frame = div()
+                .id("preview")
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(hsla(p.border))
+                .cursor_pointer()
+                .child(checkered(p.checker_base, p.checker_alt))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.show_selected_image(cx)));
+            match &self.preview.image {
+                // `Stretch="Uniform" StretchDirection="DownOnly"`, centered.
+                Some((img, w, h)) => {
+                    let (w, h) = (*w as f32, *h as f32);
+                    frame = frame.child(
+                        div().absolute().inset_0().flex().items_center().justify_center().child(
+                            gpui::img(gpui::ImageSource::Render(img.clone())).max_w(px(w)).max_h(px(h)).size_full().object_fit(gpui::ObjectFit::ScaleDown),
+                        ),
+                    );
+                }
+                None => {
+                    if self.preview.loading.is_none() {
+                        frame = frame.child(empty_state(i::FILE, 38.0, p.text_secondary, tr(s::HistoryWindows_No_image_preview), &p));
+                    }
+                }
+            }
+            pane = pane.child(frame);
+        }
+        div()
+            .flex_1()
+            .min_w(px(MIN_PREVIEW_WIDTH))
+            .h_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .when(self.advanced_visible, |d| d.child(self.advanced_panel(cx)))
+            .child(pane)
+    }
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    let next = if month == 12 { NaiveDate::from_ymd_opt(year + 1, 1, 1) } else { NaiveDate::from_ymd_opt(year, month + 1, 1) };
+    next.and_then(|n| n.pred_opt()).map(|d| d.day()).unwrap_or(31)
+}
+
+impl Render for HistoryView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for img in self.stale_images.drain(..) {
+            let _ = window.drop_image(img);
+        }
+        let title = self.window_title();
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        // Keep the preview at least `MIN_PREVIEW_WIDTH` wide.
+        let max_list = f32::from(window.viewport_size().width) - MARGIN * 3.0 - MIN_PREVIEW_WIDTH;
+        if self.list_width > max_list {
+            self.list_width = max_list.max(MIN_LIST_WIDTH);
+        }
+        let list_width = self.list_width;
+        let menu = self.menu.as_ref().map(|(pos, m)| (*pos, m.clone()));
+        let modal = self.modal.is_some().then(|| self.render_modal(window, cx));
+        div()
+            .id("history-window")
+            .track_focus(&self.focus)
+            .key_context("HistoryWindow")
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_drag(cx)))
+            .size_full()
+            .relative()
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .line_height(gpui::relative(theme.line_height))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(p.text))
+            .bg(hsla(p.background_main))
+            .child(
+                div()
+                    .size_full()
+                    .px(px(MARGIN))
+                    .pb(px(MARGIN))
+                    .flex()
+                    .flex_col()
+                    .gap(px(MARGIN))
+                    .child(self.toolbar(cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .child(self.list_panel(cx))
+                            .child(
+                                // `GridSplitter`.
+                                div()
+                                    .id("splitter")
+                                    .w(px(MARGIN))
+                                    .h_full()
+                                    .flex_none()
+                                    .cursor_col_resize()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                                            this.drag = Some(Drag::Splitter { start_x: f32::from(e.position.x), start_width: list_width });
+                                            cx.notify();
+                                        }),
+                                    ),
+                            )
+                            .child(self.preview_pane(cx)),
+                    ),
+            )
+            .when(self.popup.is_some() && self.popup != Some(Popup::Search), |d| {
+                let e = cx.entity().downgrade();
+                d.child(dismiss_layer(move |_, cx| {
+                    let _ = e.update(cx, |v, cx| v.close_overlays(cx));
+                }))
+            })
+            .when_some(menu, |d, (pos, menu)| {
+                d.child(dismiss_layer({
+                    let e = cx.entity().downgrade();
+                    move |_, cx| {
+                        let _ = e.update(cx, |v, cx| v.close_overlays(cx));
+                    }
+                }))
+                .child(gpui::deferred(gpui::anchored().position(pos).child(menu)).with_priority(3))
+            })
+            .children(modal)
+    }
+}

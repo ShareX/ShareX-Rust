@@ -1,0 +1,163 @@
+//! `HistoryFilter`: the search box and the advanced filters of the history windows.
+
+use crate::HistoryItem;
+use chrono::NaiveDate;
+
+/// A case-insensitive wildcard pattern (`?` is any character, `*` any run of characters) that matches anywhere
+/// in a text, like ShareX's escaped `Regex` built from the search text.
+#[derive(Clone, Debug)]
+pub struct Wildcard {
+    pattern: Vec<char>,
+}
+
+impl Wildcard {
+    pub fn new(pattern: &str) -> Self {
+        Self { pattern: pattern.to_lowercase().chars().collect() }
+    }
+
+    pub fn is_match(&self, text: &str) -> bool {
+        let text: Vec<char> = text.to_lowercase().chars().collect();
+        // The pattern may start at any position: match `*pattern` against every suffix's prefix, which is
+        // `*pattern*` against the whole text.
+        let p = &self.pattern;
+        // dp[j]: the pattern's first j characters match a substring ending at the current text position.
+        let mut dp = vec![false; p.len() + 1];
+        dp[0] = true;
+        for j in 1..=p.len() {
+            dp[j] = dp[j - 1] && p[j - 1] == '*';
+        }
+        if dp[p.len()] {
+            return true;
+        }
+        for &c in &text {
+            let mut next = vec![false; p.len() + 1];
+            next[0] = true;
+            for j in 1..=p.len() {
+                next[j] = match p[j - 1] {
+                    '*' => next[j - 1] || dp[j],
+                    '?' => dp[j - 1],
+                    pc => dp[j - 1] && pc == c,
+                };
+            }
+            if next[p.len()] {
+                return true;
+            }
+            dp = next;
+        }
+        false
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HistoryFilter {
+    pub filename: String,
+    pub url: String,
+    pub filter_date: bool,
+    pub from_date: Option<NaiveDate>,
+    pub to_date: Option<NaiveDate>,
+    pub filter_type: bool,
+    pub kind: String,
+    pub filter_host: bool,
+    pub host: String,
+    pub filter_favorites: bool,
+    /// 0 for no limit.
+    pub max_item_count: usize,
+    pub search_in_tags: bool,
+}
+
+impl HistoryFilter {
+    pub fn new() -> Self {
+        Self { search_in_tags: true, ..Default::default() }
+    }
+
+    /// The indexes of the items that pass the filter (`ApplyFilter`).
+    pub fn apply(&self, items: &[HistoryItem]) -> Vec<usize> {
+        let name = (!self.filename.is_empty()).then(|| Wildcard::new(&self.filename));
+        let url = self.url.to_lowercase();
+        let host = self.host.to_lowercase();
+        let matches = |item: &HistoryItem| -> bool {
+            if self.filter_favorites {
+                return item.favorite();
+            }
+            if self.filter_type && !self.kind.is_empty() && !item.kind.eq_ignore_ascii_case(&self.kind) {
+                return false;
+            }
+            if self.filter_host && !host.is_empty() && !item.host.to_lowercase().contains(&host) {
+                return false;
+            }
+            if let Some(w) = &name {
+                let in_name = w.is_match(&item.file_name);
+                let in_tags = self.search_in_tags && item.tags.values().flatten().any(|v| !v.is_empty() && w.is_match(v));
+                if !in_name && !in_tags {
+                    return false;
+                }
+            }
+            if !url.is_empty() && !item.url.to_lowercase().contains(&url) {
+                return false;
+            }
+            if self.filter_date {
+                let Some(date) = item.date_time.map(|d| d.naive_local().date()) else { return false };
+                if self.from_date.is_some_and(|f| date < f) || self.to_date.is_some_and(|t| date > t) {
+                    return false;
+                }
+            }
+            true
+        };
+        let iter = items.iter().enumerate().filter(|(_, item)| matches(item)).map(|(i, _)| i);
+        if self.max_item_count > 0 { iter.take(self.max_item_count).collect() } else { iter.collect() }
+    }
+}
+
+/// The distinct process names of the items, sorted (`HistoryHelpers.GetProcessNames`).
+pub fn process_names(items: &[HistoryItem]) -> Vec<String> {
+    distinct_sorted(items.iter().filter_map(|i| i.process_name()))
+}
+
+/// Distinct (ignoring case) non-blank values, sorted ignoring case.
+pub fn distinct_sorted<'a>(values: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<String> = values
+        .filter(|v| !v.trim().is_empty())
+        .filter(|v| seen.insert(v.to_lowercase()))
+        .map(str::to_string)
+        .collect();
+    out.sort_by_key(|v| v.to_lowercase());
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wildcards() {
+        assert!(Wildcard::new("sam").is_match("Sample_01.png"));
+        assert!(Wildcard::new("s*png").is_match("Sample_01.png"));
+        assert!(Wildcard::new("_0?.").is_match("Sample_01.png"));
+        assert!(!Wildcard::new("_0?.j").is_match("Sample_01.png"));
+        assert!(Wildcard::new("").is_match("x"));
+        assert!(Wildcard::new("*").is_match(""));
+    }
+
+    #[test]
+    fn filters() {
+        let mut items = vec![
+            HistoryItem { file_name: "a.png".into(), kind: "Image".into(), host: "Imgur".into(), url: "https://i.example/a.png".into(), ..Default::default() },
+            HistoryItem { file_name: "b.txt".into(), kind: "Text".into(), ..Default::default() },
+        ];
+        items[1].tags.insert("WindowTitle".into(), Some("Notepad".into()));
+        let mut f = HistoryFilter::new();
+        f.filename = "note".into();
+        assert_eq!(f.apply(&items), vec![1]);
+        f.search_in_tags = false;
+        assert!(f.apply(&items).is_empty());
+        let mut f = HistoryFilter::new();
+        f.filter_type = true;
+        f.kind = "image".into();
+        assert_eq!(f.apply(&items), vec![0]);
+        let mut f = HistoryFilter::new();
+        f.filter_favorites = true;
+        items[1].set_favorite(true);
+        assert_eq!(f.apply(&items), vec![1]);
+    }
+}

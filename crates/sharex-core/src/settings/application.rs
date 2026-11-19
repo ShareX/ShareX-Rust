@@ -67,6 +67,8 @@ pub struct ApplicationConfig {
     pub history_check_url: bool,
     #[serde(rename = "HistorySaveOCRText")]
     pub history_save_ocr_text: bool,
+    pub history_settings: super::history::HistorySettings,
+    pub image_history_settings: super::history::ImageHistorySettings,
     pub recent_tasks_save: bool,
     pub recent_tasks_max_count: i32,
     pub recent_tasks_show_in_main_window: bool,
@@ -157,6 +159,8 @@ impl Default for ApplicationConfig {
             history_save_tasks: true,
             history_check_url: false,
             history_save_ocr_text: false,
+            history_settings: Default::default(),
+            image_history_settings: Default::default(),
             recent_tasks_save: false,
             recent_tasks_max_count: 10,
             recent_tasks_show_in_main_window: true,
