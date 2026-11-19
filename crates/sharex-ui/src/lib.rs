@@ -4,6 +4,8 @@
 pub mod controls;
 pub mod dialog;
 pub mod flyout;
+pub mod form;
+pub mod settings;
 pub mod icon;
 pub mod menu;
 pub mod tooltip;

@@ -11,3 +11,5 @@ sharex-theme.workspace = true
 sharex-icons.workspace = true
 image.workspace = true
 resvg.workspace = true
+sharex-l10n.workspace = true
+anyhow.workspace = true

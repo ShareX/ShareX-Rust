@@ -242,3 +242,42 @@ impl ThemeOptions {
         !self.theme.eq_ignore_ascii_case("Light")
     }
 }
+
+impl ApplicationConfig {
+    /// A setting this port does not model as a field, by its JSON path (`"ProxySettings.Host"`).
+    pub fn other_value(&self, path: &str) -> Option<&Value> {
+        let mut parts = path.split('.');
+        let mut v = self.other.get(parts.next()?)?;
+        for p in parts {
+            v = v.get(p)?;
+        }
+        Some(v)
+    }
+
+    pub fn other_bool(&self, path: &str, default: bool) -> bool {
+        self.other_value(path).and_then(Value::as_bool).unwrap_or(default)
+    }
+
+    pub fn other_i64(&self, path: &str, default: i64) -> i64 {
+        self.other_value(path).and_then(Value::as_i64).unwrap_or(default)
+    }
+
+    pub fn other_str(&self, path: &str) -> String {
+        self.other_value(path).and_then(Value::as_str).unwrap_or_default().to_string()
+    }
+
+    /// Sets a setting by its JSON path, creating the objects on the way.
+    pub fn set_other(&mut self, path: &str, value: Value) {
+        let parts: Vec<&str> = path.split('.').collect();
+        let (last, parents) = parts.split_last().expect("path");
+        let mut map = &mut self.other;
+        for p in parents {
+            let entry = map.entry(p.to_string()).or_insert_with(|| Value::Object(Map::new()));
+            if !entry.is_object() {
+                *entry = Value::Object(Map::new());
+            }
+            map = entry.as_object_mut().unwrap();
+        }
+        map.insert(last.to_string(), value);
+    }
+}

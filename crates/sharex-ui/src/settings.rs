@@ -1,0 +1,450 @@
+//! Settings windows (`ApplicationSettingsWindow`, `TaskSettingsWindow`, ...): a 220px sidebar with a search box
+//! and the pages (`SettingsNavigation`), and the selected page: an accent title and cards (`Border.section-card`)
+//! of rows. Pages are described as data and rebuilt on every render from the live settings, like ShareX's
+//! `TaskSettingsPageBuilder`.
+
+use crate::form::{check_box, combo_box, combo_list, compact_button, hint, section_title, text_box_frame};
+use crate::{accent_gradient, hsla, icon, Theme};
+use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::{
+    div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window,
+};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+type Get<T> = Rc<dyn Fn(&App) -> T>;
+type Set<T> = Rc<dyn Fn(T, &mut App)>;
+type Action = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// One row of a card.
+pub enum Row {
+    Check { label: SharedString, get: Get<bool>, set: Set<bool>, enabled: Option<Get<bool>> },
+    Combo { label: Option<SharedString>, options: Vec<SharedString>, get: Get<usize>, set: Set<usize>, enabled: Option<Get<bool>> },
+    Text { label: Option<SharedString>, get: Get<String>, set: Set<String>, password: bool },
+    Number { label: SharedString, min: f64, max: f64, get: Get<f64>, set: Set<f64>, suffix: Option<SharedString> },
+    Buttons(Vec<(SharedString, Action)>),
+    Hint(SharedString),
+    /// Anything else, built on render.
+    Custom(Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>),
+}
+
+impl Row {
+    pub fn check(label: impl Into<SharedString>, get: impl Fn(&App) -> bool + 'static, set: impl Fn(bool, &mut App) + 'static) -> Self {
+        Row::Check { label: label.into(), get: Rc::new(get), set: Rc::new(set), enabled: None }
+    }
+
+    pub fn combo(label: impl Into<SharedString>, options: Vec<SharedString>, get: impl Fn(&App) -> usize + 'static, set: impl Fn(usize, &mut App) + 'static) -> Self {
+        Row::Combo { label: Some(label.into()), options, get: Rc::new(get), set: Rc::new(set), enabled: None }
+    }
+
+    pub fn text(label: impl Into<SharedString>, get: impl Fn(&App) -> String + 'static, set: impl Fn(String, &mut App) + 'static) -> Self {
+        Row::Text { label: Some(label.into()), get: Rc::new(get), set: Rc::new(set), password: false }
+    }
+
+    pub fn number(label: impl Into<SharedString>, min: f64, max: f64, get: impl Fn(&App) -> f64 + 'static, set: impl Fn(f64, &mut App) + 'static) -> Self {
+        Row::Number { label: label.into(), min, max, get: Rc::new(get), set: Rc::new(set), suffix: None }
+    }
+
+    pub fn button(label: impl Into<SharedString>, action: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        Row::Buttons(vec![(label.into(), Rc::new(action))])
+    }
+
+    pub fn hint(text: impl Into<SharedString>) -> Self {
+        Row::Hint(text.into())
+    }
+
+    /// Enables the row only while `enabled` is true (`IsEnabled` bindings).
+    pub fn enabled_when(self, enabled: impl Fn(&App) -> bool + 'static) -> Self {
+        match self {
+            Row::Check { label, get, set, .. } => Row::Check { label, get, set, enabled: Some(Rc::new(enabled)) },
+            Row::Combo { label, options, get, set, .. } => Row::Combo { label, options, get, set, enabled: Some(Rc::new(enabled)) },
+            r => r,
+        }
+    }
+
+    pub fn password(self) -> Self {
+        match self {
+            Row::Text { label, get, set, .. } => Row::Text { label, get, set, password: true },
+            r => r,
+        }
+    }
+
+    fn label(&self) -> Option<&str> {
+        match self {
+            Row::Check { label, .. } | Row::Number { label, .. } => Some(label),
+            Row::Combo { label, .. } | Row::Text { label, .. } => label.as_deref(),
+            Row::Hint(t) => Some(t),
+            _ => None,
+        }
+    }
+}
+
+/// A card with an optional title.
+pub struct Card {
+    pub title: Option<SharedString>,
+    pub rows: Vec<Row>,
+    /// Width of the label column of labeled rows (`Grid ColumnDefinitions="190,*"`).
+    pub label_width: f32,
+}
+
+impl Card {
+    pub fn new(title: impl Into<SharedString>, rows: Vec<Row>) -> Self {
+        Self { title: Some(title.into()), rows, label_width: 190.0 }
+    }
+
+    pub fn untitled(rows: Vec<Row>) -> Self {
+        Self { title: None, rows, label_width: 190.0 }
+    }
+
+    pub fn label_width(mut self, width: f32) -> Self {
+        self.label_width = width;
+        self
+    }
+}
+
+pub struct Page {
+    pub id: &'static str,
+    pub icon: &'static str,
+    pub title: SharedString,
+    pub cards: Vec<Card>,
+}
+
+impl Page {
+    fn matches(&self, search: &str) -> bool {
+        let s = search.to_lowercase();
+        self.title.to_lowercase().contains(&s)
+            || self.cards.iter().any(|c| {
+                c.title.as_ref().is_some_and(|t| t.to_lowercase().contains(&s)) || c.rows.iter().any(|r| r.label().is_some_and(|l| l.to_lowercase().contains(&s)))
+            })
+    }
+}
+
+/// A settings window's contents: rebuilt from `pages` on every render.
+pub struct SettingsView {
+    pages: Rc<dyn Fn(&App) -> Vec<Page>>,
+    selected: &'static str,
+    search: Entity<InputState>,
+    open_combo: Option<String>,
+    inputs: HashMap<String, (Entity<InputState>, Subscription)>,
+    focus: FocusHandle,
+    _search_subscription: Subscription,
+    on_change: Rc<dyn Fn(&mut App)>,
+}
+
+impl SettingsView {
+    /// `on_change` runs after every change (to save, refresh menus, ...).
+    pub fn new(pages: impl Fn(&App) -> Vec<Page> + 'static, on_change: impl Fn(&mut App) + 'static, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let pages: Rc<dyn Fn(&App) -> Vec<Page>> = Rc::new(pages);
+        let first = pages(cx).first().map(|p| p.id).unwrap_or("");
+        let placeholder = sharex_l10n::tr(sharex_l10n::avalonia::SettingsNavigation_Search_settings);
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let sub = cx.subscribe(&search, |_, _, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        Self {
+            pages,
+            selected: first,
+            search,
+            open_combo: None,
+            inputs: HashMap::new(),
+            focus: cx.focus_handle(),
+            _search_subscription: sub,
+            on_change: Rc::new(on_change),
+        }
+    }
+
+    pub fn select(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        self.selected = id;
+        self.open_combo = None;
+        cx.notify();
+    }
+
+    /// A text input bound to a row, created once and kept while the page shows.
+    fn input(&mut self, key: &str, value: String, set: Set<String>, password: bool, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some((state, _)) = self.inputs.get(key) {
+            return state.clone();
+        }
+        let state = cx.new(|cx| InputState::new(window, cx).default_value(value).masked(password));
+        let on_change = self.on_change.clone();
+        let sub = cx.subscribe(&state, move |_, state, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                let v = state.read(cx).value().to_string();
+                set(v, cx);
+                on_change(cx);
+            }
+        });
+        self.inputs.insert(key.to_string(), (state.clone(), sub));
+        state
+    }
+
+    fn row(&mut self, key: String, row: &Row, label_width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = Theme::get(cx).palette.clone();
+        let on_change = self.on_change.clone();
+        let labeled = |label: &Option<SharedString>, control: AnyElement| -> AnyElement {
+            match label {
+                // `Grid ColumnDefinitions="190,*"`.
+                Some(l) => div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().w(px(label_width)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(p.text)).child(l.clone()))
+                    .child(control)
+                    .into_any_element(),
+                None => control,
+            }
+        };
+        match row {
+            Row::Check { label, get, set, enabled } => {
+                let checked = get(cx);
+                let enabled = enabled.as_ref().is_none_or(|e| e(cx));
+                let set = set.clone();
+                check_box(SharedString::from(key), label.clone(), checked, enabled, &p, move |v, _, cx| {
+                    set(v, cx);
+                    on_change(cx);
+                })
+                .into_any_element()
+            }
+            Row::Combo { label, options, get, set, enabled } => {
+                let selected = get(cx).min(options.len().saturating_sub(1));
+                let enabled = enabled.as_ref().is_none_or(|e| e(cx));
+                let open = self.open_combo.as_deref() == Some(key.as_str());
+                let text = options.get(selected).cloned().unwrap_or_default();
+                let k = key.clone();
+                let mut wrapper = div().relative().child(combo_box(SharedString::from(format!("{key}-box")), text, 250.0, enabled, open, &p).when(enabled, |d| {
+                    d.on_click(cx.listener(move |v, _, _, cx| {
+                        v.open_combo = if v.open_combo.as_deref() == Some(k.as_str()) { None } else { Some(k.clone()) };
+                        cx.notify();
+                    }))
+                }));
+                if open {
+                    let set = set.clone();
+                    let entity = cx.entity();
+                    let list = combo_list(SharedString::from(format!("{key}-list")), options.clone(), selected, 250.0, &p, move |i, _, cx| {
+                        set(i, cx);
+                        on_change(cx);
+                        entity.update(cx, |v, cx| {
+                            v.open_combo = None;
+                            cx.notify();
+                        });
+                    });
+                    wrapper = wrapper.child(div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(2)));
+                }
+                labeled(label, wrapper.into_any_element())
+            }
+            Row::Text { label, get, set, password } => {
+                let value = get(cx);
+                let state = self.input(&key, value, set.clone(), *password, window, cx);
+                let control = text_box_frame(true, &p).min_w(px(300.0)).flex_1().child(Input::new(&state).appearance(false)).into_any_element();
+                labeled(label, div().flex_1().flex().child(control).into_any_element())
+            }
+            Row::Number { label, min, max, get, set, suffix } => {
+                let value = get(cx);
+                let (min, max) = (*min, *max);
+                let set_text: Set<String> = {
+                    let set = set.clone();
+                    Rc::new(move |text: String, cx: &mut App| {
+                        if let Ok(v) = text.trim().parse::<f64>() {
+                            set(v.clamp(min, max), cx);
+                        }
+                    })
+                };
+                let state = self.input(&key, format_number(value), set_text, false, window, cx);
+                let step = |delta: f64| {
+                    let set = set.clone();
+                    let get = get.clone();
+                    let state = state.clone();
+                    let on_change = on_change.clone();
+                    move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                        let v = (get(cx) + delta).clamp(min, max);
+                        set(v, cx);
+                        on_change(cx);
+                        state.update(cx, |s, cx| s.set_value(format_number(v), window, cx));
+                    }
+                };
+                // `NumericUpDown.form-control`: width 130, height 40, centered text and a spinner on the right.
+                let control = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        text_box_frame(true, &p)
+                            .w(px(130.0))
+                            .h(px(40.0))
+                            .pr(px(0.0))
+                            .child(div().flex_1().child(Input::new(&state).appearance(false)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().id(SharedString::from(format!("{key}-up"))).px(px(6.0)).child(icon(sharex_icons::app::CHEVRON_UP, 12.0, p.text)).on_click(step(1.0)))
+                                    .child(div().id(SharedString::from(format!("{key}-down"))).px(px(6.0)).child(icon(sharex_icons::app::CHEVRON_DOWN, 12.0, p.text)).on_click(step(-1.0))),
+                            ),
+                    )
+                    .children(suffix.clone().map(|s| hint(s, &p)))
+                    .into_any_element();
+                labeled(&Some(label.clone()), control)
+            }
+            Row::Buttons(buttons) => {
+                let mut row = div().flex().gap(px(8.0));
+                for (i, (label, action)) in buttons.iter().enumerate() {
+                    let action = action.clone();
+                    row = row.child(compact_button(SharedString::from(format!("{key}-{i}")), label.clone(), true, &p, move |w, cx| action(w, cx)));
+                }
+                row.into_any_element()
+            }
+            Row::Hint(text) => hint(text.clone(), &p).into_any_element(),
+            Row::Custom(build) => build(window, cx),
+        }
+    }
+}
+
+fn format_number(v: f64) -> String {
+    if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") }
+}
+
+impl Focusable for SettingsView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        let search = self.search.read(cx).value().to_string();
+        let pages = (self.pages)(cx);
+        let visible: Vec<&Page> = pages.iter().filter(|pg| search.trim().is_empty() || pg.matches(search.trim())).collect();
+        if !visible.iter().any(|pg| pg.id == self.selected) {
+            if let Some(first) = visible.first() {
+                self.selected = first.id;
+            }
+        }
+
+        // Sidebar: `Border` padding 8 on `Background.Toolbar`; the search box, 10px, then the pages.
+        let mut nav = div().flex().flex_col();
+        let hover = hsla(p.control_background_hover);
+        for page in &visible {
+            let selected = page.id == self.selected;
+            let id = page.id;
+            nav = nav.child(
+                div()
+                    .id(SharedString::from(format!("nav-{id}")))
+                    .min_h(px(32.0))
+                    .my(px(1.0))
+                    .px(px(2.0))
+                    .py(px(3.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .when(selected, |d| d.bg(accent_gradient(&p)))
+                    .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                    .child(div().w(px(20.0)).mr(px(6.0)).ml(px(37.0)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
+                    .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
+                    .on_click(cx.listener(move |v, _, _, cx| v.select(id, cx))),
+            );
+        }
+        let sidebar = div()
+            .w(px(220.0))
+            .flex_none()
+            .h_full()
+            .p(px(8.0))
+            .bg(hsla(p.background_toolbar))
+            .border_r_1()
+            .border_color(hsla(p.border))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            // The search icon sits 8px in, over the text box whose text starts 30px in (`SearchPadding` 30,8,8,8).
+            .child(
+                text_box_frame(true, &p)
+                    .relative()
+                    .h(px(40.0))
+                    .pl(px(21.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(div().absolute().left(px(7.0)).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::SEARCH, 16.0, p.text)))
+                    .child(div().flex_1().child(Input::new(&self.search).appearance(false))),
+            )
+            .child(div().id("settings-nav").flex_1().overflow_y_scroll().child(nav));
+
+        // The page: margin 28,24,28,32; the title (24px SemiBold accent, 22px icon, spacing 9) then 14px.
+        let mut content = div().flex().flex_col().pt(px(24.0)).px(px(28.0)).pb(px(32.0));
+        if let Some(page) = pages.iter().find(|pg| pg.id == self.selected) {
+            content = content.child(
+                div()
+                    .mb(px(14.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(9.0))
+                    .child(icon(page.icon, 22.0, p.accent_icon))
+                    .child(div().text_size(px(24.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.accent_text)).child(page.title.clone())),
+            );
+            for (ci, card) in page.cards.iter().enumerate() {
+                let mut body = div().flex().flex_col().gap(px(4.0));
+                if let Some(t) = &card.title {
+                    body = body.child(section_title(t.clone(), &p));
+                }
+                for (ri, row) in card.rows.iter().enumerate() {
+                    let key = format!("{}-{ci}-{ri}", page.id);
+                    body = body.child(self.row(key, row, card.label_width, window, cx));
+                }
+                content = content.child(
+                    div().mb(px(8.0)).p(px(12.0)).bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0)).child(body),
+                );
+            }
+        }
+        // Inputs of other pages are dropped so they rebuild from the settings when shown again.
+        let prefix = format!("{}-", self.selected);
+        self.inputs.retain(|k, _| k.starts_with(&prefix));
+
+        let entity = cx.entity();
+        div()
+            .id("settings")
+            .track_focus(&self.focus)
+            .size_full()
+            .relative()
+            .flex()
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .line_height(gpui::relative(theme.line_height))
+            .text_color(hsla(p.text))
+            .bg(hsla(p.background_main))
+            .child(sidebar)
+            .child(div().id("settings-page").flex_1().h_full().overflow_y_scroll().child(content))
+            .when(self.open_combo.is_some(), |d| {
+                d.child(crate::flyout::dismiss_layer(move |_, cx| {
+                    entity.update(cx, |v, cx| {
+                        v.open_combo = None;
+                        cx.notify();
+                    })
+                }))
+            })
+    }
+}
+
+/// Opens a settings window (`WindowStartupLocation.CenterScreen`, 950x720, normal title bar).
+pub fn open_settings_window(
+    title: &str,
+    pages: impl Fn(&App) -> Vec<Page> + 'static,
+    on_change: impl Fn(&mut App) + 'static,
+    cx: &mut App,
+) -> anyhow::Result<gpui::WindowHandle<SettingsView>> {
+    let bounds = gpui::Bounds::centered(None, gpui::size(px(950.0), px(720.0)), cx);
+    let title = SharedString::from(title.to_string());
+    let options = gpui::WindowOptions {
+        window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+        titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
+        window_min_size: Some(gpui::size(px(950.0), px(600.0))),
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let handle = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title);
+        cx.new(|cx| SettingsView::new(pages, on_change, window, cx))
+    })?;
+    Ok(handle)
+}

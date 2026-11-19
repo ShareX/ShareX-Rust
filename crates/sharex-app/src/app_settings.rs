@@ -1,0 +1,476 @@
+//! The Application settings window (`ApplicationSettingsWindow.axaml`).
+
+use crate::state::AppState;
+use gpui::{App, SharedString};
+use sharex_core::text::enum_description;
+use sharex_core::*;
+use sharex_icons::app as i;
+use sharex_l10n::{main as m, tr};
+use sharex_ui::settings::{Card, Page, Row};
+use serde_json::Value;
+
+macro_rules! check {
+    ($label:expr, $($field:ident).+) => {
+        Row::check(tr($label), |cx| AppState::get(cx).config.$($field).+, |v, cx| AppState::get_mut(cx).config.$($field).+ = v)
+    };
+}
+
+fn other_check(label: sharex_l10n::Key, path: &'static str, default: bool) -> Row {
+    Row::check(tr(label), move |cx| AppState::get(cx).config.other_bool(path, default), move |v, cx| AppState::get_mut(cx).config.set_other(path, Value::Bool(v)))
+}
+
+fn other_number(label: sharex_l10n::Key, path: &'static str, min: f64, max: f64, default: i64) -> Row {
+    Row::number(tr(label), min, max, move |cx| AppState::get(cx).config.other_i64(path, default) as f64, move |v, cx| {
+        AppState::get_mut(cx).config.set_other(path, Value::from(v as i64))
+    })
+}
+
+fn other_text(label: sharex_l10n::Key, path: &'static str) -> Row {
+    Row::text(tr(label), move |cx| AppState::get(cx).config.other_str(path), move |v, cx| AppState::get_mut(cx).config.set_other(path, Value::String(v)))
+}
+
+fn enum_names(type_name: &str, names: &[&'static str]) -> Vec<SharedString> {
+    names.iter().map(|n| SharedString::from(enum_description(type_name, n))).collect()
+}
+
+/// A combo box over a `named_enum!` field.
+macro_rules! enum_combo {
+    ($label:expr, $ty:ident, $($field:ident).+) => {{
+        let names: Vec<&'static str> = $ty::ALL.iter().map(|v| v.name()).collect();
+        Row::combo(
+            tr($label),
+            enum_names(stringify!($ty), &names),
+            |cx| AppState::get(cx).config.$($field).+.index(),
+            |i, cx| AppState::get_mut(cx).config.$($field).+ = $ty::ALL[i],
+        )
+    }};
+}
+
+const LANGUAGE_NAMES: [&str; 30] = [
+    "",
+    "العربية (Arabic)",
+    "Čeština (Czech)",
+    "Dansk (Danish)",
+    "Nederlands (Dutch)",
+    "English",
+    "Français (French)",
+    "Deutsch (German)",
+    "עִברִית (Hebrew)",
+    "हिन्दी (Hindi)",
+    "Magyar (Hungarian)",
+    "Bahasa Indonesia (Indonesian)",
+    "Italiano (Italian)",
+    "日本語 (Japanese)",
+    "한국어 (Korean)",
+    "Español mexicano (Mexican Spanish)",
+    "فارسی (Persian)",
+    "Polski (Polish)",
+    "Português (Portuguese)",
+    "Português-Brasil (Portuguese-Brazil)",
+    "Română (Romanian)",
+    "Русский (Russian)",
+    "简体中文 (Simplified Chinese)",
+    "Español (Spanish)",
+    "Svenska (Swedish)",
+    "ไทย (Thai)",
+    "繁體中文 (Traditional Chinese)",
+    "Türkçe (Turkish)",
+    "Українська (Ukrainian)",
+    "Tiếng Việt (Vietnamese)",
+];
+
+fn language_names() -> Vec<SharedString> {
+    LANGUAGE_NAMES
+        .iter()
+        .enumerate()
+        .map(|(i, n)| if i == 0 { SharedString::from(enum_description("SupportedLanguage", "Automatic")) } else { SharedString::from(*n) })
+        .collect()
+}
+
+/// `ToSizeString` with decimal (1000) or binary (1024) units.
+fn size_string(bytes: u64, binary: bool) -> String {
+    let base = if binary { 1024.0 } else { 1000.0 };
+    let units = if binary { ["B", "KiB", "MiB", "GiB", "TiB"] } else { ["B", "KB", "MB", "GB", "TB"] };
+    let mut v = bytes as f64;
+    let mut u = 0;
+    while v >= base && u < units.len() - 1 {
+        v /= base;
+        u += 1;
+    }
+    format!("{} {}", v.round(), units[u])
+}
+
+fn hotkey_type_names() -> Vec<SharedString> {
+    HotkeyType::ALL.iter().map(|h| SharedString::from(text::hotkey_type_description(*h))).collect()
+}
+
+fn tray_action(label: sharex_l10n::Key, get: fn(&settings::ApplicationConfig) -> HotkeyType, set: fn(&mut settings::ApplicationConfig, HotkeyType)) -> Row {
+    Row::combo(tr(label), hotkey_type_names(), move |cx| get(&AppState::get(cx).config).index(), move |i, cx| set(&mut AppState::get_mut(cx).config, HotkeyType::ALL[i]))
+}
+
+pub fn pages(cx: &App) -> Vec<Page> {
+    let config = &AppState::get(cx).config;
+    let binary = config.binary_units;
+    let personal = AppState::get(cx).paths.personal_folder.display().to_string();
+    let screenshots = AppState::get(cx).screenshots_folder().display().to_string();
+    let mut pages = vec![
+        Page {
+            id: "general",
+            icon: i::SETTINGS,
+            title: tr(m::ApplicationSettingsWindow_General).into(),
+            cards: vec![
+                Card::new(
+                    tr(m::ApplicationSettingsWindow_Application),
+                    vec![
+                        Row::combo(tr(m::ApplicationSettingsWindow_LanguageLabel), language_names(), |cx| AppState::get(cx).config.language.index(), |i, cx| {
+                            AppState::get_mut(cx).config.language = SupportedLanguage::ALL[i];
+                            crate::apply_language(cx);
+                        }),
+                        check!(m::ApplicationSettingsWindow_ShowTrayIcon, show_tray),
+                        check!(m::ApplicationSettingsWindow_MinimizeToTrayOnStart, silent_run).enabled_when(|cx| AppState::get(cx).config.show_tray),
+                        check!(m::ApplicationSettingsWindow_ShowProgressInTrayIcon, tray_icon_progress_enabled),
+                        check!(m::ApplicationSettingsWindow_ShowProgressInTaskbarButton, taskbar_progress_enabled),
+                        check!(m::ApplicationSettingsWindow_UseWhiteShareXIcon, use_white_share_x_icon),
+                        check!(m::ApplicationSettingsWindow_RememberMainWindowPosition, remember_main_form_position),
+                        check!(m::ApplicationSettingsWindow_RememberMainWindowSize, remember_main_form_size),
+                    ],
+                ),
+                Card::new(
+                    tr(m::ApplicationSettingsWindow_TrayActions),
+                    vec![
+                        tray_action(m::ApplicationSettingsWindow_OnTrayIconDoubleLeftClickLabel, |c| c.tray_left_double_click_action, |c, v| c.tray_left_double_click_action = v),
+                        tray_action(m::ApplicationSettingsWindow_OnTrayIconLeftClickLabel, |c| c.tray_left_click_action, |c, v| c.tray_left_click_action = v),
+                        tray_action(m::ApplicationSettingsWindow_OnTrayIconMiddleClickLabel, |c| c.tray_middle_click_action, |c, v| c.tray_middle_click_action = v),
+                    ],
+                )
+                .label_width(220.0),
+                Card::new(
+                    tr(m::ApplicationSettingsWindow_Updates),
+                    vec![
+                        check!(m::ApplicationSettingsWindow_AutomaticallyCheckForUpdates, auto_check_update),
+                        enum_combo!(m::ApplicationSettingsWindow_UpdateChannelLabel, UpdateChannel, update_channel),
+                    ],
+                ),
+            ],
+        },
+        Page {
+            id: "theme",
+            icon: i::PALETTE,
+            title: tr(m::ApplicationSettingsWindow_Theme).into(),
+            cards: vec![
+                Card::new(
+                    tr(m::ApplicationSettingsWindow_ApplicationTheme),
+                    vec![
+                        check!(m::ApplicationSettingsWindow_FollowSystemTheme, theme_options.use_system_theme),
+                        Row::combo(
+                            tr(m::ApplicationSettingsWindow_ThemeLabel),
+                            vec![tr(m::ApplicationSettingsWindow_Dark).into(), tr(m::ApplicationSettingsWindow_Light).into()],
+                            |cx| if AppState::get(cx).config.theme_options.is_dark() { 0 } else { 1 },
+                            |i, cx| {
+                                AppState::get_mut(cx).config.theme_options.theme = if i == 0 { "Dark".into() } else { "Light".into() };
+                                crate::apply_theme(cx);
+                            },
+                        )
+                        .enabled_when(|cx| !AppState::get(cx).config.theme_options.use_system_theme),
+                        check!(m::ApplicationSettingsWindow_AlwaysExpandScrollBars, theme_options.always_expand_scroll_bars),
+                    ],
+                ),
+                Card::new(tr(m::ApplicationSettingsWindow_Spacing), vec![check!(m::ApplicationSettingsWindow_CompactMode, theme_options.compact_mode)]),
+                Card::new(
+                    tr(m::ApplicationSettingsWindow_Icons),
+                    vec![Row::combo(
+                        tr(m::ApplicationSettingsWindow_IconPackLabel),
+                        vec![tr(m::ApplicationSettingsWindow_IconPackModern).into(), tr(m::ApplicationSettingsWindow_IconPackLegacy).into()],
+                        |cx| if AppState::get(cx).config.theme_options.icon_pack == "Legacy" { 1 } else { 0 },
+                        |i, cx| {
+                            AppState::get_mut(cx).config.theme_options.icon_pack = if i == 1 { "Legacy".into() } else { "Modern".into() };
+                            crate::apply_theme(cx);
+                        },
+                    )],
+                ),
+                Card::new(tr(m::ApplicationSettingsWindow_AccentColor), vec![check!(m::ApplicationSettingsWindow_FollowSystemAccentColor, theme_options.use_system_accent_color)]),
+            ],
+        },
+        Page {
+            id: "paths",
+            icon: i::FOLDER,
+            title: tr(m::ApplicationSettingsWindow_Paths).into(),
+            cards: vec![
+                Card::new(
+                    tr(m::ApplicationSettingsWindow_ShareXPersonalFolder),
+                    vec![Row::hint(personal), Row::hint(tr(m::ApplicationSettingsWindow_ChangesToThePersonalFolderAreStoredImmediatelyAndTakeEffectAfterRestart))],
+                ),
+                Card::new(
+                    tr(m::ApplicationSettingsWindow_ScreenshotsFolder),
+                    vec![
+                        check!(m::ApplicationSettingsWindow_UseCustomScreenshotsFolder, use_custom_screenshots_path),
+                        Row::Text {
+                            label: None,
+                            get: std::rc::Rc::new(|cx| AppState::get(cx).config.custom_screenshots_path.clone()),
+                            set: std::rc::Rc::new(|v, cx| AppState::get_mut(cx).config.custom_screenshots_path = v),
+                            password: false,
+                        },
+                        Row::text(tr(m::ApplicationSettingsWindow_SubFolderPatternLabel), |cx| AppState::get(cx).config.save_image_sub_folder_pattern.clone(), |v, cx| {
+                            AppState::get_mut(cx).config.save_image_sub_folder_pattern = v
+                        }),
+                        Row::text(tr(m::ApplicationSettingsWindow_SubFolderPatternForWindowLabel), |cx| AppState::get(cx).config.save_image_sub_folder_pattern_window.clone(), |v, cx| {
+                            AppState::get_mut(cx).config.save_image_sub_folder_pattern_window = v
+                        }),
+                        Row::hint(screenshots),
+                        Row::button(tr(m::ApplicationSettingsWindow_Open), |_, cx| crate::jobs::execute_job(HotkeyType::OpenScreenshotsFolder, None, cx)),
+                    ],
+                )
+                .label_width(210.0),
+            ],
+        },
+        Page {
+            id: "settings",
+            icon: i::DATABASE_BACKUP,
+            title: tr(m::ApplicationSettingsWindow_Settings).into(),
+            cards: vec![Card::new(
+                tr(m::ApplicationSettingsWindow_AutomaticCleanup),
+                vec![
+                    other_check(m::ApplicationSettingsWindow_AutomaticallyCleanupOldBackupFiles, "AutoCleanupBackupFiles", false),
+                    other_check(m::ApplicationSettingsWindow_AutomaticallyCleanupOldLogFiles, "AutoCleanupLogFiles", false),
+                    other_number(m::ApplicationSettingsWindow_NumberOfFilesToKeepLabel, "CleanupKeepFileCount", 1.0, 10000.0, 10),
+                ],
+            )],
+        },
+        Page {
+            id: "main-window",
+            icon: i::MONITOR,
+            title: tr(m::ApplicationSettingsWindow_MainWindow).into(),
+            cards: vec![
+                Card::untitled(vec![enum_combo!(m::ApplicationSettingsWindow_TaskViewModeLabel, TaskViewMode, task_view_mode)]).label_width(180.0),
+                Card::new(
+                    tr(m::ApplicationSettingsWindow_ListView),
+                    vec![
+                        check!(m::ApplicationSettingsWindow_ShowColumns, show_columns),
+                        enum_combo!(m::ApplicationSettingsWindow_ImagePreviewLabel, ImagePreviewVisibility, image_preview),
+                        enum_combo!(m::ApplicationSettingsWindow_ImagePreviewLocationLabel, ImagePreviewLocation, image_preview_location),
+                    ],
+                )
+                .label_width(180.0),
+                Card::new(
+                    tr(m::ApplicationSettingsWindow_ThumbnailView),
+                    vec![
+                        check!(m::ApplicationSettingsWindow_ShowTitle, show_thumbnail_title),
+                        enum_combo!(m::ApplicationSettingsWindow_TitleLocationLabel, ThumbnailTitleLocation, thumbnail_title_location),
+                        Row::number(tr(m::ApplicationSettingsWindow_ThumbnailSizeLabel), 50.0, 500.0, |cx| AppState::get(cx).config.thumbnail_size.width as f64, |v, cx| {
+                            AppState::get_mut(cx).config.thumbnail_size.width = v as i32
+                        }),
+                        Row::number("", 50.0, 500.0, |cx| AppState::get(cx).config.thumbnail_size.height as f64, |v, cx| AppState::get_mut(cx).config.thumbnail_size.height = v as i32),
+                        enum_combo!(m::ApplicationSettingsWindow_ThumbnailClickActionLabel, ThumbnailViewClickAction, thumbnail_click_action),
+                    ],
+                )
+                .label_width(180.0),
+            ],
+        },
+        Page {
+            id: "upload",
+            icon: i::UPLOAD,
+            title: tr(m::ApplicationSettingsWindow_Upload).into(),
+            cards: vec![Card::untitled(vec![
+                Row::number(tr(m::ApplicationSettingsWindow_SimultaneousUploadLimitLabel), 0.0, 25.0, |cx| AppState::get(cx).config.upload_limit as f64, |v, cx| {
+                    AppState::get_mut(cx).config.upload_limit = v as i32
+                }),
+                Row::hint(tr(m::ApplicationSettingsWindow_ZeroDisablesTheLimit)),
+                Row::combo(
+                    tr(m::ApplicationSettingsWindow_BufferSizeLabel),
+                    (0..14).map(|power| SharedString::from(size_string((1u64 << power) * 1024, binary))).collect(),
+                    |cx| AppState::get(cx).config.buffer_size_power.clamp(0, 13) as usize,
+                    |i, cx| AppState::get_mut(cx).config.buffer_size_power = i as i32,
+                ),
+                Row::number(tr(m::ApplicationSettingsWindow_NumberOfTimesToRetryIfUploadFailsLabel), 0.0, 5.0, |cx| AppState::get(cx).config.max_upload_fail_retry as f64, |v, cx| {
+                    AppState::get_mut(cx).config.max_upload_fail_retry = v as i32
+                }),
+            ]).label_width(240.0)],
+        },
+        Page {
+            id: "history",
+            icon: i::HISTORY,
+            title: tr(m::ApplicationSettingsWindow_History).into(),
+            cards: vec![
+                Card::new(
+                    tr(m::ApplicationSettingsWindow_History),
+                    vec![
+                        check!(m::ApplicationSettingsWindow_SaveTasksToHistory, history_save_tasks),
+                        check!(m::ApplicationSettingsWindow_OnlySaveIfUrlIsNotEmpty, history_check_url),
+                        check!(m::ApplicationSettingsWindow_SaveOCRTextToHistory, history_save_ocr_text),
+                    ],
+                ),
+                Card::new(
+                    tr(m::ApplicationSettingsWindow_RecentTasks),
+                    vec![
+                        check!(m::ApplicationSettingsWindow_SaveRecentTasks, recent_tasks_save),
+                        Row::number(tr(m::ApplicationSettingsWindow_MaximumNumberOfTasksToSaveLabel), 1.0, 10000.0, |cx| AppState::get(cx).config.recent_tasks_max_count as f64, |v, cx| {
+                            AppState::get_mut(cx).config.recent_tasks_max_count = v as i32
+                        }),
+                        check!(m::ApplicationSettingsWindow_ShowRecentTasksInMainWindowOnStartup, recent_tasks_show_in_main_window),
+                        check!(m::ApplicationSettingsWindow_ShowRecentTasksInTrayMenu, recent_tasks_show_in_tray_menu),
+                        check!(m::ApplicationSettingsWindow_InTrayMenuShowMostRecentTasksFirst, recent_tasks_tray_menu_most_recent_first),
+                    ],
+                )
+                .label_width(230.0),
+            ],
+        },
+        Page {
+            id: "print",
+            icon: i::PRINTER,
+            title: tr(m::ApplicationSettingsWindow_Print).into(),
+            cards: vec![Card::untitled(vec![
+                other_check(m::ApplicationSettingsWindow_DontShowImagePrintSettingsDialog, "DontShowPrintSettingsDialog", false),
+                Row::check(
+                    tr(m::ApplicationSettingsWindow_DontShowWindowsPrintDialog),
+                    |cx| !AppState::get(cx).config.other_bool("PrintSettings.ShowPrintDialog", true),
+                    |v, cx| AppState::get_mut(cx).config.set_other("PrintSettings.ShowPrintDialog", Value::Bool(!v)),
+                ),
+                other_text(m::ApplicationSettingsWindow_DefaultPrinterOverrideLabel, "PrintSettings.DefaultPrinterOverride"),
+            ])],
+        },
+        Page {
+            id: "proxy",
+            icon: i::NETWORK,
+            title: tr(m::ApplicationSettingsWindow_Proxy).into(),
+            cards: vec![Card::untitled(vec![
+                Row::combo(
+                    tr(m::ApplicationSettingsWindow_ProxyConfigurationLabel),
+                    enum_names("ProxyMethod", &["None", "Manual", "Automatic"]),
+                    |cx| match AppState::get(cx).config.other_str("ProxySettings.ProxyMethod").as_str() {
+                        "None" => 0,
+                        "Automatic" => 2,
+                        _ => 1,
+                    },
+                    |i, cx| AppState::get_mut(cx).config.set_other("ProxySettings.ProxyMethod", Value::String(["None", "Manual", "Automatic"][i].into())),
+                ),
+                other_text(m::ApplicationSettingsWindow_UsernameLabel, "ProxySettings.Username"),
+                other_text(m::ApplicationSettingsWindow_PasswordLabel, "ProxySettings.Password").password(),
+                other_text(m::ApplicationSettingsWindow_HostLabel, "ProxySettings.Host"),
+                other_number(m::ApplicationSettingsWindow_PortLabel, "ProxySettings.Port", 0.0, 65535.0, 0),
+            ]).label_width(170.0)],
+        },
+        Page {
+            id: "advanced",
+            icon: i::SLIDERS,
+            title: tr(m::ApplicationSettingsWindow_Advanced).into(),
+            cards: vec![
+                Card::new(
+                    tr(m::ApplicationSettingsWindow_AdvancedApplication),
+                    vec![
+                        check!(m::ApplicationSettingsWindow_BinaryUnits, binary_units),
+                        check!(m::ApplicationSettingsWindow_ShowMostRecentTaskFirst, show_most_recent_task_first),
+                        check!(m::ApplicationSettingsWindow_WorkflowsOnlyShowEdited, workflows_only_show_edited),
+                        check!(m::ApplicationSettingsWindow_TrayAutoExpandCaptureMenu, tray_auto_expand_capture_menu),
+                        check!(m::ApplicationSettingsWindow_ShowFileDeleteConfirmation, show_file_delete_confirmation),
+                        Row::text(tr(m::ApplicationSettingsWindow_BrowserPath), |cx| AppState::get(cx).config.browser_path.clone(), |v, cx| AppState::get_mut(cx).config.browser_path = v),
+                        check!(m::ApplicationSettingsWindow_SaveSettingsAfterTaskCompleted, save_settings_after_task_completed),
+                        check!(m::ApplicationSettingsWindow_DevMode, dev_mode),
+                    ],
+                ),
+                Card::new(
+                    tr(m::ApplicationSettingsWindow_AdvancedHotkeys),
+                    vec![
+                        check!(m::ApplicationSettingsWindow_DisableHotkeys, disable_hotkeys),
+                        check!(m::ApplicationSettingsWindow_DisableHotkeysOnFullscreen, disable_hotkeys_on_fullscreen),
+                        Row::number(tr(m::ApplicationSettingsWindow_HotkeyRepeatLimit), 200.0, i32::MAX as f64, |cx| AppState::get(cx).config.hotkey_repeat_limit as f64, |v, cx| {
+                            AppState::get_mut(cx).config.hotkey_repeat_limit = v as i32
+                        }),
+                    ],
+                ),
+                Card::new(
+                    tr(m::ApplicationSettingsWindow_AdvancedClipboard),
+                    vec![
+                        check!(m::ApplicationSettingsWindow_ShowClipboardContentViewer, show_clipboard_content_viewer),
+                        other_check(m::ApplicationSettingsWindow_DefaultClipboardCopyImageFillBackground, "DefaultClipboardCopyImageFillBackground", true),
+                        other_check(m::ApplicationSettingsWindow_UseAlternativeClipboardCopyImage, "UseAlternativeClipboardCopyImage", false),
+                        other_check(m::ApplicationSettingsWindow_UseAlternativeClipboardGetImage, "UseAlternativeClipboardGetImage", false),
+                    ],
+                ),
+                Card::new(
+                    tr(m::ApplicationSettingsWindow_AdvancedImage),
+                    vec![
+                        other_check(m::ApplicationSettingsWindow_RotateImageByExifOrientationData, "RotateImageByExifOrientationData", true),
+                        other_check(m::ApplicationSettingsWindow_PNGStripColorSpaceInformation, "PNGStripColorSpaceInformation", false),
+                    ],
+                ),
+                Card::new(
+                    tr(m::ApplicationSettingsWindow_AdvancedUpload),
+                    vec![
+                        check!(m::ApplicationSettingsWindow_DisableUpload, disable_upload),
+                        other_check(m::ApplicationSettingsWindow_URLEncodeIgnoreEmoji, "URLEncodeIgnoreEmoji", true),
+                        check!(m::ApplicationSettingsWindow_ShowMultiUploadWarning, show_multi_upload_warning),
+                        Row::number(tr(m::ApplicationSettingsWindow_ShowLargeFileSizeWarning), 0.0, i32::MAX as f64, |cx| AppState::get(cx).config.show_large_file_size_warning as f64, |v, cx| {
+                            AppState::get_mut(cx).config.show_large_file_size_warning = v as i32
+                        }),
+                    ],
+                ),
+                Card::new(
+                    tr(m::ApplicationSettingsWindow_AdvancedPaths),
+                    vec![
+                        check!(m::ApplicationSettingsWindow_UseMachineSpecificUploadersConfig, use_machine_specific_uploaders_config),
+                        Row::text(tr(m::ApplicationSettingsWindow_CustomUploadersConfigPath), |cx| AppState::get(cx).config.custom_uploaders_config_path.clone().unwrap_or_default(), |v, cx| {
+                            AppState::get_mut(cx).config.custom_uploaders_config_path = (!v.is_empty()).then_some(v)
+                        }),
+                        Row::text(tr(m::ApplicationSettingsWindow_CustomHotkeysConfigPath), |cx| AppState::get(cx).config.custom_hotkeys_config_path.clone().unwrap_or_default(), |v, cx| {
+                            AppState::get_mut(cx).config.custom_hotkeys_config_path = (!v.is_empty()).then_some(v)
+                        }),
+                        Row::text(tr(m::ApplicationSettingsWindow_CustomScreenshotsPath2), |cx| AppState::get(cx).config.custom_screenshots_path2.clone().unwrap_or_default(), |v, cx| {
+                            AppState::get_mut(cx).config.custom_screenshots_path2 = (!v.is_empty()).then_some(v)
+                        }),
+                    ],
+                ),
+                Card::new(
+                    tr(m::ApplicationSettingsWindow_AdvancedDragAndDropWindow),
+                    vec![
+                        other_number(m::ApplicationSettingsWindow_DropSize, "DropSize", 1.0, i32::MAX as f64, 150),
+                        other_number(m::ApplicationSettingsWindow_DropOffset, "DropOffset", i32::MIN as f64, i32::MAX as f64, 5),
+                        Row::combo(
+                            tr(m::ApplicationSettingsWindow_DropAlignment),
+                            [
+                                m::ApplicationSettingsWindow_TopLeft,
+                                m::ApplicationSettingsWindow_TopCenter,
+                                m::ApplicationSettingsWindow_TopRight,
+                                m::ApplicationSettingsWindow_MiddleLeft,
+                                m::ApplicationSettingsWindow_MiddleCenter,
+                                m::ApplicationSettingsWindow_MiddleRight,
+                                m::ApplicationSettingsWindow_BottomLeft,
+                                m::ApplicationSettingsWindow_BottomCenter,
+                                m::ApplicationSettingsWindow_BottomRight,
+                            ]
+                            .into_iter()
+                            .map(|k| SharedString::from(tr(k)))
+                            .collect(),
+                            |cx| ContentAlignment::from_name(&AppState::get(cx).config.other_str("DropAlignment")).unwrap_or(ContentAlignment::BottomRight).index(),
+                            |i, cx| AppState::get_mut(cx).config.set_other("DropAlignment", Value::String(ContentAlignment::ALL[i].name().into())),
+                        ),
+                        other_number(m::ApplicationSettingsWindow_DropOpacity, "DropOpacity", 0.0, 255.0, 100),
+                        other_number(m::ApplicationSettingsWindow_DropHoverOpacity, "DropHoverOpacity", 0.0, 255.0, 255),
+                    ],
+                ),
+            ],
+        },
+    ];
+    // The Advanced page aligns its controls at 240px.
+    if let Some(advanced) = pages.iter_mut().find(|p| p.id == "advanced") {
+        for card in &mut advanced.cards {
+            card.label_width = 240.0;
+        }
+    }
+    pages
+}
+
+/// Opens the Application settings window; settings are saved when it closes.
+pub fn open(cx: &mut App) {
+    match sharex_ui::settings::open_settings_window(tr(m::ApplicationSettingsWindow_WindowTitle), pages, |cx| crate::main_window::refresh(cx), cx) {
+        Ok(handle) => {
+            let _ = handle.update(cx, |_, window, cx| {
+                window.on_window_should_close(cx, |_, cx| {
+                    AppState::get_mut(cx).save();
+                    crate::hotkeys::register_all(cx);
+                    true
+                });
+            });
+        }
+        Err(e) => log::error!("{e:#}"),
+    }
+}

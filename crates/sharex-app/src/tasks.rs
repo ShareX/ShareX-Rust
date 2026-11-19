@@ -207,6 +207,7 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
     item.status = if item.error.is_some() { TaskStatus::Failed } else { TaskStatus::Completed };
     let save_dialog = jobs.contains(AfterCaptureTasks::SaveImageToFileWithDialog).then(|| encoded.map(|e| e.bytes)).flatten();
     AppState::get_mut(cx).tasks.push(item.clone());
+    add_to_history(&item, "Image", "", &metadata, cx);
     crate::main_window::refresh(cx);
 
     if let Some(bytes) = save_dialog {
@@ -263,4 +264,40 @@ fn create_thumbnail(image: &image::RgbaImage, folder: &Path, file_name: &str, ta
     let bytes = sharex_imaging::encode(&thumb, image::ImageFormat::Jpeg, 90).ok()?;
     write_file(&path, &bytes).ok()?;
     Some(path)
+}
+
+/// Records a finished task in `History.db` (`TaskManager` with `HistorySaveTasks`), on a background thread.
+pub fn add_to_history(item: &TaskItem, kind: &str, host: &str, metadata: &TaskMetadata, cx: &mut App) {
+    let state = AppState::get(cx);
+    if !state.config.history_save_tasks || state.paths.sandbox {
+        return;
+    }
+    let url = item.url.clone().unwrap_or_default();
+    let file_path = item.file_path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    // Only tasks with a result (URL or file) are recorded; with `HistoryCheckURL` only uploads.
+    if (url.is_empty() && file_path.is_empty()) || (state.config.history_check_url && url.is_empty()) {
+        return;
+    }
+    let mut history_item = sharex_history::HistoryItem {
+        file_name: item.file_name.clone(),
+        file_path,
+        date_time: Some(sharex_history::now()),
+        kind: kind.to_string(),
+        host: host.to_string(),
+        url,
+        ..Default::default()
+    };
+    if let Some(t) = metadata.window_title.clone().filter(|t| !t.is_empty()) {
+        history_item.tags.insert("WindowTitle".into(), Some(t));
+    }
+    if let Some(p) = metadata.process_name.clone().filter(|p| !p.is_empty()) {
+        history_item.tags.insert("ProcessName".into(), Some(p));
+    }
+    let path = state.paths.history_file();
+    std::thread::spawn(move || {
+        let result = sharex_history::History::open(&path).and_then(|mut h| h.append(std::slice::from_mut(&mut history_item)));
+        if let Err(e) = result {
+            log::error!("adding to the history failed: {e:#}");
+        }
+    });
 }

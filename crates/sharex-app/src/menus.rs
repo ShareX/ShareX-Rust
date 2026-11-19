@@ -55,7 +55,7 @@ pub fn navigation(cx: &App) -> Vec<NavSection> {
         v.push(menu(tr(m::MainMenuBuilder_AfterUploadTasks), i::AFTER_UPLOAD_TASKS, after_upload_menu));
         v.push(menu(tr(m::MainMenuBuilder_Destinations), i::DESTINATIONS, destinations_menu));
     }
-    v.push(command(tr(m::MainMenuBuilder_ApplicationSettings), i::SETTINGS, not_ported("Application settings")));
+    v.push(command(tr(m::MainMenuBuilder_ApplicationSettings), i::SETTINGS, |cx| crate::app_settings::open(cx)));
     v.push(command(tr(m::MainMenuBuilder_TaskSettings), i::SLIDERS, not_ported("Task settings")));
     v.push(command(tr(m::MainMenuBuilder_HotkeySettings), i::KEYBOARD, not_ported("Hotkey settings")));
     if uploads {
@@ -499,7 +499,7 @@ pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
         v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Destinations), i::DESTINATIONS, destinations_menu));
     }
     v.push(FlyoutEntry::Separator);
-    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ApplicationSettings), i::SETTINGS, not_ported("Application settings")));
+    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ApplicationSettings), i::SETTINGS, |cx| crate::app_settings::open(cx)));
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TaskSettings), i::SLIDERS, not_ported("Task settings")));
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_HotkeySettings), i::KEYBOARD, not_ported("Hotkey settings")));
     v.push(FlyoutEntry::item(

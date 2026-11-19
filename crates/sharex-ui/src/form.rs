@@ -1,0 +1,165 @@
+//! Form controls in ShareX's style (`ShareX.Avalonia/Theming/ControlStyles.axaml`): check box, combo box, text box,
+//! numeric up-down and buttons.
+
+use crate::{accent_gradient, controls::button_frame, hsla, icon, Theme};
+use gpui::{
+    div, prelude::FluentBuilder, px, AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window,
+};
+use sharex_theme::Palette;
+
+/// A `CheckBox` (Fluent): a 20px box with radius 4 (`Control.Background` and a 1px border, the accent with a white
+/// check mark when checked) and an 8px gap to the label. `min_height` is 32 in settings (`CheckBox.setting`).
+pub fn check_box(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    checked: bool,
+    enabled: bool,
+    p: &Palette,
+    on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let hover = hsla(p.control_background_hover);
+    let mut boxed = div().size(px(20.0)).flex_none().rounded(px(4.0)).border_1().flex().items_center().justify_center();
+    boxed = if checked {
+        boxed.bg(accent_gradient(p)).border_color(hsla(p.accent_border)).child(icon(sharex_icons::app::CHECK, 14.0, p.accent_foreground))
+    } else {
+        boxed.bg(hsla(if enabled { p.control_background } else { p.control_background_disabled })).border_color(hsla(p.border))
+    };
+    div()
+        .id(id)
+        .group("check")
+        .min_h(px(32.0))
+        .my(px(1.0))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(hsla(if enabled { p.text } else { p.text_secondary }))
+        .child(boxed.when(!checked && enabled, |b| b.group_hover("check", move |s| s.bg(hover))))
+        .child(label.into())
+        .when(enabled, |d| d.cursor_pointer().on_click(move |_, w, cx| on_toggle(!checked, w, cx)))
+}
+
+/// A `Button.compact` (settings): height 32, padding 10,4.
+pub fn compact_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, p: &Palette, on_click: impl Fn(&mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
+    button_frame(id, p, false, !enabled)
+        .h(px(32.0))
+        .px(px(10.0))
+        .py(px(4.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(hsla(p.text))
+        .child(label.into())
+        .when(enabled, |d| d.on_click(move |_, w, cx| on_click(w, cx)))
+}
+
+/// The closed part of a `ComboBox.form-control`: min width 250, height 32, padding 8,4, the selected item in
+/// SemiBold and a chevron on the right.
+pub fn combo_box(id: impl Into<ElementId>, text: impl Into<SharedString>, min_width: f32, enabled: bool, open: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    let hover = hsla(p.control_background_hover);
+    div()
+        .id(id)
+        .min_w(px(min_width))
+        .h(px(32.0))
+        .px(px(8.0))
+        .py(px(4.0))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(hsla(p.border))
+        .bg(hsla(if enabled { p.control_background } else { p.control_background_disabled }))
+        .when(enabled && !open, |d| d.hover(move |s| s.bg(hover)))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(hsla(if enabled { p.text } else { p.text_secondary }))
+        .child(div().flex_1().whitespace_nowrap().overflow_hidden().child(text.into()))
+        .child(div().ml(px(16.0)).mr(px(4.0)).child(icon(sharex_icons::app::CHEVRON_DOWN, 14.0, p.text)))
+}
+
+/// The drop-down list of a combo box (`ComboBoxItem`: padding 10,8, radius 4, the selected item in the accent).
+pub fn combo_list(
+    id: impl Into<ElementId>,
+    items: Vec<SharedString>,
+    selected: usize,
+    min_width: f32,
+    p: &Palette,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let on_select = std::rc::Rc::new(on_select);
+    let hover = hsla(p.control_background_hover);
+    let mut list = div().flex().flex_col();
+    for (i, item) in items.into_iter().enumerate() {
+        let f = on_select.clone();
+        let is_selected = i == selected;
+        list = list.child(
+            div()
+                .id(i)
+                .px(px(10.0))
+                .py(px(8.0))
+                .mx(px(4.0))
+                .my(px(1.0))
+                .rounded(px(4.0))
+                .whitespace_nowrap()
+                .font_weight(FontWeight::NORMAL)
+                .text_color(hsla(if is_selected { p.accent_foreground } else { p.text }))
+                .when(is_selected, |d| d.bg(accent_gradient(p)))
+                .when(!is_selected, |d| d.hover(move |s| s.bg(hover)))
+                .child(item)
+                .on_click(move |_, w, cx| f(i, w, cx)),
+        );
+    }
+    div()
+        .id(id)
+        .occlude()
+        .min_w(px(min_width))
+        .max_h(px(400.0))
+        .overflow_y_scroll()
+        .py(px(4.0))
+        .bg(hsla(p.background_menu))
+        .border_1()
+        .border_color(hsla(p.border))
+        .rounded(px(6.0))
+        .shadow(vec![gpui::BoxShadow {
+            color: hsla(sharex_theme::Rgba8::argb(0x40000000)),
+            offset: gpui::point(px(0.0), px(8.0)),
+            blur_radius: px(16.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }])
+        .child(list)
+        .into_any_element()
+}
+
+/// The frame of a `TextBox` around a text input: `Control.Background`, 1px border, radius 4, padding 8,4,
+/// height 32 in settings.
+pub fn text_box_frame(enabled: bool, p: &Palette) -> gpui::Div {
+    let hover = hsla(p.control_background_hover);
+    div()
+        .h(px(32.0))
+        .px(px(8.0))
+        .flex()
+        .items_center()
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(hsla(p.border))
+        .bg(hsla(if enabled { p.control_background } else { p.control_background_disabled }))
+        .when(enabled, |d| d.hover(move |s| s.bg(hover)))
+        .text_color(hsla(if enabled { p.text } else { p.text_secondary }))
+}
+
+/// A section title in a settings card (`TextBlock.section-title`: 15px SemiBold, margin 0,4,0,3).
+pub fn section_title(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
+    div().mt(px(4.0)).mb(px(3.0)).text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(text.into())
+}
+
+/// A hint line (`TextBlock.hint`: 12px, secondary text, wrapping).
+pub fn hint(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
+    div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(text.into())
+}
+
+/// The theme's palette.
+pub fn palette(cx: &App) -> Palette {
+    Theme::get(cx).palette.clone()
+}
