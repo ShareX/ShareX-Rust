@@ -212,15 +212,18 @@ impl MainWindow {
             .bg(hsla(p.background_toolbar))
             .border_b_1()
             .border_color(hsla(p.separator))
-            .window_control_area(WindowControlArea::Drag)
             .child(
+                // Only the icon and title area drags the window; a drag area under the buttons would take their clicks.
                 div()
+                    .id("title-drag")
                     .flex_1()
+                    .h_full()
                     .flex()
                     .items_center()
                     .gap(px(9.0))
-                    .ml(px(if cfg!(target_os = "macos") { 80.0 } else { 14.0 }))
-                    .mr(px(12.0))
+                    .pl(px(if cfg!(target_os = "macos") { 80.0 } else { 14.0 }))
+                    .pr(px(12.0))
+                    .window_control_area(WindowControlArea::Drag)
                     .children(self.title_icon(window).map(|icon| img(ImageSource::Render(icon)).size(px(20.0))))
                     // GPUI places the centered line 1px lower than Avalonia.
                     .child(div().mt(px(-1.0)).text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(title(cx))),
