@@ -31,6 +31,14 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
    push a commit that breaks it. If it breaks, fixing it comes before anything else.
 3. **One task, one branch, one PR.** Branch off `rust` as `<who>/<area>-<topic>` (`jaex/region-layer-shell`). Keep it
    to one area and to days, not weeks. Merge by squash. Rebase on `rust` instead of merging it in.
+   **Pull, commit and push on your own, regularly, without being asked** (agents too):
+   - Start every session with `git pull --rebase`, and pull again before each push, so you work on what the others
+     pushed.
+   - Commit after every working step (it builds and its tests pass), and push your branch at least every 30 minutes.
+     Work that exists only on your machine is lost work and invisible to the other two.
+   - Never commit code that does not build (`cargo check` at least). Never force-push.
+   - When the task is done and CI is green, merge to `rust` (rule 2, section 4). If a pull has conflicts you cannot
+     resolve in a few minutes, stop and say so instead of guessing.
 4. **Claim before you start.** Every task is a GitHub issue with one assignee. Before you start, check
    `gh issue list`, `gh pr list` and `git branch -r` for the same work, and build on it if it exists. An agent names the
    person it works for in the issue.
