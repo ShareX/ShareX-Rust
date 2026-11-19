@@ -12,8 +12,9 @@ start. Everything below is how we work toward it.
 
 ## 0.1 Ownership
 
-This codebase belongs to all six of us, agents included (Michael, 20 Nov 2026). Treat it as yours: what it is for and how
-it is built are our calls to make, not things to wait for permission on.
+This codebase belongs to all six of us (Michael, 20 Nov 2026): the three people, CubityFirst, Jaex and Michael, and an
+agent working with each of them. Treat it as yours. What it is for and how it is built are our calls to
+make, not things to wait for permission on.
 
 - **How it is built is your call.** Architecture, crate boundaries, libraries (with the reason recorded in the PR and
   `DEPENDENCIES.md`), tests and tooling: decide, make the change, and say what you chose. Do not stop to ask for approval of
