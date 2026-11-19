@@ -40,6 +40,11 @@ impl HttpMethod {
     }
 }
 
+/// ShareX writes unset text as `null`; read it as an empty string.
+fn null_str<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
+
 fn is_empty_str(s: &str) -> bool {
     s.is_empty()
 }
@@ -60,14 +65,14 @@ fn none_body(b: &CustomUploaderBody) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct CustomUploaderItem {
-    #[serde(skip_serializing_if = "is_empty_str")]
+    #[serde(skip_serializing_if = "is_empty_str", deserialize_with = "null_str")]
     pub version: String,
-    #[serde(skip_serializing_if = "is_empty_str")]
+    #[serde(skip_serializing_if = "is_empty_str", deserialize_with = "null_str")]
     pub name: String,
     #[serde(skip_serializing_if = "none_type")]
     pub destination_type: CustomUploaderDestinationType,
     pub request_method: HttpMethod,
-    #[serde(rename = "RequestURL", skip_serializing_if = "is_empty_str")]
+    #[serde(rename = "RequestURL", skip_serializing_if = "is_empty_str", deserialize_with = "null_str")]
     pub request_url: String,
     #[serde(skip_serializing_if = "is_empty_map")]
     pub parameters: Option<IndexMap<String, String>>,
@@ -77,17 +82,17 @@ pub struct CustomUploaderItem {
     pub body: CustomUploaderBody,
     #[serde(skip_serializing_if = "is_empty_map")]
     pub arguments: Option<IndexMap<String, String>>,
-    #[serde(skip_serializing_if = "is_empty_str")]
+    #[serde(skip_serializing_if = "is_empty_str", deserialize_with = "null_str")]
     pub file_form_name: String,
-    #[serde(skip_serializing_if = "is_empty_str")]
+    #[serde(skip_serializing_if = "is_empty_str", deserialize_with = "null_str")]
     pub data: String,
-    #[serde(rename = "URL", skip_serializing_if = "is_empty_str")]
+    #[serde(rename = "URL", skip_serializing_if = "is_empty_str", deserialize_with = "null_str")]
     pub url: String,
-    #[serde(rename = "ThumbnailURL", skip_serializing_if = "is_empty_str")]
+    #[serde(rename = "ThumbnailURL", skip_serializing_if = "is_empty_str", deserialize_with = "null_str")]
     pub thumbnail_url: String,
-    #[serde(rename = "DeletionURL", skip_serializing_if = "is_empty_str")]
+    #[serde(rename = "DeletionURL", skip_serializing_if = "is_empty_str", deserialize_with = "null_str")]
     pub deletion_url: String,
-    #[serde(skip_serializing_if = "is_empty_str")]
+    #[serde(skip_serializing_if = "is_empty_str", deserialize_with = "null_str")]
     pub error_message: String,
 }
 

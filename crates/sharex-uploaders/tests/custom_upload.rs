@@ -98,3 +98,12 @@ fn missing_custom_uploader() {
     assert!(result.is_error());
     assert!(result.errors_text().contains("Destination settings"));
 }
+
+#[test]
+fn null_text_fields_read_as_empty() {
+    let json = r#"{"Name":"x","RequestURL":"https://example.com","URL":"{json:url}","ThumbnailURL":null,"DeletionURL":null}"#;
+    let item: sharex_uploaders::CustomUploaderItem = serde_json::from_str(json).unwrap();
+    assert_eq!(item.url, "{json:url}");
+    assert_eq!(item.thumbnail_url, "");
+    assert_eq!(item.deletion_url, "");
+}
