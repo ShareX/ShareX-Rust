@@ -1,9 +1,9 @@
 //! Cascading menus in ShareX's compact style (`MenuItem.compact-menu-item` in a `ContextMenu`), used by the
 //! main window navigation, the tray menu and the task menus.
 //!
-//! Layout of an item (Fluent `MenuItem` template, measured against the reference): a 16px toggle column and a
-//! 16px icon column, each followed by 12px; the header; the input gesture 24px after it; the 8px submenu
-//! chevron 24px after that. Items are 28px tall with padding 7,2; the menu has a 1px border, radius 6,
+//! Layout of an item (Fluent `MenuItem` template, measured against the reference): a 16px toggle column (only
+//! when an item of the menu has a check mark) and a 16px icon column, each followed by 12px; the header; the
+//! input gesture 24px after it; the 8px submenu chevron 24px after that. Items are 28px tall with padding 7,2; the menu has a 1px border, radius 6,
 //! padding 6,2 and a 4px scroller margin above and below.
 
 use crate::{controls::disabled_foreground, hsla, icon, Theme};
@@ -176,25 +176,19 @@ pub struct FlyoutMenu {
     id: SharedString,
     /// The standard `ContextMenu` item style (padding 12,8, accent hover) instead of `compact-menu-item`.
     full: bool,
-    /// Leaves out the check mark column when no item of this menu has a check mark.
+    /// Leaves out the check mark column when no item of this menu has a check mark (always, for now).
     trim_toggle: bool,
 }
 
 impl FlyoutMenu {
     pub fn new(id: impl Into<SharedString>, source: impl Fn(&App) -> Vec<FlyoutEntry> + 'static, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { source: Rc::new(source), open_child: None, hosted_open: None, host: None, on_close: Rc::new(on_close), id: id.into(), full: false, trim_toggle: false }
+        Self { source: Rc::new(source), open_child: None, hosted_open: None, host: None, on_close: Rc::new(on_close), id: id.into(), full: false, trim_toggle: true }
     }
 
     /// A menu in the standard `ContextMenu` style: 34px items with padding 12,8 and the accent gradient on hover,
     /// the toggle column only when an item has a toggle.
     pub fn context(id: impl Into<SharedString>, source: impl Fn(&App) -> Vec<FlyoutEntry> + 'static, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         Self { full: true, ..Self::new(id, source, on_close) }
-    }
-
-    /// Leaves out the check mark column in menus without check marks.
-    pub fn trim_toggle_column(mut self) -> Self {
-        self.trim_toggle = true;
-        self
     }
 
     /// Opens submenus through `host` instead of inside this menu's window.

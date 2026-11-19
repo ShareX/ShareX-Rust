@@ -117,7 +117,7 @@ fn open_level(level: usize, builder: Builder, origin: Point<Pixels>, flip_above:
                 cx.defer(move |cx| open_submenu(level + 1, builder, origin, width, cx));
             }
         });
-        let menu = cx.new(|_| FlyoutMenu::new(format!("tray-menu-{level}"), move |cx| builder(cx), |_, cx| close_all(cx)).with_submenu_host(host).trim_toggle_column());
+        let menu = cx.new(|_| FlyoutMenu::new(format!("tray-menu-{level}"), move |cx| builder(cx), |_, cx| close_all(cx)).with_submenu_host(host));
         let view = cx.new(|cx| {
             let activation = cx.observe_window_activation(window, |_, window, cx| {
                 if !window.is_window_active() {
