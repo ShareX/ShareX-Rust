@@ -133,3 +133,74 @@ fn redirect_hops_between_http_targets_stay_authenticated() {
     assert!(all.contains("GET http://192.0.2.1:9/second HTTP/1.1"), "{all}");
     assert_eq!(all.matches("basic dXNlcjpwYXNz").count(), 2, "{all}");
 }
+
+#[test]
+fn redirect_hops_resolve_dot_segments() {
+    let (proxy_address, got_proxy) = serve(vec![redirect("/a/./b/../hop"), ok("done")]);
+    let job = manual_job(port(&proxy_address), "", "");
+    let response = sharex_uploaders::http::send(&job, Method::Get, "http://192.0.2.1:9/first", &[], Body::None).unwrap();
+    assert_eq!(response.text, "done");
+    // The `.` and `..` segments are resolved, as the client's own redirects would resolve them.
+    let all = received(&got_proxy);
+    assert!(all.contains("GET http://192.0.2.1:9/a/hop HTTP/1.1"), "{all}");
+    assert!(!all.contains(".."), "{all}");
+}
+
+#[test]
+fn redirects_stop_when_the_job_is_cancelled() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = cancel.clone();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        while reader.read_line(&mut line).is_ok() && line != "\r\n" {
+            line.clear();
+        }
+        // Cancel between the hops, before the redirect answer is on the wire.
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = write!(
+            stream,
+            "HTTP/1.1 302 Found\r\nLocation: http://192.0.2.1:9/second\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+    });
+    let job = manual_job(port(&address), "", "");
+    let job = Job { cancel, ..job };
+    let error = sharex_uploaders::http::send(&job, Method::Get, "http://192.0.2.1:9/first", &[], Body::None).unwrap_err();
+    assert!(error.to_string().contains("cancelled"), "{error}");
+}
+
+#[test]
+fn bracketed_ipv6_proxies_work() {
+    let listener = TcpListener::bind("[::1]:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let got: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let store = got.clone();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut head = Vec::new();
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            head.extend_from_slice(line.as_bytes());
+            if line == "\r\n" {
+                break;
+            }
+        }
+        *store.lock().unwrap() = head;
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+    });
+    let settings = ProxySettings { method: "Manual".into(), host: "[::1]".into(), port: port as i64, username: "user".into(), password: "pass".into() };
+    let job = Job { proxy: Some(settings), ..Default::default() };
+    // ureq cannot carry an IPv6 address through its proxy URL parser; the agent resolves a
+    // placeholder to the real address instead, so this goes through the proxy on [::1].
+    let response = sharex_uploaders::http::send(&job, Method::Get, "http://192.0.2.1:9/x", &[], Body::None).unwrap();
+    assert_eq!(response.text, "ok");
+    let request = String::from_utf8_lossy(&got.lock().unwrap()).into_owned();
+    assert!(request.contains("GET http://192.0.2.1:9/x HTTP/1.1"), "{request}");
+    assert!(request.to_ascii_lowercase().contains("proxy-authorization:"), "{request}");
+    assert!(request.contains("basic dXNlcjpwYXNz"), "{request}");
+}
