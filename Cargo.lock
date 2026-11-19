@@ -7095,6 +7095,7 @@ dependencies = [
  "anyhow",
  "gpui-kit",
  "image",
+ "log",
  "resvg 0.45.1",
  "sharex-icons",
  "sharex-l10n",
