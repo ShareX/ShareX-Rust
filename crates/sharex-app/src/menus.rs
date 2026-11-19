@@ -60,7 +60,7 @@ pub fn navigation(cx: &App) -> Vec<NavSection> {
     v.push(command(tr(m::MainMenuBuilder_HotkeySettings), i::KEYBOARD, |cx| crate::hotkey_settings::open(cx)));
     if uploads {
         v.push(command(tr(m::MainMenuBuilder_DestinationSettings), i::DESTINATION_SETTINGS, not_ported("Destination settings")));
-        v.push(command(tr(m::MainMenuBuilder_CustomUploaderSettings), i::CUSTOM_UPLOADER_SETTINGS, not_ported("Custom uploader settings")));
+        v.push(command(tr(m::MainMenuBuilder_CustomUploaderSettings), i::CUSTOM_UPLOADER_SETTINGS, |cx: &mut App| crate::custom_uploader_settings::open(cx)));
     }
     v.push(command(tr(m::MainMenuBuilder_ScreenshotsFolder), i::SCREENSHOTS_FOLDER, job(HotkeyType::OpenScreenshotsFolder)));
     v.push(command(tr(m::MainMenuBuilder_History), i::HISTORY, job(HotkeyType::OpenHistory)));

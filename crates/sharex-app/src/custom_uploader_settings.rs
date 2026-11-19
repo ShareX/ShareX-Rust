@@ -1,0 +1,1107 @@
+//! The Custom uploader settings window (`CustomUploaderSettingsWindow.axaml`): the uploader library on the left
+//! (search, new, import, duplicate, export, remove, export all, clear all) and the editor of the selected uploader
+//! with its Overview, Request, Body, Response and Test sections. Changes apply immediately.
+
+use crate::state::AppState;
+use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
+use gpui::{
+    div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, Global, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, WindowHandle,
+};
+use indexmap::IndexMap;
+use sharex_icons::app as i;
+use sharex_l10n::{main as m, tr, uploaders as u};
+use sharex_theme::Palette;
+use sharex_ui::controls::{button_frame, disabled_foreground};
+use sharex_ui::fields::{by_value, combo, empty_state, input, text_box};
+use sharex_ui::form::{check_box, combo_list};
+use sharex_ui::{accent_gradient, hsla, icon, Theme};
+use sharex_uploaders::custom::{syntax::Parser, CustomUploaderBody, CustomUploaderDestinationType as Dest, HttpMethod};
+use sharex_uploaders::{CustomUploaderItem, Interaction, Job, NoInteraction, UploadResult};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+const SECTIONS: [(&str, &str); 5] = [("Overview", i::DASHBOARD), ("Request", i::SEND), ("Body", i::BRACES), ("Response", i::REPLY), ("Test", i::FLASK)];
+const METHODS: [HttpMethod; 5] = [HttpMethod::GET, HttpMethod::POST, HttpMethod::PUT, HttpMethod::PATCH, HttpMethod::DELETE];
+const BODIES: [CustomUploaderBody; 6] =
+    [CustomUploaderBody::None, CustomUploaderBody::MultipartFormData, CustomUploaderBody::FormURLEncoded, CustomUploaderBody::JSON, CustomUploaderBody::XML, CustomUploaderBody::Binary];
+const KINDS: [Dest; 5] = [Dest::ImageUploader, Dest::TextUploader, Dest::FileUploader, Dest::URLShortener, Dest::URLSharingService];
+
+fn section_title(index: usize) -> &'static str {
+    match index {
+        0 => tr(m::CustomUploaderSettingsWindow_Overview),
+        1 => tr(m::CustomUploaderSettingsWindow_Request),
+        2 => tr(m::CustomUploaderSettingsWindow_Body),
+        3 => tr(m::CustomUploaderSettingsWindow_Response),
+        _ => tr(m::CustomUploaderSettingsWindow_Test),
+    }
+}
+
+fn kind_name(kind: Dest) -> &'static str {
+    match kind {
+        k if k == Dest::ImageUploader => tr(m::CustomUploaderSettingsWindow_ImageUploader),
+        k if k == Dest::TextUploader => tr(m::CustomUploaderSettingsWindow_TextUploader),
+        k if k == Dest::FileUploader => tr(m::CustomUploaderSettingsWindow_FileUploader),
+        k if k == Dest::URLShortener => tr(m::CustomUploaderSettingsWindow_URLShortener),
+        _ => tr(m::CustomUploaderSettingsWindow_URLSharingService),
+    }
+}
+
+fn kind_icon(kind: Dest) -> &'static str {
+    match kind {
+        k if k == Dest::ImageUploader => i::IMAGE,
+        k if k == Dest::TextUploader => i::FILE_TEXT,
+        k if k == Dest::FileUploader => i::FILE_CODE,
+        k if k == Dest::URLShortener => i::LINK,
+        _ => i::SHARE,
+    }
+}
+
+fn body_name(b: CustomUploaderBody) -> &'static str {
+    let fallback = match b {
+        CustomUploaderBody::None => "No body",
+        CustomUploaderBody::MultipartFormData => "Form data (multipart/form-data)",
+        CustomUploaderBody::FormURLEncoded => "Form URL encoded (application/x-www-form-urlencoded)",
+        CustomUploaderBody::JSON => "JSON (application/json)",
+        CustomUploaderBody::XML => "XML (application/xml)",
+        CustomUploaderBody::Binary => "Binary",
+    };
+    sharex_l10n::tr_name(u::CATALOG, &format!("CustomUploaderBody_{}", b.name())).unwrap_or(fallback)
+}
+
+type Row = (Entity<InputState>, Entity<InputState>);
+
+/// The inputs of the selected uploader.
+struct Fields {
+    name: Entity<InputState>,
+    request_url: Entity<InputState>,
+    file_form_name: Entity<InputState>,
+    url: Entity<InputState>,
+    thumbnail_url: Entity<InputState>,
+    deletion_url: Entity<InputState>,
+    error_message: Entity<InputState>,
+    data: Entity<TextareaState>,
+    parameters: Vec<Row>,
+    headers: Vec<Row>,
+    arguments: Vec<Row>,
+    _subs: Vec<Subscription>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Combo {
+    Method,
+    Body,
+    Test(usize),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Map {
+    Parameters,
+    Headers,
+    Arguments,
+}
+
+enum Modal {
+    SyntaxTest { response: Entity<TextareaState>, syntax: Entity<InputState>, result: String, _subs: Vec<Subscription> },
+    Result(Box<UploadResult>),
+}
+
+pub struct CustomUploaderSettings {
+    selected: Option<usize>,
+    section: usize,
+    search: Entity<InputState>,
+    status: String,
+    fields: Option<Fields>,
+    open_combo: Option<Combo>,
+    testing: bool,
+    modal: Option<Modal>,
+    focus: FocusHandle,
+    _subs: Vec<Subscription>,
+}
+
+#[derive(Default)]
+struct OpenWindow(Option<WindowHandle<CustomUploaderSettings>>);
+impl Global for OpenWindow {}
+
+/// Opens the window, or activates it when it is open (`CustomUploaderSettingsIntegration.Show`).
+pub fn open(cx: &mut App) {
+    cx.default_global::<OpenWindow>();
+    if let Some(handle) = cx.global::<OpenWindow>().0 {
+        if handle.update(cx, |_, w, _| w.activate_window()).is_ok() {
+            return;
+        }
+    }
+    let bounds = gpui::Bounds::centered(None, gpui::size(px(1120.0), px(760.0)), cx);
+    let title = SharedString::from(tr(m::CustomUploaderSettingsWindow_Title));
+    let options = gpui::WindowOptions {
+        window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+        titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
+        window_min_size: Some(gpui::size(px(900.0), px(620.0))),
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let result = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title);
+        window.on_window_should_close(cx, |_, cx| {
+            AppState::get_mut(cx).save();
+            true
+        });
+        cx.new(|cx| {
+            let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr(m::CustomUploaderSettingsWindow_SearchUploaders)));
+            let sub = cx.subscribe(&search, |_: &mut CustomUploaderSettings, _, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
+            CustomUploaderSettings {
+                selected: None,
+                section: 0,
+                search,
+                status: tr(m::CustomUploaderSettingsWindow_ChangesApplied).into(),
+                fields: None,
+                open_combo: None,
+                testing: false,
+                modal: None,
+                focus: cx.focus_handle(),
+                _subs: vec![sub],
+            }
+        })
+    });
+    match result {
+        Ok(handle) => cx.global_mut::<OpenWindow>().0 = Some(handle),
+        Err(e) => log::error!("{e:#}"),
+    }
+}
+
+fn uploaders(cx: &App) -> &Vec<CustomUploaderItem> {
+    &AppState::get(cx).uploaders.custom_uploaders_list
+}
+
+impl CustomUploaderSettings {
+    /// The uploaders that match the search, with their indexes.
+    fn filtered(&self, cx: &App) -> Vec<(usize, String, String)> {
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        uploaders(cx)
+            .iter()
+            .enumerate()
+            .map(|(i, u)| (i, u.display_name(), sharex_uploaders::url::host_name(&u.request_url)))
+            .filter(|(_, title, host)| query.is_empty() || title.to_lowercase().contains(&query) || host.to_lowercase().contains(&query))
+            .collect()
+    }
+
+    fn select(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = index.filter(|i| *i < uploaders(cx).len());
+        self.open_combo = None;
+        self.fields = self.selected.map(|i| self.build_fields(uploaders(cx)[i].clone(), window, cx));
+        cx.notify();
+    }
+
+    fn build_fields(&self, item: CustomUploaderItem, window: &mut Window, cx: &mut Context<Self>) -> Fields {
+        let mut subs = Vec::new();
+        let mut text = |value: &str, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
+            let value = value.to_string();
+            let state = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value));
+            subs.push(cx.subscribe(&state, |this: &mut Self, _, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::Change) {
+                    this.apply(cx);
+                }
+            }));
+            state
+        };
+        let name = text(&item.name, tr(m::CustomUploaderSettingsWindow_NamePlaceholder), window, cx);
+        let request_url = text(&item.request_url, "", window, cx);
+        let file_form_name = text(&item.file_form_name, "", window, cx);
+        let url = text(&item.url, "", window, cx);
+        let thumbnail_url = text(&item.thumbnail_url, "", window, cx);
+        let deletion_url = text(&item.deletion_url, "", window, cx);
+        let error_message = text(&item.error_message, "", window, cx);
+        let mut rows = |map: &Option<IndexMap<String, String>>, window: &mut Window, cx: &mut Context<Self>| -> Vec<Row> {
+            map.iter().flatten().map(|(k, v)| (text(k, tr(m::CustomUploaderKeyValueEditor_Name), window, cx), text(v, tr(m::CustomUploaderKeyValueEditor_Value), window, cx))).collect()
+        };
+        let parameters = rows(&item.parameters, window, cx);
+        let headers = rows(&item.headers, window, cx);
+        let arguments = rows(&item.arguments, window, cx);
+        let data_text = item.data.clone();
+        let data = cx.new(|cx| TextareaState::new(window, cx).default_value(data_text));
+        subs.push(cx.subscribe(&data, |this: &mut Self, _, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                this.apply(cx);
+            }
+        }));
+        Fields { name, request_url, file_form_name, url, thumbnail_url, deletion_url, error_message, data, parameters, headers, arguments, _subs: subs }
+    }
+
+    /// Writes the inputs into the selected uploader.
+    fn apply(&mut self, cx: &mut Context<Self>) {
+        let (Some(index), Some(f)) = (self.selected, &self.fields) else { return };
+        let v = |s: &Entity<InputState>| s.read(cx).value().to_string();
+        let map = |rows: &Vec<Row>| -> Option<IndexMap<String, String>> {
+            let m: IndexMap<String, String> = rows.iter().map(|(k, val)| (v(k), v(val))).filter(|(k, _)| !k.trim().is_empty()).collect();
+            (!m.is_empty()).then_some(m)
+        };
+        let values = (
+            v(&f.name),
+            v(&f.request_url),
+            v(&f.file_form_name),
+            v(&f.url),
+            v(&f.thumbnail_url),
+            v(&f.deletion_url),
+            v(&f.error_message),
+            f.data.read(cx).value().to_string(),
+            map(&f.parameters),
+            map(&f.headers),
+            map(&f.arguments),
+        );
+        if let Some(item) = AppState::get_mut(cx).uploaders.custom_uploaders_list.get_mut(index) {
+            (item.name, item.request_url, item.file_form_name, item.url, item.thumbnail_url, item.deletion_url, item.error_message, item.data, item.parameters, item.headers, item.arguments) =
+                values;
+        }
+        cx.notify();
+    }
+
+    fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut CustomUploaderItem)) {
+        if let Some(item) = self.selected.and_then(|i| AppState::get_mut(cx).uploaders.custom_uploaders_list.get_mut(i)) {
+            f(item);
+        }
+        cx.notify();
+    }
+
+    fn add_row(&mut self, map: Map, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(fields) = self.fields.as_mut() else { return };
+        let key = cx.new(|cx| InputState::new(window, cx).placeholder(tr(m::CustomUploaderKeyValueEditor_Name)));
+        let value = cx.new(|cx| InputState::new(window, cx).placeholder(tr(m::CustomUploaderKeyValueEditor_Value)));
+        for s in [&key, &value] {
+            fields._subs.push(cx.subscribe(s, |this: &mut Self, _, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::Change) {
+                    this.apply(cx);
+                }
+            }));
+        }
+        match map {
+            Map::Parameters => fields.parameters.push((key, value)),
+            Map::Headers => fields.headers.push((key, value)),
+            Map::Arguments => fields.arguments.push((key, value)),
+        }
+        cx.notify();
+    }
+
+    fn remove_row(&mut self, map: Map, index: usize, cx: &mut Context<Self>) {
+        let Some(fields) = self.fields.as_mut() else { return };
+        let rows = match map {
+            Map::Parameters => &mut fields.parameters,
+            Map::Headers => &mut fields.headers,
+            Map::Arguments => &mut fields.arguments,
+        };
+        if index < rows.len() {
+            rows.remove(index);
+        }
+        self.apply(cx);
+    }
+
+    fn add(&mut self, item: CustomUploaderItem, window: &mut Window, cx: &mut Context<Self>) {
+        let list = &mut AppState::get_mut(cx).uploaders.custom_uploaders_list;
+        list.push(item);
+        let index = list.len() - 1;
+        self.select(Some(index), window, cx);
+    }
+
+    fn new_uploader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add(CustomUploaderItem::new(), window, cx);
+        self.section = 0;
+        self.status = tr(m::CustomUploaderSettingsWindow_NewCreated).into();
+    }
+
+    fn duplicate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.selected.and_then(|i| uploaders(cx).get(i).cloned()) else { return };
+        self.add(item, window, cx);
+        self.status = tr(m::CustomUploaderSettingsWindow_Duplicated).into();
+    }
+
+    /// Removes an uploader and keeps the selected uploader of each kind pointing at the same item.
+    fn remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.selected else { return };
+        let config = &mut AppState::get_mut(cx).uploaders;
+        if index >= config.custom_uploaders_list.len() {
+            return;
+        }
+        config.custom_uploaders_list.remove(index);
+        let len = config.custom_uploaders_list.len() as i32;
+        for s in [
+            &mut config.custom_image_uploader_selected,
+            &mut config.custom_text_uploader_selected,
+            &mut config.custom_file_uploader_selected,
+            &mut config.custom_url_shortener_selected,
+            &mut config.custom_url_sharing_service_selected,
+        ] {
+            if *s > index as i32 {
+                *s -= 1;
+            }
+            *s = (*s).clamp(0, (len - 1).max(0));
+        }
+        let next = if len == 0 { None } else { Some(index.min(len as usize - 1)) };
+        self.select(next, window, cx);
+        self.status = tr(m::CustomUploaderSettingsWindow_Removed).into();
+    }
+
+    fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = window.prompt(gpui::PromptLevel::Warning, tr(m::CustomUploaderSettingsWindow_ClearConfirmation), None, &["Yes", "No"], cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(0) = answer.await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let config = &mut AppState::get_mut(cx).uploaders;
+                    config.custom_uploaders_list.clear();
+                    config.custom_image_uploader_selected = 0;
+                    config.custom_text_uploader_selected = 0;
+                    config.custom_file_uploader_selected = 0;
+                    config.custom_url_shortener_selected = 0;
+                    config.custom_url_sharing_service_selected = 0;
+                    this.select(None, window, cx);
+                    this.status = tr(m::CustomUploaderSettingsWindow_AllRemoved).into();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn import_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut imported = 0;
+        for path in paths {
+            match std::fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|t| CustomUploaderItem::from_json(&t)) {
+                Ok(item) => {
+                    self.add(item, window, cx);
+                    imported += 1;
+                }
+                Err(e) => self.status = format!("{}: {e}", path.display()),
+            }
+        }
+        if imported > 0 {
+            self.status = tr(m::CustomUploaderSettingsWindow_ImportedCount).replace("{0}", &imported.to_string());
+        }
+        cx.notify();
+    }
+
+    fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await {
+                let _ = this.update_in(cx, |this, window, cx| this.import_paths(paths, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Why an uploader cannot be exported, if it cannot.
+    fn export_error(item: &CustomUploaderItem) -> Option<&'static str> {
+        if item.request_url.trim().is_empty() {
+            Some(tr(m::CustomUploaderSettingsWindow_RequestURLRequired))
+        } else if item.destination_type.is_empty() {
+            Some(tr(m::CustomUploaderSettingsWindow_DestinationRequired))
+        } else {
+            None
+        }
+    }
+
+    fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.selected.and_then(|i| uploaders(cx).get(i).cloned()) else {
+            self.status = tr(m::CustomUploaderSettingsWindow_SelectToExport).into();
+            return;
+        };
+        if let Some(e) = Self::export_error(&item) {
+            self.status = e.into();
+            cx.notify();
+            return;
+        }
+        let dir = dirs::desktop_dir().unwrap_or_default();
+        let receiver = cx.prompt_for_new_path(&dir, Some(&item.file_name()));
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(path))) = receiver.await {
+                let result = std::fs::write(&path, item.to_json());
+                let _ = this.update(cx, |this, cx| {
+                    this.status = match result {
+                        Ok(()) => tr(m::CustomUploaderSettingsWindow_ExportedOne).replace("{0}", &item.display_name()),
+                        Err(e) => e.to_string(),
+                    };
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn export_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = uploaders(cx).clone();
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await {
+                if let Some(dir) = paths.into_iter().next() {
+                    let exported = items.iter().filter(|i| Self::export_error(i).is_none()).filter(|i| std::fs::write(dir.join(i.file_name()), i.to_json()).is_ok()).count();
+                    let _ = this.update(cx, |this, cx| {
+                        this.status = tr(m::CustomUploaderSettingsWindow_ExportedCount).replace("{0}", &exported.to_string());
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Uploads a sample with the selected uploader of a kind (`TestAsync`): the ShareX logo, a text, or the
+    /// ShareX website to shorten.
+    fn test(&mut self, kind: Dest, window: &mut Window, cx: &mut Context<Self>) {
+        let config = AppState::get(cx).uploaders.clone();
+        let selected = match kind {
+            k if k == Dest::ImageUploader => config.custom_image_uploader_selected,
+            k if k == Dest::TextUploader => config.custom_text_uploader_selected,
+            k if k == Dest::FileUploader => config.custom_file_uploader_selected,
+            k if k == Dest::URLShortener => config.custom_url_shortener_selected,
+            _ => config.custom_url_sharing_service_selected,
+        };
+        let Some(item) = config.custom_uploader(selected).cloned() else { return };
+        if self.testing {
+            return;
+        }
+        self.testing = true;
+        self.select(Some(selected as usize), window, cx);
+        self.status = tr(m::CustomUploaderSettingsWindow_Testing).replace("{0}", &item.display_name());
+        let task = cx.background_executor().spawn(async move {
+            let job = Job::default();
+            let interaction: Arc<dyn Interaction> = Arc::new(NoInteraction);
+            const LOGO: &[u8] = include_bytes!("../../../ShareX.HelpersLib/Resources/ShareX_Logo.png");
+            let (data, file_name, input): (Option<Arc<[u8]>>, &str, String) = match kind {
+                k if k == Dest::TextUploader => {
+                    let text = tr(m::CustomUploaderSettingsWindow_TextUploadSample).to_string();
+                    (Some(Arc::from(text.as_bytes())), "Test.txt", text)
+                }
+                k if k == Dest::URLShortener || k == Dest::URLSharingService => (None, "", "https://getsharex.com".into()),
+                _ => (Some(Arc::from(LOGO)), "Test.png", String::new()),
+            };
+            let mut temp = sharex_uploaders::UploadersConfig::default();
+            temp.custom_uploaders_list.push(item);
+            sharex_uploaders::services::custom(&job, &temp, kind, 0, data, file_name, &input, &interaction)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.testing = false;
+                this.status = tr(if result.is_error() { m::CustomUploaderSettingsWindow_TestFailed } else { m::CustomUploaderSettingsWindow_TestCompleted }).into();
+                this.modal = Some(Modal::Result(Box::new(result)));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_syntax_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let syntax_text = self.fields.as_ref().map(|f| f.url.read(cx).value().to_string()).unwrap_or_default();
+        let response = cx.new(|cx| TextareaState::new(window, cx));
+        let syntax = cx.new(|cx| InputState::new(window, cx).default_value(syntax_text));
+        let mut subs = Vec::new();
+        subs.push(cx.subscribe(&response, |this: &mut Self, _, _: &InputEvent, cx| this.update_syntax_test(cx)));
+        subs.push(cx.subscribe(&syntax, |this: &mut Self, _, _: &InputEvent, cx| this.update_syntax_test(cx)));
+        self.modal = Some(Modal::SyntaxTest { response, syntax, result: String::new(), _subs: subs });
+        self.update_syntax_test(cx);
+    }
+
+    fn update_syntax_test(&mut self, cx: &mut Context<Self>) {
+        let Some(Modal::SyntaxTest { response, syntax, result, .. }) = &mut self.modal else { return };
+        let text = response.read(cx).value().to_string();
+        let expression = syntax.read(cx).value().to_string();
+        let parser = Parser {
+            response: Some(sharex_uploaders::http::ResponseInfo { status: 200, text, ..Default::default() }),
+            url_encode: true,
+            ..Default::default()
+        };
+        *result = match parser.parse(&expression) {
+            Ok(r) => r,
+            Err(e) => format!("{}\n{e}", tr(m::CustomUploaderSettingsWindow_Error)),
+        };
+        cx.notify();
+    }
+}
+
+// --- Rendering ---
+
+fn card(p: &Palette) -> gpui::Div {
+    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0)).p(px(12.0)).flex().flex_col()
+}
+
+fn card_title(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
+    div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(text.into())
+}
+
+fn field_label(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
+    div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(text.into())
+}
+
+/// `TextBox.dense`: min height 30, padding 7,4.
+fn dense(state: &Entity<InputState>, syntax: bool, p: &Palette) -> gpui::Div {
+    text_box(p).min_h(px(30.0)).h(px(30.0)).px(px(7.0)).when(syntax, |d| d.font_family("Cascadia Mono")).child(div().flex_1().child(input(state)))
+}
+
+/// `Button.compact` (height 30, padding 10,4), optionally primary.
+fn compact(id: impl Into<gpui::ElementId>, primary: bool, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    let fg = if !enabled { disabled_foreground(p) } else if primary { p.accent_foreground } else { p.text };
+    button_frame(id, p, primary && enabled, !enabled)
+        .h(px(30.0))
+        .px(px(10.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+        .font_weight(FontWeight::NORMAL)
+        .text_color(hsla(fg))
+}
+
+impl CustomUploaderSettings {
+    fn library(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Theme::get(cx).palette.clone();
+        let filtered = self.filtered(cx);
+        let total = uploaders(cx).len();
+        let count = if filtered.len() == total {
+            tr(if total == 1 { m::CustomUploaderSettingsWindow_UploaderCount } else { m::CustomUploaderSettingsWindow_UploaderCountPlural }).replace("{0}", &total.to_string())
+        } else {
+            tr(m::CustomUploaderSettingsWindow_FilteredUploaderCount).replace("{0}", &filtered.len().to_string()).replace("{1}", &total.to_string())
+        };
+        let has_selection = self.selected.is_some();
+        let mut list = div().id("uploader-list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.0));
+        for (index, title, host) in &filtered {
+            let index = *index;
+            let selected = self.selected == Some(index);
+            let hover = hsla(p.control_background_hover);
+            let fg = if selected { p.accent_foreground } else { p.text };
+            list = list.child(
+                div()
+                    .id(("uploader", index))
+                    .rounded(px(4.0))
+                    .px(px(7.0))
+                    .py(px(6.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .when(selected, |d| d.bg(accent_gradient(&p)))
+                    .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                    .child(div().size(px(29.0)).flex_none().rounded(px(4.0)).bg(hsla(p.background_panel)).flex().items_center().justify_center().child(icon(i::BRACES, 15.0, if selected { p.accent_foreground } else { p.accent_icon })))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(hsla(fg)).child(title.clone()))
+                            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).text_color(hsla(if selected { p.accent_foreground } else { p.text_secondary })).child(host.clone())),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| this.select(Some(index), window, cx))),
+            );
+        }
+        let empty_text = if total == 0 { tr(m::CustomUploaderSettingsWindow_CreateOrImport) } else { tr(m::CustomUploaderSettingsWindow_NoSearchMatches) };
+        div()
+            .w(px(260.0))
+            .flex_none()
+            .h_full()
+            .bg(hsla(p.background_toolbar))
+            .border_r_1()
+            .border_color(hsla(p.border))
+            .p(px(10.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).child(tr(m::CustomUploaderSettingsWindow_UploaderLibrary)))
+                            .child(field_label(count, &p)),
+                    )
+                    .child(
+                        sharex_ui::controls::IconButton::new("guide", i::HELP)
+                            .size(30.0)
+                            .icon_size(16.0)
+                            .tooltip(tr(m::CustomUploaderSettingsWindow_Guide))
+                            .on_click(|_, _, _| sharex_core::shell::open_url("https://getsharex.com/docs/custom-uploader")),
+                    ),
+            )
+            .child(
+                text_box(&p)
+                    .relative()
+                    .min_h(px(30.0))
+                    .h(px(30.0))
+                    .pl(px(29.0))
+                    .child(div().absolute().left(px(9.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 15.0, p.text)))
+                    .child(div().flex_1().child(input(&self.search))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(5.0))
+                    .child(compact("new", true, true, &p).flex_1().h(px(40.0)).child(icon(i::PLUS, 15.0, p.accent_foreground)).child(tr(m::CustomUploaderSettingsWindow_New)).on_click(cx.listener(|this, _, w, cx| this.new_uploader(w, cx))))
+                    .child(compact("import", false, true, &p).flex_1().h(px(40.0)).child(icon(i::DOWNLOAD, 15.0, p.text)).child(tr(m::CustomUploaderSettingsWindow_Import)).on_click(cx.listener(|this, _, w, cx| this.import(w, cx)))),
+            )
+            .child(if filtered.is_empty() { div().flex_1().relative().child(empty_state(i::SEARCH, 24.0, p.text_secondary, empty_text, &p).px(px(16.0)).text_size(px(12.0)).text_center()).into_any_element() } else { list.into_any_element() })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(4.0))
+                            .child(compact("duplicate", false, has_selection, &p).flex_1().h(px(40.0)).child(icon(i::COPY, 15.0, if has_selection { p.text } else { disabled_foreground(&p) })).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.duplicate(w, cx)))))
+                            .child(compact("export", false, has_selection, &p).flex_1().h(px(40.0)).child(icon(i::UPLOAD, 15.0, if has_selection { p.text } else { disabled_foreground(&p) })).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.export(w, cx)))))
+                            .child(compact("remove", false, has_selection, &p).flex_1().h(px(40.0)).child(icon(i::TRASH, 15.0, if has_selection { p.text } else { disabled_foreground(&p) })).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.remove(w, cx))))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(4.0))
+                            .child(compact("export-all", false, total > 0, &p).flex_1().h(px(40.0)).child(tr(m::CustomUploaderSettingsWindow_ExportAll)).when(total > 0, |d| d.on_click(cx.listener(|this, _, w, cx| this.export_all(w, cx)))))
+                            .child(compact("clear-all", false, total > 0, &p).flex_1().h(px(40.0)).child(tr(m::CustomUploaderSettingsWindow_ClearAll)).when(total > 0, |d| d.on_click(cx.listener(|this, _, w, cx| this.clear(w, cx))))),
+                    ),
+            )
+    }
+
+    fn key_value(&self, map: Map, title: &'static str, height: f32, cx: &mut Context<Self>) -> AnyElement {
+        let p = Theme::get(cx).palette.clone();
+        let Some(f) = &self.fields else { return div().into_any_element() };
+        let rows = match map {
+            Map::Parameters => &f.parameters,
+            Map::Headers => &f.headers,
+            Map::Arguments => &f.arguments,
+        };
+        let mut list = div().id(SharedString::from(format!("kv-{title}"))).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(3.0));
+        for (n, (k, v)) in rows.iter().enumerate() {
+            list = list.child(
+                div()
+                    .flex()
+                    .gap(px(4.0))
+                    .child(div().flex_basis(gpui::relative(0.38)).flex_grow(0.38).min_w_0().child(dense(k, false, &p)))
+                    .child(div().flex_basis(gpui::relative(0.62)).flex_grow(0.62).min_w_0().child(dense(v, true, &p)))
+                    .child(compact(SharedString::from(format!("kv-remove-{title}-{n}")), false, true, &p).w(px(30.0)).px_0().child(icon(i::TRASH, 14.0, p.text)).on_click(cx.listener(move |this, _, _, cx| this.remove_row(map, n, cx)))),
+            );
+        }
+        div()
+            .h(px(height))
+            .bg(hsla(p.background_panel))
+            .border_1()
+            .border_color(hsla(p.border))
+            .rounded(px(4.0))
+            .p(px(12.0))
+            .flex()
+            .flex_col()
+            .gap(px(7.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(compact(SharedString::from(format!("kv-add-{title}")), false, true, &p).w(px(30.0)).px_0().child(icon(i::PLUS, 15.0, p.text)).on_click(cx.listener(move |this, _, w, cx| this.add_row(map, w, cx)))),
+            )
+            .child(list)
+            .into_any_element()
+    }
+
+    fn combo_popup(&self, which: Combo, items: Vec<SharedString>, selected: usize, width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Theme::get(cx).palette.clone();
+        let list = combo_list(
+            "combo-list",
+            items,
+            selected,
+            width,
+            &p,
+            by_value(cx, move |this: &mut Self, i: usize, _, cx| {
+                this.open_combo = None;
+                match which {
+                    Combo::Method => this.edit(cx, |item| item.request_method = METHODS[i.min(4)]),
+                    Combo::Body => this.edit(cx, |item| item.body = BODIES[i.min(5)]),
+                    Combo::Test(k) => {
+                        let config = &mut AppState::get_mut(cx).uploaders;
+                        let v = i as i32;
+                        match k {
+                            0 => config.custom_image_uploader_selected = v,
+                            1 => config.custom_text_uploader_selected = v,
+                            2 => config.custom_file_uploader_selected = v,
+                            3 => config.custom_url_shortener_selected = v,
+                            _ => config.custom_url_sharing_service_selected = v,
+                        }
+                        cx.notify();
+                    }
+                }
+            }),
+        );
+        gpui::deferred(gpui::anchored().child(div().pt(px(32.0)).child(list))).with_priority(2)
+    }
+
+    fn section(&mut self, item: &CustomUploaderItem, cx: &mut Context<Self>) -> AnyElement {
+        let p = Theme::get(cx).palette.clone();
+        let Some(f) = &self.fields else { return div().into_any_element() };
+        let title = div().text_size(px(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.accent_text)).child(section_title(self.section));
+        let body: AnyElement = match self.section {
+            0 => {
+                let choice = |kind: Dest, cx: &mut Context<Self>| {
+                    let checked = item.destination_type.contains(kind);
+                    div()
+                        .flex_1()
+                        .bg(hsla(p.background_main))
+                        .border_1()
+                        .border_color(hsla(p.border))
+                        .rounded(px(4.0))
+                        .px(px(9.0))
+                        .py(px(7.0))
+                        .font_weight(FontWeight::NORMAL)
+                        .child(check_box(SharedString::from(format!("kind-{}", kind.0)), kind_name(kind), checked, true, &p, by_value(cx, move |this: &mut Self, v: bool, _, cx| this.edit(cx, |item| item.destination_type.set(kind, v)))).font_weight(FontWeight::NORMAL))
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(card(&p).gap(px(7.0)).child(card_title(tr(m::CustomUploaderSettingsWindow_Identity), &p)).child(field_label(tr(m::CustomUploaderSettingsWindow_Name), &p)).child(dense(&f.name, false, &p)))
+                    .child(
+                        card(&p)
+                            .gap(px(8.0))
+                            .child(card_title(tr(m::CustomUploaderSettingsWindow_Capabilities), &p))
+                            .child(div().flex().gap(px(7.0)).child(choice(Dest::ImageUploader, cx)).child(choice(Dest::TextUploader, cx)))
+                            .child(div().flex().gap(px(7.0)).child(choice(Dest::FileUploader, cx)).child(choice(Dest::URLShortener, cx)))
+                            .child(div().flex().gap(px(7.0)).child(choice(Dest::URLSharingService, cx)).child(div().flex_1())),
+                    )
+                    .child(
+                        card(&p).child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(icon(i::FILE_PATH, 20.0, p.accent_icon))
+                                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.0)).child(card_title(tr(m::CustomUploaderSettingsWindow_Endpoint), &p)).child(field_label(item.request_url.clone(), &p).overflow_hidden().whitespace_nowrap().text_ellipsis())),
+                        ),
+                    )
+                    .into_any_element()
+            }
+            1 => {
+                let open = self.open_combo == Some(Combo::Method);
+                let method_index = METHODS.iter().position(|m| *m == item.request_method).unwrap_or(1);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        card(&p).gap(px(7.0)).child(card_title(tr(m::CustomUploaderSettingsWindow_Endpoint), &p)).child(
+                            div()
+                                .flex()
+                                .gap(px(7.0))
+                                .child(
+                                    div()
+                                        .w(px(120.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(3.0))
+                                        .child(field_label(tr(m::CustomUploaderSettingsWindow_Method), &p))
+                                        .child(div().relative().child(combo("method", Some(item.request_method.name().into()), "", true, &p).h(px(30.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_combo = if open { None } else { Some(Combo::Method) };
+                                            cx.notify();
+                                        }))).when(open, |d| d.child(self.combo_popup(Combo::Method, METHODS.iter().map(|m| SharedString::from(m.name())).collect(), method_index, 120.0, cx)))),
+                                )
+                                .child(div().flex_1().flex().flex_col().gap(px(3.0)).child(field_label(tr(m::CustomUploaderSettingsWindow_RequestURL), &p)).child(dense(&f.request_url, true, &p))),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.0))
+                            .child(div().flex_1().child(self.key_value(Map::Parameters, tr(m::CustomUploaderSettingsWindow_Parameters), 300.0, cx)))
+                            .child(div().flex_1().child(self.key_value(Map::Headers, tr(m::CustomUploaderSettingsWindow_Headers), 300.0, cx))),
+                    )
+                    .into_any_element()
+            }
+            2 => {
+                let open = self.open_combo == Some(Combo::Body);
+                let body_index = BODIES.iter().position(|b| *b == item.body).unwrap_or(0);
+                let arguments = matches!(item.body, CustomUploaderBody::MultipartFormData | CustomUploaderBody::FormURLEncoded);
+                let data = matches!(item.body, CustomUploaderBody::JSON | CustomUploaderBody::XML);
+                let json = item.body == CustomUploaderBody::JSON;
+                let mut col = div().flex().flex_col().gap(px(10.0)).child(
+                    card(&p).gap(px(5.0)).child(field_label(tr(m::CustomUploaderSettingsWindow_BodyType), &p)).child(
+                        div().relative().max_w(px(360.0)).child(combo("body", Some(body_name(item.body).into()), "", true, &p).h(px(30.0)).on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_combo = if open { None } else { Some(Combo::Body) };
+                            cx.notify();
+                        }))).when(open, |d| d.child(self.combo_popup(Combo::Body, BODIES.iter().map(|b| SharedString::from(body_name(*b))).collect(), body_index, 360.0, cx))),
+                    ),
+                );
+                if arguments {
+                    col = col.child(
+                        div()
+                            .flex()
+                            .gap(px(8.0))
+                            .child(div().flex_1().child(self.key_value(Map::Arguments, tr(m::CustomUploaderSettingsWindow_Arguments), 330.0, cx)))
+                            .when(item.body == CustomUploaderBody::MultipartFormData, |d| {
+                                d.child(
+                                    card(&p)
+                                        .w(px(250.0))
+                                        .gap(px(7.0))
+                                        .child(card_title(tr(m::CustomUploaderSettingsWindow_UploadedFile), &p))
+                                        .child(field_label(tr(m::CustomUploaderSettingsWindow_FileFormName), &p))
+                                        .child(dense(&f.file_form_name, true, &p))
+                                        .child(field_label(tr(m::CustomUploaderSettingsWindow_FileFormNameDescription), &p)),
+                                )
+                            }),
+                    );
+                } else if data {
+                    let data_state = f.data.clone();
+                    col = col.child(
+                        card(&p)
+                            .gap(px(7.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .child(card_title(tr(m::CustomUploaderSettingsWindow_RequestData), &p).flex_1())
+                                    .child(compact("beautify", false, true, &p).child(tr(m::CustomUploaderSettingsWindow_Beautify)).on_click(cx.listener(|this, _, w, cx| this.format_data(true, w, cx))))
+                                    .when(json, |d| d.child(compact("minify", false, true, &p).child(tr(m::CustomUploaderSettingsWindow_Minify)).on_click(cx.listener(|this, _, w, cx| this.format_data(false, w, cx))))),
+                            )
+                            .child(text_box(&p).h(px(300.0)).items_start().py(px(4.0)).font_family("Cascadia Mono").child(Textarea::new(&data_state).appearance(false).h_full())),
+                    );
+                } else {
+                    col = col.child(card(&p).p(px(32.0)).items_center().gap(px(8.0)).child(icon(i::FILE_CODE, 28.0, p.text_secondary)).child(field_label(tr(m::CustomUploaderSettingsWindow_NoAdditionalBodyFields), &p)));
+                }
+                col.into_any_element()
+            }
+            3 => {
+                let row = |label: &'static str, state: &Entity<InputState>| card(&p).gap(px(5.0)).child(card_title(label, &p)).child(dense(state, true, &p));
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(row(tr(m::CustomUploaderSettingsWindow_ResultURL), &f.url).child(
+                        div().flex().justify_end().child(compact("syntax-test", false, true, &p).h(px(36.0)).child(icon(i::FLASK, 14.0, p.text)).child(tr(m::CustomUploaderSettingsWindow_TestURLSyntaxButton)).on_click(cx.listener(|this, _, w, cx| this.open_syntax_test(w, cx)))),
+                    ))
+                    .child(row(tr(m::CustomUploaderSettingsWindow_ThumbnailURL), &f.thumbnail_url))
+                    .child(row(tr(m::CustomUploaderSettingsWindow_DeletionURL), &f.deletion_url))
+                    .child(row(tr(m::CustomUploaderSettingsWindow_ErrorMessage), &f.error_message))
+                    .into_any_element()
+            }
+            _ => {
+                let config = AppState::get(cx).uploaders.clone();
+                let names: Vec<SharedString> = config.custom_uploaders_list.iter().map(|u| SharedString::from(u.display_name())).collect();
+                let selected = [
+                    config.custom_image_uploader_selected,
+                    config.custom_text_uploader_selected,
+                    config.custom_file_uploader_selected,
+                    config.custom_url_shortener_selected,
+                    config.custom_url_sharing_service_selected,
+                ];
+                let mut cards = Vec::new();
+                for (k, kind) in KINDS.into_iter().enumerate() {
+                    let open = self.open_combo == Some(Combo::Test(k));
+                    let index = usize::try_from(selected[k]).unwrap_or(0);
+                    let current = names.get(index).cloned();
+                    cards.push(
+                        card(&p)
+                            .flex_1()
+                            .flex_basis(px(0.0))
+                            .gap(px(7.0))
+                            .child(div().flex().items_center().gap(px(8.0)).child(icon(kind_icon(kind), 18.0, p.accent_icon)).child(card_title(kind_name(kind), &p)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .child(div().relative().child(combo(SharedString::from(format!("test-combo-{k}")), current, "", !names.is_empty(), &p).h(px(30.0)).font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_combo = if open { None } else { Some(Combo::Test(k)) };
+                                        cx.notify();
+                                    }))).when(open, |d| d.child(self.combo_popup(Combo::Test(k), names.clone(), index, 160.0, cx))))
+                                    .child(div().flex_1())
+                                    .child(compact(SharedString::from(format!("test-{k}")), true, !self.testing && !names.is_empty(), &p).h(px(40.0)).child(tr(m::CustomUploaderSettingsWindow_Test)).on_click(cx.listener(move |this, _, w, cx| this.test(kind, w, cx)))),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                let mut grid = div().flex().flex_col().gap(px(8.0));
+                let mut it = cards.into_iter();
+                while let Some(a) = it.next() {
+                    let b = it.next().unwrap_or_else(|| div().flex_1().flex_basis(px(0.0)).into_any_element());
+                    grid = grid.child(div().flex().gap(px(8.0)).child(a).child(b));
+                }
+                grid.into_any_element()
+            }
+        };
+        div().id("section").flex_1().min_h_0().overflow_y_scroll().pr(px(4.0)).flex().flex_col().gap(px(10.0)).child(title).child(body).into_any_element()
+    }
+
+    /// Beautify or minify the JSON or XML request data.
+    fn format_data(&mut self, pretty: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = &self.fields else { return };
+        let state = f.data.clone();
+        let text = state.read(cx).value().to_string();
+        match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(v) => {
+                let out = if pretty { serde_json::to_string_pretty(&v).unwrap_or(text) } else { v.to_string() };
+                state.update(cx, |s, cx| s.set_value(out, window, cx));
+                self.apply(cx);
+            }
+            Err(e) => {
+                self.status = e.to_string();
+                cx.notify();
+            }
+        }
+    }
+
+    fn modal_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = Theme::get(cx).palette.clone();
+        let close = cx.listener(|this, _, _, cx| {
+            this.modal = None;
+            cx.notify();
+        });
+        let header = |icon_key: &'static str, title: &str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(9.0))
+                .child(icon(icon_key, 21.0, p.accent_icon))
+                .child(div().flex_1().text_size(px(19.0)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title.to_string())))
+                .child(sharex_ui::controls::IconButton::new("close-modal", i::CLOSE).size(32.0).icon_size(16.0).tooltip(tr(m::CustomUploaderSettingsWindow_Close)).on_click(move |e, w, cx| close(e, w, cx)))
+        };
+        let content: AnyElement = match self.modal.as_ref()? {
+            Modal::SyntaxTest { response, syntax, result, .. } => div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(header(i::FLASK, tr(m::CustomUploaderSettingsWindow_TestURLSyntax)))
+                .child(card_title(tr(m::CustomUploaderSettingsWindow_ResponseText), &p))
+                .child(text_box(&p).h(px(230.0)).items_start().py(px(4.0)).font_family("Cascadia Mono").child(Textarea::new(response).appearance(false).h_full()))
+                .child(card_title(tr(m::CustomUploaderSettingsWindow_URLSyntax), &p))
+                .child(dense(syntax, true, &p))
+                .child(card_title(tr(m::CustomUploaderSettingsWindow_Result), &p))
+                .child(text_box(&p).min_h(px(30.0)).px(px(7.0)).font_family("Cascadia Mono").child(result.clone()))
+                .into_any_element(),
+            Modal::Result(result) => {
+                let line = |label: &str, value: &str| {
+                    div().flex().gap(px(10.0)).child(div().w(px(110.0)).flex_none().text_color(hsla(p.text_secondary)).child(SharedString::from(label.to_string()))).child(div().flex_1().min_w_0().font_weight(FontWeight::NORMAL).child(SharedString::from(value.to_string())))
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(header(i::FLASK, tr(m::CustomUploaderSettingsWindow_Result)))
+                    .child(line(tr(u::ResponseWindow_URL), &result.url))
+                    .child(line(tr(u::ResponseWindow_Thumbnail_URL), &result.thumbnail_url))
+                    .child(line(tr(u::ResponseWindow_Shortened_URL), &result.shortened_url))
+                    .child(line(tr(u::ResponseWindow_Deletion_URL), &result.deletion_url))
+                    .child(div().id("result-text").max_h(px(320.0)).overflow_y_scroll().p(px(8.0)).rounded(px(4.0)).bg(hsla(p.background_main)).font_weight(FontWeight::NORMAL).font_family("Cascadia Mono").text_size(px(12.0)).child(if result.is_error() { result.errors_text() } else { result.response.clone() }))
+                    .into_any_element()
+            }
+        };
+        let panel = card(&p).w(px(720.0)).p(px(16.0)).child(content);
+        Some(sharex_ui::dialog::modal(panel, &p, |_, _| {}).into_any_element())
+    }
+}
+
+impl Render for CustomUploaderSettings {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        let item = self.selected.and_then(|i| uploaders(cx).get(i).cloned());
+        let library = self.library(cx);
+        let mut editor = div().flex_1().min_w_0().h_full().pt(px(12.0)).px(px(16.0)).pb(px(10.0)).flex().flex_col().gap(px(10.0));
+        match &item {
+            Some(item) => {
+                let mut tabs = div().flex().gap(px(3.0));
+                for (n, (_, icon_key)) in SECTIONS.iter().enumerate() {
+                    let selected = self.section == n;
+                    let fg = if selected { p.accent_foreground } else { p.text };
+                    let hover = hsla(p.control_background_hover);
+                    tabs = tabs.child(
+                        div()
+                            .id(("tab", n))
+                            .px(px(11.0))
+                            .py(px(6.0))
+                            .rounded(px(4.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_color(hsla(fg))
+                            .when(selected, |d| d.bg(accent_gradient(&p)))
+                            .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                            .child(icon(icon_key, 15.0, fg))
+                            .child(section_title(n))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.section = n;
+                                this.open_combo = None;
+                                cx.notify();
+                            })),
+                    );
+                }
+                editor = editor
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(div().size(px(42.0)).rounded(px(6.0)).bg(hsla(p.background_panel)).flex().items_center().justify_center().child(icon(i::BRACES, 21.0, p.accent_icon)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.0))
+                                    .child(div().text_size(px(20.0)).font_weight(FontWeight::SEMIBOLD).overflow_hidden().whitespace_nowrap().text_ellipsis().child(item.display_name()))
+                                    .child(field_label(sharex_uploaders::url::host_name(&item.request_url), &p)),
+                            ),
+                    )
+                    .child(div().bg(hsla(p.background_toolbar)).rounded(px(6.0)).p(px(4.0)).child(tabs))
+                    .child(self.section(item, cx));
+            }
+            None => {
+                editor = editor.child(
+                    card(&p).flex_1().items_center().justify_center().gap(px(10.0)).child(icon(i::BRACES, 34.0, p.text_secondary)).child(div().text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).child(tr(m::CustomUploaderSettingsWindow_SelectUploaderToEdit))),
+                );
+            }
+        }
+        editor = editor.child(
+            div()
+                .border_t_1()
+                .border_color(hsla(p.border))
+                .pt(px(8.0))
+                .px(px(2.0))
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .child(icon(i::CIRCLE_CHECK, 14.0, p.accent_icon))
+                .child(field_label(self.status.clone(), &p).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text))),
+        );
+        let modal = self.modal_view(cx);
+        div()
+            .id("custom-uploader-settings")
+            .track_focus(&self.focus)
+            .size_full()
+            .relative()
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .line_height(gpui::relative(theme.line_height))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(p.text))
+            .bg(hsla(p.background_main))
+            .flex()
+            .child(library)
+            .child(editor)
+            .when(self.open_combo.is_some(), |d| {
+                let e = cx.entity().downgrade();
+                d.child(sharex_ui::flyout::dismiss_layer(move |_, cx| {
+                    let _ = e.update(cx, |v, cx| {
+                        v.open_combo = None;
+                        cx.notify();
+                    });
+                }))
+            })
+            .children(modal)
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                let files: Vec<PathBuf> = paths.paths().iter().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("sxcu"))).cloned().collect();
+                this.import_paths(files, window, cx);
+            }))
+    }
+}

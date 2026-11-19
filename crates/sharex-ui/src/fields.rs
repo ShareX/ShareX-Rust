@@ -1,0 +1,132 @@
+//! Form pieces of ShareX's tool windows: text boxes, combo boxes, buttons, empty states and the checkered background.
+
+use gpui::{
+    div, fill, point, prelude::FluentBuilder, px, size, App, Bounds, ElementId, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Styled, Window,
+};
+use sharex_theme::{Palette, Rgba8};
+use crate::controls::{button_frame, disabled_foreground};
+use crate::{hsla, icon};
+
+/// `ShareX.Brush.Checkered`: 30px tiles of 15px squares from the element's top-left corner.
+pub fn checkered(base: Rgba8, alt: Rgba8) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds: Bounds<gpui::Pixels>, _, window: &mut Window, _: &mut App| {
+            window.paint_quad(fill(bounds, hsla(base)));
+            let cell = 15.0;
+            let cols = (f32::from(bounds.size.width) / cell).ceil() as i32;
+            let rows = (f32::from(bounds.size.height) / cell).ceil() as i32;
+            for y in 0..rows {
+                for x in 0..cols {
+                    if (x + y) % 2 == 0 {
+                        let b = Bounds::new(point(bounds.origin.x + px(x as f32 * cell), bounds.origin.y + px(y as f32 * cell)), size(px(cell), px(cell)))
+                            .intersect(&bounds);
+                        window.paint_quad(fill(b, hsla(alt)));
+                    }
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// A toolbar `Button` with an icon and a label (spacing 8), 40px tall; `active` draws the accent fill.
+pub fn toolbar_button(id: impl Into<ElementId>, icon_key: &'static str, label: impl Into<SharedString>, active: bool, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    let fg = if !enabled { disabled_foreground(p) } else if active { p.accent_foreground } else { p.text };
+    button_frame(id, p, active, !enabled)
+        .h(px(40.0))
+        .px(px(10.0))
+        .flex()
+        .items_center()
+        .gap(px(7.0))
+        .font_weight(FontWeight::NORMAL)
+        .text_color(hsla(fg))
+        .child(icon(icon_key, 14.0, fg))
+        .child(label.into())
+}
+
+/// A `Button` with a text label (height 40, padding 10,6).
+pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    let fg = if enabled { p.text } else { disabled_foreground(p) };
+    button_frame(id, p, false, !enabled)
+        .h(px(40.0))
+        .px(px(10.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_weight(FontWeight::NORMAL)
+        .text_color(hsla(fg))
+        .child(label.into())
+}
+
+/// A `TextBox` frame (min height 40, padding 8,6) holding a text input.
+pub fn text_box(p: &Palette) -> gpui::Div {
+    let hover = hsla(p.control_background_hover);
+    div()
+        .min_h(px(40.0))
+        .px(px(8.0))
+        .flex()
+        .items_center()
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(hsla(p.border))
+        .bg(hsla(p.control_background))
+        .hover(move |s| s.bg(hover))
+        .font_weight(FontWeight::NORMAL)
+        .text_color(hsla(p.text))
+}
+
+/// A `ComboBox` (height 40, padding 12,7 with the chevron in a 38px column) showing `text`, or the placeholder in
+/// the secondary color.
+pub fn combo(id: impl Into<ElementId>, text: Option<SharedString>, placeholder: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    let hover = hsla(p.control_background_hover);
+    div()
+        .id(id)
+        .h(px(40.0))
+        .pl(px(8.0))
+        .flex()
+        .items_center()
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(hsla(p.border))
+        .bg(hsla(if enabled { p.control_background } else { p.control_background_disabled }))
+        .when(enabled, |d| d.hover(move |s| s.bg(hover)).cursor_pointer())
+        .font_weight(FontWeight::NORMAL)
+        .child(match text {
+            Some(t) => div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(p.text)).child(t),
+            None => div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(p.text_secondary)).child(placeholder),
+        })
+        .child(div().w(px(38.0)).flex().justify_center().child(icon(sharex_icons::app::CHEVRON_DOWN, 14.0, p.text)))
+}
+
+/// A centered empty state: a large icon above a line of secondary text.
+pub fn empty_state(icon_key: &'static str, size: f32, color: Rgba8, text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(8.0))
+        .child(icon(icon_key, size, color))
+        .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text.into()))
+}
+
+/// Adapts a view callback to the `Fn(T, &mut Window, &mut App)` callbacks of the form controls.
+pub fn by_value<T: 'static, V: 'static>(
+    cx: &mut gpui::Context<V>,
+    f: impl Fn(&mut V, T, &mut Window, &mut gpui::Context<V>) + 'static,
+) -> impl Fn(T, &mut Window, &mut App) + 'static {
+    let entity = cx.entity().downgrade();
+    move |value, window, cx| {
+        let _ = entity.update(cx, |this, cx| f(this, value, window, cx));
+    }
+}
+
+/// A text input for a `text_box` frame, without its own padding (the frame has the `TextBox` padding).
+pub fn input(state: &gpui::Entity<gpui::component::input::InputState>) -> gpui::component::input::Input {
+    gpui::component::input::Input::new(state).appearance(false).px_0()
+}

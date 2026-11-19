@@ -3,6 +3,7 @@
 
 pub mod app_settings;
 pub mod history;
+pub mod custom_uploader_settings;
 pub mod hotkey_settings;
 pub mod hotkeys;
 pub mod jobs;

@@ -11,7 +11,7 @@ use crate::url;
 use serde::{Deserialize, Serialize};
 use sharex_core::{flags_enum, named_enum};
 use sharex_l10n::{tr, uploaders as s};
-use std::collections::BTreeMap;
+use indexmap::IndexMap;
 use std::sync::Arc;
 pub use syntax::{Interaction, NoInteraction, Parser};
 
@@ -44,7 +44,7 @@ fn is_empty_str(s: &str) -> bool {
     s.is_empty()
 }
 
-fn is_empty_map(m: &Option<BTreeMap<String, String>>) -> bool {
+fn is_empty_map(m: &Option<IndexMap<String, String>>) -> bool {
     m.as_ref().is_none_or(|m| m.is_empty())
 }
 
@@ -70,13 +70,13 @@ pub struct CustomUploaderItem {
     #[serde(rename = "RequestURL", skip_serializing_if = "is_empty_str")]
     pub request_url: String,
     #[serde(skip_serializing_if = "is_empty_map")]
-    pub parameters: Option<BTreeMap<String, String>>,
+    pub parameters: Option<IndexMap<String, String>>,
     #[serde(skip_serializing_if = "is_empty_map")]
-    pub headers: Option<BTreeMap<String, String>>,
+    pub headers: Option<IndexMap<String, String>>,
     #[serde(skip_serializing_if = "none_body")]
     pub body: CustomUploaderBody,
     #[serde(skip_serializing_if = "is_empty_map")]
-    pub arguments: Option<BTreeMap<String, String>>,
+    pub arguments: Option<IndexMap<String, String>>,
     #[serde(skip_serializing_if = "is_empty_str")]
     pub file_form_name: String,
     #[serde(skip_serializing_if = "is_empty_str")]
@@ -180,7 +180,7 @@ impl CustomUploaderItem {
         Parser { file_name: input.file_name.into(), input: input.input.into(), interaction: interaction.clone(), ..Default::default() }
     }
 
-    fn parse_map(&self, map: &Option<BTreeMap<String, String>>, input: &Input, interaction: &Arc<dyn Interaction>) -> Result<Vec<(String, String)>, String> {
+    fn parse_map(&self, map: &Option<IndexMap<String, String>>, input: &Input, interaction: &Arc<dyn Interaction>) -> Result<Vec<(String, String)>, String> {
         let parser = Parser { use_name_parser: true, ..self.parser(input, interaction) };
         map.iter().flatten().map(|(k, v)| Ok((k.clone(), parser.parse(v)?))).collect()
     }
@@ -293,7 +293,7 @@ impl CustomUploaderItem {
         // Query parameters in the request URL move to `Parameters`.
         let query = url::parse_query(&self.request_url);
         if !query.is_empty() {
-            let params = self.parameters.get_or_insert_with(BTreeMap::new);
+            let params = self.parameters.get_or_insert_with(IndexMap::new);
             for (k, v) in query {
                 params.entry(k).or_insert(v);
             }

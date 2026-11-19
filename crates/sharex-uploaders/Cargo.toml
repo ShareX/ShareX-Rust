@@ -19,3 +19,4 @@ fancy-regex = "0.14"
 roxmltree = "0.20"
 base64 = "0.22"
 fastrand = "2"
+indexmap = { version = "2", features = ["serde"] }

@@ -3,6 +3,7 @@
 
 pub mod controls;
 pub mod dialog;
+pub mod fields;
 pub mod flyout;
 pub mod form;
 pub mod settings;

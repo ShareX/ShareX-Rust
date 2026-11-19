@@ -2,7 +2,7 @@
 
 use sharex_uploaders::custom::{CustomUploaderBody, CustomUploaderDestinationType};
 use sharex_uploaders::{CustomUploaderItem, DataKind, Destinations, Interaction, Job, NoInteraction, UploadersConfig};
-use std::collections::BTreeMap;
+use indexmap::IndexMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
@@ -48,10 +48,10 @@ fn custom_image_upload() {
         name: "Local".into(),
         destination_type: CustomUploaderDestinationType::ImageUploader,
         request_url: format!("{address}/upload"),
-        parameters: Some(BTreeMap::from([("key".to_string(), "k 1".to_string())])),
-        headers: Some(BTreeMap::from([("Authorization".to_string(), "Bearer {base64:a:b}".to_string())])),
+        parameters: Some(IndexMap::from([("key".to_string(), "k 1".to_string())])),
+        headers: Some(IndexMap::from([("Authorization".to_string(), "Bearer {base64:a:b}".to_string())])),
         body: CustomUploaderBody::MultipartFormData,
-        arguments: Some(BTreeMap::from([("title".to_string(), "{filename}".to_string())])),
+        arguments: Some(IndexMap::from([("title".to_string(), "{filename}".to_string())])),
         file_form_name: "file".into(),
         url: "{json:data.link}".into(),
         deletion_url: "{json:data.delete}".into(),
