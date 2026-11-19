@@ -132,7 +132,7 @@ The window you see first (`legacy/ShareX/Presentation/MainWindow`).
 | MW-05 | Drag and drop onto the main window | Not started | Not started | Not started | S | UP-28 | [#4](https://github.com/ShareX/ShareX-Rust/issues/4) | Presentation/MainWindow |  |
 | MW-06 | Combine images from the thumbnail list | Not started | Not started | Not started | S | TL-10 | [#5](https://github.com/ShareX/ShareX-Rust/issues/5) | Presentation/MainWindow |  |
 | MW-07 | Image preview pane | Not started | Not started | Not started | M | MW-02 | [#6](https://github.com/ShareX/ShareX-Rust/issues/6) | Presentation/MainWindow |  |
-| MW-08 | Tools opens the category grid | Partial | Not checked | Not checked | S | TL-01 to TL-35 | [#7](https://github.com/ShareX/ShareX-Rust/issues/7) | Presentation/MainWindow | A flat menu today |
+| MW-08 | Tools opens the category grid | Done | Not checked | Not checked |  | TL-01 to TL-35 | [#7](https://github.com/ShareX/ShareX-Rust/issues/7) | Presentation/MainWindow | Grid in the navigation flyout and as the tray Tools submenu, with Edit (`HiddenTools`); pixel-compared (antialiasing only). GPUI cannot draw outside the main window, so a grid taller than the window scrolls inside it instead of extending below it. The tools themselves are TL-01 to TL-35 |
 | MW-09 | Per-task progress, speed and status text in the list | Partial | Not checked | Not checked | S | MW-03 | [#8](https://github.com/ShareX/ShareX-Rust/issues/8) | Presentation/MainWindow | Thumbnails show progress and failure; the list has no columns yet |
 
 ### Tray and notifications

@@ -11,6 +11,23 @@ use gpui::{
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
 use sharex_ui::flyout::{dismiss_layer, FlyoutMenu};
+use sharex_ui::tool_grid::ToolGrid;
+use std::rc::Rc;
+
+/// The open navigation flyout: a menu, or the Tools grid.
+enum NavFlyout {
+    Menu(Entity<FlyoutMenu>),
+    Grid(Entity<ToolGrid>),
+}
+
+impl NavFlyout {
+    fn view(&self) -> gpui::AnyView {
+        match self {
+            NavFlyout::Menu(m) => m.clone().into(),
+            NavFlyout::Grid(g) => g.clone().into(),
+        }
+    }
+}
 use sharex_ui::{hsla, icon, Theme};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -31,7 +48,7 @@ struct MainWindowGlobal {
 impl Global for MainWindowGlobal {}
 
 pub struct MainWindow {
-    flyout: Option<(usize, Entity<FlyoutMenu>)>,
+    flyout: Option<(usize, NavFlyout)>,
     message: Option<SharedString>,
     message_version: u64,
     thumbnails: HashMap<u64, Arc<RenderImage>>,
@@ -156,17 +173,20 @@ pub fn restore_after_capture(cx: &mut App) {
 impl MainWindow {
     fn open_flyout(&mut self, index: usize, cx: &mut Context<Self>) {
         let sections = menus::navigation(cx);
-        let Some(NavAction::Menu(build)) = sections.into_iter().nth(index).map(|s| s.action) else { return };
         let entity = cx.entity();
-        let menu = cx.new(|_| {
-            FlyoutMenu::new(format!("nav-menu-{index}"), move |cx| build(cx), move |_, cx| {
-                entity.update(cx, |v, cx| {
-                    v.flyout = None;
-                    cx.notify();
-                })
+        let close = move |_: &mut Window, cx: &mut App| {
+            entity.update(cx, |v, cx| {
+                v.flyout = None;
+                cx.notify();
             })
-        });
-        self.flyout = Some((index, menu));
+        };
+        let flyout = match sections.into_iter().nth(index).map(|s| s.action) {
+            Some(NavAction::Menu(build)) => NavFlyout::Menu(cx.new(|_| FlyoutMenu::new(format!("nav-menu-{index}"), move |cx| build(cx), close))),
+            // `Flyout.tool-grid-flyout`: corner radius 8.
+            Some(NavAction::Grid(source)) => NavFlyout::Grid(cx.new(|_| ToolGrid::new(source, 8.0, Rc::new(close)))),
+            _ => return,
+        };
+        self.flyout = Some((index, flyout));
         cx.notify();
     }
 
@@ -289,7 +309,7 @@ impl MainWindow {
             if matches!(index, 4 | 7 | 12 | 16) {
                 panel = panel.child(div().mx(px(5.0)).my(px(2.0)).h(px(1.0)).bg(hsla(p.separator)));
             }
-            let is_menu = matches!(section.action, NavAction::Menu(_));
+            let is_menu = matches!(section.action, NavAction::Menu(_) | NavAction::Grid(_));
             let mut button = div()
                 .id(("nav", index))
                 .relative()
@@ -311,7 +331,7 @@ impl MainWindow {
                         cx.notify();
                     }));
                 }
-                NavAction::Menu(_) => {
+                NavAction::Menu(_) | NavAction::Grid(_) => {
                     button = button.on_click(cx.listener(move |v, _, _, cx| {
                         if v.flyout.as_ref().is_some_and(|(i, _)| *i == index) {
                             v.flyout = None;
@@ -327,7 +347,7 @@ impl MainWindow {
                 if *open_index == index {
                     // `PlacementMode.RightEdgeAlignedTop`: the menu's top-left at the button's top-right.
                     wrapper = wrapper.child(
-                        div().absolute().top_0().right_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)),
+                        div().absolute().top_0().right_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.view())).with_priority(3)),
                     );
                 }
             }

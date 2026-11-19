@@ -203,7 +203,11 @@ mod linux {
                     } else {
                         actions.push(std::rc::Rc::new(|_| {}));
                     }
-                    let children = item.children.as_ref().map(|b| convert(b(cx), actions, cx)).unwrap_or_default();
+                    let children = match &item.children {
+                        Some(sharex_ui::flyout::SubmenuSource::Menu(b)) => convert(b(cx), actions, cx),
+                        Some(sharex_ui::flyout::SubmenuSource::Grid(g)) => convert(sharex_ui::tool_grid::as_menu(g, cx), actions, cx),
+                        None => Vec::new(),
+                    };
                     let checked = match item.toggle {
                         Toggle::CheckBox(c) | Toggle::Radio(c) => Some(c),
                         Toggle::None => None,

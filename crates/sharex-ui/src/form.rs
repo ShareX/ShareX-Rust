@@ -166,6 +166,21 @@ pub fn palette(cx: &App) -> Palette {
     Theme::get(cx).palette.clone()
 }
 
+/// The switch of a `ToggleSwitch` alone: a 40x20 pill (1px border when off, the accent when on) with a 10px knob.
+pub fn switch_pill(on: bool, p: &Palette) -> gpui::Div {
+    div()
+        .flex_none()
+        .w(px(40.0))
+        .h(px(20.0))
+        .rounded(px(10.0))
+        .flex()
+        .items_center()
+        .px(px(4.0))
+        .when(on, |d| d.bg(accent_gradient(p)).justify_end())
+        .when(!on, |d| d.border_1().border_color(hsla(p.text_secondary)).bg(hsla(p.control_background)))
+        .child(div().size(px(10.0)).rounded_full().bg(hsla(if on { p.accent_foreground } else { p.text })))
+}
+
 /// A `ToggleSwitch` (Fluent) with its header above: a 40x20 pill (1px border when off, the accent when on) with
 /// a 10px knob, in a 32px tall row.
 pub fn toggle_switch(
@@ -175,16 +190,7 @@ pub fn toggle_switch(
     p: &Palette,
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    let pill = div()
-        .w(px(40.0))
-        .h(px(20.0))
-        .rounded(px(10.0))
-        .flex()
-        .items_center()
-        .px(px(4.0))
-        .when(on, |d| d.bg(accent_gradient(p)).justify_end())
-        .when(!on, |d| d.border_1().border_color(hsla(p.text_secondary)).bg(hsla(p.control_background)))
-        .child(div().size(px(10.0)).rounded_full().bg(hsla(if on { p.accent_foreground } else { p.text })));
+    let pill = switch_pill(on, p);
     div()
         .id(id)
         .flex()

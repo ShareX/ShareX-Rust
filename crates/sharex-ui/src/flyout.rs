@@ -6,6 +6,7 @@
 //! input gesture 24px after it; the 8px submenu chevron 12px after that. Items are 28px tall with padding 7,2; the menu has a 1px border, radius 6,
 //! padding 6,2 and a 4px scroller margin above and below.
 
+use crate::tool_grid::{ToolGrid, ToolGridSource};
 use crate::{controls::disabled_foreground, hsla, icon, Theme};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, Bounds, Context, Entity, Pixels, FontWeight, InteractiveElement, IntoElement,
@@ -56,7 +57,14 @@ pub struct FlyoutItem {
     pub badge: Option<SharedString>,
     pub stays_open: bool,
     pub action: Option<Action>,
-    pub children: Option<Builder>,
+    pub children: Option<SubmenuSource>,
+}
+
+/// What an item opens: a cascading menu, or the Tools grid.
+#[derive(Clone)]
+pub enum SubmenuSource {
+    Menu(Builder),
+    Grid(ToolGridSource),
 }
 
 impl FlyoutItem {
@@ -101,7 +109,7 @@ impl FlyoutEntry {
             badge: None,
             stays_open: false,
             action: None,
-            children: Some(Rc::new(children)),
+            children: Some(SubmenuSource::Menu(Rc::new(children))),
         })
     }
 
@@ -156,7 +164,12 @@ impl FlyoutEntry {
     }
 
     pub fn with_children(self, children: impl Fn(&App) -> Vec<FlyoutEntry> + 'static) -> Self {
-        self.map_item(|i| i.children = Some(Rc::new(children)))
+        self.map_item(|i| i.children = Some(SubmenuSource::Menu(Rc::new(children))))
+    }
+
+    /// An item that opens the Tools grid (`CategoryParent`).
+    pub fn grid_parent(label: impl Into<SharedString>, icon: &'static str, source: ToolGridSource) -> Self {
+        Self::parent(label, icon, |_| Vec::new()).map_item(|i| i.children = Some(SubmenuSource::Grid(source)))
     }
 
     pub fn image_icon(self, image: std::sync::Arc<gpui::RenderImage>) -> Self {
@@ -166,23 +179,33 @@ impl FlyoutEntry {
 
 const ITEM_HEIGHT: f32 = 28.0;
 
-/// One level of a cascading menu. The root level's `on_close` closes the whole menu.
-/// Opens a submenu outside the menu (in its own window): the builder, and the top of the item and the width of
-/// the menu it belongs to. `None` closes the open submenu.
-pub type SubmenuHost = Rc<dyn Fn(Option<SubmenuRequest>, &mut Window, &mut App)>;
-
-pub struct SubmenuRequest {
-    pub builder: Builder,
-    pub row_top: f32,
-    pub menu_width: f32,
+/// An open submenu.
+#[derive(Clone)]
+enum OpenSubmenu {
+    Menu(Entity<FlyoutMenu>),
+    Grid(Entity<ToolGrid>),
 }
 
+impl OpenSubmenu {
+    fn size(&self, cx: &App) -> gpui::Size<Pixels> {
+        match self {
+            OpenSubmenu::Menu(m) => m.read(cx).size(cx),
+            OpenSubmenu::Grid(g) => g.read(cx).size(cx),
+        }
+    }
+
+    fn view(&self) -> gpui::AnyView {
+        match self {
+            OpenSubmenu::Menu(m) => m.clone().into(),
+            OpenSubmenu::Grid(g) => g.clone().into(),
+        }
+    }
+}
+
+/// One level of a cascading menu. The root level's `on_close` closes the whole menu.
 pub struct FlyoutMenu {
     source: Builder,
-    open_child: Option<(usize, Entity<FlyoutMenu>)>,
-    /// The open submenu's item when submenus open through `host`.
-    hosted_open: Option<usize>,
-    host: Option<SubmenuHost>,
+    open_child: Option<(usize, OpenSubmenu)>,
     on_close: CloseAction,
     id: SharedString,
     /// The standard `ContextMenu` item style (padding 12,8, accent hover) instead of `compact-menu-item`.
@@ -193,6 +216,7 @@ pub struct FlyoutMenu {
     row_bounds: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
     /// Submenus open to the left of this menu first (it is itself a submenu that opened to the left).
     prefer_left: bool,
+    scroll: gpui::ScrollHandle,
 }
 
 impl FlyoutMenu {
@@ -200,14 +224,13 @@ impl FlyoutMenu {
         Self {
             source: Rc::new(source),
             open_child: None,
-            hosted_open: None,
-            host: None,
             on_close: Rc::new(on_close),
             id: id.into(),
             full: false,
             trim_toggle: true,
             row_bounds: Default::default(),
             prefer_left: false,
+            scroll: gpui::ScrollHandle::new(),
         }
     }
 
@@ -217,24 +240,7 @@ impl FlyoutMenu {
         Self { full: true, ..Self::new(id, source, on_close) }
     }
 
-    /// Opens submenus through `host` instead of inside this menu's window.
-    pub fn with_submenu_host(mut self, host: SubmenuHost) -> Self {
-        self.host = Some(host);
-        self
-    }
-
-    fn open_submenu(&mut self, index: usize, builder: Builder, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(host) = self.host.clone() {
-            if self.hosted_open == Some(index) {
-                return;
-            }
-            self.hosted_open = Some(index);
-            let entries = (self.source)(cx);
-            let request = SubmenuRequest { builder, row_top: row_top(&entries, index, self.full), menu_width: f32::from(measure(&entries, self.full, self.trim_toggle, cx).width) };
-            host(Some(request), window, cx);
-            cx.notify();
-            return;
-        }
+    fn open_submenu(&mut self, index: usize, source: SubmenuSource, _window: &mut Window, cx: &mut Context<Self>) {
         if self.open_child.as_ref().is_some_and(|(i, _)| *i == index) {
             return;
         }
@@ -242,18 +248,20 @@ impl FlyoutMenu {
         let id = SharedString::from(format!("{}-{index}", self.id));
         let full = self.full;
         let trim_toggle = self.trim_toggle;
-        let child = cx.new(|_| FlyoutMenu {
-            source: builder.clone(),
-            open_child: None,
-            hosted_open: None,
-            host: None,
-            on_close,
-            id,
-            full,
-            trim_toggle,
-            row_bounds: Default::default(),
-            prefer_left: false,
-        });
+        let child = match source {
+            SubmenuSource::Menu(builder) => OpenSubmenu::Menu(cx.new(|_| FlyoutMenu {
+                source: builder,
+                open_child: None,
+                on_close,
+                id,
+                full,
+                trim_toggle,
+                row_bounds: Default::default(),
+                prefer_left: false,
+                scroll: gpui::ScrollHandle::new(),
+            })),
+            SubmenuSource::Grid(grid) => OpenSubmenu::Grid(cx.new(|_| ToolGrid::new(grid, 6.0, on_close))),
+        };
         self.open_child = Some((index, child));
         cx.notify();
     }
@@ -265,9 +273,9 @@ impl FlyoutMenu {
 
     /// Whether the submenu of row `index` opens to the left: when it does not fit right of this menu (or this menu
     /// already opened to the left) and it fits on the left.
-    fn submenu_opens_left(&self, index: usize, child: &Entity<FlyoutMenu>, window: &Window, cx: &App) -> bool {
+    fn submenu_opens_left(&self, index: usize, child: &OpenSubmenu, window: &Window, cx: &App) -> bool {
         let Some(row) = self.row_bounds.borrow().get(index).copied() else { return self.prefer_left };
-        let width = child.read(cx).size(cx).width;
+        let width = child.size(cx).width;
         let viewport = window.viewport_size().width;
         let margin = px(4.0);
         let fits_right = row.right() - px(SUBMENU_OVERLAP) + width <= viewport - margin;
@@ -275,13 +283,7 @@ impl FlyoutMenu {
         if self.prefer_left { fits_left || !fits_right } else { !fits_right && fits_left }
     }
 
-    fn close_submenu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.hosted_open.take().is_some() {
-            if let Some(host) = self.host.clone() {
-                host(None, window, cx);
-            }
-            cx.notify();
-        }
+    fn close_submenu(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.open_child.take().is_some() {
             cx.notify();
         }
@@ -296,7 +298,7 @@ impl Render for FlyoutMenu {
         let p = theme.palette.clone();
         let entries = (self.source)(cx);
         let any_children = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.children.is_some()));
-        let open_index = self.open_child.as_ref().map(|(i, _)| *i).or(self.hosted_open);
+        let open_index = self.open_child.as_ref().map(|(i, _)| *i);
         let full = self.full;
         let any_toggles = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle != Toggle::None));
         let any_icons = has_icons(&entries);
@@ -436,17 +438,19 @@ impl Render for FlyoutMenu {
                             // overlaps the menu by 11px (it starts 4px before the item's right edge). Without room
                             // on the right it opens to the left, mirrored.
                             let left = self.submenu_opens_left(index, child, window, cx);
-                            child.update(cx, |c, _| c.prefer_left = left);
+                            if let OpenSubmenu::Menu(m) = child {
+                                m.update(cx, |c, _| c.prefer_left = left);
+                            }
                             let anchor = div().absolute().top_0();
                             let anchor = if left {
-                                let width = f32::from(child.read(cx).size(cx).width);
+                                let width = f32::from(child.size(cx).width);
                                 anchor.left(px(SUBMENU_OVERLAP - width))
                             } else {
                                 anchor.right(px(SUBMENU_OVERLAP))
                             };
                             wrapper = wrapper.child(
                                 anchor.child(
-                                    gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(child.clone())).with_priority(3 + self.id.len()),
+                                    gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(child.view())).with_priority(3 + self.id.len()),
                                 ),
                             );
                         }
@@ -477,7 +481,20 @@ impl Render for FlyoutMenu {
                 inset: false,
             }])
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(list)
+            // A menu taller than the window scrolls (the presenter's `ScrollViewer`), keeping 4px from its edges.
+            .max_h(window.viewport_size().height - px(8.0))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().id("flyout-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(list))
+                    .child(gpui::component::scroll::Scrollbar::vertical(&self.scroll)),
+            )
     }
 }
 
@@ -511,10 +528,6 @@ fn entry_height(entry: &FlyoutEntry, full: bool) -> f32 {
     }
 }
 
-/// The top of an item inside the menu: the 1px border, 2px padding and the list's 4px padding come first.
-pub fn row_top(entries: &[FlyoutEntry], index: usize, full: bool) -> f32 {
-    7.0 + entries.iter().take(index).map(|e| entry_height(e, full)).sum::<f32>()
-}
 
 /// The size a menu takes, measured with the theme's font: the widest item and the height of all rows.
 pub fn measure(entries: &[FlyoutEntry], full: bool, trim_toggle: bool, cx: &App) -> gpui::Size<gpui::Pixels> {
