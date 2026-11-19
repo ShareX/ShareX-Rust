@@ -7,7 +7,7 @@
 use crate::state::AppState;
 use crate::tasks::TaskItem;
 use gpui::App;
-use sharex_core::settings::TaskSettings;
+use sharex_core::settings::{ApplicationConfig, TaskSettings};
 use sharex_core::task_helpers::TaskMetadata;
 use sharex_core::{AfterCaptureTasks, AfterUploadTasks, TaskJob, TaskStatus};
 use sharex_uploaders::{DataKind, Destinations, Job, Progress, UploadResult, UploadersConfig};
@@ -15,6 +15,18 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
+
+/// The proxy a job sends through (`HttpClientFactory` applying `HelpersOptions.CurrentProxy`):
+/// the `ProxySettings` of `ApplicationConfig`, resolved per request.
+pub fn job_proxy(config: &ApplicationConfig) -> Option<sharex_uploaders::http::ProxySettings> {
+    Some(sharex_uploaders::http::ProxySettings {
+        method: config.other_str("ProxySettings.ProxyMethod"),
+        host: config.other_str("ProxySettings.Host"),
+        port: config.other_i64("ProxySettings.Port", 0),
+        username: config.other_str("ProxySettings.Username"),
+        password: config.other_str("ProxySettings.Password"),
+    })
+}
 
 /// The destinations of a task, with `UseDefaultDestinations` applied.
 pub fn destinations(task: &TaskSettings) -> Destinations {
@@ -108,6 +120,8 @@ pub enum Payload {
     Data(DataKind, Arc<[u8]>),
     /// A URL to shorten (`TaskJob.ShortenURL`).
     ShortenUrl(String),
+    /// A file to download into `path` and then upload (`TaskJob.DownloadUpload`).
+    Download { url: String, path: std::path::PathBuf, kind: DataKind },
 }
 
 /// Uploads the data of a task and finishes it (`DoUploadJob`). `job` is the task's `TaskJob`, and `file_path`
@@ -115,7 +129,7 @@ pub enum Payload {
 /// successful upload, and `deletes_file_after_upload` decides which jobs that is.
 pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
     let kind = match &payload {
-        Payload::Data(k, _) => *k,
+        Payload::Data(k, _) | Payload::Download { kind: k, .. } => *k,
         Payload::ShortenUrl(_) => DataKind::File,
     };
     let shorten_only = matches!(payload, Payload::ShortenUrl(_));
@@ -127,6 +141,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
     let destinations = destinations(&task);
     let config = config_for(&task, &state.uploaders);
     let host = if shorten_only { sharex_uploaders::shortener_name(&destinations) } else { sharex_uploaders::host_name(&destinations, kind) };
+    let proxy = job_proxy(&state.config);
     let progress: Arc<Mutex<Option<Progress>>> = Arc::new(Mutex::new(None));
     let cancel = Arc::new(AtomicBool::new(false));
     let job = Job {
@@ -135,7 +150,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
             Arc::new(move |pr| *p.lock().unwrap() = Some(pr))
         }),
         cancel: cancel.clone(),
-        proxy: None,
+        proxy,
     };
     let file_name = AppState::get(cx).tasks.iter().find(|t| t.id == item_id).map(|t| t.file_name.clone()).unwrap_or_default();
     let file_name = if task.upload().file_upload_replace_problematic_characters { replace_reserved(&file_name) } else { file_name };
@@ -152,9 +167,26 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(sharex_uploaders::NoInteraction);
     let work = cx.background_executor().spawn(async move {
         let started = std::time::Instant::now();
+        // A downloaded image, for the task thumbnail.
+        let mut downloaded_image = None;
         let mut result = match payload {
             Payload::Data(kind, data) => sharex_uploaders::upload(&job, &config, &destinations, kind, data, &file_name, &interaction),
             Payload::ShortenUrl(url) => sharex_uploaders::UploadResult { url, ..Default::default() },
+            Payload::Download { url, path, kind } => {
+                let downloaded = sharex_uploaders::http::download_file(&job, &url, &path).and_then(|_| Ok(std::fs::read(&path)?));
+                match downloaded {
+                    Ok(data) => {
+                        if kind == DataKind::Image {
+                            downloaded_image = image::load_from_memory(&data).ok().map(|i| Arc::new(i.to_rgba8()));
+                        }
+                        sharex_uploaders::upload(&job, &config, &destinations, kind, Arc::from(data), &file_name, &interaction)
+                    }
+                    Err(e) => {
+                        let message = sharex_l10n::tr(sharex_l10n::main::UploadManager_DownloadAndUploadFile_Download_failed).replace("{0}", &e.to_string());
+                        UploadResult { errors: if job.is_cancelled() { Vec::new() } else { vec![message] }, ..Default::default() }
+                    }
+                }
+            }
         };
         let elapsed = started.elapsed().as_millis();
         if !job.is_cancelled() && !result.url.is_empty() && !shorten_only {
@@ -178,7 +210,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
             result.shortened_url = short.shortened_url;
             result.errors.extend(short.errors);
         }
-        (result, elapsed, job.is_cancelled())
+        (result, elapsed, job.is_cancelled(), downloaded_image)
     });
     // Show the progress while uploading.
     let poll = progress.clone();
@@ -206,8 +238,15 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
     })
     .detach();
     cx.spawn(async move |cx| {
-        let (result, elapsed, cancelled) = work.await;
-        let _ = cx.update(|cx| finish(item_id, result, elapsed, cancelled, after, advanced, delete_file, host, metadata, cx));
+        let (result, elapsed, cancelled, downloaded_image) = work.await;
+        let _ = cx.update(|cx| {
+            if let Some(image) = downloaded_image {
+                if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
+                    t.image.get_or_insert(image);
+                }
+            }
+            finish(item_id, result, elapsed, cancelled, after, advanced, delete_file, host, metadata, cx)
+        });
     })
     .detach();
 }
@@ -545,5 +584,39 @@ mod tests {
         assert_eq!(delete_captured_file(Some(&captured), item.file_path.as_deref(), true), FileDelete::Deleted);
         assert!(!file.exists());
         assert_eq!(item.file_path.as_deref(), Some(file.as_path()));
+    }
+
+    use serde_json::Value;
+
+    #[test]
+    fn job_proxy_reads_the_settings() {
+        // As the settings window saves them (the method is the enum's name) and legacy files carry them.
+        let config: ApplicationConfig =
+            serde_json::from_str(r#"{"ProxySettings":{"ProxyMethod":"Manual","Host":"proxy.local","Port":8080,"Username":"user","Password":"pass"}}"#).unwrap();
+        let settings = job_proxy(&config).unwrap();
+        assert_eq!(settings.method, "Manual");
+        assert_eq!(settings.host, "proxy.local");
+        assert_eq!(settings.port, 8080);
+        assert_eq!(settings.username, "user");
+        assert_eq!(settings.password, "pass");
+        assert_eq!(settings.url_for("https://example.com/x").as_deref(), Some("http://user:pass@proxy.local:8080"));
+    }
+
+    #[test]
+    fn job_proxy_follows_the_settings_window_writes() {
+        let mut config = ApplicationConfig::default();
+        config.set_other("ProxySettings.ProxyMethod", Value::String("Manual".into()));
+        config.set_other("ProxySettings.Host", Value::String("proxy.local".into()));
+        config.set_other("ProxySettings.Port", Value::from(3128));
+        assert_eq!(job_proxy(&config).unwrap().url_for("https://example.com/x").as_deref(), Some("http://proxy.local:3128"));
+    }
+
+    #[test]
+    fn job_proxy_without_settings_sends_direct() {
+        // A first run carries no ProxySettings at all: the method defaults to Manual, whose empty
+        // host is not a valid proxy, so every request goes direct.
+        let settings = job_proxy(&ApplicationConfig::default()).unwrap();
+        assert_eq!(settings.method, "");
+        assert_eq!(settings.url_for("https://example.com/x"), None);
     }
 }

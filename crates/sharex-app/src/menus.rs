@@ -9,11 +9,14 @@ use sharex_core::{AfterCaptureTasks, AfterUploadTasks, HotkeyType};
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
 use sharex_ui::flyout::{FlyoutEntry, Toggle};
+use sharex_ui::tool_grid::{ToolCategory, ToolEntry, ToolGridSource};
 use std::rc::Rc;
 
 /// A navigation button: a submenu, or a command.
 pub enum NavAction {
     Menu(Rc<dyn Fn(&App) -> Vec<FlyoutEntry>>),
+    /// The Tools grid.
+    Grid(ToolGridSource),
     Command(Rc<dyn Fn(&mut App)>),
 }
 
@@ -49,7 +52,7 @@ pub fn navigation(cx: &App) -> Vec<NavSection> {
         v.push(menu(tr(m::MainMenuBuilder_Upload), i::UPLOAD, upload_menu));
     }
     v.push(menu(tr(m::MainMenuBuilder_Workflows), i::WORKFLOWS, workflows_menu));
-    v.push(menu(tr(m::MainMenuBuilder_Tools), i::WRENCH, tools_menu));
+    v.push(NavSection { label: tr(m::MainMenuBuilder_Tools), icon: i::WRENCH, action: NavAction::Grid(tools_source()) });
     v.push(menu(tr(m::MainMenuBuilder_AfterCaptureTasks), i::AFTER_CAPTURE_TASKS, after_capture_menu));
     if uploads {
         v.push(menu(tr(m::MainMenuBuilder_AfterUploadTasks), i::AFTER_UPLOAD_TASKS, after_upload_menu));
@@ -181,11 +184,14 @@ fn upload_menu(_: &App) -> Vec<FlyoutEntry> {
     vec![
         FlyoutEntry::item(tr(m::MainMenuBuilder_UploadFile), i::FILE_UPLOAD, job(HotkeyType::FileUpload)),
         FlyoutEntry::item(tr(m::MainMenuBuilder_UploadFolder), i::FOLDER_UPLOAD, job(HotkeyType::FolderUpload)),
-        FlyoutEntry::item(tr(m::MainMenuBuilder_UploadClipboard), i::UPLOAD_CLIPBOARD, job(HotkeyType::ClipboardUploadWithContentViewer)),
-        FlyoutEntry::item(tr(m::MainMenuBuilder_UploadText), i::FILE_TEXT, not_ported("Upload text")),
-        FlyoutEntry::item(tr(m::MainMenuBuilder_UploadUrl), i::LINK, not_ported("Upload from URL")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_UploadClipboard), i::UPLOAD_CLIPBOARD, |cx| {
+            let task = AppState::get(cx).default_task_settings();
+            crate::upload_dialogs::clipboard_upload_main_window(task, cx);
+        }),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_UploadText), i::FILE_TEXT, job(HotkeyType::UploadText)),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_UploadUrl), i::LINK, job(HotkeyType::UploadURL)),
         FlyoutEntry::item(tr(m::MainMenuBuilder_DragAndDropUpload), i::DRAG_DROP_UPLOAD, not_ported("Drag and drop upload")),
-        FlyoutEntry::item(tr(m::MainMenuBuilder_ShortenUrl), i::SHORT_LINK, not_ported("Shorten URL")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_ShortenUrl), i::SHORT_LINK, job(HotkeyType::ShortenURL)),
     ]
 }
 
@@ -250,55 +256,121 @@ pub fn job_icon(job: HotkeyType) -> &'static str {
 }
 
 /// `BuildToolsMenu`: the tool categories one after another.
-fn tools_menu(_: &App) -> Vec<FlyoutEntry> {
-    let tool = |label: &'static str, icon: &'static str| FlyoutEntry::item(label, icon, not_ported(label));
+/// `BuildToolCategories`: the tools in their categories, for the Tools grid. Ids are the setting names ShareX keeps
+/// in `HiddenTools` (the names of the label strings).
+fn tool_categories(cx: &App) -> Vec<ToolCategory> {
+    let hidden = &AppState::get(cx).config.hidden_tools;
+    let tool = |id: &'static str, label: &'static str, icon: &'static str| ToolEntry {
+        id,
+        label: label.into(),
+        icon,
+        badge: None,
+        visible: !hidden.iter().any(|h| h == id),
+        enabled: true,
+        action: Rc::new(not_ported(label)),
+    };
+    macro_rules! t {
+        ($key:ident, $icon:expr) => {
+            tool(stringify!($key), tr(m::$key), $icon)
+        };
+    }
+    let new_badge = |mut e: ToolEntry| {
+        e.badge = Some(tr(m::MainMenuBuilder_NewBadge).into());
+        e
+    };
+    let mut image_editor = t!(MainMenuBuilder_ImageEditor, i::IMAGE_EDITOR);
+    image_editor.action = Rc::new(job(HotkeyType::ImageEditor));
     vec![
-        tool(tr(m::MainMenuBuilder_ColorPicker), i::PALETTE),
-        tool(tr(m::MainMenuBuilder_Ruler), i::MEASURE),
-        tool(tr(m::MainMenuBuilder_MouseHighlighter), i::MOUSE_HIGHLIGHTER),
-        tool(tr(m::MainMenuBuilder_PinToScreenDialog), i::PIN),
-        tool(tr(m::MainMenuBuilder_ClassicRuler), i::RULER),
-        tool(tr(m::MainMenuBuilder_ScreenColorPicker), i::SCREEN_COLOR_PICKER),
-        FlyoutEntry::Separator,
-        tool(tr(m::MainMenuBuilder_BackgroundRemover), i::BACKGROUND_REMOVER),
-        tool(tr(m::MainMenuBuilder_IconConverter), i::ICON_CONVERTER),
-        tool(tr(m::MainMenuBuilder_ImageBeautifier), i::IMAGE_BEAUTIFIER),
-        tool(tr(m::MainMenuBuilder_ImageCombiner), i::COMBINE),
-        tool(tr(m::MainMenuBuilder_ImageComparer), i::IMAGE_COMPARER),
-        tool(tr(m::MainMenuBuilder_ImageConverter), i::IMAGE_CONVERTER),
-        FlyoutEntry::item(tr(m::MainMenuBuilder_ImageEditor), i::IMAGE_EDITOR, job(HotkeyType::ImageEditor)),
-        tool(tr(m::MainMenuBuilder_ImageEffects), i::MAGIC_WAND),
-        tool(tr(m::MainMenuBuilder_ImageResizer), i::RESIZE),
-        tool(tr(m::MainMenuBuilder_ImageSplitter), i::SPLIT),
-        tool(tr(m::MainMenuBuilder_ImageThumbnailer), i::IMAGE_THUMBNAILER),
-        tool(tr(m::MainMenuBuilder_PhotoEditor), i::LAYERS).badge(tr(m::MainMenuBuilder_NewBadge)),
-        tool(tr(m::MainMenuBuilder_PixelEditor), i::PIXEL_EDITOR).badge(tr(m::MainMenuBuilder_NewBadge)),
-        tool(tr(m::MainMenuBuilder_ImageViewer), i::EYE),
-        tool(tr(m::MainMenuBuilder_ImageWatermark), i::STAMP),
-        FlyoutEntry::Separator,
-        tool(tr(m::MainMenuBuilder_AnimatedGifMaker), i::ANIMATED_GIF_MAKER),
-        tool(tr(m::MainMenuBuilder_AnimatedGifTrimmer), i::SCISSORS_FRAME),
-        tool(tr(m::MainMenuBuilder_VideoConverter), i::VIDEO_CONVERTER),
-        tool(tr(m::MainMenuBuilder_VideoPlayer), i::CIRCLE_PLAY),
-        tool(tr(m::MainMenuBuilder_VideoThumbnailer), i::CLAPPERBOARD),
-        tool(tr(m::MainMenuBuilder_VideoTrimmer), i::SCISSORS),
-        FlyoutEntry::Separator,
-        tool(tr(m::MainMenuBuilder_AnalyzeImage), i::ROBOT),
-        tool(tr(m::MainMenuBuilder_HashChecker), i::HASH),
-        tool(tr(m::MainMenuBuilder_IndexFolder), i::FOLDER_TREE),
-        tool(tr(m::MainMenuBuilder_Metadata), i::TAG),
-        tool(tr(m::MainMenuBuilder_OCR), i::TEXT_RECOGNITION),
-        tool(tr(m::MainMenuBuilder_QRCode), i::QR_CODE),
-        tool(tr(m::MainMenuBuilder_RemoteStorageBrowser), i::REMOTE_STORAGE_BROWSER),
-        FlyoutEntry::Separator,
-        tool(tr(m::MainMenuBuilder_BorderlessWindow), i::BORDERLESS_WINDOW),
-        tool(tr(m::MainMenuBuilder_ClipboardViewer), i::CLIPBOARD_VIEWER),
-        tool(tr(m::MainMenuBuilder_InspectWindow), i::INSPECT_WINDOW),
-        tool(tr(m::MainMenuBuilder_MonitorTest), i::MONITOR_TEST),
-        tool(tr(m::MainMenuBuilder_NetworkMonitor), i::ACTIVITY),
+        ToolCategory::new(
+            tr(m::MainMenuBuilder_ToolCategoryScreen),
+            vec![
+                t!(MainMenuBuilder_ColorPicker, i::PALETTE),
+                t!(MainMenuBuilder_Ruler, i::MEASURE),
+                t!(MainMenuBuilder_MouseHighlighter, i::MOUSE_HIGHLIGHTER),
+                t!(MainMenuBuilder_PinToScreenDialog, i::PIN),
+                t!(MainMenuBuilder_ClassicRuler, i::RULER),
+                t!(MainMenuBuilder_ScreenColorPicker, i::SCREEN_COLOR_PICKER),
+            ],
+        ),
+        ToolCategory::new(
+            tr(m::MainMenuBuilder_ToolCategoryImages),
+            vec![
+                t!(MainMenuBuilder_BackgroundRemover, i::BACKGROUND_REMOVER),
+                t!(MainMenuBuilder_IconConverter, i::ICON_CONVERTER),
+                t!(MainMenuBuilder_ImageBeautifier, i::IMAGE_BEAUTIFIER),
+                t!(MainMenuBuilder_ImageCombiner, i::COMBINE),
+                t!(MainMenuBuilder_ImageComparer, i::IMAGE_COMPARER),
+                t!(MainMenuBuilder_ImageConverter, i::IMAGE_CONVERTER),
+                image_editor,
+                t!(MainMenuBuilder_ImageEffects, i::MAGIC_WAND),
+                t!(MainMenuBuilder_ImageResizer, i::RESIZE),
+                t!(MainMenuBuilder_ImageSplitter, i::SPLIT),
+                t!(MainMenuBuilder_ImageThumbnailer, i::IMAGE_THUMBNAILER),
+                new_badge(t!(MainMenuBuilder_PhotoEditor, i::LAYERS)),
+                new_badge(t!(MainMenuBuilder_PixelEditor, i::PIXEL_EDITOR)),
+                t!(MainMenuBuilder_ImageViewer, i::EYE),
+                t!(MainMenuBuilder_ImageWatermark, i::STAMP),
+            ],
+        ),
+        ToolCategory::new(
+            tr(m::MainMenuBuilder_ToolCategoryVideo),
+            vec![
+                t!(MainMenuBuilder_AnimatedGifMaker, i::ANIMATED_GIF_MAKER),
+                t!(MainMenuBuilder_AnimatedGifTrimmer, i::SCISSORS_FRAME),
+                t!(MainMenuBuilder_VideoConverter, i::VIDEO_CONVERTER),
+                t!(MainMenuBuilder_VideoPlayer, i::CIRCLE_PLAY),
+                t!(MainMenuBuilder_VideoThumbnailer, i::CLAPPERBOARD),
+                t!(MainMenuBuilder_VideoTrimmer, i::SCISSORS),
+            ],
+        ),
+        ToolCategory::new(
+            tr(m::MainMenuBuilder_ToolCategoryData),
+            vec![
+                t!(MainMenuBuilder_AnalyzeImage, i::ROBOT),
+                t!(MainMenuBuilder_HashChecker, i::HASH),
+                t!(MainMenuBuilder_IndexFolder, i::FOLDER_TREE),
+                t!(MainMenuBuilder_Metadata, i::TAG),
+                t!(MainMenuBuilder_OCR, i::TEXT_RECOGNITION),
+                t!(MainMenuBuilder_QRCode, i::QR_CODE),
+                t!(MainMenuBuilder_RemoteStorageBrowser, i::REMOTE_STORAGE_BROWSER),
+            ],
+        ),
+        ToolCategory::new(
+            tr(m::MainMenuBuilder_ToolCategorySystem),
+            vec![
+                t!(MainMenuBuilder_BorderlessWindow, i::BORDERLESS_WINDOW),
+                t!(MainMenuBuilder_ClipboardViewer, i::CLIPBOARD_VIEWER),
+                t!(MainMenuBuilder_InspectWindow, i::INSPECT_WINDOW),
+                t!(MainMenuBuilder_MonitorTest, i::MONITOR_TEST),
+                t!(MainMenuBuilder_NetworkMonitor, i::ACTIVITY),
+            ],
+        ),
     ]
 }
 
+/// The Tools grid's tools, and `SetToolVisibility` (saved right away, as ShareX does).
+pub fn tools_source() -> ToolGridSource {
+    ToolGridSource {
+        categories: Rc::new(tool_categories),
+        set_visible: Rc::new(|id, visible, cx| {
+            let state = AppState::get_mut(cx);
+            let hidden = &mut state.config.hidden_tools;
+            let changed = if visible {
+                let before = hidden.len();
+                hidden.retain(|h| h != id);
+                hidden.len() != before
+            } else if !hidden.iter().any(|h| h == id) {
+                hidden.push(id.to_string());
+                true
+            } else {
+                false
+            };
+            if changed {
+                state.save();
+            }
+        }),
+    }
+}
 /// `GetAfterCaptureTaskIcon`.
 fn after_capture_icon(t: AfterCaptureTasks) -> &'static str {
     let table: [(AfterCaptureTasks, &'static str); 23] = [
@@ -481,7 +553,7 @@ pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
         v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Upload), i::UPLOAD, upload_menu));
     }
     v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Workflows), i::WORKFLOWS, workflows_menu));
-    v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Tools), i::WRENCH, tools_menu));
+    v.push(FlyoutEntry::grid_parent(tr(m::MainMenuBuilder_Tools), i::WRENCH, tools_source()));
     v.push(FlyoutEntry::Separator);
     v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_AfterCaptureTasks), i::AFTER_CAPTURE_TASKS, after_capture_menu));
     if uploads {

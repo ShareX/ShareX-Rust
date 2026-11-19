@@ -150,7 +150,10 @@ impl Default for ApplicationConfig {
             image_preview_height: 250,
             show_thumbnail_title: true,
             thumbnail_title_location: ThumbnailTitleLocation::Top,
-            thumbnail_size: DSize { width: 200, height: 150 },
+            thumbnail_size: DSize {
+                width: 200,
+                height: 150,
+            },
             thumbnail_click_action: ThumbnailViewClickAction::Default,
             hidden_tools: Vec::new(),
             upload_limit: 0,
@@ -259,15 +262,22 @@ impl ApplicationConfig {
     }
 
     pub fn other_bool(&self, path: &str, default: bool) -> bool {
-        self.other_value(path).and_then(Value::as_bool).unwrap_or(default)
+        self.other_value(path)
+            .and_then(Value::as_bool)
+            .unwrap_or(default)
     }
 
     pub fn other_i64(&self, path: &str, default: i64) -> i64 {
-        self.other_value(path).and_then(Value::as_i64).unwrap_or(default)
+        self.other_value(path)
+            .and_then(Value::as_i64)
+            .unwrap_or(default)
     }
 
     pub fn other_str(&self, path: &str) -> String {
-        self.other_value(path).and_then(Value::as_str).unwrap_or_default().to_string()
+        self.other_value(path)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
     }
 
     /// Sets a setting by its JSON path, creating the objects on the way.
@@ -276,7 +286,9 @@ impl ApplicationConfig {
         let (last, parents) = parts.split_last().expect("path");
         let mut map = &mut self.other;
         for p in parents {
-            let entry = map.entry(p.to_string()).or_insert_with(|| Value::Object(Map::new()));
+            let entry = map
+                .entry(p.to_string())
+                .or_insert_with(|| Value::Object(Map::new()));
             if !entry.is_object() {
                 *entry = Value::Object(Map::new());
             }

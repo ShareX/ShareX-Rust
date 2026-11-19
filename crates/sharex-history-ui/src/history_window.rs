@@ -3,7 +3,7 @@
 
 use crate::columns::{ColumnLayout, HistoryColumn, MIN_COLUMN_WIDTH};
 use crate::dialogs::Modal;
-use crate::widgets::{by_value, checkered, combo, empty_state, text_box, toolbar_button};
+use crate::widgets::{by_value, checkered, combo, empty_state, text_box, toolbar_button, watermark};
 use crate::{file_exists, is_image, HistoryServices};
 use chrono::{Datelike, Local, NaiveDate};
 use gpui::component::input::{InputEvent, InputState};
@@ -260,16 +260,16 @@ impl HistoryView {
     ) -> Self {
         let settings = kind.common();
         let search_text = if settings.remember_search_text { settings.search_text.clone() } else { String::new() };
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr(s::HistoryWindows_Search_file_names_and_tags)).default_value(search_text));
-        let input = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let search = cx.new(|cx| InputState::new(window, cx).default_value(search_text));
+        let input = |window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx));
         let today = Local::now().date_naive();
         let adv = Advanced {
-            filename: input(tr(s::HistoryWindows_File_name), window, cx),
-            url: input(tr(s::HistoryWindows_URL), window, cx),
+            filename: input(window, cx),
+            url: input(window, cx),
             filter_type: false,
             kind: None,
             filter_host: false,
-            host: input(tr(s::HistoryWindows_All_hosts), window, cx),
+            host: input(window, cx),
             filter_date: false,
             from: today,
             to: today,
@@ -950,7 +950,7 @@ impl HistoryView {
                 div()
                     .w(px(if images { 280.0 } else { 250.0 }))
                     .relative()
-                    .child(text_box(&p).h(px(40.0)).pl(px(11.0)).pr(px(30.0)).font_weight(FontWeight::SEMIBOLD).child(div().flex_1().child(crate::widgets::input(&self.search))))
+                    .child(text_box(&p).h(px(40.0)).pl(px(11.0)).pr(px(30.0)).child(div().flex_1().relative().child(crate::widgets::input(&self.search)).children(watermark(&self.search, tr(s::HistoryWindows_Search_file_names_and_tags), 1.0, cx))))
                     .child(div().absolute().right(px(12.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 14.0, p.text_secondary)))
                     .when(self.popup == Some(Popup::Search), |d| d.child(self.search_popup(cx))),
             )
@@ -1183,8 +1183,8 @@ impl HistoryView {
                             .on_click(cx.listener(|this, _, window, cx| this.reset_filters(window, cx))),
                     ),
             )
-            .child(text_box(&p).child(div().flex_1().child(crate::widgets::input(&a.filename))))
-            .child(text_box(&p).child(div().flex_1().child(crate::widgets::input(&a.url))))
+            .child(text_box(&p).child(div().flex_1().relative().child(crate::widgets::input(&a.filename)).children(watermark(&a.filename, tr(s::HistoryWindows_File_name), 0.0, cx))))
+            .child(text_box(&p).child(div().flex_1().relative().child(crate::widgets::input(&a.url)).children(watermark(&a.url, tr(s::HistoryWindows_URL), 0.0, cx))))
             .child(
                 div()
                     .flex()
@@ -1214,7 +1214,7 @@ impl HistoryView {
                                 text_box(&p)
                                     .w(px(96.0))
                                     .pr_0()
-                                    .child(div().flex_1().child(crate::widgets::input(&a.host)))
+                                    .child(div().flex_1().relative().child(crate::widgets::input(&a.host)).children(watermark(&a.host, tr(s::HistoryWindows_All_hosts), 0.0, cx)))
                                     .child(
                                         div()
                                             .id("host-drop")

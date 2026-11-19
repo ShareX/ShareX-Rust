@@ -12,7 +12,7 @@ pub mod url;
 
 pub use config::UploadersConfig;
 pub use custom::{CustomUploaderDestinationType, CustomUploaderItem, Interaction, NoInteraction};
-pub use http::{Job, Progress};
+pub use http::{Job, Progress, ProxySettings};
 pub use result::UploadResult;
 
 use sharex_core::destinations::{FILE_DESTINATIONS, IMAGE_DESTINATIONS, TEXT_DESTINATIONS, URL_SHORTENERS};

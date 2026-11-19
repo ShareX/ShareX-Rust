@@ -61,24 +61,38 @@ fn replace_ignore_case(s: &str, from: &str, to: &str) -> String {
     let lower = s.to_lowercase();
     let from_lower = from.to_lowercase();
     match lower.find(&from_lower) {
-        Some(i) if lower.len() == s.len() => format!("{}{}{}", &s[..i], to, replace_ignore_case(&s[i + from.len()..], from, to)),
+        Some(i) if lower.len() == s.len() => format!(
+            "{}{}{}",
+            &s[..i],
+            to,
+            replace_ignore_case(&s[i + from.len()..], from, to)
+        ),
         _ => s.to_string(),
     }
 }
 
 /// The executable's folder (`AppDomain.BaseDirectory`).
 pub fn application_folder() -> PathBuf {
-    std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."))
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// `FileHelpers.GetAbsolutePath`: expands variables and resolves relative paths against the executable's folder.
 pub fn absolute_path(path: &str) -> PathBuf {
     let expanded = PathBuf::from(expand_folder_variables(path));
-    if expanded.is_absolute() { expanded } else { application_folder().join(expanded) }
+    if expanded.is_absolute() {
+        expanded
+    } else {
+        application_folder().join(expanded)
+    }
 }
 
 pub fn default_personal_folder() -> PathBuf {
-    dirs::document_dir().unwrap_or_else(|| dirs::home_dir().unwrap_or_default()).join("ShareX")
+    dirs::document_dir()
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default())
+        .join("ShareX")
 }
 
 impl AppPaths {
@@ -93,13 +107,31 @@ impl AppPaths {
         let sandbox = has(&["sandbox"]);
         let portable_folder = absolute_path("ShareX");
         if has(&["portable", "p"]) || absolute_path("Portable").exists() {
-            return Self { personal_folder: portable_folder, portable: true, sandbox };
+            return Self {
+                personal_folder: portable_folder,
+                portable: true,
+                sandbox,
+            };
         }
         let config_next_to_exe = absolute_path("PersonalPath.cfg");
-        let config = if config_next_to_exe.exists() { config_next_to_exe } else { default_personal_folder().join("PersonalPath.cfg") };
-        let custom = std::fs::read_to_string(&config).map(|s| s.trim().trim_start_matches('\u{feff}').to_string()).unwrap_or_default();
-        let personal_folder = if custom.is_empty() { default_personal_folder() } else { absolute_path(&custom) };
-        Self { personal_folder, portable: false, sandbox }
+        let config = if config_next_to_exe.exists() {
+            config_next_to_exe
+        } else {
+            default_personal_folder().join("PersonalPath.cfg")
+        };
+        let custom = std::fs::read_to_string(&config)
+            .map(|s| s.trim().trim_start_matches('\u{feff}').to_string())
+            .unwrap_or_default();
+        let personal_folder = if custom.is_empty() {
+            default_personal_folder()
+        } else {
+            absolute_path(&custom)
+        };
+        Self {
+            personal_folder,
+            portable: false,
+            sandbox,
+        }
     }
 
     /// Creates the personal folder and its `Backup`, `ImageEffects` and screenshots folders.
@@ -107,7 +139,12 @@ impl AppPaths {
         if self.sandbox {
             return;
         }
-        for dir in [self.personal_folder.clone(), self.backup_folder(), self.personal_folder.join("ImageEffects"), screenshots.to_path_buf()] {
+        for dir in [
+            self.personal_folder.clone(),
+            self.backup_folder(),
+            self.personal_folder.join("ImageEffects"),
+            screenshots.to_path_buf(),
+        ] {
             if let Err(e) = std::fs::create_dir_all(&dir) {
                 log::warn!("cannot create {}: {e}", dir.display());
             }
@@ -131,20 +168,35 @@ impl AppPaths {
     }
 
     pub fn hotkeys_config_file(&self, custom_folder: &str) -> PathBuf {
-        let folder = if custom_folder.trim().is_empty() { self.personal_folder.clone() } else { PathBuf::from(expand_folder_variables(custom_folder)) };
+        let folder = if custom_folder.trim().is_empty() {
+            self.personal_folder.clone()
+        } else {
+            PathBuf::from(expand_folder_variables(custom_folder))
+        };
         folder.join("HotkeysConfig.json")
     }
 
     pub fn uploaders_config_file(&self, custom_folder: &str) -> PathBuf {
-        let folder = if custom_folder.trim().is_empty() { self.personal_folder.clone() } else { PathBuf::from(expand_folder_variables(custom_folder)) };
+        let folder = if custom_folder.trim().is_empty() {
+            self.personal_folder.clone()
+        } else {
+            PathBuf::from(expand_folder_variables(custom_folder))
+        };
         folder.join("UploadersConfig.json")
     }
 
     /// `AppPaths.ScreenshotsParentFolder`.
-    pub fn screenshots_parent_folder(&self, config: &crate::settings::ApplicationConfig) -> PathBuf {
+    pub fn screenshots_parent_folder(
+        &self,
+        config: &crate::settings::ApplicationConfig,
+    ) -> PathBuf {
         if config.use_custom_screenshots_path {
             let primary = config.custom_screenshots_path.trim();
-            let fallback = config.custom_screenshots_path2.as_deref().unwrap_or("").trim();
+            let fallback = config
+                .custom_screenshots_path2
+                .as_deref()
+                .unwrap_or("")
+                .trim();
             if !primary.is_empty() {
                 let p = PathBuf::from(expand_folder_variables(primary));
                 if fallback.is_empty() || p.exists() {
@@ -169,6 +221,9 @@ mod tests {
     #[test]
     fn expands_env_and_keeps_unknown() {
         unsafe { std::env::set_var("SHAREX_TEST_VAR", "abc") };
-        assert_eq!(expand_folder_variables("x/%SHAREX_TEST_VAR%/%NOPE_NOT_SET%/y"), "x/abc/%NOPE_NOT_SET%/y");
+        assert_eq!(
+            expand_folder_variables("x/%SHAREX_TEST_VAR%/%NOPE_NOT_SET%/y"),
+            "x/abc/%NOPE_NOT_SET%/y"
+        );
     }
 }

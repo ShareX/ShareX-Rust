@@ -111,17 +111,37 @@ impl HotkeyType {
         use HotkeyType::*;
         match self {
             None => HotkeyCategory::None,
-            FileUpload | FolderUpload | ClipboardUpload | ClipboardUploadWithContentViewer | UploadText | UploadURL
-            | DragDropUpload | ShortenURL | StopUploads => HotkeyCategory::Upload,
-            PrintScreen | ActiveWindow | CustomWindow | ActiveMonitor | RectangleRegion | RectangleTransparent
-            | CustomRegion | LastRegion | ScrollingCapture | AutoCapture | StartAutoCapture | StopAutoCapture => {
-                HotkeyCategory::ScreenCapture
-            }
-            ScreenRecorder | ScreenRecorderActiveWindow | ScreenRecorderCustomRegion | StartScreenRecorder
-            | ScreenRecorderGIF | ScreenRecorderGIFActiveWindow | ScreenRecorderGIFCustomRegion | StartScreenRecorderGIF
-            | StopScreenRecording | PauseScreenRecording | AbortScreenRecording => HotkeyCategory::ScreenRecord,
-            DisableHotkeys | OpenMainWindow | OpenScreenshotsFolder | OpenHistory | OpenImageHistory
-            | ToggleActionsToolbar | ToggleTrayMenu | ExitShareX => HotkeyCategory::Other,
+            FileUpload
+            | FolderUpload
+            | ClipboardUpload
+            | ClipboardUploadWithContentViewer
+            | UploadText
+            | UploadURL
+            | DragDropUpload
+            | ShortenURL
+            | StopUploads => HotkeyCategory::Upload,
+            PrintScreen | ActiveWindow | CustomWindow | ActiveMonitor | RectangleRegion
+            | RectangleTransparent | CustomRegion | LastRegion | ScrollingCapture | AutoCapture
+            | StartAutoCapture | StopAutoCapture => HotkeyCategory::ScreenCapture,
+            ScreenRecorder
+            | ScreenRecorderActiveWindow
+            | ScreenRecorderCustomRegion
+            | StartScreenRecorder
+            | ScreenRecorderGIF
+            | ScreenRecorderGIFActiveWindow
+            | ScreenRecorderGIFCustomRegion
+            | StartScreenRecorderGIF
+            | StopScreenRecording
+            | PauseScreenRecording
+            | AbortScreenRecording => HotkeyCategory::ScreenRecord,
+            DisableHotkeys
+            | OpenMainWindow
+            | OpenScreenshotsFolder
+            | OpenHistory
+            | OpenImageHistory
+            | ToggleActionsToolbar
+            | ToggleTrayMenu
+            | ExitShareX => HotkeyCategory::Other,
             _ => HotkeyCategory::Tools,
         }
     }
@@ -187,13 +207,25 @@ mod tests {
         assert_eq!(json, "\"CopyImageToClipboard, SaveImageToFile\"");
         let back: AfterCaptureTasks = serde_json::from_str(&json).unwrap();
         assert_eq!(back, t);
-        assert_eq!(serde_json::from_str::<AfterCaptureTasks>("\"None\"").unwrap(), AfterCaptureTasks::None);
+        assert_eq!(
+            serde_json::from_str::<AfterCaptureTasks>("\"None\"").unwrap(),
+            AfterCaptureTasks::None
+        );
     }
 
     #[test]
     fn lenient_names() {
-        assert_eq!(serde_json::from_str::<HotkeyType>("\"RectangleRegion\"").unwrap(), HotkeyType::RectangleRegion);
-        assert_eq!(serde_json::from_str::<HotkeyType>("\"Removed\"").unwrap(), HotkeyType::None);
-        assert_eq!(serde_json::from_str::<HotkeyType>("14").unwrap(), HotkeyType::RectangleRegion);
+        assert_eq!(
+            serde_json::from_str::<HotkeyType>("\"RectangleRegion\"").unwrap(),
+            HotkeyType::RectangleRegion
+        );
+        assert_eq!(
+            serde_json::from_str::<HotkeyType>("\"Removed\"").unwrap(),
+            HotkeyType::None
+        );
+        assert_eq!(
+            serde_json::from_str::<HotkeyType>("14").unwrap(),
+            HotkeyType::RectangleRegion
+        );
     }
 }
