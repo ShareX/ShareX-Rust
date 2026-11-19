@@ -3,6 +3,7 @@
 
 use crate::drawing::{DPoint, DRect, DSize};
 use crate::enums::*;
+use crate::name_parser::TimeZone;
 use crate::named_enum;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -513,6 +514,9 @@ impl Default for RegionCaptureOptions {
 #[serde(rename_all = "PascalCase", default)]
 pub struct TaskSettingsUpload {
     pub use_custom_time_zone: bool,
+    /// The zone the file name patterns name times in when `use_custom_time_zone` is on
+    /// (`TaskSettingsUpload.CustomTimeZone`, `TimeZoneInfo.Utc` by default).
+    pub custom_time_zone: TimeZone,
     pub name_format_pattern: String,
     pub name_format_pattern_active_window: String,
     pub file_upload_use_name_pattern: bool,
@@ -538,6 +542,7 @@ impl Default for TaskSettingsUpload {
     fn default() -> Self {
         Self {
             use_custom_time_zone: false,
+            custom_time_zone: TimeZone::utc(),
             name_format_pattern: "%ra{10}".into(),
             name_format_pattern_active_window: "%pn_%ra{10}".into(),
             file_upload_use_name_pattern: false,
@@ -672,5 +677,42 @@ mod path_tests {
         assert!(!t.capture().show_cursor);
         t.set_path("CaptureSettings.FFmpegOptions.VideoCodec", Value::String("libvpx".into()));
         assert_eq!(t.get_path("CaptureSettings.FFmpegOptions.VideoCodec"), Value::String("libvpx".into()));
+    }
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::*;
+
+    /// The upload section of a ShareX settings file with the time zone option in use, as the C# app
+    /// writes it on Linux (an IANA id) and on Windows (a Windows id).
+    #[test]
+    fn custom_time_zone_reads_and_writes() {
+        let json = r#"{"UseCustomTimeZone":true,"CustomTimeZone":{"Id":"Asia/Tokyo","DisplayName":null,
+            "StandardName":null,"DaylightName":null,"BaseUtcOffset":"09:00:00","AdjustmentRules":null,
+            "SupportsDaylightSavingTime":false},"NameFormatPattern":"%y-%mo-%d"}"#;
+        let upload: TaskSettingsUpload = serde_json::from_str(json).unwrap();
+        assert!(upload.use_custom_time_zone);
+        assert_eq!(upload.custom_time_zone.id(), "Asia/Tokyo");
+        assert_eq!(upload.custom_time_zone.zone(), "Asia/Tokyo".parse().unwrap());
+        // Written back unchanged, in the same place ShareX keeps it.
+        let out = serde_json::to_value(&upload).unwrap();
+        assert_eq!(out["CustomTimeZone"]["Id"], "Asia/Tokyo");
+        assert!(out["CustomTimeZone"]["AdjustmentRules"].is_null());
+
+        // A Windows id resolves through the CLDR map and keeps its text for the next save.
+        let windows = r#"{"UseCustomTimeZone":true,"CustomTimeZone":{"Id":"W. Europe Standard Time","DisplayName":null,
+            "StandardName":null,"DaylightName":null,"BaseUtcOffset":"01:00:00","AdjustmentRules":null,
+            "SupportsDaylightSavingTime":false}}"#;
+        let upload: TaskSettingsUpload = serde_json::from_str(windows).unwrap();
+        assert_eq!(upload.custom_time_zone.zone(), "Europe/Berlin".parse().unwrap());
+        let out = serde_json::to_value(&upload).unwrap();
+        assert_eq!(out["CustomTimeZone"]["Id"], "W. Europe Standard Time");
+
+        // The default is TimeZoneInfo.Utc, written with the same shape the C# app writes for it.
+        let out = serde_json::to_value(TaskSettingsUpload::default()).unwrap();
+        assert!(!out["UseCustomTimeZone"].as_bool().unwrap());
+        assert_eq!(out["CustomTimeZone"]["Id"], "UTC");
+        assert_eq!(out["CustomTimeZone"]["BaseUtcOffset"], "00:00:00");
     }
 }

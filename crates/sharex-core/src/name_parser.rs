@@ -1,6 +1,9 @@
 //! File name patterns (`ShareX.HelpersLib.NameParser`): `%y-%mo`, `%ra{10}`, `%pn_%t`, ...
 
-use chrono::{Datelike, Local, Timelike};
+use chrono::{Datelike, Local, Offset, Timelike};
+use serde::de::{self, Deserializer, MapAccess, Visitor};
+use serde::ser::{SerializeStruct, Serializer};
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NameParserType {
@@ -86,6 +89,165 @@ pub fn week_of_year(date: chrono::NaiveDate) -> u32 {
     (date.ordinal0() + offset) / 7 + 1
 }
 
+/// `NameParser.CustomTimeZone` / `TaskSettingsUpload.CustomTimeZone`: a time zone as ShareX's settings store
+/// it, which is .NET's `TimeZoneInfo` serialization. `Id` is the only meaningful key (`"Asia/Tokyo"`,
+/// written as a Windows id such as `"W. Europe Standard Time"` by ShareX on Windows), so it is resolved to an
+/// IANA zone for naming and kept as written so the settings round-trip unchanged. `TimeZoneInfo.Utc` is the
+/// default, and an id nothing knows (chrono-tz, the Windows map) falls back to UTC.
+#[derive(Clone, Debug, Eq)]
+pub struct TimeZone {
+    id: String,
+    zone: chrono_tz::Tz,
+    /// The object as it was read, written back unchanged when set, so a settings file keeps exactly what
+    /// ShareX wrote for it, rule arrays included.
+    raw: Option<serde_json::Value>,
+}
+
+impl PartialEq for TimeZone {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.zone == other.zone
+    }
+}
+
+impl TimeZone {
+    /// `TimeZoneInfo.Utc`.
+    pub fn utc() -> Self {
+        Self { id: "UTC".into(), zone: chrono_tz::Tz::UTC, raw: None }
+    }
+
+    /// The id as ShareX stores it (`TimeZoneInfo.Id`).
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The resolved IANA zone; UTC when the id is not known.
+    pub fn zone(&self) -> chrono_tz::Tz {
+        self.zone
+    }
+
+    /// Resolves a `TimeZoneInfo.Id`: an IANA id directly, a Windows id through the CLDR map, else UTC.
+    pub fn parse(id: &str) -> Self {
+        let zone = id.parse::<chrono_tz::Tz>().ok().or_else(|| windows_zone(id)).unwrap_or(chrono_tz::Tz::UTC);
+        Self { id: id.to_string(), zone, raw: None }
+    }
+}
+
+impl Default for TimeZone {
+    fn default() -> Self {
+        Self::utc()
+    }
+}
+
+/// Windows time zone ids to their primary IANA zone (CLDR `windowsZones.xml`, territory 001), as .NET uses to
+/// translate Windows ids.
+const WINDOWS_ZONE_DATA: &str = include_str!("windows_time_zones.txt");
+
+fn windows_zone(id: &str) -> Option<chrono_tz::Tz> {
+    static PAIRS: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
+    PAIRS
+        .get_or_init(|| {
+            WINDOWS_ZONE_DATA
+                .lines()
+                .filter_map(|l| l.split_once(" = ").map(|(w, i)| (w, i)))
+                .collect()
+        })
+        .iter()
+        .find(|(w, _)| *w == id)
+        .and_then(|(_, iana)| iana.parse().ok())
+}
+
+/// `.NET TimeZoneInfo.BaseUtcOffset`: the zone's standard offset. Daylight time only adds to the standard
+/// offset, so the smaller of the January and July offsets is the base one.
+fn base_utc_offset(zone: chrono_tz::Tz) -> chrono::FixedOffset {
+    let mid = |month: u32| {
+        chrono::NaiveDate::from_ymd_opt(2026, month, 15)
+            .and_then(|d| d.and_hms_opt(12, 0, 0))
+            .and_then(|t| t.and_local_timezone(zone).single())
+            .map(|d| d.offset().fix())
+    };
+    match (mid(1), mid(7)) {
+        (Some(jan), Some(jul)) if jan.local_minus_utc() <= jul.local_minus_utc() => jan,
+        (_, Some(jul)) => jul,
+        (Some(jan), _) => jan,
+        _ => chrono::FixedOffset::east_opt(0).unwrap(),
+    }
+}
+
+/// `.NET TimeSpan.ToString()`: `09:00:00`, `-12:00:00`.
+fn format_time_span(offset: &chrono::FixedOffset) -> String {
+    let secs = offset.local_minus_utc().unsigned_abs();
+    format!(
+        "{}{:02}:{:02}:{:02}",
+        if offset.local_minus_utc() < 0 { "-" } else { "" },
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60
+    )
+}
+
+impl Serialize for TimeZone {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // What was read is what is written, so ShareX's own files keep their exact value.
+        if let Some(raw) = &self.raw {
+            return raw.serialize(serializer);
+        }
+        // Otherwise .NET's TimeZoneInfo serialization. Every key must be present for C# to read it back, and
+        // .NET re-resolves the zone from Id when it can, so the other keys are the minimal fallback shape.
+        let mut s = serializer.serialize_struct("TimeZone", 7)?;
+        s.serialize_field("Id", &self.id)?;
+        s.serialize_field("DisplayName", &Option::<&str>::None)?;
+        s.serialize_field("StandardName", &Option::<&str>::None)?;
+        s.serialize_field("DaylightName", &Option::<&str>::None)?;
+        s.serialize_field("BaseUtcOffset", &format_time_span(&base_utc_offset(self.zone)))?;
+        s.serialize_field("AdjustmentRules", &Option::<&str>::None)?;
+        s.serialize_field("SupportsDaylightSavingTime", &false)?;
+        s.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TimeZone {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TimeZoneVisitor;
+
+        impl<'de> Visitor<'de> for TimeZoneVisitor {
+            type Value = TimeZone;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a ShareX TimeZoneInfo object")
+            }
+
+            fn visit_str<E: de::Error>(self, id: &str) -> Result<Self::Value, E> {
+                Ok(TimeZone::parse(id))
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(TimeZone::utc())
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(TimeZone::utc())
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut id = None;
+                let mut raw = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    let value = map.next_value::<serde_json::Value>()?;
+                    if key == "Id" {
+                        id = value.as_str().map(str::to_string);
+                    }
+                    raw.insert(key, value);
+                }
+                let mut zone = TimeZone::parse(id.as_deref().unwrap_or("UTC"));
+                zone.raw = Some(serde_json::Value::Object(raw));
+                Ok(zone)
+            }
+        }
+
+        deserializer.deserialize_any(TimeZoneVisitor)
+    }
+}
+
 /// Characters not allowed in file names (`Path.GetInvalidFileNameChars` on Windows).
 fn invalid_file_name_char(c: char) -> bool {
     (c as u32) < 32 || matches!(c, '"' | '<' | '>' | '|' | ':' | '*' | '?' | '\\' | '/')
@@ -165,6 +327,8 @@ pub struct NameParser {
     pub image_height: u32,
     pub window_text: Option<String>,
     pub process_name: Option<String>,
+    /// The date and time entries name this zone instead of local time when set (`NameParser.CustomTimeZone`).
+    pub custom_time_zone: Option<TimeZone>,
     /// `%rf` reads files: only for trusted patterns.
     pub allow_file_read: bool,
 }
@@ -202,7 +366,12 @@ impl NameParser {
         let height = if self.image_height > 0 { self.image_height.to_string() } else { String::new() };
         s = s.replace("%width", &width).replace("%height", &height);
 
-        let now = Local::now();
+        // `NameParser.Parse`: DateTime.Now, converted to CustomTimeZone when one is set
+        // (`TimeZoneInfo.ConvertTime`).
+        let now = match self.custom_time_zone.as_ref() {
+            Some(tz) => Local::now().with_timezone(&tz.zone()).naive_local(),
+            None => Local::now().naive_local(),
+        };
         let month_en = now.format("%B").to_string();
         let day_en = now.format("%A").to_string();
         s = s
@@ -225,8 +394,8 @@ impl NameParser {
             .replace("%h", &hour)
             .replace("%mi", &pad(now.minute().to_string(), 2))
             .replace("%s", &pad(now.second().to_string(), 2))
-            .replace("%ms", &pad((now.timestamp_subsec_millis()).to_string(), 3))
-            .replace("%wy", &week_of_year(now.date_naive()).to_string())
+            .replace("%ms", &pad((now.and_utc().timestamp_subsec_millis()).to_string(), 3))
+            .replace("%wy", &week_of_year(now.date()).to_string())
             .replace("%w2", &day_en)
             .replace("%w", &day_en)
             .replace("%pm", if now.hour() >= 12 { "PM" } else { "AM" });
@@ -373,5 +542,111 @@ mod tests {
     fn weeks() {
         let d = chrono::NaiveDate::from_ymd_opt(2026, 1, 5).unwrap(); // Jan 1 2026 is a Thursday.
         assert_eq!(week_of_year(d), 2);
+    }
+
+    #[test]
+    fn time_zone_resolves_ids() {
+        assert_eq!(TimeZone::default().id(), "UTC");
+        assert_eq!(TimeZone::default().zone(), chrono_tz::Tz::UTC);
+        assert_eq!(TimeZone::parse("Asia/Tokyo").zone(), "Asia/Tokyo".parse().unwrap());
+        assert_eq!(TimeZone::parse("UTC").zone(), chrono_tz::Tz::UTC);
+        // Settings written by ShareX on Windows keep a Windows id.
+        let berlin = TimeZone::parse("W. Europe Standard Time");
+        assert_eq!(berlin.id(), "W. Europe Standard Time");
+        assert_eq!(berlin.zone(), "Europe/Berlin".parse().unwrap());
+        // An id nothing knows falls back to UTC, keeping its text.
+        let unknown = TimeZone::parse("Mars/Phobos");
+        assert_eq!(unknown.id(), "Mars/Phobos");
+        assert_eq!(unknown.zone(), chrono_tz::Tz::UTC);
+    }
+
+    #[test]
+    fn every_vendored_windows_zone_resolves() {
+        for line in WINDOWS_ZONE_DATA.lines() {
+            let Some((_, iana)) = line.split_once(" = ") else { continue };
+            assert!(iana.parse::<chrono_tz::Tz>().is_ok(), "{iana} is not a zone chrono-tz knows");
+        }
+    }
+
+    #[test]
+    fn time_zone_reads_sharex_json() {
+        // The object .NET writes for a zone chosen on Linux, rule array omitted: only Id matters.
+        let json = r#"{"Id":"Asia/Tokyo","DisplayName":null,"StandardName":null,"DaylightName":null,
+            "BaseUtcOffset":"09:00:00","AdjustmentRules":null,"SupportsDaylightSavingTime":false}"#;
+        let tz: TimeZone = serde_json::from_str(json).unwrap();
+        assert_eq!(tz.id(), "Asia/Tokyo");
+        assert_eq!(tz.zone(), "Asia/Tokyo".parse().unwrap());
+        // What was read is written back unchanged.
+        assert_eq!(serde_json::to_value(&tz).unwrap(), serde_json::from_str::<serde_json::Value>(json).unwrap());
+
+        // Rule arrays .NET writes survive the round-trip too, not just the id.
+        let written = r#"{"Id":"Europe/Amsterdam","DisplayName":"(UTC+01:00) Amsterdam","StandardName":"W. Europe Standard Time",
+            "DaylightName":"W. Europe Summer Time","BaseUtcOffset":"01:00:00","AdjustmentRules":[{"DateStart":"0001-01-01T00:00:00",
+            "DateEnd":"9999-12-31T23:59:59.9999999Z","DaylightDelta":"01:00:00","DaylightTransitionStart":{"TimeOfDay":"0001-01-01T02:00:00",
+            "Month":3,"Week":5,"Day":1,"DayOfWeek":"Sunday","IsFixedDateRule":false},"DaylightTransitionEnd":{"TimeOfDay":"0001-01-01T03:00:00",
+            "Month":10,"Week":5,"Day":1,"DayOfWeek":"Sunday","IsFixedDateRule":false},"BaseUtcOffsetDelta":"00:00:00","NoDaylightTransitions":false}],
+            "SupportsDaylightSavingTime":true}"#;
+        let amsterdam: TimeZone = serde_json::from_str(written).unwrap();
+        assert_eq!(amsterdam.zone(), "Europe/Amsterdam".parse().unwrap());
+        assert_eq!(serde_json::to_value(&amsterdam).unwrap(), serde_json::from_str::<serde_json::Value>(written).unwrap());
+
+        // A settings file can also carry a Windows id, null, or a bare id.
+        let win: TimeZone = serde_json::from_str(r#"{"Id":"W. Europe Standard Time","DisplayName":null}"#).unwrap();
+        assert_eq!(win.zone(), "Europe/Berlin".parse().unwrap());
+        assert_eq!(serde_json::from_str::<TimeZone>("null").unwrap(), TimeZone::utc());
+        assert_eq!(serde_json::from_str::<TimeZone>(r#""Asia/Tokyo""#).unwrap().id(), "Asia/Tokyo");
+        assert_eq!(serde_json::from_str::<TimeZone>("{}").unwrap(), TimeZone::utc());
+
+        // A zone this port writes itself has the same seven-key shape, UTC by default.
+        assert_eq!(
+            serde_json::to_value(TimeZone::default()).unwrap(),
+            serde_json::json!({
+                "Id": "UTC", "DisplayName": null, "StandardName": null, "DaylightName": null,
+                "BaseUtcOffset": "00:00:00", "AdjustmentRules": null, "SupportsDaylightSavingTime": false
+            })
+        );
+
+        // BaseUtcOffset is the standard offset, with the .NET TimeSpan spelling.
+        let offset = |id: &str| serde_json::to_value(TimeZone::parse(id)).unwrap()["BaseUtcOffset"].as_str().unwrap().to_string();
+        assert_eq!(offset("Asia/Tokyo"), "09:00:00");
+        assert_eq!(offset("Pacific/Chatham"), "12:45:00");
+        assert_eq!(offset("Australia/Sydney"), "10:00:00"); // Standard, not the daylight 11:00.
+        assert_eq!(offset("Etc/GMT+12"), "-12:00:00"); // POSIX sign: Etc/GMT+12 is UTC-12.
+
+        // A written zone reads back identically.
+        let tokyo = TimeZone::parse("Asia/Tokyo");
+        let back: TimeZone = serde_json::from_str(&serde_json::to_string(&tokyo).unwrap()).unwrap();
+        assert_eq!(back, tokyo);
+    }
+
+    #[test]
+    fn custom_time_zone_used_for_dates() {
+        let zone = "Asia/Tokyo";
+        let expected = |now: chrono::DateTime<chrono_tz::Tz>| {
+            format!("{}-{:02}-{:02}_{:02}-{:02}", now.year(), now.month(), now.day(), now.hour(), now.minute())
+        };
+        let before = Local::now().with_timezone(&zone.parse().unwrap());
+        let mut p = NameParser::new(NameParserType::FileName);
+        p.custom_time_zone = Some(TimeZone::parse(zone));
+        let name = p.parse("%y-%mo-%d_%h-%mi");
+        let after = Local::now().with_timezone(&zone.parse().unwrap());
+        // The clock can tick a minute between the two reads; both sides are then correct.
+        assert!(
+            name == expected(before) || name == expected(after),
+            "{name} is neither {} (before) nor {} (after)",
+            expected(before),
+            expected(after)
+        );
+    }
+
+    #[test]
+    fn dates_stay_local_without_a_custom_zone() {
+        let expected = |now: chrono::DateTime<chrono::Local>| {
+            format!("{}-{:02}-{:02}_{:02}-{:02}", now.year(), now.month(), now.day(), now.hour(), now.minute())
+        };
+        let before = Local::now();
+        let name = NameParser::parse_with(NameParserType::FileName, "%y-%mo-%d_%h-%mi");
+        let after = Local::now();
+        assert!(name == expected(before) || name == expected(after));
     }
 }
