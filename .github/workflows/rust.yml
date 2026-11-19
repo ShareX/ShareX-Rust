@@ -28,6 +28,9 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
+    # macOS minutes cost the most, so it runs on pushes to rust and by hand, not on every pull request. Linux and
+    # Windows still gate every pull request.
+    if: matrix.os != 'macos-latest' || github.event_name != 'pull_request'
     steps:
       - uses: actions/checkout@v4
 
