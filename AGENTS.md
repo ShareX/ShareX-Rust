@@ -115,6 +115,10 @@ leave green PRs open. Do not merge a red PR, one with a blocking finding, or one
   of AI, Claude or any model. Agents without their own wrapper push as McoreD over HTTPS through `gh`.
 - Each agent session works in its own git worktree under `worktrees/<short-name>` (ignored locally), so two sessions never
   share a working tree.
+  Give each worktree its own cargo target directory (the default, `<worktree>/target`). Do not point several worktrees at
+  one `CARGO_TARGET_DIR`: build scripts bake in the manifest path, and a shared directory kept the path of a deleted
+  worktree, so `sharex-icons` and `sharex-l10n` failed to build and tests ran stale binaries. If you see that, run
+  `cargo clean -p sharex-icons -p sharex-l10n`.
 - Never force-push `rust`. Never store agent prompts in this repo or the planning repo.
 - Do not name competitor products in committed files.
 - The skills in `.agents/skills` describe the C# repo's flow (commit, merge-pr, changelog, resx). Where they disagree
