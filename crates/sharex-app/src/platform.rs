@@ -81,7 +81,10 @@ pub fn make_menu_popup(window: &mut Window, activate: bool, rect: Option<(i32, i
                 &mut visible as *mut _ as _,
                 std::mem::size_of::<windows_sys::Win32::Foundation::RECT>() as u32,
             ) == 0;
-            SetWindowLongPtrW(h, GWL_STYLE, (WS_POPUP | WS_VISIBLE) as isize);
+            // Keep the visibility it has: a window created hidden must not appear here, even for a moment (Windows
+            // shows the wait cursor over a new window whose thread is still busy creating it).
+            let visible_bit = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_VISIBLE;
+            SetWindowLongPtrW(h, GWL_STYLE, (WS_POPUP | visible_bit) as isize);
             if let Some((x, y, w, hgt)) = rect {
                 SetWindowPos(h, HWND_TOPMOST, x, y, w, hgt, SWP_FRAMECHANGED | SWP_NOACTIVATE);
             } else if have {
