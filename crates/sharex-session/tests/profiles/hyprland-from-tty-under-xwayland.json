@@ -1,0 +1,14 @@
+{
+  "environment": {
+    "variables": {
+      "XDG_SESSION_TYPE": "tty",
+      "XDG_CURRENT_DESKTOP": "Hyprland",
+      "DISPLAY": ":0",
+      "HYPRLAND_INSTANCE_SIGNATURE": "set"
+    }
+  },
+  "expect": {
+    "session_type": "Wayland",
+    "compositor": "Hyprland"
+  }
+}

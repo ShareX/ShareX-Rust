@@ -33,6 +33,9 @@ fn parse_args() -> Command {
 
 fn main() {
     attach_parent_console();
+    if diagnose() {
+        return;
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let command = parse_args();
 
@@ -59,6 +62,41 @@ fn main() {
             Command::App(options) => sharex_app::run(options, cx),
         }
     });
+}
+
+/// `sharex --diagnose` prints the session profile and the backend plan; `--export-profile` prints a profile file (the recorded
+/// environment, with an empty `expect`), to add a desktop to `crates/sharex-session/tests/profiles/` (R003 §3.2).
+fn diagnose() -> bool {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let has = |name: &str| args.iter().any(|a| a == name);
+    if !has("--diagnose") {
+        return false;
+    }
+    if has("--export-profile") {
+        let doc = serde_json::json!({ "environment": sharex_session::Environment::from_process(), "expect": {} });
+        println!("{}", serde_json::to_string_pretty(&doc).unwrap_or_default());
+        return true;
+    }
+    let profile = sharex_session::SessionProfile::detect();
+    let plan = sharex_session::plan(&profile, &sharex_session::Overrides::from_process());
+    println!("OS:          {:?}", profile.os);
+    println!("Session:     {:?}", profile.session_type);
+    println!("Compositor:  {} (desktop: {:?})", profile.compositor.name(), profile.desktop);
+    println!("Sandbox:     {:?}", profile.sandbox);
+    println!("Distro:      {} {}", profile.distro.id, profile.distro.version_id);
+    match &profile.wayland_globals {
+        Some(g) => println!("Globals:     {} offered", g.len()),
+        None => println!("Globals:     not probed yet (every rung stays in the plan until it is)"),
+    }
+    println!("\nBackend plan, first choice first:");
+    for (feature, rungs) in &plan.rungs {
+        let names: Vec<_> = rungs.iter().map(|b| b.name()).collect();
+        println!("  {:<14}{}", format!("{feature:?}"), names.join(" > "));
+    }
+    for note in &plan.notes {
+        println!("note: {note}");
+    }
+    true
 }
 
 #[cfg(target_os = "windows")]

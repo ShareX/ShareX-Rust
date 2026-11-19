@@ -1,0 +1,27 @@
+{
+  "environment": {
+    "variables": {
+      "XDG_SESSION_TYPE": "wayland",
+      "XDG_CURRENT_DESKTOP": "SomeNewWM",
+      "WAYLAND_DISPLAY": "wayland-0"
+    }
+  },
+  "expect": {
+    "session_type": "Wayland",
+    "compositor": {
+      "Other": "SomeNewWM"
+    },
+    "plan": {
+      "Capture": [
+        "ExtImageCopyCapture",
+        "WlrScreencopy",
+        "PortalScreenshot"
+      ],
+      "Overlay": [
+        "LayerShell",
+        "XdgFullscreen",
+        "XdgFullscreenFocusedOutput"
+      ]
+    }
+  }
+}

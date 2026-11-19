@@ -6890,10 +6890,12 @@ dependencies = [
  "gpui-kit",
  "image",
  "log",
+ "serde_json",
  "sharex-annotate",
  "sharex-app",
  "sharex-editor",
  "sharex-imaging",
+ "sharex-session",
  "sharex-theme",
  "sharex-ui",
  "winresource",
@@ -7072,6 +7074,14 @@ dependencies = [
  "sharex-annotate",
  "tiny-skia",
  "uuid",
+]
+
+[[package]]
+name = "sharex-session"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

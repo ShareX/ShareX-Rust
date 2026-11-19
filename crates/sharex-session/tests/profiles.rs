@@ -1,0 +1,118 @@
+//! Replays every recorded desktop in `tests/profiles/*.json` through `SessionProfile::from_environment` and `plan`
+//! (R003 §3.2, "Testing"). To add a desktop, run `sharex --diagnose --export-profile` on it, then write what the
+//! plan must be under `expect`.
+
+use serde_json::{json, Value};
+use sharex_session::{plan, Environment, Os, Overrides, SessionProfile};
+use std::{collections::BTreeMap, fs, path::Path};
+
+fn fixtures() -> Vec<(String, Environment, Value)> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/profiles");
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "json") {
+            let doc: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            let env: Environment = serde_json::from_value(doc["environment"].clone()).unwrap();
+            out.push((path.file_stem().unwrap().to_string_lossy().into_owned(), env, doc["expect"].clone()));
+        }
+    }
+    assert!(!out.is_empty(), "no profiles found");
+    out
+}
+
+#[test]
+fn every_recorded_desktop_gets_its_expected_profile_and_plan() {
+    for (name, env, expect) in fixtures() {
+        let profile = SessionProfile::from_environment(Os::Linux, &env);
+        let got = serde_json::to_value(&profile).unwrap();
+        for key in ["session_type", "compositor", "sandbox"] {
+            if let Some(want) = expect.get(key) {
+                assert_eq!(&got[key], want, "{name}: {key}");
+            }
+        }
+        if let Some(distro) = expect.get("distro") {
+            assert_eq!(&got["distro"]["id"], distro, "{name}: distro");
+        }
+        let planned = plan(&profile, &Overrides::default());
+        let planned = serde_json::to_value(&planned.rungs).unwrap();
+        for (feature, want) in expect.get("plan").and_then(Value::as_object).into_iter().flatten() {
+            assert_eq!(&planned[feature], want, "{name}: plan for {feature}");
+        }
+    }
+}
+
+#[test]
+fn a_forced_backend_replaces_the_plan_for_that_feature_only() {
+    let (_, env, _) = fixtures().into_iter().find(|(n, ..)| n == "hyprland-wayland").unwrap();
+    let profile = SessionProfile::from_environment(Os::Linux, &env);
+    let overrides = Overrides { forced: BTreeMap::from([(sharex_session::Feature::Capture, "Portal".to_string())]), ..Default::default() };
+    let planned = plan(&profile, &overrides);
+    assert_eq!(serde_json::to_value(planned.get(sharex_session::Feature::Capture)).unwrap(), json!(["PortalScreenshot"]));
+    assert_eq!(planned.get(sharex_session::Feature::Overlay).first(), Some(&sharex_session::Backend::LayerShell));
+}
+
+#[test]
+fn an_unknown_override_is_ignored_and_reported() {
+    let (_, env, _) = fixtures().into_iter().find(|(n, ..)| n == "xfce-x11").unwrap();
+    let profile = SessionProfile::from_environment(Os::Linux, &env);
+    let overrides = Overrides { forced: BTreeMap::from([(sharex_session::Feature::Capture, "nonsense".to_string())]), ..Default::default() };
+    let planned = plan(&profile, &overrides);
+    assert_eq!(planned.get(sharex_session::Feature::Capture).len(), 2);
+    assert!(planned.notes.iter().any(|n| n.contains("nonsense")));
+}
+
+#[test]
+fn windows_and_macos_have_one_native_backend_per_feature() {
+    for os in [Os::Windows, Os::MacOs] {
+        let profile = SessionProfile::from_environment(os, &Environment::default());
+        let planned = plan(&profile, &Overrides::default());
+        for rungs in planned.rungs.values() {
+            assert_eq!(rungs, &[sharex_session::Backend::Native]);
+        }
+    }
+}
+
+#[test]
+fn an_override_must_belong_to_the_feature_and_the_session() {
+    use sharex_session::Feature;
+    // "portal" names the screenshot portal, so it must not leak into the clipboard feature.
+    let (_, env, _) = fixtures().into_iter().find(|(n, ..)| n == "hyprland-wayland").unwrap();
+    let profile = SessionProfile::from_environment(Os::Linux, &env);
+    let forced = BTreeMap::from([(Feature::Clipboard, "portal".to_string())]);
+    let planned = plan(&profile, &Overrides { forced, ..Default::default() });
+    assert_eq!(planned.get(Feature::Clipboard).first(), Some(&sharex_session::Backend::WlDataDevice));
+    assert!(planned.notes.iter().any(|n| n.contains("ignored")));
+
+    // An X11 backend cannot be forced on Windows, which would leave the feature with nothing to run.
+    let profile = SessionProfile::from_environment(Os::Windows, &Environment::default());
+    let forced = BTreeMap::from([(Feature::Capture, "xshm".to_string())]);
+    let planned = plan(&profile, &Overrides { forced, ..Default::default() });
+    assert_eq!(planned.get(Feature::Capture), &[sharex_session::Backend::Native]);
+}
+
+#[test]
+fn the_warm_screencast_session_is_opt_in() {
+    use sharex_session::{Backend, Feature};
+    let (_, env, _) = fixtures().into_iter().find(|(n, ..)| n == "hyprland-wayland").unwrap();
+    let profile = SessionProfile::from_environment(Os::Linux, &env);
+    assert!(!plan(&profile, &Overrides::default()).get(Feature::Capture).contains(&Backend::PortalScreenCast));
+    let opted_in = plan(&profile, &Overrides { warm_screencast: true, ..Default::default() });
+    assert!(opted_in.get(Feature::Capture).contains(&Backend::PortalScreenCast));
+}
+
+#[test]
+fn probed_globals_beat_the_compositor_name() {
+    // A desktop named GNOME-something that does offer layer-shell keeps the layer-shell rung.
+    use sharex_session::{Backend, Feature};
+    let env = Environment {
+        variables: BTreeMap::from([
+            ("XDG_SESSION_TYPE".to_string(), "wayland".to_string()),
+            ("XDG_CURRENT_DESKTOP".to_string(), "Budgie:GNOME".to_string()),
+        ]),
+        wayland_globals: Some(vec!["zwlr_layer_shell_v1".to_string()]),
+        ..Default::default()
+    };
+    let profile = SessionProfile::from_environment(Os::Linux, &env);
+    assert_eq!(plan(&profile, &Overrides::default()).get(Feature::Overlay).first(), Some(&Backend::LayerShell));
+}

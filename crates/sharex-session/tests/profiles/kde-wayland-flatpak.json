@@ -1,0 +1,23 @@
+{
+  "environment": {
+    "variables": {
+      "XDG_SESSION_TYPE": "wayland",
+      "XDG_CURRENT_DESKTOP": "KDE",
+      "WAYLAND_DISPLAY": "wayland-0",
+      "FLATPAK_ID": "org.getsharex.ShareX"
+    },
+    "flatpak_info": true
+  },
+  "expect": {
+    "session_type": "Wayland",
+    "compositor": "Kde",
+    "sandbox": "Flatpak",
+    "plan": {
+      "Capture": [
+        "ExtImageCopyCapture",
+        "WlrScreencopy",
+        "PortalScreenshot"
+      ]
+    }
+  }
+}

@@ -1,0 +1,13 @@
+[package]
+name = "sharex-session"
+description = "What system ShareX is running on (session, compositor, sandbox) and which backend to use for each platform feature."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Hot-path crate (R003 §6 rule 2): no UI framework, no async runtime, no HTTP.
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

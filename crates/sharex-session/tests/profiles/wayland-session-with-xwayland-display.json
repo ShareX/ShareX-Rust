@@ -1,0 +1,20 @@
+{
+  "environment": {
+    "variables": {
+      "XDG_SESSION_TYPE": "wayland",
+      "XDG_CURRENT_DESKTOP": "GNOME",
+      "DISPLAY": ":0"
+    }
+  },
+  "expect": {
+    "session_type": "Wayland",
+    "compositor": "Gnome",
+    "plan": {
+      "Capture": [
+        "ExtImageCopyCapture",
+        "WlrScreencopy",
+        "PortalScreenshot"
+      ]
+    }
+  }
+}

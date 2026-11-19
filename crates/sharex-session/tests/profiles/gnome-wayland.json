@@ -1,0 +1,33 @@
+{
+  "environment": {
+    "variables": {
+      "XDG_SESSION_TYPE": "wayland",
+      "XDG_CURRENT_DESKTOP": "ubuntu:GNOME",
+      "WAYLAND_DISPLAY": "wayland-0",
+      "DISPLAY": ":0"
+    },
+    "os_release": "ID=ubuntu\nVERSION_ID=\"24.04\"\nID_LIKE=debian\n"
+  },
+  "expect": {
+    "session_type": "Wayland",
+    "compositor": "Gnome",
+    "sandbox": "Native",
+    "distro": "ubuntu",
+    "plan": {
+      "Capture": [
+        "ExtImageCopyCapture",
+        "WlrScreencopy",
+        "PortalScreenshot"
+      ],
+      "Overlay": [
+        "XdgFullscreen",
+        "XdgFullscreenFocusedOutput"
+      ],
+      "Hotkey": [
+        "PortalGlobalShortcuts",
+        "TriggerClient",
+        "TrayAndCli"
+      ]
+    }
+  }
+}

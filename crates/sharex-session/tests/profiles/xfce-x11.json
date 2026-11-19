@@ -1,0 +1,27 @@
+{
+  "environment": {
+    "variables": {
+      "XDG_SESSION_TYPE": "x11",
+      "XDG_CURRENT_DESKTOP": "XFCE",
+      "DISPLAY": ":0"
+    }
+  },
+  "expect": {
+    "session_type": "X11",
+    "compositor": "Xfce",
+    "plan": {
+      "Capture": [
+        "XShm",
+        "XGetImage"
+      ],
+      "Overlay": [
+        "OverrideRedirect",
+        "NetWmFullscreen"
+      ],
+      "Hotkey": [
+        "XGrabKey",
+        "TrayAndCli"
+      ]
+    }
+  }
+}

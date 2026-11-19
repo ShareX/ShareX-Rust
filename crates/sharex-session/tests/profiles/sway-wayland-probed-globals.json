@@ -1,0 +1,36 @@
+{
+  "environment": {
+    "variables": {
+      "XDG_SESSION_TYPE": "wayland",
+      "XDG_CURRENT_DESKTOP": "sway",
+      "WAYLAND_DISPLAY": "wayland-1",
+      "SWAYSOCK": "/run/user/1000/sway.sock"
+    },
+    "wayland_globals": [
+      "zwlr_screencopy_manager_v1",
+      "zwlr_layer_shell_v1",
+      "zwlr_foreign_toplevel_manager_v1",
+      "wl_output"
+    ]
+  },
+  "expect": {
+    "session_type": "Wayland",
+    "compositor": "Sway",
+    "plan": {
+      "Capture": [
+        "WlrScreencopy",
+        "PortalScreenshot"
+      ],
+      "Overlay": [
+        "LayerShell",
+        "XdgFullscreen",
+        "XdgFullscreenFocusedOutput"
+      ],
+      "WindowList": [
+        "WlrForeignToplevelManagement",
+        "PortalWindowPicker",
+        "RegionOnly"
+      ]
+    }
+  }
+}

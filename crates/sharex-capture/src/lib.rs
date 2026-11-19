@@ -7,8 +7,7 @@
 use anyhow::{Context, Result};
 use image::RgbaImage;
 
-#[cfg(target_os = "windows")]
-mod windows_list;
+mod sys;
 
 /// A rectangle in capture pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -155,7 +154,7 @@ pub fn monitors() -> Result<Vec<MonitorInfo>> {
 pub fn windows() -> Vec<WindowInfo> {
     #[cfg(target_os = "windows")]
     {
-        windows_list::window_rectangles(true)
+        sys::windows::window_rectangles(true)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -239,7 +238,7 @@ mod tests {
 pub fn active_window() -> Option<(WindowInfo, PixelRect)> {
     #[cfg(target_os = "windows")]
     {
-        windows_list::foreground_window()
+        sys::windows::foreground_window()
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -253,7 +252,7 @@ pub fn active_window() -> Option<(WindowInfo, PixelRect)> {
 pub fn cursor_position() -> Option<(i32, i32)> {
     #[cfg(target_os = "windows")]
     {
-        windows_list::cursor_position()
+        sys::windows::cursor_position()
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -265,7 +264,7 @@ pub fn cursor_position() -> Option<(i32, i32)> {
 pub fn process_name(pid: u32) -> String {
     #[cfg(target_os = "windows")]
     {
-        windows_list::process_name(pid)
+        sys::windows::process_name(pid)
     }
     #[cfg(not(target_os = "windows"))]
     {

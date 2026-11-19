@@ -1,0 +1,13 @@
+{
+  "environment": {
+    "variables": {
+      "WAYLAND_DISPLAY": "wayland-0",
+      "DISPLAY": ":0",
+      "XDG_CURRENT_DESKTOP": "Hyprland"
+    }
+  },
+  "expect": {
+    "session_type": "Wayland",
+    "compositor": "Hyprland"
+  }
+}
