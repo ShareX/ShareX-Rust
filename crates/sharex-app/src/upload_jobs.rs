@@ -6,7 +6,7 @@ use crate::upload::Payload;
 use gpui::App;
 use sharex_core::settings::TaskSettings;
 use sharex_core::task_helpers::{self, ExistingFile, TaskMetadata};
-use sharex_core::{AfterCaptureTasks, TaskStatus};
+use sharex_core::{AfterCaptureTasks, TaskJob, TaskStatus};
 use sharex_uploaders::DataKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -78,7 +78,7 @@ pub fn upload_file(path: PathBuf, task: TaskSettings, cx: &mut App) {
     // Images get a thumbnail in the task list.
     let image = (kind == DataKind::Image).then(|| image::load_from_memory(&data).ok().map(|i| Arc::new(i.to_rgba8()))).flatten();
     let id = add_task(file_name, Some(path), kind, image, cx);
-    crate::upload::start(id, Payload::Data(kind, data), task, TaskMetadata::default(), cx);
+    crate::upload::start(id, Payload::Data(kind, data), TaskJob::FileUpload, task, TaskMetadata::default(), cx);
 }
 
 fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -248,7 +248,7 @@ pub fn upload_text(mut text: String, task: TaskSettings, allow_custom_text: bool
         }
     }
     let id = add_task(file_name, file_path, DataKind::Text, None, cx);
-    crate::upload::start(id, Payload::Data(DataKind::Text, Arc::from(text.into_bytes())), task, TaskMetadata::default(), cx);
+    crate::upload::start(id, Payload::Data(DataKind::Text, Arc::from(text.into_bytes())), TaskJob::TextUpload, task, TaskMetadata::default(), cx);
 }
 
 fn html_encode(text: &str) -> String {
@@ -263,7 +263,7 @@ pub fn shorten_url(url: String, task: TaskSettings, cx: &mut App) {
     let destinations = crate::upload::destinations(&task);
     let name = sharex_l10n::tr(sharex_l10n::main::UploadTask_CreateURLShortenerTask_Shorten_URL___0__).replace("{0}", &sharex_uploaders::shortener_name(&destinations));
     let id = add_task(name, None, DataKind::File, None, cx);
-    crate::upload::start(id, Payload::ShortenUrl(url), task, TaskMetadata::default(), cx);
+    crate::upload::start(id, Payload::ShortenUrl(url), TaskJob::ShortenURL, task, TaskMetadata::default(), cx);
 }
 
 #[cfg(test)]

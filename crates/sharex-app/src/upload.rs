@@ -1,14 +1,16 @@
 //! Uploading in a task (`WorkerTask.DoUploadJob` and `DoAfterUploadJobs`): the upload runs on a background thread
 //! with its progress shown in the task list; afterwards the URL is shortened, copied and opened as configured and
-//! the task is recorded in the history.
+//! the task is recorded in the history. With the after capture `DeleteFile` task, the task's file is removed after
+//! a successful upload.
 
 use crate::state::AppState;
 use crate::tasks::TaskItem;
 use gpui::App;
 use sharex_core::settings::TaskSettings;
 use sharex_core::task_helpers::TaskMetadata;
-use sharex_core::{AfterUploadTasks, TaskStatus};
+use sharex_core::{AfterCaptureTasks, AfterUploadTasks, TaskJob, TaskStatus};
 use sharex_uploaders::{DataKind, Destinations, Job, Progress, UploadResult, UploadersConfig};
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -37,6 +39,14 @@ fn config_for(task: &TaskSettings, config: &UploadersConfig) -> UploadersConfig 
         config.custom_url_sharing_service_selected = index;
     }
     config
+}
+
+/// `WorkerTask.ThreadDoWork`: the jobs that remove the task's file with the after capture `DeleteFile` task —
+/// the capture job always, a file upload only with `UseAfterCaptureTasksDuringFileUpload`; text and URL jobs
+/// never.
+fn deletes_file_after_upload(job: TaskJob, task: &TaskSettings) -> bool {
+    let job_deletes = job == TaskJob::Job || (job == TaskJob::FileUpload && task.advanced().use_after_capture_tasks_during_file_upload);
+    job_deletes && task.after_capture_job.contains(AfterCaptureTasks::DeleteFile)
 }
 
 /// `UploadInfoParser.Parse`: `$result`, `$url`, `$shorturl`, `$thumbnailurl`, `$deletionurl`, `$filename`,
@@ -73,7 +83,6 @@ pub fn parse_upload_info(pattern: &str, item: &TaskItem, result: &UploadResult, 
     out
 }
 
-/// Uploads the data of a task and finishes it (`DoUploadJob`).
 /// What a task sends.
 pub enum Payload {
     Data(DataKind, Arc<[u8]>),
@@ -81,12 +90,16 @@ pub enum Payload {
     ShortenUrl(String),
 }
 
-pub fn start(item_id: u64, payload: Payload, task: TaskSettings, metadata: TaskMetadata, cx: &mut App) {
+/// Uploads the data of a task and finishes it (`DoUploadJob`). `job` is the task's `TaskJob`, which decides
+/// whether the task's file is deleted after the upload (`ThreadDoWork`).
+pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, metadata: TaskMetadata, cx: &mut App) {
     let kind = match &payload {
         Payload::Data(k, _) => *k,
         Payload::ShortenUrl(_) => DataKind::File,
     };
     let shorten_only = matches!(payload, Payload::ShortenUrl(_));
+    // Whether the task's file is deleted after the upload (`AfterCaptureTasks.DeleteFile`).
+    let delete_file = deletes_file_after_upload(job, &task);
     let state = AppState::get(cx);
     let destinations = destinations(&task);
     let config = config_for(&task, &state.uploaders);
@@ -171,7 +184,7 @@ pub fn start(item_id: u64, payload: Payload, task: TaskSettings, metadata: TaskM
     .detach();
     cx.spawn(async move |cx| {
         let (result, elapsed, cancelled) = work.await;
-        let _ = cx.update(|cx| finish(item_id, result, elapsed, cancelled, after, advanced, host, metadata, cx));
+        let _ = cx.update(|cx| finish(item_id, result, elapsed, cancelled, after, advanced, delete_file, host, metadata, cx));
     })
     .detach();
 }
@@ -179,6 +192,22 @@ pub fn start(item_id: u64, payload: Payload, task: TaskSettings, metadata: TaskM
 /// `WorkerTask.ReplaceReservedCharacters`-like file names: characters that break URLs become `_`.
 fn replace_reserved(name: &str) -> String {
     name.chars().map(|c| if c.is_ascii_alphanumeric() || "-._~".contains(c) { c } else { '_' }).collect()
+}
+
+/// The file a task removes after the upload (`File.Delete(Info.FilePath)` in `ThreadDoWork`'s `finally`).
+/// The legacy deletes the file whatever the upload result; here it is only removed after a successful upload,
+/// so a failed or stopped upload never deletes the only copy. A task that saved nothing has no file to delete.
+fn file_to_delete_after_upload<'a>(delete_file: bool, result: &'a UploadResult, path: Option<&'a Path>) -> Option<&'a Path> {
+    if delete_file && !result.is_error() { path } else { None }
+}
+
+/// Removes the task's file. A missing file is not an error: the legacy checks `File.Exists` first.
+fn remove_file(path: &Path) {
+    match std::fs::remove_file(path) {
+        Ok(()) => log::info!("File deleted: {}", path.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => log::warn!("deleting {} failed: {e}", path.display()),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -189,6 +218,7 @@ fn finish(
     cancelled: bool,
     after: AfterUploadTasks,
     advanced: sharex_core::settings::TaskSettingsAdvanced,
+    delete_file: bool,
     host: String,
     metadata: TaskMetadata,
     cx: &mut App,
@@ -214,6 +244,9 @@ fn finish(
         item.status = TaskStatus::Completed;
     }
     let item = item.clone();
+    if let Some(path) = file_to_delete_after_upload(delete_file, &result, item.file_path.as_deref()) {
+        remove_file(path);
+    }
     if !result.is_error() && (!url.is_empty() || !result.is_url_expected) {
         if after.contains(AfterUploadTasks::CopyURLToClipboard) {
             let text = if advanced.clipboard_content_format.is_empty() { url.clone() } else { parse_upload_info(&advanced.clipboard_content_format, &item, &result, elapsed) };
@@ -246,5 +279,65 @@ pub fn stop_all(cx: &mut App) {
         if let Some(c) = &t.upload_cancel {
             c.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_delete_file_task_runs_for_capture_jobs_and_file_uploads() {
+        let mut task = TaskSettings::default();
+        task.after_capture_job = AfterCaptureTasks::DeleteFile;
+        assert!(deletes_file_after_upload(TaskJob::Job, &task));
+        // `UseAfterCaptureTasksDuringFileUpload` is on by default.
+        assert!(deletes_file_after_upload(TaskJob::FileUpload, &task));
+        // Text and URL jobs never delete a file.
+        assert!(!deletes_file_after_upload(TaskJob::TextUpload, &task));
+        assert!(!deletes_file_after_upload(TaskJob::ShortenURL, &task));
+    }
+
+    #[test]
+    fn the_delete_file_task_needs_the_flag() {
+        let task = TaskSettings::default();
+        assert!(!deletes_file_after_upload(TaskJob::Job, &task));
+        assert!(!deletes_file_after_upload(TaskJob::FileUpload, &task));
+    }
+
+    #[test]
+    fn file_upload_delete_needs_use_after_capture_tasks_during_file_upload() {
+        let mut task = TaskSettings::default();
+        task.after_capture_job = AfterCaptureTasks::DeleteFile;
+        let mut advanced = task.advanced();
+        advanced.use_after_capture_tasks_during_file_upload = false;
+        task.advanced_settings = Some(advanced);
+        assert!(!deletes_file_after_upload(TaskJob::FileUpload, &task));
+        // The capture job does not depend on the setting.
+        assert!(deletes_file_after_upload(TaskJob::Job, &task));
+    }
+
+    #[test]
+    fn the_file_is_only_deleted_after_a_successful_upload() {
+        let path = Path::new("shot.png");
+        let ok = UploadResult { url: "https://example.com/shot.png".into(), ..Default::default() };
+        let failed = UploadResult::error("upload failed");
+        assert_eq!(file_to_delete_after_upload(true, &ok, Some(path)), Some(path));
+        assert_eq!(file_to_delete_after_upload(false, &ok, Some(path)), None);
+        assert_eq!(file_to_delete_after_upload(true, &failed, Some(path)), None);
+        assert_eq!(file_to_delete_after_upload(true, &ok, None), None);
+    }
+
+    #[test]
+    fn removing_a_missing_file_is_not_an_error() {
+        let dir = std::env::temp_dir().join(format!("sharex-upload-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("shot.png");
+        std::fs::write(&file, b"png").unwrap();
+        remove_file(&file);
+        assert!(!file.exists());
+        // The legacy checks `File.Exists` first; a missing file is skipped.
+        remove_file(&file);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
