@@ -191,10 +191,20 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
             // The capture job (`TaskJob.Job`).
             TaskJob::Job,
             task.clone(),
+            // The file the uploaded data came from, captured now: the path a Save with dialog writes into the
+            // task later is never deleted.
+            item.file_path.clone(),
             metadata.clone(),
             cx,
         ),
         None => {
+            // The legacy deletes the saved file even when nothing is uploaded; it is kept here, and said so
+            // (issue #135).
+            if jobs.contains(AfterCaptureTasks::DeleteFile) {
+                if let Some(path) = &item.file_path {
+                    log::info!("File kept, nothing was uploaded: {}", path.display());
+                }
+            }
             add_to_history(&item, "Image", "", &metadata, cx);
             crate::main_window::refresh(cx);
         }

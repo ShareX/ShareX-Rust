@@ -171,7 +171,7 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 | TP-02 | Copy file, path and folder; show in file manager; annotate in the editor | Done | Not checked | Not checked |  |  |  | WorkerTask.cs |  |
 | TP-03 | Workflows menu and the After capture, After upload and Destinations menus (edit default task settings) | Done | Not checked | Not checked |  |  |  | Presentation/MainWindow |  |
 | TP-04 | Upload as an after capture task, with progress and history | Partial | Not checked | Not checked | S | UP-01 | [#18](https://github.com/ShareX/ShareX-Rust/issues/18) | WorkerTask.cs | Works for the ported destinations |
-| TP-05 | Delete file after upload | Not started | Not started | Not started | S | TP-04 | [#19](https://github.com/ShareX/ShareX-Rust/issues/19) | WorkerTask.cs |  |
+| TP-05 | Delete file after upload | Not checked | Not checked | Not checked | S | TP-04 | [#19](https://github.com/ShareX/ShareX-Rust/issues/19) | WorkerTask.cs | Coded and unit tested, not run on screen. Deletes only the capture's own file, only after a successful upload (issue #135) |
 | TP-06 | File exists dialog (a unique name is used today) | Not started | Not started | Not started | S |  | [#20](https://github.com/ShareX/ShareX-Rust/issues/20) | Presentation/FileExist |  |
 | TP-07 | After capture window | Not started | Not started | Not started | M |  | [#21](https://github.com/ShareX/ShareX-Rust/issues/21) | Presentation/AfterCapture |  |
 | TP-08 | Before upload window and upload confirmation | Not started | Not started | Not started | S | TP-04 | [#22](https://github.com/ShareX/ShareX-Rust/issues/22) | Presentation/BeforeUpload, UploadConfirmation |  |
