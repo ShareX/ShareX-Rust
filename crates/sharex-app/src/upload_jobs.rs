@@ -11,6 +11,13 @@ use sharex_uploaders::DataKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// The `TaskJob` of each upload entry point, as the legacy constructors set them: `CreateFileUploaderTask`,
+/// `CreateTextUploaderTask`, `CreateURLShortenerTask`. Named so a test can pin them — the delete rules depend
+/// on which job an upload is (issue #135 keeps `FileUpload`'s files).
+const FILE_UPLOAD_JOB: TaskJob = TaskJob::FileUpload;
+const TEXT_UPLOAD_JOB: TaskJob = TaskJob::TextUpload;
+const SHORTEN_URL_JOB: TaskJob = TaskJob::ShortenURL;
+
 /// `TaskHelpers.FindDataType`: images and text by the task's extension lists, everything else is a file.
 pub fn find_data_type(path: &Path, task: &TaskSettings) -> DataKind {
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -79,7 +86,7 @@ pub fn upload_file(path: PathBuf, task: TaskSettings, cx: &mut App) {
     let image = (kind == DataKind::Image).then(|| image::load_from_memory(&data).ok().map(|i| Arc::new(i.to_rgba8()))).flatten();
     let id = add_task(file_name, Some(path.clone()), kind, image, cx);
     // The user's own file: it is passed as the data's source, but the delete gate keeps it (issue #135).
-    crate::upload::start(id, Payload::Data(kind, data), TaskJob::FileUpload, task, Some(path), TaskMetadata::default(), cx);
+    crate::upload::start(id, Payload::Data(kind, data), FILE_UPLOAD_JOB, task, Some(path), TaskMetadata::default(), cx);
 }
 
 fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -249,7 +256,7 @@ pub fn upload_text(mut text: String, task: TaskSettings, allow_custom_text: bool
         }
     }
     let id = add_task(file_name, file_path.clone(), DataKind::Text, None, cx);
-    crate::upload::start(id, Payload::Data(DataKind::Text, Arc::from(text.into_bytes())), TaskJob::TextUpload, task, file_path, TaskMetadata::default(), cx);
+    crate::upload::start(id, Payload::Data(DataKind::Text, Arc::from(text.into_bytes())), TEXT_UPLOAD_JOB, task, file_path, TaskMetadata::default(), cx);
 }
 
 fn html_encode(text: &str) -> String {
@@ -264,7 +271,7 @@ pub fn shorten_url(url: String, task: TaskSettings, cx: &mut App) {
     let destinations = crate::upload::destinations(&task);
     let name = sharex_l10n::tr(sharex_l10n::main::UploadTask_CreateURLShortenerTask_Shorten_URL___0__).replace("{0}", &sharex_uploaders::shortener_name(&destinations));
     let id = add_task(name, None, DataKind::File, None, cx);
-    crate::upload::start(id, Payload::ShortenUrl(url), TaskJob::ShortenURL, task, None, TaskMetadata::default(), cx);
+    crate::upload::start(id, Payload::ShortenUrl(url), SHORTEN_URL_JOB, task, None, TaskMetadata::default(), cx);
 }
 
 #[cfg(test)]
@@ -285,5 +292,14 @@ mod tests {
         assert_eq!(find_data_type(Path::new("a.PNG"), &task), DataKind::Image);
         assert_eq!(find_data_type(Path::new("a.txt"), &task), DataKind::Text);
         assert_eq!(find_data_type(Path::new("a.zip"), &task), DataKind::File);
+    }
+
+    #[test]
+    fn the_entry_points_use_the_jobs_the_legacy_constructors_set() {
+        // The delete rules depend on which job an upload is, so changing one of these has to be a decision:
+        // `FileUpload`'s files are the user's own and are kept (issue #135).
+        assert_eq!(FILE_UPLOAD_JOB, TaskJob::FileUpload);
+        assert_eq!(TEXT_UPLOAD_JOB, TaskJob::TextUpload);
+        assert_eq!(SHORTEN_URL_JOB, TaskJob::ShortenURL);
     }
 }
