@@ -7,6 +7,7 @@ use rusqlite::{params, Connection};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+pub mod dashboard;
 pub mod filter;
 pub mod stats;
 

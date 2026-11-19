@@ -28,3 +28,9 @@ pub fn open_image_history(cx: &mut App) {
         log::error!("{e:#}");
     }
 }
+
+/// `TaskHelpers.OpenStats`.
+pub fn open_stats(cx: &mut App) {
+    let db = AppState::get(cx).paths.history_file();
+    sharex_history_ui::open_stats_window(db, cx);
+}
