@@ -101,6 +101,26 @@ pub fn make_menu_popup(window: &mut Window, activate: bool, rect: Option<(i32, i
     let _ = (window, activate, rect);
 }
 
+/// Moves a hidden popup over `rect` (desktop pixels: x, y, width, height), shows it in front of everything and
+/// activates it.
+pub fn show_popup(window: &mut Window, rect: (i32, i32, i32, i32)) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, SetWindowPos, HWND_TOPMOST, SWP_SHOWWINDOW};
+        let Some(h) = hwnd(window) else { return };
+        unsafe {
+            SetWindowPos(h, HWND_TOPMOST, rect.0, rect.1, rect.2, rect.3, SWP_SHOWWINDOW);
+            SetForegroundWindow(h);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = rect;
+        set_window_visible(window, true);
+        window.activate_window();
+    }
+}
+
 /// Whether a mouse button is down right now (Windows), for closing menus on a click anywhere.
 pub fn any_mouse_button_down() -> bool {
     #[cfg(target_os = "windows")]

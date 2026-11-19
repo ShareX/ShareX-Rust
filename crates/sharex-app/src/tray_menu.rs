@@ -2,6 +2,9 @@
 //! (`PlacementMode.BottomEdgeAlignedLeft`) or above it when there is no room, in one transparent popup window over
 //! the monitor, so submenus open inside the same window as smoothly as in the main window. The menu closes when an
 //! item is chosen, on Escape, on a click outside it (also on another monitor) or when another window becomes active.
+//!
+//! Creating that window is most of the time it takes to open the menu (about 15 ms in a release build and 165 ms in
+//! a debug build, measured), so the window is created once, hidden, and moved and shown again each time.
 
 use gpui::{
     div, point, px, size, App, AppContext, Bounds, Context, Entity, Global, InteractiveElement, IntoElement, KeyDownEvent,
@@ -12,7 +15,8 @@ use sharex_ui::flyout::{dismiss_layer, FlyoutMenu};
 use std::time::Duration;
 
 struct TrayMenuWindow {
-    menu: Entity<FlyoutMenu>,
+    /// The open menu; none while the window is hidden, so it never shows a stale menu when shown again.
+    menu: Option<Entity<FlyoutMenu>>,
     /// The pointer, in the window's coordinates.
     position: Point<Pixels>,
     focus: gpui::FocusHandle,
@@ -20,11 +24,15 @@ struct TrayMenuWindow {
 }
 
 #[derive(Default)]
-struct TrayMenuGlobal(Option<WindowHandle<TrayMenuWindow>>);
+struct TrayMenuGlobal {
+    window: Option<WindowHandle<TrayMenuWindow>>,
+    open: bool,
+}
 impl Global for TrayMenuGlobal {}
 
 impl Render for TrayMenuWindow {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(menu) = self.menu.clone() else { return div().id("tray-menu-window") };
         div()
             .id("tray-menu-window")
             .track_focus(&self.focus)
@@ -38,22 +46,77 @@ impl Render for TrayMenuWindow {
             .child(dismiss_layer(|_, cx| close(cx)))
             .child(
                 // The default fit mode flips the menu above the pointer when it does not fit below.
-                gpui::deferred(gpui::anchored().position(self.position).child(self.menu.clone())).with_priority(3),
+                gpui::deferred(gpui::anchored().position(self.position).child(menu)).with_priority(3),
             )
     }
 }
 
-/// Closes the menu window (after the current event, since the click may come from the menu itself).
+/// Hides the menu (after the current event, since the click may come from the menu itself). The window stays for
+/// the next time; it draws one empty frame before it is hidden, so it never shows the old menu when shown again.
 pub fn close(cx: &mut App) {
     cx.defer(|cx| {
-        if let Some(handle) = cx.default_global::<TrayMenuGlobal>().0.take() {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        let global = cx.default_global::<TrayMenuGlobal>();
+        if !std::mem::take(&mut global.open) {
+            return;
         }
+        let Some(handle) = global.window else { return };
+        let _ = handle.update(cx, |view, window, cx| {
+            view.menu = None;
+            cx.notify();
+            crate::platform::set_window_visible(window, false);
+        });
     });
 }
 
 fn is_open(cx: &mut App) -> bool {
-    cx.default_global::<TrayMenuGlobal>().0.is_some()
+    cx.default_global::<TrayMenuGlobal>().open
+}
+
+/// Creates the hidden menu window ahead of time, so the first right click on the tray icon is as fast as the others.
+pub fn prepare(cx: &mut App) {
+    if cx.default_global::<TrayMenuGlobal>().window.is_none() {
+        let bounds = cx.primary_display().map(|d| d.bounds()).unwrap_or_else(|| Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(600.0))));
+        create_window(bounds, cx);
+    }
+}
+
+fn create_window(bounds: Bounds<Pixels>, cx: &mut App) -> Option<WindowHandle<TrayMenuWindow>> {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        focus: false,
+        show: false,
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let result = cx.open_window(options, |window, cx| {
+        // A plain popup: no Windows frame or border around the transparent window.
+        crate::platform::make_menu_popup(window, false, None);
+        crate::platform::set_window_visible(window, false);
+        cx.new(|cx| {
+            let activation = cx.observe_window_activation(window, |_, window, cx| {
+                if !window.is_window_active() {
+                    close(cx);
+                }
+            });
+            TrayMenuWindow { menu: None, position: point(px(0.0), px(0.0)), focus: cx.focus_handle(), _activation: activation }
+        })
+    });
+    match result {
+        Ok(handle) => {
+            cx.default_global::<TrayMenuGlobal>().window = Some(handle);
+            Some(handle)
+        }
+        Err(e) => {
+            log::error!("creating the tray menu window failed: {e:#}");
+            None
+        }
+    }
 }
 
 /// Opens the tray menu at a desktop pixel position, or closes it when it is open (`ToggleTrayMenu`).
@@ -62,55 +125,33 @@ pub fn show(physical: (i32, i32), cx: &mut App) {
         close(cx);
         return;
     }
-    // Desktop pixels to the logical coordinates of the display under the pointer.
+    // Desktop pixels to the logical coordinates of the monitor under the pointer.
     let monitors = sharex_capture::monitors().unwrap_or_default();
     let Some(monitor) = monitors.iter().find(|m| m.bounds.contains(physical.0, physical.1)).or(monitors.first()) else { return };
     let (lx, ly, lw, lh) = monitor.logical;
     let physical_rect = (monitor.bounds.x, monitor.bounds.y, monitor.bounds.width as i32, monitor.bounds.height as i32);
     let scale = monitor.scale_factor.max(0.1);
     let local = point(px((physical.0 - monitor.bounds.x) as f32 / scale), px((physical.1 - monitor.bounds.y) as f32 / scale));
-    let display = cx.displays().into_iter().find(|d| {
-        let b = d.bounds();
-        (f32::from(b.origin.x) - lx).abs() < 2.0 && (f32::from(b.origin.y) - ly).abs() < 2.0
-    });
-    let bounds = display.as_ref().map(|d| d.bounds()).unwrap_or_else(|| Bounds::new(point(px(lx), px(ly)), size(px(lw), px(lh))));
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: None,
-        focus: true,
-        show: true,
-        kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        display_id: display.map(|d| d.id()),
-        window_background: WindowBackgroundAppearance::Transparent,
-        app_id: Some("ShareX".into()),
-        ..Default::default()
-    };
-    let result = cx.open_window(options, move |window, cx| {
-        // A plain popup: no Windows frame or border around the transparent window.
-        crate::platform::make_menu_popup(window, true, Some(physical_rect));
-        let menu = cx.new(|_| FlyoutMenu::new("tray-menu", crate::menus::tray_menu, |_, cx| close(cx)));
-        let view = cx.new(|cx| {
-            let activation = cx.observe_window_activation(window, |_, window, cx| {
-                if !window.is_window_active() {
-                    close(cx);
-                }
-            });
-            TrayMenuWindow { menu, position: local, focus: cx.focus_handle(), _activation: activation }
-        });
-        let focus = view.read(cx).focus.clone();
+    let bounds = Bounds::new(point(px(lx), px(ly)), size(px(lw), px(lh)));
+    let existing = cx.default_global::<TrayMenuGlobal>().window;
+    let Some(handle) = existing.or_else(|| create_window(bounds, cx)) else { return };
+    let menu = cx.new(|_| FlyoutMenu::new("tray-menu", crate::menus::tray_menu, |_, cx| close(cx)));
+    let shown = handle.update(cx, |view, window, cx| {
+        view.menu = Some(menu);
+        view.position = local;
+        cx.notify();
+        // Over the monitor under the pointer, in front, with the keyboard focus for Escape.
+        crate::platform::show_popup(window, physical_rect);
+        let focus = view.focus.clone();
         window.focus(&focus, cx);
-        view
     });
-    match result {
-        Ok(handle) => {
-            cx.set_global(TrayMenuGlobal(Some(handle)));
-            watch_outside_clicks(bounds, cx);
-        }
-        Err(e) => log::error!("opening the tray menu failed: {e:#}"),
+    if shown.is_err() {
+        // The window is gone (closed by the system); make a new one next time.
+        cx.default_global::<TrayMenuGlobal>().window = None;
+        return;
     }
+    cx.default_global::<TrayMenuGlobal>().open = true;
+    watch_outside_clicks(bounds, cx);
 }
 
 /// Closes the menu when a mouse button goes down outside its window, on another monitor (the window covers the

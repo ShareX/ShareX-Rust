@@ -63,6 +63,8 @@ pub fn init(cx: &mut App) {
                 return;
             }
         }
+        // The tray menu window is created now, hidden, so right clicks only have to show it.
+        cx.defer(crate::tray_menu::prepare);
         // Events arrive through a channel the moment they happen, instead of being polled.
         let (sender, receiver) = async_channel::unbounded();
         TrayIconEvent::set_event_handler(Some(move |event| {
