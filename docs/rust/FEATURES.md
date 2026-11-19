@@ -3,7 +3,10 @@
 The Rust port is complete when every item here is **Done**: implemented, tested, and compared against the
 Avalonia ShareX on screen. A feature is not done because a placeholder exists.
 
-Status: **Done** · **Partial** (what is missing is listed) · **Not started**
+Status, per platform (the **Windows**, **Linux** and **macOS** columns): **Done** · **Partial** (what is missing is
+listed) · **Not started** · **Not checked** (written, but not yet run and compared with the reference on that platform).
+A platform column only says Done after that feature was run and compared on that platform (GOAL.md). Until then it
+says Not checked. Task rows in the Main application section link to their GitHub issue.
 
 Platforms: implementation is cross-platform unless noted. Windows is the only platform verified on screen so far. Linux
 and macOS build and pass tests in CI, and the Linux tray was checked on Hyprland, but no Linux or macOS window has been
@@ -11,103 +14,103 @@ compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 
 ## Image Editor (`ShareX.ImageEditor`)
 
-| Feature | Status | Notes |
-| --- | --- | --- |
-| Editor window (maximized, title `ShareX - Image Editor - WxH - name`) | Done | |
-| Canvas: centered image, checkerboard, 1px border, 8px margin | Done | Pixel-compared |
-| Zoom (Ctrl+wheel, Ctrl +/-, Ctrl+0 fit, zoom picker with levels and Zoom to Fit) | Partial | Picker popup position and hover state not compared yet |
-| Scrolling (wheel, Shift+wheel, middle-button pan), collapsed scroll bars | Partial | Fluent's expanding scroll bars on hover and dragging the thumb are missing |
-| Main toolbar (File, tools, groups, separators, tooltips with hotkeys) | Done | Pixel-compared; sub-1px icon antialiasing differs from Skia |
-| Tool hotkeys (V R E L A F T O N I D J K H W B P M S C U X, numpad) | Partial | X (canvas size) has no action yet |
-| Tool options row (per-tool visibility from `MainViewModel.ToolOptions`) | Done | |
-| Border/fill/text color dropdowns | Partial | Popup is a quick palette; `ColorPickerPanel` (HSV, hex, recent colors, screen color picker) not ported |
-| Thickness picker | Done | |
-| Border style picker | Done | |
-| Corner radius picker | Done | |
-| Arrow style picker | Partial | Names are not localized; popup style not compared |
-| Font size, font family, text alignment pickers | Partial | Font size and alignment work; the font family popup (system font list) is missing |
-| Bold / italic toggles | Done | |
-| Step type and start number pickers | Not started | |
-| Effect strength slider | Partial | Shows the value; dragging not ported |
-| Shadow toggle and shadow options popup (right click) | Partial | Toggle works; options popup not ported |
-| Bottom toolbar (zoom, copy, save, save as, pin, print, upload) | Partial | Pin/print/upload need the main app (disabled in the standalone editor, as in ShareX) |
-| File menu (New, Open, Open recent, New from screenshot, Save, Save as, Exit) | Partial | Open, Save, Save as, Exit work; New, Open recent and New from screenshot missing |
-| Context menu (undo, redo, delete, flatten, cut, copy, paste, duplicate, z-order, toggle toolbars) | Partial | All entries work, enabled states follow `CanExecute`; not pixel-compared yet |
-| Undo / redo (Ctrl+Z, Ctrl+Y) | Done | Snapshot history, 100 steps |
-| Delete, delete all (Delete, Shift+Delete) | Done | |
-| Duplicate (Ctrl+D), z-order (Home, End, PageUp, PageDown), nudge with arrows | Done | |
-| Copy / cut / paste annotations (Ctrl+Shift+C, Ctrl+X, Ctrl+V), flatten (Ctrl+Shift+F) | Done | Process-wide annotation clipboard, 20px paste offset |
-| Paste image from clipboard (bitmap or image files), drag & drop images | Done | Goes through the insert image dialog |
-| Selection: click to select, move, 8 resize handles, rotate handle | Done | Handles drawn as in `SelectionResizeNode` |
-| Hover outline (black/white dashes) | Not started | |
-| Rectangle | Done | Pixel-compared with the reference |
-| Ellipse | Done | |
-| Line (with curve handle) | Done | |
-| Arrow: Classic, Modern, Double, Basic, Line; rounded corners; curve | Done | |
-| Freehand (smoothing, Shift for straight segments, arrow head) | Done | |
-| Text (outlined text, editing, fonts) | Partial | Click to create, type, Enter/Esc/click away to commit, double click to edit; rendered as stroked glyph outlines like `OutlinedTextControl` (pixel-compared). Missing: rotation of the edit box, the creation preview rectangle |
-| Speech balloon (tail, auto size) | Not started | |
-| Step (number styles, tail) | Partial | Drawing, numbering and tail handle work; step type picker missing |
-| Image (insert image, insert dialog: center, expand down, expand right) | Partial | Insert, move, resize, rotate work; replacing the image of an existing annotation (double click) missing |
-| Clone | Done | Copies the image region into a movable image annotation |
-| Emoji (picker dialog) | Not started | |
-| Cursor | Not started | |
-| Highlight | Done | `HighlightAnnotation` per-pixel math |
-| Smart eraser | Partial | Draws the placeholder fill; edge sampling fill (`ConfigureFill`) not ported |
-| Blur | Done | Triple box blur approximating Skia's Gaussian |
-| Pixelate | Done | Linear downscale + nearest upscale, as Skia |
-| Magnify | Done | |
-| Spotlight (darken, blur, ellipse) | Partial | Strength/blur sliders missing |
-| Crop (quick crop on release, or drag, Shift square, Enter/double-click confirm, right-click cancel) | Partial | Crop adorner handles for the non-quick mode missing |
-| Cut out | Done | Direction picked after 15px, strip overlay, annotations shifted or removed |
-| Canvas size, auto expand canvas | Partial | `resize_canvas` exists (used by image insertion); the canvas size panel and auto expand are missing |
-| Background panel (margin, padding, smart padding, corners, shadow, gradients, image) | Not started | |
-| Image effects browser and the ~90 image effects (`Core/ImageEffects`) | Not started | |
-| Toolbar customization dialog | Not started | |
-| Start screen, new image dialog | Not started | |
-| Notifications (toast with icon, hover keeps it open, click dismisses) | Partial | Copy, save, insert, crop, cut out; open/rotate/flip ones come with those features; not pixel-compared |
-| Exit confirmation | Not started | |
-| Annotation shadows (`DropShadowEffect`) | Done | Blur sigma from Skia's radius conversion |
-| Print, pin to screen, upload from editor | Not started | |
-| Save formats (PNG, JPEG, BMP, GIF, WebP, TIFF, ICO) | Done | JPEG/BMP flattened onto white |
-| Easter eggs (shader overlay) | Not started | |
+| Feature | Windows | Linux | macOS | Notes |
+| --- | --- | --- | --- | --- |
+| Editor window (maximized, title `ShareX - Image Editor - WxH - name`) | Done | Not checked | Not checked |  |
+| Canvas: centered image, checkerboard, 1px border, 8px margin | Done | Not checked | Not checked | Pixel-compared |
+| Zoom (Ctrl+wheel, Ctrl +/-, Ctrl+0 fit, zoom picker with levels and Zoom to Fit) | Partial | Not checked | Not checked | Picker popup position and hover state not compared yet |
+| Scrolling (wheel, Shift+wheel, middle-button pan), collapsed scroll bars | Partial | Not checked | Not checked | Fluent's expanding scroll bars on hover and dragging the thumb are missing |
+| Main toolbar (File, tools, groups, separators, tooltips with hotkeys) | Done | Not checked | Not checked | Pixel-compared; sub-1px icon antialiasing differs from Skia |
+| Tool hotkeys (V R E L A F T O N I D J K H W B P M S C U X, numpad) | Partial | Not checked | Not checked | X (canvas size) has no action yet |
+| Tool options row (per-tool visibility from `MainViewModel.ToolOptions`) | Done | Not checked | Not checked |  |
+| Border/fill/text color dropdowns | Partial | Not checked | Not checked | Popup is a quick palette; `ColorPickerPanel` (HSV, hex, recent colors, screen color picker) not ported |
+| Thickness picker | Done | Not checked | Not checked |  |
+| Border style picker | Done | Not checked | Not checked |  |
+| Corner radius picker | Done | Not checked | Not checked |  |
+| Arrow style picker | Partial | Not checked | Not checked | Names are not localized; popup style not compared |
+| Font size, font family, text alignment pickers | Partial | Not checked | Not checked | Font size and alignment work; the font family popup (system font list) is missing |
+| Bold / italic toggles | Done | Not checked | Not checked |  |
+| Step type and start number pickers | Not started | Not started | Not started |  |
+| Effect strength slider | Partial | Not checked | Not checked | Shows the value; dragging not ported |
+| Shadow toggle and shadow options popup (right click) | Partial | Not checked | Not checked | Toggle works; options popup not ported |
+| Bottom toolbar (zoom, copy, save, save as, pin, print, upload) | Partial | Not checked | Not checked | Pin/print/upload need the main app (disabled in the standalone editor, as in ShareX) |
+| File menu (New, Open, Open recent, New from screenshot, Save, Save as, Exit) | Partial | Not checked | Not checked | Open, Save, Save as, Exit work; New, Open recent and New from screenshot missing |
+| Context menu (undo, redo, delete, flatten, cut, copy, paste, duplicate, z-order, toggle toolbars) | Partial | Not checked | Not checked | All entries work, enabled states follow `CanExecute`; not pixel-compared yet |
+| Undo / redo (Ctrl+Z, Ctrl+Y) | Done | Not checked | Not checked | Snapshot history, 100 steps |
+| Delete, delete all (Delete, Shift+Delete) | Done | Not checked | Not checked |  |
+| Duplicate (Ctrl+D), z-order (Home, End, PageUp, PageDown), nudge with arrows | Done | Not checked | Not checked |  |
+| Copy / cut / paste annotations (Ctrl+Shift+C, Ctrl+X, Ctrl+V), flatten (Ctrl+Shift+F) | Done | Not checked | Not checked | Process-wide annotation clipboard, 20px paste offset |
+| Paste image from clipboard (bitmap or image files), drag & drop images | Done | Not checked | Not checked | Goes through the insert image dialog |
+| Selection: click to select, move, 8 resize handles, rotate handle | Done | Not checked | Not checked | Handles drawn as in `SelectionResizeNode` |
+| Hover outline (black/white dashes) | Not started | Not started | Not started |  |
+| Rectangle | Done | Not checked | Not checked | Pixel-compared with the reference |
+| Ellipse | Done | Not checked | Not checked |  |
+| Line (with curve handle) | Done | Not checked | Not checked |  |
+| Arrow: Classic, Modern, Double, Basic, Line; rounded corners; curve | Done | Not checked | Not checked |  |
+| Freehand (smoothing, Shift for straight segments, arrow head) | Done | Not checked | Not checked |  |
+| Text (outlined text, editing, fonts) | Partial | Not checked | Not checked | Click to create, type, Enter/Esc/click away to commit, double click to edit; rendered as stroked glyph outlines like `OutlinedTextControl` (pixel-compared). Missing: rotation of the edit box, the creation preview rectangle |
+| Speech balloon (tail, auto size) | Not started | Not started | Not started |  |
+| Step (number styles, tail) | Partial | Not checked | Not checked | Drawing, numbering and tail handle work; step type picker missing |
+| Image (insert image, insert dialog: center, expand down, expand right) | Partial | Not checked | Not checked | Insert, move, resize, rotate work; replacing the image of an existing annotation (double click) missing |
+| Clone | Done | Not checked | Not checked | Copies the image region into a movable image annotation |
+| Emoji (picker dialog) | Not started | Not started | Not started |  |
+| Cursor | Not started | Not started | Not started |  |
+| Highlight | Done | Not checked | Not checked | `HighlightAnnotation` per-pixel math |
+| Smart eraser | Partial | Not checked | Not checked | Draws the placeholder fill; edge sampling fill (`ConfigureFill`) not ported |
+| Blur | Done | Not checked | Not checked | Triple box blur approximating Skia's Gaussian |
+| Pixelate | Done | Not checked | Not checked | Linear downscale + nearest upscale, as Skia |
+| Magnify | Done | Not checked | Not checked |  |
+| Spotlight (darken, blur, ellipse) | Partial | Not checked | Not checked | Strength/blur sliders missing |
+| Crop (quick crop on release, or drag, Shift square, Enter/double-click confirm, right-click cancel) | Partial | Not checked | Not checked | Crop adorner handles for the non-quick mode missing |
+| Cut out | Done | Not checked | Not checked | Direction picked after 15px, strip overlay, annotations shifted or removed |
+| Canvas size, auto expand canvas | Partial | Not checked | Not checked | `resize_canvas` exists (used by image insertion); the canvas size panel and auto expand are missing |
+| Background panel (margin, padding, smart padding, corners, shadow, gradients, image) | Not started | Not started | Not started |  |
+| Image effects browser and the ~90 image effects (`Core/ImageEffects`) | Not started | Not started | Not started |  |
+| Toolbar customization dialog | Not started | Not started | Not started |  |
+| Start screen, new image dialog | Not started | Not started | Not started |  |
+| Notifications (toast with icon, hover keeps it open, click dismisses) | Partial | Not checked | Not checked | Copy, save, insert, crop, cut out; open/rotate/flip ones come with those features; not pixel-compared |
+| Exit confirmation | Not started | Not started | Not started |  |
+| Annotation shadows (`DropShadowEffect`) | Done | Not checked | Not checked | Blur sigma from Skia's radius conversion |
+| Print, pin to screen, upload from editor | Not started | Not started | Not started |  |
+| Save formats (PNG, JPEG, BMP, GIF, WebP, TIFF, ICO) | Done | Not checked | Not checked | JPEG/BMP flattened onto white |
+| Easter eggs (shader overlay) | Not started | Not started | Not started |  |
 
 ## Region Capture (`ShareX.ScreenCaptureLib/Presentation/RegionCapture`)
 
-| Feature | Status | Notes |
-| --- | --- | --- |
-| Frozen screenshot of all monitors, one borderless topmost window per monitor | Done | Windows: fullscreen popups; Linux/macOS untested |
-| Dim outside the selection (`BackgroundDimStrength`, 20%) | Done | Pixel-compared |
-| Window and client-area detection on hover | Done | Windows: `WindowsRectangleList` port (client areas, controls, cloaked/tool windows skipped) |
-| Ant outline (accent + halo dashes 5/5), center crosshair | Done | |
-| Rectangle selection (inclusive pixels, Shift square, minimum size 5) | Done | |
-| Quick capture (release captures) | Done | |
-| Click on a hovered window selects it | Done | |
-| Magnifier (circle/square, pixel grid, center highlight, size/pixel count via wheel) | Done | |
-| Pointer and selection info labels | Done | Pointer label text is 1px higher than the reference |
-| Toolbar (drag handle, region tool, annotation tools, options row) | Partial | Toolbar dragging and button size scaling not ported |
-| Annotating in Region Capture (shared editor tools) | Partial | Same status as the editor tools |
-| Resize nodes on the selection (non-quick mode), moving the selection | Partial | Moving works; resize nodes missing |
-| Right click: remove shape / cancel capture; middle click: swap tool | Done | |
-| X1/X2 buttons (fullscreen / active monitor) | Not started | |
-| Enter captures the selection or the monitor under the pointer; Esc cancels | Done | |
-| Multi-region mode, ellipse and freehand regions | Not started | |
-| Last region, custom region, transparent region capture | Not started | |
-| Screen crosshair option | Not started | |
-| Custom info text (`$x $y $r $g $b $hex`) | Not started | |
-| Custom cursors (Crosshair.cur, open/closed hand) | Partial | System cursors are used |
+| Feature | Windows | Linux | macOS | Notes |
+| --- | --- | --- | --- | --- |
+| Frozen screenshot of all monitors, one borderless topmost window per monitor | Done | Not checked | Not checked | Windows: fullscreen popups; Linux/macOS untested |
+| Dim outside the selection (`BackgroundDimStrength`, 20%) | Done | Not checked | Not checked | Pixel-compared |
+| Window and client-area detection on hover | Done | Not checked | Not checked | Windows: `WindowsRectangleList` port (client areas, controls, cloaked/tool windows skipped) |
+| Ant outline (accent + halo dashes 5/5), center crosshair | Done | Not checked | Not checked |  |
+| Rectangle selection (inclusive pixels, Shift square, minimum size 5) | Done | Not checked | Not checked |  |
+| Quick capture (release captures) | Done | Not checked | Not checked |  |
+| Click on a hovered window selects it | Done | Not checked | Not checked |  |
+| Magnifier (circle/square, pixel grid, center highlight, size/pixel count via wheel) | Done | Not checked | Not checked |  |
+| Pointer and selection info labels | Done | Not checked | Not checked | Pointer label text is 1px higher than the reference |
+| Toolbar (drag handle, region tool, annotation tools, options row) | Partial | Not checked | Not checked | Toolbar dragging and button size scaling not ported |
+| Annotating in Region Capture (shared editor tools) | Partial | Not checked | Not checked | Same status as the editor tools |
+| Resize nodes on the selection (non-quick mode), moving the selection | Partial | Not checked | Not checked | Moving works; resize nodes missing |
+| Right click: remove shape / cancel capture; middle click: swap tool | Done | Not checked | Not checked |  |
+| X1/X2 buttons (fullscreen / active monitor) | Not started | Not started | Not started |  |
+| Enter captures the selection or the monitor under the pointer; Esc cancels | Done | Not checked | Not checked |  |
+| Multi-region mode, ellipse and freehand regions | Not started | Not started | Not started |  |
+| Last region, custom region, transparent region capture | Not started | Not started | Not started |  |
+| Screen crosshair option | Not started | Not started | Not started |  |
+| Custom info text (`$x $y $r $g $b $hex`) | Not started | Not started | Not started |  |
+| Custom cursors (Crosshair.cur, open/closed hand) | Partial | Not checked | Not checked | System cursors are used |
 
 ## Capture
 
-| Feature | Status | Notes |
-| --- | --- | --- |
-| Fullscreen, monitor, active monitor, window (Capture > Window menu), active window | Partial | Work from menus, hotkeys and `-PrintScreen`-style arguments; shadow, transparent and client area options partly; cursor not drawn into captures yet |
-| Last region, custom region | Partial | Last region is remembered for the session only (ShareX keeps it in settings) |
-| Scrolling capture | Not started | |
-| Auto capture | Not started | |
-| Screen recording (FFmpeg, MP4/GIF, region/window/monitor, recorder bar) | Not started | |
-| HDR screen capture | Not started | |
-| Capture delays, show cursor, transparent window capture | Partial | Screenshot delay and "just once" work; showing the cursor and transparent capture are not ported |
+| Feature | Windows | Linux | macOS | Notes |
+| --- | --- | --- | --- | --- |
+| Fullscreen, monitor, active monitor, window (Capture > Window menu), active window | Partial | Not checked | Not checked | Work from menus, hotkeys and `-PrintScreen`-style arguments; shadow, transparent and client area options partly; cursor not drawn into captures yet |
+| Last region, custom region | Partial | Not checked | Not checked | Last region is remembered for the session only (ShareX keeps it in settings) |
+| Scrolling capture | Not started | Not started | Not started |  |
+| Auto capture | Not started | Not started | Not started |  |
+| Screen recording (FFmpeg, MP4/GIF, region/window/monitor, recorder bar) | Not started | Not started | Not started |  |
+| HDR screen capture | Not started | Not started | Not started |  |
+| Capture delays, show cursor, transparent window capture | Partial | Not checked | Not checked | Screenshot delay and "just once" work; showing the cursor and transparent capture are not ported |
 
 ## Main application
 
@@ -120,242 +123,242 @@ the folder or file under `legacy/` to read first.
 
 The window you see first (`legacy/ShareX/Presentation/MainWindow`).
 
-| ID | Task | Status | Size | Needs | Legacy | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| MW-01 | Title bar, caption buttons, theme toggle, always on top, navigation panel, Capture flyout, hotkey panel | Done |  |  | Presentation/MainWindow | Pixel-compared; text antialiasing differs |
-| MW-02 | Task thumbnail view | Partial | M |  | Presentation/MainWindow | Works, not compared with the reference |
-| MW-03 | Task list view | Not started | M | MW-02 | Presentation/MainWindow |  |
-| MW-04 | Thumbnail and list context menu | Not started | M | MW-02, TP-05 | Presentation/MainWindow | Many entries need features from other rows: upload again, copy URL, open, delete, analyze |
-| MW-05 | Drag and drop onto the main window | Not started | S | UP-28 | Presentation/MainWindow |  |
-| MW-06 | Combine images from the thumbnail list | Not started | S | TL-10 | Presentation/MainWindow |  |
-| MW-07 | Image preview pane | Not started | M | MW-02 | Presentation/MainWindow |  |
-| MW-08 | Tools opens the category grid | Partial | S | TL-01 to TL-35 | Presentation/MainWindow | A flat menu today |
-| MW-09 | Per-task progress, speed and status text in the list | Partial | S | MW-03 | Presentation/MainWindow | Thumbnails show progress and failure; the list has no columns yet |
+| ID | Task | Windows | Linux | macOS | Size | Needs | Issue | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| MW-01 | Title bar, caption buttons, theme toggle, always on top, navigation panel, Capture flyout, hotkey panel | Done | Not checked | Not checked |  |  |  | Presentation/MainWindow | Pixel-compared; text antialiasing differs |
+| MW-02 | Task thumbnail view | Partial | Not checked | Not checked | M |  | [#1](https://github.com/ShareX/ShareX-Rust/issues/1) | Presentation/MainWindow | Works, not compared with the reference |
+| MW-03 | Task list view | Not started | Not started | Not started | M | MW-02 | [#2](https://github.com/ShareX/ShareX-Rust/issues/2) | Presentation/MainWindow |  |
+| MW-04 | Thumbnail and list context menu | Not started | Not started | Not started | M | MW-02, TP-05 | [#3](https://github.com/ShareX/ShareX-Rust/issues/3) | Presentation/MainWindow | Many entries need features from other rows: upload again, copy URL, open, delete, analyze |
+| MW-05 | Drag and drop onto the main window | Not started | Not started | Not started | S | UP-28 | [#4](https://github.com/ShareX/ShareX-Rust/issues/4) | Presentation/MainWindow |  |
+| MW-06 | Combine images from the thumbnail list | Not started | Not started | Not started | S | TL-10 | [#5](https://github.com/ShareX/ShareX-Rust/issues/5) | Presentation/MainWindow |  |
+| MW-07 | Image preview pane | Not started | Not started | Not started | M | MW-02 | [#6](https://github.com/ShareX/ShareX-Rust/issues/6) | Presentation/MainWindow |  |
+| MW-08 | Tools opens the category grid | Partial | Not checked | Not checked | S | TL-01 to TL-35 | [#7](https://github.com/ShareX/ShareX-Rust/issues/7) | Presentation/MainWindow | A flat menu today |
+| MW-09 | Per-task progress, speed and status text in the list | Partial | Not checked | Not checked | S | MW-03 | [#8](https://github.com/ShareX/ShareX-Rust/issues/8) | Presentation/MainWindow | Thumbnails show progress and failure; the list has no columns yet |
 
 ### Tray and notifications
 
 `legacy/ShareX/Presentation/Notification`, `ActionsToolbar`, `Infrastructure`.
 
-| ID | Task | Status | Size | Needs | Legacy | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| TR-01 | Windows tray icon, click actions and ShareX menu at the pointer | Done |  |  | Presentation/MainWindow | Verified on screen |
-| TR-02 | Linux tray icon and menu (`ksni`) | Partial | S |  |  | Registers with the host and the whole menu reads over D-Bus (checked on Hyprland); not checked on GNOME, KDE or in a real right click |
-| TR-03 | macOS tray icon and menu (`tray-icon`) | Partial | S |  |  | Builds in CI, never run |
-| TR-04 | Tray progress icon (percentage while uploading) | Not started | M |  | Infrastructure |  |
-| TR-05 | Balloon tips and toast notification window | Not started | M |  | Presentation/Notification | Linux uses `org.freedesktop.Notifications` (session plan: Notifications) |
-| TR-06 | Actions toolbar | Not started | M | HK-02 | Presentation/ActionsToolbar |  |
+| ID | Task | Windows | Linux | macOS | Size | Needs | Issue | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| TR-01 | Windows tray icon, click actions and ShareX menu at the pointer | Done | n/a | n/a |  |  |  | Presentation/MainWindow | Verified on screen |
+| TR-02 | Linux tray icon and menu (`ksni`) | n/a | Partial | n/a | S |  | [#9](https://github.com/ShareX/ShareX-Rust/issues/9) |  | Registers with the host and the whole menu reads over D-Bus (checked on Hyprland); not checked on GNOME, KDE or in a real right click |
+| TR-03 | macOS tray icon and menu (`tray-icon`) | n/a | n/a | Partial | S |  | [#10](https://github.com/ShareX/ShareX-Rust/issues/10) |  | Builds in CI, never run |
+| TR-04 | Tray progress icon (percentage while uploading) | Not started | Not started | Not started | M |  | [#11](https://github.com/ShareX/ShareX-Rust/issues/11) | Infrastructure |  |
+| TR-05 | Balloon tips and toast notification window | Not started | Not started | Not started | M |  | [#12](https://github.com/ShareX/ShareX-Rust/issues/12) | Presentation/Notification | Linux uses `org.freedesktop.Notifications` (session plan: Notifications) |
+| TR-06 | Actions toolbar | Not started | Not started | Not started | M | HK-02 | [#13](https://github.com/ShareX/ShareX-Rust/issues/13) | Presentation/ActionsToolbar |  |
 
 ### Hotkeys
 
 `HotkeyManager.cs`, `Presentation/HotkeySettings`.
 
-| ID | Task | Status | Size | Needs | Legacy | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| HK-01 | Register hotkeys from `HotkeysConfig.json`, repeat limit, Disable hotkeys | Done |  |  | HotkeyManager.cs | Windows verified |
-| HK-02 | Hotkey settings window (add, remove, edit task, duplicate, move, reset, record) | Done |  |  | Presentation/HotkeySettings | Pixel-compared; recording off Windows covers letters, digits, F keys and navigation keys only |
-| HK-03 | Disable hotkeys while a fullscreen app is active | Not started | S |  | HotkeyManager.cs | Per platform: foreground window API on Windows, X11, none on Wayland |
-| HK-04 | Linux hotkeys: GlobalShortcuts portal, compositor binding with the trigger client | Not started | L | sharex-session |  | R002 P3. Needs `sharex-ipc` and the trigger binary (R003 §5.3) |
-| HK-05 | Single instance and handing arguments to the running instance | Not started | M | HK-04 | Program.cs | Same `sharex-ipc` |
-| HK-06 | macOS hotkey permissions and first-run prompt | Not started | S |  |  | `global-hotkey` registers; the permission prompt is not handled |
+| ID | Task | Windows | Linux | macOS | Size | Needs | Issue | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| HK-01 | Register hotkeys from `HotkeysConfig.json`, repeat limit, Disable hotkeys | Done | Not checked | Not checked |  |  |  | HotkeyManager.cs | Windows verified |
+| HK-02 | Hotkey settings window (add, remove, edit task, duplicate, move, reset, record) | Done | Not checked | Not checked |  |  |  | Presentation/HotkeySettings | Pixel-compared; recording off Windows covers letters, digits, F keys and navigation keys only |
+| HK-03 | Disable hotkeys while a fullscreen app is active | Not started | Not started | Not started | S |  | [#14](https://github.com/ShareX/ShareX-Rust/issues/14) | HotkeyManager.cs | Per platform: foreground window API on Windows, X11, none on Wayland |
+| HK-04 | Linux hotkeys: GlobalShortcuts portal, compositor binding with the trigger client | n/a | Not started | n/a | L | sharex-session | [#15](https://github.com/ShareX/ShareX-Rust/issues/15) |  | R002 P3. Needs `sharex-ipc` and the trigger binary (R003 §5.3) |
+| HK-05 | Single instance and handing arguments to the running instance | Not started | Not started | Not started | M | HK-04 | [#16](https://github.com/ShareX/ShareX-Rust/issues/16) | Program.cs | Same `sharex-ipc` |
+| HK-06 | macOS hotkey permissions and first-run prompt | n/a | n/a | Not started | S |  | [#17](https://github.com/ShareX/ShareX-Rust/issues/17) |  | `global-hotkey` registers; the permission prompt is not handled |
 
 ### Task pipeline
 
 What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `TaskHelpers.cs`).
 
-| ID | Task | Status | Size | Needs | Legacy | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| TP-01 | Copy image, save (patterns, sub folders, auto JPEG, file exists rule), save with dialog, thumbnail | Done |  |  | WorkerTask.cs |  |
-| TP-02 | Copy file, path and folder; show in file manager; annotate in the editor | Done |  |  | WorkerTask.cs |  |
-| TP-03 | Workflows menu and the After capture, After upload and Destinations menus (edit default task settings) | Done |  |  | Presentation/MainWindow |  |
-| TP-04 | Upload as an after capture task, with progress and history | Partial | S | UP-01 | WorkerTask.cs | Works for the ported destinations |
-| TP-05 | Delete file after upload | Not started | S | TP-04 | WorkerTask.cs |  |
-| TP-06 | File exists dialog (a unique name is used today) | Not started | S |  | Presentation/FileExist |  |
-| TP-07 | After capture window | Not started | M |  | Presentation/AfterCapture |  |
-| TP-08 | Before upload window and upload confirmation | Not started | S | TP-04 | Presentation/BeforeUpload, UploadConfirmation |  |
-| TP-09 | Quick task menu | Not started | M |  | QuickTaskMenu.cs |  |
-| TP-10 | Image effects as an after capture task, and beautify | Not started | M | image effects (Image Editor table) |  |  |
-| TP-11 | Pin to screen and print as after capture tasks | Not started | S | TL-08 |  |  |
-| TP-12 | Actions: run external programs after capture | Not started | M |  | Presentation/TaskSettings | Includes the Actions page of task settings, TS-14 |
-| TP-13 | Analyze image, QR code and OCR as after capture tasks | Not started | S | TL-20, TL-24, TL-33 |  |  |
+| ID | Task | Windows | Linux | macOS | Size | Needs | Issue | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| TP-01 | Copy image, save (patterns, sub folders, auto JPEG, file exists rule), save with dialog, thumbnail | Done | Not checked | Not checked |  |  |  | WorkerTask.cs |  |
+| TP-02 | Copy file, path and folder; show in file manager; annotate in the editor | Done | Not checked | Not checked |  |  |  | WorkerTask.cs |  |
+| TP-03 | Workflows menu and the After capture, After upload and Destinations menus (edit default task settings) | Done | Not checked | Not checked |  |  |  | Presentation/MainWindow |  |
+| TP-04 | Upload as an after capture task, with progress and history | Partial | Not checked | Not checked | S | UP-01 | [#18](https://github.com/ShareX/ShareX-Rust/issues/18) | WorkerTask.cs | Works for the ported destinations |
+| TP-05 | Delete file after upload | Not started | Not started | Not started | S | TP-04 | [#19](https://github.com/ShareX/ShareX-Rust/issues/19) | WorkerTask.cs |  |
+| TP-06 | File exists dialog (a unique name is used today) | Not started | Not started | Not started | S |  | [#20](https://github.com/ShareX/ShareX-Rust/issues/20) | Presentation/FileExist |  |
+| TP-07 | After capture window | Not started | Not started | Not started | M |  | [#21](https://github.com/ShareX/ShareX-Rust/issues/21) | Presentation/AfterCapture |  |
+| TP-08 | Before upload window and upload confirmation | Not started | Not started | Not started | S | TP-04 | [#22](https://github.com/ShareX/ShareX-Rust/issues/22) | Presentation/BeforeUpload, UploadConfirmation |  |
+| TP-09 | Quick task menu | Not started | Not started | Not started | M |  | [#23](https://github.com/ShareX/ShareX-Rust/issues/23) | QuickTaskMenu.cs |  |
+| TP-10 | Image effects as an after capture task, and beautify | Not started | Not started | Not started | M | image effects (Image Editor table) | [#24](https://github.com/ShareX/ShareX-Rust/issues/24) |  |  |
+| TP-11 | Pin to screen and print as after capture tasks | Not started | Not started | Not started | S | TL-08 | [#25](https://github.com/ShareX/ShareX-Rust/issues/25) |  |  |
+| TP-12 | Actions: run external programs after capture | Not started | Not started | Not started | M |  | [#26](https://github.com/ShareX/ShareX-Rust/issues/26) | Presentation/TaskSettings | Includes the Actions page of task settings, TS-14 |
+| TP-13 | Analyze image, QR code and OCR as after capture tasks | Not started | Not started | Not started | S | TL-20, TL-24, TL-33 | [#27](https://github.com/ShareX/ShareX-Rust/issues/27) |  |  |
 
 ### Application settings
 
 `Presentation/ApplicationSettings`. Pages General, Theme, Paths, Settings, Main window, Upload, History, Print, Proxy and Advanced exist, with search.
 
-| ID | Task | Status | Size | Needs | Legacy | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| AS-01 | Pages General, Theme, Paths, Settings, Main window, Upload, History, Print, Proxy, Advanced and search | Done |  |  | Presentation/ApplicationSettings | General page pixel-compared |
-| AS-02 | Integration page: start with the system (startup shortcut) | Not started | S |  | StartupManager.cs | Per platform: Windows shortcut, Linux autostart `.desktop`, macOS login item |
-| AS-03 | Integration page: file manager and shell menu entries | Not started | M |  | IntegrationHelpers.cs | Per platform; needs a design for Linux file managers |
-| AS-04 | Integration page: browser extensions and the native messaging host | Not started | M |  | NativeMessageInput.cs | `ShareX.NativeMessagingHost`, Chrome and Firefox manifests |
-| AS-05 | Integration page: Steam | Not started | S |  |  |  |
-| AS-06 | Clipboard formats page | Not started | S |  |  |  |
-| AS-07 | Theme: accent color, spacing sliders, compact density, system theme | Not started | M |  | ShareX.Avalonia/Theming | AccentPalette, SpacingArea, CompactMode |
-| AS-08 | Edit quick task menu | Not started | S | TP-09 | Presentation/QuickTaskMenuEditor |  |
-| AS-09 | Personal folder editing | Not started | S |  |  |  |
-| AS-10 | Export, import and reset settings | Not started | M |  | SettingManager.cs |  |
-| AS-11 | Update check and Install dev build | Not started | M |  | ShareXUpdateManager.cs | Needs a release feed decision (team) |
+| ID | Task | Windows | Linux | macOS | Size | Needs | Issue | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| AS-01 | Pages General, Theme, Paths, Settings, Main window, Upload, History, Print, Proxy, Advanced and search | Done | Not checked | Not checked |  |  |  | Presentation/ApplicationSettings | General page pixel-compared |
+| AS-02 | Integration page: start with the system (startup shortcut) | Not started | Not started | Not started | S |  | [#28](https://github.com/ShareX/ShareX-Rust/issues/28) | StartupManager.cs | Per platform: Windows shortcut, Linux autostart `.desktop`, macOS login item |
+| AS-03 | Integration page: file manager and shell menu entries | Not started | Not started | Not started | M |  | [#29](https://github.com/ShareX/ShareX-Rust/issues/29) | IntegrationHelpers.cs | Per platform; needs a design for Linux file managers |
+| AS-04 | Integration page: browser extensions and the native messaging host | Not started | Not started | Not started | M |  | [#30](https://github.com/ShareX/ShareX-Rust/issues/30) | NativeMessageInput.cs | `ShareX.NativeMessagingHost`, Chrome and Firefox manifests |
+| AS-05 | Integration page: Steam | Not started | Not started | Not started | S |  | [#31](https://github.com/ShareX/ShareX-Rust/issues/31) |  |  |
+| AS-06 | Clipboard formats page | Not started | Not started | Not started | S |  | [#32](https://github.com/ShareX/ShareX-Rust/issues/32) |  |  |
+| AS-07 | Theme: accent color, spacing sliders, compact density, system theme | Not started | Not started | Not started | M |  | [#33](https://github.com/ShareX/ShareX-Rust/issues/33) | ShareX.Avalonia/Theming | AccentPalette, SpacingArea, CompactMode |
+| AS-08 | Edit quick task menu | Not started | Not started | Not started | S | TP-09 | [#34](https://github.com/ShareX/ShareX-Rust/issues/34) | Presentation/QuickTaskMenuEditor |  |
+| AS-09 | Personal folder editing | Not started | Not started | Not started | S |  | [#35](https://github.com/ShareX/ShareX-Rust/issues/35) |  |  |
+| AS-10 | Export, import and reset settings | Not started | Not started | Not started | M |  | [#36](https://github.com/ShareX/ShareX-Rust/issues/36) | SettingManager.cs |  |
+| AS-11 | Update check and Install dev build | Not started | Not started | Not started | M |  | [#37](https://github.com/ShareX/ShareX-Rust/issues/37) | ShareXUpdateManager.cs | Needs a release feed decision (team) |
 
 ### Task settings
 
 `Presentation/TaskSettings`, default and per hotkey, with Override sections and a page tree.
 
-| ID | Task | Status | Size | Needs | Legacy | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| TS-01 | Pages Task, Notifications, Image, Thumbnail, Capture, Region capture, File naming, Clipboard upload, Advanced | Done |  |  | Presentation/TaskSettings | Notifications pixel-compared |
-| TS-02 | Task page: destination menu and uploader accounts | Not started | M | UP-30 |  |  |
-| TS-03 | Image page: PNG, BMP, GIF and JPEG encoder options | Not started | S |  |  |  |
-| TS-04 | Capture page: preconfigured region | Not started | S |  |  |  |
-| TS-05 | Notifications: notification buttons, custom sounds | Not started | S | TR-05 |  |  |
-| TS-06 | File naming: time zone | Not started | S |  |  |  |
-| TS-07 | Effects page | Not started | M | image effects (Image Editor table) |  |  |
-| TS-08 | Screen recorder page | Not started | M | screen recording (Capture table) |  |  |
-| TS-09 | OCR page | Not started | S | TL-24 |  |  |
-| TS-10 | Uploader filters page | Not started | S | UP-23 |  |  |
-| TS-11 | Tools page | Not started | S |  |  |  |
-| TS-12 | Image editor page | Not started | S |  |  |  |
-| TS-13 | Mouse highlighter page | Not started | S | TL-15 |  |  |
-| TS-14 | Actions page | Not started | M | TP-12 |  |  |
-| TS-15 | Watch folders page | Not started | M | WF-01 |  |  |
+| ID | Task | Windows | Linux | macOS | Size | Needs | Issue | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| TS-01 | Pages Task, Notifications, Image, Thumbnail, Capture, Region capture, File naming, Clipboard upload, Advanced | Done | Not checked | Not checked |  |  |  | Presentation/TaskSettings | Notifications pixel-compared |
+| TS-02 | Task page: destination menu and uploader accounts | Not started | Not started | Not started | M | UP-30 | [#38](https://github.com/ShareX/ShareX-Rust/issues/38) |  |  |
+| TS-03 | Image page: PNG, BMP, GIF and JPEG encoder options | Not started | Not started | Not started | S |  | [#39](https://github.com/ShareX/ShareX-Rust/issues/39) |  |  |
+| TS-04 | Capture page: preconfigured region | Not started | Not started | Not started | S |  | [#40](https://github.com/ShareX/ShareX-Rust/issues/40) |  |  |
+| TS-05 | Notifications: notification buttons, custom sounds | Not started | Not started | Not started | S | TR-05 | [#41](https://github.com/ShareX/ShareX-Rust/issues/41) |  |  |
+| TS-06 | File naming: time zone | Not started | Not started | Not started | S |  | [#42](https://github.com/ShareX/ShareX-Rust/issues/42) |  |  |
+| TS-07 | Effects page | Not started | Not started | Not started | M | image effects (Image Editor table) | [#43](https://github.com/ShareX/ShareX-Rust/issues/43) |  |  |
+| TS-08 | Screen recorder page | Not started | Not started | Not started | M | screen recording (Capture table) | [#44](https://github.com/ShareX/ShareX-Rust/issues/44) |  |  |
+| TS-09 | OCR page | Not started | Not started | Not started | S | TL-24 | [#45](https://github.com/ShareX/ShareX-Rust/issues/45) |  |  |
+| TS-10 | Uploader filters page | Not started | Not started | Not started | S | UP-23 | [#46](https://github.com/ShareX/ShareX-Rust/issues/46) |  |  |
+| TS-11 | Tools page | Not started | Not started | Not started | S |  | [#47](https://github.com/ShareX/ShareX-Rust/issues/47) |  |  |
+| TS-12 | Image editor page | Not started | Not started | Not started | S |  | [#48](https://github.com/ShareX/ShareX-Rust/issues/48) |  |  |
+| TS-13 | Mouse highlighter page | Not started | Not started | Not started | S | TL-15 | [#49](https://github.com/ShareX/ShareX-Rust/issues/49) |  |  |
+| TS-14 | Actions page | Not started | Not started | Not started | M | TP-12 | [#50](https://github.com/ShareX/ShareX-Rust/issues/50) |  |  |
+| TS-15 | Watch folders page | Not started | Not started | Not started | M | WF-01 | [#51](https://github.com/ShareX/ShareX-Rust/issues/51) |  |  |
 
 ### History
 
 `ShareX.HistoryLib`, `legacy/ShareX/Presentation` history windows. Stored in the same `History.db`.
 
-| ID | Task | Status | Size | Needs | Legacy | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| HI-01 | History window: search, filters, favorites, columns, preview, context menu, remembered state | Done |  |  | ShareX.HistoryLib | Pixel-compared |
-| HI-02 | Image history window: thumbnail cards, batches, selection, settings | Done |  |  | ShareX.HistoryLib | Pixel-compared; opens the system viewer until TL-28 |
-| HI-03 | Stats window | Partial | S | UP-34 | ShareX.HistoryLib | Share button needs the image upload task |
-| HI-04 | Drag files out of the history list | Not started | S |  |  |  |
-| HI-05 | Previews of remote image URLs | Not started | S |  |  |  |
-| HI-06 | Video thumbnails in image history | Not started | M | screen recording (Capture table) |  |  |
-| HI-07 | History actions that need other features: upload, photo editor, trim, pin, analyze, image viewer | Not started | M | TL-*, PE-* |  | Wire each in as its feature lands |
+| ID | Task | Windows | Linux | macOS | Size | Needs | Issue | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| HI-01 | History window: search, filters, favorites, columns, preview, context menu, remembered state | Done | Not checked | Not checked |  |  |  | ShareX.HistoryLib | Pixel-compared |
+| HI-02 | Image history window: thumbnail cards, batches, selection, settings | Done | Not checked | Not checked |  |  |  | ShareX.HistoryLib | Pixel-compared; opens the system viewer until TL-28 |
+| HI-03 | Stats window | Partial | Not checked | Not checked | S | UP-34 | [#52](https://github.com/ShareX/ShareX-Rust/issues/52) | ShareX.HistoryLib | Share button needs the image upload task |
+| HI-04 | Drag files out of the history list | Not started | Not started | Not started | S |  | [#53](https://github.com/ShareX/ShareX-Rust/issues/53) |  |  |
+| HI-05 | Previews of remote image URLs | Not started | Not started | Not started | S |  | [#54](https://github.com/ShareX/ShareX-Rust/issues/54) |  |  |
+| HI-06 | Video thumbnails in image history | Not started | Not started | Not started | M | screen recording (Capture table) | [#55](https://github.com/ShareX/ShareX-Rust/issues/55) |  |  |
+| HI-07 | History actions that need other features: upload, photo editor, trim, pin, analyze, image viewer | Not started | Not started | Not started | M | TL-*, PE-* | [#56](https://github.com/ShareX/ShareX-Rust/issues/56) |  | Wire each in as its feature lands |
 
 ### Uploaders and destinations
 
 `ShareX.UploadersLib`. The service lists below are the destination enums in `legacy/ShareX.UploadersLib/Enums.cs`. Before porting a host, check it is still live.
 
-| ID | Task | Status | Size | Needs | Legacy | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| UP-01 | Config compatible with ShareX, HTTP engine with progress and cancel, error report | Done |  |  | UploadersConfig.cs |  |
-| UP-02 | Custom uploaders (`.sxcu`, all body types and syntax tokens) | Done |  |  | CustomUploader |  |
-| UP-03 | Destinations: Imgur (anonymous), Pomf, Uguu, Hastebin, Shared folder | Done |  |  |  |  |
-| UP-04 | URL shorteners: is.gd, v.gd, TinyURL, turl.ca, vurl, 2.gp, qr.net, YOURLS, Polr, Kutt, Zero Width, custom | Done |  |  | URLShorteners |  |
-| UP-05 | Custom uploader settings window | Done |  |  | Presentation/CustomUploaderSettings | Compared with the reference |
-| UP-06 | Upload jobs: file, folder, clipboard, URL shortening, command line files | Done |  |  | UploadManager.cs |  |
-| UP-07 | OAuth foundation: OAuth 1 and 2, browser sign-in with a local redirect, token storage (secrets stay out of the settings file, R008 §3.9) | Not started | L |  | OAuth | Unblocks UP-08 to UP-16 |
-| UP-08 | Imgur accounts | Not started | M | UP-07 | ImageUploaders/Imgur |  |
-| UP-09 | Dropbox | Not started | M | UP-07 | FileUploaders/Dropbox |  |
-| UP-10 | Google Drive | Not started | M | UP-07 | FileUploaders/GoogleDrive |  |
-| UP-11 | OneDrive | Not started | M | UP-07 | FileUploaders/OneDrive |  |
-| UP-12 | Box | Not started | M | UP-07 | FileUploaders/Box |  |
-| UP-13 | GitHub Gist | Not started | S | UP-07 | TextUploaders/GitHubGist |  |
-| UP-14 | bit.ly and Firebase Dynamic Links shorteners | Not started | S | UP-07 | URLShorteners |  |
-| UP-15 | YouTube | Not started | M | UP-07 | FileUploaders/YouTube |  |
-| UP-16 | Google Cloud Storage | Not started | M | UP-07 | FileUploaders/GoogleCloudStorage |  |
-| UP-17 | FTP, FTPS and SFTP | Not started | L |  | FileUploaders/FTP, SFTP | Pick a Rust SFTP crate (team, DEPENDENCIES.md) |
-| UP-18 | Amazon S3 and S3-compatible (also Lambda) | Not started | M |  | FileUploaders/AmazonS3 |  |
-| UP-19 | Azure Storage | Not started | M |  | FileUploaders/AzureStorage |  |
-| UP-20 | Backblaze B2 | Not started | M |  | FileUploaders/BackblazeB2 |  |
-| UP-21 | ownCloud, Seafile, Immich | Not started | M |  | FileUploaders | Three small WebDAV and REST clients |
-| UP-22 | Email (SMTP) uploader and email sharing | Not started | M |  | FileUploaders/Email |  |
-| UP-23 | Uploader filters | Not started | S |  | UploaderFilter.cs |  |
-| UP-24 | Other image hosts: ImageShack, Flickr, Photobucket, Chevereto, vgy.me | Not started | M | UP-07 (Flickr, Photobucket) | ImageUploaders | One row until each host is checked |
-| UP-25 | Other text hosts: Pastebin, Paste2, Slexy, Paste.ee, Upaste, OneTimeSecret, Pastie, PrivateBin | Not started | M |  | TextUploaders |  |
-| UP-26 | Other file hosts: Puush, Mega, MediaFire, SendSpace, ImgFish, Streamable, Sul, Lithiio, Transfersh, Plik, Pushbullet | Not started | M |  | FileUploaders |  |
-| UP-27 | URL sharing services (Facebook, Reddit, Pinterest, Tumblr, LinkedIn, VK, Google Lens, Bing and others) and custom sharing | Not started | S |  | SharingServices |  |
-| UP-28 | Drag and drop upload window | Not started | S |  | Presentation/DragDropUpload |  |
-| UP-29 | Upload text, Upload URL and Shorten URL dialogs, clipboard content viewer | Done |  |  | Presentation/ClipboardUpload, URLUpload, ShortenURL | Compared with the reference (same window sizes; text in text boxes and buttons differs until Inter is bundled). Clicking the clipboard image preview needs the image viewer (TL-28) |
-| UP-30 | Destination settings window (instances and routes, R008) | Not started | L | UP-07 | Presentation/ApplicationSettings | Design is R008; the C# app has per-uploader settings pages |
-| UP-31 | Input box and select prompts in custom uploaders (defaults used today) | Not started | S |  |  |  |
-| UP-32 | Proxy settings applied to uploads | Not started | S |  |  |  |
-| UP-33 | Download URL contents and the response window | Partial | S |  |  | Download and upload (URL upload, clipboard URLs with `ClipboardUploadURLContents`) works; the response window is missing |
-| UP-34 | Share button of the Stats window | Not started | S | TP-04 |  |  |
-| UP-35 | Syntax token menus in the Custom uploader settings text boxes | Not started | S |  |  |  |
+| ID | Task | Windows | Linux | macOS | Size | Needs | Issue | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| UP-01 | Config compatible with ShareX, HTTP engine with progress and cancel, error report | Done | Not checked | Not checked |  |  |  | UploadersConfig.cs |  |
+| UP-02 | Custom uploaders (`.sxcu`, all body types and syntax tokens) | Done | Not checked | Not checked |  |  |  | CustomUploader |  |
+| UP-03 | Destinations: Imgur (anonymous), Pomf, Uguu, Hastebin, Shared folder | Done | Not checked | Not checked |  |  |  |  |  |
+| UP-04 | URL shorteners: is.gd, v.gd, TinyURL, turl.ca, vurl, 2.gp, qr.net, YOURLS, Polr, Kutt, Zero Width, custom | Done | Not checked | Not checked |  |  |  | URLShorteners |  |
+| UP-05 | Custom uploader settings window | Done | Not checked | Not checked |  |  |  | Presentation/CustomUploaderSettings | Compared with the reference |
+| UP-06 | Upload jobs: file, folder, clipboard, URL shortening, command line files | Done | Not checked | Not checked |  |  |  | UploadManager.cs |  |
+| UP-07 | OAuth foundation: OAuth 1 and 2, browser sign-in with a local redirect, token storage (secrets stay out of the settings file, R008 §3.9) | Not started | Not started | Not started | L |  | [#57](https://github.com/ShareX/ShareX-Rust/issues/57) | OAuth | Unblocks UP-08 to UP-16 |
+| UP-08 | Imgur accounts | Not started | Not started | Not started | M | UP-07 | [#58](https://github.com/ShareX/ShareX-Rust/issues/58) | ImageUploaders/Imgur |  |
+| UP-09 | Dropbox | Not started | Not started | Not started | M | UP-07 | [#59](https://github.com/ShareX/ShareX-Rust/issues/59) | FileUploaders/Dropbox |  |
+| UP-10 | Google Drive | Not started | Not started | Not started | M | UP-07 | [#60](https://github.com/ShareX/ShareX-Rust/issues/60) | FileUploaders/GoogleDrive |  |
+| UP-11 | OneDrive | Not started | Not started | Not started | M | UP-07 | [#61](https://github.com/ShareX/ShareX-Rust/issues/61) | FileUploaders/OneDrive |  |
+| UP-12 | Box | Not started | Not started | Not started | M | UP-07 | [#62](https://github.com/ShareX/ShareX-Rust/issues/62) | FileUploaders/Box |  |
+| UP-13 | GitHub Gist | Not started | Not started | Not started | S | UP-07 | [#63](https://github.com/ShareX/ShareX-Rust/issues/63) | TextUploaders/GitHubGist |  |
+| UP-14 | bit.ly and Firebase Dynamic Links shorteners | Not started | Not started | Not started | S | UP-07 | [#64](https://github.com/ShareX/ShareX-Rust/issues/64) | URLShorteners |  |
+| UP-15 | YouTube | Not started | Not started | Not started | M | UP-07 | [#65](https://github.com/ShareX/ShareX-Rust/issues/65) | FileUploaders/YouTube |  |
+| UP-16 | Google Cloud Storage | Not started | Not started | Not started | M | UP-07 | [#66](https://github.com/ShareX/ShareX-Rust/issues/66) | FileUploaders/GoogleCloudStorage |  |
+| UP-17 | FTP, FTPS and SFTP | Not started | Not started | Not started | L |  | [#67](https://github.com/ShareX/ShareX-Rust/issues/67) | FileUploaders/FTP, SFTP | Pick a Rust SFTP crate (team, DEPENDENCIES.md) |
+| UP-18 | Amazon S3 and S3-compatible (also Lambda) | Not started | Not started | Not started | M |  | [#68](https://github.com/ShareX/ShareX-Rust/issues/68) | FileUploaders/AmazonS3 |  |
+| UP-19 | Azure Storage | Not started | Not started | Not started | M |  | [#69](https://github.com/ShareX/ShareX-Rust/issues/69) | FileUploaders/AzureStorage |  |
+| UP-20 | Backblaze B2 | Not started | Not started | Not started | M |  | [#70](https://github.com/ShareX/ShareX-Rust/issues/70) | FileUploaders/BackblazeB2 |  |
+| UP-21 | ownCloud, Seafile, Immich | Not started | Not started | Not started | M |  | [#71](https://github.com/ShareX/ShareX-Rust/issues/71) | FileUploaders | Three small WebDAV and REST clients |
+| UP-22 | Email (SMTP) uploader and email sharing | Not started | Not started | Not started | M |  | [#72](https://github.com/ShareX/ShareX-Rust/issues/72) | FileUploaders/Email |  |
+| UP-23 | Uploader filters | Not started | Not started | Not started | S |  | [#73](https://github.com/ShareX/ShareX-Rust/issues/73) | UploaderFilter.cs |  |
+| UP-24 | Other image hosts: ImageShack, Flickr, Photobucket, Chevereto, vgy.me | Not started | Not started | Not started | M | UP-07 (Flickr, Photobucket) | [#74](https://github.com/ShareX/ShareX-Rust/issues/74) | ImageUploaders | One row until each host is checked |
+| UP-25 | Other text hosts: Pastebin, Paste2, Slexy, Paste.ee, Upaste, OneTimeSecret, Pastie, PrivateBin | Not started | Not started | Not started | M |  | [#75](https://github.com/ShareX/ShareX-Rust/issues/75) | TextUploaders |  |
+| UP-26 | Other file hosts: Puush, Mega, MediaFire, SendSpace, ImgFish, Streamable, Sul, Lithiio, Transfersh, Plik, Pushbullet | Not started | Not started | Not started | M |  | [#76](https://github.com/ShareX/ShareX-Rust/issues/76) | FileUploaders |  |
+| UP-27 | URL sharing services (Facebook, Reddit, Pinterest, Tumblr, LinkedIn, VK, Google Lens, Bing and others) and custom sharing | Not started | Not started | Not started | S |  | [#77](https://github.com/ShareX/ShareX-Rust/issues/77) | SharingServices |  |
+| UP-28 | Drag and drop upload window | Not started | Not started | Not started | S |  | [#78](https://github.com/ShareX/ShareX-Rust/issues/78) | Presentation/DragDropUpload |  |
+| UP-29 | Upload text, Upload URL and Shorten URL dialogs, clipboard content viewer | Done | Not checked | Not checked |  |  | [#79](https://github.com/ShareX/ShareX-Rust/issues/79) | Presentation/ClipboardUpload, URLUpload, ShortenURL | Compared with the reference (same window sizes). Clicking the clipboard image preview needs the image viewer (TL-28) |
+| UP-30 | Destination settings window (instances and routes, R008) | Not started | Not started | Not started | L | UP-07 | [#80](https://github.com/ShareX/ShareX-Rust/issues/80) | Presentation/ApplicationSettings | Design is R008; the C# app has per-uploader settings pages |
+| UP-31 | Input box and select prompts in custom uploaders (defaults used today) | Not started | Not started | Not started | S |  | [#81](https://github.com/ShareX/ShareX-Rust/issues/81) |  |  |
+| UP-32 | Proxy settings applied to uploads | Not started | Not started | Not started | S |  | [#82](https://github.com/ShareX/ShareX-Rust/issues/82) |  |  |
+| UP-33 | Download URL contents and the response window | Partial | Not checked | Not checked | S |  | [#83](https://github.com/ShareX/ShareX-Rust/issues/83) |  | Download and upload (URL upload, clipboard URLs with `ClipboardUploadURLContents`) works; the response window is missing |
+| UP-34 | Share button of the Stats window | Not started | Not started | Not started | S | TP-04 | [#84](https://github.com/ShareX/ShareX-Rust/issues/84) |  |  |
+| UP-35 | Syntax token menus in the Custom uploader settings text boxes | Not started | Not started | Not started | S |  | [#85](https://github.com/ShareX/ShareX-Rust/issues/85) |  |  |
 
 ### Tools
 
 `legacy/ShareX.Tools/Tools`. One tool per row. "overlay" means it draws on the screen like Region Capture, so it uses the capture surface per platform (R005). The Linux side of each overlay tool follows the overlay backends in [PLATFORMS.md](PLATFORMS.md). FFmpeg tools wait for the recording decision (screen recording (Capture table)).
 
-| ID | Task | Status | Size | Needs | Legacy | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| TL-01 | Color picker | Not started | M | overlay | Tools |  |
-| TL-02 | Screen color picker | Not started | M | overlay | ShareX.Avalonia/Windows |  |
-| TL-03 | Ruler | Not started | M | overlay | Tools/Ruler |  |
-| TL-04 | Classic ruler | Not started | S | overlay | Tools/ClassicRuler |  |
-| TL-05 | Mouse highlighter | Not started | M | overlay | Tools/MouseHighlighter |  |
-| TL-06 | Inspect window | Not started | S | window list | Tools/InspectWindow |  |
-| TL-07 | Borderless window | Not started | S | window list | Tools/BorderlessWindow |  |
-| TL-08 | Pin to screen | Not started | M | overlay | Tools/PinToScreen |  |
-| TL-09 | Image beautifier | Not started | M | image effects (Image Editor table) | Tools |  |
-| TL-10 | Image combiner | Not started | M |  | Tools/ImageCombiner |  |
-| TL-11 | Image splitter | Not started | S |  | Tools/ImageSplitter |  |
-| TL-12 | Image resizer | Not started | S |  | Tools/ImageResizer |  |
-| TL-13 | Image converter | Not started | S |  | Tools/ImageConverter |  |
-| TL-14 | Image thumbnailer | Not started | S |  | Tools/ImageThumbnailer |  |
-| TL-15 | Image comparer | Not started | M |  | Tools/ImageComparer |  |
-| TL-16 | Image watermark | Not started | S |  | Tools/ImageWatermark |  |
-| TL-17 | Icon converter | Not started | S |  | Tools/IconConverter |  |
-| TL-18 | Background remover | Not started | L | ONNX runner | Tools/BackgroundRemover |  |
-| TL-19 | Image effects window | Not started | M | image effects (Image Editor table) | Tools |  |
-| TL-20 | QR code (generate and scan) | Not started | M |  | Tools/QRCode |  |
-| TL-21 | Hash checker | Not started | S |  | Tools/HashChecker |  |
-| TL-22 | Metadata viewer | Not started | S |  | Tools/Metadata |  |
-| TL-23 | Analyze image | Not started | S |  | Tools/AnalyzeImage |  |
-| TL-24 | OCR (PaddleOCR through ONNX, R003 §11.1 item 12) | Not started | L | ONNX runner | Tools/OCR |  |
-| TL-25 | Directory indexer | Not started | M |  | Tools/DirectoryIndexer |  |
-| TL-26 | Clipboard viewer | Not started | S |  | Tools/ClipboardViewer |  |
-| TL-27 | Monitor test | Not started | S |  | Tools/MonitorTest |  |
-| TL-28 | Image viewer | Not started | M |  | Tools |  |
-| TL-29 | Network monitor | Not started | S |  | Tools/NetworkMonitor |  |
-| TL-30 | Remote storage browser | Not started | M | UP-09 and others | Tools/RemoteStorageBrowser |  |
-| TL-31 | Animated GIF maker | Not started | M | FFmpeg | Tools/AnimatedGifMaker |  |
-| TL-32 | Animated GIF trimmer | Not started | M | FFmpeg | Tools/AnimatedGifTrimmer |  |
-| TL-33 | Video converter | Not started | L | FFmpeg | Tools/VideoConverter |  |
-| TL-34 | Video player | Not started | L | FFmpeg | Tools/VideoPlayer |  |
-| TL-35 | Video thumbnailer and video trimmer | Not started | M | FFmpeg | Tools/VideoThumbnailer, VideoTrimmer |  |
+| ID | Task | Windows | Linux | macOS | Size | Needs | Issue | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| TL-01 | Color picker | Not started | Not started | Not started | M | overlay | [#86](https://github.com/ShareX/ShareX-Rust/issues/86) | Tools |  |
+| TL-02 | Screen color picker | Not started | Not started | Not started | M | overlay | [#87](https://github.com/ShareX/ShareX-Rust/issues/87) | ShareX.Avalonia/Windows |  |
+| TL-03 | Ruler | Not started | Not started | Not started | M | overlay | [#88](https://github.com/ShareX/ShareX-Rust/issues/88) | Tools/Ruler |  |
+| TL-04 | Classic ruler | Not started | Not started | Not started | S | overlay | [#89](https://github.com/ShareX/ShareX-Rust/issues/89) | Tools/ClassicRuler |  |
+| TL-05 | Mouse highlighter | Not started | Not started | Not started | M | overlay | [#90](https://github.com/ShareX/ShareX-Rust/issues/90) | Tools/MouseHighlighter |  |
+| TL-06 | Inspect window | Not started | Not started | Not started | S | window list | [#91](https://github.com/ShareX/ShareX-Rust/issues/91) | Tools/InspectWindow |  |
+| TL-07 | Borderless window | Not started | Not started | Not started | S | window list | [#92](https://github.com/ShareX/ShareX-Rust/issues/92) | Tools/BorderlessWindow |  |
+| TL-08 | Pin to screen | Not started | Not started | Not started | M | overlay | [#93](https://github.com/ShareX/ShareX-Rust/issues/93) | Tools/PinToScreen |  |
+| TL-09 | Image beautifier | Not started | Not started | Not started | M | image effects (Image Editor table) | [#94](https://github.com/ShareX/ShareX-Rust/issues/94) | Tools |  |
+| TL-10 | Image combiner | Not started | Not started | Not started | M |  | [#95](https://github.com/ShareX/ShareX-Rust/issues/95) | Tools/ImageCombiner |  |
+| TL-11 | Image splitter | Not started | Not started | Not started | S |  | [#96](https://github.com/ShareX/ShareX-Rust/issues/96) | Tools/ImageSplitter |  |
+| TL-12 | Image resizer | Not started | Not started | Not started | S |  | [#97](https://github.com/ShareX/ShareX-Rust/issues/97) | Tools/ImageResizer |  |
+| TL-13 | Image converter | Not started | Not started | Not started | S |  | [#98](https://github.com/ShareX/ShareX-Rust/issues/98) | Tools/ImageConverter |  |
+| TL-14 | Image thumbnailer | Not started | Not started | Not started | S |  | [#99](https://github.com/ShareX/ShareX-Rust/issues/99) | Tools/ImageThumbnailer |  |
+| TL-15 | Image comparer | Not started | Not started | Not started | M |  | [#100](https://github.com/ShareX/ShareX-Rust/issues/100) | Tools/ImageComparer |  |
+| TL-16 | Image watermark | Not started | Not started | Not started | S |  | [#101](https://github.com/ShareX/ShareX-Rust/issues/101) | Tools/ImageWatermark |  |
+| TL-17 | Icon converter | Not started | Not started | Not started | S |  | [#102](https://github.com/ShareX/ShareX-Rust/issues/102) | Tools/IconConverter |  |
+| TL-18 | Background remover | Not started | Not started | Not started | L | ONNX runner | [#103](https://github.com/ShareX/ShareX-Rust/issues/103) | Tools/BackgroundRemover |  |
+| TL-19 | Image effects window | Not started | Not started | Not started | M | image effects (Image Editor table) | [#104](https://github.com/ShareX/ShareX-Rust/issues/104) | Tools |  |
+| TL-20 | QR code (generate and scan) | Not started | Not started | Not started | M |  | [#105](https://github.com/ShareX/ShareX-Rust/issues/105) | Tools/QRCode |  |
+| TL-21 | Hash checker | Not started | Not started | Not started | S |  | [#106](https://github.com/ShareX/ShareX-Rust/issues/106) | Tools/HashChecker |  |
+| TL-22 | Metadata viewer | Not started | Not started | Not started | S |  | [#107](https://github.com/ShareX/ShareX-Rust/issues/107) | Tools/Metadata |  |
+| TL-23 | Analyze image | Not started | Not started | Not started | S |  | [#108](https://github.com/ShareX/ShareX-Rust/issues/108) | Tools/AnalyzeImage |  |
+| TL-24 | OCR (PaddleOCR through ONNX, R003 §11.1 item 12) | Not started | Not started | Not started | L | ONNX runner | [#109](https://github.com/ShareX/ShareX-Rust/issues/109) | Tools/OCR |  |
+| TL-25 | Directory indexer | Not started | Not started | Not started | M |  | [#110](https://github.com/ShareX/ShareX-Rust/issues/110) | Tools/DirectoryIndexer |  |
+| TL-26 | Clipboard viewer | Not started | Not started | Not started | S |  | [#111](https://github.com/ShareX/ShareX-Rust/issues/111) | Tools/ClipboardViewer |  |
+| TL-27 | Monitor test | Not started | Not started | Not started | S |  | [#112](https://github.com/ShareX/ShareX-Rust/issues/112) | Tools/MonitorTest |  |
+| TL-28 | Image viewer | Not started | Not started | Not started | M |  | [#113](https://github.com/ShareX/ShareX-Rust/issues/113) | Tools |  |
+| TL-29 | Network monitor | Not started | Not started | Not started | S |  | [#114](https://github.com/ShareX/ShareX-Rust/issues/114) | Tools/NetworkMonitor |  |
+| TL-30 | Remote storage browser | Not started | Not started | Not started | M | UP-09 and others | [#115](https://github.com/ShareX/ShareX-Rust/issues/115) | Tools/RemoteStorageBrowser |  |
+| TL-31 | Animated GIF maker | Not started | Not started | Not started | M | FFmpeg | [#116](https://github.com/ShareX/ShareX-Rust/issues/116) | Tools/AnimatedGifMaker |  |
+| TL-32 | Animated GIF trimmer | Not started | Not started | Not started | M | FFmpeg | [#117](https://github.com/ShareX/ShareX-Rust/issues/117) | Tools/AnimatedGifTrimmer |  |
+| TL-33 | Video converter | Not started | Not started | Not started | L | FFmpeg | [#118](https://github.com/ShareX/ShareX-Rust/issues/118) | Tools/VideoConverter |  |
+| TL-34 | Video player | Not started | Not started | Not started | L | FFmpeg | [#119](https://github.com/ShareX/ShareX-Rust/issues/119) | Tools/VideoPlayer |  |
+| TL-35 | Video thumbnailer and video trimmer | Not started | Not started | Not started | M | FFmpeg | [#120](https://github.com/ShareX/ShareX-Rust/issues/120) | Tools/VideoThumbnailer, VideoTrimmer |  |
 
 ### Photo editor and pixel editor
 
 `legacy/ShareX.PhotoEditor`, `legacy/ShareX.PixelEditor`; design in planning R007 (document model split into `sharex-doc`). Each needs a task list of its own once R007 is Accepted.
 
-| ID | Task | Status | Size | Needs | Legacy | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| PE-01 | Photo editor: document model, layers, undo | Not started | XL | R007 | ShareX.PhotoEditor/Core | Split further before starting |
-| PE-02 | Photo editor: window, layers panel, tool options | Not started | XL | PE-01 | ShareX.PhotoEditor/UI |  |
-| PE-03 | Photo editor: tools and imaging | Not started | XL | PE-01 | ShareX.PhotoEditor/Tools, Imaging |  |
-| PE-04 | Pixel editor: document model, palette, animation frames | Not started | XL | R007 | ShareX.PixelEditor/Core | Split further before starting |
-| PE-05 | Pixel editor: window and tools | Not started | XL | PE-04 | ShareX.PixelEditor/UI, Tools |  |
+| ID | Task | Windows | Linux | macOS | Size | Needs | Issue | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| PE-01 | Photo editor: document model, layers, undo | Not started | Not started | Not started | XL | R007 | [#121](https://github.com/ShareX/ShareX-Rust/issues/121) | ShareX.PhotoEditor/Core | Split further before starting |
+| PE-02 | Photo editor: window, layers panel, tool options | Not started | Not started | Not started | XL | PE-01 | [#122](https://github.com/ShareX/ShareX-Rust/issues/122) | ShareX.PhotoEditor/UI |  |
+| PE-03 | Photo editor: tools and imaging | Not started | Not started | Not started | XL | PE-01 | [#123](https://github.com/ShareX/ShareX-Rust/issues/123) | ShareX.PhotoEditor/Tools, Imaging |  |
+| PE-04 | Pixel editor: document model, palette, animation frames | Not started | Not started | Not started | XL | R007 | [#124](https://github.com/ShareX/ShareX-Rust/issues/124) | ShareX.PixelEditor/Core | Split further before starting |
+| PE-05 | Pixel editor: window and tools | Not started | Not started | Not started | XL | PE-04 | [#125](https://github.com/ShareX/ShareX-Rust/issues/125) | ShareX.PixelEditor/UI, Tools |  |
 
 ### Watch folders, command line, single instance
 
-| ID | Task | Status | Size | Needs | Legacy | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| WF-01 | Watch folders (settings, per-folder task, filters) | Not started | M | TP-04 | WatchFolderManager.cs |  |
-| WF-02 | Command line: `-portable`, `-sandbox`, `-silent`, job arguments, `-ImageEditor [file]` | Done |  |  | ShareXCLIManager.cs |  |
-| WF-03 | Command line: upload and other commands of `ShareXCLIManager` | Not started | S |  | ShareXCLIManager.cs | Check what the legacy CLI accepts beyond jobs |
-| WF-04 | Single instance | Not started | M | HK-05 | Program.cs | Same as HK-05 |
+| ID | Task | Windows | Linux | macOS | Size | Needs | Issue | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| WF-01 | Watch folders (settings, per-folder task, filters) | Not started | Not started | Not started | M | TP-04 | [#126](https://github.com/ShareX/ShareX-Rust/issues/126) | WatchFolderManager.cs |  |
+| WF-02 | Command line: `-portable`, `-sandbox`, `-silent`, job arguments, `-ImageEditor [file]` | Done | Not checked | Not checked |  |  |  | ShareXCLIManager.cs |  |
+| WF-03 | Command line: upload and other commands of `ShareXCLIManager` | Not started | Not started | Not started | S |  | [#127](https://github.com/ShareX/ShareX-Rust/issues/127) | ShareXCLIManager.cs | Check what the legacy CLI accepts beyond jobs |
+| WF-04 | Single instance | Not started | Not started | Not started | M | HK-05 | [#128](https://github.com/ShareX/ShareX-Rust/issues/128) | Program.cs | Same as HK-05 |
 
 ### Smaller windows and first run
 
 `legacy/ShareX/Presentation`.
 
-| ID | Task | Status | Size | Needs | Legacy | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| SW-01 | About window | Not started | S |  | Presentation/About |  |
-| SW-02 | Debug log window | Not started | S |  | Presentation/DebugLog |  |
-| SW-03 | Display diagnostics | Not started | S | sharex-session | Presentation/DisplayDiagnostics | Can show `sharex --diagnose` output on Linux |
-| SW-04 | Start screen and icon pack prompt (first run) | Not started | S |  | Presentation/StartScreen, IconPackPrompt |  |
-| SW-05 | Easter eggs | Not started | S |  | EasterEggs |  |
-| SW-06 | Donate, Follow ShareX and Discord links | Done |  |  | Presentation/MainWindow | In the navigation panel |
+| ID | Task | Windows | Linux | macOS | Size | Needs | Issue | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| SW-01 | About window | Not started | Not started | Not started | S |  | [#129](https://github.com/ShareX/ShareX-Rust/issues/129) | Presentation/About |  |
+| SW-02 | Debug log window | Not started | Not started | Not started | S |  | [#130](https://github.com/ShareX/ShareX-Rust/issues/130) | Presentation/DebugLog |  |
+| SW-03 | Display diagnostics | Not started | Not started | Not started | S | sharex-session | [#131](https://github.com/ShareX/ShareX-Rust/issues/131) | Presentation/DisplayDiagnostics | Can show `sharex --diagnose` output on Linux |
+| SW-04 | Start screen and icon pack prompt (first run) | Not started | Not started | Not started | S |  | [#132](https://github.com/ShareX/ShareX-Rust/issues/132) | Presentation/StartScreen, IconPackPrompt |  |
+| SW-05 | Easter eggs | Not started | Not started | Not started | S |  | [#133](https://github.com/ShareX/ShareX-Rust/issues/133) | EasterEggs |  |
+| SW-06 | Donate, Follow ShareX and Discord links | Done | Not checked | Not checked |  |  |  | Presentation/MainWindow | In the navigation panel |
 
 ### Localization, themes and settings files
 
-| ID | Task | Status | Size | Needs | Legacy | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| LO-01 | All eleven RESX catalogs compiled in, language setting applies to every ported window | Done |  |  | Localization |  |
-| TH-01 | Dark and light themes, Modern and Legacy icon packs, switch from the title bar and Application settings | Done |  |  | ShareX.Avalonia/Theming |  |
-| SC-01 | `ApplicationConfig.json`, `HotkeysConfig.json`, `UploadersConfig.json`, `ImageEditorOptions` read and written compatibly | Done |  |  | SettingManager.cs | A real ShareX config round-trips unchanged |
-| SC-02 | Migrate ShareX settings to destination instances and routes, with a report | Not started | M | UP-30 |  | R008 §3.7 |
+| ID | Task | Windows | Linux | macOS | Size | Needs | Issue | Legacy | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| LO-01 | All eleven RESX catalogs compiled in, language setting applies to every ported window | Done | Not checked | Not checked |  |  |  | Localization |  |
+| TH-01 | Dark and light themes, Modern and Legacy icon packs, switch from the title bar and Application settings | Done | Not checked | Not checked |  |  |  | ShareX.Avalonia/Theming |  |
+| SC-01 | `ApplicationConfig.json`, `HotkeysConfig.json`, `UploadersConfig.json`, `ImageEditorOptions` read and written compatibly | Done | Not checked | Not checked |  |  |  | SettingManager.cs | A real ShareX config round-trips unchanged |
+| SC-02 | Migrate ShareX settings to destination instances and routes, with a report | Not started | Not started | Not started | M | UP-30 | [#134](https://github.com/ShareX/ShareX-Rust/issues/134) |  | R008 §3.7 |
 

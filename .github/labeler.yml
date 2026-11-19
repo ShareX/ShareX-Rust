@@ -1,0 +1,35 @@
+# Labels for pull requests, from the files they change (workflow: labels.yml).
+# Linux backend code lives in src/sys/linux/ (R003 §6 rule 4); recorded desktops are crates/sharex-session/tests/profiles/.
+session:wayland:
+  - changed-files:
+      - any-glob-to-any-file: ["crates/*/src/sys/linux/wayland/**"]
+session:x11:
+  - changed-files:
+      - any-glob-to-any-file: ["crates/*/src/sys/linux/x11/**"]
+portal:
+  - changed-files:
+      - any-glob-to-any-file: ["**/portal.rs", "**/global_shortcuts.rs"]
+compositor:kde:
+  - changed-files:
+      - any-glob-to-any-file: ["**/kwin.rs", "**/profiles/kde*"]
+compositor:gnome:
+  - changed-files:
+      - any-glob-to-any-file: ["**/profiles/gnome*"]
+compositor:wlroots:
+  - changed-files:
+      - any-glob-to-any-file: ["**/wlr_screencopy.rs", "**/layer_shell*", "**/wlr_*.rs"]
+compositor:sway:
+  - changed-files:
+      - any-glob-to-any-file: ["**/profiles/sway*"]
+compositor:hyprland:
+  - changed-files:
+      - any-glob-to-any-file: ["**/profiles/hyprland*"]
+compositor:niri:
+  - changed-files:
+      - any-glob-to-any-file: ["**/profiles/niri*"]
+compositor:cosmic:
+  - changed-files:
+      - any-glob-to-any-file: ["**/profiles/cosmic*"]
+sandbox:flatpak:
+  - changed-files:
+      - any-glob-to-any-file: ["packaging/linux/flatpak/**", "**/profiles/*flatpak*"]

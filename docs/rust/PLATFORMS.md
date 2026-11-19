@@ -29,6 +29,8 @@ One Linux binary has to work on X11 and on every Wayland compositor (planning re
 - Platform crates keep their OS code under `src/sys/`: `windows/`, `macos/`, `linux/x11/<rung>.rs` and `linux/wayland/<protocol>.rs`, one file per rung of the ladder. A module is named after a protocol or an interface, never after a distribution. A compositor gets a module only for an interface nobody else has (KWin's `ScreenShot2`). `sharex-capture` has this layout; `sharex-region`, the tray and the hotkeys still use `cfg` inline and move as their Linux backends are written.
 - `sharex --diagnose` prints the profile and the plan. `sharex --diagnose --export-profile` prints the recorded environment as JSON: save it as a new file in `crates/sharex-session/tests/profiles/`, add what the plan must be under `expect`, and CI replays it. Add one for every desktop you test on.
 
+Labels: Linux work is tracked by `compositor:*`, `session:*`, `distro:*`, `sandbox:*` and `portal` labels (see AGENTS.md §5). Report a problem with the Linux desktop report issue form: it asks for `sharex --diagnose` and labels the issue from it.
+
 Status: detection and planning are implemented and tested. The native Wayland capture, layer-shell overlay, GlobalShortcuts and trigger-client backends are not written yet; the plan lists them, and everything still goes through xcap and GPUI windows. Wayland globals are not probed yet, so the plan keeps every rung until they are.
 
 ## Known limitations to resolve
