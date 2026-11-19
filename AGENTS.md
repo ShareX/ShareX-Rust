@@ -91,8 +91,9 @@ tie, and speed (P1) comes first (R001 §8 question 1 is still open).
 
 ## 4. A pull request is done when
 
-- `rust.yml` is green on all three systems. If you cannot run a system yourself, say so, and rely on CI plus
-  `cargo check --target x86_64-pc-windows-msvc` (installed on Linux here).
+- `rust.yml` is green on Linux and Windows. macOS runs only after the merge, on the push to `rust` (it costs the most),
+  so check that run after merging and fix `rust` first if it is red. If you cannot run a system yourself, say so, and
+  rely on CI plus `cargo check --target x86_64-pc-windows-msvc` (installed on Linux here).
 - Tests cover the behaviour. Pure logic is tested without a window.
 - UI work was compared with the C# app at the same size and scaling (`docs/rust/DEVELOPMENT.md`, `imgdiff`), and the
   result is in the PR.
