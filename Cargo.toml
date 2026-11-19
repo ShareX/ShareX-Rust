@@ -55,6 +55,16 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
+# CI builds and tests with nothing optimised and no debug info. Compiling every dependency at opt-level 3 (above, for
+# GPUI's speed when running locally) is what made cold CI runs take 35 to 43 minutes. Use: cargo test --profile ci.
+[profile.ci]
+inherits = "dev"
+opt-level = 0
+debug = false
+
+[profile.ci.package."*"]
+opt-level = 0
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

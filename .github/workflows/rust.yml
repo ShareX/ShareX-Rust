@@ -16,10 +16,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  # No debug info in CI. With dependencies optimised (Cargo.toml, profile.dev.package) a full debug build is about 22 GB
-  # (measured locally), and the Linux runner has about 14 GB free: rust-lld died with a bus error while linking tests.
-  CARGO_PROFILE_DEV_DEBUG: 0
-  CARGO_PROFILE_TEST_DEBUG: 0
+  # CI uses the `ci` profile (Cargo.toml): nothing optimised, no debug info. The dev profile optimises every dependency,
+  # which made cold runs take 35 to 43 minutes and a debug build about 22 GB (measured), more than the Linux runner has
+  # free (rust-lld died with a bus error while linking tests).
 
 jobs:
   build:
@@ -32,26 +31,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Free disk space (Linux)
-        if: runner.os == 'Linux'
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             gcc g++ clang libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev \
             libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libgbm-dev libegl-dev \
             libssl-dev libzstd-dev libasound2-dev libvulkan1
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # Only pushes to rust save the cache; pull requests restore it. A new prefix starts a cache for the ci profile.
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-ci
+          save-if: ${{ github.ref == 'refs/heads/rust' }}
 
       # `cargo test` builds every crate, binaries and examples included, so a separate build step only doubles the disk use.
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --profile ci
 
       - name: Disk left
         if: always() && runner.os != 'Windows'
