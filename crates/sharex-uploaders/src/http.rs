@@ -37,7 +37,8 @@ pub type ProgressFn = Arc<dyn Fn(Progress) + Send + Sync>;
 pub struct Job {
     pub progress: Option<ProgressFn>,
     pub cancel: Arc<AtomicBool>,
-    pub proxy: Option<String>,
+    /// The proxy the job's requests go through (`ProxyInfo`), decided per request.
+    pub proxy: Option<ProxySettings>,
 }
 
 impl Default for Job {
@@ -205,37 +206,229 @@ impl Method {
     }
 }
 
-/// `ProxyInfo.GetWebProxy` as the proxy URL a job sends through, from the proxy settings
-/// (`ProxySettings.*` in `ApplicationConfig`, the strings `ProxyMethod` is serialized to). Manual
-/// needs a host and a port (`IsValidProxy`); automatic takes [`system_proxy`]; the none method and
-/// invalid settings give `None`, and the request goes direct.
-pub fn proxy_from_settings(method: &str, host: &str, port: i64, username: &str, password: &str) -> Option<String> {
-    match method {
-        "Manual" => {
-            if host.is_empty() || !(1..=65535).contains(&port) {
-                return None;
-            }
-            // The credentials go into the URL as ureq reads it (`WebProxy`'s `NetworkCredential`):
-            // `user:@` still authenticates when only a username is set, both empty means none.
-            let credentials = if username.is_empty() && password.is_empty() {
-                String::new()
-            } else {
-                format!("{username}:{password}@")
-            };
-            Some(format!("http://{credentials}{host}:{port}"))
+/// `ProxyInfo` (`ProxySettings.*` in `ApplicationConfig`): the settings a job resolves its proxy
+/// from, request by request. `method` is `ProxyMethod` as it is serialized: "None", "Manual" or
+/// "Automatic".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProxySettings {
+    pub method: String,
+    pub host: String,
+    pub port: i64,
+    pub username: String,
+    pub password: String,
+}
+
+impl ProxySettings {
+    /// `ProxyInfo.GetWebProxy` for one request URL: the proxy it goes through, or `None` to go
+    /// direct. Manual needs a host and a port (`IsValidProxy`); automatic takes the proxy the
+    /// environment names for the target's scheme and applies the settings' credentials to it; the
+    /// none method goes direct. `WebProxy`'s `BypassOnLocal` covers local targets first, whatever
+    /// the method.
+    pub fn url_for(&self, target: &str) -> Option<String> {
+        if bypass_on_local(url_host(target)) {
+            return None;
         }
-        "Automatic" => system_proxy(),
-        _ => None,
+        match self.method.as_str() {
+            "None" => None,
+            "Automatic" => self.automatic_from(system_env_proxy(is_https(target)).as_deref(), target),
+            // A missing method is the legacy default: `ProxyInfo()` starts as Manual, and the
+            // settings window shows Manual for anything it does not recognize.
+            _ => self.manual_url(),
+        }
+    }
+
+    /// `IsValidProxy` and `WebProxy("host:port", credentials)`: manual needs both a host and a
+    /// port, and an IPv6 host is bracketed as a proxy URL writes it. A username without a password
+    /// still authenticates (`NetworkCredential`).
+    fn manual_url(&self) -> Option<String> {
+        if self.host.is_empty() || !(1..=65535).contains(&self.port) {
+            return None;
+        }
+        let credentials = if self.username.is_empty() && self.password.is_empty() {
+            None
+        } else {
+            Some((self.username.as_str(), self.password.as_str()))
+        };
+        Some(build_proxy_url("http", credentials, &self.host, Some(self.port as u16)))
+    }
+
+    /// The automatic method (`GetDefaultWebProxy` then `GetWebProxy`): legacy takes the system
+    /// proxy's host and port and applies the settings' Username and Password to them, so the same
+    /// happens to the proxy the environment names. The environment's own credentials are kept when
+    /// the settings have none, percent-decoded as a URL writes them.
+    fn automatic_from(&self, from_env: Option<&str>, target: &str) -> Option<String> {
+        let from_env = from_env?;
+        if no_proxy_bypasses(url_host(target)) {
+            return None;
+        }
+        let Some((scheme, host, port, credentials)) = parse_proxy_url(from_env) else {
+            log::warn!("upload proxy ignored: the environment's proxy URL is malformed, uploading direct");
+            return None;
+        };
+        let scheme = scheme.as_deref().unwrap_or("http");
+        let credentials = if !self.username.is_empty() || !self.password.is_empty() {
+            Some((self.username.as_str(), self.password.as_str()))
+        } else {
+            credentials.as_ref().map(|(u, p)| (u.as_str(), p.as_str()))
+        };
+        Some(build_proxy_url(scheme, credentials, &host, port))
     }
 }
 
-/// The automatic proxy method (`ProxyInfo.GetDefaultWebProxy`): the first proxy address the
-/// environment names. Reading the desktop's proxy configuration is not portable, so, like ureq
-/// itself, this is `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY`, in either case.
-pub fn system_proxy() -> Option<String> {
-    ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]
-        .into_iter()
-        .find_map(|v| std::env::var(v).ok().filter(|p| !p.is_empty()))
+/// The automatic method's system proxy (`ProxyInfo.GetDefaultWebProxy`): the proxy the environment
+/// names for the target's scheme — `HTTPS_PROXY` or `HTTP_PROXY` first, then `ALL_PROXY`, either
+/// case. The Windows and macOS system proxy settings are deliberately not read: that is a recorded
+/// gap (GitHub issue #136), and the environment is the system source for now.
+fn system_env_proxy(https: bool) -> Option<String> {
+    env_proxy_names(https).into_iter().find_map(|name| std::env::var(name).ok().filter(|p| !p.is_empty()))
+}
+
+fn env_proxy_names(https: bool) -> [&'static str; 4] {
+    if https {
+        ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+    } else {
+        ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
+    }
+}
+
+/// `NO_PROXY`/`no_proxy`: whether the list sends the target direct.
+fn no_proxy_bypasses(host: &str) -> bool {
+    let list = ["NO_PROXY", "no_proxy"].into_iter().find_map(|name| std::env::var(name).ok());
+    no_proxy_list_bypasses(list.as_deref().unwrap_or(""), host)
+}
+
+/// A NO_PROXY list: `*` covers everything, an entry covers its own host and every domain under it.
+fn no_proxy_list_bypasses(list: &str, host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    list.split(',').any(|entry| {
+        let entry = entry.trim().trim_start_matches('.').to_ascii_lowercase();
+        entry == "*" || (!entry.is_empty() && (host == entry || host.ends_with(&format!(".{entry}"))))
+    })
+}
+
+/// `WebProxy`'s `BypassOnLocal`: localhost, single-label hosts (no dot, `::1` included) and the
+/// 127.0.0.0/8 loopback range are reached directly, never through the proxy.
+fn bypass_on_local(host: &str) -> bool {
+    !host.contains('.') || host.strip_prefix("127.").is_some()
+}
+
+/// The host of a request URL: after the scheme and the userinfo, without port or brackets.
+fn url_host(url: &str) -> &str {
+    let rest = match url.split_once("://") {
+        Some((_, rest)) => rest,
+        None => url,
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = match authority.rsplit_once('@') {
+        Some((_, host)) => host,
+        None => authority,
+    };
+    if let Some(inner) = authority.strip_prefix('[') {
+        return inner.split(']').next().unwrap_or(inner);
+    }
+    authority.split(':').next().unwrap_or(authority)
+}
+
+/// An IPv6 host as a proxy URL writes it: `2001:db8::1` becomes `[2001:db8::1]`, brackets already
+/// there stay, names and IPv4 addresses pass through.
+fn bracket_ipv6(host: &str) -> String {
+    let inner = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+    if inner.contains(':') { format!("[{inner}]") } else { host.to_string() }
+}
+
+/// A proxy URL from its parts: the host bracketed when IPv6, the port only when the URL has one
+/// (the HTTP client defaults it by scheme) and the credentials when there are any.
+fn build_proxy_url(scheme: &str, credentials: Option<(&str, &str)>, host: &str, port: Option<u16>) -> String {
+    let host = bracket_ipv6(host);
+    let credentials = credentials.map(|(u, p)| format!("{u}:{p}@")).unwrap_or_default();
+    match port {
+        Some(port) => format!("{scheme}://{credentials}{host}:{port}"),
+        None => format!("{scheme}://{credentials}{host}"),
+    }
+}
+
+/// A proxy URL as its parts: scheme, host, port and percent-decoded credentials. An IPv6 host
+/// carries no brackets here, and credentials without a password are dropped (the HTTP client
+/// rejects them whole).
+type ProxyUrlParts = (Option<String>, String, Option<u16>, Option<(String, String)>);
+
+fn parse_proxy_url(url: &str) -> Option<ProxyUrlParts> {
+    let url = url.trim().trim_end_matches('/');
+    let (scheme, rest) = match url.split_once("://") {
+        Some((scheme, rest)) => (Some(scheme.to_string()), rest),
+        None => (None, url),
+    };
+    let rest = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let (credentials, host_part) = match rest.rsplit_once('@') {
+        Some((credentials, host_part)) => (credentials.split_once(':').map(|(u, p)| (percent_decode(u), percent_decode(p))), host_part),
+        None => (None, rest),
+    };
+    let (host, port) = if let Some(inner) = host_part.strip_prefix('[') {
+        let (host, after) = inner.split_once(']')?;
+        (host, after.strip_prefix(':').and_then(|p| p.parse().ok()))
+    } else if host_part.matches(':').count() > 1 {
+        // An IPv6 host without brackets: there is no port to tell apart from the address.
+        (host_part, None)
+    } else {
+        match host_part.rsplit_once(':') {
+            Some((host, port)) => (host, port.parse().ok()),
+            None => (host_part, None),
+        }
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((scheme, host.to_string(), port, credentials))
+}
+
+/// Percent-decoding for the userinfo of a URL (`%40` for `@`); `+` stays literal there.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() && let Ok(b) = u8::from_str_radix(&text[i + 1..i + 3], 16) {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A redirect target: `Location` resolved against the URL it came from, as far as real redirect
+/// headers go. Absolute URLs pass, `//host` keeps the scheme, `/path` joins the authority, a query
+/// joins the path and a fragment is dropped; anything else replaces the last path segment.
+fn resolve_location(current: &str, location: &str) -> String {
+    let location = location.trim();
+    if let Some((scheme, _)) = location.split_once("://")
+        && !scheme.is_empty()
+        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    {
+        return location.to_string();
+    }
+    let (scheme, rest) = current.split_once("://").unwrap_or(("", current));
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let path = rest.strip_prefix(authority).unwrap_or("").split(['?', '#']).next().unwrap_or("");
+    if let Some(host) = location.strip_prefix("//") {
+        return format!("{scheme}://{host}");
+    }
+    if let Some(absolute) = location.strip_prefix('/') {
+        return format!("{scheme}://{authority}/{absolute}");
+    }
+    if let Some(query) = location.strip_prefix('?') {
+        return format!("{scheme}://{authority}{path}?{query}");
+    }
+    if location.is_empty() || location.starts_with('#') {
+        return format!("{scheme}://{authority}{path}");
+    }
+    let directory = match path.rfind('/') {
+        Some(i) => &path[..=i],
+        None => "/",
+    };
+    format!("{scheme}://{authority}{directory}{location}")
 }
 
 /// `Proxy-Authorization` for a proxy URL that carries credentials: `basic` over `user:password`.
@@ -255,17 +448,90 @@ fn proxy_authorization(proxy: &str) -> Option<String> {
     Some(format!("basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"))))
 }
 
-fn agent(job: &Job) -> ureq::Agent {
+/// The proxy as the HTTP client takes it, or a logged warning and `None` when it cannot: ureq's
+/// URL parser splits host and port at the first colon, so an IPv6 address would come out mangled
+/// and the request would fail on a nonsense host (2.12 has no way to hand one over), and it rejects
+/// schemes it does not speak, an `https://` proxy for example. The proxy URL is never logged: it
+/// can carry credentials.
+fn client_proxy(proxy_url: &str) -> Option<ureq::Proxy> {
+    if parse_proxy_url(proxy_url).is_some_and(|(_, host, _, _)| host.contains(':')) {
+        log::warn!("upload proxy ignored: the HTTP client cannot use an IPv6 proxy, uploading direct");
+        return None;
+    }
+    match ureq::Proxy::new(proxy_url) {
+        Ok(proxy) => Some(proxy),
+        Err(e) => {
+            log::warn!("upload proxy ignored: {e}, uploading direct");
+            None
+        }
+    }
+}
+
+fn is_http(url: &str) -> bool {
+    url.len() >= 7 && url[..7].eq_ignore_ascii_case("http://")
+}
+
+fn is_https(url: &str) -> bool {
+    url.len() >= 8 && url[..8].eq_ignore_ascii_case("https://")
+}
+
+fn agent(proxy_url: Option<&str>, follow: bool) -> ureq::Agent {
     let mut builder = ureq::AgentBuilder::new().user_agent(&format!("ShareX/{}", sharex_core::settings::SHAREX_VERSION));
-    if let Some(proxy) = job.proxy.as_deref().and_then(|p| ureq::Proxy::new(p).ok()) {
-        builder = builder.proxy(proxy);
+    if !follow {
+        // `send` follows the redirect chain itself when a proxy is configured.
+        builder = builder.redirects(0);
+    }
+    if let Some(proxy_url) = proxy_url.and_then(client_proxy) {
+        builder = builder.proxy(proxy_url);
     }
     builder.build()
 }
 
 /// Sends a request. Returns the response, also for non-2xx statuses; `Err` only when no response came.
+/// With a proxy configured the redirect chain is followed here, one request at a time: ureq keeps
+/// both its one proxy and the request headers across redirects, and the proxy decision
+/// (`BypassOnLocal`, the automatic method's scheme-based variable, `NO_PROXY`) has to be made per
+/// request URL. Without one, ureq's own redirect following is used as-is.
 pub fn send(job: &Job, method: Method, url: &str, headers: &[(String, String)], body: Body) -> anyhow::Result<ResponseInfo> {
-    let mut request = agent(job).request(method.as_str(), url);
+    if job.proxy.is_none() {
+        return send_once(job, method, url, headers, body, true);
+    }
+    // Headers ureq itself drops on a redirect hop: cookies and credentials go to the host they
+    // were meant for, and the next request's length is not this one's.
+    let stripped: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(k, _)| !k.eq_ignore_ascii_case("cookie") && !k.eq_ignore_ascii_case("authorization") && !k.eq_ignore_ascii_case("content-length"))
+        .cloned()
+        .collect();
+    let mut current = url.to_string();
+    let mut method = method;
+    let mut body = body;
+    let mut hop_headers = headers;
+    let mut info = send_once(job, method, &current, hop_headers, body, false)?;
+    for _ in 0..10 {
+        if !(300..399).contains(&info.status) {
+            break;
+        }
+        let Some(location) = info.header("location") else { break };
+        // curl's rules, which ureq's own loop follows too: 301/302/303 become GET, 307/308 keep
+        // only the methods that carry no body, and the body is dropped either way, never resent.
+        let next = match info.status {
+            301..=303 => Method::Get,
+            307 | 308 if method == Method::Get => Method::Get,
+            _ => break,
+        };
+        current = resolve_location(&current, location);
+        method = next;
+        hop_headers = &stripped;
+        body = Body::None;
+        info = send_once(job, method, &current, hop_headers, body, false)?;
+    }
+    Ok(info)
+}
+
+fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)], body: Body, follow: bool) -> anyhow::Result<ResponseInfo> {
+    let proxy_url = job.proxy.as_ref().and_then(|p| p.url_for(url));
+    let mut request = agent(proxy_url.as_deref(), follow).request(method.as_str(), url);
     let mut cookie_header = None;
     for (k, v) in headers {
         if k.eq_ignore_ascii_case("cookie") {
@@ -278,10 +544,10 @@ pub fn send(job: &Job, method: Method, url: &str, headers: &[(String, String)], 
         request = request.set("Cookie", &c);
     }
     // ureq authenticates to an http proxy itself only when tunneling https; a plain http request
-    // through it needs the header on the request (`WebProxy` credentials cover both). ureq keeps
-    // the header on redirects, so an http target redirecting to https hands it to that server too;
-    // the built-in uploaders are https, and this matches legacy for every other case.
-    if url.len() >= 7 && url[..7].eq_ignore_ascii_case("http://") && let Some(auth) = job.proxy.as_deref().and_then(proxy_authorization) {
+    // through it needs the header on the request (`WebProxy` credentials cover both). It goes on
+    // this hop only — `send` follows the redirect chain, so a later hop never carries another
+    // hop's proxy credentials to its target.
+    if is_http(url) && let Some(auth) = proxy_url.as_deref().and_then(proxy_authorization) {
         request = request.set("Proxy-Authorization", &auth);
     }
     let make = |inner: Box<dyn Read + Send>, length: u64, counted: (u64, u64)| ProgressReader {
@@ -399,27 +665,82 @@ mod tests {
 
     #[test]
     fn proxy_settings_none_or_invalid_go_direct() {
-        assert_eq!(proxy_from_settings("None", "proxy.local", 8080, "", ""), None);
-        // A missing setting, as on the first run before the settings are written.
-        assert_eq!(proxy_from_settings("", "proxy.local", 8080, "", ""), None);
+        let none = ProxySettings { method: "None".into(), host: "proxy.local".into(), port: 8080, ..Default::default() };
+        assert_eq!(none.url_for("https://example.com/x"), None);
         // `IsValidProxy`: manual needs both a host and a port.
-        assert_eq!(proxy_from_settings("Manual", "", 8080, "", ""), None);
-        assert_eq!(proxy_from_settings("Manual", "proxy.local", 0, "", ""), None);
-        assert_eq!(proxy_from_settings("Manual", "proxy.local", -1, "", ""), None);
-        assert_eq!(proxy_from_settings("Manual", "proxy.local", 65536, "", ""), None);
+        for (host, port) in [("", 8080), ("proxy.local", 0), ("proxy.local", -1), ("proxy.local", 65536)] {
+            let settings = ProxySettings { method: "Manual".into(), host: host.into(), port, ..Default::default() };
+            assert_eq!(settings.url_for("https://example.com/x"), None, "{host}:{port}");
+        }
+    }
+
+    #[test]
+    fn proxy_settings_missing_method_is_manual() {
+        // A missing method is the legacy default: `ProxyInfo()` starts as Manual, and the settings
+        // window shows Manual for anything it does not recognize.
+        for method in ["", "Manual", "Unrecognized"] {
+            let settings = ProxySettings { method: method.into(), host: "proxy.local".into(), port: 8080, username: "user".into(), password: "pass".into() };
+            assert_eq!(settings.url_for("https://example.com/x").as_deref(), Some("http://user:pass@proxy.local:8080"), "{method}");
+        }
     }
 
     #[test]
     fn proxy_settings_manual() {
-        assert_eq!(proxy_from_settings("Manual", "proxy.local", 8080, "", "").as_deref(), Some("http://proxy.local:8080"));
-        assert_eq!(proxy_from_settings("Manual", "proxy.local", 8080, "user", "pass").as_deref(), Some("http://user:pass@proxy.local:8080"));
+        let settings = ProxySettings { method: "Manual".into(), host: "proxy.local".into(), port: 8080, ..Default::default() };
+        assert_eq!(settings.url_for("http://example.com/x").as_deref(), Some("http://proxy.local:8080"));
         // A username alone still authenticates, as `NetworkCredential` does.
-        assert_eq!(proxy_from_settings("Manual", "proxy.local", 8080, "user", "").as_deref(), Some("http://user:@proxy.local:8080"));
-        // What comes out must be a proxy ureq accepts, credentials included.
-        for (username, password) in [("user", "pass"), ("", "")] {
-            let url = proxy_from_settings("Manual", "proxy.local", 3128, username, password).unwrap();
-            ureq::Proxy::new(&url).unwrap();
+        let settings = ProxySettings { method: "Manual".into(), host: "proxy.local".into(), port: 8080, username: "user".into(), ..Default::default() };
+        assert_eq!(settings.url_for("http://example.com/x").as_deref(), Some("http://user:@proxy.local:8080"));
+        // IPv6 hosts, brackets or not, are bracketed as a proxy URL writes them.
+        for (host, url) in [("::1", "http://[::1]:8080"), ("2001:db8::1", "http://[2001:db8::1]:8080"), ("[2001:db8::1]", "http://[2001:db8::1]:8080")] {
+            let settings = ProxySettings { method: "Manual".into(), host: host.into(), port: 8080, ..Default::default() };
+            assert_eq!(settings.url_for("http://example.com/x").as_deref(), Some(url), "{host}");
         }
+        // What comes out must be a proxy ureq accepts, credentials included.
+        let url = settings.url_for("http://example.com/x").unwrap();
+        ureq::Proxy::new(&url).unwrap();
+    }
+
+    #[test]
+    fn proxy_settings_bypass_local_targets() {
+        // `WebProxy`'s `BypassOnLocal`: localhost, loopback, and single-label hosts go direct.
+        let settings = ProxySettings { method: "Manual".into(), host: "proxy.local".into(), port: 8080, ..Default::default() };
+        for target in ["http://localhost/x", "http://LOCALHOST:8080/x", "http://127.0.0.1/x", "http://127.55.0.9/x", "http://[::1]/x", "http://intranet/x"] {
+            assert_eq!(settings.url_for(target), None, "{target}");
+        }
+        assert_eq!(settings.url_for("http://10.0.0.1/x").as_deref(), Some("http://proxy.local:8080"));
+        assert_eq!(settings.url_for("http://api.example.com/x").as_deref(), Some("http://proxy.local:8080"));
+    }
+
+    #[test]
+    fn proxy_settings_automatic_applies_the_settings_credentials() {
+        // Legacy takes the system proxy's host and port and applies the settings' credentials to it.
+        let settings = ProxySettings { method: "Automatic".into(), username: "user".into(), password: "pass".into(), ..Default::default() };
+        assert_eq!(settings.automatic_from(Some("http://env:3128"), "https://example.com/x").as_deref(), Some("http://user:pass@env:3128"));
+        // Without settings credentials the environment's own are kept, percent-decoded.
+        let settings = ProxySettings { method: "Automatic".into(), ..Default::default() };
+        assert_eq!(settings.automatic_from(Some("http://u%40x:p%40ss@env:3128"), "https://example.com/x").as_deref(), Some("http://u@x:p@ss@env:3128"));
+        assert_eq!(settings.automatic_from(Some("env:3128"), "https://example.com/x").as_deref(), Some("http://env:3128"));
+        // No system proxy, and the URL the environment gave can be unusable.
+        assert_eq!(settings.automatic_from(None, "https://example.com/x"), None);
+        assert_eq!(settings.automatic_from(Some("http://[2001:db8::1]:3128"), "https://example.com/x").as_deref(), Some("http://[2001:db8::1]:3128"));
+    }
+
+    #[test]
+    fn proxy_settings_automatic_environment_variables_by_scheme() {
+        assert_eq!(env_proxy_names(true), ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]);
+        assert_eq!(env_proxy_names(false), ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]);
+    }
+
+    #[test]
+    fn no_proxy_lists() {
+        assert!(no_proxy_list_bypasses("*", "example.com"));
+        assert!(no_proxy_list_bypasses("example.com,other.com", "example.com"));
+        // An entry covers its subdomains, and the list is case-insensitive.
+        assert!(no_proxy_list_bypasses(".example.com", "a.example.com"));
+        assert!(no_proxy_list_bypasses("example.com", "A.Example.Com"));
+        assert!(!no_proxy_list_bypasses("example.com", "notexample.com"));
+        assert!(!no_proxy_list_bypasses("", "example.com"));
     }
 
     #[test]
@@ -427,15 +748,32 @@ mod tests {
         assert_eq!(proxy_authorization("http://user:pass@proxy:8080").as_deref(), Some("basic dXNlcjpwYXNz"));
         // Without a scheme ureq treats the proxy as http, and a username alone still authenticates.
         assert_eq!(proxy_authorization("user:pass@proxy:8080").as_deref(), Some("basic dXNlcjpwYXNz"));
-        assert_eq!(proxy_authorization("http://user:@proxy:8080").as_deref(), Some("basic dXNlcjo="));
+        assert_eq!(proxy_authorization("http://user:@[2001:db8::1]:8080").as_deref(), Some("basic dXNlcjo="));
         // No credentials to send, and socks proxies authenticate in their handshake instead.
         assert_eq!(proxy_authorization("http://proxy:8080"), None);
         assert_eq!(proxy_authorization("socks5://user:pass@proxy:1080"), None);
     }
 
     #[test]
-    fn proxy_settings_automatic_takes_the_system_proxy() {
-        // The manual fields are ignored; whatever the environment names is used as-is.
-        assert_eq!(proxy_from_settings("Automatic", "ignored", 1, "u", "p"), system_proxy());
+    fn client_proxy_rejects_what_it_cannot_use() {
+        assert!(client_proxy("http://proxy.local:8080").is_some());
+        assert!(client_proxy("http://user:pass@proxy.local:8080").is_some());
+        // ureq speaks http and socks proxies; an https:// one it rejects outright.
+        assert!(client_proxy("https://proxy.local:8080").is_none());
+        // Its URL parser splits host and port at the first colon: an IPv6 address would come out
+        // mangled, so it is never handed over.
+        assert!(client_proxy("http://[2001:db8::1]:3128").is_none());
+    }
+
+    #[test]
+    fn redirect_locations() {
+        // Absolute, protocol-relative, absolute path, query, fragment and relative segment.
+        assert_eq!(resolve_location("http://a.b/x/y?z=1", "https://c.d/e"), "https://c.d/e");
+        assert_eq!(resolve_location("http://a.b/x/y", "//c.d/e"), "http://c.d/e");
+        assert_eq!(resolve_location("http://a.b/x/y", "/e/f"), "http://a.b/e/f");
+        assert_eq!(resolve_location("http://a.b/x/y", "?q=2"), "http://a.b/x/y?q=2");
+        assert_eq!(resolve_location("http://a.b/x/y", "#f"), "http://a.b/x/y");
+        assert_eq!(resolve_location("http://a.b/x/y", "z"), "http://a.b/x/z");
+        assert_eq!(resolve_location("http://a.b", "z"), "http://a.b/z");
     }
 }
