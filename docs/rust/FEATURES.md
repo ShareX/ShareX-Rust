@@ -118,41 +118,41 @@ the folder or file under `legacy/` to read first.
 
 ### Main window
 
-The window you see first (`legacy/ShareX/Forms/MainWindow`).
+The window you see first (`legacy/ShareX/Presentation/MainWindow`).
 
 | ID | Task | Status | Size | Needs | Legacy | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| MW-01 | Title bar, caption buttons, theme toggle, always on top, navigation panel, Capture flyout, hotkey panel | Done |  |  | Forms/MainWindow | Pixel-compared; text antialiasing differs |
-| MW-02 | Task thumbnail view | Partial | M |  | Forms/MainWindow | Works, not compared with the reference |
-| MW-03 | Task list view | Not started | M | MW-02 | Forms/MainWindow |  |
-| MW-04 | Thumbnail and list context menu | Not started | M | MW-02, TP-05 | Forms/MainWindow | Many entries need features from other rows: upload again, copy URL, open, delete, analyze |
-| MW-05 | Drag and drop onto the main window | Not started | S | UP-28 | Forms/MainWindow |  |
-| MW-06 | Combine images from the thumbnail list | Not started | S | TL-10 | Forms/MainWindow |  |
-| MW-07 | Image preview pane | Not started | M | MW-02 | Forms/MainWindow |  |
-| MW-08 | Tools opens the category grid | Partial | S | TL-01 to TL-35 | Forms/MainWindow | A flat menu today |
-| MW-09 | Per-task progress, speed and status text in the list | Partial | S | MW-03 | Forms/MainWindow | Thumbnails show progress and failure; the list has no columns yet |
+| MW-01 | Title bar, caption buttons, theme toggle, always on top, navigation panel, Capture flyout, hotkey panel | Done |  |  | Presentation/MainWindow | Pixel-compared; text antialiasing differs |
+| MW-02 | Task thumbnail view | Partial | M |  | Presentation/MainWindow | Works, not compared with the reference |
+| MW-03 | Task list view | Not started | M | MW-02 | Presentation/MainWindow |  |
+| MW-04 | Thumbnail and list context menu | Not started | M | MW-02, TP-05 | Presentation/MainWindow | Many entries need features from other rows: upload again, copy URL, open, delete, analyze |
+| MW-05 | Drag and drop onto the main window | Not started | S | UP-28 | Presentation/MainWindow |  |
+| MW-06 | Combine images from the thumbnail list | Not started | S | TL-10 | Presentation/MainWindow |  |
+| MW-07 | Image preview pane | Not started | M | MW-02 | Presentation/MainWindow |  |
+| MW-08 | Tools opens the category grid | Partial | S | TL-01 to TL-35 | Presentation/MainWindow | A flat menu today |
+| MW-09 | Per-task progress, speed and status text in the list | Partial | S | MW-03 | Presentation/MainWindow | Thumbnails show progress and failure; the list has no columns yet |
 
 ### Tray and notifications
 
-`legacy/ShareX/Forms/Notification`, `ActionsToolbar`, `Infrastructure`.
+`legacy/ShareX/Presentation/Notification`, `ActionsToolbar`, `Infrastructure`.
 
 | ID | Task | Status | Size | Needs | Legacy | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| TR-01 | Windows tray icon, click actions and ShareX menu at the pointer | Done |  |  | Forms/MainWindow | Verified on screen |
+| TR-01 | Windows tray icon, click actions and ShareX menu at the pointer | Done |  |  | Presentation/MainWindow | Verified on screen |
 | TR-02 | Linux tray icon and menu (`ksni`) | Partial | S |  |  | Registers with the host and the whole menu reads over D-Bus (checked on Hyprland); not checked on GNOME, KDE or in a real right click |
 | TR-03 | macOS tray icon and menu (`tray-icon`) | Partial | S |  |  | Builds in CI, never run |
 | TR-04 | Tray progress icon (percentage while uploading) | Not started | M |  | Infrastructure |  |
-| TR-05 | Balloon tips and toast notification window | Not started | M |  | Forms/Notification | Linux uses `org.freedesktop.Notifications` (session plan: Notifications) |
-| TR-06 | Actions toolbar | Not started | M | HK-02 | Forms/ActionsToolbar |  |
+| TR-05 | Balloon tips and toast notification window | Not started | M |  | Presentation/Notification | Linux uses `org.freedesktop.Notifications` (session plan: Notifications) |
+| TR-06 | Actions toolbar | Not started | M | HK-02 | Presentation/ActionsToolbar |  |
 
 ### Hotkeys
 
-`HotkeyManager.cs`, `Forms/HotkeySettings`.
+`HotkeyManager.cs`, `Presentation/HotkeySettings`.
 
 | ID | Task | Status | Size | Needs | Legacy | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | HK-01 | Register hotkeys from `HotkeysConfig.json`, repeat limit, Disable hotkeys | Done |  |  | HotkeyManager.cs | Windows verified |
-| HK-02 | Hotkey settings window (add, remove, edit task, duplicate, move, reset, record) | Done |  |  | Forms/HotkeySettings | Pixel-compared; recording off Windows covers letters, digits, F keys and navigation keys only |
+| HK-02 | Hotkey settings window (add, remove, edit task, duplicate, move, reset, record) | Done |  |  | Presentation/HotkeySettings | Pixel-compared; recording off Windows covers letters, digits, F keys and navigation keys only |
 | HK-03 | Disable hotkeys while a fullscreen app is active | Not started | S |  | HotkeyManager.cs | Per platform: foreground window API on Windows, X11, none on Wayland |
 | HK-04 | Linux hotkeys: GlobalShortcuts portal, compositor binding with the trigger client | Not started | L | sharex-session |  | R002 P3. Needs `sharex-ipc` and the trigger binary (R003 §5.3) |
 | HK-05 | Single instance and handing arguments to the running instance | Not started | M | HK-04 | Program.cs | Same `sharex-ipc` |
@@ -166,43 +166,43 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 | --- | --- | --- | --- | --- | --- | --- |
 | TP-01 | Copy image, save (patterns, sub folders, auto JPEG, file exists rule), save with dialog, thumbnail | Done |  |  | WorkerTask.cs |  |
 | TP-02 | Copy file, path and folder; show in file manager; annotate in the editor | Done |  |  | WorkerTask.cs |  |
-| TP-03 | Workflows menu and the After capture, After upload and Destinations menus (edit default task settings) | Done |  |  | Forms/MainWindow |  |
+| TP-03 | Workflows menu and the After capture, After upload and Destinations menus (edit default task settings) | Done |  |  | Presentation/MainWindow |  |
 | TP-04 | Upload as an after capture task, with progress and history | Partial | S | UP-01 | WorkerTask.cs | Works for the ported destinations |
 | TP-05 | Delete file after upload | Not started | S | TP-04 | WorkerTask.cs |  |
-| TP-06 | File exists dialog (a unique name is used today) | Not started | S |  | Forms/FileExist |  |
-| TP-07 | After capture window | Not started | M |  | Forms/AfterCapture |  |
-| TP-08 | Before upload window and upload confirmation | Not started | S | TP-04 | Forms/BeforeUpload, UploadConfirmation |  |
+| TP-06 | File exists dialog (a unique name is used today) | Not started | S |  | Presentation/FileExist |  |
+| TP-07 | After capture window | Not started | M |  | Presentation/AfterCapture |  |
+| TP-08 | Before upload window and upload confirmation | Not started | S | TP-04 | Presentation/BeforeUpload, UploadConfirmation |  |
 | TP-09 | Quick task menu | Not started | M |  | QuickTaskMenu.cs |  |
 | TP-10 | Image effects as an after capture task, and beautify | Not started | M | image effects (Image Editor table) |  |  |
 | TP-11 | Pin to screen and print as after capture tasks | Not started | S | TL-08 |  |  |
-| TP-12 | Actions: run external programs after capture | Not started | M |  | Forms/TaskSettings | Includes the Actions page of task settings, TS-14 |
+| TP-12 | Actions: run external programs after capture | Not started | M |  | Presentation/TaskSettings | Includes the Actions page of task settings, TS-14 |
 | TP-13 | Analyze image, QR code and OCR as after capture tasks | Not started | S | TL-20, TL-24, TL-33 |  |  |
 
 ### Application settings
 
-`Forms/ApplicationSettings`. Pages General, Theme, Paths, Settings, Main window, Upload, History, Print, Proxy and Advanced exist, with search.
+`Presentation/ApplicationSettings`. Pages General, Theme, Paths, Settings, Main window, Upload, History, Print, Proxy and Advanced exist, with search.
 
 | ID | Task | Status | Size | Needs | Legacy | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| AS-01 | Pages General, Theme, Paths, Settings, Main window, Upload, History, Print, Proxy, Advanced and search | Done |  |  | Forms/ApplicationSettings | General page pixel-compared |
+| AS-01 | Pages General, Theme, Paths, Settings, Main window, Upload, History, Print, Proxy, Advanced and search | Done |  |  | Presentation/ApplicationSettings | General page pixel-compared |
 | AS-02 | Integration page: start with the system (startup shortcut) | Not started | S |  | StartupManager.cs | Per platform: Windows shortcut, Linux autostart `.desktop`, macOS login item |
 | AS-03 | Integration page: file manager and shell menu entries | Not started | M |  | IntegrationHelpers.cs | Per platform; needs a design for Linux file managers |
 | AS-04 | Integration page: browser extensions and the native messaging host | Not started | M |  | NativeMessageInput.cs | `ShareX.NativeMessagingHost`, Chrome and Firefox manifests |
 | AS-05 | Integration page: Steam | Not started | S |  |  |  |
 | AS-06 | Clipboard formats page | Not started | S |  |  |  |
 | AS-07 | Theme: accent color, spacing sliders, compact density, system theme | Not started | M |  | ShareX.Avalonia/Theming | AccentPalette, SpacingArea, CompactMode |
-| AS-08 | Edit quick task menu | Not started | S | TP-09 | Forms/QuickTaskMenuEditor |  |
+| AS-08 | Edit quick task menu | Not started | S | TP-09 | Presentation/QuickTaskMenuEditor |  |
 | AS-09 | Personal folder editing | Not started | S |  |  |  |
 | AS-10 | Export, import and reset settings | Not started | M |  | SettingManager.cs |  |
 | AS-11 | Update check and Install dev build | Not started | M |  | ShareXUpdateManager.cs | Needs a release feed decision (team) |
 
 ### Task settings
 
-`Forms/TaskSettings`, default and per hotkey, with Override sections and a page tree.
+`Presentation/TaskSettings`, default and per hotkey, with Override sections and a page tree.
 
 | ID | Task | Status | Size | Needs | Legacy | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| TS-01 | Pages Task, Notifications, Image, Thumbnail, Capture, Region capture, File naming, Clipboard upload, Advanced | Done |  |  | Forms/TaskSettings | Notifications pixel-compared |
+| TS-01 | Pages Task, Notifications, Image, Thumbnail, Capture, Region capture, File naming, Clipboard upload, Advanced | Done |  |  | Presentation/TaskSettings | Notifications pixel-compared |
 | TS-02 | Task page: destination menu and uploader accounts | Not started | M | UP-30 |  |  |
 | TS-03 | Image page: PNG, BMP, GIF and JPEG encoder options | Not started | S |  |  |  |
 | TS-04 | Capture page: preconfigured region | Not started | S |  |  |  |
@@ -220,7 +220,7 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 
 ### History
 
-`ShareX.HistoryLib`, `legacy/ShareX/Forms` history windows. Stored in the same `History.db`.
+`ShareX.HistoryLib`, `legacy/ShareX/Presentation` history windows. Stored in the same `History.db`.
 
 | ID | Task | Status | Size | Needs | Legacy | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -242,7 +242,7 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 | UP-02 | Custom uploaders (`.sxcu`, all body types and syntax tokens) | Done |  |  | CustomUploader |  |
 | UP-03 | Destinations: Imgur (anonymous), Pomf, Uguu, Hastebin, Shared folder | Done |  |  |  |  |
 | UP-04 | URL shorteners: is.gd, v.gd, TinyURL, turl.ca, vurl, 2.gp, qr.net, YOURLS, Polr, Kutt, Zero Width, custom | Done |  |  | URLShorteners |  |
-| UP-05 | Custom uploader settings window | Done |  |  | Forms/CustomUploaderSettings | Compared with the reference |
+| UP-05 | Custom uploader settings window | Done |  |  | Presentation/CustomUploaderSettings | Compared with the reference |
 | UP-06 | Upload jobs: file, folder, clipboard, URL shortening, command line files | Done |  |  | UploadManager.cs |  |
 | UP-07 | OAuth foundation: OAuth 1 and 2, browser sign-in with a local redirect, token storage (secrets stay out of the settings file, R008 §3.9) | Not started | L |  | OAuth | Unblocks UP-08 to UP-16 |
 | UP-08 | Imgur accounts | Not started | M | UP-07 | ImageUploaders/Imgur |  |
@@ -265,9 +265,9 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 | UP-25 | Other text hosts: Pastebin, Paste2, Slexy, Paste.ee, Upaste, OneTimeSecret, Pastie, PrivateBin | Not started | M |  | TextUploaders |  |
 | UP-26 | Other file hosts: Puush, Mega, MediaFire, SendSpace, ImgFish, Streamable, Sul, Lithiio, Transfersh, Plik, Pushbullet | Not started | M |  | FileUploaders |  |
 | UP-27 | URL sharing services (Facebook, Reddit, Pinterest, Tumblr, LinkedIn, VK, Google Lens, Bing and others) and custom sharing | Not started | S |  | SharingServices |  |
-| UP-28 | Drag and drop upload window | Not started | S |  | Forms/DragDropUpload |  |
-| UP-29 | Upload text, Upload URL and Shorten URL dialogs | Not started | M |  | Forms/ClipboardUpload, URLUpload, ShortenURL |  |
-| UP-30 | Destination settings window (instances and routes, R008) | Not started | L | UP-07 | Forms/ApplicationSettings | Design is R008; the C# app has per-uploader settings pages |
+| UP-28 | Drag and drop upload window | Not started | S |  | Presentation/DragDropUpload |  |
+| UP-29 | Upload text, Upload URL and Shorten URL dialogs | Not started | M |  | Presentation/ClipboardUpload, URLUpload, ShortenURL |  |
+| UP-30 | Destination settings window (instances and routes, R008) | Not started | L | UP-07 | Presentation/ApplicationSettings | Design is R008; the C# app has per-uploader settings pages |
 | UP-31 | Input box and select prompts in custom uploaders (defaults used today) | Not started | S |  |  |  |
 | UP-32 | Proxy settings applied to uploads | Not started | S |  |  |  |
 | UP-33 | Download URL contents and the response window | Not started | S |  |  |  |
@@ -339,16 +339,16 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 
 ### Smaller windows and first run
 
-`legacy/ShareX/Forms`.
+`legacy/ShareX/Presentation`.
 
 | ID | Task | Status | Size | Needs | Legacy | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| SW-01 | About window | Not started | S |  | Forms/About |  |
-| SW-02 | Debug log window | Not started | S |  | Forms/DebugLog |  |
-| SW-03 | Display diagnostics | Not started | S | sharex-session | Forms/DisplayDiagnostics | Can show `sharex --diagnose` output on Linux |
-| SW-04 | Start screen and icon pack prompt (first run) | Not started | S |  | Forms/StartScreen, IconPackPrompt |  |
+| SW-01 | About window | Not started | S |  | Presentation/About |  |
+| SW-02 | Debug log window | Not started | S |  | Presentation/DebugLog |  |
+| SW-03 | Display diagnostics | Not started | S | sharex-session | Presentation/DisplayDiagnostics | Can show `sharex --diagnose` output on Linux |
+| SW-04 | Start screen and icon pack prompt (first run) | Not started | S |  | Presentation/StartScreen, IconPackPrompt |  |
 | SW-05 | Easter eggs | Not started | S |  | EasterEggs |  |
-| SW-06 | Donate, Follow ShareX and Discord links | Done |  |  | Forms/MainWindow | In the navigation panel |
+| SW-06 | Donate, Follow ShareX and Discord links | Done |  |  | Presentation/MainWindow | In the navigation panel |
 
 ### Localization, themes and settings files
 
