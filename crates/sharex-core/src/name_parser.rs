@@ -20,9 +20,9 @@ const ALPHANUMERIC_INVERSE: &str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGH
 const HEXADECIMAL: &str = "0123456789ABCDEF";
 const BASE56: &str = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz";
 
-const ADJECTIVES: &str = include_str!("../../../ShareX.HelpersLib/Resources/adjectives.txt");
-const ANIMALS: &str = include_str!("../../../ShareX.HelpersLib/Resources/animals.txt");
-const EMOJI_SOURCE: &str = include_str!("../../../ShareX.HelpersLib/Emoji.cs");
+const ADJECTIVES: &str = include_str!("../../../legacy/ShareX.HelpersLib/Resources/adjectives.txt");
+const ANIMALS: &str = include_str!("../../../legacy/ShareX.HelpersLib/Resources/animals.txt");
+const EMOJI_SOURCE: &str = include_str!("../../../legacy/ShareX.HelpersLib/Emoji.cs");
 
 /// `Emoji.Emojis`: the smileys, animals and nature, food and drink, travel and places, and objects lists.
 fn emojis() -> &'static [String] {

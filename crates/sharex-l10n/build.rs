@@ -38,7 +38,7 @@ fn parse(path: &Path) -> BTreeMap<String, String> {
 }
 
 fn main() {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../legacy");
 
     // language -> catalog -> map
     let mut languages: BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>> = BTreeMap::new();

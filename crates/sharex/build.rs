@@ -4,7 +4,7 @@
 fn main() {
     #[cfg(windows)]
     {
-        let icon = "../../ShareX/ShareX_Icon.ico";
+        let icon = "../../legacy/ShareX/ShareX_Icon.ico";
         println!("cargo:rerun-if-changed={icon}");
         let mut res = winresource::WindowsResource::new();
         res.set_icon(icon).set("FileDescription", "ShareX").set("ProductName", "ShareX");

@@ -466,7 +466,7 @@ impl CustomUploaderSettings {
         let task = cx.background_executor().spawn(async move {
             let job = Job::default();
             let interaction: Arc<dyn Interaction> = Arc::new(NoInteraction);
-            const LOGO: &[u8] = include_bytes!("../../../ShareX.HelpersLib/Resources/ShareX_Logo.png");
+            const LOGO: &[u8] = include_bytes!("../../../legacy/ShareX.HelpersLib/Resources/ShareX_Logo.png");
             let (data, file_name, input): (Option<Arc<[u8]>>, &str, String) = match kind {
                 k if k == Dest::TextUploader => {
                     let text = tr(m::CustomUploaderSettingsWindow_TextUploadSample).to_string();

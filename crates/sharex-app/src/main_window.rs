@@ -580,7 +580,7 @@ fn monospace_font() -> &'static str {
 
 /// The ShareX icon (`ShareX.HelpersLib/Resources/ShareX_Icon.ico`) at `size` pixels.
 pub fn app_icon(size: u32) -> Option<Arc<RenderImage>> {
-    static ICO: &[u8] = include_bytes!("../../../ShareX.HelpersLib/Resources/ShareX_Icon.ico");
+    static ICO: &[u8] = include_bytes!("../../../legacy/ShareX.HelpersLib/Resources/ShareX_Icon.ico");
     let image = image::load_from_memory_with_format(ICO, image::ImageFormat::Ico).ok()?.into_rgba8();
     let resized = image::imageops::resize(&image, size, size, image::imageops::FilterType::Lanczos3);
     Some(sharex_editor::surface::render_image(&resized, 0, 0, size, size))
