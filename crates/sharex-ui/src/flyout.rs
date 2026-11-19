@@ -8,7 +8,7 @@
 
 use crate::{controls::disabled_foreground, hsla, icon, Theme};
 use gpui::{
-    div, prelude::FluentBuilder, px, AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    div, prelude::FluentBuilder, px, AnyElement, App, Bounds, Context, Entity, Pixels, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use std::rc::Rc;
@@ -185,11 +185,26 @@ pub struct FlyoutMenu {
     full: bool,
     /// Leaves out the check mark column when no item of this menu has a check mark (always, for now).
     trim_toggle: bool,
+    /// Where each row was in the window in the last frame, to place submenus.
+    row_bounds: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
+    /// Submenus open to the left of this menu first (it is itself a submenu that opened to the left).
+    prefer_left: bool,
 }
 
 impl FlyoutMenu {
     pub fn new(id: impl Into<SharedString>, source: impl Fn(&App) -> Vec<FlyoutEntry> + 'static, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { source: Rc::new(source), open_child: None, hosted_open: None, host: None, on_close: Rc::new(on_close), id: id.into(), full: false, trim_toggle: true }
+        Self {
+            source: Rc::new(source),
+            open_child: None,
+            hosted_open: None,
+            host: None,
+            on_close: Rc::new(on_close),
+            id: id.into(),
+            full: false,
+            trim_toggle: true,
+            row_bounds: Default::default(),
+            prefer_left: false,
+        }
     }
 
     /// A menu in the standard `ContextMenu` style: 34px items with padding 12,8 and the accent gradient on hover,
@@ -223,9 +238,37 @@ impl FlyoutMenu {
         let id = SharedString::from(format!("{}-{index}", self.id));
         let full = self.full;
         let trim_toggle = self.trim_toggle;
-        let child = cx.new(|_| FlyoutMenu { source: builder.clone(), open_child: None, hosted_open: None, host: None, on_close, id, full, trim_toggle });
+        let child = cx.new(|_| FlyoutMenu {
+            source: builder.clone(),
+            open_child: None,
+            hosted_open: None,
+            host: None,
+            on_close,
+            id,
+            full,
+            trim_toggle,
+            row_bounds: Default::default(),
+            prefer_left: false,
+        });
         self.open_child = Some((index, child));
         cx.notify();
+    }
+
+    /// This menu's size.
+    fn size(&self, cx: &App) -> gpui::Size<Pixels> {
+        measure(&(self.source)(cx), self.full, self.trim_toggle, cx)
+    }
+
+    /// Whether the submenu of row `index` opens to the left: when it does not fit right of this menu (or this menu
+    /// already opened to the left) and it fits on the left.
+    fn submenu_opens_left(&self, index: usize, child: &Entity<FlyoutMenu>, window: &Window, cx: &App) -> bool {
+        let Some(row) = self.row_bounds.borrow().get(index).copied() else { return self.prefer_left };
+        let width = child.read(cx).size(cx).width;
+        let viewport = window.viewport_size().width;
+        let margin = px(4.0);
+        let fits_right = row.right() + px(14.0) + width <= viewport - margin;
+        let fits_left = row.left() - px(14.0) - width >= margin;
+        if self.prefer_left { fits_left || !fits_right } else { !fits_right && fits_left }
     }
 
     fn close_submenu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -244,7 +287,7 @@ impl FlyoutMenu {
 use gpui::AppContext as _;
 
 impl Render for FlyoutMenu {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let entries = (self.source)(cx);
@@ -367,12 +410,36 @@ impl Render for FlyoutMenu {
                             }
                         });
                     }
-                    let mut wrapper = div().relative().child(row);
+                    let bounds_store = self.row_bounds.clone();
+                    let mut wrapper = div().relative().child(row).child(
+                        gpui::canvas(
+                            move |bounds, _, _| {
+                                let mut rows = bounds_store.borrow_mut();
+                                if rows.len() <= index {
+                                    rows.resize(index + 1, Bounds::default());
+                                }
+                                rows[index] = bounds;
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
                     if let Some((open, child)) = &self.open_child {
                         if *open == index {
-                            // The submenu opens at the item's right edge, aligned with the menu's top padding.
+                            // The submenu opens right of the menu, aligned with the menu's top padding, or left of
+                            // it when there is no room on the right (like a native menu).
+                            let left = self.submenu_opens_left(index, child, window, cx);
+                            child.update(cx, |c, _| c.prefer_left = left);
+                            let anchor = div().absolute().top(px(-7.0));
+                            let anchor = if left {
+                                let width = f32::from(child.read(cx).size(cx).width);
+                                anchor.left(px(-14.0 - width))
+                            } else {
+                                anchor.right(px(-14.0))
+                            };
                             wrapper = wrapper.child(
-                                div().absolute().top(px(-7.0)).right(px(-14.0)).child(
+                                anchor.child(
                                     gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(child.clone())).with_priority(3 + self.id.len()),
                                 ),
                             );
