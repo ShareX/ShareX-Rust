@@ -774,6 +774,65 @@ fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)],
     Ok(ResponseInfo { text, ..info })
 }
 
+/// A request of the download helpers, through the job's proxy for this URL. ureq follows redirects here. It does not
+/// add the manual `Proxy-Authorization` header that `send` adds on plain http hops, because ureq's own redirect loop
+/// would carry it to the next target: an authenticated proxy with a plain http download is a known gap, and https
+/// downloads authenticate in the CONNECT request as usual.
+fn download_request(job: &Job, method: &str, url: &str) -> ureq::Request {
+    let proxy_url = job.proxy.as_ref().and_then(|p| p.url_for(url));
+    agent(proxy_url.as_deref(), true).request(method, url)
+}
+
+/// `WebHelpers.GetFileNameFromWebServerAsync`: the `filename="..."` of a HEAD response's `Content-Disposition`.
+pub fn file_name_from_server(job: &Job, url: &str) -> Option<String> {
+    let response = match download_request(job, "HEAD", url).call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(_, r)) => r,
+        Err(_) => return None,
+    };
+    content_disposition_file_name(response.header("Content-Disposition")?)
+}
+
+fn content_disposition_file_name(header: &str) -> Option<String> {
+    const MARKER: &str = "filename=\"";
+    let start = header.to_ascii_lowercase().find(MARKER)? + MARKER.len();
+    let rest = &header[start..];
+    let name = &rest[..rest.find('"')?];
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// `WebHelpers.DownloadFileAsync`: downloads `url` into `path` with progress, stopping when the job is cancelled.
+/// A failed download leaves no file behind.
+pub fn download_file(job: &Job, url: &str, path: &std::path::Path) -> anyhow::Result<()> {
+    let response = match download_request(job, "GET", url).call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, r)) => anyhow::bail!("Response status code does not indicate success: {code} ({}).", r.status_text()),
+        Err(e) => return Err(e.into()),
+    };
+    let length = response.header("Content-Length").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    let mut reader = ProgressReader {
+        inner: response.into_reader(),
+        job: job.clone(),
+        counted: (0, if length > 0 { length } else { u64::MAX }),
+        position: 0,
+        progress: Progress { length, ..Default::default() },
+        started: Instant::now(),
+        last_report: Instant::now() - Duration::from_secs(1),
+    };
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let result = std::fs::File::create(path).and_then(|mut file| std::io::copy(&mut reader, &mut file));
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(path);
+        if job.is_cancelled() {
+            anyhow::bail!("cancelled");
+        }
+        return Err(e.into());
+    }
+    Ok(())
+}
+
 /// The error report of a failed request (`ProcessError`).
 pub fn error_report(error: &str, request_url: &str, response: Option<&ResponseInfo>) -> String {
     let mut out = format!("{}\n{error}\n", tr(s::Uploader_Error_message));
@@ -1005,5 +1064,13 @@ mod tests {
         assert_eq!(resolve_location("http://a.b/x/y", "/a/b/.."), "http://a.b/a/");
         assert_eq!(resolve_location("http://a.b/x/y", "/../../z"), "http://a.b/z");
         assert_eq!(resolve_location("http://a.b/x/y", "http://c.d/e/../f"), "http://c.d/f");
+    }
+
+    #[test]
+    fn content_disposition() {
+        assert_eq!(content_disposition_file_name("attachment; filename=\"report.pdf\"").as_deref(), Some("report.pdf"));
+        assert_eq!(content_disposition_file_name("attachment; FileName=\"a b.png\"; size=3").as_deref(), Some("a b.png"));
+        assert_eq!(content_disposition_file_name("inline"), None);
+        assert_eq!(content_disposition_file_name("attachment; filename=\"\""), None);
     }
 }

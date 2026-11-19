@@ -13,3 +13,4 @@ image.workspace = true
 resvg.workspace = true
 sharex-l10n.workspace = true
 anyhow.workspace = true
+log.workspace = true

@@ -159,8 +159,7 @@ impl SettingsView {
         // The first page with content (the default task settings open on Notifications, not the empty General).
         let all = pages(cx);
         let first = all.iter().find(|p| !p.cards.is_empty()).or(all.first()).map(|p| p.id).unwrap_or("");
-        let placeholder = sharex_l10n::tr(sharex_l10n::avalonia::SettingsNavigation_Search_settings);
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let search = cx.new(|cx| InputState::new(window, cx));
         let sub = cx.subscribe(&search, |_, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 cx.notify();
@@ -443,9 +442,16 @@ impl Render for SettingsView {
                     .relative()
                     .h(px(40.0))
                     .pl(px(21.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::NORMAL)
                     .child(div().absolute().left(px(7.0)).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::SEARCH, 16.0, p.text)))
-                    .child(div().flex_1().child(Input::new(&self.search).appearance(false))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .relative()
+                            .child(Input::new(&self.search).appearance(false))
+                            // The input's own padding comes before its text; 9px lines the watermark up with the reference.
+                            .children(crate::fields::watermark(&self.search, sharex_l10n::tr(sharex_l10n::avalonia::SettingsNavigation_Search_settings), 9.0, cx)),
+                    ),
             )
             .child(div().id("settings-nav").flex_1().overflow_y_scroll().child(nav));
 

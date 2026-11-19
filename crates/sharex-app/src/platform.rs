@@ -55,8 +55,9 @@ pub fn set_topmost(window: &mut Window, topmost: bool) {
 }
 
 /// Makes a window a plain popup without any frame (GPUI's popups are overlapped windows, which Windows gives a
-/// border), without Windows 11's border, rounded corners and shadow, and brings it to the front.
-pub fn make_menu_popup(window: &mut Window, activate: bool) {
+/// border), without Windows 11's border, rounded corners and shadow, and brings it to the front. `rect` (desktop
+/// pixels: x, y, width, height) places it exactly; otherwise it stays where its visible frame was.
+pub fn make_menu_popup(window: &mut Window, activate: bool, rect: Option<(i32, i32, i32, i32)>) {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::Graphics::Dwm::{
@@ -80,8 +81,13 @@ pub fn make_menu_popup(window: &mut Window, activate: bool) {
                 &mut visible as *mut _ as _,
                 std::mem::size_of::<windows_sys::Win32::Foundation::RECT>() as u32,
             ) == 0;
-            SetWindowLongPtrW(h, GWL_STYLE, (WS_POPUP | WS_VISIBLE) as isize);
-            if have {
+            // Keep the visibility it has: a window created hidden must not appear here, even for a moment (Windows
+            // shows the wait cursor over a new window whose thread is still busy creating it).
+            let visible_bit = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_VISIBLE;
+            SetWindowLongPtrW(h, GWL_STYLE, (WS_POPUP | visible_bit) as isize);
+            if let Some((x, y, w, hgt)) = rect {
+                SetWindowPos(h, HWND_TOPMOST, x, y, w, hgt, SWP_FRAMECHANGED | SWP_NOACTIVATE);
+            } else if have {
                 SetWindowPos(h, HWND_TOPMOST, visible.left, visible.top, visible.right - visible.left, visible.bottom - visible.top, SWP_FRAMECHANGED | SWP_NOACTIVATE);
             } else {
                 SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE);
@@ -95,7 +101,27 @@ pub fn make_menu_popup(window: &mut Window, activate: bool) {
         }
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = (window, activate);
+    let _ = (window, activate, rect);
+}
+
+/// Moves a hidden popup over `rect` (desktop pixels: x, y, width, height), shows it in front of everything and
+/// activates it.
+pub fn show_popup(window: &mut Window, rect: (i32, i32, i32, i32)) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, SetWindowPos, HWND_TOPMOST, SWP_SHOWWINDOW};
+        let Some(h) = hwnd(window) else { return };
+        unsafe {
+            SetWindowPos(h, HWND_TOPMOST, rect.0, rect.1, rect.2, rect.3, SWP_SHOWWINDOW);
+            SetForegroundWindow(h);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = rect;
+        set_window_visible(window, true);
+        window.activate_window();
+    }
 }
 
 /// Whether a mouse button is down right now (Windows), for closing menus on a click anywhere.

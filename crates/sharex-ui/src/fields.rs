@@ -6,7 +6,7 @@ use gpui::{
 };
 use sharex_theme::{Palette, Rgba8};
 use crate::controls::{button_frame, disabled_foreground};
-use crate::{hsla, icon};
+use crate::{content_text, hsla, icon};
 
 /// `ShareX.Brush.Checkered`: 30px tiles of 15px squares from the element's top-left corner.
 pub fn checkered(base: Rgba8, alt: Rgba8) -> impl IntoElement {
@@ -50,7 +50,7 @@ pub fn toolbar_button(id: impl Into<ElementId>, icon_key: &'static str, label: i
 /// A `Button` with a text label (height 40, padding 10,6).
 pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     let fg = if enabled { p.text } else { disabled_foreground(p) };
-    button_frame(id, p, false, !enabled)
+    content_text(button_frame(id, p, false, !enabled))
         .h(px(40.0))
         .px(px(10.0))
         .flex()
@@ -64,7 +64,7 @@ pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>, ena
 /// A `TextBox` frame (min height 40, padding 8,6) holding a text input.
 pub fn text_box(p: &Palette) -> gpui::Div {
     let hover = hsla(p.control_background_hover);
-    div()
+    content_text(div())
         .min_h(px(40.0))
         .px(px(8.0))
         .flex()
@@ -124,6 +124,33 @@ pub fn by_value<T: 'static, V: 'static>(
     move |value, window, cx| {
         let _ = entity.update(cx, |this, cx| f(this, value, window, cx));
     }
+}
+
+/// A `TextBox` watermark, shown while the text box is empty: Fluent's `PART_Watermark` is a `TextBlock`, so it is
+/// drawn in the TextBlock font (`ShareX.FontFamily.Default` SemiBold) while typed text is Inter.
+/// Place it over the input, in a `relative` parent, `inset` pixels left of where the input's text starts. Inputs
+/// that use it have no placeholder of their own.
+pub fn watermark(state: &gpui::Entity<gpui::component::input::InputState>, text: impl Into<SharedString>, inset: f32, cx: &App) -> Option<gpui::Div> {
+    state.read(cx).value().is_empty().then(|| watermark_text(text, cx).absolute().inset_0().pl(px(inset)).flex().items_center())
+}
+
+/// The watermark of a multi-line text box, at its top left (`TextareaState` has the same `value`).
+pub fn textarea_watermark(state: &gpui::Entity<gpui::component::input::TextareaState>, text: impl Into<SharedString>, left: f32, top: f32, cx: &App) -> Option<gpui::Div> {
+    state.read(cx).value().is_empty().then(|| watermark_text(text, cx).absolute().inset_0().pl(px(left)).pt(px(top)))
+}
+
+fn watermark_text(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
+    let theme = crate::Theme::get(cx);
+    div()
+        .font_family(theme.font_family)
+        .line_height(gpui::relative(theme.line_height))
+        .text_size(px(13.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        // `TextControlPlaceholderForeground`, measured on the reference: Fluent's disabled text color.
+        .text_color(hsla(disabled_foreground(&theme.palette)))
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .child(text.into())
 }
 
 /// A text input for a `text_box` frame, without its own padding (the frame has the `TextBox` padding).

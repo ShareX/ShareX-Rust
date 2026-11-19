@@ -63,6 +63,8 @@ pub fn init(cx: &mut App) {
                 return;
             }
         }
+        // The tray menu window is created now, hidden, so right clicks only have to show it.
+        cx.defer(crate::tray_menu::prepare);
         // Events arrive through a channel the moment they happen, instead of being polled.
         let (sender, receiver) = async_channel::unbounded();
         TrayIconEvent::set_event_handler(Some(move |event| {
@@ -201,7 +203,11 @@ mod linux {
                     } else {
                         actions.push(std::rc::Rc::new(|_| {}));
                     }
-                    let children = item.children.as_ref().map(|b| convert(b(cx), actions, cx)).unwrap_or_default();
+                    let children = match &item.children {
+                        Some(sharex_ui::flyout::SubmenuSource::Menu(b)) => convert(b(cx), actions, cx),
+                        Some(sharex_ui::flyout::SubmenuSource::Grid(g)) => convert(sharex_ui::tool_grid::as_menu(g, cx), actions, cx),
+                        None => Vec::new(),
+                    };
                     let checked = match item.toggle {
                         Toggle::CheckBox(c) | Toggle::Radio(c) => Some(c),
                         Toggle::None => None,

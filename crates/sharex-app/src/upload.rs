@@ -91,11 +91,13 @@ pub enum Payload {
     Data(DataKind, Arc<[u8]>),
     /// A URL to shorten (`TaskJob.ShortenURL`).
     ShortenUrl(String),
+    /// A file to download into `path` and then upload (`TaskJob.DownloadUpload`).
+    Download { url: String, path: std::path::PathBuf, kind: DataKind },
 }
 
 pub fn start(item_id: u64, payload: Payload, task: TaskSettings, metadata: TaskMetadata, cx: &mut App) {
     let kind = match &payload {
-        Payload::Data(k, _) => *k,
+        Payload::Data(k, _) | Payload::Download { kind: k, .. } => *k,
         Payload::ShortenUrl(_) => DataKind::File,
     };
     let shorten_only = matches!(payload, Payload::ShortenUrl(_));
@@ -129,9 +131,26 @@ pub fn start(item_id: u64, payload: Payload, task: TaskSettings, metadata: TaskM
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(sharex_uploaders::NoInteraction);
     let work = cx.background_executor().spawn(async move {
         let started = std::time::Instant::now();
+        // A downloaded image, for the task thumbnail.
+        let mut downloaded_image = None;
         let mut result = match payload {
             Payload::Data(kind, data) => sharex_uploaders::upload(&job, &config, &destinations, kind, data, &file_name, &interaction),
             Payload::ShortenUrl(url) => sharex_uploaders::UploadResult { url, ..Default::default() },
+            Payload::Download { url, path, kind } => {
+                let downloaded = sharex_uploaders::http::download_file(&job, &url, &path).and_then(|_| Ok(std::fs::read(&path)?));
+                match downloaded {
+                    Ok(data) => {
+                        if kind == DataKind::Image {
+                            downloaded_image = image::load_from_memory(&data).ok().map(|i| Arc::new(i.to_rgba8()));
+                        }
+                        sharex_uploaders::upload(&job, &config, &destinations, kind, Arc::from(data), &file_name, &interaction)
+                    }
+                    Err(e) => {
+                        let message = sharex_l10n::tr(sharex_l10n::main::UploadManager_DownloadAndUploadFile_Download_failed).replace("{0}", &e.to_string());
+                        UploadResult { errors: if job.is_cancelled() { Vec::new() } else { vec![message] }, ..Default::default() }
+                    }
+                }
+            }
         };
         let elapsed = started.elapsed().as_millis();
         if !job.is_cancelled() && !result.url.is_empty() && !shorten_only {
@@ -155,7 +174,7 @@ pub fn start(item_id: u64, payload: Payload, task: TaskSettings, metadata: TaskM
             result.shortened_url = short.shortened_url;
             result.errors.extend(short.errors);
         }
-        (result, elapsed, job.is_cancelled())
+        (result, elapsed, job.is_cancelled(), downloaded_image)
     });
     // Show the progress while uploading.
     let poll = progress.clone();
@@ -183,8 +202,15 @@ pub fn start(item_id: u64, payload: Payload, task: TaskSettings, metadata: TaskM
     })
     .detach();
     cx.spawn(async move |cx| {
-        let (result, elapsed, cancelled) = work.await;
-        let _ = cx.update(|cx| finish(item_id, result, elapsed, cancelled, after, advanced, host, metadata, cx));
+        let (result, elapsed, cancelled, downloaded_image) = work.await;
+        let _ = cx.update(|cx| {
+            if let Some(image) = downloaded_image {
+                if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
+                    t.image.get_or_insert(image);
+                }
+            }
+            finish(item_id, result, elapsed, cancelled, after, advanced, host, metadata, cx)
+        });
     })
     .detach();
 }

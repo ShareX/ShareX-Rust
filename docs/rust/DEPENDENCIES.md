@@ -17,6 +17,7 @@ workspace `Cargo.toml`.
 | `uuid` | Annotation identities. | |
 | `roxmltree` (build) | Reading RESX catalogs at build time. | Small, read-only XML. |
 | `dirs`, `chrono` | Default folders and file names. | |
+| `chrono-tz` | The custom time zone of the file naming patterns (`%y`, `%mo`, ... in the zone `TaskSettingsUpload.CustomTimeZone` names). | Embeds the IANA database, so the same zone ids resolve on Windows, macOS and Linux without system tz files; Windows ids from C#-written settings map through the CLDR table vendored in `crates/sharex-core/src/windows_time_zones.txt`. |
 | `log`, `env_logger`, `anyhow` | Logging and error context. | |
 
 Rejected or deferred:

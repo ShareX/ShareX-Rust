@@ -1,7 +1,7 @@
 //! Form controls in ShareX's style (`ShareX.Avalonia/Theming/ControlStyles.axaml`): check box, combo box, text box,
 //! numeric up-down and buttons.
 
-use crate::{accent_gradient, controls::button_frame, hsla, icon, Theme};
+use crate::{accent_gradient, content_text, controls::button_frame, hsla, icon, Theme};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window,
@@ -25,7 +25,8 @@ pub fn check_box(
     } else {
         boxed.bg(hsla(if enabled { p.control_background } else { p.control_background_disabled })).border_color(hsla(p.border))
     };
-    div()
+    // The label is the `CheckBox`'s string content, drawn by its `ContentPresenter` in Inter.
+    content_text(div())
         .id(id)
         .group("check")
         .min_h(px(32.0))
@@ -33,7 +34,8 @@ pub fn check_box(
         .flex()
         .items_center()
         .gap(px(8.0))
-        .font_weight(FontWeight::SEMIBOLD)
+        // `CheckBox` asks for SemiBold, which the reference draws with Inter Regular's widths (`fonts::INTER`).
+        .font_weight(FontWeight::NORMAL)
         .text_color(hsla(if enabled { p.text } else { p.text_secondary }))
         .child(boxed.when(!checked && enabled, |b| b.group_hover("check", move |s| s.bg(hover))))
         .child(label.into())
@@ -42,7 +44,7 @@ pub fn check_box(
 
 /// A `Button.compact` (settings): height 32, padding 10,4.
 pub fn compact_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, p: &Palette, on_click: impl Fn(&mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
-    button_frame(id, p, false, !enabled)
+    content_text(button_frame(id, p, false, !enabled))
         .h(px(32.0))
         .px(px(10.0))
         .py(px(4.0))
@@ -136,7 +138,7 @@ pub fn combo_list(
 /// height 32 in settings.
 pub fn text_box_frame(enabled: bool, p: &Palette) -> gpui::Div {
     let hover = hsla(p.control_background_hover);
-    div()
+    content_text(div())
         .h(px(32.0))
         .px(px(8.0))
         .flex()
@@ -164,6 +166,21 @@ pub fn palette(cx: &App) -> Palette {
     Theme::get(cx).palette.clone()
 }
 
+/// The switch of a `ToggleSwitch` alone: a 40x20 pill (1px border when off, the accent when on) with a 10px knob.
+pub fn switch_pill(on: bool, p: &Palette) -> gpui::Div {
+    div()
+        .flex_none()
+        .w(px(40.0))
+        .h(px(20.0))
+        .rounded(px(10.0))
+        .flex()
+        .items_center()
+        .px(px(4.0))
+        .when(on, |d| d.bg(accent_gradient(p)).justify_end())
+        .when(!on, |d| d.border_1().border_color(hsla(p.text_secondary)).bg(hsla(p.control_background)))
+        .child(div().size(px(10.0)).rounded_full().bg(hsla(if on { p.accent_foreground } else { p.text })))
+}
+
 /// A `ToggleSwitch` (Fluent) with its header above: a 40x20 pill (1px border when off, the accent when on) with
 /// a 10px knob, in a 32px tall row.
 pub fn toggle_switch(
@@ -173,16 +190,7 @@ pub fn toggle_switch(
     p: &Palette,
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    let pill = div()
-        .w(px(40.0))
-        .h(px(20.0))
-        .rounded(px(10.0))
-        .flex()
-        .items_center()
-        .px(px(4.0))
-        .when(on, |d| d.bg(accent_gradient(p)).justify_end())
-        .when(!on, |d| d.border_1().border_color(hsla(p.text_secondary)).bg(hsla(p.control_background)))
-        .child(div().size(px(10.0)).rounded_full().bg(hsla(if on { p.accent_foreground } else { p.text })));
+    let pill = switch_pill(on, p);
     div()
         .id(id)
         .flex()

@@ -132,7 +132,7 @@ The window you see first (`legacy/ShareX/Presentation/MainWindow`).
 | MW-05 | Drag and drop onto the main window | Not started | Not started | Not started | S | UP-28 | [#4](https://github.com/ShareX/ShareX-Rust/issues/4) | Presentation/MainWindow |  |
 | MW-06 | Combine images from the thumbnail list | Not started | Not started | Not started | S | TL-10 | [#5](https://github.com/ShareX/ShareX-Rust/issues/5) | Presentation/MainWindow |  |
 | MW-07 | Image preview pane | Not started | Not started | Not started | M | MW-02 | [#6](https://github.com/ShareX/ShareX-Rust/issues/6) | Presentation/MainWindow |  |
-| MW-08 | Tools opens the category grid | Partial | Not checked | Not checked | S | TL-01 to TL-35 | [#7](https://github.com/ShareX/ShareX-Rust/issues/7) | Presentation/MainWindow | A flat menu today |
+| MW-08 | Tools opens the category grid | Done | Not checked | Not checked |  | TL-01 to TL-35 | [#7](https://github.com/ShareX/ShareX-Rust/issues/7) | Presentation/MainWindow | Grid in the navigation flyout and as the tray Tools submenu, with Edit (`HiddenTools`); pixel-compared (antialiasing only). GPUI cannot draw outside the main window, so a grid taller than the window scrolls inside it instead of extending below it. The tools themselves are TL-01 to TL-35 |
 | MW-09 | Per-task progress, speed and status text in the list | Partial | Not checked | Not checked | S | MW-03 | [#8](https://github.com/ShareX/ShareX-Rust/issues/8) | Presentation/MainWindow | Thumbnails show progress and failure; the list has no columns yet |
 
 ### Tray and notifications
@@ -210,7 +210,7 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 | TS-03 | Image page: PNG, BMP, GIF and JPEG encoder options | Not started | Not started | Not started | S |  | [#39](https://github.com/ShareX/ShareX-Rust/issues/39) |  |  |
 | TS-04 | Capture page: preconfigured region | Not started | Not started | Not started | S |  | [#40](https://github.com/ShareX/ShareX-Rust/issues/40) |  |  |
 | TS-05 | Notifications: notification buttons, custom sounds | Not started | Not started | Not started | S | TR-05 | [#41](https://github.com/ShareX/ShareX-Rust/issues/41) |  |  |
-| TS-06 | File naming: time zone | Not started | Not started | Not started | S |  | [#42](https://github.com/ShareX/ShareX-Rust/issues/42) |  |  |
+| TS-06 | File naming: time zone | Partial | Partial | Partial | S |  | [#42](https://github.com/ShareX/ShareX-Rust/issues/42) |  | Parser done and tested (names in the chosen zone, settings read and written like the C# app); the TaskSettings page card and preview are not ([#139](https://github.com/ShareX/ShareX-Rust/issues/139)), and a DST zone this app picks itself is written without AdjustmentRules ([#140](https://github.com/ShareX/ShareX-Rust/issues/140)) |
 | TS-07 | Effects page | Not started | Not started | Not started | M | image effects (Image Editor table) | [#43](https://github.com/ShareX/ShareX-Rust/issues/43) |  |  |
 | TS-08 | Screen recorder page | Not started | Not started | Not started | M | screen recording (Capture table) | [#44](https://github.com/ShareX/ShareX-Rust/issues/44) |  |  |
 | TS-09 | OCR page | Not started | Not started | Not started | S | TL-24 | [#45](https://github.com/ShareX/ShareX-Rust/issues/45) |  |  |
@@ -269,11 +269,11 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 | UP-26 | Other file hosts: Puush, Mega, MediaFire, SendSpace, ImgFish, Streamable, Sul, Lithiio, Transfersh, Plik, Pushbullet | Not started | Not started | Not started | M |  | [#76](https://github.com/ShareX/ShareX-Rust/issues/76) | FileUploaders |  |
 | UP-27 | URL sharing services (Facebook, Reddit, Pinterest, Tumblr, LinkedIn, VK, Google Lens, Bing and others) and custom sharing | Not started | Not started | Not started | S |  | [#77](https://github.com/ShareX/ShareX-Rust/issues/77) | SharingServices |  |
 | UP-28 | Drag and drop upload window | Not started | Not started | Not started | S |  | [#78](https://github.com/ShareX/ShareX-Rust/issues/78) | Presentation/DragDropUpload |  |
-| UP-29 | Upload text, Upload URL and Shorten URL dialogs | Not started | Not started | Not started | M |  | [#79](https://github.com/ShareX/ShareX-Rust/issues/79) | Presentation/ClipboardUpload, URLUpload, ShortenURL |  |
+| UP-29 | Upload text, Upload URL and Shorten URL dialogs, clipboard content viewer | Done | Not checked | Not checked |  |  | [#79](https://github.com/ShareX/ShareX-Rust/issues/79) | Presentation/ClipboardUpload, URLUpload, ShortenURL | Compared with the reference (same window sizes). Clicking the clipboard image preview needs the image viewer (TL-28) |
 | UP-30 | Destination settings window (instances and routes, R008) | Not started | Not started | Not started | L | UP-07 | [#80](https://github.com/ShareX/ShareX-Rust/issues/80) | Presentation/ApplicationSettings | Design is R008; the C# app has per-uploader settings pages |
 | UP-31 | Input box and select prompts in custom uploaders (defaults used today) | Not started | Not started | Not started | S |  | [#81](https://github.com/ShareX/ShareX-Rust/issues/81) |  |  |
 | UP-32 | Proxy settings applied to uploads | Not checked | Not checked | Not checked | S |  | [#82](https://github.com/ShareX/ShareX-Rust/issues/82) | HelpersLib/ProxyInfo.cs, HttpClientFactory.cs | Per-request proxy: manual, automatic (environment vars; Windows/macOS system proxy is #136), BypassOnLocal, IPv6 bracketed, credentials never carried to a redirect target; unit tested, not run on screen |
-| UP-33 | Download URL contents and the response window | Not started | Not started | Not started | S |  | [#83](https://github.com/ShareX/ShareX-Rust/issues/83) |  |  |
+| UP-33 | Download URL contents and the response window | Partial | Not checked | Not checked | S |  | [#83](https://github.com/ShareX/ShareX-Rust/issues/83) |  | Download and upload (URL upload, clipboard URLs with `ClipboardUploadURLContents`) works; the response window is missing |
 | UP-34 | Share button of the Stats window | Not started | Not started | Not started | S | TP-04 | [#84](https://github.com/ShareX/ShareX-Rust/issues/84) |  |  |
 | UP-35 | Syntax token menus in the Custom uploader settings text boxes | Not started | Not started | Not started | S |  | [#85](https://github.com/ShareX/ShareX-Rust/issues/85) |  |  |
 
@@ -358,7 +358,7 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 | ID | Task | Windows | Linux | macOS | Size | Needs | Issue | Legacy | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | LO-01 | All eleven RESX catalogs compiled in, language setting applies to every ported window | Done | Not checked | Not checked |  |  |  | Localization |  |
-| TH-01 | Dark and light themes, Modern and Legacy icon packs, switch from the title bar and Application settings | Done | Not checked | Not checked |  |  |  | ShareX.Avalonia/Theming |  |
+| TH-01 | Dark and light themes, Modern and Legacy icon packs, switch from the title bar and Application settings | Done | Not checked | Not checked |  |  |  | ShareX.Avalonia/Theming | Inter (Regular and Bold, as `Avalonia.Fonts.Inter` names them) is bundled for text that is not a `TextBlock`: text boxes and the string content of buttons, check boxes and menu items. Watermarks stay in the TextBlock font. Avalonia draws SemiBold Inter with simulated bold on Regular widths; the port draws Regular, so those labels are slightly lighter |
 | SC-01 | `ApplicationConfig.json`, `HotkeysConfig.json`, `UploadersConfig.json`, `ImageEditorOptions` read and written compatibly | Done | Not checked | Not checked |  |  |  | SettingManager.cs | A real ShareX config round-trips unchanged |
 | SC-02 | Migrate ShareX settings to destination instances and routes, with a report | Not started | Not started | Not started | M | UP-30 | [#134](https://github.com/ShareX/ShareX-Rust/issues/134) |  | R008 §3.7 |
 

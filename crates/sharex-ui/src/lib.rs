@@ -7,6 +7,7 @@ pub mod fields;
 pub mod flyout;
 pub mod form;
 pub mod settings;
+pub mod tool_grid;
 pub mod icon;
 pub mod menu;
 pub mod tooltip;
@@ -28,6 +29,12 @@ pub struct Theme {
     /// The font's natural line spacing relative to its size, which Avalonia uses for `TextBlock` lines
     /// (Segoe UI: (2210 + 514) / 2048; Inter: 1.21).
     pub line_height: f32,
+    /// The font of text that is not a `TextBlock`: text boxes and the string content of buttons, check boxes, combo
+    /// boxes and menu items, which Avalonia's `ContentPresenter` and `TextPresenter` draw in the application's default
+    /// font (Inter, `WithInterFont`), not in `ShareX.FontFamily.Default`.
+    pub content_font_family: &'static str,
+    /// The line spacing of `content_font_family`.
+    pub content_line_height: f32,
 }
 
 impl Global for Theme {}
@@ -36,7 +43,14 @@ impl Theme {
     pub fn new(kind: ThemeKind) -> Self {
         let font_family = default_font_family();
         let line_height = if font_family == "Segoe UI" { 2724.0 / 2048.0 } else { 1.21 };
-        Self { palette: Palette::get(kind), icon_pack: IconPack::Modern, font_family, line_height }
+        Self {
+            palette: Palette::get(kind),
+            icon_pack: IconPack::Modern,
+            font_family,
+            line_height,
+            content_font_family: fonts::INTER,
+            content_line_height: fonts::INTER_LINE_HEIGHT,
+        }
     }
 
     pub fn get(cx: &App) -> &Theme {
@@ -44,13 +58,51 @@ impl Theme {
     }
 
     pub fn init(cx: &mut App, kind: ThemeKind) {
+        fonts::load(cx);
         cx.set_global(Theme::new(kind));
+    }
+}
+
+/// The bundled fonts.
+pub mod fonts {
+    use gpui::App;
+    use std::borrow::Cow;
+
+    /// Inter as `Avalonia.Fonts.Inter` ships it (the reference's default font), under the SIL Open Font License
+    /// (`assets/fonts/Inter-LICENSE.txt`). Only the Regular and Bold faces are named "Inter"; the package's Medium
+    /// and SemiBold faces are the families "Inter Medium" and "Inter SemiBold", which the reference never reaches.
+    /// It draws SemiBold Inter text with the Regular face and simulated bold, which keeps Regular's widths, so text
+    /// in this font asks for Regular where the reference asks for SemiBold (see `form::check_box`).
+    pub const INTER: &str = "Inter";
+    /// Inter's line spacing relative to its size: (ascender 1984 + descender 494) / 2048.
+    pub const INTER_LINE_HEIGHT: f32 = 2478.0 / 2048.0;
+
+    static FILES: [&[u8]; 2] = [include_bytes!("../assets/fonts/Inter-Regular.ttf"), include_bytes!("../assets/fonts/Inter-Bold.ttf")];
+
+    struct Loaded;
+    impl gpui::Global for Loaded {}
+
+    /// Adds the bundled fonts to the text system, once.
+    pub fn load(cx: &mut App) {
+        if cx.has_global::<Loaded>() {
+            return;
+        }
+        if let Err(e) = cx.text_system().add_fonts(FILES.iter().map(|f| Cow::Borrowed(*f)).collect()) {
+            log::error!("loading the bundled fonts failed: {e:#}");
+        }
+        cx.set_global(Loaded);
     }
 }
 
 /// `ShareX.FontFamily.Default`: `Segoe UI, Inter`.
 fn default_font_family() -> &'static str {
     if cfg!(target_os = "windows") { "Segoe UI" } else { "Inter" }
+}
+
+/// Text drawn like Avalonia's `ContentPresenter` and `TextPresenter` draw it: in Inter with Inter's line spacing
+/// (text boxes and the string content of buttons, check boxes and combo boxes).
+pub fn content_text<E: gpui::Styled>(element: E) -> E {
+    element.font_family(fonts::INTER).line_height(gpui::relative(fonts::INTER_LINE_HEIGHT))
 }
 
 /// Converts a theme color to a GPUI color.
