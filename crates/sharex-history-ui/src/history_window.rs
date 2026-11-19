@@ -14,7 +14,7 @@ use gpui::{
     ParentElement, Pixels, Point, Render, RenderImage, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription,
     Task, UniformListScrollHandle, Window,
 };
-use sharex_core::settings::HistorySettings;
+use sharex_core::settings::{HistorySettings, ImageHistorySettings};
 use sharex_history::{History, HistoryFilter, HistoryItem};
 use sharex_icons::app as i;
 use sharex_l10n::{history as s, tr};
@@ -73,8 +73,12 @@ struct Preview {
 
 pub struct HistoryView {
     pub(crate) db_path: PathBuf,
-    pub(crate) settings: HistorySettings,
-    on_save: Rc<dyn Fn(HistorySettings, &mut App)>,
+    pub(crate) settings: Common,
+    /// The settings of the window kind; `settings` holds the shared ones while the window is open.
+    pub(crate) kind: WindowSettings,
+    /// The thumbnail grid of the Image history window.
+    pub(crate) grid: Option<crate::image_grid::Grid>,
+    on_save: Rc<dyn Fn(WindowSettings, &mut App)>,
     pub(crate) services: HistoryServices,
     pub(crate) window_handle: AnyWindowHandle,
     pub(crate) focus: FocusHandle,
@@ -83,19 +87,19 @@ pub struct HistoryView {
     pub(crate) items: Vec<HistoryItem>,
     /// The indexes in `items` of the items that pass the filter.
     pub(crate) filtered: Vec<usize>,
-    loaded: bool,
+    pub(crate) loaded: bool,
     types: Vec<String>,
     hosts: Vec<String>,
     process_names: Vec<String>,
     /// The ids of the selected items.
     pub(crate) selection: BTreeSet<i64>,
     /// The row that has the keyboard focus, and the row where a Shift selection starts.
-    cursor: Option<usize>,
-    anchor: Option<usize>,
+    pub(crate) cursor: Option<usize>,
+    pub(crate) anchor: Option<usize>,
 
     columns: ColumnLayout,
     list_width: f32,
-    scroll: UniformListScrollHandle,
+    pub(crate) scroll: UniformListScrollHandle,
 
     pub(crate) search: Entity<InputState>,
     pub(crate) advanced_visible: bool,
@@ -104,12 +108,68 @@ pub struct HistoryView {
     menu: Option<(Point<Pixels>, Entity<FlyoutMenu>)>,
     pub(crate) modal: Option<Modal>,
     preview: Preview,
-    stale_images: Vec<Arc<RenderImage>>,
+    pub(crate) stale_images: Vec<Arc<RenderImage>>,
+    pub(crate) scale_factor: f32,
     drag: Option<Drag>,
     filter_task: Option<Task<()>>,
     suppress_filter: bool,
     title: String,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The settings of the History or Image history window.
+#[derive(Clone, Debug)]
+pub enum WindowSettings {
+    History(HistorySettings),
+    Images(ImageHistorySettings),
+}
+
+/// The settings both windows have.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Common {
+    pub remember_window_state: bool,
+    pub window_state: sharex_core::settings::WindowState,
+    pub remember_search_text: bool,
+    pub search_text: String,
+    pub favorites: bool,
+}
+
+impl WindowSettings {
+    fn common(&self) -> Common {
+        match self {
+            Self::History(s) => Common {
+                remember_window_state: s.remember_window_state,
+                window_state: s.window_state.clone(),
+                remember_search_text: s.remember_search_text,
+                search_text: s.search_text.clone(),
+                favorites: s.favorites,
+            },
+            Self::Images(s) => Common {
+                remember_window_state: s.remember_window_state,
+                window_state: s.window_state.clone(),
+                remember_search_text: s.remember_search_text,
+                search_text: s.search_text.clone(),
+                favorites: s.favorites,
+            },
+        }
+    }
+
+    fn with_common(mut self, c: &Common) -> Self {
+        macro_rules! apply {
+            ($s:expr) => {{
+                $s.remember_window_state = c.remember_window_state;
+                $s.window_state = c.window_state.clone();
+                $s.remember_search_text = c.remember_search_text;
+                $s.search_text = c.search_text.clone();
+                $s.favorites = c.favorites;
+            }};
+        }
+        match &mut self {
+            Self::History(s) => apply!(s),
+            Self::Images(s) => apply!(s),
+        }
+        self
+    }
 }
 
 /// Opens the History window (`HistoryIntegration.ShowHistoryWindow`). `on_save` receives the window settings
@@ -121,10 +181,37 @@ pub fn open_history_window(
     on_save: impl Fn(HistorySettings, &mut App) + 'static,
     cx: &mut App,
 ) -> anyhow::Result<gpui::WindowHandle<HistoryView>> {
-    let default_size = gpui::size(px(1300.0), px(700.0));
-    let ws = &settings.window_state;
+    open_window(db_path, WindowSettings::History(settings), services, Rc::new(move |s, cx| if let WindowSettings::History(s) = s { on_save(s, cx) }), cx)
+}
+
+/// Opens the Image history window (`HistoryIntegration.ShowImageHistoryWindow`).
+pub fn open_image_history_window(
+    db_path: PathBuf,
+    settings: ImageHistorySettings,
+    services: HistoryServices,
+    on_save: impl Fn(ImageHistorySettings, &mut App) + 'static,
+    cx: &mut App,
+) -> anyhow::Result<gpui::WindowHandle<HistoryView>> {
+    open_window(db_path, WindowSettings::Images(settings), services, Rc::new(move |s, cx| if let WindowSettings::Images(s) = s { on_save(s, cx) }), cx)
+}
+
+fn open_window(
+    db_path: PathBuf,
+    settings: WindowSettings,
+    services: HistoryServices,
+    on_save: Rc<dyn Fn(WindowSettings, &mut App)>,
+    cx: &mut App,
+) -> anyhow::Result<gpui::WindowHandle<HistoryView>> {
+    let images = matches!(settings, WindowSettings::Images(_));
+    let (default_size, min_size, title) = if images {
+        (gpui::size(px(1100.0), px(720.0)), gpui::size(px(720.0), px(500.0)), tr(s::HistoryWindows_ShareX_Image_History))
+    } else {
+        (gpui::size(px(1300.0), px(700.0)), gpui::size(px(850.0), px(560.0)), tr(s::HistoryWindows_ShareX_History))
+    };
+    let common = settings.common();
+    let ws = &common.window_state;
     let mut bounds = gpui::Bounds::centered(None, default_size, cx);
-    if settings.remember_window_state {
+    if common.remember_window_state {
         if ws.size.width > 0 && ws.size.height > 0 {
             bounds = gpui::Bounds::centered(None, gpui::size(px(ws.size.width as f32), px(ws.size.height as f32)), cx);
         }
@@ -135,20 +222,19 @@ pub fn open_history_window(
             }
         }
     }
-    let window_bounds = if settings.remember_window_state && ws.is_maximized {
+    let window_bounds = if common.remember_window_state && ws.is_maximized {
         gpui::WindowBounds::Maximized(bounds)
     } else {
         gpui::WindowBounds::Windowed(bounds)
     };
-    let title = SharedString::from(tr(s::HistoryWindows_ShareX_History));
+    let title = SharedString::from(title);
     let options = gpui::WindowOptions {
         window_bounds: Some(window_bounds),
         titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
-        window_min_size: Some(gpui::size(px(850.0), px(560.0))),
+        window_min_size: Some(min_size),
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
-    let on_save: Rc<dyn Fn(HistorySettings, &mut App)> = Rc::new(on_save);
     cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         let view = cx.new(|cx| HistoryView::new(db_path, settings, services, on_save, window, cx));
@@ -166,12 +252,13 @@ pub fn open_history_window(
 impl HistoryView {
     fn new(
         db_path: PathBuf,
-        settings: HistorySettings,
+        kind: WindowSettings,
         services: HistoryServices,
-        on_save: Rc<dyn Fn(HistorySettings, &mut App)>,
+        on_save: Rc<dyn Fn(WindowSettings, &mut App)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let settings = kind.common();
         let search_text = if settings.remember_search_text { settings.search_text.clone() } else { String::new() };
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr(s::HistoryWindows_Search_file_names_and_tags)).default_value(search_text));
         let input = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
@@ -203,11 +290,19 @@ impl HistoryView {
                 }
             }));
         }
-        let columns = ColumnLayout::load(settings.columns.as_deref());
-        let list_width = if settings.remember_window_state { settings.history_list_width.max(500.0) as f32 } else { 720.0 };
+        let (columns, list_width) = match &kind {
+            WindowSettings::History(h) => (
+                ColumnLayout::load(h.columns.as_deref()),
+                if h.remember_window_state { h.history_list_width.max(500.0) as f32 } else { 720.0 },
+            ),
+            WindowSettings::Images(_) => (ColumnLayout::default(), 720.0),
+        };
+        let grid = matches!(kind, WindowSettings::Images(_)).then(crate::image_grid::Grid::default);
         let mut view = Self {
             db_path,
             settings,
+            kind,
+            grid,
             on_save,
             services,
             window_handle: window.window_handle(),
@@ -232,6 +327,7 @@ impl HistoryView {
             modal: None,
             preview: Preview::default(),
             stale_images: Vec::new(),
+            scale_factor: 1.0,
             drag: None,
             filter_task: None,
             suppress_filter: false,
@@ -253,15 +349,20 @@ impl HistoryView {
             ws.is_maximized = maximized;
             ws.location = sharex_core::drawing::DPoint { x: f32::from(bounds.origin.x).round() as i32, y: f32::from(bounds.origin.y).round() as i32 };
             ws.size = sharex_core::drawing::DSize { width: f32::from(bounds.size.width).round() as i32, height: f32::from(bounds.size.height).round() as i32 };
-            self.settings.history_list_width = self.list_width.round() as f64;
         }
-        self.settings.columns = Some(self.columns.to_settings());
-        (self.on_save)(self.settings.clone(), cx);
+        self.notify_settings(cx);
     }
 
-    fn notify_settings(&mut self, cx: &mut Context<Self>) {
-        self.settings.columns = Some(self.columns.to_settings());
-        (self.on_save)(self.settings.clone(), cx);
+    /// Hands the current settings to the application.
+    pub(crate) fn notify_settings(&mut self, cx: &mut Context<Self>) {
+        if let WindowSettings::History(h) = &mut self.kind {
+            if self.settings.remember_window_state {
+                h.history_list_width = self.list_width.round() as f64;
+            }
+            h.columns = Some(self.columns.to_settings());
+        }
+        let out = self.kind.clone().with_common(&self.settings);
+        (self.on_save)(out, cx);
     }
 
     /// Loads the history (`RefreshHistoryAsync`).
@@ -328,10 +429,14 @@ impl HistoryView {
             return;
         }
         self.filter_task = None;
-        self.filtered = self.current_filter(cx).apply(&self.items);
         self.selection.clear();
         self.cursor = None;
         self.anchor = None;
+        if self.grid.is_some() {
+            self.apply_image_filter(cx);
+            return;
+        }
+        self.filtered = self.current_filter(cx).apply(&self.items);
         if let Some(&first) = self.filtered.first() {
             self.selection.insert(self.items[first].id);
             self.cursor = Some(0);
@@ -531,7 +636,7 @@ impl HistoryView {
         cx.notify();
     }
 
-    fn search_suggestions(&self, cx: &App) -> Vec<String> {
+    pub(crate) fn search_suggestions(&self, cx: &App) -> Vec<String> {
         let text = self.search.read(cx).value().to_string();
         if text.is_empty() {
             return Vec::new();
@@ -562,7 +667,7 @@ impl HistoryView {
         self.apply_filter(cx);
     }
 
-    fn open_context_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+    pub(crate) fn open_context_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         if self.selection.is_empty() {
             return;
         }
@@ -660,10 +765,15 @@ impl HistoryView {
                 crate::menu::open_folder(self);
                 true
             }
+            "enter" if self.grid.is_some() => {
+                self.open_selected_item(window, cx);
+                true
+            }
             "enter" => {
                 self.try_open();
                 true
             }
+            "left" | "right" | "up" | "down" | "home" | "end" if self.grid.is_some() => self.move_card(key, m.shift, cx),
             "c" if ctrl && m.shift => {
                 crate::menu::copy_values(self, |i| Some(i.file_path.clone()), |i| !i.file_path.trim().is_empty());
                 true
@@ -753,8 +863,12 @@ impl HistoryView {
     }
 
     pub(crate) fn window_title(&self) -> String {
-        let base = tr(s::HistoryWindows_ShareX_History);
-        if self.loaded { format!("{base} ({})", crate::format_count(tr(s::HistoryWindow_ItemsFormat), self.filtered.len())) } else { base.to_string() }
+        let (base, items) = if self.grid.is_some() {
+            (tr(s::HistoryWindows_ShareX_Image_History), tr(s::ImageHistoryWindow_ItemsFormat))
+        } else {
+            (tr(s::HistoryWindows_ShareX_History), tr(s::HistoryWindow_ItemsFormat))
+        };
+        if self.loaded { format!("{base} ({})", crate::format_count(items, self.filtered.len())) } else { base.to_string() }
     }
 }
 
@@ -816,8 +930,9 @@ impl Focusable for HistoryView {
 }
 
 impl HistoryView {
-    fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
+        let images = self.grid.is_some();
         // `Border.tool-panel.docked-top-toolbar`: padding 8, border 1,0,1,1, radius 0,0,4,4; column spacing 6.
         div()
             .p(px(8.0))
@@ -833,18 +948,18 @@ impl HistoryView {
             .child(
                 // `AutoCompleteBox` (padding 12,7,38,7) with the search icon 12px from the right.
                 div()
-                    .w(px(250.0))
+                    .w(px(if images { 280.0 } else { 250.0 }))
                     .relative()
                     .child(text_box(&p).h(px(40.0)).pl(px(11.0)).pr(px(30.0)).font_weight(FontWeight::SEMIBOLD).child(div().flex_1().child(crate::widgets::input(&self.search))))
                     .child(div().absolute().right(px(12.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 14.0, p.text_secondary)))
                     .when(self.popup == Some(Popup::Search), |d| d.child(self.search_popup(cx))),
             )
-            .child(
+            .when(!images, |d| d.child(
                 toolbar_button("advanced", i::FILTER, tr(s::HistoryWindows_Advanced), self.advanced_visible, true, &p).on_click(cx.listener(|this, _, _, cx| {
                     this.advanced_visible = !this.advanced_visible;
                     this.apply_filter(cx);
                 })),
-            )
+            ))
             .child(
                 toolbar_button("favorites", i::STAR, tr(s::HistoryWindows_Favorites), self.settings.favorites, true, &p).on_click(cx.listener(|this, _, _, cx| {
                     this.settings.favorites = !this.settings.favorites;
@@ -1327,6 +1442,7 @@ impl Render for HistoryView {
         let list_width = self.list_width;
         let menu = self.menu.as_ref().map(|(pos, m)| (*pos, m.clone()));
         let modal = self.modal.is_some().then(|| self.render_modal(window, cx));
+        let body = if self.grid.is_some() { self.image_layout(window, cx).into_any_element() } else { self.list_layout(list_width, cx).into_any_element() };
         div()
             .id("history-window")
             .track_focus(&self.focus)
@@ -1342,40 +1458,7 @@ impl Render for HistoryView {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
-            .child(
-                div()
-                    .size_full()
-                    .px(px(MARGIN))
-                    .pb(px(MARGIN))
-                    .flex()
-                    .flex_col()
-                    .gap(px(MARGIN))
-                    .child(self.toolbar(cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .child(self.list_panel(cx))
-                            .child(
-                                // `GridSplitter`.
-                                div()
-                                    .id("splitter")
-                                    .w(px(MARGIN))
-                                    .h_full()
-                                    .flex_none()
-                                    .cursor_col_resize()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                                            this.drag = Some(Drag::Splitter { start_x: f32::from(e.position.x), start_width: list_width });
-                                            cx.notify();
-                                        }),
-                                    ),
-                            )
-                            .child(self.preview_pane(cx)),
-                    ),
-            )
+            .child(body)
             .when(self.popup.is_some() && self.popup != Some(Popup::Search), |d| {
                 let e = cx.entity().downgrade();
                 d.child(dismiss_layer(move |_, cx| {
@@ -1392,5 +1475,43 @@ impl Render for HistoryView {
                 .child(gpui::deferred(gpui::anchored().position(pos).child(menu)).with_priority(3))
             })
             .children(modal)
+    }
+}
+
+impl HistoryView {
+    /// The History window's content: the toolbar, then the list and the preview side by side.
+    fn list_layout(&mut self, list_width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .size_full()
+            .px(px(MARGIN))
+            .pb(px(MARGIN))
+            .flex()
+            .flex_col()
+            .gap(px(MARGIN))
+            .child(self.toolbar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(self.list_panel(cx))
+                    .child(
+                        // `GridSplitter`.
+                        div()
+                            .id("splitter")
+                            .w(px(MARGIN))
+                            .h_full()
+                            .flex_none()
+                            .cursor_col_resize()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                                    this.drag = Some(Drag::Splitter { start_x: f32::from(e.position.x), start_width: list_width });
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+                    .child(self.preview_pane(cx)),
+            )
     }
 }

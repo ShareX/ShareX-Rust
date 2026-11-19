@@ -1,7 +1,8 @@
 //! The History window's in-window dialogs (`ModalOverlay`): statistics, import folder, settings, edit item and
 //! the prompts (edit tag, rename file, delete).
 
-use crate::history_window::HistoryView;
+use crate::history_window::{HistoryView, WindowSettings};
+use sharex_core::settings::history::ImageHistoryThumbnailHeaderPosition as HeaderPosition;
 use crate::widgets::{by_value, text_box, text_button};
 use crate::{is_image, is_text};
 use chrono::{DateTime, Local};
@@ -18,12 +19,27 @@ pub(crate) enum PromptAction {
     EditTag(i64),
     Rename(i64),
     Delete { ids: Vec<i64>, files: bool },
+    OpenFile(String),
+}
+
+pub(crate) struct ImageSettingsForm {
+    pub width: Entity<InputState>,
+    pub height: Entity<InputState>,
+    pub batch: Entity<InputState>,
+    pub header: HeaderPosition,
+    pub header_open: bool,
+    pub auto_load: bool,
+    pub filter_missing: bool,
+    pub image_only: bool,
+    pub remember_search: bool,
+    pub remember_window: bool,
 }
 
 pub(crate) enum Modal {
     Stats(Entity<TextareaState>),
     Import { folder: Entity<InputState>, images_only: bool, skip_duplicates: bool, status: String, busy: bool },
     Settings { remember_search: bool, remember_window: bool },
+    ImageSettings(Box<ImageSettingsForm>),
     Edit { id: i64, date: String, fields: Vec<Entity<InputState>>, tags: Entity<TextareaState> },
     Prompt { title: String, message: String, confirm: &'static str, input: Option<Entity<InputState>>, action: PromptAction },
 }
@@ -60,7 +76,25 @@ impl HistoryView {
         self.show_modal(Modal::Import { folder, images_only: false, skip_duplicates: true, status: String::new(), busy: false }, cx);
     }
 
-    pub(crate) fn show_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.grid.is_some() {
+            let s = self.image_settings();
+            let number = |v: i32, window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx).default_value(v.to_string()));
+            let form = ImageSettingsForm {
+                width: number(s.thumbnail_size.width, window, cx),
+                height: number(s.thumbnail_size.height, window, cx),
+                batch: number(s.max_item_count, window, cx),
+                header: s.thumbnail_header_position,
+                header_open: false,
+                auto_load: s.auto_load_more_items,
+                filter_missing: s.filter_missing_files,
+                image_only: s.image_only,
+                remember_search: self.settings.remember_search_text,
+                remember_window: self.settings.remember_window_state,
+            };
+            self.show_modal(Modal::ImageSettings(Box::new(form)), cx);
+            return;
+        }
         let (remember_search, remember_window) = (self.settings.remember_search_text, self.settings.remember_window_state);
         self.show_modal(Modal::Settings { remember_search, remember_window }, cx);
     }
@@ -153,6 +187,7 @@ impl HistoryView {
                 }
             }
             PromptAction::Delete { ids, files } => self.delete_items(ids, files, cx),
+            PromptAction::OpenFile(path) => sharex_core::shell::open_path(Path::new(&path)),
         }
         self.close_modal(window, cx);
     }
@@ -238,6 +273,7 @@ impl HistoryView {
         let buttons = || div().flex().justify_end().gap(px(8.0));
         let (width, body): (f32, AnyElement) = match self.modal.as_ref() {
             None => return div().into_any_element(),
+            Some(Modal::ImageSettings(_)) => (480.0, self.image_settings_body(cx)),
             Some(Modal::Stats(state)) => (
                 640.0,
                 div()
@@ -476,4 +512,169 @@ mod tests {
         assert_eq!(t.get("Tag"), Some(&Some(" a=b".into())));
         assert_eq!(t.len(), 3);
     }
+}
+
+impl HistoryView {
+    /// Asks before opening a file that is not an image, text or video (`ImageHistoryWindow_ConfirmOpenFileFormat`).
+    pub(crate) fn confirm_open_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let message = tr(s::ImageHistoryWindow_ConfirmOpenFileFormat).replace("{0}", &path);
+        self.prompt(tr(s::ImageHistoryWindow_OpenFile), &message, tr(s::HistoryWindows_Open), None, PromptAction::OpenFile(path), window, cx);
+    }
+}
+
+impl HistoryView {
+    fn image_form(&mut self) -> Option<&mut ImageSettingsForm> {
+        match &mut self.modal {
+            Some(Modal::ImageSettings(f)) => Some(f),
+            _ => None,
+        }
+    }
+
+    /// The Image history settings dialog (`SettingsDialog` of `ImageHistoryWindow`).
+    fn image_settings_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = Theme::get(cx).palette.clone();
+        let Some(Modal::ImageSettings(form)) = &self.modal else { return div().into_any_element() };
+        let header_index = match form.header {
+            HeaderPosition::None => 0,
+            HeaderPosition::Top => 1,
+            HeaderPosition::Bottom => 2,
+        };
+        let header_open = form.header_open;
+        let (width, height, batch) = (form.width.clone(), form.height.clone(), form.batch.clone());
+        let toggles = [
+            ("auto-load", tr(s::HistoryWindows_Load_the_next_batch_near_the_end), form.auto_load, 0usize),
+            ("filter-missing", tr(s::HistoryWindows_Hide_missing_files), form.filter_missing, 1),
+            ("image-only", tr(s::HistoryWindows_Show_image_files_only), form.image_only, 2),
+            ("remember-search", tr(s::HistoryWindows_Remember_search_text), form.remember_search, 3),
+            ("remember-window", tr(s::HistoryWindows_Remember_window_size_and_position), form.remember_window, 4),
+        ];
+        let label = |text: &str| div().w(px(170.0)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(SharedString::from(text.to_string()));
+        let row = |text: &str, control: AnyElement| div().flex().items_center().gap(px(10.0)).child(label(text)).child(div().flex_1().child(control));
+        let header_names = [tr(s::HistoryWindows_None), tr(s::HistoryWindows_Top), tr(s::HistoryWindows_Bottom)];
+        let header_combo = div()
+            .relative()
+            .child(crate::widgets::combo("header-combo", Some(header_names[header_index].into()), "", true, &p).on_click(cx.listener(|this, _, _, cx| {
+                if let Some(f) = this.image_form() {
+                    f.header_open = !f.header_open;
+                }
+                cx.notify();
+            })))
+            .when(header_open, |d| {
+                let list = sharex_ui::form::combo_list(
+                    "header-list",
+                    header_names.iter().map(|n| SharedString::from(*n)).collect(),
+                    header_index,
+                    120.0,
+                    &p,
+                    by_value(cx, |this: &mut Self, i: usize, _, cx| {
+                        if let Some(f) = this.image_form() {
+                            f.header = [HeaderPosition::None, HeaderPosition::Top, HeaderPosition::Bottom][i.min(2)];
+                            f.header_open = false;
+                        }
+                        cx.notify();
+                    }),
+                );
+                d.child(gpui::deferred(gpui::anchored().child(div().pt(px(42.0)).child(list))).with_priority(5))
+            });
+        let mut grid = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(row(tr(s::HistoryWindows_Thumbnail_width), number_box("thumb-width", &width, 32, 800, 10, &p, cx)))
+            .child(row(tr(s::HistoryWindows_Thumbnail_height), number_box("thumb-height", &height, 32, 800, 10, &p, cx)))
+            .child(row(tr(s::HistoryWindows_Thumbnail_header), header_combo.into_any_element()))
+            .child(row(tr(s::HistoryWindows_Items_per_batch), number_box("batch", &batch, 0, 100000, 50, &p, cx)));
+        for (id, text, on, index) in toggles {
+            grid = grid.child(toggle_switch(
+                id,
+                text,
+                on,
+                &p,
+                by_value(cx, move |this: &mut Self, v: bool, _, cx| {
+                    if let Some(f) = this.image_form() {
+                        match index {
+                            0 => f.auto_load = v,
+                            1 => f.filter_missing = v,
+                            2 => f.image_only = v,
+                            3 => f.remember_search = v,
+                            _ => f.remember_window = v,
+                        }
+                    }
+                    cx.notify();
+                }),
+            ));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(div().text_size(px(15.0)).text_color(hsla(p.text)).child(tr(s::HistoryWindows_Image_history_settings)))
+            .child(div().id("image-settings-scroll").max_h(px(540.0)).overflow_y_scroll().pr(px(8.0)).child(grid))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .child(text_button("image-settings-done", tr(s::HistoryWindows_Done), true, &p).on_click(cx.listener(|this, _, w, cx| this.save_image_settings(w, cx)))),
+            )
+            .into_any_element()
+    }
+
+    /// `OnSaveSettingsClick` of the Image history window.
+    fn save_image_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Modal::ImageSettings(form)) = self.modal.take() else { return };
+        let read = |state: &Entity<InputState>, default: i32, cx: &mut Context<Self>| state.read(cx).value().trim().parse::<i32>().unwrap_or(default);
+        let (w, h, batch) = (read(&form.width, 250, cx).clamp(32, 800), read(&form.height, 150, cx).clamp(32, 800), read(&form.batch, 500, cx).clamp(0, 100000));
+        if let WindowSettings::Images(s) = &mut self.kind {
+            s.thumbnail_size = sharex_core::drawing::DSize { width: w, height: h };
+            s.thumbnail_header_position = form.header;
+            s.max_item_count = batch;
+            s.auto_load_more_items = form.auto_load;
+            s.filter_missing_files = form.filter_missing;
+            s.image_only = form.image_only;
+        }
+        self.settings.remember_search_text = form.remember_search;
+        self.settings.remember_window_state = form.remember_window;
+        self.settings.search_text = if form.remember_search { self.search_text(cx) } else { String::new() };
+        self.notify_settings(cx);
+        self.close_modal(window, cx);
+        self.apply_filter(cx);
+    }
+}
+
+/// A `NumericUpDown`: a text box with the up and down buttons on the right.
+fn number_box(id: &'static str, state: &Entity<InputState>, min: i32, max: i32, step: i32, p: &sharex_theme::Palette, cx: &mut Context<HistoryView>) -> AnyElement {
+    let spin = |delta: i32| {
+        let state = state.clone();
+        move |this: &mut HistoryView, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<HistoryView>| {
+            let v = state.read(cx).value().trim().parse::<i32>().unwrap_or(min);
+            let v = (v + delta).clamp(min, max).to_string();
+            this.set_input(&state, &v, window, cx);
+        }
+    };
+    let hover = hsla(p.control_background_hover);
+    let button = |suffix: &str, icon_key: &'static str| {
+        div()
+            .id(SharedString::from(format!("{id}-{suffix}")))
+            .w(px(34.0))
+            .h_full()
+            .border_l_1()
+            .border_color(hsla(p.border))
+            .flex()
+            .items_center()
+            .justify_center()
+            .hover(move |s| s.bg(hover))
+            .child(sharex_ui::icon(icon_key, 16.0, p.text))
+    };
+    text_box(p)
+        .h(px(40.0))
+        .pr_0()
+        .child(div().flex_1().child(crate::widgets::input(state)))
+        .child(
+            div()
+                .h_full()
+                .flex()
+                .child(button("up", sharex_icons::app::CHEVRON_UP).on_click(cx.listener(spin(step))))
+                .child(button("down", sharex_icons::app::CHEVRON_DOWN).on_click(cx.listener(spin(-step)))),
+        )
+        .into_any_element()
 }

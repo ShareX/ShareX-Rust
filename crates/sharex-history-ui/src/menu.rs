@@ -174,65 +174,72 @@ pub(crate) fn context_menu(view: &HistoryView, cx: &mut Context<HistoryView>) ->
     add(&mut open, file, act(tr(s::HistoryWindows_Folder), "", Some("Shift+Enter"), |v, _, _| open_folder(v)));
     let open = tidy(open);
 
-    let mut copy = Vec::new();
-    add(&mut copy, has_url_, act(tr(s::HistoryWindows_URL), "", Some("Ctrl+C"), |v, _, _| copy_values(v, |i| Some(i.url.clone()), |_| true)));
-    add(&mut copy, has_short, act(tr(s::HistoryWindows_Shortened_URL), "", None, |v, _, _| copy_values(v, |i| Some(i.shortened_url.clone()), |_| true)));
-    add(&mut copy, has_thumb, act(tr(s::HistoryWindows_Thumbnail_URL), "", None, |v, _, _| copy_values(v, |i| Some(i.thumbnail_url.clone()), |_| true)));
-    add(&mut copy, has_deletion, act(tr(s::HistoryWindows_Deletion_URL), "", None, |v, _, _| copy_values(v, |i| Some(i.deletion_url.clone()), |_| true)));
-    copy.push(FlyoutEntry::Separator);
-    add(&mut copy, has_file, act(tr(s::HistoryWindows_File), "", Some("Shift+C"), |v, _, _| copy_files(v)));
-    add(&mut copy, image_file, act(tr(s::HistoryWindows_Image), "", Some("Alt+C"), |v, _, _| copy_image(v)));
-    add(&mut copy, text_file, act(tr(s::HistoryWindows_Text), "", None, |v, _, _| copy_text_file(v)));
-    copy.push(FlyoutEntry::Separator);
-    add(&mut copy, has_url_, act(tr(s::HistoryWindows_HTML_link), "", None, |v, _, _| copy_values(v, |i| Some(format!("<a href=\"{0}\">{0}</a>", i.url)), has_url)));
-    add(&mut copy, has_image_url_, act(tr(s::HistoryWindows_HTML_image), "", None, |v, _, _| copy_values(v, |i| Some(format!("<img src=\"{}\"/>", i.url)), has_image_url)));
+    let images = view.grid.is_some();
+    let (mut urls, mut files, mut html_link, mut html_img, mut forum, mut md, mut paths) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    add(&mut urls, has_url_, act(tr(s::HistoryWindows_URL), "", Some("Ctrl+C"), |v, _, _| copy_values(v, |i| Some(i.url.clone()), |_| true)));
+    add(&mut urls, has_short, act(tr(s::HistoryWindows_Shortened_URL), "", None, |v, _, _| copy_values(v, |i| Some(i.shortened_url.clone()), |_| true)));
+    add(&mut urls, has_thumb, act(tr(s::HistoryWindows_Thumbnail_URL), "", None, |v, _, _| copy_values(v, |i| Some(i.thumbnail_url.clone()), |_| true)));
+    add(&mut urls, has_deletion, act(tr(s::HistoryWindows_Deletion_URL), "", None, |v, _, _| copy_values(v, |i| Some(i.deletion_url.clone()), |_| true)));
+    add(&mut files, has_file, act(tr(s::HistoryWindows_File), "", Some("Shift+C"), |v, _, _| copy_files(v)));
+    add(&mut files, image_file, act(tr(s::HistoryWindows_Image), "", Some("Alt+C"), |v, _, _| copy_image(v)));
+    add(&mut files, text_file, act(tr(s::HistoryWindows_Text), "", None, |v, _, _| copy_text_file(v)));
+    add(&mut html_link, has_url_, act(tr(s::HistoryWindows_HTML_link), "", None, |v, _, _| copy_values(v, |i| Some(format!("<a href=\"{0}\">{0}</a>", i.url)), has_url)));
+    add(&mut html_img, has_image_url_, act(tr(s::HistoryWindows_HTML_image), "", None, |v, _, _| copy_values(v, |i| Some(format!("<img src=\"{}\"/>", i.url)), has_image_url)));
     add(
-        &mut copy,
+        &mut html_img,
         has_linked,
         act(tr(s::HistoryWindows_HTML_linked_image), "", None, |v, _, _| {
             copy_values(v, |i| Some(format!("<a href=\"{}\"><img src=\"{}\"/></a>", i.url, i.thumbnail_url)), has_linked_image)
         }),
     );
-    copy.push(FlyoutEntry::Separator);
-    add(&mut copy, has_url_, act(tr(s::HistoryWindows_Forum_BBCode_link), "", None, |v, _, _| copy_values(v, |i| Some(format!("[url]{}[/url]", i.url)), has_url)));
-    add(&mut copy, has_image_url_, act(tr(s::HistoryWindows_Forum_BBCode_image), "", None, |v, _, _| copy_values(v, |i| Some(format!("[img]{}[/img]", i.url)), has_image_url)));
+    add(&mut forum, has_url_, act(tr(if images { s::HistoryWindows_Forum_link } else { s::HistoryWindows_Forum_BBCode_link }), "", None, |v, _, _| copy_values(v, |i| Some(format!("[url]{}[/url]", i.url)), has_url)));
+    add(&mut forum, has_image_url_, act(tr(if images { s::HistoryWindows_Forum_image } else { s::HistoryWindows_Forum_BBCode_image }), "", None, |v, _, _| copy_values(v, |i| Some(format!("[img]{}[/img]", i.url)), has_image_url)));
     add(
-        &mut copy,
+        &mut forum,
         has_linked,
-        act(tr(s::HistoryWindows_Forum_BBCode_linked_image), "", None, |v, _, _| {
+        act(tr(if images { s::HistoryWindows_Forum_linked_image } else { s::HistoryWindows_Forum_BBCode_linked_image }), "", None, |v, _, _| {
             copy_values(v, |i| Some(format!("[url={}][img]{}[/img][/url]", i.url, i.thumbnail_url)), has_linked_image)
         }),
     );
-    copy.push(FlyoutEntry::Separator);
-    add(&mut copy, has_url_, act(tr(s::HistoryWindows_Markdown_link), "", None, |v, _, _| copy_values(v, |i| Some(format!("[{}]({})", i.file_name, i.url)), has_url)));
-    add(&mut copy, has_image_url_, act(tr(s::HistoryWindows_Markdown_image), "", None, |v, _, _| copy_values(v, |i| Some(format!("![{}]({})", i.file_name, i.url)), has_image_url)));
+    add(&mut md, has_url_, act(tr(s::HistoryWindows_Markdown_link), "", None, |v, _, _| copy_values(v, |i| Some(format!("[{}]({})", i.file_name, i.url)), has_url)));
+    add(&mut md, has_image_url_, act(tr(s::HistoryWindows_Markdown_image), "", None, |v, _, _| copy_values(v, |i| Some(format!("![{}]({})", i.file_name, i.url)), has_image_url)));
     add(
-        &mut copy,
+        &mut md,
         has_linked,
         act(tr(s::HistoryWindows_Markdown_linked_image), "", None, |v, _, _| {
             copy_values(v, |i| Some(format!("[![{}]({})]({})", i.file_name, i.thumbnail_url, i.url)), has_linked_image)
         }),
     );
-    copy.push(FlyoutEntry::Separator);
-    add(&mut copy, has_path, act(tr(s::HistoryWindows_File_path), "", Some("Ctrl+Shift+C"), |v, _, _| copy_values(v, |i| Some(i.file_path.clone()), |i| !i.file_path.trim().is_empty())));
-    add(&mut copy, has_path, act(tr(s::HistoryWindows_File_name), "", None, |v, _, _| copy_values(v, |i| Some(stem(&i.file_path)), |i| !i.file_path.trim().is_empty())));
+    add(&mut paths, has_path, act(tr(s::HistoryWindows_File_path), "", Some("Ctrl+Shift+C"), |v, _, _| copy_values(v, |i| Some(i.file_path.clone()), |i| !i.file_path.trim().is_empty())));
+    add(&mut paths, has_path, act(tr(s::HistoryWindows_File_name), "", None, |v, _, _| copy_values(v, |i| Some(stem(&i.file_path)), |i| !i.file_path.trim().is_empty())));
     add(
-        &mut copy,
+        &mut paths,
         has_path,
         act(tr(s::HistoryWindows_File_name_with_extension), "", None, |v, _, _| copy_values(v, |i| Some(file_name(&i.file_path)), |i| !i.file_path.trim().is_empty())),
     );
-    add(&mut copy, has_folder, act(tr(s::HistoryWindows_Folder), "", None, |v, _, _| copy_values(v, |i| Some(folder(&i.file_path)), |i| !i.file_path.trim().is_empty())));
-    let copy = tidy(copy);
+    add(&mut paths, has_folder, act(tr(s::HistoryWindows_Folder), "", None, |v, _, _| copy_values(v, |i| Some(folder(&i.file_path)), |i| !i.file_path.trim().is_empty())));
+    let sep = || vec![FlyoutEntry::Separator];
+    let copy = tidy(if images {
+        [urls, sep(), files, sep(), html_link, paths, sep(), html_img, forum, md].concat()
+    } else {
+        [urls, sep(), files, sep(), html_link, html_img, sep(), forum, sep(), md, sep(), paths].concat()
+    });
 
     let mut entries = Vec::new();
+    add(&mut entries, images && image_file, act(tr(s::HistoryWindows_Open_image), i::IMAGE, Some("Enter"), |v, w, cx| v.open_selected_item(w, cx)));
     if !open.is_empty() {
         entries.push(FlyoutEntry::parent(tr(s::HistoryWindows_Open), i::EXTERNAL_LINK, move |_| open.clone()));
+    }
+    if images {
+        entries.push(FlyoutEntry::Separator);
     }
     if !copy.is_empty() {
         entries.push(FlyoutEntry::parent(tr(s::HistoryWindows_Copy), i::COPY, move |_| copy.clone()));
     }
     entries.push(FlyoutEntry::Separator);
-    let favorite_label = if favorite { tr(s::HistoryWindow_Unfavorite) } else { tr(s::HistoryWindows_Favorite) };
+    let favorite_label = if images {
+        tr(s::HistoryWindows_Toggle_favorite)
+    } else if favorite { tr(s::HistoryWindow_Unfavorite) } else { tr(s::HistoryWindows_Favorite) };
     entries.push(act(favorite_label, i::STAR, None, |v, _, cx| v.toggle_favorite(cx)));
     add(&mut entries, single, act(tr(s::HistoryWindows_Edit_tag), i::TAG, None, |v, w, cx| v.edit_tag(w, cx)));
     add(&mut entries, single, act(tr(s::HistoryWindows_Edit_item), i::EDIT, None, |v, w, cx| v.edit_item(w, cx)));
@@ -240,7 +247,7 @@ pub(crate) fn context_menu(view: &HistoryView, cx: &mut Context<HistoryView>) ->
     entries.push(act(tr(s::HistoryWindows_Delete_from_history), i::CLEAR_LIST, Some("Delete"), |v, w, cx| v.confirm_delete(false, w, cx)));
     add(&mut entries, has_file, act(tr(s::HistoryWindows_Delete_file_and_history_item), i::FILE_DELETE, Some("Shift+Delete"), |v, w, cx| v.confirm_delete(true, w, cx)));
     entries.push(FlyoutEntry::Separator);
-    add(&mut entries, image_file && svc.show_images.is_some(), act(tr(s::HistoryWindows_Show_image_preview), i::EYE, None, |v, _, cx| v.show_selected_image(cx)));
+    add(&mut entries, !images && image_file && svc.show_images.is_some(), act(tr(s::HistoryWindows_Show_image_preview), i::EYE, None, |v, _, cx| v.show_selected_image(cx)));
     add(&mut entries, file && svc.upload_file.is_some(), act(tr(s::HistoryWindows_Upload_file), i::UPLOAD, Some("Ctrl+U"), |v, _, cx| v.run_file_service(v.services.upload_file.clone(), false, cx)));
     add(&mut entries, image_file && svc.edit_image.is_some(), act(tr(s::HistoryWindows_Edit_image), i::IMAGE_EDITOR, Some("Ctrl+E"), |v, _, cx| v.run_file_service(v.services.edit_image.clone(), true, cx)));
     add(

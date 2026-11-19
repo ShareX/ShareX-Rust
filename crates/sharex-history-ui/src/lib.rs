@@ -4,10 +4,11 @@
 pub mod columns;
 mod dialogs;
 mod history_window;
+mod image_grid;
 mod menu;
 mod widgets;
 
-pub use history_window::{open_history_window, HistoryView};
+pub use history_window::{open_history_window, open_image_history_window, HistoryView, WindowSettings};
 
 use gpui::App;
 use std::path::{Path, PathBuf};

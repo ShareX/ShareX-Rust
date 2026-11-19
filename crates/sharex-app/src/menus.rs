@@ -64,7 +64,7 @@ pub fn navigation(cx: &App) -> Vec<NavSection> {
     }
     v.push(command(tr(m::MainMenuBuilder_ScreenshotsFolder), i::SCREENSHOTS_FOLDER, job(HotkeyType::OpenScreenshotsFolder)));
     v.push(command(tr(m::MainMenuBuilder_History), i::HISTORY, job(HotkeyType::OpenHistory)));
-    v.push(command(tr(m::MainMenuBuilder_ImageHistory), i::IMAGE_HISTORY, not_ported("Image history")));
+    v.push(command(tr(m::MainMenuBuilder_ImageHistory), i::IMAGE_HISTORY, job(HotkeyType::OpenImageHistory)));
     v.push(command(tr(m::MainMenuBuilder_Stats), i::BAR_CHART, not_ported("Stats")));
     v.push(menu(tr(m::MainMenuBuilder_Debug), i::BUG, debug_menu));
     v.push(command(tr(m::MainMenuBuilder_Donate), i::HEART, |_| open_url("https://getsharex.com/donate")));
@@ -504,7 +504,7 @@ pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
     v.push(FlyoutEntry::Separator);
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ScreenshotsFolder), i::SCREENSHOTS_FOLDER, job(HotkeyType::OpenScreenshotsFolder)));
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_History), i::HISTORY, job(HotkeyType::OpenHistory)));
-    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ImageHistory), i::IMAGE_HISTORY, not_ported("Image history")));
+    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ImageHistory), i::IMAGE_HISTORY, job(HotkeyType::OpenImageHistory)));
     v.push(FlyoutEntry::Separator);
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_RestartAsAdministrator), i::RESTART_AS_ADMIN, not_ported("Restart as administrator")));
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ActionsToolbar), i::TOOLBAR, not_ported("Actions toolbar")));

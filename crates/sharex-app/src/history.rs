@@ -18,3 +18,13 @@ pub fn open_history(cx: &mut App) {
         log::error!("{e:#}");
     }
 }
+
+pub fn open_image_history(cx: &mut App) {
+    let state = AppState::get(cx);
+    let settings = state.config.image_history_settings.clone();
+    let db = state.paths.history_file();
+    let result = sharex_history_ui::open_image_history_window(db, settings, services(), |s, cx| AppState::get_mut(cx).config.image_history_settings = s, cx);
+    if let Err(e) = result {
+        log::error!("{e:#}");
+    }
+}
