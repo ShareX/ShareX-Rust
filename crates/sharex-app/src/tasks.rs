@@ -5,7 +5,7 @@ use crate::state::AppState;
 use gpui::App;
 use sharex_core::settings::TaskSettings;
 use sharex_core::task_helpers::{self, ExistingFile, TaskMetadata};
-use sharex_core::{AfterCaptureTasks, ImageFormat, TaskStatus};
+use sharex_core::{AfterCaptureTasks, ImageFormat, TaskJob, TaskStatus};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -78,7 +78,6 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
         AfterCaptureTasks::ScanQRCode,
         AfterCaptureTasks::DoOCR,
         AfterCaptureTasks::ShowBeforeUploadWindow,
-        AfterCaptureTasks::DeleteFile,
     ];
     for flag in skipped {
         if jobs.contains(flag) {
@@ -186,8 +185,26 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
     let save_dialog = jobs.contains(AfterCaptureTasks::SaveImageToFileWithDialog).then(|| encoded.map(|e| e.bytes)).flatten();
     AppState::get_mut(cx).tasks.push(item.clone());
     match upload_data {
-        Some(data) => crate::upload::start(id, crate::upload::Payload::Data(sharex_uploaders::DataKind::Image, data), task.clone(), metadata.clone(), cx),
+        Some(data) => crate::upload::start(
+            id,
+            crate::upload::Payload::Data(sharex_uploaders::DataKind::Image, data),
+            // The capture job (`TaskJob.Job`).
+            TaskJob::Job,
+            task.clone(),
+            // The file the uploaded data came from, captured now: the path a Save with dialog writes into the
+            // task later is never deleted.
+            item.file_path.clone(),
+            metadata.clone(),
+            cx,
+        ),
         None => {
+            // The legacy deletes the saved file even when nothing is uploaded; it is kept here, and said so
+            // (issue #135).
+            if jobs.contains(AfterCaptureTasks::DeleteFile) {
+                if let Some(path) = &item.file_path {
+                    log::info!("File kept, nothing was uploaded: {}", path.display());
+                }
+            }
             add_to_history(&item, "Image", "", &metadata, cx);
             crate::main_window::refresh(cx);
         }
