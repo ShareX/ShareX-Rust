@@ -4,6 +4,12 @@
 accepts or edits this file. Until then it is the default, because three people and several agents are already working
 in this repo. It applies to humans and to agents (Claude, Codex, Grok, MiniMax and others) alike.
 
+## 0. The goal
+
+Rebuild ShareX in Rust with GPUI Kit: every feature of the C# Avalonia ShareX, a UI that is visually identical to it,
+on Windows, Linux and macOS from the start, fast and reliable. Read [docs/rust/GOAL.md](docs/rust/GOAL.md) before you
+start. Everything below is how we work toward it.
+
 ## 1. Where things live
 
 | What | Where |
