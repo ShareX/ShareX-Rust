@@ -2,6 +2,7 @@
 //! cancellation, and the error report ShareX shows when a request fails.
 
 use crate::url;
+use base64::Engine;
 use sharex_l10n::{tr, uploaders as s};
 use std::io::{Cursor, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -204,6 +205,56 @@ impl Method {
     }
 }
 
+/// `ProxyInfo.GetWebProxy` as the proxy URL a job sends through, from the proxy settings
+/// (`ProxySettings.*` in `ApplicationConfig`, the strings `ProxyMethod` is serialized to). Manual
+/// needs a host and a port (`IsValidProxy`); automatic takes [`system_proxy`]; the none method and
+/// invalid settings give `None`, and the request goes direct.
+pub fn proxy_from_settings(method: &str, host: &str, port: i64, username: &str, password: &str) -> Option<String> {
+    match method {
+        "Manual" => {
+            if host.is_empty() || !(1..=65535).contains(&port) {
+                return None;
+            }
+            // The credentials go into the URL as ureq reads it (`WebProxy`'s `NetworkCredential`):
+            // `user:@` still authenticates when only a username is set, both empty means none.
+            let credentials = if username.is_empty() && password.is_empty() {
+                String::new()
+            } else {
+                format!("{username}:{password}@")
+            };
+            Some(format!("http://{credentials}{host}:{port}"))
+        }
+        "Automatic" => system_proxy(),
+        _ => None,
+    }
+}
+
+/// The automatic proxy method (`ProxyInfo.GetDefaultWebProxy`): the first proxy address the
+/// environment names. Reading the desktop's proxy configuration is not portable, so, like ureq
+/// itself, this is `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY`, in either case.
+pub fn system_proxy() -> Option<String> {
+    ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]
+        .into_iter()
+        .find_map(|v| std::env::var(v).ok().filter(|p| !p.is_empty()))
+}
+
+/// `Proxy-Authorization` for a proxy URL that carries credentials: `basic` over `user:password`.
+/// ureq sends this itself when it tunnels https through the proxy, but not for plain http requests,
+/// so `send` adds it there (`WebProxy` credentials cover both). Socks proxies authenticate in their
+/// handshake, not with a header, so they give `None`.
+fn proxy_authorization(proxy: &str) -> Option<String> {
+    let (rest, is_http) = match proxy.split_once("://") {
+        Some((scheme, rest)) => (rest, scheme.eq_ignore_ascii_case("http")),
+        None => (proxy, true),
+    };
+    if !is_http {
+        return None;
+    }
+    let (credentials, _) = rest.rsplit_once('@')?;
+    let (user, password) = credentials.split_once(':')?;
+    Some(format!("basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"))))
+}
+
 fn agent(job: &Job) -> ureq::Agent {
     let mut builder = ureq::AgentBuilder::new().user_agent(&format!("ShareX/{}", sharex_core::settings::SHAREX_VERSION));
     if let Some(proxy) = job.proxy.as_deref().and_then(|p| ureq::Proxy::new(p).ok()) {
@@ -225,6 +276,13 @@ pub fn send(job: &Job, method: Method, url: &str, headers: &[(String, String)], 
     }
     if let Some(c) = cookie_header {
         request = request.set("Cookie", &c);
+    }
+    // ureq authenticates to an http proxy itself only when tunneling https; a plain http request
+    // through it needs the header on the request (`WebProxy` credentials cover both). ureq keeps
+    // the header on redirects, so an http target redirecting to https hands it to that server too;
+    // the built-in uploaders are https, and this matches legacy for every other case.
+    if url.len() >= 7 && url[..7].eq_ignore_ascii_case("http://") && let Some(auth) = job.proxy.as_deref().and_then(proxy_authorization) {
+        request = request.set("Proxy-Authorization", &auth);
     }
     let make = |inner: Box<dyn Read + Send>, length: u64, counted: (u64, u64)| ProgressReader {
         inner,
@@ -337,5 +395,47 @@ mod tests {
         assert!(head.contains("name=\"a\"\r\n\r\n1\r\n"));
         assert!(head.contains("name=\"files[]\"; filename=\"x \\\"y\\\".png\"\r\nContent-Type: image/png\r\n\r\n"));
         assert_eq!(String::from_utf8(tail).unwrap(), format!("\r\n--{}--\r\n", form.boundary));
+    }
+
+    #[test]
+    fn proxy_settings_none_or_invalid_go_direct() {
+        assert_eq!(proxy_from_settings("None", "proxy.local", 8080, "", ""), None);
+        // A missing setting, as on the first run before the settings are written.
+        assert_eq!(proxy_from_settings("", "proxy.local", 8080, "", ""), None);
+        // `IsValidProxy`: manual needs both a host and a port.
+        assert_eq!(proxy_from_settings("Manual", "", 8080, "", ""), None);
+        assert_eq!(proxy_from_settings("Manual", "proxy.local", 0, "", ""), None);
+        assert_eq!(proxy_from_settings("Manual", "proxy.local", -1, "", ""), None);
+        assert_eq!(proxy_from_settings("Manual", "proxy.local", 65536, "", ""), None);
+    }
+
+    #[test]
+    fn proxy_settings_manual() {
+        assert_eq!(proxy_from_settings("Manual", "proxy.local", 8080, "", "").as_deref(), Some("http://proxy.local:8080"));
+        assert_eq!(proxy_from_settings("Manual", "proxy.local", 8080, "user", "pass").as_deref(), Some("http://user:pass@proxy.local:8080"));
+        // A username alone still authenticates, as `NetworkCredential` does.
+        assert_eq!(proxy_from_settings("Manual", "proxy.local", 8080, "user", "").as_deref(), Some("http://user:@proxy.local:8080"));
+        // What comes out must be a proxy ureq accepts, credentials included.
+        for (username, password) in [("user", "pass"), ("", "")] {
+            let url = proxy_from_settings("Manual", "proxy.local", 3128, username, password).unwrap();
+            ureq::Proxy::new(&url).unwrap();
+        }
+    }
+
+    #[test]
+    fn proxy_authorization_covers_http_only() {
+        assert_eq!(proxy_authorization("http://user:pass@proxy:8080").as_deref(), Some("basic dXNlcjpwYXNz"));
+        // Without a scheme ureq treats the proxy as http, and a username alone still authenticates.
+        assert_eq!(proxy_authorization("user:pass@proxy:8080").as_deref(), Some("basic dXNlcjpwYXNz"));
+        assert_eq!(proxy_authorization("http://user:@proxy:8080").as_deref(), Some("basic dXNlcjo="));
+        // No credentials to send, and socks proxies authenticate in their handshake instead.
+        assert_eq!(proxy_authorization("http://proxy:8080"), None);
+        assert_eq!(proxy_authorization("socks5://user:pass@proxy:1080"), None);
+    }
+
+    #[test]
+    fn proxy_settings_automatic_takes_the_system_proxy() {
+        // The manual fields are ignored; whatever the environment names is used as-is.
+        assert_eq!(proxy_from_settings("Automatic", "ignored", 1, "u", "p"), system_proxy());
     }
 }
