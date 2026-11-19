@@ -461,6 +461,7 @@ impl MainWindow {
                     .when(show_title, |d| d.child(title))
                     .child(
                         div()
+                            .relative()
                             .w(px(w as f32))
                             .h(px(h as f32))
                             .bg(hsla(p.background_panel))
@@ -469,7 +470,35 @@ impl MainWindow {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .children(thumb.map(|t| img(ImageSource::Render(t)))),
+                            .children(thumb.map(|t| img(ImageSource::Render(t))))
+                            // `IsFailed`: a warning badge in the top-right corner.
+                            .when(task.status == sharex_core::TaskStatus::Failed, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(5.0))
+                                        .right(px(5.0))
+                                        .px(px(6.0))
+                                        .py(px(3.0))
+                                        .rounded(px(4.0))
+                                        .bg(hsla(sharex_theme::Rgba8::argb(0xC8B91C1C)))
+                                        .child(icon(i::WARNING, 14.0, sharex_theme::Rgba8::rgb(0xFFFFFF))),
+                                )
+                            })
+                            // `IsProgressVisible`: the upload progress at the bottom.
+                            .when(task.status == sharex_core::TaskStatus::Working, |d| {
+                                let fraction = task.progress.map(|pr| (pr.percentage() / 100.0) as f32).unwrap_or(0.0);
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .right_0()
+                                        .bottom_0()
+                                        .h(px(5.0))
+                                        .bg(hsla(p.control_background))
+                                        .child(div().h_full().w(gpui::relative(fraction)).bg(sharex_ui::accent_gradient(&p))),
+                                )
+                            }),
                     )
                     .on_click(move |e, _, _| {
                         if e.click_count() == 2 {

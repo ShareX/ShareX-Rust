@@ -12,6 +12,7 @@ mod platform;
 pub mod state;
 pub mod task_settings;
 pub mod tasks;
+pub mod upload;
 pub mod tray;
 pub(crate) mod tray_menu;
 

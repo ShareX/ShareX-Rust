@@ -1,0 +1,21 @@
+[package]
+name = "sharex-uploaders"
+description = "ShareX's uploaders: custom uploaders, the built-in image, text and file uploaders and URL shorteners."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sharex-core.workspace = true
+sharex-history.workspace = true
+sharex-l10n.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+log.workspace = true
+ureq = "2"
+mime_guess = "2"
+fancy-regex = "0.14"
+roxmltree = "0.20"
+base64 = "0.22"
+fastrand = "2"

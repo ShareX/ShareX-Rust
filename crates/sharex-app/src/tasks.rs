@@ -22,6 +22,15 @@ pub struct TaskItem {
     pub image: Option<Arc<image::RgbaImage>>,
     pub thumbnail_file: Option<PathBuf>,
     pub started: chrono::DateTime<chrono::Local>,
+    pub data_kind: sharex_uploaders::DataKind,
+    /// The uploader's name, for the history.
+    pub host: String,
+    pub thumbnail_url: Option<String>,
+    pub deletion_url: Option<String>,
+    pub shortened_url: Option<String>,
+    /// Upload progress while uploading, and the flag that stops the upload.
+    pub progress: Option<sharex_uploaders::Progress>,
+    pub upload_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 fn image_format(f: ImageFormat) -> image::ImageFormat {
@@ -69,7 +78,6 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
         AfterCaptureTasks::ScanQRCode,
         AfterCaptureTasks::DoOCR,
         AfterCaptureTasks::ShowBeforeUploadWindow,
-        AfterCaptureTasks::UploadImageToHost,
         AfterCaptureTasks::DeleteFile,
     ];
     for flag in skipped {
@@ -94,6 +102,13 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
         image: Some(Arc::new(image.clone())),
         thumbnail_file: None,
         started: chrono::Local::now(),
+        data_kind: sharex_uploaders::DataKind::Image,
+        host: String::new(),
+        thumbnail_url: None,
+        deletion_url: None,
+        shortened_url: None,
+        progress: None,
+        upload_cancel: None,
     };
     let metadata = TaskMetadata { image_size: Some((image.width(), image.height())), ..metadata };
 
@@ -104,7 +119,9 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
     }
 
     let image_settings = task.image();
-    let saves = jobs.contains(AfterCaptureTasks::SaveImageToFile)
+    let uploads = jobs.contains(AfterCaptureTasks::UploadImageToHost);
+    let saves = uploads
+        || jobs.contains(AfterCaptureTasks::SaveImageToFile)
         || jobs.contains(AfterCaptureTasks::SaveImageToFileWithDialog)
         || jobs.contains(AfterCaptureTasks::SaveThumbnailImageToFile);
     let mut encoded = None;
@@ -165,10 +182,16 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
     }
 
     item.status = if item.error.is_some() { TaskStatus::Failed } else { TaskStatus::Completed };
+    let upload_data: Option<Arc<[u8]>> = (uploads && item.error.is_none()).then(|| encoded.as_ref().map(|e| Arc::from(e.bytes.clone()))).flatten();
     let save_dialog = jobs.contains(AfterCaptureTasks::SaveImageToFileWithDialog).then(|| encoded.map(|e| e.bytes)).flatten();
     AppState::get_mut(cx).tasks.push(item.clone());
-    add_to_history(&item, "Image", "", &metadata, cx);
-    crate::main_window::refresh(cx);
+    match upload_data {
+        Some(data) => crate::upload::start(id, sharex_uploaders::DataKind::Image, data, task.clone(), metadata.clone(), cx),
+        None => {
+            add_to_history(&item, "Image", "", &metadata, cx);
+            crate::main_window::refresh(cx);
+        }
+    }
 
     if let Some(bytes) = save_dialog {
         let dir = item.file_path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| AppState::get(cx).screenshots_folder());
@@ -245,6 +268,9 @@ pub fn add_to_history(item: &TaskItem, kind: &str, host: &str, metadata: &TaskMe
         kind: kind.to_string(),
         host: host.to_string(),
         url,
+        thumbnail_url: item.thumbnail_url.clone().unwrap_or_default(),
+        deletion_url: item.deletion_url.clone().unwrap_or_default(),
+        shortened_url: item.shortened_url.clone().unwrap_or_default(),
         ..Default::default()
     };
     if let Some(t) = metadata.window_title.clone().filter(|t| !t.is_empty()) {

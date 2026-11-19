@@ -15,6 +15,7 @@ sharex-icons.workspace = true
 sharex-imaging.workspace = true
 sharex-history.workspace = true
 sharex-history-ui.workspace = true
+sharex-uploaders.workspace = true
 sharex-l10n.workspace = true
 sharex-region.workspace = true
 sharex-theme.workspace = true
@@ -26,6 +27,7 @@ arboard.workspace = true
 chrono.workspace = true
 serde_json.workspace = true
 global-hotkey = "0.7"
+fancy-regex = "0.14"
 raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]

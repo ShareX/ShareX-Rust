@@ -1,0 +1,221 @@
+//! Uploading in a task (`WorkerTask.DoUploadJob` and `DoAfterUploadJobs`): the upload runs on a background thread
+//! with its progress shown in the task list; afterwards the URL is shortened, copied and opened as configured and
+//! the task is recorded in the history.
+
+use crate::state::AppState;
+use crate::tasks::TaskItem;
+use gpui::App;
+use sharex_core::settings::TaskSettings;
+use sharex_core::task_helpers::TaskMetadata;
+use sharex_core::{AfterUploadTasks, TaskStatus};
+use sharex_uploaders::{DataKind, Destinations, Job, Progress, UploadResult, UploadersConfig};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// The destinations of a task, with `UseDefaultDestinations` applied.
+pub fn destinations(task: &TaskSettings) -> Destinations {
+    Destinations {
+        image: task.image_destination.clone(),
+        image_file: task.image_file_destination.clone(),
+        text: task.text_destination.clone(),
+        text_file: task.text_file_destination.clone(),
+        file: task.file_destination.clone(),
+        url_shortener: task.url_shortener_destination.clone(),
+    }
+}
+
+/// The uploader settings for a task: a task can override the custom uploader to use (`OverrideCustomUploader`).
+fn config_for(task: &TaskSettings, config: &UploadersConfig) -> UploadersConfig {
+    let mut config = config.clone();
+    if task.override_custom_uploader && !config.custom_uploaders_list.is_empty() {
+        let index = task.custom_uploader_index.clamp(0, config.custom_uploaders_list.len() as i32 - 1);
+        config.custom_image_uploader_selected = index;
+        config.custom_text_uploader_selected = index;
+        config.custom_file_uploader_selected = index;
+        config.custom_url_shortener_selected = index;
+        config.custom_url_sharing_service_selected = index;
+    }
+    config
+}
+
+/// `UploadInfoParser.Parse`: `$result`, `$url`, `$shorturl`, `$thumbnailurl`, `$deletionurl`, `$filename`,
+/// `$filenamenoext`, `$filepath`, `$folderpath`, `$foldername`, `$thumbnailfilename`, `$thumbnailfilenamenoext`
+/// and `$uploadtime`, after the name parser.
+pub fn parse_upload_info(pattern: &str, item: &TaskItem, result: &UploadResult, upload_ms: u128) -> String {
+    let mut out = sharex_core::name_parser::NameParser::parse_with(sharex_core::name_parser::NameParserType::Text, pattern);
+    let file_path = item.file_path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut best = result.best_url().to_string();
+    if best.is_empty() {
+        best = file_path.clone();
+    }
+    let stem = |p: &str| std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = |p: &str| std::path::Path::new(p).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let folder = item.file_path.as_ref().and_then(|p| p.parent()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let thumb = item.thumbnail_file.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    for (k, v) in [
+        ("$result", best),
+        ("$url", result.url.clone()),
+        ("$shorturl", result.shortened_url.clone()),
+        ("$thumbnailurl", result.thumbnail_url.clone()),
+        ("$deletionurl", result.deletion_url.clone()),
+        ("$filenamenoext", stem(&item.file_name)),
+        ("$filename", item.file_name.clone()),
+        ("$filepath", file_path),
+        ("$folderpath", folder.clone()),
+        ("$foldername", name(&folder)),
+        ("$thumbnailfilenamenoext", stem(&thumb)),
+        ("$thumbnailfilename", name(&thumb)),
+        ("$uploadtime", upload_ms.to_string()),
+    ] {
+        out = out.replace(k, &v);
+    }
+    out
+}
+
+/// Uploads the data of a task and finishes it (`DoUploadJob`).
+pub fn start(item_id: u64, kind: DataKind, data: Arc<[u8]>, task: TaskSettings, metadata: TaskMetadata, cx: &mut App) {
+    let state = AppState::get(cx);
+    let destinations = destinations(&task);
+    let config = config_for(&task, &state.uploaders);
+    let host = sharex_uploaders::host_name(&destinations, kind);
+    let progress: Arc<Mutex<Option<Progress>>> = Arc::new(Mutex::new(None));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let job = Job {
+        progress: Some({
+            let p = progress.clone();
+            Arc::new(move |pr| *p.lock().unwrap() = Some(pr))
+        }),
+        cancel: cancel.clone(),
+        proxy: None,
+    };
+    let file_name = AppState::get(cx).tasks.iter().find(|t| t.id == item_id).map(|t| t.file_name.clone()).unwrap_or_default();
+    let file_name = if task.upload().file_upload_replace_problematic_characters { replace_reserved(&file_name) } else { file_name };
+    if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
+        t.status = TaskStatus::Working;
+        t.upload_cancel = Some(cancel);
+        t.host = host.clone();
+    }
+    crate::main_window::refresh(cx);
+
+    let after = task.after_upload_job;
+    let advanced = task.advanced();
+    let upload_settings = task.upload();
+    let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(sharex_uploaders::NoInteraction);
+    let work = cx.background_executor().spawn(async move {
+        let started = std::time::Instant::now();
+        let mut result = sharex_uploaders::upload(&job, &config, &destinations, kind, data, &file_name, &interaction);
+        let elapsed = started.elapsed().as_millis();
+        if !job.is_cancelled() && !result.url.is_empty() {
+            if upload_settings.url_regex_replace {
+                if let Ok(re) = fancy_regex::Regex::new(&upload_settings.url_regex_replace_pattern) {
+                    result.url = re.replace_all(&result.url, upload_settings.url_regex_replace_replacement.as_str()).into_owned();
+                }
+            }
+            if advanced.result_force_https {
+                result.force_https();
+            }
+            let auto_shorten = advanced.auto_shorten_url_length > 0 && result.url.chars().count() > advanced.auto_shorten_url_length as usize;
+            if after.contains(AfterUploadTasks::UseURLShortener) || auto_shorten {
+                let short = sharex_uploaders::shorten_url(&job, &config, &destinations, &result.url, &interaction);
+                result.shortened_url = short.shortened_url;
+                result.errors.extend(short.errors);
+            }
+        }
+        (result, elapsed, job.is_cancelled())
+    });
+    // Show the progress while uploading.
+    let poll = progress.clone();
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(Duration::from_millis(150)).await;
+            let p = *poll.lock().unwrap();
+            let running = cx
+                .update(|cx| {
+                    let state = AppState::get_mut(cx);
+                    let Some(t) = state.tasks.iter_mut().find(|t| t.id == item_id) else { return false };
+                    if t.status != TaskStatus::Working {
+                        return false;
+                    }
+                    if p.is_some() && t.progress.map(|x| x.position) != p.map(|x| x.position) {
+                        t.progress = p;
+                        crate::main_window::refresh(cx);
+                    }
+                    true
+                });
+            if !running {
+                break;
+            }
+        }
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        let (result, elapsed, cancelled) = work.await;
+        let _ = cx.update(|cx| finish(item_id, result, elapsed, cancelled, after, advanced, host, metadata, cx));
+    })
+    .detach();
+}
+
+/// `WorkerTask.ReplaceReservedCharacters`-like file names: characters that break URLs become `_`.
+fn replace_reserved(name: &str) -> String {
+    name.chars().map(|c| if c.is_ascii_alphanumeric() || "-._~".contains(c) { c } else { '_' }).collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish(
+    item_id: u64,
+    result: UploadResult,
+    elapsed: u128,
+    cancelled: bool,
+    after: AfterUploadTasks,
+    advanced: sharex_core::settings::TaskSettingsAdvanced,
+    host: String,
+    metadata: TaskMetadata,
+    cx: &mut App,
+) {
+    let Some(item) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) else { return };
+    item.progress = None;
+    item.upload_cancel = None;
+    if cancelled {
+        item.status = TaskStatus::Stopped;
+        crate::main_window::refresh(cx);
+        return;
+    }
+    let url = result.best_url().to_string();
+    item.url = (!result.url.is_empty()).then(|| result.url.clone());
+    item.thumbnail_url = (!result.thumbnail_url.is_empty()).then(|| result.thumbnail_url.clone());
+    item.deletion_url = (!result.deletion_url.is_empty()).then(|| result.deletion_url.clone());
+    item.shortened_url = (!result.shortened_url.is_empty()).then(|| result.shortened_url.clone());
+    if result.is_error() {
+        item.status = TaskStatus::Failed;
+        item.error = Some(result.errors_text());
+        log::warn!("upload failed: {}", result.errors.first().cloned().unwrap_or_default());
+    } else {
+        item.status = TaskStatus::Completed;
+    }
+    let item = item.clone();
+    if !result.is_error() && (!url.is_empty() || !result.is_url_expected) {
+        if after.contains(AfterUploadTasks::CopyURLToClipboard) {
+            let text = if advanced.clipboard_content_format.is_empty() { url.clone() } else { parse_upload_info(&advanced.clipboard_content_format, &item, &result, elapsed) };
+            if !text.is_empty() {
+                let _ = crate::tasks::copy_text(&text);
+            }
+        }
+        if after.contains(AfterUploadTasks::OpenURL) {
+            let target = if advanced.open_url_format.is_empty() { url.clone() } else { parse_upload_info(&advanced.open_url_format, &item, &result, elapsed) };
+            if !target.is_empty() {
+                sharex_core::shell::open_url(&target);
+            }
+        }
+    }
+    let kind = match item.data_kind {
+        DataKind::Image => "Image",
+        DataKind::Text => "Text",
+        DataKind::File => "File",
+    };
+    crate::tasks::add_to_history(&item, kind, &host, &metadata, cx);
+    if result.is_error() {
+        crate::main_window::show_message(&result.errors.first().cloned().unwrap_or_default(), cx);
+    }
+    crate::main_window::refresh(cx);
+}

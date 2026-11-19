@@ -9,6 +9,7 @@ pub struct AppState {
     pub paths: AppPaths,
     pub config: ApplicationConfig,
     pub hotkeys: HotkeysConfig,
+    pub uploaders: sharex_uploaders::UploadersConfig,
     /// Finished and running tasks shown in the main window, oldest first.
     pub tasks: Vec<crate::tasks::TaskItem>,
     pub next_task_id: u64,
@@ -24,7 +25,9 @@ impl AppState {
         let config: ApplicationConfig = settings::load(&paths.application_config_file(), Some(&backup));
         let hotkeys_path = paths.hotkeys_config_file(config.custom_hotkeys_config_path.as_deref().unwrap_or(""));
         let hotkeys: HotkeysConfig = settings::load(&hotkeys_path, Some(&backup));
-        Self { paths, config, hotkeys, tasks: Vec::new(), next_task_id: 1, last_region: None }
+        let uploaders_path = paths.uploaders_config_file(config.custom_uploaders_config_path.as_deref().unwrap_or(""));
+        let uploaders = sharex_uploaders::UploadersConfig::load(&uploaders_path, Some(&backup));
+        Self { paths, config, hotkeys, uploaders, tasks: Vec::new(), next_task_id: 1, last_region: None }
     }
 
     pub fn get(cx: &App) -> &AppState {
@@ -53,6 +56,10 @@ impl AppState {
         let path = self.paths.hotkeys_config_file(self.config.custom_hotkeys_config_path.as_deref().unwrap_or(""));
         if let Err(e) = settings::save(&hotkeys, &path, Some(&backup)) {
             log::error!("saving hotkey settings failed: {e:#}");
+        }
+        let path = self.paths.uploaders_config_file(self.config.custom_uploaders_config_path.as_deref().unwrap_or(""));
+        if let Err(e) = self.uploaders.save(&path, Some(&backup)) {
+            log::error!("saving uploader settings failed: {e:#}");
         }
     }
 

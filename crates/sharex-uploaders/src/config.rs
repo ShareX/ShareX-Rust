@@ -1,0 +1,174 @@
+//! `UploadersConfig.json`: the uploader settings. Settings of uploaders this port does not have yet are kept in
+#![allow(non_camel_case_types)]
+//! `other` so saving does not drop them.
+
+use crate::custom::CustomUploaderItem;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use sharex_core::named_enum;
+
+named_enum! {
+    pub enum AccountType { Anonymous, User }
+}
+
+named_enum! {
+    pub enum ImgurThumbnailType { Small_Square, Big_Square, Small_Thumbnail, Medium_Thumbnail, Large_Thumbnail, Huge_Thumbnail }
+}
+
+/// A Pomf-compatible host (`PomfUploader`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct PomfUploader {
+    #[serde(rename = "UploadURL")]
+    pub upload_url: Option<String>,
+    #[serde(rename = "ResultURL")]
+    pub result_url: Option<String>,
+}
+
+/// A shared folder (`LocalhostAccount`): files are copied to a folder that a web server publishes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct LocalhostAccount {
+    pub name: Option<String>,
+    pub localhost_root: Option<String>,
+    pub port: i32,
+    pub user_name: Option<String>,
+    pub password: Option<String>,
+    pub sub_folder_path: Option<String>,
+    pub http_home_path: Option<String>,
+    pub http_home_path_auto_add_sub_folder_path: bool,
+    pub http_home_path_no_extension: bool,
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
+}
+
+/// `KuttSettings`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct KuttSettings {
+    pub host: Option<String>,
+    #[serde(rename = "APIKey")]
+    pub api_key: Option<String>,
+    pub password: Option<String>,
+    pub reuse: bool,
+    pub domain: Option<String>,
+}
+
+impl Default for KuttSettings {
+    fn default() -> Self {
+        Self { host: Some("https://kutt.it".into()), api_key: None, password: None, reuse: false, domain: None }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct UploadersConfig {
+    // Imgur
+    pub imgur_account_type: AccountType,
+    pub imgur_direct_link: bool,
+    pub imgur_thumbnail_type: ImgurThumbnailType,
+    #[serde(rename = "ImgurUseGIFV")]
+    pub imgur_use_gifv: bool,
+
+    // Hastebin
+    pub hastebin_custom_domain: String,
+    pub hastebin_syntax_highlighting: String,
+    pub hastebin_use_file_extension: bool,
+
+    // Shared folder
+    pub localhost_account_list: Vec<LocalhostAccount>,
+    pub localhost_selected_images: i32,
+    pub localhost_selected_text: i32,
+    pub localhost_selected_files: i32,
+
+    // Pomf
+    pub pomf_uploader: PomfUploader,
+
+    // URL shorteners
+    #[serde(rename = "YourlsAPIURL")]
+    pub yourls_api_url: String,
+    pub yourls_signature: String,
+    pub yourls_username: String,
+    pub yourls_password: String,
+    #[serde(rename = "PolrAPIHostname")]
+    pub polr_api_hostname: String,
+    #[serde(rename = "PolrAPIKey")]
+    pub polr_api_key: String,
+    pub polr_is_secret: bool,
+    #[serde(rename = "PolrUseAPIv1")]
+    pub polr_use_api_v1: bool,
+    pub kutt_settings: KuttSettings,
+    #[serde(rename = "ZeroWidthShortenerURL")]
+    pub zero_width_shortener_url: String,
+    pub zero_width_shortener_token: String,
+
+    // Custom uploaders
+    pub custom_uploaders_list: Vec<CustomUploaderItem>,
+    pub custom_image_uploader_selected: i32,
+    pub custom_text_uploader_selected: i32,
+    pub custom_file_uploader_selected: i32,
+    #[serde(rename = "CustomURLShortenerSelected")]
+    pub custom_url_shortener_selected: i32,
+    #[serde(rename = "CustomURLSharingServiceSelected")]
+    pub custom_url_sharing_service_selected: i32,
+
+    /// `SettingsBase.ApplicationVersion`.
+    pub application_version: String,
+
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
+}
+
+impl Default for UploadersConfig {
+    fn default() -> Self {
+        Self {
+            imgur_account_type: AccountType::Anonymous,
+            imgur_direct_link: true,
+            imgur_thumbnail_type: ImgurThumbnailType::Medium_Thumbnail,
+            imgur_use_gifv: true,
+            hastebin_custom_domain: "https://hastebin.com".into(),
+            hastebin_syntax_highlighting: "hs".into(),
+            hastebin_use_file_extension: true,
+            localhost_account_list: Vec::new(),
+            localhost_selected_images: 0,
+            localhost_selected_text: 0,
+            localhost_selected_files: 0,
+            pomf_uploader: PomfUploader::default(),
+            yourls_api_url: "http://yoursite.com/yourls-api.php".into(),
+            yourls_signature: String::new(),
+            yourls_username: String::new(),
+            yourls_password: String::new(),
+            polr_api_hostname: String::new(),
+            polr_api_key: String::new(),
+            polr_is_secret: false,
+            polr_use_api_v1: false,
+            kutt_settings: KuttSettings::default(),
+            zero_width_shortener_url: "https://api.zws.im".into(),
+            zero_width_shortener_token: String::new(),
+            custom_uploaders_list: Vec::new(),
+            custom_image_uploader_selected: 0,
+            custom_text_uploader_selected: 0,
+            custom_file_uploader_selected: 0,
+            custom_url_shortener_selected: 0,
+            custom_url_sharing_service_selected: 0,
+            application_version: String::new(),
+            other: Map::new(),
+        }
+    }
+}
+
+impl UploadersConfig {
+    pub fn load(path: &std::path::Path, backup_folder: Option<&std::path::Path>) -> Self {
+        sharex_core::settings::load(path, backup_folder)
+    }
+
+    pub fn save(&mut self, path: &std::path::Path, backup_folder: Option<&std::path::Path>) -> anyhow::Result<()> {
+        self.application_version = sharex_core::settings::SHAREX_VERSION.into();
+        sharex_core::settings::save(self, path, backup_folder)
+    }
+
+    /// The selected custom uploader of a kind, if the index is valid.
+    pub fn custom_uploader(&self, selected: i32) -> Option<&CustomUploaderItem> {
+        usize::try_from(selected).ok().and_then(|i| self.custom_uploaders_list.get(i))
+    }
+}
