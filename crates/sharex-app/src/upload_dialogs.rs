@@ -14,9 +14,9 @@ use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr, uploaders as u};
 use sharex_theme::{Palette, Rgba8};
 use sharex_ui::controls::{button_frame, disabled_foreground};
-use sharex_ui::fields::{checkered, input};
+use sharex_ui::fields::{checkered, input, watermark};
 use sharex_ui::form::check_box;
-use sharex_ui::{hsla, icon, Theme};
+use sharex_ui::{content_text, hsla, icon, Theme};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -163,10 +163,9 @@ impl UploadDialog {
         let mut clipboard = ClipboardContent::Empty;
         match kind {
             Kind::ShortenUrl | Kind::UploadUrl => {
-                let placeholder = if kind == Kind::ShortenUrl { "https://example.com/long-url" } else { "https://example.com/file" };
                 // `URLHelpers.IsValidURL` decides whether the clipboard text is taken.
                 let initial = clipboard_text().map(|t| t.trim().to_string()).filter(|t| crate::upload_jobs::is_url(t));
-                let state = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(initial.clone().unwrap_or_default()));
+                let state = cx.new(|cx| InputState::new(window, cx).default_value(initial.clone().unwrap_or_default()));
                 subs.push(cx.subscribe_in(&state, window, |this: &mut Self, _, e: &InputEvent, window, cx| match e {
                     InputEvent::Change => cx.notify(),
                     InputEvent::PressEnter { .. } => this.submit(window, cx),
@@ -317,10 +316,10 @@ impl UploadDialog {
         let Some(state) = &self.url else { return div().into_any_element() };
         let value = self.url_value(cx);
         let invalid = !value.is_empty() && !crate::upload_jobs::is_supported_url(&value);
-        let (label, validation) = if self.kind == Kind::ShortenUrl {
-            (tr(m::ShortenURLWindow_URL), tr(m::ShortenURLWindow_Validation))
+        let (label, validation, placeholder) = if self.kind == Kind::ShortenUrl {
+            (tr(m::ShortenURLWindow_URL), tr(m::ShortenURLWindow_Validation), "https://example.com/long-url")
         } else {
-            (tr(m::URLUploadWindow_URL), tr(m::URLUploadWindow_Validation))
+            (tr(m::URLUploadWindow_URL), tr(m::URLUploadWindow_Validation), "https://example.com/file")
         };
         let hover = hsla(p.control_background_hover);
         let line_height = Theme::get(cx).line_height;
@@ -331,7 +330,7 @@ impl UploadDialog {
             .gap(px(6.0))
             .child(div().h(line_box(13.0, line_height)).child(label))
             .child(
-                div()
+                content_text(div())
                     .h(px(32.0))
                     .px(px(8.0))
                     .flex()
@@ -342,7 +341,7 @@ impl UploadDialog {
                     .bg(hsla(p.control_background))
                     .hover(move |s| s.bg(hover))
                     .font_weight(FontWeight::NORMAL)
-                    .child(input(state)),
+                    .child(div().flex_1().relative().child(input(state)).children(watermark(state, placeholder, 0.0, cx))),
             )
             .when(invalid, |d| d.child(div().h(line_box(12.0, line_height)).text_size(px(12.0)).font_weight(FontWeight::NORMAL).text_color(hsla(error_text(p))).child(validation)))
             .into_any_element()
@@ -357,7 +356,7 @@ impl UploadDialog {
             .min_h_0()
             .flex()
             .child(
-                div()
+                content_text(div())
                     .flex_1()
                     .min_w_0()
                     .rounded(px(4.0))
@@ -454,8 +453,8 @@ impl UploadDialog {
             .items_center()
             .gap(px(7.0))
             .child(div().flex_1().min_w_0().children(left))
-            .child(dialog_button("cancel", cancel, min_width, false, true, p).on_click(|_, window, cx| close(window, cx)))
-            .child(dialog_button("action", action, min_width, true, enabled, p).when(enabled, |b| b.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))))
+            .child(content_text(dialog_button("cancel", cancel, min_width, false, true, p)).on_click(|_, window, cx| close(window, cx)))
+            .child(content_text(dialog_button("action", action, min_width, true, enabled, p)).when(enabled, |b| b.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))))
     }
 }
 

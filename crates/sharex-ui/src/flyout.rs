@@ -3,7 +3,7 @@
 //!
 //! Layout of an item (Fluent `MenuItem` template, measured against the reference): a 16px toggle column (only
 //! when an item of the menu has a check mark) and a 16px icon column, each followed by 12px; the header; the
-//! input gesture 24px after it; the 8px submenu chevron 24px after that. Items are 28px tall with padding 7,2; the menu has a 1px border, radius 6,
+//! input gesture 24px after it; the 8px submenu chevron 12px after that. Items are 28px tall with padding 7,2; the menu has a 1px border, radius 6,
 //! padding 6,2 and a 4px scroller margin above and below.
 
 use crate::{controls::disabled_foreground, hsla, icon, Theme};
@@ -53,6 +53,13 @@ pub struct FlyoutItem {
     pub stays_open: bool,
     pub action: Option<Action>,
     pub children: Option<Builder>,
+}
+
+impl FlyoutItem {
+    /// Whether the header is a `TextBlock` with an accent run (`MainWindow.CreateMenuHeader`) instead of a string.
+    fn has_accent_header(&self) -> bool {
+        self.accent_text.as_ref().is_some_and(|a| !a.is_empty() && self.label.contains(a.as_ref()))
+    }
 }
 
 #[derive(Clone)]
@@ -256,7 +263,15 @@ impl Render for FlyoutMenu {
                     let accent = if !item.enabled { disabled_foreground(&p) } else if full { p.text } else { p.accent_icon };
                     let checked = item.toggle.checked();
                     let is_open = open_index == Some(index);
+                    // A plain header is drawn by the `ContentPresenter` (Inter); one with accent text is a `TextBlock`
+                    // (`CreateMenuHeader`), in the TextBlock font and weight.
+                    let weight = if item.bold_when_checked && checked { FontWeight::BOLD } else { FontWeight::NORMAL };
                     let mut label = div().flex_1().flex().items_center().whitespace_nowrap();
+                    label = if item.has_accent_header() {
+                        label.font_family(theme.font_family).font_weight(FontWeight::SEMIBOLD)
+                    } else {
+                        label.font_family(theme.content_font_family).font_weight(weight)
+                    };
                     match &item.accent_text {
                         Some(a) if item.label.contains(a.as_ref()) => {
                             let (before, after) = item.label.split_once(a.as_ref()).unwrap_or((&item.label, ""));
@@ -306,8 +321,7 @@ impl Render for FlyoutMenu {
                         .flex()
                         .items_center()
                         .text_color(hsla(fg))
-                        .when(full, |d| d.font_weight(FontWeight::NORMAL))
-                        .when(item.bold_when_checked && checked, |d| d.font_weight(FontWeight::BOLD))
+                        .font_weight(FontWeight::NORMAL)
                         .when(is_open && !full, |d| d.bg(hover))
                         .when(is_open && full, |d| d.bg(accent_bg).text_color(accent_fg))
                         .when(item.enabled && !full, |d| d.hover(move |s| s.bg(hover)))
@@ -320,7 +334,7 @@ impl Render for FlyoutMenu {
                         // The input gesture TextBlock keeps its 24px margin even when empty.
                         .child(div().ml(px(24.0)).text_color(hsla(p.text_secondary)).when(full, |d| d.font_weight(FontWeight::SEMIBOLD)).children(item.gesture.clone()))
                         .when(any_children, |d| {
-                            d.child(div().ml(px(if full { 12.0 } else { 24.0 })).w(px(8.0)).flex().justify_center().children(item.children.is_some().then(|| {
+                            d.child(div().ml(px(12.0)).w(px(8.0)).flex().justify_center().children(item.children.is_some().then(|| {
                                 icon(sharex_icons::app::CHEVRON_RIGHT, 16.0, fg)
                             })))
                         });
@@ -432,6 +446,11 @@ pub fn measure(entries: &[FlyoutEntry], full: bool, trim_toggle: bool, cx: &App)
         let id = text.resolve_font(&font);
         s.chars().map(|c| text.advance(id, px(size), c).map(|a| f32::from(a.width)).unwrap_or(0.0)).sum()
     };
+    let content_width_of = |s: &str, size: f32, weight: FontWeight| -> f32 {
+        let font = gpui::Font { weight, ..gpui::font(theme.content_font_family) };
+        let id = text.resolve_font(&font);
+        s.chars().map(|c| text.advance(id, px(size), c).map(|a| f32::from(a.width)).unwrap_or(0.0)).sum()
+    };
     let any_children = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.children.is_some()));
     let any_toggles = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle != Toggle::None));
     let content = entries
@@ -441,14 +460,15 @@ pub fn measure(entries: &[FlyoutEntry], full: bool, trim_toggle: bool, cx: &App)
                 let weight = if i.bold_when_checked && i.toggle.checked() { FontWeight::BOLD } else { FontWeight::NORMAL };
                 let badge = i.badge.as_ref().map(|b| 8.0 + 10.0 + width_of(b, 10.0, FontWeight::NORMAL)).unwrap_or(0.0);
                 let gesture = i.gesture.as_ref().map(|g| width_of(g, 13.0, if full { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })).unwrap_or(0.0);
-                Some(width_of(&i.label, 13.0, weight) + badge + gesture)
+                let label = if i.has_accent_header() { width_of(&i.label, 13.0, FontWeight::SEMIBOLD) } else { content_width_of(&i.label, 13.0, weight) };
+                Some(label + badge + gesture)
             }
             FlyoutEntry::Separator => None,
         })
         .fold(0.0f32, f32::max);
     let padding = if full { 12.0 } else { 7.0 };
     let toggle = if (!full && !trim_toggle) || any_toggles { 28.0 } else { 0.0 };
-    let chevron = if any_children { (if full { 12.0 } else { 24.0 }) + 8.0 } else { 0.0 };
+    let chevron = if any_children { 12.0 + 8.0 } else { 0.0 };
     let width = 2.0 + 12.0 + padding * 2.0 + toggle + 28.0 + content + 24.0 + chevron + 2.0;
     let height = 2.0 + 4.0 + 8.0 + entries.iter().map(|e| entry_height(e, full)).sum::<f32>();
     gpui::size(px(width.ceil()), px(height))

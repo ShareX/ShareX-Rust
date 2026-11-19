@@ -13,7 +13,7 @@ use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr, uploaders as u};
 use sharex_theme::Palette;
 use sharex_ui::controls::{button_frame, disabled_foreground};
-use sharex_ui::fields::{by_value, combo, empty_state, input, text_box};
+use sharex_ui::fields::{by_value, combo, empty_state, input, text_box, watermark};
 use sharex_ui::form::{check_box, combo_list};
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::custom::{syntax::Parser, CustomUploaderBody, CustomUploaderDestinationType as Dest, HttpMethod};
@@ -147,7 +147,7 @@ pub fn open(cx: &mut App) {
             true
         });
         cx.new(|cx| {
-            let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr(m::CustomUploaderSettingsWindow_SearchUploaders)));
+            let search = cx.new(|cx| InputState::new(window, cx));
             let sub = cx.subscribe(&search, |_: &mut CustomUploaderSettings, _, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
                     cx.notify();
@@ -198,9 +198,9 @@ impl CustomUploaderSettings {
 
     fn build_fields(&self, item: CustomUploaderItem, window: &mut Window, cx: &mut Context<Self>) -> Fields {
         let mut subs = Vec::new();
-        let mut text = |value: &str, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
+        let mut text = |value: &str, window: &mut Window, cx: &mut Context<Self>| {
             let value = value.to_string();
-            let state = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value));
+            let state = cx.new(|cx| InputState::new(window, cx).default_value(value));
             subs.push(cx.subscribe(&state, |this: &mut Self, _, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
                     this.apply(cx);
@@ -208,15 +208,15 @@ impl CustomUploaderSettings {
             }));
             state
         };
-        let name = text(&item.name, tr(m::CustomUploaderSettingsWindow_NamePlaceholder), window, cx);
-        let request_url = text(&item.request_url, "", window, cx);
-        let file_form_name = text(&item.file_form_name, "", window, cx);
-        let url = text(&item.url, "", window, cx);
-        let thumbnail_url = text(&item.thumbnail_url, "", window, cx);
-        let deletion_url = text(&item.deletion_url, "", window, cx);
-        let error_message = text(&item.error_message, "", window, cx);
+        let name = text(&item.name, window, cx);
+        let request_url = text(&item.request_url, window, cx);
+        let file_form_name = text(&item.file_form_name, window, cx);
+        let url = text(&item.url, window, cx);
+        let thumbnail_url = text(&item.thumbnail_url, window, cx);
+        let deletion_url = text(&item.deletion_url, window, cx);
+        let error_message = text(&item.error_message, window, cx);
         let mut rows = |map: &Option<IndexMap<String, String>>, window: &mut Window, cx: &mut Context<Self>| -> Vec<Row> {
-            map.iter().flatten().map(|(k, v)| (text(k, tr(m::CustomUploaderKeyValueEditor_Name), window, cx), text(v, tr(m::CustomUploaderKeyValueEditor_Value), window, cx))).collect()
+            map.iter().flatten().map(|(k, v)| (text(k, window, cx), text(v, window, cx))).collect()
         };
         let parameters = rows(&item.parameters, window, cx);
         let headers = rows(&item.headers, window, cx);
@@ -268,8 +268,8 @@ impl CustomUploaderSettings {
 
     fn add_row(&mut self, map: Map, window: &mut Window, cx: &mut Context<Self>) {
         let Some(fields) = self.fields.as_mut() else { return };
-        let key = cx.new(|cx| InputState::new(window, cx).placeholder(tr(m::CustomUploaderKeyValueEditor_Name)));
-        let value = cx.new(|cx| InputState::new(window, cx).placeholder(tr(m::CustomUploaderKeyValueEditor_Value)));
+        let key = cx.new(|cx| InputState::new(window, cx));
+        let value = cx.new(|cx| InputState::new(window, cx));
         for s in [&key, &value] {
             fields._subs.push(cx.subscribe(s, |this: &mut Self, _, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
@@ -533,9 +533,14 @@ fn field_label(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
     div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(text.into())
 }
 
-/// `TextBox.dense`: min height 30, padding 7,4.
-fn dense(state: &Entity<InputState>, syntax: bool, p: &Palette) -> gpui::Div {
-    text_box(p).min_h(px(30.0)).h(px(30.0)).px(px(7.0)).when(syntax, |d| d.font_family("Cascadia Mono")).child(div().flex_1().child(input(state)))
+/// `TextBox.dense`: min height 30, padding 7,4, with its watermark.
+fn dense(state: &Entity<InputState>, mark: Option<&'static str>, syntax: bool, p: &Palette, cx: &App) -> gpui::Div {
+    text_box(p)
+        .min_h(px(30.0))
+        .h(px(30.0))
+        .px(px(7.0))
+        .when(syntax, |d| d.font_family("Cascadia Mono"))
+        .child(div().flex_1().relative().child(input(state)).children(mark.and_then(|m| watermark(state, m, 0.0, cx))))
 }
 
 /// `Button.compact` (height 30, padding 10,4), optionally primary.
@@ -633,7 +638,7 @@ impl CustomUploaderSettings {
                     .h(px(30.0))
                     .pl(px(29.0))
                     .child(div().absolute().left(px(9.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 15.0, p.text)))
-                    .child(div().flex_1().child(input(&self.search))),
+                    .child(div().flex_1().relative().child(input(&self.search)).children(watermark(&self.search, tr(m::CustomUploaderSettingsWindow_SearchUploaders), 0.0, cx))),
             )
             .child(
                 div()
@@ -680,8 +685,8 @@ impl CustomUploaderSettings {
                 div()
                     .flex()
                     .gap(px(4.0))
-                    .child(div().flex_basis(gpui::relative(0.38)).flex_grow(0.38).min_w_0().child(dense(k, false, &p)))
-                    .child(div().flex_basis(gpui::relative(0.62)).flex_grow(0.62).min_w_0().child(dense(v, true, &p)))
+                    .child(div().flex_basis(gpui::relative(0.38)).flex_grow(0.38).min_w_0().child(dense(k, Some(tr(m::CustomUploaderKeyValueEditor_Name)), false, &p, cx)))
+                    .child(div().flex_basis(gpui::relative(0.62)).flex_grow(0.62).min_w_0().child(dense(v, Some(tr(m::CustomUploaderKeyValueEditor_Value)), true, &p, cx)))
                     .child(compact(SharedString::from(format!("kv-remove-{title}-{n}")), false, true, &p).w(px(30.0)).px_0().child(icon(i::TRASH, 14.0, p.text)).on_click(cx.listener(move |this, _, _, cx| this.remove_row(map, n, cx)))),
             );
         }
@@ -760,7 +765,7 @@ impl CustomUploaderSettings {
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
-                    .child(card(&p).gap(px(7.0)).child(card_title(tr(m::CustomUploaderSettingsWindow_Identity), &p)).child(field_label(tr(m::CustomUploaderSettingsWindow_Name), &p)).child(dense(&f.name, false, &p)))
+                    .child(card(&p).gap(px(7.0)).child(card_title(tr(m::CustomUploaderSettingsWindow_Identity), &p)).child(field_label(tr(m::CustomUploaderSettingsWindow_Name), &p)).child(dense(&f.name, Some(tr(m::CustomUploaderSettingsWindow_NamePlaceholder)), false, &p, cx)))
                     .child(
                         card(&p)
                             .gap(px(8.0))
@@ -805,7 +810,7 @@ impl CustomUploaderSettings {
                                             cx.notify();
                                         }))).when(open, |d| d.child(self.combo_popup(Combo::Method, METHODS.iter().map(|m| SharedString::from(m.name())).collect(), method_index, 120.0, cx)))),
                                 )
-                                .child(div().flex_1().flex().flex_col().gap(px(3.0)).child(field_label(tr(m::CustomUploaderSettingsWindow_RequestURL), &p)).child(dense(&f.request_url, true, &p))),
+                                .child(div().flex_1().flex().flex_col().gap(px(3.0)).child(field_label(tr(m::CustomUploaderSettingsWindow_RequestURL), &p)).child(dense(&f.request_url, None, true, &p, cx))),
                         ),
                     )
                     .child(
@@ -844,7 +849,7 @@ impl CustomUploaderSettings {
                                         .gap(px(7.0))
                                         .child(card_title(tr(m::CustomUploaderSettingsWindow_UploadedFile), &p))
                                         .child(field_label(tr(m::CustomUploaderSettingsWindow_FileFormName), &p))
-                                        .child(dense(&f.file_form_name, true, &p))
+                                        .child(dense(&f.file_form_name, None, true, &p, cx))
                                         .child(field_label(tr(m::CustomUploaderSettingsWindow_FileFormNameDescription), &p)),
                                 )
                             }),
@@ -871,7 +876,7 @@ impl CustomUploaderSettings {
                 col.into_any_element()
             }
             3 => {
-                let row = |label: &'static str, state: &Entity<InputState>| card(&p).gap(px(5.0)).child(card_title(label, &p)).child(dense(state, true, &p));
+                let row = |label: &'static str, state: &Entity<InputState>| card(&p).gap(px(5.0)).child(card_title(label, &p)).child(dense(state, None, true, &p, cx));
                 div()
                     .flex()
                     .flex_col()
@@ -974,7 +979,7 @@ impl CustomUploaderSettings {
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_ResponseText), &p))
                 .child(text_box(&p).h(px(230.0)).items_start().py(px(4.0)).font_family("Cascadia Mono").child(Textarea::new(response).appearance(false).h_full()))
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_URLSyntax), &p))
-                .child(dense(syntax, true, &p))
+                .child(dense(syntax, None, true, &p, cx))
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_Result), &p))
                 .child(text_box(&p).min_h(px(30.0)).px(px(7.0)).font_family("Cascadia Mono").child(result.clone()))
                 .into_any_element(),

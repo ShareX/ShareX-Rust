@@ -358,7 +358,7 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 | ID | Task | Windows | Linux | macOS | Size | Needs | Issue | Legacy | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | LO-01 | All eleven RESX catalogs compiled in, language setting applies to every ported window | Done | Not checked | Not checked |  |  |  | Localization |  |
-| TH-01 | Dark and light themes, Modern and Legacy icon packs, switch from the title bar and Application settings | Done | Not checked | Not checked |  |  |  | ShareX.Avalonia/Theming |  |
+| TH-01 | Dark and light themes, Modern and Legacy icon packs, switch from the title bar and Application settings | Done | Not checked | Not checked |  |  |  | ShareX.Avalonia/Theming | Inter (Regular and Bold, as `Avalonia.Fonts.Inter` names them) is bundled for text that is not a `TextBlock`: text boxes and the string content of buttons, check boxes and menu items. Watermarks stay in the TextBlock font. Avalonia draws SemiBold Inter with simulated bold on Regular widths; the port draws Regular, so those labels are slightly lighter |
 | SC-01 | `ApplicationConfig.json`, `HotkeysConfig.json`, `UploadersConfig.json`, `ImageEditorOptions` read and written compatibly | Done | Not checked | Not checked |  |  |  | SettingManager.cs | A real ShareX config round-trips unchanged |
 | SC-02 | Migrate ShareX settings to destination instances and routes, with a report | Not started | Not started | Not started | M | UP-30 | [#134](https://github.com/ShareX/ShareX-Rust/issues/134) |  | R008 §3.7 |
 

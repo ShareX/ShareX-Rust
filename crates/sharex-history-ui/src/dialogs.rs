@@ -72,7 +72,7 @@ impl HistoryView {
     }
 
     pub(crate) fn show_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let folder = cx.new(|cx| InputState::new(window, cx).placeholder(tr(s::HistoryWindows_Folder_path)));
+        let folder = cx.new(|cx| InputState::new(window, cx));
         self.show_modal(Modal::Import { folder, images_only: false, skip_duplicates: true, status: String::new(), busy: false }, cx);
     }
 
@@ -151,7 +151,7 @@ impl HistoryView {
         });
         let fields: Vec<_> = fields.collect();
         let tags_text = item.tags.iter().map(|(k, v)| format!("{k}={}", v.as_deref().unwrap_or_default())).collect::<Vec<_>>().join("\n");
-        let tags = cx.new(|cx| TextareaState::new(window, cx).placeholder(tr(s::HistoryWindows_One_key_value_pair_per_line)).default_value(tags_text));
+        let tags = cx.new(|cx| TextareaState::new(window, cx).default_value(tags_text));
         let date = item.date_time.map(|d| sharex_core::locale::date_time(&d.with_timezone(&Local).naive_local())).unwrap_or_default();
         self.show_modal(Modal::Edit { id: item.id, date, fields, tags }, cx);
     }
@@ -299,7 +299,7 @@ impl HistoryView {
                             div()
                                 .flex()
                                 .gap(px(8.0))
-                                .child(text_box(&p).flex_1().child(div().flex_1().child(crate::widgets::input(folder))))
+                                .child(text_box(&p).flex_1().child(div().flex_1().relative().child(crate::widgets::input(folder)).children(crate::widgets::watermark(folder, tr(s::HistoryWindows_Folder_path), 0.0, cx))))
                                 .child(text_button("browse", tr(s::HistoryWindows_Browse), true, &p).on_click(cx.listener(|this, _, _, cx| this.browse_import_folder(cx)))),
                         )
                         .child(
@@ -391,7 +391,17 @@ impl HistoryView {
                         .flex()
                         .gap(px(10.0))
                         .child(div().w(px(120.0)).flex_none().pt(px(8.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(s::HistoryWindows_Tags)))
-                        .child(text_box(&p).flex_1().h(px(110.0)).items_start().py(px(6.0)).child(Textarea::new(tags).appearance(false).h_full())),
+                        .child(
+                            text_box(&p)
+                                .relative()
+                                .flex_1()
+                                .h(px(110.0))
+                                .items_start()
+                                .py(px(6.0))
+                                .child(Textarea::new(tags).appearance(false).h_full())
+                                // The frame padding 8,6 and the textarea's 10,8 come before the text.
+                                .children(crate::widgets::textarea_watermark(tags, tr(s::HistoryWindows_One_key_value_pair_per_line), 18.0, 14.0, cx)),
+                        ),
                 );
                 (
                     700.0,
