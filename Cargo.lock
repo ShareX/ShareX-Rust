@@ -7134,9 +7134,12 @@ name = "sharex-tools"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "crc32fast",
  "image",
  "md-5",
+ "serde",
+ "serde_json",
  "sha1",
  "sha2 0.10.9",
 ]
