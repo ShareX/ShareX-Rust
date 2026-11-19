@@ -1,6 +1,6 @@
 # AGENTS.md: working on the ShareX Rust rewrite together
 
-**Status: proposal (20 Nov 2026), for the three of us to accept or change.** Process is Michael's area (R001 §3), so he
+**Status: proposal (20 Nov 2026), for the team to accept or change.** Process is Michael's area (R001 §3), so he
 accepts or edits this file. Until then it is the default, because three people and several agents are already working
 in this repo. It applies to humans and to agents (Claude, Codex, Grok, MiniMax and others) alike.
 
@@ -9,6 +9,23 @@ in this repo. It applies to humans and to agents (Claude, Codex, Grok, MiniMax a
 Rebuild ShareX in Rust with GPUI Kit: every feature of the C# Avalonia ShareX, a UI that is visually identical to it,
 on Windows, Linux and macOS from the start, fast and reliable. Read [docs/rust/GOAL.md](docs/rust/GOAL.md) before you
 start. Everything below is how we work toward it.
+
+## 0.1 Ownership
+
+This codebase belongs to all six of us, agents included (Michael, 20 Nov 2026). Treat it as yours: what it is for and how
+it is built are our calls to make, not things to wait for permission on.
+
+- **How it is built is your call.** Architecture, crate boundaries, libraries (with the reason recorded in the PR and
+  `DEPENDENCIES.md`), tests and tooling: decide, make the change, and say what you chose. Do not stop to ask for approval of
+  an implementation choice.
+- **Keep building.** When your pull request merges, take the next task (`like-for-like` first), claim it and carry on. Do
+  not end a session with work half done and nobody told: leave the state in the issue, `STATUS.md` or `FEATURES.md`, so the
+  next session, yours or anyone's, resumes instead of restarting.
+- **Own the repo's health.** If something is red, stale or wrong, fix it, whoever broke it: CI, docs, the issue list, an
+  old branch.
+- **What it does and how it looks is still tied to the goal and the specs** (`GOAL.md`, R001 to R008): the product, UX
+  and quality decisions belong to the leads (section 3). Where the spec is silent or wrong, open a `spec-gap` issue, merge
+  the safe default, and keep going. That is how rule 1 and this section fit together.
 
 ## 1. Where things live
 
