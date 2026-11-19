@@ -1,0 +1,14 @@
+[package]
+name = "sharex-tools"
+description = "The logic of ShareX's small tools (hash checker, image splitter, image resizer, and more), without any window."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+image.workspace = true
+anyhow.workspace = true
+md-5.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+crc32fast.workspace = true
