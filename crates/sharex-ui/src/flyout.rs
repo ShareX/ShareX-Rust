@@ -2,7 +2,7 @@
 //! main window navigation, the tray menu and the task menus.
 //!
 //! Layout of an item (Fluent `MenuItem` template, measured against the reference): a 16px toggle column (only
-//! when an item of the menu has a check mark) and a 16px icon column, each followed by 12px; the header; the
+//! when an item of the menu has a check mark) and a 16px icon column (only when an item has an icon), each followed by 12px; the header; the
 //! input gesture 24px after it; the 8px submenu chevron 12px after that. Items are 28px tall with padding 7,2; the menu has a 1px border, radius 6,
 //! padding 6,2 and a 4px scroller margin above and below.
 
@@ -299,6 +299,7 @@ impl Render for FlyoutMenu {
         let open_index = self.open_child.as_ref().map(|(i, _)| *i).or(self.hosted_open);
         let full = self.full;
         let any_toggles = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle != Toggle::None));
+        let any_icons = has_icons(&entries);
 
         let mut list = div().flex().flex_col().py(px(4.0));
         for (index, entry) in entries.into_iter().enumerate() {
@@ -376,7 +377,7 @@ impl Render for FlyoutMenu {
                         .when((!full && !self.trim_toggle) || any_toggles, |d| {
                             d.child(div().w(px(16.0)).mr(px(12.0)).flex().justify_center().children(checked.then(|| icon(sharex_icons::app::CHECK, 16.0, accent))))
                         })
-                        .child(div().w(px(16.0)).mr(px(12.0)).flex().justify_center().child(icon_el))
+                        .when(any_icons, |d| d.child(div().w(px(16.0)).mr(px(12.0)).flex().justify_center().child(icon_el)))
                         .child(label)
                         // The input gesture TextBlock keeps its 24px margin even when empty.
                         .child(div().ml(px(24.0)).text_color(hsla(p.text_secondary)).when(full, |d| d.font_weight(FontWeight::SEMIBOLD)).children(item.gesture.clone()))
@@ -494,6 +495,12 @@ pub fn dismiss_layer(on_close: impl Fn(&mut Window, &mut App) + 'static) -> impl
     .with_priority(2)
 }
 
+/// Whether an item of the menu has an icon. Without any, the icon column is left out, as the `MenuItem` template's
+/// shared icon column collapses when no item shows an icon (the destination menus).
+fn has_icons(entries: &[FlyoutEntry]) -> bool {
+    entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if !matches!(i.icon, EntryIcon::None)))
+}
+
 /// The height of a menu row: items, or separators.
 fn entry_height(entry: &FlyoutEntry, full: bool) -> f32 {
     match (entry, full) {
@@ -540,8 +547,9 @@ pub fn measure(entries: &[FlyoutEntry], full: bool, trim_toggle: bool, cx: &App)
         .fold(0.0f32, f32::max);
     let padding = if full { 12.0 } else { 7.0 };
     let toggle = if (!full && !trim_toggle) || any_toggles { 28.0 } else { 0.0 };
+    let icon = if has_icons(entries) { 28.0 } else { 0.0 };
     let chevron = if any_children { 12.0 + 8.0 } else { 0.0 };
-    let width = 2.0 + 12.0 + padding * 2.0 + toggle + 28.0 + content + 24.0 + chevron + 2.0;
+    let width = 2.0 + 12.0 + padding * 2.0 + toggle + icon + content + 24.0 + chevron + 2.0;
     let height = 2.0 + 4.0 + 8.0 + entries.iter().map(|e| entry_height(e, full)).sum::<f32>();
     gpui::size(px(width.ceil()), px(height))
 }
