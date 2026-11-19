@@ -25,6 +25,10 @@ use std::path::{Path, PathBuf};
 /// The largest dimension a preview may have (`ImageResizerService.MaxPreviewDimension`).
 pub const MAX_PREVIEW_DIMENSION: u32 = 1600;
 
+/// The largest width or height the window accepts (legacy's number boxes stop at 10000). A bigger size is refused here
+/// instead of trying to allocate an image of many gigabytes.
+pub const MAX_DIMENSION: u32 = 10_000;
+
 /// The width `ImageResizerViewModel` starts with.
 pub const DEFAULT_WIDTH: u32 = 1920;
 
@@ -209,6 +213,9 @@ pub fn resize(
     }
     if height == 0 {
         bail!("height must be at least 1");
+    }
+    if width > MAX_DIMENSION || height > MAX_DIMENSION {
+        bail!("width and height must be at most {MAX_DIMENSION}");
     }
 
     let (source_width, source_height) = source.dimensions();
@@ -880,8 +887,16 @@ mod tests {
     }
 
     #[test]
+    fn a_size_above_the_window_limit_is_an_error_not_an_allocation() {
+        let source = solid(2, 2, RED);
+        assert!(resize(&source, MAX_DIMENSION + 1, 10, ImageResizeMode::Stretch).is_err());
+        assert!(resize(&source, 10, 60_000, ImageResizeMode::Fit).is_err());
+        assert!(resize(&source, 10, 10, ImageResizeMode::Stretch).is_ok());
+    }
+
+    #[test]
     fn resize_fill_crops_then_covers_the_whole_size() {
-        // 4x2 into 2x6: the crop is 0.67x2 at x = 1.67, rounded to 1x2 at x = 2, then scaled to cover.
+        // 4x2 into 2x6: the crop is 0.67x2 at x = 1.67 (fractional, not rounded), then scaled to cover the whole size.
         let output = resize(&solid(4, 2, RED), 2, 6, ImageResizeMode::Fill).unwrap();
         assert_eq!(output.dimensions(), (2, 6));
         assert!(output.pixels().all(|pixel| pixel == &RED));
