@@ -19,7 +19,7 @@ for behavior and appearance until the port replaces them.
 | `sharex-ui` | GPUI building blocks styled like the Avalonia controls: theme global, icons, buttons, dropdowns, menus, tooltips. | yes |
 | `sharex-editor` | The Image Editor view and window, and the annotation toolbar shared with Region Capture. | yes |
 | `sharex-region` | Region Capture. | yes |
-| `devtools` | Screenshot diffing and alignment tools for visual comparison (not shipped). | no |
+| `parity` (`benchmarking/parity`) | Visual parity checks: compares two screenshots and reports where they differ, and finds layout shifts (not shipped). | no |
 
 Everything below the UI crates is plain Rust with unit tests and no GPU or windowing dependency.
 
@@ -58,7 +58,7 @@ span monitors with different scale factors.
 
 The Avalonia app is the specification. Values come from its XAML/C# (sizes, paddings, colors, fonts, the
 geometry each annotation builds), and every screen is checked by screenshotting both apps and diffing them
-pixel by pixel (`devtools`: `imgdiff`, `imgalign`). See [DEVELOPMENT.md](DEVELOPMENT.md).
+pixel by pixel (`parity compare`, `parity align`). See [DEVELOPMENT.md](DEVELOPMENT.md).
 
 Text uses the font's natural line spacing (Segoe UI: 1.33) like Avalonia `TextBlock`s, not GPUI's default line
 height, so text sits at the same baseline.

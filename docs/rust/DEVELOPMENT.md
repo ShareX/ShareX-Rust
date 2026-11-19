@@ -33,13 +33,20 @@ Run the same scenario in both (same window size, scaling, image, pointer positio
 compare:
 
 ```sh
-cargo build -p devtools --release
-target/release/imgdiff reference.png port.png diff.png 16   # differing pixels in magenta, count and bounds
-target/release/imgalign reference.png port.png X Y W H      # the offset at which a region of both matches best
+cargo build -p parity --release
+target/release/parity compare reference.png port.png out/ [--threshold N] [--crop-border] [--fail]
+target/release/parity align reference.png port.png X Y W H [--range N]
 ```
 
-`imgalign` finds layout shifts (a whole toolbar 1px off), `imgdiff` the remaining rendering differences. A feature
-is checked when the remaining differences are only antialiasing of identical shapes.
+`compare` writes `side-by-side.png`, `diff.png` (the reference dimmed, differing pixels in magenta) and `overlay.png`
+(50/50, an offset shows as doubled edges) to `out/`, and prints how many pixels differ and the boxes around the
+differing areas, largest first (in the reference's own coordinates). The threshold defaults to 8 (a pixel differs when a
+colour channel differs by more). `--fail` exits 1 when anything differs, and `--max-percent P` when the sizes differ or
+more than P percent of the pixels do, so it can gate a script. `--crop-border` first cuts a black Windows window border
+of up to 3 pixels from each image and prints how much it cut. `align` tries shifts up to `--range` pixels (default 4)
+and finds layout shifts (a whole toolbar 1px off), `compare` the remaining rendering differences. More in
+[benchmarking/README.md](../../benchmarking/README.md). A feature is checked when the remaining differences are only
+antialiasing of identical shapes.
 
 ## Porting rules
 

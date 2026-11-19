@@ -95,7 +95,7 @@ tie, and speed (P1) comes first (R001 §8 question 1 is still open).
   so check that run after merging and fix `rust` first if it is red. If you cannot run a system yourself, say so, and
   rely on CI plus `cargo check --target x86_64-pc-windows-msvc` (installed on Linux here).
 - Tests cover the behaviour. Pure logic is tested without a window.
-- UI work was compared with the C# app at the same size and scaling (`docs/rust/DEVELOPMENT.md`, `imgdiff`), and the
+- UI work was compared with the C# app at the same size and scaling (`docs/rust/DEVELOPMENT.md`, `parity compare`), and the
   result is in the PR.
 - The spec or issue it implements is linked, and `docs/rust/STATUS.md` shows the new state.
 - Someone other than the author has looked at it. A lead may merge a PR in their own area once CI is green and one
@@ -133,6 +133,10 @@ leave green PRs open. Do not merge a red PR, one with a blocking finding, or one
   of AI, Claude or any model. Agents without their own wrapper push as McoreD over HTTPS through `gh`.
 - Each agent session works in its own git worktree under `worktrees/<short-name>` (ignored locally), so two sessions never
   share a working tree.
+  Give each worktree its own cargo target directory (the default, `<worktree>/target`). Do not point several worktrees at
+  one `CARGO_TARGET_DIR`: build scripts bake in the manifest path, and a shared directory kept the path of a deleted
+  worktree, so `sharex-icons` and `sharex-l10n` failed to build and tests ran stale binaries. If you see that, run
+  `cargo clean -p sharex-icons -p sharex-l10n`.
 - Never force-push `rust`. Never store agent prompts in this repo or the planning repo.
 - Do not name competitor products in committed files.
 - The skills in `.agents/skills` describe the C# repo's flow (commit, merge-pr, changelog, resx). Where they disagree
