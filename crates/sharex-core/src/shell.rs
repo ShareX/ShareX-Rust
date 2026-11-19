@@ -6,7 +6,9 @@ use std::process::Command;
 
 pub fn open_url(url: &str) {
     #[cfg(target_os = "windows")]
-    let r = Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
+    let r = Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn();
     #[cfg(target_os = "macos")]
     let r = Command::new("open").arg(url).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -32,11 +34,15 @@ pub fn open_path(path: &Path) {
 /// Opens the folder of `path` with the file selected.
 pub fn show_in_explorer(path: &Path) {
     #[cfg(target_os = "windows")]
-    let result = Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+    let result = Command::new("explorer")
+        .arg(format!("/select,{}", path.display()))
+        .spawn();
     #[cfg(target_os = "macos")]
     let result = Command::new("open").arg("-R").arg(path).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let result = Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn();
+    let result = Command::new("xdg-open")
+        .arg(path.parent().unwrap_or(path))
+        .spawn();
     if let Err(e) = result {
         log::error!("cannot show {}: {e}", path.display());
     }

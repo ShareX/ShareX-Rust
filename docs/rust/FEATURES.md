@@ -210,7 +210,7 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 | TS-03 | Image page: PNG, BMP, GIF and JPEG encoder options | Not started | Not started | Not started | S |  | [#39](https://github.com/ShareX/ShareX-Rust/issues/39) |  |  |
 | TS-04 | Capture page: preconfigured region | Not started | Not started | Not started | S |  | [#40](https://github.com/ShareX/ShareX-Rust/issues/40) |  |  |
 | TS-05 | Notifications: notification buttons, custom sounds | Not started | Not started | Not started | S | TR-05 | [#41](https://github.com/ShareX/ShareX-Rust/issues/41) |  |  |
-| TS-06 | File naming: time zone | Not started | Not started | Not started | S |  | [#42](https://github.com/ShareX/ShareX-Rust/issues/42) |  |  |
+| TS-06 | File naming: time zone | Partial | Partial | Partial | S |  | [#42](https://github.com/ShareX/ShareX-Rust/issues/42) |  | Parser done and tested (names in the chosen zone, settings read and written like the C# app); the TaskSettings page card and preview are not ([#139](https://github.com/ShareX/ShareX-Rust/issues/139)), and a DST zone this app picks itself is written without AdjustmentRules ([#140](https://github.com/ShareX/ShareX-Rust/issues/140)) |
 | TS-07 | Effects page | Not started | Not started | Not started | M | image effects (Image Editor table) | [#43](https://github.com/ShareX/ShareX-Rust/issues/43) |  |  |
 | TS-08 | Screen recorder page | Not started | Not started | Not started | M | screen recording (Capture table) | [#44](https://github.com/ShareX/ShareX-Rust/issues/44) |  |  |
 | TS-09 | OCR page | Not started | Not started | Not started | S | TL-24 | [#45](https://github.com/ShareX/ShareX-Rust/issues/45) |  |  |

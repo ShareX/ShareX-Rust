@@ -15,13 +15,19 @@ pub struct HotkeySettings {
 
 impl Default for HotkeySettings {
     fn default() -> Self {
-        Self { hotkey_info: HotkeyInfo::default(), task_settings: TaskSettings::for_job(HotkeyType::None) }
+        Self {
+            hotkey_info: HotkeyInfo::default(),
+            task_settings: TaskSettings::for_job(HotkeyType::None),
+        }
     }
 }
 
 impl HotkeySettings {
     pub fn new(job: HotkeyType, key: InputKey) -> Self {
-        Self { hotkey_info: HotkeyInfo::new(key), task_settings: TaskSettings::for_job(job) }
+        Self {
+            hotkey_info: HotkeyInfo::new(key),
+            task_settings: TaskSettings::for_job(job),
+        }
     }
 }
 
@@ -36,7 +42,11 @@ pub struct HotkeysConfig {
 
 impl Default for HotkeysConfig {
     fn default() -> Self {
-        Self { hotkeys: default_hotkeys(), application_version: String::new(), other: Map::new() }
+        Self {
+            hotkeys: default_hotkeys(),
+            application_version: String::new(),
+            other: Map::new(),
+        }
     }
 }
 
@@ -44,10 +54,25 @@ impl Default for HotkeysConfig {
 pub fn default_hotkeys() -> Vec<HotkeySettings> {
     let ps = InputKey::PRINT_SCREEN;
     vec![
-        HotkeySettings::new(HotkeyType::RectangleRegion, InputKey::new(ps, true, false, false)),
-        HotkeySettings::new(HotkeyType::PrintScreen, InputKey::new(ps, false, false, false)),
-        HotkeySettings::new(HotkeyType::ActiveWindow, InputKey::new(ps, false, false, true)),
-        HotkeySettings::new(HotkeyType::ScreenRecorder, InputKey::new(ps, false, true, false)),
-        HotkeySettings::new(HotkeyType::ScreenRecorderGIF, InputKey::new(ps, true, true, false)),
+        HotkeySettings::new(
+            HotkeyType::RectangleRegion,
+            InputKey::new(ps, true, false, false),
+        ),
+        HotkeySettings::new(
+            HotkeyType::PrintScreen,
+            InputKey::new(ps, false, false, false),
+        ),
+        HotkeySettings::new(
+            HotkeyType::ActiveWindow,
+            InputKey::new(ps, false, false, true),
+        ),
+        HotkeySettings::new(
+            HotkeyType::ScreenRecorder,
+            InputKey::new(ps, false, true, false),
+        ),
+        HotkeySettings::new(
+            HotkeyType::ScreenRecorderGIF,
+            InputKey::new(ps, true, true, false),
+        ),
     ]
 }

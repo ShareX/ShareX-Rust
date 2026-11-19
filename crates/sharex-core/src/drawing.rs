@@ -3,7 +3,10 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 fn numbers(s: &str) -> Vec<i32> {
-    s.split(',').filter_map(|p| p.trim().parse::<f64>().ok()).map(|v| v as i32).collect()
+    s.split(',')
+        .filter_map(|p| p.trim().parse::<f64>().ok())
+        .map(|v| v as i32)
+        .collect()
 }
 
 /// `System.Drawing.Point`.
