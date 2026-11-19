@@ -11,7 +11,7 @@ the clock (is it fast). Neither is judged by opinion (GOAL.md, R002 P5 and P6).
 ## parity
 
 `parity compare reference.png port.png out/` writes a side-by-side image, a diff and a 50/50 overlay, and prints the
-differing pixels and the boxes around them (see [DEVELOPMENT.md](../docs/rust/DEVELOPMENT.md)). A screen is "visually
+differing pixels and the boxes around them in the reference's own coordinates (see [DEVELOPMENT.md](../docs/rust/DEVELOPMENT.md)). A screen is "visually
 identical" when the remaining differences are only text antialiasing of identical shapes. It has no window and no
 platform code, so it runs on every platform and in CI.
 

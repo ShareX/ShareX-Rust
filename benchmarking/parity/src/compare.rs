@@ -13,15 +13,18 @@ pub struct Rect {
 pub struct CompareOptions {
     /// A pixel differs when any colour channel differs by more than this (0 to 255).
     pub threshold: u8,
-    /// Drop the window border (a uniform black line of up to 3 pixels) from both images before comparing.
+    /// Drop a black window border (up to 3 pixels a side) from each image before comparing. Off by default: a border
+    /// is part of what must match. The amounts cropped are reported, and the boxes stay in the reference's own
+    /// coordinates.
     pub crop_border: bool,
-    /// Differences closer together than this many pixels are reported as one region.
+    /// The differing pixels are grouped on a grid of cells this many pixels wide; occupied cells that touch (diagonals
+    /// too) form one region. So pixels in the same or neighbouring cells merge, up to `2 * merge_distance - 1` apart.
     pub merge_distance: u32,
 }
 
 impl Default for CompareOptions {
     fn default() -> Self {
-        Self { threshold: 8, crop_border: true, merge_distance: 8 }
+        Self { threshold: 8, crop_border: false, merge_distance: 8 }
     }
 }
 
@@ -30,12 +33,15 @@ impl Default for CompareOptions {
 pub struct Report {
     /// The sizes of the two images, when they differ. Only the overlapping part is compared.
     pub size_differs: Option<((u32, u32), (u32, u32))>,
+    /// The pixels cropped off the left and top of the reference and of the port (0, 0 unless `crop_border` is on).
+    pub crop_reference: (u32, u32),
+    pub crop_port: (u32, u32),
     /// The compared area in pixels.
     pub compared: u64,
     pub differing: u64,
-    /// The box around every differing pixel.
+    /// The box around every differing pixel, in the reference's original coordinates.
     pub bounds: Option<Rect>,
-    /// The differing areas, largest first.
+    /// The differing areas, largest first, in the reference's original coordinates.
     pub regions: Vec<Region>,
 }
 
@@ -76,7 +82,8 @@ const MAGENTA: Rgba<u8> = Rgba([255, 0, 255, 255]);
 
 /// Compares `a` (the reference) with `b` (the port).
 pub fn compare(a: &RgbaImage, b: &RgbaImage, options: &CompareOptions) -> Comparison {
-    let (a, b) = if options.crop_border { (crop_border(a), crop_border(b)) } else { (a.clone(), b.clone()) };
+    let ((a, crop_reference), (b, crop_port)) =
+        if options.crop_border { (crop_with_offset(a), crop_with_offset(b)) } else { ((a.clone(), (0, 0)), (b.clone(), (0, 0))) };
     let size_differs = (a.dimensions() != b.dimensions()).then(|| (a.dimensions(), b.dimensions()));
     let (w, h) = (a.width().min(b.width()), a.height().min(b.height()));
 
@@ -100,10 +107,15 @@ pub fn compare(a: &RgbaImage, b: &RgbaImage, options: &CompareOptions) -> Compar
         }
     }
 
-    let regions = regions(&mask, w, h, options.merge_distance);
+    let mut regions = regions(&mask, w, h, options.merge_distance);
+    // Boxes are reported in the reference's own coordinates, so they can be fed to `align` or looked up in the file.
+    for r in &mut regions {
+        r.rect.x += crop_reference.0;
+        r.rect.y += crop_reference.1;
+    }
     let bounds = regions.iter().map(|r| r.rect).reduce(union);
     Comparison {
-        report: Report { size_differs, compared: w as u64 * h as u64, differing, bounds, regions },
+        report: Report { size_differs, crop_reference, crop_port, compared: w as u64 * h as u64, differing, bounds, regions },
         side_by_side: side_by_side(&a, &b),
         diff,
         overlay,
@@ -111,15 +123,21 @@ pub fn compare(a: &RgbaImage, b: &RgbaImage, options: &CompareOptions) -> Compar
 }
 
 /// Removes the outer rows and columns that are a window border rather than content: up to 3 lines of black at each
-/// edge, as the Windows window frame leaves in a capture. An image with no such border comes back unchanged.
+/// edge, as the Windows window frame leaves in a capture. Every pixel of a line must be black. An image with no such
+/// border, or an all-black one, comes back unchanged.
 pub fn crop_border(image: &RgbaImage) -> RgbaImage {
+    crop_with_offset(image).0
+}
+
+/// [`crop_border`], and how much was cut off the left and the top.
+fn crop_with_offset(image: &RgbaImage) -> (RgbaImage, (u32, u32)) {
     let (w, h) = image.dimensions();
     if w < 8 || h < 8 {
-        return image.clone();
+        return (image.clone(), (0, 0));
     }
     let black = |p: &Rgba<u8>| p[0] < 8 && p[1] < 8 && p[2] < 8;
-    let col_black = |x: u32| (0..h).step_by(3).all(|y| black(image.get_pixel(x, y)));
-    let row_black = |y: u32| (0..w).step_by(3).all(|x| black(image.get_pixel(x, y)));
+    let col_black = |x: u32| (0..h).all(|y| black(image.get_pixel(x, y)));
+    let row_black = |y: u32| (0..w).all(|x| black(image.get_pixel(x, y)));
     let (mut left, mut right, mut top, mut bottom) = (0, 0, 0, 0);
     while left < 3 && col_black(left) {
         left += 1;
@@ -133,16 +151,15 @@ pub fn crop_border(image: &RgbaImage) -> RgbaImage {
     while bottom < 3 && row_black(h - 1 - bottom) {
         bottom += 1;
     }
-    if left + right >= w || top + bottom >= h {
-        return image.clone();
+    if (left, right, top, bottom) == (0, 0, 0, 0) || left + right >= w || top + bottom >= h {
+        return (image.clone(), (0, 0));
     }
     let cropped = image::imageops::crop_imm(image, left, top, w - left - right, h - top - bottom).to_image();
     // A black screen has no border to remove: if what is left is black too, there is nothing to tell them apart.
-    let all_black = (0..cropped.height()).step_by(3).all(|y| (0..cropped.width()).step_by(3).all(|x| black(cropped.get_pixel(x, y))));
-    if all_black {
-        return image.clone();
+    if cropped.pixels().all(black) {
+        return (image.clone(), (0, 0));
     }
-    cropped
+    (cropped, (left, top))
 }
 
 fn side_by_side(a: &RgbaImage, b: &RgbaImage) -> RgbaImage {
@@ -216,7 +233,11 @@ mod tests {
     }
 
     fn opts() -> CompareOptions {
-        CompareOptions { crop_border: false, ..Default::default() }
+        CompareOptions::default()
+    }
+
+    fn crop_opts() -> CompareOptions {
+        CompareOptions { crop_border: true, ..Default::default() }
     }
 
     #[test]
@@ -317,6 +338,10 @@ mod tests {
             framed.put_pixel(0, y, Rgba([0, 0, 0, 255]));
         }
         assert_eq!(crop_border(&framed).dimensions(), (29, 19));
+        // The corner pixel (0, 0) is black: a column with one bright pixel is not a border.
+        let mut not_border = framed.clone();
+        not_border.put_pixel(0, 5, Rgba([255, 255, 255, 255]));
+        assert_eq!(crop_border(&not_border).dimensions(), (30, 19));
         let plain = solid(30, 20, [90, 90, 90, 255]);
         assert_eq!(crop_border(&plain).dimensions(), (30, 20));
         // A fully black image is not "all border".
@@ -328,7 +353,57 @@ mod tests {
         let plain = solid(30, 20, [90, 90, 90, 255]);
         let mut framed = solid(31, 21, [0, 0, 0, 255]);
         image::imageops::replace(&mut framed, &plain, 1, 1);
-        assert!(compare(&plain, &framed, &CompareOptions::default()).report.identical());
+        let r = compare(&plain, &framed, &crop_opts()).report;
+        assert!(r.identical());
+        assert_eq!((r.crop_reference, r.crop_port), ((0, 0), (1, 1)));
         assert!(!compare(&plain, &framed, &opts()).report.identical());
+    }
+
+    #[test]
+    fn cropping_never_hides_a_difference_in_the_border_strip() {
+        // Both have a black first column; the port has one bright pixel in it, on a row a sampling check would skip.
+        let mut a = solid(100, 60, [90, 90, 90, 255]);
+        for y in 0..60 {
+            a.put_pixel(0, y, Rgba([0, 0, 0, 255]));
+        }
+        let mut b = a.clone();
+        b.put_pixel(0, 1, Rgba([255, 255, 255, 255]));
+        // The port's column is no longer all black, so it is not a border there: it is not cropped and the
+        // difference is not hidden. Only the reference is cropped, so the images no longer line up and the sizes
+        // are reported as different.
+        let r = compare(&a, &b, &crop_opts()).report;
+        assert!(!r.identical());
+        assert!(r.size_differs.is_some());
+        assert_eq!((r.crop_reference, r.crop_port), ((1, 0), (0, 0)));
+        assert!(r.differing > 0);
+    }
+
+    #[test]
+    fn boxes_are_in_the_reference_coordinates_when_cropped() {
+        let plain = solid(30, 20, [90, 90, 90, 255]);
+        let mut a = solid(32, 22, [0, 0, 0, 255]);
+        image::imageops::replace(&mut a, &plain, 1, 1);
+        let mut b = a.clone();
+        b.put_pixel(11, 6, Rgba([255, 255, 255, 255]));
+        let r = compare(&a, &b, &crop_opts()).report;
+        assert_eq!(r.crop_reference, (1, 1));
+        assert_eq!(r.bounds, Some(Rect { x: 11, y: 6, width: 1, height: 1 }));
+    }
+
+    #[test]
+    fn differences_in_neighbouring_cells_merge_and_distant_ones_do_not() {
+        let a = solid(100, 20, [0, 0, 0, 255]);
+        let mut b = a.clone();
+        // x = 7 and x = 9 are in cells 0 and 1 of the 8 pixel grid: one region.
+        for x in [7, 9] {
+            b.put_pixel(x, 10, Rgba([255, 255, 255, 255]));
+        }
+        assert_eq!(compare(&a, &b, &opts()).report.regions.len(), 1);
+        // x = 7 and x = 40 are five cells apart: two regions.
+        let mut c = a.clone();
+        for x in [7, 40] {
+            c.put_pixel(x, 10, Rgba([255, 255, 255, 255]));
+        }
+        assert_eq!(compare(&a, &c, &opts()).report.regions.len(), 2);
     }
 }
