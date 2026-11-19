@@ -204,6 +204,10 @@ pub fn process_text_upload(text: String, task: TaskSettings, cx: &mut App) {
     }
     let url = text.trim();
     let upload = task.upload();
+    if is_url(url) && upload.clipboard_upload_url_contents {
+        download_and_upload_file(url.to_string(), task, cx);
+        return;
+    }
     if is_url(url) && upload.clipboard_upload_shorten_url {
         shorten_url(url.to_string(), task, cx);
         return;
@@ -255,6 +259,80 @@ fn html_encode(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
+/// `URLInputValidation.IsSupported`: what the URL dialogs accept, an absolute http, https or ftp URL with a host.
+pub fn is_supported_url(text: &str) -> bool {
+    let Some((scheme, rest)) = text.split_once("://") else { return false };
+    if !["http", "https", "ftp"].iter().any(|s| scheme.eq_ignore_ascii_case(s)) {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let (host, port) = match host_port.strip_prefix('[') {
+        // An IPv6 literal: `[::1]:8080`.
+        Some(v6) => match v6.split_once(']') {
+            Some((h, rest)) => (h, rest.strip_prefix(':').unwrap_or(rest)),
+            None => return false,
+        },
+        None => host_port.split_once(':').unwrap_or((host_port, "")),
+    };
+    port.chars().all(|c| c.is_ascii_digit())
+        && !host.is_empty() && !host.contains(char::is_whitespace) && !host.contains(['<', '>', '"', '\\', '^', '`', '{', '|', '}'])
+}
+
+/// The file name of a URL (`URLHelpers.GetFileName` after `URLDecode(url, 10)`), sanitized.
+fn url_file_name(url: &str) -> String {
+    let mut decoded = url.to_string();
+    for _ in 0..10 {
+        let next = sharex_uploaders::url::url_decode(&decoded);
+        if next == decoded {
+            break;
+        }
+        decoded = next;
+    }
+    let mut name = decoded.rsplit('/').next().unwrap_or_default();
+    name = name.split('?').next().unwrap_or_default();
+    name = name.split('#').next().unwrap_or_default();
+    sharex_core::name_parser::sanitize_file_name(name)
+}
+
+/// `UploadManager.DownloadAndUploadFile` (`WorkerTask.CreateDownloadTask`, `DownloadFromURL`): downloads the URL into
+/// the screenshots folder and uploads the file. The file is named by the server's `Content-Disposition`, the URL,
+/// or the name pattern with `FileUploadUseNamePattern`.
+pub fn download_and_upload_file(url: String, task: TaskSettings, cx: &mut App) {
+    let url = url.trim().to_string();
+    let mut file_name = url_file_name(&url);
+    let use_pattern = task.upload().file_upload_use_name_pattern;
+    if use_pattern {
+        let ext = Path::new(&file_name).extension().map(|e| e.to_string_lossy().into_owned());
+        file_name = task_helpers::get_file_name(&mut AppState::get_mut(cx).config, &task, ext.as_deref(), &TaskMetadata::default());
+    }
+    if file_name.is_empty() {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let server_name = if use_pattern {
+            None
+        } else {
+            let head_url = url.clone();
+            cx.background_executor().spawn(async move { sharex_uploaders::http::file_name_from_server(&sharex_uploaders::Job::default(), &head_url) }).await
+        };
+        let _ = cx.update(|cx| {
+            let file_name = server_name.map(|n| sharex_core::name_parser::sanitize_file_name(&n)).filter(|n| !n.is_empty()).unwrap_or(file_name);
+            let state = AppState::get(cx);
+            let folder = task_helpers::get_screenshots_folder(&state.paths, &state.config, &task, &TaskMetadata::default());
+            let path = match task_helpers::handle_exists_file(folder.join(&file_name), task.image().file_exist_action) {
+                ExistingFile::Use(p) => p,
+                ExistingFile::Ask(p) => task_helpers::unique_file_path(&p),
+                ExistingFile::Cancel => return,
+            };
+            let kind = find_data_type(Path::new(&file_name), &task);
+            let id = add_task(file_name, Some(path.clone()), kind, None, cx);
+            crate::upload::start(id, Payload::Download { url, path, kind }, task, TaskMetadata::default(), cx);
+        });
+    })
+    .detach();
+}
+
 /// `WorkerTask.CreateURLShortenerTask`.
 pub fn shorten_url(url: String, task: TaskSettings, cx: &mut App) {
     if url.is_empty() {
@@ -276,6 +354,24 @@ mod tests {
         assert!(is_url(" http://x.io "));
         assert!(!is_url("https://a b"));
         assert!(!is_url("example.com"));
+    }
+
+    #[test]
+    fn supported_urls() {
+        assert!(is_supported_url("https://example.com/files/a.png"));
+        assert!(is_supported_url("HTTP://user:pw@example.com:8080/x?y#z"));
+        assert!(is_supported_url("ftp://[::1]:21/file"));
+        assert!(!is_supported_url("example.com"));
+        assert!(!is_supported_url("mailto://someone"));
+        assert!(!is_supported_url("https://"));
+        assert!(!is_supported_url("https://exa mple.com"));
+        assert!(!is_supported_url("https://example.com:80a/"));
+    }
+
+    #[test]
+    fn url_file_names() {
+        assert_eq!(url_file_name("https://example.com/a/My%2520File.png?x=1#y"), "My File.png");
+        assert_eq!(url_file_name("https://example.com/"), "");
     }
 
     #[test]

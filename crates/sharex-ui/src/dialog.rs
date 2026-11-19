@@ -20,9 +20,10 @@ pub fn button(id: impl Into<ElementId>, p: &Palette) -> gpui::Stateful<gpui::Div
         .text_color(hsla(p.text))
 }
 
-/// A `Button.primary`: the accent fill.
+/// A `Button.primary`: the accent fill with `Accent.Border`.
 pub fn primary_button(id: impl Into<ElementId>, p: &Palette) -> gpui::Stateful<gpui::Div> {
     button_frame(id, p, true, false)
+        .border_color(hsla(p.accent_border))
         .min_h(px(40.0))
         .px(px(10.0))
         .py(px(6.0))
@@ -31,6 +32,24 @@ pub fn primary_button(id: impl Into<ElementId>, p: &Palette) -> gpui::Stateful<g
         .justify_center()
         .text_size(px(13.0))
         .text_color(hsla(p.accent_foreground))
+}
+
+/// `SizeToContent="Height"`: put this inside the element whose natural height the window's content should have
+/// (an element that is not stretched to the window). The window is resized to it after layout whenever it differs,
+/// for example when a validation message appears.
+pub fn size_to_content() -> impl IntoElement {
+    gpui::canvas(
+        |bounds, window, _| {
+            let viewport = window.viewport_size();
+            let height = bounds.size.height.ceil();
+            if (viewport.height - height).abs() > px(0.5) {
+                window.on_next_frame(move |window, _| window.resize(gpui::size(viewport.width, height)));
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// The modal scrim (`Border.modal-scrim`, `Overlay.Modal`) with `content` centered on it. Clicking the scrim

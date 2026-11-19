@@ -266,11 +266,11 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 | UP-26 | Other file hosts: Puush, Mega, MediaFire, SendSpace, ImgFish, Streamable, Sul, Lithiio, Transfersh, Plik, Pushbullet | Not started | M |  | FileUploaders |  |
 | UP-27 | URL sharing services (Facebook, Reddit, Pinterest, Tumblr, LinkedIn, VK, Google Lens, Bing and others) and custom sharing | Not started | S |  | SharingServices |  |
 | UP-28 | Drag and drop upload window | Not started | S |  | Presentation/DragDropUpload |  |
-| UP-29 | Upload text, Upload URL and Shorten URL dialogs | Not started | M |  | Presentation/ClipboardUpload, URLUpload, ShortenURL |  |
+| UP-29 | Upload text, Upload URL and Shorten URL dialogs, clipboard content viewer | Done |  |  | Presentation/ClipboardUpload, URLUpload, ShortenURL | Compared with the reference (same window sizes; text in text boxes and buttons differs until Inter is bundled). Clicking the clipboard image preview needs the image viewer (TL-28) |
 | UP-30 | Destination settings window (instances and routes, R008) | Not started | L | UP-07 | Presentation/ApplicationSettings | Design is R008; the C# app has per-uploader settings pages |
 | UP-31 | Input box and select prompts in custom uploaders (defaults used today) | Not started | S |  |  |  |
 | UP-32 | Proxy settings applied to uploads | Not started | S |  |  |  |
-| UP-33 | Download URL contents and the response window | Not started | S |  |  |  |
+| UP-33 | Download URL contents and the response window | Partial | S |  |  | Download and upload (URL upload, clipboard URLs with `ClipboardUploadURLContents`) works; the response window is missing |
 | UP-34 | Share button of the Stats window | Not started | S | TP-04 |  |  |
 | UP-35 | Syntax token menus in the Custom uploader settings text boxes | Not started | S |  |  |  |
 
