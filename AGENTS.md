@@ -1,0 +1,93 @@
+# AGENTS.md: working on the ShareX Rust rewrite together
+
+**Status: proposal (20 Nov 2026), for the three of us to accept or change.** Process is Michael's area (R001 §3), so he
+accepts or edits this file. Until then it is the default, because three people and several agents are already working
+in this repo. It applies to humans and to agents (Claude, Codex, Grok, MiniMax and others) alike.
+
+## 1. Where things live
+
+| What | Where |
+|---|---|
+| Why we build it, and what it must do | `ShareX/sharex-planning` (private): specs R001 to R008, research, the decision log |
+| The Rust code | this repo, branch **`rust`** (the integration branch) |
+| The C# Avalonia app, kept as the visual and behavioural reference | `legacy/`. Not built by CI. Do not add features there |
+| How the Rust code is organised | `docs/rust/` (architecture, platforms, features, dependencies, development, status) |
+
+The first public release is **like for like**: the Rust app matches the C# Avalonia app in features and look. The UI/UX
+rethink (R006) comes after. Do not redesign screens in this repo until the team says so.
+
+## 2. The rules that keep three people out of each other's way
+
+1. **The spec is the source of truth. Do not invent behaviour.** If the spec is silent or wrong, open an issue labelled
+   `spec-gap` and say what you assumed. Do not decide it in code. Product decisions are the leads' (section 3) and are
+   recorded in the planning repo's decision log, not here.
+2. **`rust` is always green.** It builds and tests on Linux, Windows and macOS (`.github/workflows/rust.yml`). Never
+   push a commit that breaks it. If it breaks, fixing it comes before anything else.
+3. **One task, one branch, one PR.** Branch off `rust` as `<who>/<area>-<topic>` (`jaex/region-layer-shell`). Keep it
+   to one area and to days, not weeks. Merge by squash. Rebase on `rust` instead of merging it in.
+4. **Claim before you start.** Every task is a GitHub issue with one assignee. Before you start, check
+   `gh issue list`, `gh pr list` and `git branch -r` for the same work, and build on it if it exists. An agent names the
+   person it works for in the issue.
+5. **You own the crates in your area (section 3).** Small fixes in someone else's crate are fine in a PR. Changing its
+   public API, its dependencies or its behaviour needs that owner's review. Put `[api]` in the PR title when a crate's
+   public API changes.
+6. **Shared files get extra care.** These collide most: the root `Cargo.toml` and `Cargo.lock`, `crates/sharex-l10n`,
+   `docs/rust/FEATURES.md` and `STATUS.md`. Add or bump a dependency in a PR of its own, merged quickly. On a
+   `Cargo.lock` conflict, take `rust`'s file and run `cargo build`; never hand-merge it. Do not reformat files you do
+   not own.
+7. **Platform code goes in `src/sys/` only** (R003 §6 rule 4), picked at run time by `sharex-session` on Linux. No new
+   `cfg(target_os)` outside `sys/`, the app entry points and build scripts. The capture path crates
+   (`sharex-session`, `sharex-capture`, `sharex-region`, `sharex-render`) must not depend on a UI framework, an async
+   runtime or an HTTP crate (R003 §6 rule 2).
+8. **Per-platform from the start.** A PR says what it does on Windows, macOS, Linux X11 and Wayland, or says why a
+   platform is left for later. Anything that touches Linux behaviour includes the output of `sharex --diagnose`.
+9. **Numbers are measured or estimated, and says which** (R002 P5, P6). Do not write a performance claim without one.
+10. **Nobody waits on a person who is away.** If you are blocked on a decision, write down the choice you made and why in
+    the PR, build it so it is easy to change, and carry on. The lead can reverse it.
+
+## 3. Who owns what (proposal, to confirm)
+
+Leads are from R001 §3. The crate split is a proposal, drawn from what each lead decides.
+
+| Area | Lead | Crates and folders |
+|---|---|---|
+| UX and UI | CubityFirst | `sharex-ui`, `sharex-theme`, `sharex-icons`, `sharex-editor`, `sharex-annotate` (look and feel), `sharex-history-ui`, windows in `sharex-app`, `legacy/` comparisons |
+| Product quality, performance | Jaex | `sharex-session`, `sharex-capture`, `sharex-region`, `sharex-render`, `sharex-imaging`, benchmarks (R002 P1), the Linux backends under `src/sys/` |
+| Process, destinations | Michael (McoreD) | `sharex-uploaders`, `sharex-history`, `sharex-core` settings, `sharex-l10n`, CI and release, packaging, this file |
+
+A task that spans two areas (a UI change that costs capture speed) goes to both leads. R002's principle order breaks a
+tie, and speed (P1) comes first (R001 §8 question 1 is still open).
+
+## 4. A pull request is done when
+
+- `rust.yml` is green on all three systems. If you cannot run a system yourself, say so, and rely on CI plus
+  `cargo check --target x86_64-pc-windows-msvc` (installed on Linux here).
+- Tests cover the behaviour. Pure logic is tested without a window.
+- UI work was compared with the C# app at the same size and scaling (`docs/rust/DEVELOPMENT.md`, `imgdiff`), and the
+  result is in the PR.
+- The spec or issue it implements is linked, and `docs/rust/STATUS.md` shows the new state.
+- Someone other than the author has looked at it. A lead may merge a PR in their own area once CI is green and one
+  other member has approved. Agents' PRs are approved by the human they work for.
+
+Agents: before you open a PR, review your own diff for bugs with a second model if you have one, and fix what it
+confirms. Say in the PR what you ran and what you did not.
+
+## 5. Tracking
+
+- **Issues** are the work list. Labels: `area:<crate or topic>`, `platform:windows|macos|x11|wayland`, `spec-gap`,
+  `blocked`, `like-for-like` (needed for the first release) and `later`.
+- **`docs/rust/STATUS.md`** is the one-screen board: per area, the owner, the state and the next step. Each of you edits
+  only your own rows, in the PR that changes the state.
+- **Decisions** go in the planning repo's decision log, by the lead, and the PR or issue links to the entry.
+
+## 6. Commits, PRs and agents
+
+- Commit messages are one line, imperative, and say what changed (`Add the layer-shell overlay surface`).
+- Every ShareX org repo has the same attribution rule: commits and PRs carry no `Co-Authored-By` trailer and no mention
+  of AI, Claude or any model. Agents without their own wrapper push as McoreD over HTTPS through `gh`.
+- Each agent session works in its own git worktree under `worktrees/<short-name>` (ignored locally), so two sessions never
+  share a working tree.
+- Never force-push `rust`. Never store agent prompts in this repo or the planning repo.
+- Do not name competitor products in committed files.
+- The skills in `.agents/skills` describe the C# repo's flow (commit, merge-pr, changelog, resx). Where they disagree
+  with this file for Rust work, this file wins.

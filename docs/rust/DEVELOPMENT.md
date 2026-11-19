@@ -1,5 +1,7 @@
 # Development
 
+How we work together (branches, ownership, what makes a PR done) is in [AGENTS.md](../../AGENTS.md); who is doing what is in [STATUS.md](STATUS.md).
+
 ## Build and run
 
 ```sh
@@ -20,11 +22,11 @@ Linux needs the packages listed in `.github/workflows/rust.yml`.
 
 ## Comparing with Avalonia ShareX
 
-The C# solution builds with the .NET SDK and is the visual reference:
+The C# solution (now in `legacy/`) builds with the .NET SDK and is the visual reference:
 
 ```sh
-dotnet build ShareX.ImageEditor.App/ShareX.ImageEditor.App.csproj -c Release   # standalone editor
-dotnet build ShareX/ShareX.csproj -c Release                                    # full app; run with -portable -multi
+dotnet build legacy/ShareX.ImageEditor.App/ShareX.ImageEditor.App.csproj -c Release   # standalone editor
+dotnet build legacy/ShareX/ShareX.csproj -c Release                                    # full app; run with -portable -multi
 ```
 
 Run the same scenario in both (same window size, scaling, image, pointer positions), screenshot both windows, and

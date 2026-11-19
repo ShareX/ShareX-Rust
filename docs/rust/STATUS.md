@@ -1,0 +1,20 @@
+# Status
+
+One line per area. Each owner edits their own rows in the PR that changes them. Dates are when the row was last
+touched. States: `not started`, `in progress`, `working`, `checked` (compared against the C# app or measured).
+
+| Area | Owner | State | Next | Updated |
+|---|---|---|---|---|
+| Linux builds and tray | Jaex | working: builds, tests pass, tray registers and opens windows on Hyprland | check on GNOME, KDE, X11 | 2026-11-20 |
+| Session detection and backend plan (`sharex-session`) | Jaex | working, tested on 9 recorded desktops | probe Wayland globals; add fixtures from real GNOME, KDE and Sway sessions | 2026-11-20 |
+| Native Wayland capture (`ext-image-copy-capture`, `wlr-screencopy`, KWin, portal) | Jaex | not started (xcap and the portal today) | spike and TTIO measure, R005 | 2026-11-20 |
+| Region overlay on Wayland (layer-shell, per-output surfaces) | Jaex | not started (GPUI windows today) | decide GPUI or own renderer for the overlay (R004 §11.1 item 7) | 2026-11-20 |
+| Global hotkeys on Linux (GlobalShortcuts portal, trigger client) | Jaex | not started | `sharex-ipc` and the trigger binary | 2026-11-20 |
+| Windows | Michael | builds; main window, Image Editor and Region Capture checked at 100% scaling | multi-monitor and mixed DPI | 2026-11-20 |
+| macOS | Michael | builds in CI | first run on a Mac | 2026-11-20 |
+| Uploaders and destination instances (R008) | Michael | uploads, Custom uploader settings in place | instances, routes, file type overrides | 2026-11-20 |
+| Main window, settings windows | CubityFirst | like-for-like in progress | compare against the C# app | 2026-11-20 |
+| Image Editor | CubityFirst | checked on Windows at 100% | Linux and macOS | 2026-11-20 |
+| CI | Michael | `rust.yml` is the gate; the C# workflows run by hand only | branch protection on `rust` | 2026-11-20 |
+
+The owners here are the proposal in `AGENTS.md` §3. Change them when the team does.
