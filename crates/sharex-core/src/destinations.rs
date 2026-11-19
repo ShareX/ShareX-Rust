@@ -10,11 +10,20 @@ pub struct DestinationList {
 impl DestinationList {
     /// The display name of `value` (`GetLocalizedDescription`).
     pub fn describe(&self, value: &str) -> &'static str {
-        let (name, fallback) = match self.values.iter().find(|(n, _)| *n == value).or(self.values.first()) {
+        let (name, fallback) = match self
+            .values
+            .iter()
+            .find(|(n, _)| *n == value)
+            .or(self.values.first())
+        {
             Some((n, d)) => (*n, d.unwrap_or(n)),
             None => return "",
         };
-        sharex_l10n::tr_name(sharex_l10n::uploaders::CATALOG, &format!("{}_{name}", self.type_name)).unwrap_or(fallback)
+        sharex_l10n::tr_name(
+            sharex_l10n::uploaders::CATALOG,
+            &format!("{}_{name}", self.type_name),
+        )
+        .unwrap_or(fallback)
     }
 
     pub fn names(&self) -> impl Iterator<Item = &'static str> {

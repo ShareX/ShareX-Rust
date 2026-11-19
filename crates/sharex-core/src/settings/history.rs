@@ -81,7 +81,10 @@ impl Default for ImageHistorySettings {
         Self {
             remember_window_state: true,
             window_state: WindowState::default(),
-            thumbnail_size: DSize { width: 250, height: 150 },
+            thumbnail_size: DSize {
+                width: 250,
+                height: 150,
+            },
             thumbnail_header_position: ImageHistoryThumbnailHeaderPosition::Top,
             max_item_count: 500,
             auto_load_more_items: true,

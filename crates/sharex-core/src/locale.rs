@@ -16,7 +16,9 @@ pub fn date_time(dt: &NaiveDateTime) -> String {
 #[cfg(windows)]
 fn format(dt: &NaiveDateTime, seconds: bool) -> String {
     use windows_sys::Win32::Foundation::SYSTEMTIME;
-    use windows_sys::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, DATE_SHORTDATE, TIME_NOSECONDS};
+    use windows_sys::Win32::Globalization::{
+        DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS,
+    };
     let st = SYSTEMTIME {
         wYear: dt.year() as u16,
         wMonth: dt.month() as u16,
@@ -32,8 +34,23 @@ fn format(dt: &NaiveDateTime, seconds: bool) -> String {
     // SAFETY: the buffers are valid for their lengths; a null locale name is the user's default locale.
     let (dn, tn) = unsafe {
         (
-            GetDateFormatEx(std::ptr::null(), DATE_SHORTDATE, &st, std::ptr::null(), date.as_mut_ptr(), date.len() as i32, std::ptr::null()),
-            GetTimeFormatEx(std::ptr::null(), if seconds { 0 } else { TIME_NOSECONDS }, &st, std::ptr::null(), time.as_mut_ptr(), time.len() as i32),
+            GetDateFormatEx(
+                std::ptr::null(),
+                DATE_SHORTDATE,
+                &st,
+                std::ptr::null(),
+                date.as_mut_ptr(),
+                date.len() as i32,
+                std::ptr::null(),
+            ),
+            GetTimeFormatEx(
+                std::ptr::null(),
+                if seconds { 0 } else { TIME_NOSECONDS },
+                &st,
+                std::ptr::null(),
+                time.as_mut_ptr(),
+                time.len() as i32,
+            ),
         )
     };
     if dn <= 1 || tn <= 1 {
@@ -50,7 +67,12 @@ fn format(dt: &NaiveDateTime, seconds: bool) -> String {
 }
 
 fn fallback(dt: &NaiveDateTime, seconds: bool) -> String {
-    dt.format(if seconds { "%Y-%m-%d %H:%M:%S" } else { "%Y-%m-%d %H:%M" }).to_string()
+    dt.format(if seconds {
+        "%Y-%m-%d %H:%M:%S"
+    } else {
+        "%Y-%m-%d %H:%M"
+    })
+    .to_string()
 }
 
 #[cfg(windows)]
@@ -58,7 +80,14 @@ fn locale_info(lc_type: u32) -> Option<String> {
     use windows_sys::Win32::Globalization::GetLocaleInfoEx;
     let mut buf = [0u16; 128];
     // SAFETY: the buffer is valid for its length; a null locale name is the user's default locale.
-    let n = unsafe { GetLocaleInfoEx(std::ptr::null(), lc_type, buf.as_mut_ptr(), buf.len() as i32) };
+    let n = unsafe {
+        GetLocaleInfoEx(
+            std::ptr::null(),
+            lc_type,
+            buf.as_mut_ptr(),
+            buf.len() as i32,
+        )
+    };
     (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
 }
 
@@ -67,8 +96,29 @@ fn locale_info(_lc_type: u32) -> Option<String> {
     None
 }
 
-const ENGLISH_DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-const ENGLISH_MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const ENGLISH_DAYS: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+const ENGLISH_MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
 
 /// The first day of the week of the user's region (`DateTimeFormat.FirstDayOfWeek`).
 pub fn first_day_of_week() -> chrono::Weekday {
@@ -85,7 +135,11 @@ pub fn day_name(day: chrono::Weekday, abbreviated: bool) -> String {
     let lc = if abbreviated { 0x31 } else { 0x2A } + i;
     locale_info(lc).unwrap_or_else(|| {
         let name = ENGLISH_DAYS[i as usize];
-        if abbreviated { name[..3].to_string() } else { name.to_string() }
+        if abbreviated {
+            name[..3].to_string()
+        } else {
+            name.to_string()
+        }
     })
 }
 
@@ -95,7 +149,11 @@ pub fn month_name(month: u32, abbreviated: bool) -> String {
     let lc = if abbreviated { 0x44 } else { 0x38 } + i;
     locale_info(lc).unwrap_or_else(|| {
         let name = ENGLISH_MONTHS[i as usize];
-        if abbreviated { name[..3].to_string() } else { name.to_string() }
+        if abbreviated {
+            name[..3].to_string()
+        } else {
+            name.to_string()
+        }
     })
 }
 
@@ -123,7 +181,17 @@ pub fn format_date_pattern(date: &chrono::NaiveDate, pattern: &str) -> String {
         let picture: Vec<u16> = pattern.encode_utf16().chain(std::iter::once(0)).collect();
         let mut buf = [0u16; 256];
         // SAFETY: the buffers are valid; the picture is NUL-terminated.
-        let n = unsafe { GetDateFormatEx(std::ptr::null(), 0, &st, picture.as_ptr(), buf.as_mut_ptr(), buf.len() as i32, std::ptr::null()) };
+        let n = unsafe {
+            GetDateFormatEx(
+                std::ptr::null(),
+                0,
+                &st,
+                picture.as_ptr(),
+                buf.as_mut_ptr(),
+                buf.len() as i32,
+                std::ptr::null(),
+            )
+        };
         if n > 1 {
             return String::from_utf16_lossy(&buf[..n as usize - 1]);
         }
@@ -151,9 +219,17 @@ pub fn format_date_pattern(date: &chrono::NaiveDate, pattern: &str) -> String {
                 3 => month_name(date.month(), true),
                 _ => month_name(date.month(), false),
             }),
-            'y' => out.push_str(&if n <= 2 { format!("{:02}", date.year() % 100) } else { date.year().to_string() }),
+            'y' => out.push_str(&if n <= 2 {
+                format!("{:02}", date.year() % 100)
+            } else {
+                date.year().to_string()
+            }),
             '\'' => {
-                let end = chars[i + 1..].iter().position(|&ch| ch == '\'').map(|p| i + 1 + p).unwrap_or(chars.len());
+                let end = chars[i + 1..]
+                    .iter()
+                    .position(|&ch| ch == '\'')
+                    .map(|p| i + 1 + p)
+                    .unwrap_or(chars.len());
                 out.extend(&chars[i + 1..end]);
                 i = end + 1;
                 continue;

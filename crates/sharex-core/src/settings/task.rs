@@ -71,7 +71,8 @@ impl Default for TaskSettings {
             description: String::new(),
             job: HotkeyType::None,
             use_default_after_capture_job: true,
-            after_capture_job: AfterCaptureTasks::CopyImageToClipboard | AfterCaptureTasks::SaveImageToFile,
+            after_capture_job: AfterCaptureTasks::CopyImageToClipboard
+                | AfterCaptureTasks::SaveImageToFile,
             use_default_after_upload_job: true,
             after_upload_job: AfterUploadTasks::CopyURLToClipboard,
             use_default_destinations: true,
@@ -112,7 +113,10 @@ impl Default for TaskSettings {
 impl TaskSettings {
     /// A hotkey's task settings for `job`, using the defaults for everything.
     pub fn for_job(job: HotkeyType) -> Self {
-        let mut t = Self { job, ..Self::default() };
+        let mut t = Self {
+            job,
+            ..Self::default()
+        };
         t.cleanup();
         t
     }
@@ -240,7 +244,9 @@ impl TaskSettings {
     }
 
     pub fn set_image_editor_options(&mut self, options: &sharex_annotate::EditorOptions) {
-        let tools = self.tools_settings.get_or_insert_with(|| Value::Object(Map::new()));
+        let tools = self
+            .tools_settings
+            .get_or_insert_with(|| Value::Object(Map::new()));
         if let (Value::Object(map), Ok(v)) = (tools, serde_json::to_value(options)) {
             map.insert("ImageEditorOptions".into(), v);
         }
@@ -248,7 +254,11 @@ impl TaskSettings {
 
     /// The text shown for a workflow (`TaskSettings.ToString`): the description or the job's name.
     pub fn display_name(&self) -> String {
-        if !self.description.is_empty() { self.description.clone() } else { crate::text::hotkey_type_description(self.job).to_string() }
+        if !self.description.is_empty() {
+            self.description.clone()
+        } else {
+            crate::text::hotkey_type_description(self.job).to_string()
+        }
     }
 }
 
@@ -296,7 +306,10 @@ impl Default for TaskSettingsGeneral {
             toast_window_placement: ContentAlignment::BottomRight,
             toast_window_monitor: ToastWindowMonitor::ActiveMonitor,
             toast_window_monitor_device_name: String::new(),
-            toast_window_size: DSize { width: 400, height: 300 },
+            toast_window_size: DSize {
+                width: 400,
+                height: 300,
+            },
             toast_window_left_click_action: ToastClickAction::OpenUrl,
             toast_window_right_click_action: ToastClickAction::CloseNotification,
             toast_window_middle_click_action: ToastClickAction::AnnotateImage,
@@ -329,16 +342,29 @@ pub struct NotificationActionButton {
 
 impl Default for NotificationActionButton {
     fn default() -> Self {
-        Self { action: ToastClickAction::CloseNotification, label: None, icon: None, dismiss_notification: true }
+        Self {
+            action: ToastClickAction::CloseNotification,
+            label: None,
+            icon: None,
+            dismiss_notification: true,
+        }
     }
 }
 
 impl NotificationActionButton {
     pub fn defaults() -> Vec<Self> {
-        [ToastClickAction::CopyImageToClipboard, ToastClickAction::AnnotateImage, ToastClickAction::PinToScreen, ToastClickAction::Upload]
-            .into_iter()
-            .map(|action| Self { action, ..Self::default() })
-            .collect()
+        [
+            ToastClickAction::CopyImageToClipboard,
+            ToastClickAction::AnnotateImage,
+            ToastClickAction::PinToScreen,
+            ToastClickAction::Upload,
+        ]
+        .into_iter()
+        .map(|action| Self {
+            action,
+            ..Self::default()
+        })
+        .collect()
     }
 }
 
@@ -602,8 +628,14 @@ impl Default for TaskSettingsAdvanced {
             text_task_save_as_file: true,
             auto_clear_clipboard: false,
             region_capture_disable_annotation: false,
-            image_extensions: crate::files::IMAGE_EXTENSIONS.iter().map(|s| s.to_string()).collect(),
-            text_extensions: crate::files::TEXT_EXTENSIONS.iter().map(|s| s.to_string()).collect(),
+            image_extensions: crate::files::IMAGE_EXTENSIONS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            text_extensions: crate::files::TEXT_EXTENSIONS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
             early_copy_url: false,
             text_file_extension: "txt".into(),
             text_format: "text".into(),
@@ -634,7 +666,9 @@ impl TaskSettings {
 
     /// Sets a value by its JSON path, creating the objects on the way.
     pub fn set_path(&mut self, path: &str, value: Value) {
-        let Ok(mut root) = serde_json::to_value(&*self) else { return };
+        let Ok(mut root) = serde_json::to_value(&*self) else {
+            return;
+        };
         let parts: Vec<&str> = path.split('.').collect();
         let mut node = &mut root;
         for part in &parts[..parts.len() - 1] {
@@ -653,13 +687,27 @@ impl TaskSettings {
     /// Makes sure the section used by `path` exists on this task (an overridden section starts from `defaults`).
     pub fn ensure_section(&mut self, path: &str, defaults: &TaskSettings) {
         match path.split('.').next().unwrap_or("") {
-            "GeneralSettings" if self.general_settings.is_none() => self.general_settings = defaults.general_settings.clone(),
-            "ImageSettings" if self.image_settings.is_none() => self.image_settings = defaults.image_settings.clone(),
-            "CaptureSettings" if self.capture_settings.is_none() => self.capture_settings = defaults.capture_settings.clone(),
-            "UploadSettings" if self.upload_settings.is_none() => self.upload_settings = defaults.upload_settings.clone(),
-            "ToolsSettings" if self.tools_settings.is_none() => self.tools_settings = defaults.tools_settings.clone(),
-            "AdvancedSettings" if self.advanced_settings.is_none() => self.advanced_settings = defaults.advanced_settings.clone(),
-            "ExternalPrograms" if self.external_programs.is_none() => self.external_programs = defaults.external_programs.clone(),
+            "GeneralSettings" if self.general_settings.is_none() => {
+                self.general_settings = defaults.general_settings.clone()
+            }
+            "ImageSettings" if self.image_settings.is_none() => {
+                self.image_settings = defaults.image_settings.clone()
+            }
+            "CaptureSettings" if self.capture_settings.is_none() => {
+                self.capture_settings = defaults.capture_settings.clone()
+            }
+            "UploadSettings" if self.upload_settings.is_none() => {
+                self.upload_settings = defaults.upload_settings.clone()
+            }
+            "ToolsSettings" if self.tools_settings.is_none() => {
+                self.tools_settings = defaults.tools_settings.clone()
+            }
+            "AdvancedSettings" if self.advanced_settings.is_none() => {
+                self.advanced_settings = defaults.advanced_settings.clone()
+            }
+            "ExternalPrograms" if self.external_programs.is_none() => {
+                self.external_programs = defaults.external_programs.clone()
+            }
             _ => {}
         }
     }
@@ -675,8 +723,14 @@ mod path_tests {
         assert_eq!(t.get_path("CaptureSettings.ShowCursor"), Value::Bool(true));
         t.set_path("CaptureSettings.ShowCursor", Value::Bool(false));
         assert!(!t.capture().show_cursor);
-        t.set_path("CaptureSettings.FFmpegOptions.VideoCodec", Value::String("libvpx".into()));
-        assert_eq!(t.get_path("CaptureSettings.FFmpegOptions.VideoCodec"), Value::String("libvpx".into()));
+        t.set_path(
+            "CaptureSettings.FFmpegOptions.VideoCodec",
+            Value::String("libvpx".into()),
+        );
+        assert_eq!(
+            t.get_path("CaptureSettings.FFmpegOptions.VideoCodec"),
+            Value::String("libvpx".into())
+        );
     }
 }
 
@@ -690,14 +744,20 @@ mod upload_tests {
     #[test]
     fn custom_time_zone_reads_and_writes() {
         // 2026-07-15T12:00:00Z is CEST, so the naming entries in Tokyo are at 21:00 that day.
-        let summer = chrono::Utc.with_ymd_and_hms(2026, 7, 15, 12, 0, 0).unwrap().with_timezone(&chrono::Local);
+        let summer = chrono::Utc
+            .with_ymd_and_hms(2026, 7, 15, 12, 0, 0)
+            .unwrap()
+            .with_timezone(&chrono::Local);
         let json = r#"{"UseCustomTimeZone":true,"CustomTimeZone":{"Id":"Asia/Tokyo","DisplayName":null,
             "StandardName":null,"DaylightName":null,"BaseUtcOffset":"09:00:00","AdjustmentRules":null,
             "SupportsDaylightSavingTime":false},"NameFormatPattern":"%y-%mo-%d"}"#;
         let upload: TaskSettingsUpload = serde_json::from_str(json).unwrap();
         assert!(upload.use_custom_time_zone);
         assert_eq!(upload.custom_time_zone.id(), "Asia/Tokyo");
-        assert_eq!(upload.custom_time_zone.convert(summer).to_string(), "2026-07-15 21:00:00");
+        assert_eq!(
+            upload.custom_time_zone.convert(summer).to_string(),
+            "2026-07-15 21:00:00"
+        );
         // Written back unchanged, in the same place ShareX keeps it.
         let out = serde_json::to_value(&upload).unwrap();
         assert_eq!(out["CustomTimeZone"]["Id"], "Asia/Tokyo");
@@ -708,7 +768,10 @@ mod upload_tests {
             "StandardName":null,"DaylightName":null,"BaseUtcOffset":"01:00:00","AdjustmentRules":null,
             "SupportsDaylightSavingTime":false}}"#;
         let upload: TaskSettingsUpload = serde_json::from_str(windows).unwrap();
-        assert_eq!(upload.custom_time_zone.convert(summer).to_string(), "2026-07-15 14:00:00"); // CEST.
+        assert_eq!(
+            upload.custom_time_zone.convert(summer).to_string(),
+            "2026-07-15 14:00:00"
+        ); // CEST.
         let out = serde_json::to_value(&upload).unwrap();
         assert_eq!(out["CustomTimeZone"]["Id"], "W. Europe Standard Time");
 

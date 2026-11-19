@@ -3,7 +3,7 @@
 
 use crate::enums::FileExistAction;
 use crate::name_parser::{NameParser, NameParserType};
-use crate::paths::{absolute_path, AppPaths};
+use crate::paths::{AppPaths, absolute_path};
 use crate::settings::{ApplicationConfig, TaskSettings};
 use std::path::{Path, PathBuf};
 
@@ -28,7 +28,11 @@ fn parser_for(kind: NameParserType, metadata: &TaskMetadata) -> NameParser {
 
 /// The parser `TaskHelpers.GetFileName` builds: the metadata, the name length limits and, when the task uses
 /// one, its custom time zone.
-fn file_name_parser(config: &ApplicationConfig, task: &TaskSettings, metadata: &TaskMetadata) -> NameParser {
+fn file_name_parser(
+    config: &ApplicationConfig,
+    task: &TaskSettings,
+    metadata: &TaskMetadata,
+) -> NameParser {
     let advanced = task.advanced();
     let upload = task.upload();
     let mut p = parser_for(NameParserType::FileName, metadata);
@@ -36,15 +40,23 @@ fn file_name_parser(config: &ApplicationConfig, task: &TaskSettings, metadata: &
     p.max_name_length = advanced.name_pattern_max_length.max(0) as usize;
     p.max_title_length = advanced.name_pattern_max_title_length.max(0) as usize;
     // `TaskHelpers.GetFileName`: the custom zone names the file only when the task uses one.
-    p.custom_time_zone = upload.use_custom_time_zone.then(|| upload.custom_time_zone.clone());
+    p.custom_time_zone = upload
+        .use_custom_time_zone
+        .then(|| upload.custom_time_zone.clone());
     p
 }
 
 /// The file name of a task's output, from the name patterns; advances the auto increment number in `config`.
-pub fn get_file_name(config: &mut ApplicationConfig, task: &TaskSettings, extension: Option<&str>, metadata: &TaskMetadata) -> String {
+pub fn get_file_name(
+    config: &mut ApplicationConfig,
+    task: &TaskSettings,
+    extension: Option<&str>,
+    metadata: &TaskMetadata,
+) -> String {
     let upload = task.upload();
     let mut p = file_name_parser(config, task, metadata);
-    let pattern = if !upload.name_format_pattern_active_window.is_empty() && p.window_text.is_some() {
+    let pattern = if !upload.name_format_pattern_active_window.is_empty() && p.window_text.is_some()
+    {
         &upload.name_format_pattern_active_window
     } else {
         &upload.name_format_pattern
@@ -59,16 +71,22 @@ pub fn get_file_name(config: &mut ApplicationConfig, task: &TaskSettings, extens
 }
 
 /// The folder a task saves to: the task's own folder, or the screenshots folder with the sub folder pattern.
-pub fn get_screenshots_folder(paths: &AppPaths, config: &ApplicationConfig, task: &TaskSettings, metadata: &TaskMetadata) -> PathBuf {
+pub fn get_screenshots_folder(
+    paths: &AppPaths,
+    config: &ApplicationConfig,
+    task: &TaskSettings,
+    metadata: &TaskMetadata,
+) -> PathBuf {
     let mut p = parser_for(NameParserType::FilePath, metadata);
     if task.override_screenshots_folder && !task.screenshots_folder.is_empty() {
         return absolute_path(&p.parse(&task.screenshots_folder));
     }
-    let pattern = if !config.save_image_sub_folder_pattern_window.is_empty() && p.window_text.is_some() {
-        &config.save_image_sub_folder_pattern_window
-    } else {
-        &config.save_image_sub_folder_pattern
-    };
+    let pattern =
+        if !config.save_image_sub_folder_pattern_window.is_empty() && p.window_text.is_some() {
+            &config.save_image_sub_folder_pattern_window
+        } else {
+            &config.save_image_sub_folder_pattern
+        };
     let sub = p.parse(pattern);
     let folder = paths.screenshots_parent_folder(config).join(sub);
     absolute_path(&folder.to_string_lossy())
@@ -80,8 +98,14 @@ pub fn unique_file_path(path: &Path) -> PathBuf {
         return path.to_path_buf();
     }
     let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    let mut stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let mut stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let mut number = 1;
     if let Some(open) = stem.rfind(" (") {
         if stem.ends_with(')') {
@@ -134,7 +158,10 @@ mod tests {
         std::fs::write(&a, b"x").unwrap();
         assert_eq!(unique_file_path(&a), dir.join("shot (2).png"));
         std::fs::write(dir.join("shot (2).png"), b"x").unwrap();
-        assert_eq!(unique_file_path(&dir.join("shot (2).png")), dir.join("shot (3).png"));
+        assert_eq!(
+            unique_file_path(&dir.join("shot (2).png")),
+            dir.join("shot (3).png")
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -145,7 +172,11 @@ mod tests {
         let name = get_file_name(&mut config, &task, Some("png"), &TaskMetadata::default());
         assert_eq!(name.len(), 14);
         assert!(name.ends_with(".png"));
-        let meta = TaskMetadata { window_title: Some("Title".into()), process_name: Some("notepad".into()), ..Default::default() };
+        let meta = TaskMetadata {
+            window_title: Some("Title".into()),
+            process_name: Some("notepad".into()),
+            ..Default::default()
+        };
         assert!(get_file_name(&mut config, &task, None, &meta).starts_with("notepad_"));
     }
 
@@ -154,10 +185,14 @@ mod tests {
         let config = ApplicationConfig::default();
         let mut task = TaskSettings::default();
         task.upload_settings.as_mut().unwrap().use_custom_time_zone = true;
-        task.upload_settings.as_mut().unwrap().custom_time_zone = crate::name_parser::TimeZone::parse("Asia/Tokyo");
+        task.upload_settings.as_mut().unwrap().custom_time_zone =
+            crate::name_parser::TimeZone::parse("Asia/Tokyo");
         // On: the zone the task chose names the file, as in TaskHelpers.GetFileName.
         let p = file_name_parser(&config, &task, &TaskMetadata::default());
-        assert_eq!(p.custom_time_zone, Some(crate::name_parser::TimeZone::parse("Asia/Tokyo")));
+        assert_eq!(
+            p.custom_time_zone,
+            Some(crate::name_parser::TimeZone::parse("Asia/Tokyo"))
+        );
         // Off: a stored zone is not used.
         task.upload_settings.as_mut().unwrap().use_custom_time_zone = false;
         let p = file_name_parser(&config, &task, &TaskMetadata::default());

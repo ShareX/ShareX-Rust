@@ -4,7 +4,11 @@ use std::path::Path;
 
 pub fn copy_image(image: &image::RgbaImage) -> anyhow::Result<()> {
     let mut c = arboard::Clipboard::new()?;
-    c.set_image(arboard::ImageData { width: image.width() as usize, height: image.height() as usize, bytes: image.as_raw().into() })?;
+    c.set_image(arboard::ImageData {
+        width: image.width() as usize,
+        height: image.height() as usize,
+        bytes: image.as_raw().into(),
+    })?;
     Ok(())
 }
 

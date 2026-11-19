@@ -8,12 +8,12 @@ pub mod hotkeys;
 pub mod task;
 
 pub use application::{ApplicationConfig, ThemeOptions};
-pub use hotkeys::{HotkeySettings, HotkeysConfig};
 pub use history::{HistoryColumnSettings, HistorySettings, ImageHistorySettings, WindowState};
+pub use hotkeys::{HotkeySettings, HotkeysConfig};
 pub use task::*;
 
 use anyhow::Context;
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
 
 /// The ShareX version this port writes into `ApplicationVersion`, so ShareX reads the files as its own.
@@ -29,7 +29,10 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path, backup_folder: Option<&P
             if let Ok(entries) = std::fs::read_dir(folder) {
                 let mut weekly: Vec<PathBuf> = entries
                     .filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&format!("{stem}-"))))
+                    .filter(|p| {
+                        p.file_name()
+                            .is_some_and(|n| n.to_string_lossy().starts_with(&format!("{stem}-")))
+                    })
                     .collect();
                 weekly.sort();
                 candidates.extend(weekly.pop());
@@ -64,13 +67,18 @@ fn read<T: DeserializeOwned>(path: &Path) -> anyhow::Result<Option<T>> {
 
 /// Saves `value` to `path` through `path.temp`, moving the previous file to `backup_folder` and making a
 /// weekly backup there.
-pub fn save<T: Serialize>(value: &T, path: &Path, backup_folder: Option<&Path>) -> anyhow::Result<()> {
+pub fn save<T: Serialize>(
+    value: &T,
+    path: &Path,
+    backup_folder: Option<&Path>,
+) -> anyhow::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
     let json = serde_json::to_string_pretty(value)?;
     let temp = with_suffix(path, ".temp");
-    std::fs::write(&temp, json.as_bytes()).with_context(|| format!("writing {}", temp.display()))?;
+    std::fs::write(&temp, json.as_bytes())
+        .with_context(|| format!("writing {}", temp.display()))?;
     if path.exists() {
         if let (Some(folder), Some(name)) = (backup_folder, path.file_name()) {
             std::fs::create_dir_all(folder)?;
@@ -86,10 +94,18 @@ pub fn save<T: Serialize>(value: &T, path: &Path, backup_folder: Option<&Path>) 
 
 /// `FileHelpers.BackupFileWeekly`: `<name>-yyyy-MM-Www.json`, once per week.
 fn backup_weekly(path: &Path, folder: &Path) {
-    let (Some(stem), Some(ext)) = (path.file_stem(), path.extension()) else { return };
+    let (Some(stem), Some(ext)) = (path.file_stem(), path.extension()) else {
+        return;
+    };
     let now = chrono::Local::now();
     let week = crate::name_parser::week_of_year(now.date_naive());
-    let name = format!("{}-{}-W{:02}.{}", stem.to_string_lossy(), now.format("%Y-%m"), week, ext.to_string_lossy());
+    let name = format!(
+        "{}-{}-W{:02}.{}",
+        stem.to_string_lossy(),
+        now.format("%Y-%m"),
+        week,
+        ext.to_string_lossy()
+    );
     let target = folder.join(name);
     if !target.exists() {
         let _ = std::fs::create_dir_all(folder);
@@ -113,14 +129,20 @@ mod tests {
             "CaptureSettings":{"ShowCursor":false,"FFmpegOptions":{"VideoCodec":"libx264"}}},
             "TaskViewMode":"ListView","QuickTaskPresets":[1,2],"ThumbnailSize":"100, 80"}"#;
         let c: ApplicationConfig = serde_json::from_str(json).unwrap();
-        assert_eq!(c.default_task_settings.after_capture_job, crate::AfterCaptureTasks::SaveImageToFile);
+        assert_eq!(
+            c.default_task_settings.after_capture_job,
+            crate::AfterCaptureTasks::SaveImageToFile
+        );
         assert!(!c.default_task_settings.capture().show_cursor);
         assert_eq!(c.task_view_mode, crate::TaskViewMode::ListView);
         assert_eq!(c.thumbnail_size.width, 100);
         let out = serde_json::to_value(&c).unwrap();
         assert_eq!(out["QuickTaskPresets"], serde_json::json!([1, 2]));
         assert_eq!(out["DefaultTaskSettings"]["SomethingNew"]["A"], 1);
-        assert_eq!(out["DefaultTaskSettings"]["CaptureSettings"]["FFmpegOptions"]["VideoCodec"], "libx264");
+        assert_eq!(
+            out["DefaultTaskSettings"]["CaptureSettings"]["FFmpegOptions"]["VideoCodec"],
+            "libx264"
+        );
     }
 
     #[test]
@@ -151,7 +173,10 @@ mod tests {
         assert!(backup.join("ApplicationConfig.json").exists());
         std::fs::remove_file(&path).unwrap();
         let fallback: ApplicationConfig = load(&path, Some(&backup));
-        assert!(fallback.show_tray, "falls back to the previous version in Backup");
+        assert!(
+            fallback.show_tray,
+            "falls back to the previous version in Backup"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }
@@ -163,10 +188,14 @@ mod reference_files {
     /// Round-trips a real ShareX settings file given in `SHAREX_TEST_CONFIG`: every value survives.
     #[test]
     fn real_application_config_round_trips() {
-        let Ok(path) = std::env::var("SHAREX_TEST_CONFIG") else { return };
+        let Ok(path) = std::env::var("SHAREX_TEST_CONFIG") else {
+            return;
+        };
         let text = std::fs::read_to_string(path).unwrap();
-        let original: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap();
-        let config: ApplicationConfig = serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap();
+        let original: serde_json::Value =
+            serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap();
+        let config: ApplicationConfig =
+            serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap();
         let written = serde_json::to_value(&config).unwrap();
         let mut diffs = Vec::new();
         diff("", &original, &written, &mut diffs);
