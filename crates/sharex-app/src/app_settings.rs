@@ -116,6 +116,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
     let mut pages = vec![
         Page {
             id: "general",
+            level: 0,
             icon: i::SETTINGS,
             title: tr(m::ApplicationSettingsWindow_General).into(),
             cards: vec![
@@ -155,6 +156,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
         },
         Page {
             id: "theme",
+            level: 0,
             icon: i::PALETTE,
             title: tr(m::ApplicationSettingsWindow_Theme).into(),
             cards: vec![
@@ -193,6 +195,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
         },
         Page {
             id: "paths",
+            level: 0,
             icon: i::FOLDER,
             title: tr(m::ApplicationSettingsWindow_Paths).into(),
             cards: vec![
@@ -225,6 +228,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
         },
         Page {
             id: "settings",
+            level: 0,
             icon: i::DATABASE_BACKUP,
             title: tr(m::ApplicationSettingsWindow_Settings).into(),
             cards: vec![Card::new(
@@ -238,6 +242,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
         },
         Page {
             id: "main-window",
+            level: 0,
             icon: i::MONITOR,
             title: tr(m::ApplicationSettingsWindow_MainWindow).into(),
             cards: vec![
@@ -268,6 +273,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
         },
         Page {
             id: "upload",
+            level: 0,
             icon: i::UPLOAD,
             title: tr(m::ApplicationSettingsWindow_Upload).into(),
             cards: vec![Card::untitled(vec![
@@ -288,6 +294,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
         },
         Page {
             id: "history",
+            level: 0,
             icon: i::HISTORY,
             title: tr(m::ApplicationSettingsWindow_History).into(),
             cards: vec![
@@ -316,6 +323,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
         },
         Page {
             id: "print",
+            level: 0,
             icon: i::PRINTER,
             title: tr(m::ApplicationSettingsWindow_Print).into(),
             cards: vec![Card::untitled(vec![
@@ -330,6 +338,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
         },
         Page {
             id: "proxy",
+            level: 0,
             icon: i::NETWORK,
             title: tr(m::ApplicationSettingsWindow_Proxy).into(),
             cards: vec![Card::untitled(vec![
@@ -351,6 +360,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
         },
         Page {
             id: "advanced",
+            level: 0,
             icon: i::SLIDERS,
             title: tr(m::ApplicationSettingsWindow_Advanced).into(),
             cards: vec![

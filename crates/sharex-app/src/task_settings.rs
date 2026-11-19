@@ -1,0 +1,614 @@
+//! The Task settings window (`TaskSettingsWindow`, pages from `TaskSettingsPageBuilder`), for the default task
+//! settings or a hotkey's own. A hotkey's sections show the default values, disabled, until "Override" is checked.
+
+use crate::state::AppState;
+use gpui::{App, SharedString};
+use serde_json::Value;
+use sharex_core::settings::TaskSettings;
+use sharex_core::*;
+use sharex_icons::app as i;
+use sharex_l10n::{main as m, tr, Key};
+use sharex_ui::flyout::{FlyoutEntry, Toggle};
+use sharex_ui::settings::{Card, Page, Row};
+use std::rc::Rc;
+
+/// Which task settings the window edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Default,
+    Hotkey(usize),
+}
+
+impl Target {
+    fn raw(self, cx: &App) -> TaskSettings {
+        let state = AppState::get(cx);
+        match self {
+            Target::Default => state.config.default_task_settings.clone(),
+            Target::Hotkey(i) => state.hotkeys.hotkeys.get(i).map(|h| h.task_settings.clone()).unwrap_or_default(),
+        }
+    }
+
+    /// The values shown: a hotkey's own sections, the defaults for the others.
+    fn shown(self, cx: &App) -> TaskSettings {
+        match self {
+            Target::Default => self.raw(cx),
+            Target::Hotkey(_) => AppState::get(cx).resolve(&self.raw(cx)),
+        }
+    }
+
+    fn get(self, path: &str, cx: &App) -> Value {
+        self.shown(cx).get_path(path)
+    }
+
+    fn update(self, cx: &mut App, f: impl FnOnce(&mut TaskSettings, &TaskSettings)) {
+        let state = AppState::get_mut(cx);
+        let defaults = state.config.default_task_settings.clone();
+        match self {
+            Target::Default => f(&mut state.config.default_task_settings, &defaults),
+            Target::Hotkey(i) => {
+                if let Some(h) = state.hotkeys.hotkeys.get_mut(i) {
+                    f(&mut h.task_settings, &defaults)
+                }
+            }
+        }
+    }
+
+    fn set(self, path: &'static str, value: Value, cx: &mut App) {
+        self.update(cx, |t, defaults| {
+            t.ensure_section(path, defaults);
+            t.set_path(path, value);
+        });
+    }
+
+    /// Whether a hotkey overrides a section (`UseDefault*` false); always true for the defaults.
+    fn overrides(self, use_default_flag: &'static str, cx: &App) -> bool {
+        self == Target::Default || !self.raw(cx).get_path(use_default_flag).as_bool().unwrap_or(true)
+    }
+}
+
+fn s(key: Key) -> SharedString {
+    tr(key).into()
+}
+
+struct Pages {
+    t: Target,
+}
+
+impl Pages {
+    fn check(&self, label: Key, path: &'static str, section: Option<&'static str>) -> Row {
+        let t = self.t;
+        let row = Row::check(tr(label), move |cx| t.get(path, cx).as_bool().unwrap_or(false), move |v, cx| t.set(path, Value::Bool(v), cx));
+        match section {
+            Some(flag) => row.enabled_when(move |cx| t.overrides(flag, cx)),
+            None => row,
+        }
+    }
+
+    fn number(&self, label: Key, path: &'static str, min: f64, max: f64) -> Row {
+        let t = self.t;
+        Row::number(tr(label), min, max, move |cx| t.get(path, cx).as_f64().unwrap_or(0.0), move |v, cx| {
+            let value = if v.fract() == 0.0 { Value::from(v as i64) } else { Value::from(v) };
+            t.set(path, value, cx)
+        })
+    }
+
+    /// One half of a `"w, h"` size value.
+    fn size_number(&self, label: Key, path: &'static str, width: bool, min: f64, max: f64) -> Row {
+        let t = self.t;
+        let part = move |cx: &App| -> (i64, i64) {
+            let s = t.get(path, cx).as_str().unwrap_or_default().to_string();
+            let mut it = s.split(',').map(|p| p.trim().parse::<i64>().unwrap_or(0));
+            (it.next().unwrap_or(0), it.next().unwrap_or(0))
+        };
+        Row::number(tr(label), min, max, move |cx| { let (w, h) = part(cx); (if width { w } else { h }) as f64 }, move |v, cx| {
+            let (w, h) = part(cx);
+            let (w, h) = if width { (v as i64, h) } else { (w, v as i64) };
+            t.set(path, Value::String(format!("{w}, {h}")), cx)
+        })
+    }
+
+    fn text(&self, label: Key, path: &'static str) -> Row {
+        let t = self.t;
+        Row::text(tr(label), move |cx| t.get(path, cx).as_str().unwrap_or_default().to_string(), move |v, cx| t.set(path, Value::String(v), cx))
+    }
+
+    /// A combo box over an enum stored by name.
+    fn combo(&self, label: Key, path: &'static str, type_name: &'static str, names: &'static [&'static str], section: Option<&'static str>) -> Row {
+        let t = self.t;
+        let options = names.iter().map(|n| SharedString::from(text::enum_description(type_name, n))).collect();
+        let row = Row::combo(
+            tr(label),
+            options,
+            move |cx| {
+                let v = t.get(path, cx);
+                v.as_str().and_then(|s| names.iter().position(|n| *n == s)).or_else(|| v.as_u64().map(|i| i as usize)).unwrap_or(0)
+            },
+            move |i, cx| t.set(path, Value::String(names[i].to_string()), cx),
+        );
+        match section {
+            Some(flag) => row.enabled_when(move |cx| t.overrides(flag, cx)),
+            None => row,
+        }
+    }
+
+    /// The "Override ... settings" check box of a hotkey section (`OverrideCard`).
+    fn override_card(&self, label: Key, use_default_flag: &'static str) -> Option<Card> {
+        let t = self.t;
+        (t != Target::Default).then(|| {
+            Card::untitled(vec![Row::check(
+                tr(label),
+                move |cx| t.overrides(use_default_flag, cx),
+                move |v, cx| {
+                    t.update(cx, |task, defaults| {
+                        task.set_path(use_default_flag, Value::Bool(!v));
+                        if v {
+                            // Starts from the default values (`SetDefaultSettings`).
+                            let section = match use_default_flag {
+                                "UseDefaultGeneralSettings" => "GeneralSettings",
+                                "UseDefaultImageSettings" => "ImageSettings",
+                                "UseDefaultCaptureSettings" => "CaptureSettings",
+                                "UseDefaultUploadSettings" => "UploadSettings",
+                                "UseDefaultToolsSettings" => "ToolsSettings",
+                                "UseDefaultAdvancedSettings" => "AdvancedSettings",
+                                "UseDefaultActions" => "ExternalPrograms",
+                                _ => "",
+                            };
+                            task.ensure_section(section, defaults);
+                        }
+                    })
+                },
+            )])
+        })
+    }
+
+    fn task_page(&self) -> Page {
+        let t = self.t;
+        let mut cards = Vec::new();
+        if t != Target::Default {
+            cards.push(Card::new(
+                s(m::TaskSettingsWindow_Task),
+                vec![
+                    Row::menu(
+                        Some(s(m::TaskSettingsWindow_TaskLabel)),
+                        move |cx| crate::menus::job_icon(t.raw(cx).job),
+                        move |cx| text::hotkey_type_description(t.raw(cx).job).into(),
+                        250.0,
+                        move |cx| {
+                            let current = t.raw(cx).job;
+                            HotkeyType::ALL
+                                .iter()
+                                .map(|job| {
+                                    let job = *job;
+                                    FlyoutEntry::item(text::hotkey_type_description(job), crate::menus::job_icon(job), move |cx| t.update(cx, |task, _| task.job = job))
+                                        .toggle(Toggle::Radio(current == job))
+                                })
+                                .collect()
+                        },
+                    ),
+                    self.text(m::TaskSettingsWindow_Description, "Description"),
+                ],
+            ));
+        }
+        let after_capture = Row::menu(
+            None,
+            |_| i::IMAGE_UPLOAD,
+            move |cx| flags_text(t.shown(cx).after_capture_job.0, AfterCaptureTasks::ALL.iter().map(|(f, n)| (f.0, *n)).collect(), "AfterCaptureTasks"),
+            300.0,
+            move |cx| {
+                let value = t.shown(cx).after_capture_job;
+                AfterCaptureTasks::ALL
+                    .iter()
+                    .map(|(flag, _)| {
+                        let flag = *flag;
+                        FlyoutEntry::item(text::after_capture_task_description(flag), "", move |cx| t.update(cx, |task, _| task.after_capture_job.toggle(flag)))
+                            .toggle(Toggle::CheckBox(value.contains(flag)))
+                            .stays_open()
+                    })
+                    .collect()
+            },
+        )
+        .enabled_when(move |cx| t.overrides("UseDefaultAfterCaptureJob", cx));
+        let after_upload = Row::menu(
+            None,
+            |_| i::CLOUD_UPLOAD,
+            move |cx| flags_text(t.shown(cx).after_upload_job.0, AfterUploadTasks::ALL.iter().map(|(f, n)| (f.0, *n)).collect(), "AfterUploadTasks"),
+            300.0,
+            move |cx| {
+                let value = t.shown(cx).after_upload_job;
+                AfterUploadTasks::ALL
+                    .iter()
+                    .map(|(flag, _)| {
+                        let flag = *flag;
+                        FlyoutEntry::item(text::after_upload_task_description(flag), "", move |cx| t.update(cx, |task, _| task.after_upload_job.toggle(flag)))
+                            .toggle(Toggle::CheckBox(value.contains(flag)))
+                            .stays_open()
+                    })
+                    .collect()
+            },
+        )
+        .enabled_when(move |cx| t.overrides("UseDefaultAfterUploadJob", cx));
+        let flag_check = |label: Key, flag: &'static str| {
+            Row::check(tr(label), move |cx| t.overrides(flag, cx), move |v, cx| t.update(cx, |task, _| task.set_path(flag, Value::Bool(!v))))
+        };
+        if t == Target::Default {
+            cards.push(Card::new(s(m::TaskSettingsWindow_AfterCaptureTasks), vec![after_capture]));
+            cards.push(Card::new(s(m::TaskSettingsWindow_AfterUploadTasks), vec![after_upload]));
+        } else {
+            cards.push(Card::new(s(m::TaskSettingsWindow_AfterCaptureTasks), vec![flag_check(m::TaskSettingsWindow_OverrideAfterCaptureTasks, "UseDefaultAfterCaptureJob"), after_capture]));
+            cards.push(Card::new(s(m::TaskSettingsWindow_AfterUploadTasks), vec![flag_check(m::TaskSettingsWindow_OverrideAfterUploadTasks, "UseDefaultAfterUploadJob"), after_upload]));
+            cards.push(Card::new(
+                s(m::TaskSettingsWindow_ScreenshotsFolder),
+                vec![
+                    Row::check(tr(m::TaskSettingsWindow_OverrideScreenshotsFolder), move |cx| t.raw(cx).override_screenshots_folder, move |v, cx| {
+                        t.update(cx, |task, _| task.override_screenshots_folder = v)
+                    }),
+                    Row::Text {
+                        label: None,
+                        get: Rc::new(move |cx| t.raw(cx).screenshots_folder),
+                        set: Rc::new(move |v, cx| t.update(cx, |task, _| task.screenshots_folder = v)),
+                        password: false,
+                    },
+                ],
+            ));
+        }
+        Page { id: "task", level: 0, icon: i::KEYBOARD, title: s(m::TaskSettingsWindow_Task), cards }
+    }
+
+    fn notifications_page(&self) -> Page {
+        let g = Some("UseDefaultGeneralSettings");
+        let mut cards: Vec<Card> = Vec::new();
+        cards.push(Card::new(
+            s(m::TaskSettingsWindow_Sounds),
+            vec![
+                self.check(m::TaskSettingsWindow_PlaySoundAfterCaptureIsMade, "GeneralSettings.PlaySoundAfterCapture", g),
+                self.check(m::TaskSettingsWindow_PlaySoundAfterTaskIsCompleted, "GeneralSettings.PlaySoundAfterUpload", g),
+                self.check(m::TaskSettingsWindow_PlaySoundAfterActionIsCompleted, "GeneralSettings.PlaySoundAfterAction", g),
+            ],
+        ));
+        cards.push(Card::new(
+            s(m::TaskSettingsWindow_ToastNotification),
+            vec![
+                self.check(m::TaskSettingsWindow_ShowToastNotificationAfterTaskIsCompleted, "GeneralSettings.ShowToastNotificationAfterTaskCompleted", g),
+                self.number(m::TaskSettingsWindow_DurationSeconds, "GeneralSettings.ToastWindowDuration", 0.0, 60.0),
+                self.number(m::TaskSettingsWindow_FadeDurationSeconds, "GeneralSettings.ToastWindowFadeDuration", 0.0, 10.0),
+                self.combo(
+                    m::TaskSettingsWindow_Placement,
+                    "GeneralSettings.ToastWindowPlacement",
+                    "ImageContentAlignment",
+                    &["TopLeft", "TopCenter", "TopRight", "MiddleLeft", "MiddleCenter", "MiddleRight", "BottomLeft", "BottomCenter", "BottomRight"],
+                    g,
+                ),
+                self.combo(m::TaskSettingsWindow_Monitor, "GeneralSettings.ToastWindowMonitor", "ToastWindowMonitor", &["ActiveMonitor", "PrimaryMonitor", "SpecificMonitor"], g),
+                self.size_number(m::TaskSettingsWindow_Width, "GeneralSettings.ToastWindowSize", true, 100.0, 2000.0),
+                self.size_number(m::TaskSettingsWindow_Height, "GeneralSettings.ToastWindowSize", false, 50.0, 2000.0),
+                self.combo(m::TaskSettingsWindow_LeftClickAction, "GeneralSettings.ToastWindowLeftClickAction", "ToastClickAction", TOAST_ACTIONS, g),
+                self.combo(m::TaskSettingsWindow_RightClickAction, "GeneralSettings.ToastWindowRightClickAction", "ToastClickAction", TOAST_ACTIONS, g),
+                self.combo(m::TaskSettingsWindow_MiddleClickAction, "GeneralSettings.ToastWindowMiddleClickAction", "ToastClickAction", TOAST_ACTIONS, g),
+                self.number(m::TaskSettingsWindow_NotificationButtonSize, "GeneralSettings.ToastWindowButtonSize", 16.0, 128.0),
+                self.check(m::TaskSettingsWindow_AutomaticallyHideOnScreenCapture, "GeneralSettings.ToastWindowAutoHide", g),
+                self.check(m::TaskSettingsWindow_DisableToastNotificationsOnFullscreen, "GeneralSettings.DisableNotificationsOnFullscreen", g),
+            ],
+        ));
+        Page { id: "general-notifications", level: 0, icon: i::BELL, title: s(m::TaskSettingsWindow_Notifications), cards }
+    }
+
+    fn image_page(&self) -> Page {
+        let g = Some("UseDefaultImageSettings");
+        let mut cards: Vec<Card> = self.override_card(m::TaskSettingsWindow_OverrideImageSettings, "UseDefaultImageSettings").into_iter().collect();
+        cards.push(Card::new(
+            s(m::TaskSettingsWindow_ImageQuality),
+            vec![
+                self.combo(m::TaskSettingsWindow_ImageFormat, "ImageSettings.ImageFormat", "EImageFormat", &["PNG", "JPEG", "WEBP", "GIF", "BMP"], g),
+                self.number(m::TaskSettingsWindow_JPEGQuality, "ImageSettings.ImageJPEGQuality", 0.0, 100.0),
+                self.check(m::TaskSettingsWindow_WebPLossless, "ImageSettings.ImageWebPLossless", g),
+                self.number(m::TaskSettingsWindow_WebPQuality, "ImageSettings.ImageWebPQuality", 0.0, 100.0),
+                self.combo(m::TaskSettingsWindow_IfFileExists, "ImageSettings.FileExistAction", "FileExistAction", &["Ask", "Overwrite", "UniqueName", "Cancel"], g),
+            ],
+        ));
+        cards.push(Card::new(
+            s(m::TaskSettingsWindow_AutomaticJPEG),
+            vec![
+                self.check(m::TaskSettingsWindow_UseJPEGIfImageSizeIsBiggerThanTheSpecifiedSize, "ImageSettings.ImageAutoUseJPEG", g),
+                self.number(m::TaskSettingsWindow_SizeLimitKB, "ImageSettings.ImageAutoUseJPEGSize", 0.0, i32::MAX as f64),
+                self.check(m::TaskSettingsWindow_AdjustJPEGQualityAutomaticallyToKeepImageSizeNearTheSpecifiedSize, "ImageSettings.ImageAutoJPEGQuality", g),
+            ],
+        ));
+        Page { id: "image", level: 0, icon: i::IMAGE, title: s(m::TaskSettingsWindow_Image), cards }
+    }
+
+    fn thumbnail_page(&self) -> Page {
+        let g = Some("UseDefaultImageSettings");
+        let t = self.t;
+        Page {
+            id: "image-thumbnail",
+            level: 0,
+            icon: i::IMAGES,
+            title: s(m::TaskSettingsWindow_Thumbnail),
+            cards: vec![Card::new(
+                s(m::TaskSettingsWindow_Thumbnail),
+                vec![
+                    self.number(m::TaskSettingsWindow_Width, "ImageSettings.ThumbnailWidth", 0.0, 10000.0),
+                    self.number(m::TaskSettingsWindow_Height, "ImageSettings.ThumbnailHeight", 0.0, 10000.0),
+                    self.text(m::TaskSettingsWindow_ThumbnailName, "ImageSettings.ThumbnailName"),
+                    Row::Custom(Rc::new(move |_, cx| {
+                        let name = t.get("ImageSettings.ThumbnailName", cx).as_str().unwrap_or_default().to_string();
+                        let p = sharex_ui::form::palette(cx);
+                        gpui::IntoElement::into_any_element(sharex_ui::form::hint(format!("{}{name}.jpg", tr(m::TaskSettingsWindow_ImageNameSample)), &p))
+                    })),
+                    self.check(m::TaskSettingsWindow_CreateThumbnailOnlyIfImageIsBiggerThanThumbnailSize, "ImageSettings.ThumbnailCheckSize", g),
+                ],
+            )],
+        }
+    }
+
+    fn capture_page(&self) -> Page {
+        let g = Some("UseDefaultCaptureSettings");
+        let mut cards: Vec<Card> = self.override_card(m::TaskSettingsWindow_OverrideCaptureSettings, "UseDefaultCaptureSettings").into_iter().collect();
+        cards.push(Card::new(
+            s(m::TaskSettingsWindow_Screenshots),
+            vec![
+                self.check(m::TaskSettingsWindow_ShowCursorInScreenshots, "CaptureSettings.ShowCursor", g),
+                self.number(m::TaskSettingsWindow_ScreenshotDelaySeconds, "CaptureSettings.ScreenshotDelay", 0.0, 60.0),
+                self.check(m::TaskSettingsWindow_CaptureWindowWithTransparency, "CaptureSettings.CaptureTransparent", g),
+                self.check(m::TaskSettingsWindow_CaptureWindowWithShadow, "CaptureSettings.CaptureShadow", g),
+                self.number(m::TaskSettingsWindow_ShadowOffset, "CaptureSettings.CaptureShadowOffset", 0.0, 1000.0),
+                self.check(m::TaskSettingsWindow_CaptureClientAreaForWindowCaptures, "CaptureSettings.CaptureClientArea", g),
+                self.check(m::TaskSettingsWindow_HideTaskbarWhenItIntersectsACapturedWindow, "CaptureSettings.CaptureAutoHideTaskbar", g),
+                self.check(m::TaskSettingsWindow_AutomaticallyHideDesktopIcons, "CaptureSettings.CaptureAutoHideDesktopIcons", g),
+                self.check(m::TaskSettingsWindow_HDRScreenshotColorCorrector, "CaptureSettings.HDRScreenshotColorCorrection", g),
+            ],
+        ));
+        cards.push(Card::new(s(m::TaskSettingsWindow_PreconfiguredWindow), vec![self.text(m::TaskSettingsWindow_WindowTitle, "CaptureSettings.CaptureCustomWindow")]));
+        Page { id: "capture", level: 0, icon: i::CAMERA, title: s(m::TaskSettingsWindow_Capture), cards }
+    }
+
+    fn region_page(&self) -> Page {
+        let g = Some("UseDefaultCaptureSettings");
+        const ACTIONS: &[&str] = &["None", "CancelCapture", "RemoveShapeCancelCapture", "RemoveShape", "SwapToolType", "CaptureFullscreen", "CaptureActiveMonitor", "CaptureLastRegion"];
+        let r = |name: &str| -> &'static str { Box::leak(format!("CaptureSettings.RegionCaptureOptions.{name}").into_boxed_str()) };
+        Page {
+            id: "capture-region",
+            level: 0,
+            icon: i::CROP,
+            title: s(m::TaskSettingsWindow_RegionCapture),
+            cards: vec![
+                Card::new(
+                    s(m::TaskSettingsWindow_Selection),
+                    vec![
+                        self.check(m::TaskSettingsWindow_QuickCapture, r("QuickCapture"), g),
+                        self.check(m::TaskSettingsWindow_MultiRegionMode, r("MultiRegionMode"), g),
+                        self.check(m::TaskSettingsWindow_DetectWindowRegions, r("DetectWindows"), g),
+                        self.check(m::TaskSettingsWindow_AlsoDetectControlsInsideWindows, r("DetectControls"), g),
+                        self.check(m::TaskSettingsWindow_RestrictCaptureAndCursorToTheActiveMonitor, r("ActiveMonitorMode"), g),
+                        self.number(m::TaskSettingsWindow_BackgroundDimStrengthPercent, r("BackgroundDimStrength"), 0.0, 100.0),
+                        self.check(m::TaskSettingsWindow_DimHoveredWindowsAndControls, r("DimAllExceptSelection"), g),
+                        self.check(m::TaskSettingsWindow_CompactRegionCaptureToolbar, r("CompactToolbar"), g),
+                        self.check(m::TaskSettingsWindow_UseCustomToolbarButtonSize, r("UseCustomToolbarButtonSize"), g),
+                        self.number(m::TaskSettingsWindow_ToolbarButtonSizePixels, r("ToolbarButtonSize"), 16.0, 96.0),
+                    ],
+                ),
+                Card::new(
+                    s(m::TaskSettingsWindow_MouseActions),
+                    vec![
+                        self.combo(m::TaskSettingsWindow_RightClick, r("RegionCaptureActionRightClick"), "RegionCaptureAction", ACTIONS, g),
+                        self.combo(m::TaskSettingsWindow_MiddleClick, r("RegionCaptureActionMiddleClick"), "RegionCaptureAction", ACTIONS, g),
+                        self.combo(m::TaskSettingsWindow_Mouse4Click, r("RegionCaptureActionX1Click"), "RegionCaptureAction", ACTIONS, g),
+                        self.combo(m::TaskSettingsWindow_Mouse5Click, r("RegionCaptureActionX2Click"), "RegionCaptureAction", ACTIONS, g),
+                        self.combo(m::TaskSettingsWindow_MouseWheel, r("MagnifierScrollAction"), "RegionCaptureMagnifierScrollAction", &["Resize", "Zoom"], g),
+                    ],
+                ),
+                Card::new(
+                    s(m::TaskSettingsWindow_InformationAndMagnifier),
+                    vec![
+                        self.check(m::TaskSettingsWindow_ShowPositionAndSizeInfo, r("ShowInfo"), g),
+                        self.check(m::TaskSettingsWindow_UseCustomInfoText, r("UseCustomInfoText"), g),
+                        self.text(m::TaskSettingsWindow_UseCustomInfoText, r("CustomInfoText")),
+                        self.check(m::TaskSettingsWindow_ShowMagnifierNearCursor, r("ShowMagnifier"), g),
+                        self.check(m::TaskSettingsWindow_UseSquareMagnifier, r("UseSquareMagnifier"), g),
+                        self.number(m::TaskSettingsWindow_MagnifierSize, r("MagnifierSize"), 50.0, 500.0),
+                        self.number(m::TaskSettingsWindow_MagnifierPixelCount, r("MagnifierPixelCount"), 3.0, 35.0),
+                        self.check(m::TaskSettingsWindow_ShowCenterCrosshair, r("ShowCenterCrosshair"), g),
+                        self.check(m::TaskSettingsWindow_ShowScreenWideCrosshair, r("ShowScreenCrosshair"), g),
+                    ],
+                ),
+            ],
+        }
+    }
+
+    fn file_naming_page(&self) -> Page {
+        let g = Some("UseDefaultUploadSettings");
+        let t = self.t;
+        let mut cards: Vec<Card> = Vec::new();
+        let preview = move |path: &'static str, window: bool| {
+            Row::Custom(Rc::new(move |_, cx| {
+                let pattern = t.get(path, cx).as_str().unwrap_or_default().to_string();
+                let mut parser = name_parser::NameParser::new(name_parser::NameParserType::FileName);
+                parser.auto_increment_number = AppState::get(cx).config.name_parser_auto_increment_number;
+                parser.image_width = 1920;
+                parser.image_height = 1080;
+                parser.allow_file_read = false;
+                if window {
+                    parser.window_text = Some(tr(m::TaskSettingsWindow_WindowTitle).to_string());
+                    parser.process_name = Some("ShareX".into());
+                }
+                let p = sharex_ui::form::palette(cx);
+                gpui::IntoElement::into_any_element(sharex_ui::form::hint(format!("{} {}", tr(m::TaskSettingsWindow_Preview), parser.parse(&pattern)), &p))
+            }))
+        };
+        cards.push(Card::new(
+            s(m::TaskSettingsWindow_NamePatterns),
+            vec![
+                self.text(m::TaskSettingsWindow_CaptureOrClipboardUpload, "UploadSettings.NameFormatPattern"),
+                preview("UploadSettings.NameFormatPattern", false),
+                self.text(m::TaskSettingsWindow_WindowCapture, "UploadSettings.NameFormatPatternActiveWindow"),
+                preview("UploadSettings.NameFormatPatternActiveWindow", true),
+                self.check(m::TaskSettingsWindow_UseNamePatternForFileUploads, "UploadSettings.FileUploadUseNamePattern", g),
+                self.check(m::TaskSettingsWindow_ReplaceURLProblematicCharactersWithUnderscores, "UploadSettings.FileUploadReplaceProblematicCharacters", g),
+                Row::number(tr(m::TaskSettingsWindow_AutoIncrementNumber), 0.0, i32::MAX as f64, |cx| AppState::get(cx).config.name_parser_auto_increment_number as f64, |v, cx| {
+                    AppState::get_mut(cx).config.name_parser_auto_increment_number = v as i64
+                }),
+            ],
+        ));
+        cards.push(Card::new(
+            s(m::TaskSettingsWindow_URLReplacement),
+            vec![
+                self.check(m::TaskSettingsWindow_ReplaceResultURLUsingARegularExpression, "UploadSettings.URLRegexReplace", g),
+                self.text(m::TaskSettingsWindow_Pattern, "UploadSettings.URLRegexReplacePattern"),
+                self.text(m::TaskSettingsWindow_Replacement, "UploadSettings.URLRegexReplaceReplacement"),
+            ],
+        ));
+        Page { id: "upload-file-naming", level: 0, icon: i::FILE_EDIT, title: s(m::TaskSettingsWindow_FileNaming), cards }
+    }
+
+    fn clipboard_page(&self) -> Page {
+        let g = Some("UseDefaultUploadSettings");
+        Page {
+            id: "upload-clipboard",
+            level: 0,
+            icon: i::CLIPBOARD,
+            title: s(m::TaskSettingsWindow_ClipboardUpload),
+            cards: vec![Card::new(
+                s(m::TaskSettingsWindow_ClipboardContent),
+                vec![
+                    self.check(m::TaskSettingsWindow_IfClipboardContainsAFileURLDownloadAndUploadIt, "UploadSettings.ClipboardUploadURLContents", g),
+                    self.check(m::TaskSettingsWindow_IfClipboardContainsAURLUseURLShortener, "UploadSettings.ClipboardUploadShortenURL", g),
+                    self.check(m::TaskSettingsWindow_IfClipboardContainsAURLShareItUsingURLSharingService, "UploadSettings.ClipboardUploadShareURL", g),
+                    self.check(m::TaskSettingsWindow_IfClipboardContainsAFolderPathIndexAndUploadIt, "UploadSettings.ClipboardUploadAutoIndexFolder", g),
+                ],
+            )],
+        }
+    }
+
+    fn advanced_page(&self) -> Page {
+        let g = Some("UseDefaultAdvancedSettings");
+        let mut cards: Vec<Card> = self.override_card(m::TaskSettingsWindow_OverrideAdvancedSettings, "UseDefaultAdvancedSettings").into_iter().collect();
+        let bool_row = |name: &'static str| {
+            let t = self.t;
+            let path: &'static str = Box::leak(format!("AdvancedSettings.{name}").into_boxed_str());
+            Row::check(name, move |cx| t.get(path, cx).as_bool().unwrap_or(false), move |v, cx| t.set(path, Value::Bool(v), cx)).enabled_when(move |cx| t.overrides(g.unwrap(), cx))
+        };
+        let text_row = |name: &'static str| {
+            let t = self.t;
+            let path: &'static str = Box::leak(format!("AdvancedSettings.{name}").into_boxed_str());
+            Row::text(name, move |cx| t.get(path, cx).as_str().unwrap_or_default().to_string(), move |v, cx| t.set(path, Value::String(v), cx))
+        };
+        let number_row = |name: &'static str, min: f64, max: f64| {
+            let t = self.t;
+            let path: &'static str = Box::leak(format!("AdvancedSettings.{name}").into_boxed_str());
+            Row::number(name, min, max, move |cx| t.get(path, cx).as_f64().unwrap_or(0.0), move |v, cx| t.set(path, Value::from(v as i64), cx))
+        };
+        cards.push(
+            Card::untitled(vec![
+                bool_row("ProcessImagesDuringFileUpload"),
+                bool_row("ProcessImagesDuringClipboardUpload"),
+                bool_row("ProcessImagesDuringExtensionUpload"),
+                bool_row("UseAfterCaptureTasksDuringFileUpload"),
+                bool_row("TextTaskSaveAsFile"),
+                bool_row("AutoClearClipboard"),
+                bool_row("RegionCaptureDisableAnnotation"),
+                bool_row("EarlyCopyURL"),
+                text_row("TextFileExtension"),
+                text_row("TextFormat"),
+                text_row("TextCustom"),
+                bool_row("TextCustomEncodeInput"),
+                bool_row("ResultForceHTTPS"),
+                text_row("ClipboardContentFormat"),
+                text_row("BalloonTipContentFormat"),
+                text_row("OpenURLFormat"),
+                number_row("AutoShortenURLLength", 0.0, 1000.0),
+                bool_row("AutoCloseAfterUploadForm"),
+                number_row("NamePatternMaxLength", 10.0, 1000.0),
+                number_row("NamePatternMaxTitleLength", 10.0, 1000.0),
+            ])
+            .label_width(240.0),
+        );
+        Page { id: "advanced", level: 0, icon: i::SLIDERS, title: s(m::TaskSettingsWindow_Advanced), cards }
+    }
+}
+
+const TOAST_ACTIONS: &[&str] = &[
+    "CloseNotification",
+    "AnnotateImage",
+    "CopyImageToClipboard",
+    "CopyFile",
+    "CopyFilePath",
+    "CopyUrl",
+    "OpenFile",
+    "OpenFolder",
+    "OpenUrl",
+    "Upload",
+    "PinToScreen",
+    "DeleteFile",
+];
+
+/// The selected tasks joined with commas, or the localized `None`.
+fn flags_text(bits: u64, all: Vec<(u64, &'static str)>, type_name: &str) -> SharedString {
+    let names: Vec<&str> = all.iter().filter(|(f, _)| *f & bits != 0).map(|(_, n)| text::enum_description(type_name, n)).collect();
+    if names.is_empty() { text::enum_description(type_name, "None").into() } else { names.join(", ").into() }
+}
+
+
+fn pages(t: Target, cx: &App) -> Vec<Page> {
+    let _ = cx;
+    let p = Pages { t };
+    let child = |mut page: Page| {
+        page.level = 1;
+        page
+    };
+    let parent = |id: &'static str, icon: &'static str, title: Key, card: Option<Card>| Page { id, level: 0, icon, title: s(title), cards: card.into_iter().collect() };
+    let mut pages = Vec::new();
+    if t != Target::Default {
+        pages.push(p.task_page());
+    }
+    pages.push(parent("general", i::SETTINGS, m::TaskSettingsWindow_General, p.override_card(m::TaskSettingsWindow_OverrideGeneralSettings, "UseDefaultGeneralSettings")));
+    pages.push(child(p.notifications_page()));
+    pages.push(p.image_page());
+    pages.push(child(p.thumbnail_page()));
+    pages.push(p.capture_page());
+    pages.push(child(p.region_page()));
+    pages.push(parent("upload", i::UPLOAD, m::TaskSettingsWindow_Upload, p.override_card(m::TaskSettingsWindow_OverrideUploadSettings, "UseDefaultUploadSettings")));
+    pages.push(child(p.file_naming_page()));
+    pages.push(child(p.clipboard_page()));
+    pages.push(p.advanced_page());
+    for page in &mut pages {
+        for card in &mut page.cards {
+            if card.label_width == 190.0 {
+                card.label_width = 210.0;
+            }
+        }
+    }
+    pages
+}
+
+fn open(t: Target, cx: &mut App) {
+    let title = match t {
+        Target::Default => tr(m::TaskSettingsWindow_ShareXTaskSettings).to_string(),
+        Target::Hotkey(i) => {
+            let name = AppState::get(cx).hotkeys.hotkeys.get(i).map(|h| h.task_settings.display_name()).unwrap_or_default();
+            tr(m::TaskSettingsWindow_ShareXTaskSettingsFor0).replace("{0}", &name)
+        }
+    };
+    match sharex_ui::settings::open_settings_window(&title, move |cx| pages(t, cx), |cx| crate::main_window::refresh(cx), cx) {
+        Ok(handle) => {
+            let _ = handle.update(cx, |view, window, cx| {
+                view.section_title_top = 1.0;
+                window.on_window_should_close(cx, |_, cx| {
+                    AppState::get_mut(cx).save();
+                    cx.refresh_windows();
+                    true
+                });
+            });
+        }
+        Err(e) => log::error!("{e:#}"),
+    }
+}
+
+/// Opens the default task settings.
+pub fn open_default(cx: &mut App) {
+    open(Target::Default, cx);
+}
+
+/// Opens the task settings of the hotkey at `index`.
+pub fn open_for_hotkey(index: usize, cx: &mut App) {
+    open(Target::Hotkey(index), cx);
+}

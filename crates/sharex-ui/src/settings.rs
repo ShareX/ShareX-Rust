@@ -26,6 +26,8 @@ pub enum Row {
     Number { label: SharedString, min: f64, max: f64, get: Get<f64>, set: Set<f64>, suffix: Option<SharedString> },
     Buttons(Vec<(SharedString, Action)>),
     Hint(SharedString),
+    /// A button showing the current value that opens a menu (`TaskMenu`, `TaskFlagsMenu`, `DestinationMenu`).
+    Menu { label: Option<SharedString>, icon: Get<&'static str>, text: Get<SharedString>, menu: Rc<dyn Fn(&App) -> Vec<crate::flyout::FlyoutEntry>>, min_width: f32, enabled: Option<Get<bool>> },
     /// Anything else, built on render.
     Custom(Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>),
 }
@@ -55,11 +57,22 @@ impl Row {
         Row::Hint(text.into())
     }
 
+    pub fn menu(
+        label: Option<SharedString>,
+        icon: impl Fn(&App) -> &'static str + 'static,
+        text: impl Fn(&App) -> SharedString + 'static,
+        min_width: f32,
+        menu: impl Fn(&App) -> Vec<crate::flyout::FlyoutEntry> + 'static,
+    ) -> Self {
+        Row::Menu { label, icon: Rc::new(icon), text: Rc::new(text), menu: Rc::new(menu), min_width, enabled: None }
+    }
+
     /// Enables the row only while `enabled` is true (`IsEnabled` bindings).
     pub fn enabled_when(self, enabled: impl Fn(&App) -> bool + 'static) -> Self {
         match self {
             Row::Check { label, get, set, .. } => Row::Check { label, get, set, enabled: Some(Rc::new(enabled)) },
             Row::Combo { label, options, get, set, .. } => Row::Combo { label, options, get, set, enabled: Some(Rc::new(enabled)) },
+            Row::Menu { label, icon, text, menu, min_width, .. } => Row::Menu { label, icon, text, menu, min_width, enabled: Some(Rc::new(enabled)) },
             r => r,
         }
     }
@@ -74,7 +87,7 @@ impl Row {
     fn label(&self) -> Option<&str> {
         match self {
             Row::Check { label, .. } | Row::Number { label, .. } => Some(label),
-            Row::Combo { label, .. } | Row::Text { label, .. } => label.as_deref(),
+            Row::Combo { label, .. } | Row::Text { label, .. } | Row::Menu { label, .. } => label.as_deref(),
             Row::Hint(t) => Some(t),
             _ => None,
         }
@@ -106,6 +119,8 @@ impl Card {
 
 pub struct Page {
     pub id: &'static str,
+    /// Nesting in the navigation tree: 0 for top pages, 1 for their children.
+    pub level: u8,
     pub icon: &'static str,
     pub title: SharedString,
     pub cards: Vec<Card>,
@@ -127,17 +142,23 @@ pub struct SettingsView {
     selected: &'static str,
     search: Entity<InputState>,
     open_combo: Option<String>,
+    /// The menu open from a `Row::Menu`, by row key.
+    open_menu: Option<(String, Entity<crate::flyout::FlyoutMenu>)>,
     inputs: HashMap<String, (Entity<InputState>, Subscription)>,
     focus: FocusHandle,
     _search_subscription: Subscription,
     on_change: Rc<dyn Fn(&mut App)>,
+    /// Top margin of section titles: 4 in Application settings, 1 in Task settings.
+    pub section_title_top: f32,
 }
 
 impl SettingsView {
     /// `on_change` runs after every change (to save, refresh menus, ...).
     pub fn new(pages: impl Fn(&App) -> Vec<Page> + 'static, on_change: impl Fn(&mut App) + 'static, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let pages: Rc<dyn Fn(&App) -> Vec<Page>> = Rc::new(pages);
-        let first = pages(cx).first().map(|p| p.id).unwrap_or("");
+        // The first page with content (the default task settings open on Notifications, not the empty General).
+        let all = pages(cx);
+        let first = all.iter().find(|p| !p.cards.is_empty()).or(all.first()).map(|p| p.id).unwrap_or("");
         let placeholder = sharex_l10n::tr(sharex_l10n::avalonia::SettingsNavigation_Search_settings);
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let sub = cx.subscribe(&search, |_, _, e: &InputEvent, cx| {
@@ -150,10 +171,12 @@ impl SettingsView {
             selected: first,
             search,
             open_combo: None,
+            open_menu: None,
             inputs: HashMap::new(),
             focus: cx.focus_handle(),
             _search_subscription: sub,
             on_change: Rc::new(on_change),
+            section_title_top: 4.0,
         }
     }
 
@@ -276,12 +299,13 @@ impl SettingsView {
                             .h(px(40.0))
                             .pr(px(0.0))
                             .child(div().flex_1().child(Input::new(&state).appearance(false)))
+                            // `ButtonSpinner` on the right: two 34px buttons side by side, separated by the border color.
                             .child(
                                 div()
+                                    .h_full()
                                     .flex()
-                                    .flex_col()
-                                    .child(div().id(SharedString::from(format!("{key}-up"))).px(px(6.0)).child(icon(sharex_icons::app::CHEVRON_UP, 12.0, p.text)).on_click(step(1.0)))
-                                    .child(div().id(SharedString::from(format!("{key}-down"))).px(px(6.0)).child(icon(sharex_icons::app::CHEVRON_DOWN, 12.0, p.text)).on_click(step(-1.0))),
+                                    .child(div().id(SharedString::from(format!("{key}-up"))).w(px(34.0)).h_full().border_l_1().border_color(hsla(p.border)).flex().items_center().justify_center().hover(|s| s.bg(hsla(p.control_background_hover))).child(icon(sharex_icons::app::CHEVRON_UP, 16.0, p.text)).on_click(step(1.0)))
+                                    .child(div().id(SharedString::from(format!("{key}-down"))).w(px(34.0)).h_full().border_l_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)).flex().items_center().justify_center().hover(|s| s.bg(hsla(p.control_background_hover))).child(icon(sharex_icons::app::CHEVRON_DOWN, 16.0, p.text)).on_click(step(-1.0))),
                             ),
                     )
                     .children(suffix.clone().map(|s| hint(s, &p)))
@@ -295,6 +319,54 @@ impl SettingsView {
                     row = row.child(compact_button(SharedString::from(format!("{key}-{i}")), label.clone(), true, &p, move |w, cx| action(w, cx)));
                 }
                 row.into_any_element()
+            }
+            Row::Menu { label, icon: get_icon, text, menu, min_width, enabled } => {
+                let enabled = enabled.as_ref().is_none_or(|e| e(cx));
+                let fg = if enabled { p.text } else { crate::controls::disabled_foreground(&p) };
+                let k = key.clone();
+                let menu = menu.clone();
+                let button = crate::controls::button_frame(SharedString::from(format!("{key}-menu")), &p, false, !enabled)
+                    .min_w(px(*min_width))
+                    // Without a label the button stretches (`TaskFlagsMenu`, `HorizontalAlignment.Stretch`).
+                    .when(label.is_none(), |b| b.flex_1())
+                    .h(px(40.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .child(icon(get_icon(cx), 16.0, if enabled { p.accent_icon } else { fg }))
+                    .child(div().flex_1().whitespace_nowrap().overflow_hidden().font_weight(FontWeight::NORMAL).text_color(hsla(fg)).child(text(cx)))
+                    .child(icon(sharex_icons::app::CHEVRON_DOWN, 14.0, fg))
+                    .when(enabled, |d| {
+                        d.on_click(cx.listener(move |v, _, _, cx| {
+                            if v.open_menu.as_ref().is_some_and(|(open, _)| *open == k) {
+                                v.open_menu = None;
+                            } else {
+                                let entity = cx.entity();
+                                let build = menu.clone();
+                                let on_change = v.on_change.clone();
+                                let flyout = cx.new(|_| {
+                                    crate::flyout::FlyoutMenu::new(format!("{k}-flyout"), move |cx| build(cx), move |_, cx| {
+                                        on_change(cx);
+                                        entity.update(cx, |v, cx| {
+                                            v.open_menu = None;
+                                            cx.notify();
+                                        })
+                                    })
+                                });
+                                v.open_menu = Some((k.clone(), flyout));
+                            }
+                            cx.notify();
+                        }))
+                    });
+                let mut wrapper = div().relative().flex().when(label.is_none(), |w| w.w_full()).child(button);
+                if let Some((open, flyout)) = &self.open_menu {
+                    if *open == key {
+                        wrapper = wrapper.child(div().absolute().top(px(42.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(flyout.clone())).with_priority(2)));
+                    }
+                }
+                labeled(label, wrapper.into_any_element())
             }
             Row::Hint(text) => hint(text.clone(), &p).into_any_element(),
             Row::Custom(build) => build(window, cx),
@@ -328,9 +400,13 @@ impl Render for SettingsView {
         // Sidebar: `Border` padding 8 on `Background.Toolbar`; the search box, 10px, then the pages.
         let mut nav = div().flex().flex_col();
         let hover = hsla(p.control_background_hover);
-        for page in &visible {
+        for (n, page) in visible.iter().enumerate() {
             let selected = page.id == self.selected;
             let id = page.id;
+            // `TreeViewItem`: children are indented 16px; parents show an expanded chevron.
+            let indent = 37.0 + 16.0 * page.level as f32;
+            let is_parent = page.level == 0 && visible.get(n + 1).is_some_and(|next| next.level > 0);
+            let fg = if selected { p.accent_foreground } else { p.text };
             nav = nav.child(
                 div()
                     .id(SharedString::from(format!("nav-{id}")))
@@ -341,9 +417,11 @@ impl Render for SettingsView {
                     .rounded(px(4.0))
                     .flex()
                     .items_center()
+                    .relative()
                     .when(selected, |d| d.bg(accent_gradient(&p)))
                     .when(!selected, |d| d.hover(move |s| s.bg(hover)))
-                    .child(div().w(px(20.0)).mr(px(6.0)).ml(px(37.0)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
+                    .when(is_parent, |d| d.child(div().absolute().left(px(10.0)).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::CHEVRON_DOWN, 16.0, fg))))
+                    .child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
                     .on_click(cx.listener(move |v, _, _, cx| v.select(id, cx))),
             );
@@ -386,7 +464,7 @@ impl Render for SettingsView {
             for (ci, card) in page.cards.iter().enumerate() {
                 let mut body = div().flex().flex_col().gap(px(4.0));
                 if let Some(t) = &card.title {
-                    body = body.child(section_title(t.clone(), &p));
+                    body = body.child(section_title(t.clone(), &p).mt(px(self.section_title_top)));
                 }
                 for (ri, row) in card.rows.iter().enumerate() {
                     let key = format!("{}-{ci}-{ri}", page.id);
@@ -415,10 +493,13 @@ impl Render for SettingsView {
             .bg(hsla(p.background_main))
             .child(sidebar)
             .child(div().id("settings-page").flex_1().h_full().overflow_y_scroll().child(content))
-            .when(self.open_combo.is_some(), |d| {
+            .when(self.open_combo.is_some() || self.open_menu.is_some(), |d| {
+                let on_change = self.on_change.clone();
                 d.child(crate::flyout::dismiss_layer(move |_, cx| {
+                    on_change(cx);
                     entity.update(cx, |v, cx| {
                         v.open_combo = None;
+                        v.open_menu = None;
                         cx.notify();
                     })
                 }))

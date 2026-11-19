@@ -56,8 +56,8 @@ pub fn navigation(cx: &App) -> Vec<NavSection> {
         v.push(menu(tr(m::MainMenuBuilder_Destinations), i::DESTINATIONS, destinations_menu));
     }
     v.push(command(tr(m::MainMenuBuilder_ApplicationSettings), i::SETTINGS, |cx| crate::app_settings::open(cx)));
-    v.push(command(tr(m::MainMenuBuilder_TaskSettings), i::SLIDERS, not_ported("Task settings")));
-    v.push(command(tr(m::MainMenuBuilder_HotkeySettings), i::KEYBOARD, not_ported("Hotkey settings")));
+    v.push(command(tr(m::MainMenuBuilder_TaskSettings), i::SLIDERS, |cx| crate::task_settings::open_default(cx)));
+    v.push(command(tr(m::MainMenuBuilder_HotkeySettings), i::KEYBOARD, |cx| crate::hotkey_settings::open(cx)));
     if uploads {
         v.push(command(tr(m::MainMenuBuilder_DestinationSettings), i::DESTINATION_SETTINGS, not_ported("Destination settings")));
         v.push(command(tr(m::MainMenuBuilder_CustomUploaderSettings), i::CUSTOM_UPLOADER_SETTINGS, not_ported("Custom uploader settings")));
@@ -223,7 +223,7 @@ fn workflows_menu(cx: &App) -> Vec<FlyoutEntry> {
     if !items.is_empty() {
         items.push(FlyoutEntry::Separator);
     }
-    items.push(FlyoutEntry::item(tr(m::MainMenuBuilder_AddWorkflowsFromHotkeySettings), i::KEYBOARD, not_ported("Hotkey settings")));
+    items.push(FlyoutEntry::item(tr(m::MainMenuBuilder_AddWorkflowsFromHotkeySettings), i::KEYBOARD, |cx| crate::hotkey_settings::open(cx)));
     items
 }
 
@@ -500,8 +500,8 @@ pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
     }
     v.push(FlyoutEntry::Separator);
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ApplicationSettings), i::SETTINGS, |cx| crate::app_settings::open(cx)));
-    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TaskSettings), i::SLIDERS, not_ported("Task settings")));
-    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_HotkeySettings), i::KEYBOARD, not_ported("Hotkey settings")));
+    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TaskSettings), i::SLIDERS, |cx| crate::task_settings::open_default(cx)));
+    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_HotkeySettings), i::KEYBOARD, |cx| crate::hotkey_settings::open(cx)));
     v.push(FlyoutEntry::item(
         if hotkeys_disabled { tr(m::MainMenuBuilder_EnableHotkeys) } else { tr(m::MainMenuBuilder_DisableHotkeys) },
         if hotkeys_disabled { i::KEYBOARD } else { i::KEYBOARD_OFF },

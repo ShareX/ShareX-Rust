@@ -13,6 +13,8 @@ struct Hotkeys {
     manager: GlobalHotKeyManager,
     /// Registered hotkey ids and the index of their hotkey settings.
     registered: HashMap<u32, usize>,
+    /// The registered hotkeys, to unregister them.
+    active: Vec<HotKey>,
     /// Hotkeys that failed to register (taken by another application).
     failed: Vec<HotkeyInfo>,
     last_trigger: Option<(u32, Instant)>,
@@ -171,7 +173,7 @@ pub fn init(cx: &mut App) {
             return;
         }
     };
-    cx.set_global(Hotkeys { manager, registered: HashMap::new(), failed: Vec::new(), last_trigger: None });
+    cx.set_global(Hotkeys { manager, registered: HashMap::new(), active: Vec::new(), failed: Vec::new(), last_trigger: None });
     register_all(cx);
 
     cx.spawn(async move |cx| {
@@ -196,8 +198,8 @@ pub fn register_all(cx: &mut App) {
         return;
     }
     let state = cx.global_mut::<Hotkeys>();
-    for id in state.registered.keys().copied().collect::<Vec<_>>() {
-        let _ = state.manager.unregister(HotKey { id, ..HotKey::new(None, Code::F24) });
+    for hotkey in std::mem::take(&mut state.active) {
+        let _ = state.manager.unregister(hotkey);
     }
     state.registered.clear();
     state.failed.clear();
@@ -206,6 +208,7 @@ pub fn register_all(cx: &mut App) {
         match state.manager.register(hotkey) {
             Ok(()) => {
                 state.registered.insert(hotkey.id(), index);
+                state.active.push(hotkey);
             }
             Err(e) => {
                 log::warn!("hotkey {} could not be registered: {e}", info.display());
@@ -250,4 +253,34 @@ fn on_hotkey(id: u32, cx: &mut App) {
     let Some(index) = state.registered.get(&id).copied() else { return };
     let Some(hotkey) = AppState::get(cx).hotkeys.hotkeys.get(index).cloned() else { return };
     crate::jobs::execute_job(hotkey.task_settings.job, Some(hotkey.task_settings), cx);
+}
+
+/// A hotkey's registration state (`HotkeyStatus`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HotkeyStatus {
+    Registered,
+    Failed,
+    NotConfigured,
+}
+
+pub fn status(info: &HotkeyInfo, cx: &App) -> HotkeyStatus {
+    if !info.is_valid() {
+        HotkeyStatus::NotConfigured
+    } else if is_registered(info, cx) {
+        HotkeyStatus::Registered
+    } else {
+        HotkeyStatus::Failed
+    }
+}
+
+/// Unregisters every hotkey (while a hotkey is being recorded).
+pub fn unregister_all(cx: &mut App) {
+    if !cx.has_global::<Hotkeys>() {
+        return;
+    }
+    let state = cx.global_mut::<Hotkeys>();
+    for hotkey in std::mem::take(&mut state.active) {
+        let _ = state.manager.unregister(hotkey);
+    }
+    state.registered.clear();
 }

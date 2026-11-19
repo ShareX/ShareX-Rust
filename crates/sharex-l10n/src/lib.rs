@@ -60,9 +60,14 @@ pub fn tr_name(catalog: usize, name: &str) -> Option<&'static str> {
     (!s.is_empty()).then_some(s)
 }
 
-/// The localized description of an enum value: `{type_name}_{value}` in the HelpersLib catalog, or `fallback`.
+/// The localized description of an enum value: `{type_name}_{value}` in the catalog of the library that defines
+/// the enum (HelpersLib, ScreenCaptureLib, UploadersLib or ShareX), or `fallback`.
 pub fn enum_description(type_name: &str, value: &str, fallback: &'static str) -> &'static str {
-    tr_name(helpers::CATALOG, &format!("{type_name}_{value}")).unwrap_or(fallback)
+    let name = format!("{type_name}_{value}");
+    [helpers::CATALOG, screen_capture::CATALOG, uploaders::CATALOG, main::CATALOG]
+        .into_iter()
+        .find_map(|c| tr_name(c, &name))
+        .unwrap_or(fallback)
 }
 
 #[cfg(test)]

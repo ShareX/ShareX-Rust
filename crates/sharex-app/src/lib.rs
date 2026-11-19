@@ -2,12 +2,14 @@
 //! tasks.
 
 pub mod app_settings;
+pub mod hotkey_settings;
 pub mod hotkeys;
 pub mod jobs;
 pub mod main_window;
 pub mod menus;
 mod platform;
 pub mod state;
+pub mod task_settings;
 pub mod tasks;
 pub mod tray;
 pub(crate) mod tray_menu;

@@ -616,3 +616,61 @@ impl Default for TaskSettingsAdvanced {
         }
     }
 }
+
+impl TaskSettings {
+    /// A value by its JSON path (`"CaptureSettings.ShowCursor"`), whether the field is modeled or not.
+    pub fn get_path(&self, path: &str) -> Value {
+        let mut v = serde_json::to_value(self).unwrap_or(Value::Null);
+        for part in path.split('.') {
+            v = v.get(part).cloned().unwrap_or(Value::Null);
+        }
+        v
+    }
+
+    /// Sets a value by its JSON path, creating the objects on the way.
+    pub fn set_path(&mut self, path: &str, value: Value) {
+        let Ok(mut root) = serde_json::to_value(&*self) else { return };
+        let parts: Vec<&str> = path.split('.').collect();
+        let mut node = &mut root;
+        for part in &parts[..parts.len() - 1] {
+            if !node.get(*part).is_some_and(Value::is_object) {
+                node[*part] = Value::Object(Map::new());
+            }
+            node = node.get_mut(*part).unwrap();
+        }
+        node[parts[parts.len() - 1]] = value;
+        match serde_json::from_value(root) {
+            Ok(t) => *self = t,
+            Err(e) => log::warn!("setting {path} failed: {e}"),
+        }
+    }
+
+    /// Makes sure the section used by `path` exists on this task (an overridden section starts from `defaults`).
+    pub fn ensure_section(&mut self, path: &str, defaults: &TaskSettings) {
+        match path.split('.').next().unwrap_or("") {
+            "GeneralSettings" if self.general_settings.is_none() => self.general_settings = defaults.general_settings.clone(),
+            "ImageSettings" if self.image_settings.is_none() => self.image_settings = defaults.image_settings.clone(),
+            "CaptureSettings" if self.capture_settings.is_none() => self.capture_settings = defaults.capture_settings.clone(),
+            "UploadSettings" if self.upload_settings.is_none() => self.upload_settings = defaults.upload_settings.clone(),
+            "ToolsSettings" if self.tools_settings.is_none() => self.tools_settings = defaults.tools_settings.clone(),
+            "AdvancedSettings" if self.advanced_settings.is_none() => self.advanced_settings = defaults.advanced_settings.clone(),
+            "ExternalPrograms" if self.external_programs.is_none() => self.external_programs = defaults.external_programs.clone(),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn paths() {
+        let mut t = TaskSettings::default();
+        assert_eq!(t.get_path("CaptureSettings.ShowCursor"), Value::Bool(true));
+        t.set_path("CaptureSettings.ShowCursor", Value::Bool(false));
+        assert!(!t.capture().show_cursor);
+        t.set_path("CaptureSettings.FFmpegOptions.VideoCodec", Value::String("libvpx".into()));
+        assert_eq!(t.get_path("CaptureSettings.FFmpegOptions.VideoCodec"), Value::String("libvpx".into()));
+    }
+}
