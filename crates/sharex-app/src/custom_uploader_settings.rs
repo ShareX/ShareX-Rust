@@ -449,6 +449,8 @@ impl CustomUploaderSettings {
     /// ShareX website to shorten.
     fn test(&mut self, kind: Dest, window: &mut Window, cx: &mut Context<Self>) {
         let config = AppState::get(cx).uploaders.clone();
+        // The test upload is a real request, so it goes through the proxy like any other.
+        let proxy = crate::upload::job_proxy(&AppState::get(cx).config);
         let selected = match kind {
             k if k == Dest::ImageUploader => config.custom_image_uploader_selected,
             k if k == Dest::TextUploader => config.custom_text_uploader_selected,
@@ -464,7 +466,7 @@ impl CustomUploaderSettings {
         self.select(Some(selected as usize), window, cx);
         self.status = tr(m::CustomUploaderSettingsWindow_Testing).replace("{0}", &item.display_name());
         let task = cx.background_executor().spawn(async move {
-            let job = Job::default();
+            let job = Job { proxy, ..Default::default() };
             let interaction: Arc<dyn Interaction> = Arc::new(NoInteraction);
             const LOGO: &[u8] = include_bytes!("../../../legacy/ShareX.HelpersLib/Resources/ShareX_Logo.png");
             let (data, file_name, input): (Option<Arc<[u8]>>, &str, String) = match kind {

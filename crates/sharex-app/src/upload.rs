@@ -5,13 +5,25 @@
 use crate::state::AppState;
 use crate::tasks::TaskItem;
 use gpui::App;
-use sharex_core::settings::TaskSettings;
+use sharex_core::settings::{ApplicationConfig, TaskSettings};
 use sharex_core::task_helpers::TaskMetadata;
 use sharex_core::{AfterUploadTasks, TaskStatus};
 use sharex_uploaders::{DataKind, Destinations, Job, Progress, UploadResult, UploadersConfig};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+/// The proxy a job sends through (`HttpClientFactory` applying `HelpersOptions.CurrentProxy`):
+/// the `ProxySettings` of `ApplicationConfig`, resolved per request.
+pub fn job_proxy(config: &ApplicationConfig) -> Option<sharex_uploaders::http::ProxySettings> {
+    Some(sharex_uploaders::http::ProxySettings {
+        method: config.other_str("ProxySettings.ProxyMethod"),
+        host: config.other_str("ProxySettings.Host"),
+        port: config.other_i64("ProxySettings.Port", 0),
+        username: config.other_str("ProxySettings.Username"),
+        password: config.other_str("ProxySettings.Password"),
+    })
+}
 
 /// The destinations of a task, with `UseDefaultDestinations` applied.
 pub fn destinations(task: &TaskSettings) -> Destinations {
@@ -93,6 +105,7 @@ pub fn start(item_id: u64, payload: Payload, task: TaskSettings, metadata: TaskM
     let destinations = destinations(&task);
     let config = config_for(&task, &state.uploaders);
     let host = if shorten_only { sharex_uploaders::shortener_name(&destinations) } else { sharex_uploaders::host_name(&destinations, kind) };
+    let proxy = job_proxy(&state.config);
     let progress: Arc<Mutex<Option<Progress>>> = Arc::new(Mutex::new(None));
     let cancel = Arc::new(AtomicBool::new(false));
     let job = Job {
@@ -101,7 +114,7 @@ pub fn start(item_id: u64, payload: Payload, task: TaskSettings, metadata: TaskM
             Arc::new(move |pr| *p.lock().unwrap() = Some(pr))
         }),
         cancel: cancel.clone(),
-        proxy: None,
+        proxy,
     };
     let file_name = AppState::get(cx).tasks.iter().find(|t| t.id == item_id).map(|t| t.file_name.clone()).unwrap_or_default();
     let file_name = if task.upload().file_upload_replace_problematic_characters { replace_reserved(&file_name) } else { file_name };
@@ -272,5 +285,43 @@ pub fn stop_all(cx: &mut App) {
         if let Some(c) = &t.upload_cancel {
             c.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    #[test]
+    fn job_proxy_reads_the_settings() {
+        // As the settings window saves them (the method is the enum's name) and legacy files carry them.
+        let config: ApplicationConfig =
+            serde_json::from_str(r#"{"ProxySettings":{"ProxyMethod":"Manual","Host":"proxy.local","Port":8080,"Username":"user","Password":"pass"}}"#).unwrap();
+        let settings = job_proxy(&config).unwrap();
+        assert_eq!(settings.method, "Manual");
+        assert_eq!(settings.host, "proxy.local");
+        assert_eq!(settings.port, 8080);
+        assert_eq!(settings.username, "user");
+        assert_eq!(settings.password, "pass");
+        assert_eq!(settings.url_for("https://example.com/x").as_deref(), Some("http://user:pass@proxy.local:8080"));
+    }
+
+    #[test]
+    fn job_proxy_follows_the_settings_window_writes() {
+        let mut config = ApplicationConfig::default();
+        config.set_other("ProxySettings.ProxyMethod", Value::String("Manual".into()));
+        config.set_other("ProxySettings.Host", Value::String("proxy.local".into()));
+        config.set_other("ProxySettings.Port", Value::from(3128));
+        assert_eq!(job_proxy(&config).unwrap().url_for("https://example.com/x").as_deref(), Some("http://proxy.local:3128"));
+    }
+
+    #[test]
+    fn job_proxy_without_settings_sends_direct() {
+        // A first run carries no ProxySettings at all: the method defaults to Manual, whose empty
+        // host is not a valid proxy, so every request goes direct.
+        let settings = job_proxy(&ApplicationConfig::default()).unwrap();
+        assert_eq!(settings.method, "");
+        assert_eq!(settings.url_for("https://example.com/x"), None);
     }
 }
