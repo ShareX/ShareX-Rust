@@ -153,6 +153,14 @@ impl TimeZone {
         &self.id
     }
 
+    /// The IANA zone name when this zone resolves to one (including Windows ids mapped via CLDR).
+    pub fn iana_id(&self) -> Option<&'static str> {
+        match self.zone {
+            Resolved::Iana(tz) => Some(tz.name()),
+            Resolved::Fixed(_) => None,
+        }
+    }
+
     /// `TimeZoneInfo.ConvertTime`: the wall time `now` is in this zone. The naming entries are wall-clock
     /// only, so the naive time carries them.
     pub fn convert(&self, now: chrono::DateTime<chrono::Local>) -> chrono::NaiveDateTime {
@@ -166,6 +174,54 @@ impl TimeZone {
     /// UTC (the settings reader, which knows the stored offset, prefers that over UTC).
     pub fn parse(id: &str) -> Self {
         Self::resolve(id, None)
+    }
+
+    /// Constructs a `TimeZone` from a zone id (`TimeZone::parse`).
+    pub fn from_id(id: &str) -> Self {
+        Self::parse(id)
+    }
+
+    /// Selectable `(id, display_label)` time zone entries from `chrono_tz::TZ_VARIANTS`,
+    /// sorted by standard UTC offset ascending then zone id.
+    pub fn system_time_zones() -> Vec<(String, String)> {
+        static ZONES: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+        ZONES
+            .get_or_init(|| {
+                let jan_ts = chrono::NaiveDate::from_ymd_opt(2026, 1, 1)
+                    .unwrap()
+                    .and_hms_opt(0, 0, 0)
+                    .unwrap()
+                    .and_utc()
+                    .timestamp();
+                let jul_ts = chrono::NaiveDate::from_ymd_opt(2026, 7, 1)
+                    .unwrap()
+                    .and_hms_opt(0, 0, 0)
+                    .unwrap()
+                    .and_utc()
+                    .timestamp();
+                let mut entries: Vec<(i32, &'static str)> = chrono_tz::TZ_VARIANTS
+                    .iter()
+                    .map(|tz| {
+                        let offset =
+                            utc_offset_secs(*tz, jan_ts).min(utc_offset_secs(*tz, jul_ts));
+                        (offset, tz.name())
+                    })
+                    .collect();
+                entries.sort_by(|(off_a, name_a), (off_b, name_b)| {
+                    off_a.cmp(off_b).then_with(|| name_a.cmp(name_b))
+                });
+                entries
+                    .into_iter()
+                    .map(|(offset, name)| {
+                        let sign = if offset < 0 { '-' } else { '+' };
+                        let abs = offset.unsigned_abs();
+                        let label =
+                            format!("(UTC{sign}{:02}:{:02}) {name}", abs / 3600, (abs % 3600) / 60);
+                        (name.to_string(), label)
+                    })
+                    .collect()
+            })
+            .clone()
     }
 
     /// Resolves the zone the way the settings carry it: the id when it is known, else the stored
@@ -1561,5 +1617,30 @@ mod tests {
             )
         );
         assert_eq!(p.parse_at("%unix", now), summer.timestamp().to_string());
+    }
+
+    #[test]
+    fn system_time_zones_lists_and_resolves() {
+        let zones = TimeZone::system_time_zones();
+        assert_eq!(zones.len(), chrono_tz::TZ_VARIANTS.len());
+        assert!(zones.contains(&("UTC".into(), "(UTC+00:00) UTC".into())));
+        assert!(zones.contains(&("Asia/Tokyo".into(), "(UTC+09:00) Asia/Tokyo".into())));
+        assert!(zones.contains(&("America/New_York".into(), "(UTC-05:00) America/New_York".into())));
+        assert!(zones.contains(&(
+            "Pacific/Chatham".into(),
+            "(UTC+12:45) Pacific/Chatham".into()
+        )));
+
+        let tokyo = TimeZone::from_id("Asia/Tokyo");
+        assert_eq!(tokyo.id(), "Asia/Tokyo");
+        assert_eq!(tokyo.iana_id(), Some("Asia/Tokyo"));
+
+        let win = TimeZone::from_id("W. Europe Standard Time");
+        assert_eq!(win.id(), "W. Europe Standard Time");
+        assert_eq!(win.iana_id(), Some("Europe/Berlin"));
+
+        let unknown = TimeZone::from_id("Mars/Phobos");
+        assert_eq!(unknown.id(), "Mars/Phobos");
+        assert_eq!(unknown.iana_id(), None);
     }
 }
