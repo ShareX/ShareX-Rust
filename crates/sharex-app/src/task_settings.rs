@@ -2,14 +2,22 @@
 //! settings or a hotkey's own. A hotkey's sections show the default values, disabled, until "Override" is checked.
 
 use crate::state::AppState;
-use gpui::{App, SharedString};
+use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::{
+    div, prelude::FluentBuilder, px, App, AppContext, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window,
+};
 use serde_json::Value;
-use sharex_core::settings::{TaskRouteOverride, TaskSettings};
+use sharex_core::settings::{TaskRouteOverride, TaskSettings, UploaderFilter};
 use sharex_core::*;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr, Key};
+use sharex_ui::controls::disabled_foreground;
 use sharex_ui::flyout::{FlyoutEntry, Toggle};
+use sharex_ui::form::{compact_button, text_box_frame};
 use sharex_ui::settings::{Card, Page, Row};
+use sharex_ui::{accent_gradient, hsla, Theme};
+use sharex_uploaders::UploaderService;
 use std::rc::Rc;
 
 /// Which task settings the window edits.
@@ -499,6 +507,190 @@ impl Pages {
         }
     }
 
+    fn uploader_filters_page(&self, editor: &Entity<UploaderFiltersEditorState>) -> Page {
+        let t = self.t;
+        let services = sorted_uploader_services();
+        let service_names: Vec<SharedString> = services.iter().map(|svc| SharedString::from(svc.service_name())).collect();
+
+        let editor_list = editor.clone();
+        let list_row = Row::Custom(Rc::new(move |_, cx| {
+            let enabled = t.overrides("UseDefaultUploadSettings", cx);
+            let filters = t.shown(cx).upload().uploader_filters;
+            let selected = editor_list.read(cx).selected_row.filter(|&idx| idx < filters.len());
+            let p = Theme::get(cx).palette.clone();
+            let hover = hsla(p.control_background_hover);
+
+            let mut list = div()
+                .id("uploader-filters-list")
+                .min_h(px(180.0))
+                .max_h(px(260.0))
+                .overflow_y_scroll()
+                .p(px(4.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(hsla(p.border))
+                .bg(hsla(if enabled { p.background_main } else { p.control_background_disabled }))
+                .when(!enabled, |d| d.opacity(0.6))
+                .flex()
+                .flex_col()
+                .gap(px(2.0));
+
+            for (idx, filter) in filters.iter().enumerate() {
+                let is_selected = selected == Some(idx);
+                let title = filter_title(filter);
+                let editor = editor_list.clone();
+                list = list.child(
+                    div()
+                        .id(("uploader-filter-row", idx))
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(4.0))
+                        .text_color(hsla(if is_selected {
+                            p.accent_foreground
+                        } else if enabled {
+                            p.text
+                        } else {
+                            disabled_foreground(&p)
+                        }))
+                        .when(is_selected, |d| d.bg(accent_gradient(&p)))
+                        .when(!is_selected && enabled, |d| d.hover(move |s| s.bg(hover)))
+                        .when(enabled, |d| {
+                            d.cursor_pointer().on_click(move |_, window, cx| {
+                                let filters = t.shown(cx).upload().uploader_filters;
+                                let Some(filter) = filters.get(idx).cloned() else { return };
+                                let ext_text = filter.get_extensions();
+                                let input_opt = editor.update(cx, |ed, cx| {
+                                    ed.selected_row = Some(idx);
+                                    if let Some(svc_idx) = uploader_service_index(&ed.services, &filter.uploader) {
+                                        ed.selected_service_idx = svc_idx;
+                                    }
+                                    ed.extensions_text = ext_text.clone();
+                                    cx.notify();
+                                    ed.extensions_input.clone()
+                                });
+                                if let Some(input) = input_opt {
+                                    input.update(cx, |s, cx| s.set_value(ext_text, window, cx));
+                                }
+                                cx.refresh_windows();
+                            })
+                        })
+                        .child(title),
+                );
+            }
+
+            list.into_any_element()
+        }));
+
+        let editor_combo_get = editor.clone();
+        let editor_combo_set = editor.clone();
+        let uploader_row = Row::combo(
+            tr(m::TaskSettingsWindow_Uploader),
+            service_names,
+            move |cx| editor_combo_get.read(cx).selected_service_idx,
+            move |idx, cx| {
+                editor_combo_set.update(cx, |ed, cx| {
+                    ed.selected_service_idx = idx;
+                    cx.notify();
+                });
+            },
+        )
+        .enabled_when(move |cx| t.overrides("UseDefaultUploadSettings", cx));
+
+        let editor_ext = editor.clone();
+        let extensions_row = Row::Custom(Rc::new(move |window, cx| {
+            let enabled = t.overrides("UseDefaultUploadSettings", cx);
+            let p = Theme::get(cx).palette.clone();
+            let input_state = ensure_extensions_input(&editor_ext, window, cx);
+            let label_fg = if enabled { p.text } else { disabled_foreground(&p) };
+            let control = text_box_frame(enabled, &p)
+                .min_w(px(300.0))
+                .flex_1()
+                .child(Input::new(&input_state).appearance(false).disabled(!enabled))
+                .into_any_element();
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().w(px(210.0)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(label_fg)).child(tr(m::TaskSettingsWindow_Extensions)))
+                .child(div().flex_1().flex().child(control))
+                .into_any_element()
+        }));
+
+        let hint_row = Row::hint(tr(m::TaskSettingsWindow_SeparateExtensionsWithCommasForExamplePngJpgJpeg));
+
+        let editor_add = editor.clone();
+        let editor_upd = editor.clone();
+        let editor_rem = editor.clone();
+        let buttons_row = Row::Custom(Rc::new(move |_, cx| {
+            let enabled = t.overrides("UseDefaultUploadSettings", cx);
+            let p = Theme::get(cx).palette.clone();
+            let editor_add = editor_add.clone();
+            let editor_upd = editor_upd.clone();
+            let editor_rem = editor_rem.clone();
+
+            div()
+                .flex()
+                .gap(px(8.0))
+                .child(compact_button("filter-add", tr(m::TaskSettingsWindow_Add), enabled, &p, move |_, cx| {
+                    let Some((service, extensions)) = read_editor_filter_inputs(&editor_add, cx) else { return };
+                    let filter = build_uploader_filter(service, &extensions);
+                    let mut added_idx = 0;
+                    t.update(cx, |task, defaults| {
+                        added_idx = add_uploader_filter(task, defaults, filter);
+                    });
+                    editor_add.update(cx, |ed, cx| {
+                        ed.selected_row = Some(added_idx);
+                        cx.notify();
+                    });
+                    crate::main_window::refresh(cx);
+                    cx.refresh_windows();
+                }))
+                .child(compact_button("filter-update", tr(m::TaskSettingsWindow_Update), enabled, &p, move |_, cx| {
+                    let Some(selected) = editor_upd.read(cx).selected_row else { return };
+                    let Some((service, extensions)) = read_editor_filter_inputs(&editor_upd, cx) else { return };
+                    let filter = build_uploader_filter(service, &extensions);
+                    t.update(cx, |task, defaults| {
+                        update_uploader_filter(task, defaults, selected, filter);
+                    });
+                    crate::main_window::refresh(cx);
+                    cx.refresh_windows();
+                }))
+                .child(compact_button("filter-remove", tr(m::TaskSettingsWindow_Remove), enabled, &p, move |window, cx| {
+                    let Some(selected) = editor_rem.read(cx).selected_row else { return };
+                    let mut next_selection = None;
+                    t.update(cx, |task, defaults| {
+                        next_selection = remove_uploader_filter(task, defaults, selected);
+                    });
+                    let next_filter = next_selection.and_then(|i| t.shown(cx).upload().uploader_filters.get(i).cloned());
+                    let input_to_sync = editor_rem.update(cx, |ed, cx| {
+                        ed.selected_row = next_selection;
+                        if let Some(ref f) = next_filter {
+                            if let Some(svc_idx) = uploader_service_index(&ed.services, &f.uploader) {
+                                ed.selected_service_idx = svc_idx;
+                            }
+                            ed.extensions_text = f.get_extensions();
+                        }
+                        cx.notify();
+                        ed.extensions_input.clone()
+                    });
+                    if let (Some(f), Some(input)) = (next_filter, input_to_sync) {
+                        input.update(cx, |s, cx| s.set_value(f.get_extensions(), window, cx));
+                    }
+                    crate::main_window::refresh(cx);
+                    cx.refresh_windows();
+                }))
+                .into_any_element()
+        }));
+
+        Page {
+            id: "upload-filters",
+            level: 0,
+            icon: i::FILTER,
+            title: s(m::TaskSettingsWindow_UploaderFilters),
+            cards: vec![Card::new(tr(m::TaskSettingsWindow_Filters), vec![list_row, uploader_row, extensions_row, hint_row, buttons_row])],
+        }
+    }
+
     fn advanced_page(&self) -> Page {
         let g = Some("UseDefaultAdvancedSettings");
         let mut cards: Vec<Card> = self.override_card(m::TaskSettingsWindow_OverrideAdvancedSettings, "UseDefaultAdvancedSettings").into_iter().collect();
@@ -676,7 +868,121 @@ fn build_file_naming_preview_parser(upload: &sharex_core::settings::TaskSettings
 }
 
 
-fn pages(t: Target, cx: &App) -> Vec<Page> {
+/// UI state for the Uploader filters page within a single task settings window.
+struct UploaderFiltersEditorState {
+    services: Vec<UploaderService>,
+    selected_row: Option<usize>,
+    selected_service_idx: usize,
+    extensions_text: String,
+    extensions_input: Option<Entity<InputState>>,
+    _extensions_sub: Option<Subscription>,
+}
+
+impl UploaderFiltersEditorState {
+    fn new() -> Self {
+        Self {
+            services: sorted_uploader_services(),
+            selected_row: None,
+            selected_service_idx: 0,
+            extensions_text: String::new(),
+            extensions_input: None,
+            _extensions_sub: None,
+        }
+    }
+}
+
+fn ensure_extensions_input(editor: &Entity<UploaderFiltersEditorState>, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+    if let Some(existing) = editor.read(cx).extensions_input.clone() {
+        return existing;
+    }
+    let initial = editor.read(cx).extensions_text.clone();
+    let input_state = cx.new(|cx| InputState::new(window, cx).default_value(initial));
+    let editor_weak = editor.downgrade();
+    let sub = cx.subscribe(&input_state, move |state, e: &InputEvent, cx| {
+        if matches!(e, InputEvent::Change) {
+            let val = state.read(cx).value().to_string();
+            let _ = editor_weak.update(cx, |ed, _| {
+                ed.extensions_text = val;
+            });
+        }
+    });
+    editor.update(cx, |ed, _| {
+        ed.extensions_input = Some(input_state.clone());
+        ed._extensions_sub = Some(sub);
+    });
+    input_state
+}
+
+fn read_editor_filter_inputs(editor: &Entity<UploaderFiltersEditorState>, cx: &App) -> Option<(UploaderService, String)> {
+    let ed = editor.read(cx);
+    let service = ed.services.get(ed.selected_service_idx).copied()?;
+    let extensions = ed
+        .extensions_input
+        .as_ref()
+        .map(|i| i.read(cx).value().to_string())
+        .unwrap_or_else(|| ed.extensions_text.clone());
+    Some((service, extensions))
+}
+
+/// Formats an [`UploaderFilter`] row label (`FilterTitle`).
+fn filter_title(filter: &UploaderFilter) -> String {
+    format!("{} \u{2014} {}", filter.uploader, filter.get_extensions())
+}
+
+/// All generic uploader services sorted by localized `service_name()`.
+fn sorted_uploader_services() -> Vec<UploaderService> {
+    let mut services = UploaderService::all();
+    services.sort_by_key(|s| s.service_name());
+    services
+}
+
+/// Finds a service index matching `identifier` case-insensitively (`ServiceIdentifier`).
+fn uploader_service_index(services: &[UploaderService], identifier: &str) -> Option<usize> {
+    services.iter().position(|s| s.identifier().eq_ignore_ascii_case(identifier))
+}
+
+fn build_uploader_filter(service: UploaderService, extensions: &str) -> UploaderFilter {
+    let mut filter = UploaderFilter {
+        uploader: service.identifier().to_string(),
+        ..Default::default()
+    };
+    filter.set_extensions(extensions);
+    filter
+}
+
+fn add_uploader_filter(task: &mut TaskSettings, defaults: &TaskSettings, filter: UploaderFilter) -> usize {
+    task.ensure_section("UploadSettings", defaults);
+    let filters = &mut task.upload_settings.get_or_insert_with(Default::default).uploader_filters;
+    filters.push(filter);
+    filters.len() - 1
+}
+
+fn update_uploader_filter(task: &mut TaskSettings, defaults: &TaskSettings, index: usize, filter: UploaderFilter) -> bool {
+    task.ensure_section("UploadSettings", defaults);
+    let filters = &mut task.upload_settings.get_or_insert_with(Default::default).uploader_filters;
+    if let Some(slot) = filters.get_mut(index) {
+        *slot = filter;
+        true
+    } else {
+        false
+    }
+}
+
+fn remove_uploader_filter(task: &mut TaskSettings, defaults: &TaskSettings, index: usize) -> Option<usize> {
+    task.ensure_section("UploadSettings", defaults);
+    let filters = &mut task.upload_settings.get_or_insert_with(Default::default).uploader_filters;
+    if index >= filters.len() {
+        return None;
+    }
+    filters.remove(index);
+    if filters.is_empty() {
+        None
+    } else {
+        Some(index.min(filters.len() - 1))
+    }
+}
+
+fn pages(t: Target, filters_editor: &Entity<UploaderFiltersEditorState>, cx: &App) -> Vec<Page> {
     let p = Pages { t };
     let child = |mut page: Page| {
         page.level = 1;
@@ -696,6 +1002,7 @@ fn pages(t: Target, cx: &App) -> Vec<Page> {
     pages.push(p.upload_page(cx));
     pages.push(child(p.file_naming_page()));
     pages.push(child(p.clipboard_page()));
+    pages.push(child(p.uploader_filters_page(filters_editor)));
     pages.push(p.advanced_page());
     for page in &mut pages {
         for card in &mut page.cards {
@@ -715,7 +1022,8 @@ fn open(t: Target, cx: &mut App) {
             tr(m::TaskSettingsWindow_ShareXTaskSettingsFor0).replace("{0}", &name)
         }
     };
-    match sharex_ui::settings::open_settings_window(&title, move |cx| pages(t, cx), |cx| crate::main_window::refresh(cx), cx) {
+    let filters_editor = cx.new(|_| UploaderFiltersEditorState::new());
+    match sharex_ui::settings::open_settings_window(&title, move |cx| pages(t, &filters_editor, cx), |cx| crate::main_window::refresh(cx), cx) {
         Ok(handle) => {
             let _ = handle.update(cx, |view, window, cx| {
                 view.section_title_top = 1.0;
@@ -773,5 +1081,75 @@ mod tests {
         assert_eq!(p_on.process_name.as_deref(), Some("ShareX"));
         assert!(p_on.window_text.is_some());
         assert_eq!(p_on.parse_at("%pn_%y-%mo-%d_%h-%mi", instant), "ShareX_2026-07-15_21-00");
+    }
+
+    #[test]
+    fn filter_title_formats_uploader_and_extensions() {
+        let filter = UploaderFilter::new("Imgur", ["png", "jpg"]);
+        assert_eq!(filter_title(&filter), "Imgur \u{2014} png, jpg");
+
+        let empty = UploaderFilter::new("Dropbox", Vec::<String>::new());
+        assert_eq!(filter_title(&empty), "Dropbox \u{2014} ");
+    }
+
+    #[test]
+    fn sorted_uploader_services_matches_service_name_order_and_lookup() {
+        let services = sorted_uploader_services();
+        assert!(!services.is_empty());
+        assert!(services.windows(2).all(|w| w[0].service_name() <= w[1].service_name()));
+        assert!(!services.iter().any(|s| s.identifier() == "FileUploader"));
+
+        let idx = uploader_service_index(&services, "imgur").expect("Imgur should exist");
+        assert_eq!(services[idx].identifier(), "Imgur");
+        assert_eq!(uploader_service_index(&services, "AMAZONS3").map(|i| services[i].identifier()), Some("AmazonS3"));
+        assert_eq!(uploader_service_index(&services, "NonExistentService"), None);
+    }
+
+    #[test]
+    fn add_update_and_remove_uploader_filters_on_task_settings() {
+        let mut defaults = TaskSettings::default();
+        defaults.upload_settings.as_mut().unwrap().uploader_filters.push(UploaderFilter::new("Dropbox", ["bin"]));
+        let mut task = TaskSettings::for_job(HotkeyType::RectangleRegion);
+        assert!(task.upload_settings.is_none());
+
+        let imgur = build_uploader_filter(UploaderService::Image("Imgur"), " png , jpg , ");
+        let idx0 = add_uploader_filter(&mut task, &defaults, imgur);
+        assert_eq!(idx0, 1);
+
+        let gist = build_uploader_filter(UploaderService::Text("Gist"), "txt, md");
+        let idx1 = add_uploader_filter(&mut task, &defaults, gist);
+        assert_eq!(idx1, 2);
+
+        let filters = &task.upload_settings.as_ref().unwrap().uploader_filters;
+        assert_eq!(filters.len(), 3);
+        assert_eq!(filters[0].uploader, "Dropbox");
+        assert_eq!(filters[1].uploader, "Imgur");
+        assert_eq!(filters[1].extensions, vec!["png", "jpg"]);
+        assert_eq!(filters[2].uploader, "Gist");
+        assert_eq!(filters[2].extensions, vec!["txt", "md"]);
+
+        let s3 = build_uploader_filter(UploaderService::File("AmazonS3"), "zip, tar.gz");
+        assert!(update_uploader_filter(&mut task, &defaults, 2, s3.clone()));
+        assert!(!update_uploader_filter(&mut task, &defaults, 5, s3));
+        assert_eq!(task.upload_settings.as_ref().unwrap().uploader_filters[2].uploader, "AmazonS3");
+        assert_eq!(task.upload_settings.as_ref().unwrap().uploader_filters[2].extensions, vec!["zip", "tar.gz"]);
+
+        // Out-of-bounds remove leaves list unchanged and returns None.
+        assert_eq!(remove_uploader_filter(&mut task, &defaults, 9), None);
+        assert_eq!(task.upload_settings.as_ref().unwrap().uploader_filters.len(), 3);
+
+        // Removing index 0 selects the next item at index 0.
+        assert_eq!(remove_uploader_filter(&mut task, &defaults, 0), Some(0));
+        assert_eq!(task.upload_settings.as_ref().unwrap().uploader_filters.len(), 2);
+        assert_eq!(task.upload_settings.as_ref().unwrap().uploader_filters[0].uploader, "Imgur");
+
+        // Removing the last item clamps selection to the new last index.
+        assert_eq!(remove_uploader_filter(&mut task, &defaults, 1), Some(0));
+        assert_eq!(task.upload_settings.as_ref().unwrap().uploader_filters.len(), 1);
+        assert_eq!(task.upload_settings.as_ref().unwrap().uploader_filters[0].uploader, "Imgur");
+
+        // Removing the final remaining item clears selection.
+        assert_eq!(remove_uploader_filter(&mut task, &defaults, 0), None);
+        assert!(task.upload_settings.as_ref().unwrap().uploader_filters.is_empty());
     }
 }
