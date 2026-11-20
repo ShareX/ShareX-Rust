@@ -111,14 +111,11 @@ pub fn week_of_year(date: chrono::NaiveDate) -> u32 {
 /// it, which is .NET's `TimeZoneInfo` serialization. The id (`"Asia/Tokyo"`, written as a Windows id such as
 /// `"W. Europe Standard Time"` by ShareX on Windows) names the zone for this port: it is resolved to an IANA
 /// zone, Windows ids through the CLDR map, and an id neither knows uses the base offset ShareX stored with
-/// it. That matches the C# app only when the stored object has no daylight rules; with rules, C# applies them and
-/// this port does not. `TimeZoneInfo.Utc` is the default.
+/// it. `TimeZoneInfo.Utc` is the default.
 ///
 /// An object that was read is written back unchanged, so ShareX's own files keep their exact value. A zone
-/// this port resolves itself is written as the same seven-key object with the standard offset and no rule
-/// arrays: .NET takes `BaseUtcOffset` and `AdjustmentRules` from the object as written and does not look the
-/// id up, so that is exact for a zone without daylight time, and one hour off in summer for one with it
-/// (TODO #140 writes the rules; until then it is warned about, not written silently).
+/// this port resolves itself is written as the same seven-key object with `BaseUtcOffset` and
+/// `AdjustmentRules` built from the resolved zone so .NET reproduces its daylight transitions.
 #[derive(Clone, Debug, Eq)]
 pub struct TimeZone {
     id: String,
@@ -215,52 +212,507 @@ fn windows_zone(id: &str) -> Option<chrono_tz::Tz> {
         .and_then(|(_, iana)| iana.parse().ok())
 }
 
-/// `.NET TimeZoneInfo.BaseUtcOffset`: the zone's standard offset. Daylight time only adds to the standard
-/// offset, so the smaller of the January and July offsets is the base one.
-fn base_utc_offset(zone: Resolved) -> chrono::FixedOffset {
-    let (jan, jul) = mid_year_offsets(zone);
-    if jan.local_minus_utc() <= jul.local_minus_utc() {
-        jan
+/// Years scanned when building `.NET` `TimeZoneInfo.AdjustmentRule` entries from `chrono-tz`.
+/// Starts at 2026 so zones that abolished DST earlier serialize cleanly with no rules, and runs
+/// through 2099 (the full transition span embedded in `chrono-tz`).
+const RULES_START_YEAR: i32 = 2026;
+const RULES_END_YEAR: i32 = 2099;
+/// Coarse probe step when scanning for offset transitions (3 days; the shortest gap between any
+/// two IANA transitions in 2026..=2099 is ~7 days).
+const PROBE_STEP_SECS: i64 = 3 * 86_400;
+
+/// `.NET` `TimeZoneInfo.AdjustmentRule` serialized with ShareX's Newtonsoft settings
+/// (`StringEnumConverter`, unspecified `DateTime` so `DateTimeZoneHandling.Local` on load does not
+/// shift wall times by the host's local offset).
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct AdjustmentRule {
+    date_start: String,
+    date_end: String,
+    daylight_delta: String,
+    daylight_transition_start: TransitionTime,
+    daylight_transition_end: TransitionTime,
+    base_utc_offset_delta: String,
+    no_daylight_transitions: bool,
+}
+
+/// `.NET` `TimeZoneInfo.TransitionTime`.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct TransitionTime {
+    time_of_day: String,
+    month: u32,
+    week: u32,
+    day: u32,
+    day_of_week: &'static str,
+    is_fixed_date_rule: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TzTransition {
+    before: i32,
+    after: i32,
+    local_before: chrono::NaiveDateTime,
+}
+
+fn dotnet_day_of_week(w: chrono::Weekday) -> &'static str {
+    match w {
+        chrono::Weekday::Sun => "Sunday",
+        chrono::Weekday::Mon => "Monday",
+        chrono::Weekday::Tue => "Tuesday",
+        chrono::Weekday::Wed => "Wednesday",
+        chrono::Weekday::Thu => "Thursday",
+        chrono::Weekday::Fri => "Friday",
+        chrono::Weekday::Sat => "Saturday",
+    }
+}
+
+fn format_date_midnight(d: chrono::NaiveDate) -> String {
+    format!("{:04}-{:02}-{:02}T00:00:00", d.year(), d.month(), d.day())
+}
+
+fn format_time_of_day(t: chrono::NaiveTime) -> String {
+    format!(
+        "0001-01-01T{:02}:{:02}:{:02}",
+        t.hour(),
+        t.minute(),
+        t.second()
+    )
+}
+
+fn fixed_transition(dt: chrono::NaiveDateTime) -> TransitionTime {
+    TransitionTime {
+        time_of_day: format_time_of_day(dt.time()),
+        month: dt.month(),
+        week: 1,
+        day: dt.day(),
+        day_of_week: "Sunday",
+        is_fixed_date_rule: true,
+    }
+}
+
+fn fixed_transition_date(month: u32, day: u32) -> TransitionTime {
+    TransitionTime {
+        time_of_day: "0001-01-01T00:00:00".into(),
+        month,
+        week: 1,
+        day,
+        day_of_week: "Sunday",
+        is_fixed_date_rule: true,
+    }
+}
+
+fn floating_transition(
+    month: u32,
+    week: u32,
+    day_of_week: chrono::Weekday,
+    time: chrono::NaiveTime,
+) -> TransitionTime {
+    TransitionTime {
+        time_of_day: format_time_of_day(time),
+        month,
+        week,
+        day: 1,
+        day_of_week: dotnet_day_of_week(day_of_week),
+        is_fixed_date_rule: false,
+    }
+}
+
+fn no_transition() -> TransitionTime {
+    TransitionTime {
+        time_of_day: "0001-01-01T00:00:00".into(),
+        month: 0,
+        week: 0,
+        day: 0,
+        day_of_week: "Sunday",
+        is_fixed_date_rule: false,
+    }
+}
+
+fn utc_offset_secs(tz: chrono_tz::Tz, utc_ts: i64) -> i32 {
+    use chrono::TimeZone as _;
+    let dt = chrono::DateTime::from_timestamp(utc_ts, 0)
+        .expect("timestamp in range")
+        .naive_utc();
+    tz.offset_from_utc_datetime(&dt).fix().local_minus_utc()
+}
+
+/// Finds every UTC offset transition of `tz` whose pre-transition local wall date falls in
+/// `RULES_START_YEAR..=RULES_END_YEAR`.
+fn discover_transitions(tz: chrono_tz::Tz) -> Vec<TzTransition> {
+    if tz == chrono_tz::Tz::UTC {
+        return Vec::new();
+    }
+    let start_ts = chrono::NaiveDate::from_ymd_opt(RULES_START_YEAR - 1, 12, 30)
+        .unwrap()
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp();
+    let end_ts = chrono::NaiveDate::from_ymd_opt(RULES_END_YEAR + 1, 1, 3)
+        .unwrap()
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp();
+
+    let mut out = Vec::new();
+    let mut t = start_ts;
+    let mut off_t = utc_offset_secs(tz, t);
+    while t < end_ts {
+        let next_t = (t + PROBE_STEP_SECS).min(end_ts);
+        let off_next = utc_offset_secs(tz, next_t);
+        if off_next != off_t {
+            let mut lo = t;
+            let mut hi = next_t;
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if utc_offset_secs(tz, mid) == off_t {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let after = utc_offset_secs(tz, hi);
+            let local_before = chrono::DateTime::from_timestamp(hi + off_t as i64, 0)
+                .expect("timestamp in range")
+                .naive_utc();
+            if (RULES_START_YEAR..=RULES_END_YEAR).contains(&local_before.year()) {
+                out.push(TzTransition {
+                    before: off_t,
+                    after,
+                    local_before,
+                });
+            }
+            t = hi;
+            off_t = after;
+        } else {
+            t = next_t;
+            off_t = off_next;
+        }
+    }
+    out
+}
+
+/// Checks whether every transition datetime in `dts` fits a single fixed-date or floating-date
+/// `.NET` `TransitionTime` rule.
+fn fit_transition_pattern(dts: &[chrono::NaiveDateTime]) -> Option<TransitionTime> {
+    let first = *dts.first()?;
+    if dts
+        .iter()
+        .all(|d| d.month() == first.month() && d.day() == first.day() && d.time() == first.time())
+    {
+        return Some(fixed_transition(first));
+    }
+    if dts.iter().all(|d| {
+        d.month() == first.month() && d.weekday() == first.weekday() && d.time() == first.time()
+    }) {
+        let is_last = |d: chrono::NaiveDate| (d + chrono::Duration::days(7)).month() != d.month();
+        if dts.iter().all(|d| is_last(d.date())) {
+            return Some(floating_transition(
+                first.month(),
+                5,
+                first.weekday(),
+                first.time(),
+            ));
+        }
+        let nth = (first.day() - 1) / 7 + 1;
+        if nth <= 4 && dts.iter().all(|d| (d.day() - 1) / 7 + 1 == nth) {
+            return Some(floating_transition(
+                first.month(),
+                nth,
+                first.weekday(),
+                first.time(),
+            ));
+        }
+    }
+    None
+}
+
+/// Collapses all transitions in `RULES_START_YEAR..=RULES_END_YEAR` into a single repeating
+/// `0001-01-01..9999-12-31` rule when every year follows the same two-transition pattern.
+fn try_single_repeating_rule(
+    by_year: &[Vec<TzTransition>],
+    base_secs: i32,
+) -> Option<AdjustmentRule> {
+    let mut delta_secs = None;
+    let mut starts = Vec::with_capacity(by_year.len());
+    let mut ends = Vec::with_capacity(by_year.len());
+
+    for trs in by_year {
+        if trs.len() != 2 {
+            return None;
+        }
+        let (start, end) = if trs[0].after > trs[0].before {
+            (trs[0], trs[1])
+        } else {
+            (trs[1], trs[0])
+        };
+        if start.before != base_secs || end.after != base_secs || start.after != end.before {
+            return None;
+        }
+        let delta = start.after - base_secs;
+        if delta <= 0 {
+            return None;
+        }
+        if let Some(expected) = delta_secs {
+            if delta != expected {
+                return None;
+            }
+        } else {
+            delta_secs = Some(delta);
+        }
+        starts.push(start.local_before);
+        ends.push(end.local_before);
+    }
+
+    let delta = delta_secs?;
+    let start_pattern = fit_transition_pattern(&starts)?;
+    let end_pattern = fit_transition_pattern(&ends)?;
+    Some(AdjustmentRule {
+        date_start: "0001-01-01T00:00:00".into(),
+        date_end: "9999-12-31T00:00:00".into(),
+        daylight_delta: format_time_span_secs(delta),
+        daylight_transition_start: start_pattern,
+        daylight_transition_end: end_pattern,
+        base_utc_offset_delta: "00:00:00".into(),
+        no_daylight_transitions: false,
+    })
+}
+
+/// Builds per-year (and sub-year when a year has >2 transitions, e.g. Ramadan pauses) fixed-date
+/// `.NET` adjustment rules covering `RULES_START_YEAR..=RULES_END_YEAR`.
+fn build_per_year_rules(
+    tz: chrono_tz::Tz,
+    by_year: &[Vec<TzTransition>],
+    base_secs: i32,
+) -> Vec<AdjustmentRule> {
+    let mut rules = Vec::new();
+    for (idx, trs) in by_year.iter().enumerate() {
+        let year = RULES_START_YEAR + idx as i32;
+        let jan1 = chrono::NaiveDate::from_ymd_opt(year, 1, 1).unwrap();
+        let dec31 = chrono::NaiveDate::from_ymd_opt(year, 12, 31).unwrap();
+
+        if trs.is_empty() {
+            let mid_ts = chrono::NaiveDate::from_ymd_opt(year, 7, 1)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap()
+                .and_utc()
+                .timestamp();
+            let off = utc_offset_secs(tz, mid_ts);
+            if off != base_secs {
+                rules.push(AdjustmentRule {
+                    date_start: format_date_midnight(jan1),
+                    date_end: format_date_midnight(dec31),
+                    daylight_delta: "00:00:00".into(),
+                    daylight_transition_start: no_transition(),
+                    daylight_transition_end: no_transition(),
+                    base_utc_offset_delta: format_time_span_secs(off - base_secs),
+                    no_daylight_transitions: true,
+                });
+            }
+            continue;
+        }
+
+        let chunks: Vec<&[TzTransition]> = trs.chunks(2).collect();
+        let mut seg_start = jan1;
+        for (c_idx, chunk) in chunks.iter().enumerate() {
+            let seg_end = if c_idx + 1 == chunks.len() {
+                dec31
+            } else {
+                let last_d = chunk.last().unwrap().local_before.date();
+                let next_d = chunks[c_idx + 1][0].local_before.date();
+                let gap = (next_d - last_d).num_days();
+                (last_d + chrono::Duration::days(gap / 2))
+                    .min(next_d - chrono::Duration::days(1))
+                    .max(last_d)
+            };
+
+            match *chunk {
+                [t0, t1] => {
+                    let (start, end) = if t0.after > t0.before {
+                        (t0, t1)
+                    } else {
+                        (t1, t0)
+                    };
+                    let low = start.before.min(end.after);
+                    let delta = start.after - low;
+                    rules.push(AdjustmentRule {
+                        date_start: format_date_midnight(seg_start),
+                        date_end: format_date_midnight(seg_end),
+                        daylight_delta: format_time_span_secs(delta),
+                        daylight_transition_start: fixed_transition(start.local_before),
+                        daylight_transition_end: fixed_transition(end.local_before),
+                        base_utc_offset_delta: format_time_span_secs(low - base_secs),
+                        no_daylight_transitions: false,
+                    });
+                }
+                [t0] => {
+                    push_single_transition_rules(
+                        &mut rules, year, seg_start, seg_end, *t0, base_secs,
+                    );
+                }
+                _ => unreachable!("chunks(2) yields 1 or 2 elements"),
+            }
+
+            if seg_end < dec31 {
+                seg_start = seg_end + chrono::Duration::days(1);
+            }
+        }
+    }
+    rules
+}
+
+fn push_constant_rule(
+    rules: &mut Vec<AdjustmentRule>,
+    date_start: chrono::NaiveDate,
+    date_end: chrono::NaiveDate,
+    offset_secs: i32,
+    base_secs: i32,
+) {
+    if offset_secs == base_secs {
+        return;
+    }
+    rules.push(AdjustmentRule {
+        date_start: format_date_midnight(date_start),
+        date_end: format_date_midnight(date_end),
+        daylight_delta: "00:00:00".into(),
+        daylight_transition_start: no_transition(),
+        daylight_transition_end: no_transition(),
+        base_utc_offset_delta: format_time_span_secs(offset_secs - base_secs),
+        no_daylight_transitions: true,
+    });
+}
+
+/// Emits 1 (or 2 if `[seg_start, seg_end]` spans the full calendar year) adjustment rule(s)
+/// representing a single transition `t0` within `[seg_start, seg_end]`.
+fn push_single_transition_rules(
+    rules: &mut Vec<AdjustmentRule>,
+    year: i32,
+    seg_start: chrono::NaiveDate,
+    seg_end: chrono::NaiveDate,
+    t0: TzTransition,
+    base_secs: i32,
+) {
+    let jan3 = chrono::NaiveDate::from_ymd_opt(year, 1, 3).unwrap();
+    let dec29 = chrono::NaiveDate::from_ymd_opt(year, 12, 29).unwrap();
+
+    // If the single transition spans nearly the whole calendar year (e.g. a future 1-transition
+    // DST abolition year), split off a constant half-year so the dummy paired transition sits
+    // strictly outside the active segment.
+    if seg_start <= jan3 && seg_end >= dec29 {
+        let mid = chrono::NaiveDate::from_ymd_opt(year, 6, 30).unwrap();
+        if t0.local_before.date() <= mid {
+            push_single_transition_rules(rules, year, seg_start, mid, t0, base_secs);
+            push_constant_rule(
+                rules,
+                mid + chrono::Duration::days(1),
+                seg_end,
+                t0.after,
+                base_secs,
+            );
+        } else {
+            push_constant_rule(rules, seg_start, mid, t0.before, base_secs);
+            push_single_transition_rules(
+                rules,
+                year,
+                mid + chrono::Duration::days(1),
+                seg_end,
+                t0,
+                base_secs,
+            );
+        }
+        return;
+    }
+
+    let (low, delta) = if t0.after > t0.before {
+        (t0.before, t0.after - t0.before)
     } else {
-        jul
-    }
-}
-
-/// Whether the zone's offset changes this year (the January and July offsets differ). Every daylight zone
-/// shifts between the two, so this is the offset change the written rules would have to reproduce.
-fn has_daylight_time(zone: Resolved) -> bool {
-    let (jan, jul) = mid_year_offsets(zone);
-    jan.local_minus_utc() != jul.local_minus_utc()
-}
-
-fn mid_year_offsets(zone: Resolved) -> (chrono::FixedOffset, chrono::FixedOffset) {
-    let zero = chrono::FixedOffset::east_opt(0).unwrap();
-    let mid = |tz: chrono_tz::Tz, month: u32| {
-        chrono::NaiveDate::from_ymd_opt(2026, month, 15)
-            .and_then(|d| d.and_hms_opt(12, 0, 0))
-            .and_then(|t| t.and_local_timezone(tz).single())
-            .map(|d| d.offset().fix())
+        (t0.after, t0.before - t0.after)
     };
-    match zone {
-        Resolved::Fixed(offset) => (offset, offset),
-        Resolved::Iana(tz) => (mid(tz, 1).unwrap_or(zero), mid(tz, 7).unwrap_or(zero)),
+    let (start_tr, end_tr) = if t0.after > t0.before {
+        let dummy_end = if seg_end < dec29 {
+            fixed_transition_date(12, 31)
+        } else {
+            fixed_transition_date(1, 2)
+        };
+        (fixed_transition(t0.local_before), dummy_end)
+    } else {
+        let dummy_start = if seg_start > jan3 {
+            fixed_transition_date(1, 1)
+        } else {
+            fixed_transition_date(12, 30)
+        };
+        (dummy_start, fixed_transition(t0.local_before))
+    };
+    rules.push(AdjustmentRule {
+        date_start: format_date_midnight(seg_start),
+        date_end: format_date_midnight(seg_end),
+        daylight_delta: format_time_span_secs(delta),
+        daylight_transition_start: start_tr,
+        daylight_transition_end: end_tr,
+        base_utc_offset_delta: format_time_span_secs(low - base_secs),
+        no_daylight_transitions: false,
+    });
+}
+
+/// Computes `.NET`'s `BaseUtcOffset` and `AdjustmentRules` for a resolved zone.
+fn zone_base_and_rules(zone: Resolved) -> (chrono::FixedOffset, Option<Vec<AdjustmentRule>>) {
+    let tz = match zone {
+        Resolved::Fixed(offset) => return (offset, None),
+        Resolved::Iana(tz) => tz,
+    };
+    let transitions = discover_transitions(tz);
+    if transitions.is_empty() {
+        let mid_ts = chrono::NaiveDate::from_ymd_opt(RULES_START_YEAR, 7, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp();
+        let off = chrono::FixedOffset::east_opt(utc_offset_secs(tz, mid_ts))
+            .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).unwrap());
+        return (off, None);
     }
+
+    let base_secs = transitions
+        .iter()
+        .flat_map(|t| [t.before, t.after])
+        .min()
+        .unwrap();
+    let base = chrono::FixedOffset::east_opt(base_secs)
+        .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).unwrap());
+
+    let num_years = (RULES_END_YEAR - RULES_START_YEAR + 1) as usize;
+    let mut by_year = vec![Vec::new(); num_years];
+    for tr in transitions {
+        let idx = (tr.local_before.year() - RULES_START_YEAR) as usize;
+        by_year[idx].push(tr);
+    }
+
+    let rules = if let Some(single) = try_single_repeating_rule(&by_year, base_secs) {
+        vec![single]
+    } else {
+        build_per_year_rules(tz, &by_year, base_secs)
+    };
+    (base, Some(rules))
 }
 
 /// `.NET TimeSpan.ToString()`: `09:00:00`, `-12:00:00`.
-fn format_time_span(offset: &chrono::FixedOffset) -> String {
-    let secs = offset.local_minus_utc().unsigned_abs();
+fn format_time_span_secs(total_secs: i32) -> String {
+    let secs = total_secs.unsigned_abs();
     format!(
         "{}{:02}:{:02}:{:02}",
-        if offset.local_minus_utc() < 0 {
-            "-"
-        } else {
-            ""
-        },
+        if total_secs < 0 { "-" } else { "" },
         secs / 3600,
         (secs % 3600) / 60,
         secs % 60
     )
+}
+
+fn format_time_span(offset: &chrono::FixedOffset) -> String {
+    format_time_span_secs(offset.local_minus_utc())
 }
 
 /// The offsets .NET's `TimeSpan` spelling writes: `[-]hh:mm:ss[.fffffff]`.
@@ -282,31 +734,18 @@ impl Serialize for TimeZone {
         if let Some(raw) = &self.raw {
             return raw.serialize(serializer);
         }
-        // Otherwise the same seven-key TimeZoneInfo shape the C# app reads: every key must be present, and
-        // .NET takes BaseUtcOffset and AdjustmentRules from it as written, it does not look the id up. So a
-        // zone without daylight time is exact, and one with it is missing its rules.
-        // TODO #140: write AdjustmentRules, so a daylight zone is right for the C# app in summer too.
-        if has_daylight_time(self.zone) {
-            static WARNED: std::sync::atomic::AtomicBool =
-                std::sync::atomic::AtomicBool::new(false);
-            if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                log::warn!(
-                    "CustomTimeZone {} has daylight time; written without AdjustmentRules, which the C# app reads as a fixed offset (issue #140)",
-                    self.id
-                );
-            }
-        }
+        // Otherwise write the seven-key TimeZoneInfo shape .NET reads: .NET takes BaseUtcOffset and
+        // AdjustmentRules from the serialized object as written and does not look the id up.
+        let (base_offset, rules) = zone_base_and_rules(self.zone);
+        let supports_dst = rules.is_some();
         let mut s = serializer.serialize_struct("TimeZone", 7)?;
         s.serialize_field("Id", &self.id)?;
         s.serialize_field("DisplayName", &Option::<&str>::None)?;
         s.serialize_field("StandardName", &Option::<&str>::None)?;
         s.serialize_field("DaylightName", &Option::<&str>::None)?;
-        s.serialize_field(
-            "BaseUtcOffset",
-            &format_time_span(&base_utc_offset(self.zone)),
-        )?;
-        s.serialize_field("AdjustmentRules", &Option::<&str>::None)?;
-        s.serialize_field("SupportsDaylightSavingTime", &false)?;
+        s.serialize_field("BaseUtcOffset", &format_time_span(&base_offset))?;
+        s.serialize_field("AdjustmentRules", &rules)?;
+        s.serialize_field("SupportsDaylightSavingTime", &supports_dst)?;
         s.end()
     }
 }
@@ -880,12 +1319,36 @@ mod tests {
                 "BaseUtcOffset": "09:00:00", "AdjustmentRules": null, "SupportsDaylightSavingTime": false
             })
         );
-        // Berlin has daylight time, so until #140 writes the rules it is only partly right for the C# app;
-        // the id and the standard offset are still there.
+        // Berlin has daylight time, so it writes the repeating EU floating AdjustmentRule.
         let berlin = serde_json::to_value(TimeZone::parse("Europe/Berlin")).unwrap();
-        assert_eq!(berlin["Id"], "Europe/Berlin");
-        assert_eq!(berlin["BaseUtcOffset"], "01:00:00");
-        assert!(berlin["AdjustmentRules"].is_null());
+        assert_eq!(
+            berlin,
+            serde_json::json!({
+                "Id": "Europe/Berlin",
+                "DisplayName": null,
+                "StandardName": null,
+                "DaylightName": null,
+                "BaseUtcOffset": "01:00:00",
+                "AdjustmentRules": [{
+                    "DateStart": "0001-01-01T00:00:00",
+                    "DateEnd": "9999-12-31T00:00:00",
+                    "DaylightDelta": "01:00:00",
+                    "DaylightTransitionStart": {
+                        "TimeOfDay": "0001-01-01T02:00:00",
+                        "Month": 3, "Week": 5, "Day": 1, "DayOfWeek": "Sunday",
+                        "IsFixedDateRule": false
+                    },
+                    "DaylightTransitionEnd": {
+                        "TimeOfDay": "0001-01-01T03:00:00",
+                        "Month": 10, "Week": 5, "Day": 1, "DayOfWeek": "Sunday",
+                        "IsFixedDateRule": false
+                    },
+                    "BaseUtcOffsetDelta": "00:00:00",
+                    "NoDaylightTransitions": false
+                }],
+                "SupportsDaylightSavingTime": true
+            })
+        );
 
         // BaseUtcOffset is the standard offset, with the .NET TimeSpan spelling.
         let offset = |id: &str| {
@@ -898,10 +1361,131 @@ mod tests {
         assert_eq!(offset("Australia/Sydney"), "10:00:00"); // Standard, not the daylight 11:00.
         assert_eq!(offset("Etc/GMT+12"), "-12:00:00"); // POSIX sign: Etc/GMT+12 is UTC-12.
 
-        // A written zone reads back identically.
-        let tokyo = TimeZone::parse("Asia/Tokyo");
-        let back: TimeZone = serde_json::from_str(&serde_json::to_string(&tokyo).unwrap()).unwrap();
-        assert_eq!(back, tokyo);
+        // A written zone reads back identically (both fixed and DST zones).
+        for id in [
+            "Asia/Tokyo",
+            "Europe/Berlin",
+            "Australia/Sydney",
+            "Africa/Casablanca",
+        ] {
+            let tz = TimeZone::parse(id);
+            let json = serde_json::to_string(&tz).unwrap();
+            let back: TimeZone = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, tz, "round-trip failed for {id}");
+        }
+    }
+
+    #[test]
+    fn time_zone_adjustment_rules_cover_all_zone_shapes() {
+        // Northern hemisphere (US): 2nd Sunday of March 02:00 -> 1st Sunday of November 02:00.
+        let ny = serde_json::to_value(TimeZone::parse("America/New_York")).unwrap();
+        assert_eq!(ny["BaseUtcOffset"], "-05:00:00");
+        assert_eq!(ny["SupportsDaylightSavingTime"], true);
+        let ny_rules = ny["AdjustmentRules"].as_array().unwrap();
+        assert_eq!(ny_rules.len(), 1);
+        assert_eq!(ny_rules[0]["DaylightDelta"], "01:00:00");
+        assert_eq!(ny_rules[0]["DaylightTransitionStart"]["Month"], 3);
+        assert_eq!(ny_rules[0]["DaylightTransitionStart"]["Week"], 2);
+        assert_eq!(
+            ny_rules[0]["DaylightTransitionStart"]["IsFixedDateRule"],
+            false
+        );
+        assert_eq!(ny_rules[0]["DaylightTransitionEnd"]["Month"], 11);
+        assert_eq!(ny_rules[0]["DaylightTransitionEnd"]["Week"], 1);
+
+        // Southern hemisphere + half-hour DST delta: Australia/Lord_Howe (+10:30, +00:30 DST).
+        let lh = serde_json::to_value(TimeZone::parse("Australia/Lord_Howe")).unwrap();
+        assert_eq!(lh["BaseUtcOffset"], "10:30:00");
+        assert_eq!(lh["SupportsDaylightSavingTime"], true);
+        let lh_rules = lh["AdjustmentRules"].as_array().unwrap();
+        assert_eq!(lh_rules.len(), 1);
+        assert_eq!(lh_rules[0]["DaylightDelta"], "00:30:00");
+        assert_eq!(lh_rules[0]["DaylightTransitionStart"]["Month"], 10);
+        assert_eq!(lh_rules[0]["DaylightTransitionEnd"]["Month"], 4);
+
+        // 2-hour DST delta: Antarctica/Troll (00:00 base, +02:00 DST).
+        let troll = serde_json::to_value(TimeZone::parse("Antarctica/Troll")).unwrap();
+        assert_eq!(troll["BaseUtcOffset"], "00:00:00");
+        assert_eq!(troll["AdjustmentRules"][0]["DaylightDelta"], "02:00:00");
+
+        // Negative-DST IANA zone normalized to positive DaylightDelta: Europe/Dublin.
+        let dublin = serde_json::to_value(TimeZone::parse("Europe/Dublin")).unwrap();
+        assert_eq!(dublin["BaseUtcOffset"], "00:00:00");
+        assert_eq!(dublin["SupportsDaylightSavingTime"], true);
+        assert_eq!(dublin["AdjustmentRules"].as_array().unwrap().len(), 1);
+        assert_eq!(dublin["AdjustmentRules"][0]["DaylightDelta"], "01:00:00");
+        assert_eq!(
+            dublin["AdjustmentRules"][0]["DaylightTransitionStart"]["Month"],
+            3
+        );
+        assert_eq!(
+            dublin["AdjustmentRules"][0]["DaylightTransitionEnd"]["Month"],
+            10
+        );
+
+        // Windows id resolved through CLDR gets full rules too while keeping its Windows id.
+        let win = serde_json::to_value(TimeZone::parse("W. Europe Standard Time")).unwrap();
+        assert_eq!(win["Id"], "W. Europe Standard Time");
+        assert_eq!(win["BaseUtcOffset"], "01:00:00");
+        assert_eq!(win["SupportsDaylightSavingTime"], true);
+        assert_eq!(win["AdjustmentRules"].as_array().unwrap().len(), 1);
+
+        // Irregular per-year zone (Israel: Friday before last Sunday of March) emits non-overlapping
+        // fixed-date rules covering 2026..=2099.
+        let jerusalem = serde_json::to_value(TimeZone::parse("Asia/Jerusalem")).unwrap();
+        assert_eq!(jerusalem["BaseUtcOffset"], "02:00:00");
+        assert_eq!(jerusalem["SupportsDaylightSavingTime"], true);
+        let j_rules = jerusalem["AdjustmentRules"].as_array().unwrap();
+        assert_eq!(
+            j_rules.len(),
+            (RULES_END_YEAR - RULES_START_YEAR + 1) as usize
+        );
+        assert_eq!(j_rules[0]["DateStart"], "2026-01-01T00:00:00");
+        assert_eq!(j_rules[0]["DateEnd"], "2026-12-31T00:00:00");
+        assert_eq!(
+            j_rules[0]["DaylightTransitionStart"]["IsFixedDateRule"],
+            true
+        );
+        assert_eq!(j_rules[0]["DaylightTransitionStart"]["Month"], 3);
+        assert_eq!(j_rules[0]["DaylightTransitionStart"]["Day"], 27);
+
+        // Ramadan pause zone with 3-transition years (Africa/Casablanca): every rule pair has
+        // strictly non-overlapping [DateStart, DateEnd] dates.
+        let casa = serde_json::to_value(TimeZone::parse("Africa/Casablanca")).unwrap();
+        assert_eq!(casa["BaseUtcOffset"], "00:00:00");
+        assert_eq!(casa["SupportsDaylightSavingTime"], true);
+        let c_rules = casa["AdjustmentRules"].as_array().unwrap();
+        assert!(c_rules.len() > (RULES_END_YEAR - RULES_START_YEAR + 1) as usize);
+        for pair in c_rules.windows(2) {
+            let prev_end = pair[0]["DateEnd"].as_str().unwrap();
+            let next_start = pair[1]["DateStart"].as_str().unwrap();
+            assert!(
+                prev_end < next_start,
+                "overlapping rules: {prev_end} vs {next_start}"
+            );
+        }
+
+        // Every IANA zone in chrono-tz serializes cleanly with non-overlapping rules and valid
+        // SupportsDaylightSavingTime flag.
+        for tz in chrono_tz::TZ_VARIANTS {
+            let v = serde_json::to_value(TimeZone::parse(tz.name())).unwrap();
+            let supports = v["SupportsDaylightSavingTime"].as_bool().unwrap();
+            match &v["AdjustmentRules"] {
+                serde_json::Value::Null => assert!(!supports, "{}", tz.name()),
+                serde_json::Value::Array(rules) => {
+                    assert!(supports && !rules.is_empty(), "{}", tz.name());
+                    for pair in rules.windows(2) {
+                        assert!(
+                            pair[0]["DateEnd"].as_str().unwrap()
+                                < pair[1]["DateStart"].as_str().unwrap(),
+                            "overlapping rules in {}",
+                            tz.name()
+                        );
+                    }
+                }
+                other => panic!("unexpected AdjustmentRules for {}: {other}", tz.name()),
+            }
+        }
     }
 
     #[test]
