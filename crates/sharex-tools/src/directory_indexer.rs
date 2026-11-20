@@ -38,20 +38,24 @@
 //!   dot-named files that legacy would list and lists attribute-hidden files that legacy would
 //!   skip, until a `sys/` helper exposes the attribute.
 //! - Name sorting. Legacy sorts with the process culture's `String.CompareTo`; the port follows
-//!   the invariant culture for ASCII names (case-insensitive, and when two names differ only in
-//!   case the lowercase one comes first) and compares other scripts by code point.
+//!   the invariant culture (the ICU root collation) for ASCII: whole names compare
+//!   case-insensitively, whitespace and punctuation sort before digits before letters (so `_a`
+//!   and `~x` sort before `1`), a name that is a pure case variant of another sorts its
+//!   lowercase first, and other scripts compare by code point.
 //! - Count grouping and the footer timestamps use the invariant culture's comma and the exact
 //!   `yyyy-MM-dd 'at' HH:mm:ss 'UTC'` shape, whatever the process locale is.
 //! - An entry that cannot be stat'ed while scanning (a broken symlink, a file deleted between
 //!   listing and stat) is skipped, where legacy surfaces .NET's error. A folder the process may
 //!   not read is still an empty node, like legacy's `catch (UnauthorizedAccessException)`.
-//! - XML control characters are written as numeric character references; .NET's `XmlWriter`
-//!   refuses them.
+//! - A symlinked folder that points back at a folder already being scanned is listed but not
+//!   descended into; legacy follows every symlink, so such a loop ends in a stack overflow.
+//! - XML control characters other than tab and newline are dropped: XML 1.0 does not allow them
+//!   at all, not even as character references, and .NET's `XmlWriter` refuses them.
 
 use std::cmp::Ordering;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -284,10 +288,14 @@ impl FolderInfo {
 /// `Indexer.GetFolderInfo`: scan `folder_path` at `level`, recursing while
 /// `max_depth_level == 0 || level < max_depth_level`. Deeper folders still appear as empty
 /// nodes; only their contents are not read.
+///
+/// `ancestors` holds the canonical paths of the folders currently being scanned, so a symlinked
+/// sub folder that points back at one of them can be recognised and not descended into.
 fn get_folder_info(
     folder_path: &str,
     settings: &IndexerSettings,
     level: i32,
+    ancestors: &mut Vec<PathBuf>,
 ) -> Result<FolderInfo> {
     let mut folder_info = FolderInfo::new(folder_path);
 
@@ -299,13 +307,24 @@ fn get_folder_info(
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                 return Ok(folder_info)
             }
-            // A folder that does not exist is legacy's DirectoryNotFoundException, which
-            // escapes Index and becomes the window's error.
             Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("Could not find a part of the path '{folder_path}'"))
+                let description = if error.kind() == io::ErrorKind::NotFound {
+                    // .NET's DirectoryNotFoundException, which is what escaping Index looks
+                    // like for a missing folder.
+                    format!("Could not find a part of the path '{folder_path}'")
+                } else {
+                    // The path is a file, the name is too long, ...: a scan failure, not a
+                    // missing folder, so do not claim one.
+                    format!("Could not scan the folder '{folder_path}'")
+                };
+                return Err(error).with_context(move || description);
             }
         };
+
+        // The canonical path lets a symlink below be recognised when it points back here.
+        let canonical =
+            fs::canonicalize(folder_path).unwrap_or_else(|_| PathBuf::from(folder_path));
+        ancestors.push(canonical);
 
         for entry in entries.flatten() {
             // .NET classifies a symlink by its target's attributes, so resolve with metadata
@@ -322,7 +341,19 @@ fn get_folder_info(
                     continue;
                 }
                 let sub_path = entry.path().to_string_lossy().into_owned();
-                let sub_folder_info = get_folder_info(&sub_path, settings, level + 1)?;
+                // Deliberate difference from legacy: a symlinked folder whose target is a
+                // folder already being scanned (an ancestor, this folder included) is listed
+                // but not descended into. Legacy follows every symlink, so such a loop ends
+                // in a stack overflow.
+                let is_symlink =
+                    matches!(entry.file_type(), Ok(file_type) if file_type.is_symlink());
+                if is_symlink
+                    && fs::canonicalize(&sub_path).is_ok_and(|target| ancestors.contains(&target))
+                {
+                    folder_info.folders.push(FolderInfo::new(&sub_path));
+                    continue;
+                }
+                let sub_folder_info = get_folder_info(&sub_path, settings, level + 1, ancestors)?;
                 folder_info.folders.push(sub_folder_info);
             } else if !settings.skip_files {
                 if settings.skip_hidden_files && is_hidden_name(&name) {
@@ -334,6 +365,7 @@ fn get_folder_info(
                 });
             }
         }
+        ancestors.pop();
 
         // Legacy sorts the files while enumerating them; folders are sorted in Update.
         folder_info
@@ -346,7 +378,8 @@ fn get_folder_info(
 
 /// `IndexerText.Index`: the whole tree as indented text, plus the footer when asked.
 fn index_text(folder_path: &str, settings: &IndexerSettings) -> Result<String> {
-    let mut folder_info = get_folder_info(folder_path, settings, 0)?;
+    let mut ancestors = Vec::new();
+    let mut folder_info = get_folder_info(folder_path, settings, 0, &mut ancestors)?;
     folder_info.update();
 
     let mut content: Vec<String> = Vec::new();
@@ -457,7 +490,8 @@ fn index_html(folder_path: &str, settings: &IndexerSettings) -> Result<String> {
     let full_path = full_path.trim_end_matches('\\');
     let pre_path_trim = full_path.rfind('\\').map_or(0, |index| index + 1);
 
-    let mut folder_info = get_folder_info(full_path, settings, 0)?;
+    let mut ancestors = Vec::new();
+    let mut folder_info = get_folder_info(full_path, settings, 0, &mut ancestors)?;
     folder_info.update();
 
     let mut content: Vec<String> = Vec::new();
@@ -599,7 +633,8 @@ fn get_css_style(settings: &IndexerSettings) -> Result<String> {
 /// `Indent = true`, which is the declaration line, two-space indentation and CRLF newlines that
 /// this formatter reproduces.
 fn index_xml(folder_path: &str, settings: &IndexerSettings) -> Result<String> {
-    let mut folder_info = get_folder_info(folder_path, settings, 0)?;
+    let mut ancestors = Vec::new();
+    let mut folder_info = get_folder_info(folder_path, settings, 0, &mut ancestors)?;
     folder_info.update();
 
     // XmlWriterSettings { Encoding = new UTF8Encoding(false), ConformanceLevel = Document,
@@ -607,6 +642,16 @@ fn index_xml(folder_path: &str, settings: &IndexerSettings) -> Result<String> {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>");
     xml_folder(&mut out, &folder_info, settings, 0);
     Ok(out)
+}
+
+/// One `XmlWriter.WriteElementString` call: the text inline, or a self-closed `<Name />` when
+/// the escaped content is empty, which is how XmlWriter renders an element with no content.
+fn write_xml_text_element(out: &mut String, indent: &str, tag: &str, text: &str) {
+    if text.is_empty() {
+        out.push_str(&format!("\r\n{indent}<{tag} />"));
+    } else {
+        out.push_str(&format!("\r\n{indent}<{tag}>{text}</{tag}>"));
+    }
 }
 
 /// `IndexerXml.IndexFolder`: one `Folder` element with its name and size (as attributes or as
@@ -644,15 +689,19 @@ fn xml_folder(out: &mut String, dir: &FolderInfo, settings: &IndexerSettings, de
         out.push('>');
     } else {
         out.push_str(&format!("\r\n{folder_indent}<Folder>"));
-        out.push_str(&format!(
-            "\r\n{container_indent}<Name>{}</Name>",
-            xml_escape_text(folder_name)
-        ));
+        write_xml_text_element(
+            out,
+            &container_indent,
+            "Name",
+            &xml_escape_text(folder_name),
+        );
         if settings.show_size_info && !dir.is_empty() {
-            out.push_str(&format!(
-                "\r\n{container_indent}<Size>{}</Size>",
-                xml_escape_text(&to_size_string(dir.size, settings.binary_units, 2))
-            ));
+            write_xml_text_element(
+                out,
+                &container_indent,
+                "Size",
+                &xml_escape_text(&to_size_string(dir.size, settings.binary_units, 2)),
+            );
         }
     }
 
@@ -678,15 +727,19 @@ fn xml_folder(out: &mut String, dir: &FolderInfo, settings: &IndexerSettings, de
                 out.push_str(&tag);
             } else {
                 out.push_str(&format!("\r\n{entry_indent}<File>"));
-                out.push_str(&format!(
-                    "\r\n{file_child_indent}<Name>{}</Name>",
-                    xml_escape_text(&file.name)
-                ));
+                write_xml_text_element(
+                    out,
+                    &file_child_indent,
+                    "Name",
+                    &xml_escape_text(&file.name),
+                );
                 if settings.show_size_info {
-                    out.push_str(&format!(
-                        "\r\n{file_child_indent}<Size>{}</Size>",
-                        xml_escape_text(&to_size_string(file.length, settings.binary_units, 2))
-                    ));
+                    write_xml_text_element(
+                        out,
+                        &file_child_indent,
+                        "Size",
+                        &xml_escape_text(&to_size_string(file.length, settings.binary_units, 2)),
+                    );
                 }
                 out.push_str(&format!("\r\n{entry_indent}</File>"));
             }
@@ -709,7 +762,8 @@ fn xml_folder(out: &mut String, dir: &FolderInfo, settings: &IndexerSettings, de
 /// and one member per line, reproduced here so the exact output (including the "simple" mode's
 /// duplicate-friendly property names) comes out byte for byte.
 fn index_json(folder_path: &str, settings: &IndexerSettings) -> Result<String> {
-    let mut folder_info = get_folder_info(folder_path, settings, 0)?;
+    let mut ancestors = Vec::new();
+    let mut folder_info = get_folder_info(folder_path, settings, 0, &mut ancestors)?;
     folder_info.update();
 
     let mut out = String::from("{");
@@ -955,29 +1009,32 @@ fn format_utc_timestamp(now: DateTime<Utc>) -> String {
     now.format("%Y-%m-%d at %H:%M:%S UTC").to_string()
 }
 
-/// `URLHelpers.HtmlEncode`: HttpUtility.HtmlEncode (which covers `&`, `<`, `>`, `"` and the
-/// non-breaking space) with every remaining char above 127 replaced by a numeric entity for
-/// its UTF-16 code unit, so a name like "é.txt" comes out as "&#233;.txt".
+/// `URLHelpers.HtmlEncode`: HttpUtility.HtmlEncode — which covers `&`, `<`, `>`, `"`, the
+/// apostrophe as `&#39;`, the 160..=255 range as numeric entities (`&#160;` for the
+/// non-breaking space, not the named `&nbsp;`) and a surrogate pair as one numeric entity for
+/// its real code point — then every char still above 127 becomes a numeric entity too. Over
+/// code points that is one rule: the five special characters, and `&#{code};` for anything
+/// above 127.
 fn html_encode(text: &str) -> String {
     let mut result = String::with_capacity(text.len() + text.len() / 8);
-    for unit in text.encode_utf16() {
-        match unit {
-            0x26 => result.push_str("&amp;"),  // '&'
-            0x3C => result.push_str("&lt;"),   // '<'
-            0x3E => result.push_str("&gt;"),   // '>'
-            0x22 => result.push_str("&quot;"), // '"'
-            0xA0 => result.push_str("&nbsp;"),
-            0x80..=0xFFFF => result.push_str(&format!("&#{};", unit)),
-            _ => result.push(unit as u8 as char),
+    for c in text.chars() {
+        match c {
+            '&' => result.push_str("&amp;"),
+            '<' => result.push_str("&lt;"),
+            '>' => result.push_str("&gt;"),
+            '"' => result.push_str("&quot;"),
+            '\'' => result.push_str("&#39;"),
+            c if (c as u32) > 127 => result.push_str(&format!("&#{};", c as u32)),
+            c => result.push(c),
         }
     }
     result
 }
 
 /// .NET `XmlWriter` text escaping with its default `NewLineHandling.Replace`: `&`, `<`, `>`
-/// escaped, CR and CRLF normalized to LF, tab and LF written as themselves. Control characters,
-/// which .NET rejects, become numeric character references so the output stays valid XML (see
-/// the module docs).
+/// escaped, CR and CRLF normalized to LF, tab and LF written as themselves. The other control
+/// characters are dropped: XML 1.0 does not allow them at all, not even as character
+/// references, and .NET's writer refuses the write (see the module docs).
 fn xml_escape_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -987,7 +1044,8 @@ fn xml_escape_text(text: &str) -> String {
             '>' => out.push_str("&gt;"),
             '\r' => out.push('\n'),
             '\n' | '\t' => out.push(c),
-            c if (c as u32) < 0x20 => out.push_str(&format!("&#x{:x};", c as u32)),
+            // Not allowed in XML 1.0, even as a character reference: dropped.
+            c if (c as u32) < 0x20 => {}
             c => out.push(c),
         }
     }
@@ -995,8 +1053,8 @@ fn xml_escape_text(text: &str) -> String {
 }
 
 /// .NET `XmlWriter` attribute escaping: `&`, `<`, `>`, `"` escaped and the three whitespace
-/// characters written as numeric character references. Other control characters get the same
-/// numeric treatment as in text.
+/// characters written as numeric character references. Other control characters are dropped
+/// like they are in text.
 fn xml_escape_attribute(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -1008,7 +1066,8 @@ fn xml_escape_attribute(text: &str) -> String {
             '\n' => out.push_str("&#xA;"),
             '\r' => out.push_str("&#xD;"),
             '\t' => out.push_str("&#x9;"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("&#x{:x};", c as u32)),
+            // Not allowed in XML 1.0, even as a character reference: dropped.
+            c if (c as u32) < 0x20 => {}
             c => out.push(c),
         }
     }
@@ -1045,35 +1104,69 @@ fn is_hidden_name(name: &str) -> bool {
     name.starts_with('.')
 }
 
-/// Legacy's culture `String.CompareTo` for names, as the sort comparison for files and folders:
-/// case-insensitive over ASCII with the lowercase name first when two differ only in case, and
-/// code-point comparison for everything else. .NET with the invariant culture orders ASCII
-/// names this way; see the module docs for the locale caveat.
+/// .NET's invariant culture (the ICU root collation) orders ASCII as whitespace first, then
+/// punctuation and symbols, then digits, then letters. This table is that punctuation and symbol
+/// order for the characters that can appear in a name; unlisted ASCII punctuation falls in after
+/// it, and non-ASCII compares by code point after everything ASCII.
+const PUNCTUATION_ORDER: [char; 32] = [
+    '_', '-', ',', ';', ':', '!', '?', '.', '\'', '"', '(', ')', '[', ']', '{', '}', '@', '*', '/',
+    '\\', '&', '#', '%', '`', '^', '+', '<', '=', '>', '|', '~', '$',
+];
+
+/// The primary sort weight of one character: the collation class first (controls and
+/// whitespace, punctuation, digits, letters, non-ASCII) and the position inside the class
+/// second.
+fn primary_weight(c: char) -> (u8, u32) {
+    if !c.is_ascii() {
+        (4, c as u32)
+    } else if (c as u32) < 0x20 || c == '\u{7f}' {
+        // Control characters sort before everything, as in the root collation.
+        (0, c as u32)
+    } else if c.is_ascii_whitespace() {
+        (0, c as u32)
+    } else if let Some(rank) = PUNCTUATION_ORDER.iter().position(|&listed| listed == c) {
+        (1, rank as u32)
+    } else if c.is_ascii_punctuation() {
+        // ASCII punctuation or symbol the table does not list: after the table's order.
+        (1, 0x100 + c as u32)
+    } else if c.is_ascii_digit() {
+        (2, c as u32)
+    } else {
+        (3, c.to_ascii_lowercase() as u32)
+    }
+}
+
+/// Legacy's culture `String.CompareTo` for names, as the sort comparison for files and folders.
+/// The culture compares whole names case-insensitively first (the primary pass over
+/// [`primary_weight`]: `Apple` before `apricot`, `data` before `Documents`, and punctuation
+/// before digits, so `_a` before `~x` before `1`), and only a name that is a pure case variant of
+/// another is decided by case, the lowercase one first.
 fn compare_dotnet(a: &str, b: &str) -> Ordering {
-    let mut a = a.chars();
-    let mut b = b.chars();
-    loop {
-        match (a.next(), b.next()) {
-            (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(x), Some(y)) => {
-                let lower_x = x.to_ascii_lowercase();
-                let lower_y = y.to_ascii_lowercase();
-                if lower_x != lower_y {
-                    return lower_x.cmp(&lower_y);
-                }
-                if x != y {
-                    // Same letter in different case: the lowercase one comes first.
-                    return if x.is_ascii_lowercase() {
-                        Ordering::Less
-                    } else {
-                        Ordering::Greater
-                    };
-                }
-            }
+    // Primary pass: whole names, case-insensitively.
+    for (x, y) in a.chars().zip(b.chars()) {
+        let weight_x = primary_weight(x);
+        let weight_y = primary_weight(y);
+        if weight_x != weight_y {
+            return weight_x.cmp(&weight_y);
         }
     }
+    // One name being a prefix of the other, case-insensitively, sorts first.
+    match a.chars().count().cmp(&b.chars().count()) {
+        Ordering::Equal => {}
+        order => return order,
+    }
+    // The names differ only in case: the culture puts the lowercase one first, decided at the
+    // first differing character.
+    for (x, y) in a.chars().zip(b.chars()) {
+        if x != y {
+            return if x.is_ascii_lowercase() {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
+        }
+    }
+    Ordering::Equal
 }
 
 /// `Path.GetFileName`: everything after the last directory separator, or the whole string when
@@ -1297,14 +1390,27 @@ mod tests {
         assert_eq!(count_text(1_234_567, false), "1,234,567 files");
     }
 
-    /// The name comparison sorts ASCII case-insensitively with lowercase first on a case tie,
-    /// and digits by value, matching legacy's culture comparison.
+    /// The name comparison follows .NET's culture sort: whole names case-insensitively, case
+    /// only as a tie-break, and punctuation before digits.
     #[test]
     fn name_ordering_matches_legacy_for_ascii() {
+        // Case is ignored across the whole name first: the case tie-break never applies here,
+        // even when the first characters differ in case.
+        assert_eq!(compare_dotnet("Apple", "apricot"), Ordering::Less);
+        assert_eq!(compare_dotnet("apricot", "Apple"), Ordering::Greater);
+        assert_eq!(compare_dotnet("data", "Documents"), Ordering::Less);
+        assert_eq!(compare_dotnet("Documents", "data"), Ordering::Greater);
+        // Punctuation sorts before digits ('_' and '~' included, like the root collation).
+        assert_eq!(compare_dotnet("_a", "~x"), Ordering::Less);
+        assert_eq!(compare_dotnet("~x", "1"), Ordering::Less);
+        assert_eq!(compare_dotnet("_a", "1"), Ordering::Less);
+        // A pure case variant: the lowercase name comes first.
         assert_eq!(compare_dotnet("a.txt", "A.txt"), Ordering::Less);
         assert_eq!(compare_dotnet("A.txt", "a.txt"), Ordering::Greater);
+        // Digits compare by value.
         assert_eq!(compare_dotnet("a1.txt", "A2.txt"), Ordering::Less);
         assert_eq!(compare_dotnet("b10.txt", "b2.txt"), Ordering::Less);
+        // A prefix sorts first.
         assert_eq!(compare_dotnet("abc", "abcd"), Ordering::Less);
         assert_eq!(compare_dotnet("abc", "abc"), Ordering::Equal);
         assert_eq!(compare_dotnet("", "a"), Ordering::Less);
@@ -1365,7 +1471,8 @@ mod tests {
             output: IndexerOutput::Txt,
             ..IndexerSettings::default()
         };
-        let mut folder = get_folder_info(&root.to_string_lossy(), &settings, 0).unwrap();
+        let mut folder =
+            get_folder_info(&root.to_string_lossy(), &settings, 0, &mut Vec::new()).unwrap();
         folder.update();
 
         // Files sorted case-insensitively (a, B, C), the dot file skipped by default.
@@ -1389,7 +1496,8 @@ mod tests {
             skip_hidden_files: false,
             ..IndexerSettings::default()
         };
-        let mut folder = get_folder_info(&root.to_string_lossy(), &settings, 0).unwrap();
+        let mut folder =
+            get_folder_info(&root.to_string_lossy(), &settings, 0, &mut Vec::new()).unwrap();
         folder.update();
         let file_names: Vec<&str> = folder.files.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(file_names, [".hidden.txt", "a.txt", "B.txt", "C.txt"]);
@@ -1837,12 +1945,12 @@ mod tests {
         write_file(&sub, "it's.txt", 5);
         write_file(&root, "é.txt", 1);
 
-        // HTML encodes the ampersands and the non-ASCII name as numeric entities.
+        // HTML encodes the ampersands, the apostrophe and the non-ASCII name.
         let settings = settings_with(IndexerOutput::Html);
         let output = index(&root.to_string_lossy(), &settings).unwrap();
         assert!(output.contains("<li>a&amp;b.txt <span class=\"FileSize\">10 B</span></li>"));
         assert!(output.contains("<h2>d&amp;e <span class=\"FolderInfo\">5 B (1 file)</span></h2>"));
-        assert!(output.contains("<li>it's.txt <span class=\"FileSize\">5 B</span></li>"));
+        assert!(output.contains("<li>it&#39;s.txt <span class=\"FileSize\">5 B</span></li>"));
         assert!(output.contains("<li>&#233;.txt <span class=\"FileSize\">1 B</span></li>"));
 
         // XML escapes the ampersand in attributes and text, and keeps é as UTF-8.
@@ -1873,19 +1981,126 @@ mod tests {
     #[test]
     fn escapers_match_legacy() {
         assert_eq!(html_encode("a<b>&\"c"), "a&lt;b&gt;&amp;&quot;c");
+        assert_eq!(html_encode("a'b"), "a&#39;b");
         assert_eq!(html_encode("é"), "&#233;");
-        assert_eq!(html_encode("x\u{a0}y"), "x&nbsp;y");
-        // A surrogate pair becomes two numeric entities, one per UTF-16 code unit.
-        assert_eq!(html_encode("\u{1F600}"), "&#55357;&#56832;");
+        // The non-breaking space is a numeric entity, not the named &nbsp;.
+        assert_eq!(html_encode("x\u{a0}y"), "x&#160;y");
+        // A character outside the BMP is one entity with the real code point, never two
+        // surrogate halves.
+        assert_eq!(html_encode("\u{1F600}"), "&#128512;");
 
         assert_eq!(xml_escape_attribute("a<b>&\"c"), "a&lt;b&gt;&amp;&quot;c");
         assert_eq!(xml_escape_attribute("a\nb"), "a&#xA;b");
         assert_eq!(xml_escape_text("a<b>&c"), "a&lt;b&gt;&amp;c");
         assert_eq!(xml_escape_text("a\nb"), "a\nb");
+        // XML 1.0 does not allow other control characters, even as references: dropped.
+        assert_eq!(xml_escape_attribute("a\u{1}b"), "ab");
+        assert_eq!(xml_escape_text("a\u{1}b"), "ab");
 
         assert_eq!(json_string("a\"b\\c"), "\"a\\\"b\\\\c\"");
         assert_eq!(json_string("a\nb"), "\"a\\nb\"");
         assert_eq!(json_string("a\u{1}b"), "\"a\\u0001b\"");
+    }
+
+    /// With UseAttribute false an empty folder name (a path ending in a separator) is a
+    /// self-closed `<Name />`, the way XmlWriter renders an element with no content; with
+    /// attributes it is an empty `Name=""`.
+    #[test]
+    fn xml_empty_name_self_closes_like_xml_writer() {
+        let base = test_dir("xml-empty-name");
+        let root = make_dir(&base, "emp");
+        let with_separator = format!("{}{}", root.to_string_lossy(), std::path::MAIN_SEPARATOR);
+
+        let settings = IndexerSettings {
+            output: IndexerOutput::Xml,
+            add_footer: false,
+            use_attribute: false,
+            ..IndexerSettings::default()
+        };
+        let output = index(&with_separator, &settings).unwrap();
+        assert_eq!(
+            output,
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<Folder>\r\n  <Name />\r\n</Folder>"
+        );
+
+        let settings = settings_with(IndexerOutput::Xml);
+        let output = index(&with_separator, &settings).unwrap();
+        assert_eq!(
+            output,
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<Folder Name=\"\" />"
+        );
+    }
+
+    /// A symlinked folder pointing back at a folder being scanned is listed but not descended
+    /// into, where legacy would recurse until the stack overflows. A symlink to any other
+    /// folder is still followed, like legacy.
+    #[test]
+    fn symlink_loop_is_listed_but_not_descended() {
+        if std::env::consts::OS == "windows" {
+            // The fixture is built with ln, Unix tooling; the guard itself runs the same code
+            // on every platform.
+            return;
+        }
+        let base = test_dir("symlink-loop");
+        let root = make_dir(&base, "looproot");
+        write_file(&root, "a.txt", 5);
+        let real = make_dir(&root, "real");
+        write_file(&real, "inner.txt", 3);
+
+        let status = std::process::Command::new("ln")
+            .arg("-s")
+            // The folder itself: points at an ancestor being scanned.
+            .arg(&root)
+            .arg(root.join("loop"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let status = std::process::Command::new("ln")
+            .arg("-s")
+            // A sibling folder: not an ancestor, so still followed.
+            .arg(&real)
+            .arg(root.join("also"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let settings = settings_with(IndexerOutput::Txt);
+        let output = index(&root.to_string_lossy(), &settings).unwrap();
+        let expected = [
+            "looproot [11 B]",
+            "|___also [3 B]",
+            "|___|___inner.txt [3 B]",
+            "|___loop",
+            "|___real [3 B]",
+            "|___|___inner.txt [3 B]",
+            "|___a.txt [5 B]",
+        ]
+        .join("\n");
+        assert_eq!(output, expected);
+    }
+
+    /// A scan failure that is not a missing folder is not reported as one: a folder path that
+    /// is actually a file fails with the scan message, while a missing folder keeps .NET's
+    /// DirectoryNotFoundException wording.
+    #[test]
+    fn read_errors_are_reported_by_kind() {
+        let base = test_dir("read-errors");
+        let file_path = base.join("not-a-folder.txt");
+        std::fs::write(&file_path, b"x").unwrap();
+        let settings = settings_with(IndexerOutput::Txt);
+
+        let error = index(&file_path.to_string_lossy(), &settings).unwrap_err();
+        assert!(!error
+            .to_string()
+            .contains("Could not find a part of the path"));
+        assert!(error.to_string().contains("Could not scan the folder"));
+
+        let missing = base.join("no-such-folder");
+        let error = index(&missing.to_string_lossy(), &settings).unwrap_err();
+        assert!(error.to_string().contains(&format!(
+            "Could not find a part of the path '{}'",
+            missing.to_string_lossy()
+        )));
     }
 
     /// MaxDepthLevel: 0 unlimited, 1 reads only the root's contents, deeper folders still
