@@ -9,6 +9,7 @@ pub mod config;
 pub mod crypto;
 pub mod custom;
 pub mod http;
+pub mod imgur;
 pub mod oauth;
 pub mod result;
 pub mod s3;

@@ -16,6 +16,62 @@ named_enum! {
     pub enum ImgurThumbnailType { Small_Square, Big_Square, Small_Thumbnail, Medium_Thumbnail, Large_Thumbnail, Huge_Thumbnail }
 }
 
+/// `ImgurImageData` (`Imgur.cs`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImgurImageData {
+    pub id: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub datetime: i64,
+    #[serde(rename = "type")]
+    pub mime_type: Option<String>,
+    pub animated: bool,
+    pub width: i32,
+    pub height: i32,
+    pub size: i64,
+    pub views: i64,
+    pub bandwidth: i64,
+    pub deletehash: Option<String>,
+    pub name: Option<String>,
+    pub section: Option<String>,
+    pub link: Option<String>,
+    pub gifv: Option<String>,
+    pub mp4: Option<String>,
+    pub webm: Option<String>,
+    pub looping: bool,
+    pub favorite: bool,
+    pub nsfw: Option<bool>,
+    pub vote: Option<String>,
+    pub comment_preview: Option<String>,
+}
+
+/// `ImgurAlbumData` (`Imgur.cs`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImgurAlbumData {
+    pub id: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub datetime: i64,
+    pub cover: Option<String>,
+    pub cover_width: Option<Value>,
+    pub cover_height: Option<Value>,
+    pub account_url: Option<String>,
+    pub account_id: Option<i64>,
+    pub privacy: Option<String>,
+    pub layout: Option<String>,
+    pub views: i64,
+    pub link: Option<String>,
+    pub favorite: bool,
+    pub nsfw: Option<bool>,
+    pub section: Option<String>,
+    pub order: i32,
+    pub deletehash: Option<String>,
+    pub images_count: i32,
+    pub images: Option<Vec<ImgurImageData>>,
+}
+
 named_enum! {
     pub enum AmazonS3StorageClass { STANDARD, STANDARD_IA, ONEZONE_IA, INTELLIGENT_TIERING }
 }
@@ -166,6 +222,9 @@ pub struct UploadersConfig {
     pub imgur_use_gifv: bool,
     #[serde(rename = "ImgurOAuth2Info")]
     pub imgur_oauth2_info: Option<OAuth2Info>,
+    pub imgur_upload_selected_album: bool,
+    pub imgur_selected_album: Option<ImgurAlbumData>,
+    pub imgur_album_list: Option<Vec<ImgurAlbumData>>,
 
     // OAuth accounts (secrets stay out of settings JSON via SecretStore; R008 §3.9)
     #[serde(rename = "FlickrOAuthInfo")]
@@ -312,6 +371,9 @@ impl Default for UploadersConfig {
             imgur_thumbnail_type: ImgurThumbnailType::Medium_Thumbnail,
             imgur_use_gifv: true,
             imgur_oauth2_info: None,
+            imgur_upload_selected_album: false,
+            imgur_selected_album: None,
+            imgur_album_list: None,
             flickr_oauth_info: None,
             photobucket_oauth_info: None,
             gist_oauth2_info: None,

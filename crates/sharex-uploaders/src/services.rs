@@ -1,7 +1,7 @@
 //! The built-in uploaders this port has: Imgur, Pomf, Uguu, Hastebin, the shared folder, the URL shorteners
 //! without accounts or with a self-hosted server, and custom uploaders.
 
-use crate::config::{ImgurThumbnailType, LocalhostAccount, PushbulletSettings, UploadersConfig};
+use crate::config::{LocalhostAccount, PushbulletSettings, UploadersConfig};
 use crate::custom::{CustomUploaderDestinationType, Input, Interaction};
 use crate::http::{self, Body, Job, Method, Multipart};
 use crate::result::UploadResult;
@@ -11,9 +11,6 @@ use serde_json::Value;
 use sharex_l10n::{tr, uploaders as s};
 use std::path::Path;
 use std::sync::Arc;
-
-/// Imgur's client ID (`APIKeys.ImgurClientID`); like ShareX's source, the port has none built in.
-const IMGUR_CLIENT_ID: &str = "";
 
 fn json(text: &str) -> Option<Value> {
     serde_json::from_str(text).ok()
@@ -38,53 +35,7 @@ fn send_file(job: &Job, result: &mut UploadResult, url: &str, headers: &[(String
 }
 
 pub fn imgur(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: &str) -> UploadResult {
-    let mut result = UploadResult::default();
-    if config.imgur_account_type.name() == "User" {
-        // Signing in to Imgur needs OAuth, which the port does not have yet.
-        result.errors.push(tr(s::Uploader_Authorization_information_missing).into());
-        return result;
-    }
-    let headers = vec![("Authorization".to_string(), format!("Client-ID {IMGUR_CLIENT_ID}"))];
-    let form = if sharex_core::files::is_video_file(Path::new(file_name)) { "video" } else { "image" };
-    send_file(job, &mut result, "https://api.imgur.com/3/upload", &headers, form, file_name, data, Vec::new());
-    let Some(response) = json(&result.response) else { return result };
-    let success = response.get("success").and_then(Value::as_bool).unwrap_or(false);
-    let image = response.get("data");
-    match image.filter(|_| success) {
-        Some(image) if str_at(image, "link").is_some() => {
-            let id = str_at(image, "id").unwrap_or_default();
-            result.url = if config.imgur_direct_link {
-                match str_at(image, "gifv").filter(|_| config.imgur_use_gifv) {
-                    Some(gifv) => gifv.to_string(),
-                    // WebM uploads give a link ending with a dot.
-                    None => str_at(image, "link").unwrap_or_default().trim_end_matches('.').to_string(),
-                }
-            } else {
-                format!("https://imgur.com/{id}")
-            };
-            let thumb = match config.imgur_thumbnail_type {
-                ImgurThumbnailType::Small_Square => "s",
-                ImgurThumbnailType::Big_Square => "b",
-                ImgurThumbnailType::Small_Thumbnail => "t",
-                ImgurThumbnailType::Medium_Thumbnail => "m",
-                ImgurThumbnailType::Large_Thumbnail => "l",
-                ImgurThumbnailType::Huge_Thumbnail => "h",
-            };
-            result.thumbnail_url = format!("https://i.imgur.com/{id}{thumb}.jpg");
-            result.deletion_url = format!("https://imgur.com/delete/{}", str_at(image, "deletehash").unwrap_or_default());
-        }
-        _ => {
-            let status = response.get("status").map(|v| v.to_string()).unwrap_or_default();
-            let error = image.and_then(|d| d.get("error")).map(|e| match e {
-                Value::String(s) => s.clone(),
-                other => other.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| other.to_string()),
-            });
-            if let Some(error) = error {
-                result.errors.insert(0, tr(s::Imgur_Upload_failed).replace("{0}", &status).replace("{1}", &error));
-            }
-        }
-    }
-    result
+    crate::imgur::upload(job, config, data, file_name)
 }
 
 /// A Pomf-compatible host (`Pomf`).
