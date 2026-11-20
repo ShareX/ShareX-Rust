@@ -185,3 +185,96 @@ fn uploader_filter_unknown_service_falls_back_to_default() {
     );
     assert!(!sharex_uploaders::UploaderService::all().is_empty());
 }
+
+#[test]
+fn simple_url_sharing_services_format_urls() {
+    let url = "https://example.com/a b?x=1&y=2";
+    let enc = "https%3A%2F%2Fexample.com%2Fa%20b%3Fx%3D1%26y%3D2";
+    let cases = [
+        ("Facebook", format!("https://www.facebook.com/sharer/sharer.php?u={enc}")),
+        ("Reddit", format!("http://www.reddit.com/submit?url={enc}")),
+        ("Pinterest", format!("http://pinterest.com/pin/create/button/?url={enc}&media={enc}")),
+        ("Tumblr", format!("https://www.tumblr.com/share?v=3&u={enc}")),
+        ("LinkedIn", format!("https://www.linkedin.com/shareArticle?url={enc}")),
+        ("StumbleUpon", format!("http://www.stumbleupon.com/submit?url={enc}")),
+        ("Delicious", format!("https://delicious.com/save?v=5&url={enc}")),
+        ("VK", format!("http://vk.com/share.php?url={enc}")),
+        ("GoogleImageSearch", format!("https://lens.google.com/uploadbyurl?url={enc}")),
+        ("BingVisualSearch", format!("https://www.bing.com/images/search?view=detailv2&iss=sbi&q=imgurl:{enc}")),
+    ];
+    for (service, expected) in cases {
+        assert_eq!(
+            sharex_uploaders::services::simple_share_url(service, url).as_deref(),
+            Some(expected.as_str()),
+            "{service}"
+        );
+    }
+    assert_eq!(sharex_uploaders::services::simple_share_url("Email", url), None);
+    assert_eq!(sharex_uploaders::services::simple_share_url("Pushbullet", url), None);
+    assert_eq!(sharex_uploaders::services::simple_share_url("CustomURLSharingService", url), None);
+}
+
+#[test]
+fn custom_url_sharing_service_sends_request_and_handles_missing_config() {
+    let (address, received) = serve_once(r#"{"ok":true}"#);
+    let mut config = UploadersConfig::default();
+    config.custom_uploaders_list.push(CustomUploaderItem {
+        version: "18.0.0".into(),
+        name: "ShareHook".into(),
+        destination_type: CustomUploaderDestinationType::URLSharingService,
+        request_url: format!("{address}/share"),
+        body: CustomUploaderBody::JSON,
+        data: r#"{"shared":"{input}"}"#.into(),
+        ..Default::default()
+    });
+    let interaction: Arc<dyn Interaction> = Arc::new(NoInteraction);
+    let result = sharex_uploaders::share_url(&Job::default(), &config, "CustomURLSharingService", "https://example.com/pic.png", &interaction);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert!(!result.is_url_expected);
+    // With an empty URL template, `CustomUploaderItem.ParseResponse` stores the response text in `result.url`.
+    assert_eq!(result.url, r#"{"ok":true}"#);
+    let request = String::from_utf8_lossy(&received.lock().unwrap()).into_owned();
+    assert!(request.starts_with("POST /share HTTP/1.1"), "{request}");
+    assert!(request.contains(r#"{"shared":"https://example.com/pic.png"}"#), "{request}");
+
+    // Missing custom sharing service reports an invalid config error.
+    let missing = sharex_uploaders::share_url(&Job::default(), &UploadersConfig::default(), "CustomURLSharingService", "https://example.com/pic.png", &interaction);
+    assert!(missing.is_error());
+    assert!(missing.errors_text().contains("Destination settings"));
+}
+
+#[test]
+fn pushbullet_url_sharing_sends_basic_auth_link_push() {
+    let (address, received) = serve_once(r#"{"iden":"push123"}"#);
+    let settings = sharex_uploaders::config::PushbulletSettings {
+        user_api_key: "secret-key".into(),
+        device_list: vec![sharex_uploaders::config::PushbulletDevice {
+            key: Some("dev42".into()),
+            name: Some("Phone".into()),
+        }],
+        selected_device: 0,
+    };
+    let result = sharex_uploaders::services::pushbullet_push_link(&Job::default(), &settings, &format!("{address}/v2/pushes"), "https://example.com/x");
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert!(!result.is_url_expected);
+    assert_eq!(result.url, "https://example.com/x");
+    let request = String::from_utf8_lossy(&received.lock().unwrap()).into_owned();
+    assert!(request.starts_with("POST /v2/pushes HTTP/1.1"), "{request}");
+    // base64("secret-key:") = "c2VjcmV0LWtleTo="
+    assert!(request.to_ascii_lowercase().contains("authorization: basic c2vjcmv0lwtleto="), "{request}");
+    assert!(request.contains("name=\"device_iden\"\r\n\r\ndev42\r\n"), "{request}");
+    assert!(request.contains("name=\"type\"\r\n\r\nlink\r\n"), "{request}");
+    assert!(request.contains("name=\"title\"\r\n\r\nShareX: URL share\r\n"), "{request}");
+    assert!(request.contains("name=\"url\"\r\n\r\nhttps://example.com/x\r\n"), "{request}");
+    assert!(request.contains("name=\"body\"\r\n\r\nhttps://example.com/x\r\n"), "{request}");
+
+    // Missing API key / device fails cleanly without sending.
+    let invalid = sharex_uploaders::services::pushbullet_push_link(&Job::default(), &sharex_uploaders::config::PushbulletSettings::default(), &format!("{address}/v2/pushes"), "https://example.com/x");
+    assert!(invalid.is_error());
+    assert!(invalid.errors_text().contains("Destination settings"));
+
+    // Email sharing waits for UP-22 (#72).
+    let interaction: Arc<dyn Interaction> = Arc::new(NoInteraction);
+    let email = sharex_uploaders::share_url(&Job::default(), &UploadersConfig::default(), "Email", "https://example.com/x", &interaction);
+    assert!(email.is_error());
+}

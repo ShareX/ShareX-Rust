@@ -120,6 +120,8 @@ pub enum Payload {
     Data(DataKind, Arc<[u8]>),
     /// A URL to shorten (`TaskJob.ShortenURL`).
     ShortenUrl(String),
+    /// A URL to share (`TaskJob.ShareURL`).
+    ShareUrl(String),
     /// A file to download into `path` and then upload (`TaskJob.DownloadUpload`).
     Download { url: String, path: std::path::PathBuf, kind: DataKind },
 }
@@ -130,20 +132,24 @@ pub enum Payload {
 pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
     let kind = match &payload {
         Payload::Data(k, _) | Payload::Download { kind: k, .. } => *k,
-        Payload::ShortenUrl(_) => DataKind::File,
+        Payload::ShortenUrl(_) | Payload::ShareUrl(_) => DataKind::File,
     };
     let shorten_only = matches!(payload, Payload::ShortenUrl(_));
+    let share_only = matches!(payload, Payload::ShareUrl(_));
     // The file to delete after the upload, captured now with its fingerprint: the one the data came from, never
     // a path a Save with dialog writes into the task later, and only removed at the end if the file is still
     // this unchanged one.
     let delete_file = if deletes_file_after_upload(job, &task) { file_path.and_then(CapturedFile::capture) } else { None };
     let state = AppState::get(cx);
     let destinations = destinations(&task);
+    let sharing_service = task.url_sharing_service_destination.clone();
     let config = config_for(&task, &state.uploaders);
     let upload_settings = task.upload();
     let raw_file_name = state.tasks.iter().find(|t| t.id == item_id).map(|t| t.file_name.clone()).unwrap_or_default();
     let host = if shorten_only {
         sharex_uploaders::shortener_name(&destinations)
+    } else if share_only {
+        sharex_uploaders::sharing_service_name(&sharing_service)
     } else {
         sharex_uploaders::host_name_for(&destinations, &upload_settings.uploader_filters, kind, &raw_file_name)
     };
@@ -178,6 +184,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
                 sharex_uploaders::upload_with_filters(&job, &config, &destinations, &upload_settings.uploader_filters, kind, data, &file_name, &interaction)
             }
             Payload::ShortenUrl(url) => sharex_uploaders::UploadResult { url, ..Default::default() },
+            Payload::ShareUrl(url) => sharex_uploaders::UploadResult { url, is_url_expected: false, ..Default::default() },
             Payload::Download { url, path, kind } => {
                 let downloaded = sharex_uploaders::http::download_file(&job, &url, &path).and_then(|_| Ok(std::fs::read(&path)?));
                 match downloaded {
@@ -195,7 +202,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
             }
         };
         let elapsed = started.elapsed().as_millis();
-        if !job.is_cancelled() && !result.url.is_empty() && !shorten_only {
+        if !job.is_cancelled() && !result.url.is_empty() && !shorten_only && !share_only {
             if upload_settings.url_regex_replace {
                 if let Ok(re) = fancy_regex::Regex::new(&upload_settings.url_regex_replace_pattern) {
                     result.url = re.replace_all(&result.url, upload_settings.url_regex_replace_replacement.as_str()).into_owned();
@@ -210,11 +217,21 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
                 result.shortened_url = short.shortened_url;
                 result.errors.extend(short.errors);
             }
+            if after.contains(AfterUploadTasks::ShareURL) {
+                let to_share = result.best_url().to_string();
+                let shared = sharex_uploaders::share_url(&job, &config, &sharing_service, &to_share, &interaction);
+                result.errors.extend(shared.errors);
+            }
         }
         if shorten_only && !job.is_cancelled() {
             let short = sharex_uploaders::shorten_url(&job, &config, &destinations, &result.url, &interaction);
             result.shortened_url = short.shortened_url;
             result.errors.extend(short.errors);
+        }
+        if share_only && !job.is_cancelled() {
+            let shared = sharex_uploaders::share_url(&job, &config, &sharing_service, &result.url, &interaction);
+            result.errors.extend(shared.errors);
+            result.is_url_expected = false;
         }
         (result, elapsed, job.is_cancelled(), downloaded_image)
     });

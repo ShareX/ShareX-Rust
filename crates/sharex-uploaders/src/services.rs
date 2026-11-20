@@ -1,11 +1,12 @@
 //! The built-in uploaders this port has: Imgur, Pomf, Uguu, Hastebin, the shared folder, the URL shorteners
 //! without accounts or with a self-hosted server, and custom uploaders.
 
-use crate::config::{ImgurThumbnailType, LocalhostAccount, UploadersConfig};
+use crate::config::{ImgurThumbnailType, LocalhostAccount, PushbulletSettings, UploadersConfig};
 use crate::custom::{CustomUploaderDestinationType, Input, Interaction};
 use crate::http::{self, Body, Job, Method, Multipart};
 use crate::result::UploadResult;
 use crate::url;
+use base64::Engine as _;
 use serde_json::Value;
 use sharex_l10n::{tr, uploaders as s};
 use std::path::Path;
@@ -354,6 +355,75 @@ pub fn shorten(job: &Job, config: &UploadersConfig, kind: &str, long_url: &str, 
     result
 }
 
+/// Formats the browser URL for a `SimpleURLSharingService` (`ShareX.UploadersLib/SharingServices`).
+/// Returns `None` for services that are not browser-redirect sharers (`Email`, `Pushbullet`, `CustomURLSharingService`).
+pub fn simple_share_url(kind: &str, target_url: &str) -> Option<String> {
+    let encoded = url::url_encode(target_url, false);
+    let formatted = match kind {
+        "Facebook" => format!("https://www.facebook.com/sharer/sharer.php?u={encoded}"),
+        "Reddit" => format!("http://www.reddit.com/submit?url={encoded}"),
+        "Pinterest" => format!("http://pinterest.com/pin/create/button/?url={encoded}&media={encoded}"),
+        "Tumblr" => format!("https://www.tumblr.com/share?v=3&u={encoded}"),
+        "LinkedIn" => format!("https://www.linkedin.com/shareArticle?url={encoded}"),
+        "StumbleUpon" => format!("http://www.stumbleupon.com/submit?url={encoded}"),
+        "Delicious" => format!("https://delicious.com/save?v=5&url={encoded}"),
+        "VK" => format!("http://vk.com/share.php?url={encoded}"),
+        "GoogleImageSearch" => format!("https://lens.google.com/uploadbyurl?url={encoded}"),
+        "BingVisualSearch" => format!("https://www.bing.com/images/search?view=detailv2&iss=sbi&q=imgurl:{encoded}"),
+        _ => return None,
+    };
+    Some(formatted)
+}
+
+/// `Pushbullet.PushLinkAsync(url, "ShareX: URL share")`: pushes a link via Pushbullet's REST API.
+pub fn pushbullet_push_link(job: &Job, settings: &PushbulletSettings, api_url: &str, target_url: &str) -> UploadResult {
+    let mut result = UploadResult { url: target_url.to_string(), is_url_expected: false, ..Default::default() };
+    let device_key = settings.current_device().and_then(|d| d.key.as_deref()).unwrap_or("");
+    if settings.user_api_key.is_empty() || device_key.is_empty() {
+        result.errors.push(invalid_config(sharex_core::destinations::URL_SHARING_SERVICES.describe("Pushbullet")));
+        return result;
+    }
+    let token = base64::engine::general_purpose::STANDARD.encode(format!("{}:", settings.user_api_key));
+    let headers = vec![("Authorization".to_string(), format!("Basic {token}"))];
+    let args = vec![
+        ("device_iden".to_string(), device_key.to_string()),
+        ("type".to_string(), "link".to_string()),
+        ("title".to_string(), "ShareX: URL share".to_string()),
+        ("url".to_string(), target_url.to_string()),
+        ("body".to_string(), target_url.to_string()),
+    ];
+    if let Some(r) = http::request(job, &mut result.errors, Method::Post, api_url, &headers, Body::Multipart(Multipart::new(args))) {
+        result.response = r.text.clone();
+        result.is_success = r.is_success();
+        result.response_info = Some(r);
+    }
+    result
+}
+
+/// Shares `target_url` with a `URLSharingServices` destination (`ShareX.UploadersLib/SharingServices`).
+pub fn share_url(job: &Job, config: &UploadersConfig, kind: &str, target_url: &str, interaction: &Arc<dyn Interaction>) -> UploadResult {
+    let mut result = UploadResult { url: target_url.to_string(), is_url_expected: false, ..Default::default() };
+    if target_url.is_empty() {
+        return result;
+    }
+    if let Some(share_link) = simple_share_url(kind, target_url) {
+        sharex_core::shell::open_url(&share_link);
+        result.is_success = true;
+        return result;
+    }
+    match kind {
+        "CustomURLSharingService" => {
+            custom(job, config, CustomUploaderDestinationType::URLSharingService, config.custom_url_sharing_service_selected, None, "", target_url, interaction)
+        }
+        "Pushbullet" => pushbullet_push_link(job, &config.pushbullet_settings, "https://api.pushbullet.com/v2/pushes", target_url),
+        other => {
+            let name = sharex_core::destinations::URL_SHARING_SERVICES.describe(other);
+            result.errors.push(format!("{name}: this URL sharing service is not available in this version yet."));
+            result
+        }
+    }
+}
+
 /// Uploads with the selected custom uploader of a kind (`CustomImageUploader`, `CustomFileUploader`, ...).
 #[allow(clippy::too_many_arguments)]
 pub fn custom(
@@ -367,11 +437,15 @@ pub fn custom(
     interaction: &Arc<dyn Interaction>,
 ) -> UploadResult {
     let mut result = UploadResult::default();
+    if kind == CustomUploaderDestinationType::URLSharingService {
+        result.is_url_expected = false;
+    }
     let Some(item) = config.custom_uploader(selected) else {
         let name = match kind {
             k if k == CustomUploaderDestinationType::ImageUploader => sharex_core::destinations::IMAGE_DESTINATIONS.describe("CustomImageUploader"),
             k if k == CustomUploaderDestinationType::TextUploader => sharex_core::destinations::TEXT_DESTINATIONS.describe("CustomTextUploader"),
             k if k == CustomUploaderDestinationType::URLShortener => sharex_core::destinations::URL_SHORTENERS.describe("CustomURLShortener"),
+            k if k == CustomUploaderDestinationType::URLSharingService => sharex_core::destinations::URL_SHARING_SERVICES.describe("CustomURLSharingService"),
             _ => sharex_core::destinations::FILE_DESTINATIONS.describe("CustomFileUploader"),
         };
         result.errors.push(invalid_config(name));
