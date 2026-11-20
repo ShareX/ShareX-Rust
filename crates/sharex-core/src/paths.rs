@@ -185,6 +185,17 @@ impl AppPaths {
         folder.join("UploadersConfig.json")
     }
 
+    /// Shared file-extension routing table (`FileTypeRoutes.json`), stored beside `UploadersConfig.json`
+    /// so CLI and GUI processes share and synchronize it without altering `UploadersConfig.json` parity.
+    pub fn file_type_routes_file(&self, custom_folder: &str) -> PathBuf {
+        let folder = if custom_folder.trim().is_empty() {
+            self.personal_folder.clone()
+        } else {
+            PathBuf::from(expand_folder_variables(custom_folder))
+        };
+        folder.join("FileTypeRoutes.json")
+    }
+
     /// `AppPaths.ScreenshotsParentFolder`.
     pub fn screenshots_parent_folder(
         &self,

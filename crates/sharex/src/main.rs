@@ -3,9 +3,13 @@
 //! Usage:
 //!   sharex [-portable|-p] [-sandbox] [-silent] [-<Job>]   Start ShareX; `-RectangleRegion`, `-PrintScreen`, ... run a job.
 //!   sharex -ImageEditor [FILE]                             Open only the Image Editor (an empty 800x600 image without FILE).
+//!   sharex route list|set|remove|explain ...               Manage or explain file extension upload routes (R008 §3.10).
+//!   sharex upload [--as-file] [--explain] [--uploader X] F Upload a file or explain its route without uploading.
 
 // A GUI application on Windows; it attaches to the console of a terminal it was started from, for logs.
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+mod cli_routes;
 
 use sharex_annotate::EditorOptions;
 use sharex_editor::EditorConfig;
@@ -35,6 +39,10 @@ fn main() {
     attach_parent_console();
     if diagnose() {
         return;
+    }
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = cli_routes::try_run(&raw_args) {
+        std::process::exit(code);
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let command = parse_args();

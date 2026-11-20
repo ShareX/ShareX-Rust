@@ -70,8 +70,11 @@ pub fn upload_file(path: PathBuf, task: TaskSettings, cx: &mut App) {
     }
     let kind = find_data_type(&path, &task);
     let file_name = if task.upload().file_upload_use_name_pattern {
-        let ext = path.extension().map(|e| e.to_string_lossy().into_owned());
-        task_helpers::get_file_name(&mut AppState::get_mut(cx).config, &task, ext.as_deref(), &TaskMetadata::default())
+        let orig_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let state = AppState::get_mut(cx);
+        let kept_ext = state.routes.extension_to_keep(&orig_name);
+        let ext = (!kept_ext.is_empty()).then_some(kept_ext);
+        task_helpers::get_file_name(&mut state.config, &task, ext.as_deref(), &TaskMetadata::default())
     } else {
         path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     };

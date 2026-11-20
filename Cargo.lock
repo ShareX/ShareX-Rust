@@ -6933,11 +6933,13 @@ dependencies = [
  "serde_json",
  "sharex-annotate",
  "sharex-app",
+ "sharex-core",
  "sharex-editor",
  "sharex-imaging",
  "sharex-session",
  "sharex-theme",
  "sharex-ui",
+ "sharex-uploaders",
  "winresource",
 ]
 

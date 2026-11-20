@@ -14,6 +14,7 @@ pub mod http;
 pub mod imgur;
 pub mod oauth;
 pub mod result;
+pub mod routes;
 pub mod s3;
 pub mod services;
 pub mod shorteners;
@@ -24,6 +25,7 @@ pub use config::UploadersConfig;
 pub use custom::{CustomUploaderDestinationType, CustomUploaderItem, Interaction, NoInteraction};
 pub use http::{Job, Progress, ProxySettings};
 pub use result::UploadResult;
+pub use routes::{FileTypeRoute, FileTypeRouteTable, RouteOutcome, RouteResolution, RouteSource, RouteStore, RouteTarget, resolve_upload_route, upload_with_routes};
 
 use sharex_core::destinations::{FILE_DESTINATIONS, IMAGE_DESTINATIONS, TEXT_DESTINATIONS, URL_SHARING_SERVICES, URL_SHORTENERS};
 use sharex_core::settings::UploaderFilter;

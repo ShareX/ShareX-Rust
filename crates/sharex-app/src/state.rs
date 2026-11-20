@@ -10,6 +10,7 @@ pub struct AppState {
     pub config: ApplicationConfig,
     pub hotkeys: HotkeysConfig,
     pub uploaders: sharex_uploaders::UploadersConfig,
+    pub routes: sharex_uploaders::RouteStore,
     /// Finished and running tasks shown in the main window, oldest first.
     pub tasks: Vec<crate::tasks::TaskItem>,
     pub next_task_id: u64,
@@ -25,9 +26,12 @@ impl AppState {
         let config: ApplicationConfig = settings::load(&paths.application_config_file(), Some(&backup));
         let hotkeys_path = paths.hotkeys_config_file(config.custom_hotkeys_config_path.as_deref().unwrap_or(""));
         let hotkeys: HotkeysConfig = settings::load(&hotkeys_path, Some(&backup));
-        let uploaders_path = paths.uploaders_config_file(config.custom_uploaders_config_path.as_deref().unwrap_or(""));
+        let custom_uploaders_dir = config.custom_uploaders_config_path.as_deref().unwrap_or("");
+        let uploaders_path = paths.uploaders_config_file(custom_uploaders_dir);
         let uploaders = sharex_uploaders::UploadersConfig::load(&uploaders_path, Some(&backup));
-        Self { paths, config, hotkeys, uploaders, tasks: Vec::new(), next_task_id: 1, last_region: None }
+        let routes_path = paths.file_type_routes_file(custom_uploaders_dir);
+        let routes = sharex_uploaders::RouteStore::load(routes_path, paths.sandbox);
+        Self { paths, config, hotkeys, uploaders, routes, tasks: Vec::new(), next_task_id: 1, last_region: None }
     }
 
     pub fn get(cx: &App) -> &AppState {
