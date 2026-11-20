@@ -1,0 +1,1728 @@
+//! The Destination settings window (`R008 §3.6`, `ShareX/ShareX#8868`):
+//! - **Extension routes**: add, edit, search, remove, and live-test file extension overrides (`.png`, `.mp4`, `.md`, `.tar.gz`, ...).
+//! - **File type routes**: map premade (`Images`, `Videos`, `Audio`, `Text`, `Documents`, `Archives`, `Other files`) and user-defined custom file types to compatible destination instances.
+//! - **Instances & migration**: create, duplicate, rename, narrow `accepts`, edit per-instance settings JSON, remove with replacement, and preview/apply lossless migration from legacy `UploadersConfig.json` / `ApplicationConfig.json` / `HotkeysConfig.json`.
+//!
+//! All changes persist immediately to the sidecar `FileTypeRoutes.json` through [`sharex_uploaders::RouteStore`]
+//! under its cross-process lock, leaving legacy `UploadersConfig.json` strictly untouched.
+
+use crate::state::AppState;
+use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
+use gpui::{
+    div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, Global,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window, WindowHandle,
+};
+use serde_json::Value;
+use sharex_icons::app as i;
+use sharex_l10n::{main as m, tr};
+use sharex_theme::Palette;
+use sharex_ui::controls::{button_frame, disabled_foreground};
+use sharex_ui::fields::{combo, empty_state, input, text_box, textarea_watermark, watermark};
+use sharex_ui::form::combo_list;
+use sharex_ui::{accent_gradient, hsla, icon, Theme};
+use sharex_uploaders::instances::{
+    self, CustomFileType, DestinationInstance, FileTypeRef, MigrationReport, PremadeFileType, migrate_from_legacy,
+};
+use sharex_uploaders::routes::{
+    CUSTOM_TARGET_PREFIX, FileTypeRouteTable, INSTANCE_TARGET_PREFIX, RouteOutcome, RouteSource, RouteTarget,
+    normalize_extension, resolve_upload_route_for_task,
+};
+use sharex_uploaders::{DataKind, Destinations, UploaderService, UploadersConfig};
+
+const TABS: [(&str, &str); 3] = [
+    ("Extension routes", i::FILTER),
+    ("File type routes", i::DESTINATIONS),
+    ("Instances & migration", i::SERVER),
+];
+
+/// One selectable target in the Extension Routes target picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TargetOption {
+    /// Stored value in `FileTypeRoute.target` (e.g. `"instance:<uuid>"`, `"AmazonS3"`, `"custom:My Host"`).
+    pub key: String,
+    /// User-facing label shown in the dropdown.
+    pub label: String,
+}
+
+/// One selectable uploader type when creating a new named destination instance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UploaderKindOption {
+    id: String,
+    label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum OpenCombo {
+    ExtTarget,
+    AddRouteFileType,
+    AddRouteInstance,
+    RouteRow(String),
+    NewInstanceUploader,
+    RemoveReplacement,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StatusKind {
+    Info,
+    Success,
+    Error,
+}
+
+pub struct DestinationSettingsWindow {
+    tab: usize,
+    open_combo: Option<OpenCombo>,
+    status: (StatusKind, String),
+    focus: FocusHandle,
+
+    // Tab 0: Extension routes
+    ext_input: Entity<InputState>,
+    ext_target_key: String,
+    ext_search: Entity<InputState>,
+    test_file_input: Entity<InputState>,
+
+    // Tab 1: File type routes & custom file types
+    add_route_ft_key: Option<String>,
+    add_route_inst_id: Option<String>,
+    custom_name_input: Entity<InputState>,
+    custom_exts_input: Entity<InputState>,
+
+    // Tab 2: Instances & migration
+    selected_instance_id: Option<String>,
+    new_inst_name_input: Entity<InputState>,
+    new_inst_uploader: String,
+    rename_input: Entity<InputState>,
+    settings_json_input: Entity<TextareaState>,
+    replacement_inst_id: Option<String>,
+    migration_preview: Option<MigrationReport>,
+
+    _subs: Vec<Subscription>,
+}
+
+#[derive(Default)]
+struct OpenWindow(Option<WindowHandle<DestinationSettingsWindow>>);
+impl Global for OpenWindow {}
+
+/// Opens the Destination settings window, or activates it if already open.
+pub fn open(cx: &mut App) {
+    open_tab(0, cx);
+}
+
+/// Opens the Destination settings window directly on a specific tab (`0` = Extension routes, `1` = File type routes, `2` = Instances & migration).
+pub fn open_tab(tab: usize, cx: &mut App) {
+    cx.default_global::<OpenWindow>();
+    if let Some(handle) = cx.global::<OpenWindow>().0
+        && handle
+            .update(cx, |view, window, cx| {
+                view.tab = tab.min(TABS.len() - 1);
+                view.open_combo = None;
+                cx.notify();
+                window.activate_window();
+            })
+            .is_ok()
+    {
+        return;
+    }
+    let bounds = gpui::Bounds::centered(None, gpui::size(px(1020.0), px(700.0)), cx);
+    let title = SharedString::from(tr(m::MainMenuBuilder_DestinationSettings));
+    let options = gpui::WindowOptions {
+        window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+        titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
+        window_min_size: Some(gpui::size(px(820.0), px(540.0))),
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let result = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title);
+        window.on_window_should_close(cx, |_, cx| {
+            crate::main_window::refresh(cx);
+            true
+        });
+        cx.new(|cx| DestinationSettingsWindow::new(tab.min(TABS.len() - 1), window, cx))
+    });
+    match result {
+        Ok(handle) => cx.global_mut::<OpenWindow>().0 = Some(handle),
+        Err(e) => log::error!("opening destination settings window failed: {e:#}"),
+    }
+}
+
+/// Parses comma-, semicolon-, or whitespace-separated extensions into normalized lowercase strings without leading dots.
+pub(crate) fn parse_extension_list(raw: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for token in raw.split(|c: char| c == ',' || c == ';' || c.is_whitespace()) {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let norm = normalize_extension(trimmed).ok_or_else(|| format!("'{trimmed}' is not a valid file extension."))?;
+        if !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    if out.is_empty() {
+        return Err("Enter at least one file extension (for example: png, mp4, md, or tar.gz).".into());
+    }
+    Ok(out)
+}
+
+/// Builds the ordered list of selectable targets for extension overrides:
+/// named `#8868` instances first, then built-in uploaders, then legacy custom uploaders.
+pub(crate) fn build_target_options(table: &FileTypeRouteTable, uploaders: &UploadersConfig) -> Vec<TargetOption> {
+    let mut options = Vec::new();
+    for inst in &table.instances {
+        let svc_label = UploaderService::from_identifier(&inst.uploader)
+            .map(|s| s.service_name())
+            .unwrap_or(&inst.uploader);
+        options.push(TargetOption {
+            key: format!("{INSTANCE_TARGET_PREFIX}{}", inst.id),
+            label: format!("Instance: {} ({svc_label})", inst.name),
+        });
+    }
+    for svc in UploaderService::all() {
+        let kind = match svc {
+            UploaderService::Image(_) => "Image",
+            UploaderService::Text(_) => "Text",
+            UploaderService::File(_) => "File",
+        };
+        let key = svc.identifier().to_string();
+        if !options.iter().any(|o| o.key.eq_ignore_ascii_case(&key)) {
+            options.push(TargetOption {
+                key,
+                label: format!("{} [{kind}]", svc.service_name()),
+            });
+        }
+    }
+    for item in &uploaders.custom_uploaders_list {
+        let name = item.display_name();
+        if name.trim().is_empty() {
+            continue;
+        }
+        let key = format!("{CUSTOM_TARGET_PREFIX}{name}");
+        if !options.iter().any(|o| o.key.eq_ignore_ascii_case(&key)) {
+            options.push(TargetOption {
+                key,
+                label: format!("Custom: {name}"),
+            });
+        }
+    }
+    options
+}
+
+fn build_uploader_kind_options() -> Vec<UploaderKindOption> {
+    let mut out = Vec::new();
+    for svc in UploaderService::all() {
+        let id = svc.identifier().to_string();
+        if !out.iter().any(|o: &UploaderKindOption| o.id.eq_ignore_ascii_case(&id)) {
+            let kind = match svc {
+                UploaderService::Image(_) => "Image",
+                UploaderService::Text(_) => "Text",
+                UploaderService::File(_) => "File",
+            };
+            out.push(UploaderKindOption { id, label: format!("{} [{kind}]", svc.service_name()) });
+        }
+    }
+    if !out.iter().any(|o| o.id.eq_ignore_ascii_case("CustomUploader")) {
+        out.push(UploaderKindOption { id: "CustomUploader".into(), label: "Custom uploader [All]".into() });
+    }
+    out
+}
+
+/// Explains how `file_name` will be routed against the current table, uploaders, and default task destinations.
+pub(crate) fn explain_filename_summary(
+    file_name: &str,
+    table: &FileTypeRouteTable,
+    uploaders: &UploadersConfig,
+    dests: &Destinations,
+    filters: &[sharex_core::settings::UploaderFilter],
+) -> (bool, String, String) {
+    let trimmed = file_name.trim();
+    if trimmed.is_empty() {
+        return (true, "Type a filename above to preview how ShareX routes it.".into(), String::new());
+    }
+    match resolve_upload_route_for_task(uploaders, dests, table, &[], filters, None, DataKind::File, trimmed) {
+        RouteOutcome::Resolved(res) => {
+            let source = match &res.source {
+                RouteSource::ExplicitOverride => "Explicit override".to_string(),
+                RouteSource::TaskOverride { file_type } => format!("Task override ({file_type})"),
+                RouteSource::FileTypeRoute { extension } => format!("Extension override (.{extension})"),
+                RouteSource::DestinationRoute { file_type } => format!("File type route ({file_type})"),
+                RouteSource::LegacyUploaderFilter { uploader } => format!("Legacy uploader filter ({uploader})"),
+                RouteSource::CategoryDefault(_) => "Default category destination".to_string(),
+            };
+            let headline = format!("{}  ->  {}", trimmed, res.target.display_name());
+            let detail = format!("Source: {source}   |   {}   |   Target: {}", res.rule_description, res.target.describe());
+            (true, headline, detail)
+        }
+        RouteOutcome::BrokenRoute { extension, missing_target } => (
+            false,
+            format!("Broken route for .{extension}: target '{missing_target}' no longer exists."),
+            "ShareX stops before uploading so files are never silently sent to the wrong host. Update or remove the route above.".into(),
+        ),
+    }
+}
+
+/// Validates and parses JSON settings for a destination instance.
+pub(crate) fn parse_instance_settings_json(raw: &str) -> Result<Value, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Value::Object(serde_json::Map::new()));
+    }
+    let val: Value = serde_json::from_str(trimmed).map_err(|e| format!("Invalid JSON: {e}"))?;
+    if !val.is_object() {
+        return Err("Instance settings must be a JSON object (`{ ... }`).".into());
+    }
+    Ok(val)
+}
+
+fn describe_route_target(raw_target: &str, table: &FileTypeRouteTable, uploaders: &UploadersConfig) -> (bool, String) {
+    match RouteTarget::resolve_with_table(raw_target, uploaders, table) {
+        Ok(t) => (true, t.describe()),
+        Err(_) => (false, format!("Missing target: {raw_target}")),
+    }
+}
+
+fn premade_extension_preview(ft: PremadeFileType) -> String {
+    let exts = ft.extensions();
+    if exts.is_empty() {
+        return "Catch-all for any unmatched file or file without an extension".into();
+    }
+    let shown: Vec<String> = exts.iter().take(10).map(|e| format!(".{e}")).collect();
+    if exts.len() > 10 {
+        format!("{} (+{} more)", shown.join(", "), exts.len() - 10)
+    } else {
+        shown.join(", ")
+    }
+}
+
+impl DestinationSettingsWindow {
+    fn new(tab: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut subs = Vec::new();
+        let make_input = |value: &str, notify_on_change: bool, window: &mut Window, cx: &mut Context<Self>, subs: &mut Vec<Subscription>| {
+            let state = cx.new(|cx| InputState::new(window, cx).default_value(value.to_string()));
+            if notify_on_change {
+                subs.push(cx.subscribe(&state, |_: &mut Self, _, e: &InputEvent, cx| {
+                    if matches!(e, InputEvent::Change) {
+                        cx.notify();
+                    }
+                }));
+            }
+            state
+        };
+
+        let ext_input = make_input("", false, window, cx, &mut subs);
+        let ext_search = make_input("", true, window, cx, &mut subs);
+        let test_file_input = make_input("recording.mp4", true, window, cx, &mut subs);
+        let custom_name_input = make_input("", false, window, cx, &mut subs);
+        let custom_exts_input = make_input("", false, window, cx, &mut subs);
+        let new_inst_name_input = make_input("", false, window, cx, &mut subs);
+        let rename_input = make_input("", false, window, cx, &mut subs);
+        let settings_json_input = cx.new(|cx| TextareaState::new(window, cx).default_value("{}".to_string()));
+
+        let (initial_target, first_inst_id, first_inst_name, first_inst_json) = {
+            let state = AppState::get(cx);
+            let table = state.routes.snapshot();
+            let options = build_target_options(&table, &state.uploaders);
+            let target = options.first().map(|o| o.key.clone()).unwrap_or_else(|| "Dropbox".into());
+            let first = table.instances.first();
+            (
+                target,
+                first.map(|i| i.id.clone()),
+                first.map(|i| i.name.clone()).unwrap_or_default(),
+                first
+                    .and_then(|i| serde_json::to_string_pretty(&i.settings).ok())
+                    .unwrap_or_else(|| "{}".into()),
+            )
+        };
+
+        if !first_inst_name.is_empty() {
+            rename_input.update(cx, |s, cx| s.set_value(first_inst_name, window, cx));
+            settings_json_input.update(cx, |s, cx| s.set_value(first_inst_json, window, cx));
+        }
+
+        Self {
+            tab,
+            open_combo: None,
+            status: (
+                StatusKind::Info,
+                "Changes save immediately to FileTypeRoutes.json (UploadersConfig.json is never modified).".into(),
+            ),
+            focus: cx.focus_handle(),
+            ext_input,
+            ext_target_key: initial_target,
+            ext_search,
+            test_file_input,
+            add_route_ft_key: None,
+            add_route_inst_id: None,
+            custom_name_input,
+            custom_exts_input,
+            selected_instance_id: first_inst_id,
+            new_inst_name_input,
+            new_inst_uploader: "AmazonS3".into(),
+            rename_input,
+            settings_json_input,
+            replacement_inst_id: None,
+            migration_preview: None,
+            _subs: subs,
+        }
+    }
+
+    fn set_status(&mut self, kind: StatusKind, msg: impl Into<String>, cx: &mut Context<Self>) {
+        self.status = (kind, msg.into());
+        cx.notify();
+    }
+
+    fn select_instance(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected_instance_id = id.clone();
+        self.replacement_inst_id = None;
+        self.open_combo = None;
+        let table = AppState::get(cx).routes.snapshot();
+        if let Some(inst) = id.as_deref().and_then(|i| table.instance_by_id(i)) {
+            let name = inst.name.clone();
+            let json = serde_json::to_string_pretty(&inst.settings).unwrap_or_else(|_| "{}".into());
+            self.rename_input.update(cx, |s, cx| s.set_value(name, window, cx));
+            self.settings_json_input.update(cx, |s, cx| s.set_value(json, window, cx));
+        } else {
+            self.rename_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+            self.settings_json_input.update(cx, |s, cx| s.set_value("{}".to_string(), window, cx));
+        }
+        cx.notify();
+    }
+
+    // ---- Tab 0 actions: Extension routes ----
+
+    fn save_extension_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw_exts = self.ext_input.read(cx).value().to_string();
+        let exts = match parse_extension_list(&raw_exts) {
+            Ok(v) => v,
+            Err(e) => {
+                self.set_status(StatusKind::Error, e, cx);
+                return;
+            }
+        };
+        let target_key = self.ext_target_key.clone();
+        let uploaders = AppState::get(cx).uploaders.clone();
+        let mut saved = Vec::new();
+        let res = AppState::get(cx).routes.update(|table| {
+            let target = RouteTarget::resolve_with_table(&target_key, &uploaders, table)
+                .map_err(|e| e.to_string())?;
+            for ext in &exts {
+                table.set(ext, &target)?;
+                saved.push(format!(".{ext}"));
+            }
+            Ok::<String, String>(target.display_name())
+        });
+        match res {
+            Ok(target_name) => {
+                self.ext_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+                self.open_combo = None;
+                self.set_status(StatusKind::Success, format!("Routed {} -> {target_name}.", saved.join(", ")), cx);
+            }
+            Err(e) => self.set_status(StatusKind::Error, e, cx),
+        }
+    }
+
+    fn edit_extension_route(&mut self, ext: String, target: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.ext_input.update(cx, |s, cx| s.set_value(ext.clone(), window, cx));
+        self.ext_target_key = target;
+        self.open_combo = None;
+        self.set_status(StatusKind::Info, format!("Loaded .{ext} into editor. Pick a target and click Save route."), cx);
+    }
+
+    fn remove_extension_route(&mut self, ext: String, cx: &mut Context<Self>) {
+        let res = AppState::get(cx).routes.remove_route(&ext);
+        match res {
+            Ok(true) => self.set_status(StatusKind::Success, format!("Removed extension route for .{ext}."), cx),
+            Ok(false) => self.set_status(StatusKind::Info, format!("No route found for .{ext}."), cx),
+            Err(e) => self.set_status(StatusKind::Error, e, cx),
+        }
+    }
+
+    // ---- Tab 1 actions: File type routes & custom file types ----
+
+    fn update_destination_route(&mut self, ft: FileTypeRef, instance_id: String, cx: &mut Context<Self>) {
+        let res = AppState::get(cx).routes.update(|table| {
+            table.set_destination_route(ft.clone(), &instance_id)?;
+            let ft_name = table.file_type_name(&ft);
+            let inst_name = table.instance_by_id(&instance_id).map(|i| i.name.clone()).unwrap_or(instance_id);
+            Ok::<String, String>(format!("Routed {ft_name} -> {inst_name}."))
+        });
+        self.open_combo = None;
+        match res {
+            Ok(msg) => self.set_status(StatusKind::Success, msg, cx),
+            Err(e) => self.set_status(StatusKind::Error, e, cx),
+        }
+    }
+
+    fn remove_destination_route(&mut self, ft: FileTypeRef, cx: &mut Context<Self>) {
+        let res = AppState::get(cx).routes.update(|table| {
+            let name = table.file_type_name(&ft);
+            table.remove_destination_route(&ft)?;
+            Ok::<String, String>(format!("Removed route for {name}."))
+        });
+        self.open_combo = None;
+        match res {
+            Ok(msg) => self.set_status(StatusKind::Success, msg, cx),
+            Err(e) => self.set_status(StatusKind::Error, e, cx),
+        }
+    }
+
+    fn add_file_type_route(&mut self, cx: &mut Context<Self>) {
+        let Some(ft_key) = self.add_route_ft_key.clone() else {
+            self.set_status(StatusKind::Error, "Select a file type to route.", cx);
+            return;
+        };
+        let Some(inst_id) = self.add_route_inst_id.clone() else {
+            self.set_status(StatusKind::Error, "Select a compatible destination instance (create one in Instances first if none exist).", cx);
+            return;
+        };
+        let Some(ft) = FileTypeRef::from_key(&ft_key) else {
+            self.set_status(StatusKind::Error, format!("Unknown file type '{ft_key}'."), cx);
+            return;
+        };
+        self.add_route_ft_key = None;
+        self.add_route_inst_id = None;
+        self.update_destination_route(ft, inst_id, cx);
+    }
+
+    fn add_custom_file_type(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.custom_name_input.read(cx).value().to_string();
+        let raw_exts = self.custom_exts_input.read(cx).value().to_string();
+        let exts = match parse_extension_list(&raw_exts) {
+            Ok(v) => v,
+            Err(e) => {
+                self.set_status(StatusKind::Error, e, cx);
+                return;
+            }
+        };
+        let res = AppState::get(cx).routes.update(|table| {
+            let refs: Vec<&str> = exts.iter().map(String::as_str).collect();
+            let ct = table.add_custom_file_type(&name, &refs)?;
+            Ok::<CustomFileType, String>(ct)
+        });
+        match res {
+            Ok(ct) => {
+                self.custom_name_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+                self.custom_exts_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+                self.set_status(
+                    StatusKind::Success,
+                    format!("Added custom file type '{}' ({}).", ct.name, ct.extensions.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(", ")),
+                    cx,
+                );
+            }
+            Err(e) => self.set_status(StatusKind::Error, e, cx),
+        }
+    }
+
+    fn remove_custom_file_type(&mut self, id: String, cx: &mut Context<Self>) {
+        let res = AppState::get(cx).routes.update(|table| {
+            let name = table.custom_file_types.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_else(|| id.clone());
+            table.routes.retain(|r| r.file_type != FileTypeRef::Custom(id.clone()));
+            table.custom_file_types.retain(|c| c.id != id);
+            Ok::<String, String>(format!("Removed custom file type '{name}'."))
+        });
+        match res {
+            Ok(msg) => self.set_status(StatusKind::Success, msg, cx),
+            Err(e) => self.set_status(StatusKind::Error, e, cx),
+        }
+    }
+
+    // ---- Tab 2 actions: Instances & migration ----
+
+    fn add_instance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.new_inst_name_input.read(cx).value().to_string();
+        let uploader = self.new_inst_uploader.clone();
+        let settings = instances::snapshot_settings_from_config(&uploader, &AppState::get(cx).uploaders);
+        let res = AppState::get(cx).routes.update(|table| table.add_instance(&name, &uploader, settings, None));
+        match res {
+            Ok(inst) => {
+                self.new_inst_name_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+                self.select_instance(Some(inst.id.clone()), window, cx);
+                self.set_status(StatusKind::Success, format!("Added destination instance '{}' [{}].", inst.name, inst.uploader), cx);
+            }
+            Err(e) => self.set_status(StatusKind::Error, e, cx),
+        }
+    }
+
+    fn duplicate_selected_instance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_instance_id.clone() else { return };
+        let res = AppState::get(cx).routes.update(|table| table.duplicate_instance(&id, None, None));
+        match res {
+            Ok(copy) => {
+                self.select_instance(Some(copy.id.clone()), window, cx);
+                self.set_status(StatusKind::Success, format!("Duplicated instance as '{}'.", copy.name), cx);
+            }
+            Err(e) => self.set_status(StatusKind::Error, e, cx),
+        }
+    }
+
+    fn rename_selected_instance(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_instance_id.clone() else { return };
+        let new_name = self.rename_input.read(cx).value().to_string();
+        let res = AppState::get(cx).routes.update(|table| table.rename_instance(&id, &new_name));
+        match res {
+            Ok(()) => self.set_status(StatusKind::Success, format!("Renamed instance to '{}'.", new_name.trim()), cx),
+            Err(e) => self.set_status(StatusKind::Error, e, cx),
+        }
+    }
+
+    fn toggle_selected_accepts(&mut self, ft: PremadeFileType, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_instance_id.clone() else { return };
+        let res = AppState::get(cx).routes.update(|table| {
+            let Some(inst) = table.instance_by_id(&id) else {
+                return Err("Selected instance no longer exists.".into());
+            };
+            let mut next = inst.accepts.clone();
+            if next.contains(&ft) {
+                next.retain(|p| *p != ft);
+            } else {
+                next.push(ft);
+            }
+            table.set_instance_accepts(&id, next)?;
+            Ok::<(), String>(())
+        });
+        match res {
+            Ok(()) => self.set_status(StatusKind::Success, format!("Updated accepted file types ({}).", ft.display_name()), cx),
+            Err(e) => self.set_status(StatusKind::Error, e, cx),
+        }
+    }
+
+    fn save_selected_instance_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_instance_id.clone() else { return };
+        let raw = self.settings_json_input.read(cx).value().to_string();
+        let parsed = match parse_instance_settings_json(&raw) {
+            Ok(v) => v,
+            Err(e) => {
+                self.set_status(StatusKind::Error, e, cx);
+                return;
+            }
+        };
+        let res = AppState::get(cx).routes.update(|table| {
+            let Some(inst) = table.instances.iter_mut().find(|i| i.id == id) else {
+                return Err("Selected instance no longer exists.".into());
+            };
+            let name = inst.name.clone();
+            inst.settings = parsed;
+            Ok::<String, String>(format!("Saved settings for '{name}'."))
+        });
+        match res {
+            Ok(msg) => self.set_status(StatusKind::Success, msg, cx),
+            Err(e) => self.set_status(StatusKind::Error, e, cx),
+        }
+    }
+
+    fn remove_selected_instance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_instance_id.clone() else { return };
+        let rep = self.replacement_inst_id.clone();
+        let res = AppState::get(cx).routes.update(|table| {
+            let name = table.instance_by_id(&id).map(|i| i.name.clone()).unwrap_or_else(|| id.clone());
+            table.remove_instance(&id, rep.as_deref(), None)?;
+            Ok::<String, String>(format!("Removed instance '{name}'."))
+        });
+        match res {
+            Ok(msg) => {
+                let next_id = AppState::get(cx).routes.snapshot().instances.first().map(|i| i.id.clone());
+                self.select_instance(next_id, window, cx);
+                self.set_status(StatusKind::Success, msg, cx);
+            }
+            Err(e) => self.set_status(StatusKind::Error, e, cx),
+        }
+    }
+
+    fn preview_legacy_migration(&mut self, cx: &mut Context<Self>) {
+        let state = AppState::get(cx);
+        let result = migrate_from_legacy(&state.config, &state.hotkeys, &state.uploaders);
+        let msg = format!(
+            "Migration preview: {} instance(s), {} route(s), {} hotkey override(s), {} unmapped.",
+            result.report.created_instances.len(),
+            result.report.created_routes.len(),
+            result.report.hotkey_overrides.len(),
+            result.report.unmapped.len(),
+        );
+        self.migration_preview = Some(result.report);
+        self.set_status(StatusKind::Info, msg, cx);
+    }
+
+    fn apply_legacy_migration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let migrated = {
+            let s = AppState::get(cx);
+            migrate_from_legacy(&s.config, &s.hotkeys, &s.uploaders)
+        };
+        let report = migrated.report.clone();
+        let new_table = migrated.table;
+        let res = AppState::get(cx).routes.update(|table| {
+            // Preserve existing direct extension overrides while installing migrated instances and routes.
+            let existing_overrides = table.file_type_overrides.clone();
+            let existing_custom_types = table.custom_file_types.clone();
+            *table = new_table;
+            table.file_type_overrides = existing_overrides;
+            for ct in existing_custom_types {
+                if !table.custom_file_types.iter().any(|c| c.id == ct.id || c.name.eq_ignore_ascii_case(&ct.name)) {
+                    table.custom_file_types.push(ct);
+                }
+            }
+            Ok::<(), String>(())
+        });
+        match res {
+            Ok(()) => {
+                let first_id = AppState::get(cx).routes.snapshot().instances.first().map(|i| i.id.clone());
+                self.migration_preview = Some(report.clone());
+                self.select_instance(first_id, window, cx);
+                self.set_status(
+                    StatusKind::Success,
+                    format!(
+                        "Applied migration to FileTypeRoutes.json ({} instance(s), {} route(s)). Legacy UploadersConfig.json was not modified.",
+                        report.created_instances.len(),
+                        report.created_routes.len()
+                    ),
+                    cx,
+                );
+            }
+            Err(e) => self.set_status(StatusKind::Error, e, cx),
+        }
+    }
+}
+
+// --- Shared visual helpers (matching CustomUploaderSettings Fluent style) ---
+
+fn card(p: &Palette) -> gpui::Div {
+    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0)).p(px(12.0)).flex().flex_col()
+}
+
+fn card_title(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
+    div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(text.into())
+}
+
+fn field_label(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
+    div().text_size(px(12.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text.into())
+}
+
+fn dense_input(state: &Entity<InputState>, mark: &'static str, p: &Palette, cx: &App) -> gpui::Div {
+    text_box(p)
+        .min_h(px(32.0))
+        .h(px(32.0))
+        .px(px(8.0))
+        .child(div().flex_1().relative().child(input(state)).children(watermark(state, mark, 0.0, cx)))
+}
+
+fn compact_btn(id: impl Into<gpui::ElementId>, primary: bool, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    let fg = if !enabled { disabled_foreground(p) } else if primary { p.accent_foreground } else { p.text };
+    button_frame(id, p, primary && enabled, !enabled)
+        .h(px(32.0))
+        .px(px(10.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+        .font_weight(FontWeight::NORMAL)
+        .text_color(hsla(fg))
+}
+
+fn badge(text: impl Into<SharedString>, accent: bool, p: &Palette) -> gpui::Div {
+    let fg = if accent { p.accent_foreground } else { p.text };
+    div()
+        .px(px(7.0))
+        .py(px(2.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(hsla(if accent { p.accent_border } else { p.border }))
+        .when(accent, |d| d.bg(accent_gradient(p)))
+        .when(!accent, |d| d.bg(hsla(p.background_toolbar)))
+        .text_size(px(12.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(hsla(fg))
+        .child(text.into())
+}
+
+impl DestinationSettingsWindow {
+    fn render_extension_routes_tab(&mut self, table: &FileTypeRouteTable, uploaders: &UploadersConfig, cx: &mut Context<Self>) -> AnyElement {
+        let p = Theme::get(cx).palette.clone();
+        let options = build_target_options(table, uploaders);
+        let selected_idx = options.iter().position(|o| o.key.eq_ignore_ascii_case(&self.ext_target_key)).unwrap_or(0);
+        let selected_label = options.get(selected_idx).map(|o| SharedString::from(o.label.clone()));
+        let combo_open = self.open_combo == Some(OpenCombo::ExtTarget);
+
+        // Target combo box
+        let mut target_combo = div().relative().w(px(320.0)).child(
+            combo("ext-target-combo", selected_label, "Select target uploader", !options.is_empty(), &p)
+                .h(px(32.0))
+                .when(!options.is_empty(), |d| {
+                    d.on_click(cx.listener(|this, _, _, cx| {
+                        this.open_combo = if this.open_combo == Some(OpenCombo::ExtTarget) { None } else { Some(OpenCombo::ExtTarget) };
+                        cx.notify();
+                    }))
+                }),
+        );
+        if combo_open {
+            let labels: Vec<SharedString> = options.iter().map(|o| SharedString::from(o.label.clone())).collect();
+            let keys: Vec<String> = options.iter().map(|o| o.key.clone()).collect();
+            let entity = cx.entity().downgrade();
+            let list = combo_list("ext-target-list", labels, selected_idx, 320.0, &p, move |idx, _, cx| {
+                if let Some(key) = keys.get(idx).cloned() {
+                    let _ = entity.update(cx, |this, cx| {
+                        this.ext_target_key = key;
+                        this.open_combo = None;
+                        cx.notify();
+                    });
+                }
+            });
+            target_combo = target_combo.child(
+                div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)),
+            );
+        }
+
+        // Card 1: Add / Edit Extension Override
+        let add_card = card(&p)
+            .gap(px(8.0))
+            .child(card_title("Add or edit file extension route", &p))
+            .child(field_label("Route one or more extensions (comma-separated, e.g. png, mp4, md, tar.gz) to a specific uploader, custom uploader, or named instance.", &p))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().flex_1().child(dense_input(&self.ext_input, "e.g. md, png, mp4, tar.gz", &p, cx)))
+                    .child(target_combo)
+                    .child(
+                        compact_btn("save-ext-route", true, true, &p)
+                            .child(icon(i::PLUS, 14.0, p.accent_foreground))
+                            .child("Save route")
+                            .on_click(cx.listener(|this, _, w, cx| this.save_extension_route(w, cx))),
+                    )
+                    .child(
+                        compact_btn("clear-ext-route", false, true, &p)
+                            .child("Clear")
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.ext_input.update(cx, |s, cx| s.set_value(String::new(), w, cx));
+                                cx.notify();
+                            })),
+                    ),
+            );
+
+        // Card 2: Active Extension Overrides List
+        let query = self.ext_search.read(cx).value().trim().to_lowercase();
+        let filtered: Vec<_> = table
+            .file_type_overrides
+            .iter()
+            .filter(|r| {
+                if query.is_empty() {
+                    return true;
+                }
+                let (_, desc) = describe_route_target(&r.target, table, uploaders);
+                r.extension.to_lowercase().contains(&query) || r.target.to_lowercase().contains(&query) || desc.to_lowercase().contains(&query)
+            })
+            .collect();
+
+        let mut list = div().id("ext-routes-list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(4.0));
+        for (idx, r) in filtered.iter().enumerate() {
+            let (ok, desc) = describe_route_target(&r.target, table, uploaders);
+            let ext_edit = r.extension.clone();
+            let target_edit = r.target.clone();
+            let ext_del = r.extension.clone();
+            list = list.child(
+                div()
+                    .id(("ext-route-row", idx))
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(4.0))
+                    .bg(hsla(p.background_main))
+                    .border_1()
+                    .border_color(hsla(p.border))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(badge(format!(".{}", r.extension), ok, &p))
+                    .child(icon(i::ARROW_RIGHT, 14.0, p.text_secondary))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(hsla(if ok { p.text } else { p.text_secondary }))
+                            .child(desc),
+                    )
+                    .when(!ok, |d| d.child(icon(i::WARNING, 15.0, p.text_secondary)))
+                    .child(
+                        compact_btn(("edit-ext", idx), false, true, &p)
+                            .h(px(28.0))
+                            .child(icon(i::EDIT, 13.0, p.text))
+                            .child("Edit")
+                            .on_click(cx.listener(move |this, _, w, cx| this.edit_extension_route(ext_edit.clone(), target_edit.clone(), w, cx))),
+                    )
+                    .child(
+                        compact_btn(("del-ext", idx), false, true, &p)
+                            .h(px(28.0))
+                            .child(icon(i::TRASH, 13.0, p.text))
+                            .on_click(cx.listener(move |this, _, _, cx| this.remove_extension_route(ext_del.clone(), cx))),
+                    ),
+            );
+        }
+
+        let routes_card = card(&p)
+            .flex_1()
+            .min_h(px(200.0))
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(card_title("Active extension overrides", &p))
+                            .child(badge(format!("{}", table.file_type_overrides.len()), false, &p)),
+                    )
+                    .child(
+                        div()
+                            .w(px(240.0))
+                            .child(
+                                text_box(&p)
+                                    .relative()
+                                    .min_h(px(30.0))
+                                    .h(px(30.0))
+                                    .pl(px(28.0))
+                                    .child(div().absolute().left(px(8.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 14.0, p.text_secondary)))
+                                    .child(div().flex_1().relative().child(input(&self.ext_search)).children(watermark(&self.ext_search, "Filter extensions or targets...", 0.0, cx))),
+                            ),
+                    ),
+            )
+            .child(if filtered.is_empty() {
+                let msg = if table.file_type_overrides.is_empty() {
+                    "No file extension overrides configured yet. Add one above (for example, .md -> GitHub Gist or .mp4 -> Amazon S3)."
+                } else {
+                    "No extension overrides match your search."
+                };
+                div().flex_1().min_h(px(90.0)).relative().child(empty_state(i::FILTER, 24.0, p.text_secondary, msg, &p)).into_any_element()
+            } else {
+                list.into_any_element()
+            });
+
+        // Card 3: Live Route Tester
+        let test_name = self.test_file_input.read(cx).value().to_string();
+        let state = AppState::get(cx);
+        let default_task = &state.config.default_task_settings;
+        let dests = crate::upload::destinations(default_task);
+        let filters = &default_task.upload().uploader_filters;
+        let (ok, headline, detail) = explain_filename_summary(&test_name, table, uploaders, &dests, filters);
+        let test_card = card(&p)
+            .gap(px(6.0))
+            .child(card_title("Test file routing (live explain)", &p))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().w(px(260.0)).child(dense_input(&self.test_file_input, "Filename, e.g. clip.mp4", &p, cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(icon(if ok { i::CIRCLE_CHECK } else { i::WARNING }, 14.0, if ok { p.accent_icon } else { p.text_secondary }))
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(headline)),
+                            )
+                            .when(!detail.is_empty(), |d| d.child(field_label(detail, &p))),
+                    ),
+            );
+
+        div().flex_1().min_h_0().flex().flex_col().gap(px(10.0)).child(add_card).child(routes_card).child(test_card).into_any_element()
+    }
+
+    fn render_file_type_routes_tab(&mut self, table: &FileTypeRouteTable, cx: &mut Context<Self>) -> AnyElement {
+        let p = Theme::get(cx).palette.clone();
+
+        // Build unrouted file types for the "Add route" bar
+        let mut unrouted: Vec<(String, String, FileTypeRef)> = Vec::new();
+        for ct in &table.custom_file_types {
+            let ft = FileTypeRef::Custom(ct.id.clone());
+            if !table.routes.iter().any(|r| r.file_type == ft) {
+                unrouted.push((ft.to_key(), format!("{} (custom)", ct.name), ft));
+            }
+        }
+        for pm in PremadeFileType::ALL {
+            let ft = FileTypeRef::Premade(pm);
+            if !table.routes.iter().any(|r| r.file_type == ft) {
+                unrouted.push((ft.to_key(), pm.display_name().to_string(), ft));
+            }
+        }
+
+        let selected_ft_idx = self
+            .add_route_ft_key
+            .as_deref()
+            .and_then(|k| unrouted.iter().position(|(key, _, _)| key == k))
+            .unwrap_or(0);
+        let active_add_ft = unrouted.get(selected_ft_idx).cloned();
+        if self.add_route_ft_key.is_none()
+            && let Some((k, _, _)) = &active_add_ft
+        {
+            self.add_route_ft_key = Some(k.clone());
+        }
+
+        let add_compat: Vec<&DestinationInstance> = active_add_ft
+            .as_ref()
+            .map(|(_, _, ft)| table.compatible_instances_for(ft))
+            .unwrap_or_default();
+        let add_inst_idx = self
+            .add_route_inst_id
+            .as_deref()
+            .and_then(|id| add_compat.iter().position(|i| i.id == id))
+            .unwrap_or(0);
+        if (self.add_route_inst_id.is_none() || add_compat.iter().all(|i| Some(i.id.as_str()) != self.add_route_inst_id.as_deref()))
+            && let Some(first) = add_compat.first()
+        {
+            self.add_route_inst_id = Some(first.id.clone());
+        }
+
+        let mut ft_combo = div().relative().w(px(210.0)).child(
+            combo(
+                "add-route-ft-combo",
+                active_add_ft.as_ref().map(|(_, label, _)| SharedString::from(label.clone())),
+                "All types routed",
+                !unrouted.is_empty(),
+                &p,
+            )
+            .h(px(32.0))
+            .when(!unrouted.is_empty(), |d| {
+                d.on_click(cx.listener(|this, _, _, cx| {
+                    this.open_combo = if this.open_combo == Some(OpenCombo::AddRouteFileType) { None } else { Some(OpenCombo::AddRouteFileType) };
+                    cx.notify();
+                }))
+            }),
+        );
+        if self.open_combo == Some(OpenCombo::AddRouteFileType) {
+            let labels: Vec<SharedString> = unrouted.iter().map(|(_, l, _)| SharedString::from(l.clone())).collect();
+            let keys: Vec<String> = unrouted.iter().map(|(k, _, _)| k.clone()).collect();
+            let entity = cx.entity().downgrade();
+            let list = combo_list("add-route-ft-list", labels, selected_ft_idx, 210.0, &p, move |idx, _, cx| {
+                if let Some(k) = keys.get(idx).cloned() {
+                    let _ = entity.update(cx, |this, cx| {
+                        this.add_route_ft_key = Some(k);
+                        this.add_route_inst_id = None;
+                        this.open_combo = None;
+                        cx.notify();
+                    });
+                }
+            });
+            ft_combo = ft_combo.child(
+                div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)),
+            );
+        }
+
+        let mut inst_combo = div().relative().w(px(260.0)).child(
+            combo(
+                "add-route-inst-combo",
+                add_compat.get(add_inst_idx).map(|i| SharedString::from(format!("{} [{}]", i.name, i.uploader))),
+                "No compatible instances",
+                !add_compat.is_empty(),
+                &p,
+            )
+            .h(px(32.0))
+            .when(!add_compat.is_empty(), |d| {
+                d.on_click(cx.listener(|this, _, _, cx| {
+                    this.open_combo = if this.open_combo == Some(OpenCombo::AddRouteInstance) { None } else { Some(OpenCombo::AddRouteInstance) };
+                    cx.notify();
+                }))
+            }),
+        );
+        if self.open_combo == Some(OpenCombo::AddRouteInstance) {
+            let labels: Vec<SharedString> = add_compat.iter().map(|i| SharedString::from(format!("{} [{}]", i.name, i.uploader))).collect();
+            let ids: Vec<String> = add_compat.iter().map(|i| i.id.clone()).collect();
+            let entity = cx.entity().downgrade();
+            let list = combo_list("add-route-inst-list", labels, add_inst_idx, 260.0, &p, move |idx, _, cx| {
+                if let Some(id) = ids.get(idx).cloned() {
+                    let _ = entity.update(cx, |this, cx| {
+                        this.add_route_inst_id = Some(id);
+                        this.open_combo = None;
+                        cx.notify();
+                    });
+                }
+            });
+            inst_combo = inst_combo.child(
+                div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)),
+            );
+        }
+
+        let mut route_rows = div().id("dest-routes-list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(5.0));
+        for (idx, route) in table.routes.iter().enumerate() {
+            let ft_key = route.file_type.to_key();
+            let ft_name = table.file_type_name(&route.file_type);
+            let exts_desc = match &route.file_type {
+                FileTypeRef::Premade(pm) => premade_extension_preview(*pm),
+                FileTypeRef::Custom(id) => table
+                    .custom_file_types
+                    .iter()
+                    .find(|c| c.id == *id)
+                    .map(|c| c.extensions.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(", "))
+                    .unwrap_or_default(),
+            };
+            let compat = table.compatible_instances_for(&route.file_type);
+            let cur_idx = compat.iter().position(|i| i.id == route.instance_id).unwrap_or(0);
+            let cur_label = table
+                .instance_by_id(&route.instance_id)
+                .map(|i| SharedString::from(format!("{} [{}]", i.name, i.uploader)));
+            let is_other = route.file_type == FileTypeRef::Premade(PremadeFileType::OtherFiles);
+            let row_open = self.open_combo.as_ref() == Some(&OpenCombo::RouteRow(ft_key.clone()));
+
+            let key_toggle = ft_key.clone();
+            let mut row_combo = div().relative().w(px(260.0)).child(
+                combo(("route-inst-combo", idx), cur_label, "Missing instance", !compat.is_empty(), &p)
+                    .h(px(30.0))
+                    .when(!compat.is_empty(), |d| {
+                        d.on_click(cx.listener(move |this, _, _, cx| {
+                            let target = OpenCombo::RouteRow(key_toggle.clone());
+                            this.open_combo = if this.open_combo.as_ref() == Some(&target) { None } else { Some(target) };
+                            cx.notify();
+                        }))
+                    }),
+            );
+            if row_open {
+                let labels: Vec<SharedString> = compat.iter().map(|i| SharedString::from(format!("{} [{}]", i.name, i.uploader))).collect();
+                let ids: Vec<String> = compat.iter().map(|i| i.id.clone()).collect();
+                let ft_clone = route.file_type.clone();
+                let entity = cx.entity().downgrade();
+                let list = combo_list(("route-inst-list", idx), labels, cur_idx, 260.0, &p, move |sel, _, cx| {
+                    if let Some(id) = ids.get(sel).cloned() {
+                        let ft_inner = ft_clone.clone();
+                        let _ = entity.update(cx, |this, cx| this.update_destination_route(ft_inner, id, cx));
+                    }
+                });
+                row_combo = row_combo.child(
+                    div().absolute().top(px(32.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)),
+                );
+            }
+
+            let ft_del = route.file_type.clone();
+            route_rows = route_rows.child(
+                div()
+                    .id(("dest-route-row", idx))
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(4.0))
+                    .bg(hsla(p.background_main))
+                    .border_1()
+                    .border_color(hsla(p.border))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(ft_name))
+                                    .when(is_other, |d| d.child(badge("Catch-all", false, &p))),
+                            )
+                            .child(field_label(exts_desc, &p)),
+                    )
+                    .child(row_combo)
+                    .child(
+                        compact_btn(("remove-dest-route", idx), false, !is_other, &p)
+                            .h(px(30.0))
+                            .child(icon(i::TRASH, 13.0, if is_other { disabled_foreground(&p) } else { p.text }))
+                            .when(!is_other, |d| d.on_click(cx.listener(move |this, _, _, cx| this.remove_destination_route(ft_del.clone(), cx)))),
+                    ),
+            );
+        }
+
+        let can_add = active_add_ft.is_some() && !add_compat.is_empty();
+        let routing_card = card(&p)
+            .flex_1()
+            .min_h(px(220.0))
+            .gap(px(8.0))
+            .child(card_title("File type routes (ShareX#8868)", &p))
+            .child(field_label("Custom file types match before premade types; 'Other files' is the permanent catch-all. Each dropdown shows only compatible destination instances.", &p))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(ft_combo)
+                    .child(inst_combo)
+                    .child(
+                        compact_btn("add-dest-route", true, can_add, &p)
+                            .child(icon(i::PLUS, 14.0, if can_add { p.accent_foreground } else { disabled_foreground(&p) }))
+                            .child("Add route")
+                            .when(can_add, |d| d.on_click(cx.listener(|this, _, _, cx| this.add_file_type_route(cx)))),
+                    ),
+            )
+            .child(if table.routes.is_empty() {
+                div()
+                    .flex_1()
+                    .min_h(px(100.0))
+                    .relative()
+                    .child(empty_state(
+                        i::DESTINATIONS,
+                        24.0,
+                        p.text_secondary,
+                        "No file type routes configured yet. Add instances in the 'Instances & migration' tab (or click Apply migration), then assign routes here.",
+                        &p,
+                    ))
+                    .into_any_element()
+            } else {
+                route_rows.into_any_element()
+            });
+
+        // Custom file types card
+        let mut custom_list = div().flex().flex_col().gap(px(4.0));
+        for (idx, ct) in table.custom_file_types.iter().enumerate() {
+            let ct_id = ct.id.clone();
+            let exts = ct.extensions.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(", ");
+            let kinds = ct.kind().into_iter().map(PremadeFileType::display_name).collect::<Vec<_>>().join(", ");
+            custom_list = custom_list.child(
+                div()
+                    .id(("custom-ft-row", idx))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(4.0))
+                    .bg(hsla(p.background_main))
+                    .border_1()
+                    .border_color(hsla(p.border))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(badge(ct.name.clone(), true, &p))
+                    .child(div().flex_1().font_weight(FontWeight::NORMAL).child(exts))
+                    .child(field_label(format!("Kind: {kinds}"), &p))
+                    .child(
+                        compact_btn(("del-custom-ft", idx), false, true, &p)
+                            .h(px(28.0))
+                            .child(icon(i::TRASH, 13.0, p.text))
+                            .on_click(cx.listener(move |this, _, _, cx| this.remove_custom_file_type(ct_id.clone(), cx))),
+                    ),
+            );
+        }
+
+        let custom_card = card(&p)
+            .gap(px(8.0))
+            .child(card_title("Custom file types", &p))
+            .child(field_label("Group extensions into named custom types (e.g. 'PNG' = png, 'JPG' = jpg, jpeg, 'Tarballs' = tar.gz). Each extension can belong to at most one custom type.", &p))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().w(px(180.0)).child(dense_input(&self.custom_name_input, "Name (e.g. PNG)", &p, cx)))
+                    .child(div().flex_1().child(dense_input(&self.custom_exts_input, "Extensions (e.g. jpg, jpeg or tar.gz)", &p, cx)))
+                    .child(
+                        compact_btn("add-custom-ft", true, true, &p)
+                            .child(icon(i::PLUS, 14.0, p.accent_foreground))
+                            .child("Add custom type")
+                            .on_click(cx.listener(|this, _, w, cx| this.add_custom_file_type(w, cx))),
+                    ),
+            )
+            .when(!table.custom_file_types.is_empty(), |d| d.child(custom_list));
+
+        div().flex_1().min_h_0().flex().flex_col().gap(px(10.0)).child(routing_card).child(custom_card).into_any_element()
+    }
+
+    fn render_instances_tab(&mut self, table: &FileTypeRouteTable, cx: &mut Context<Self>) -> AnyElement {
+        let p = Theme::get(cx).palette.clone();
+        let kinds = build_uploader_kind_options();
+        let kind_idx = kinds.iter().position(|k| k.id.eq_ignore_ascii_case(&self.new_inst_uploader)).unwrap_or(0);
+
+        // New instance uploader combo
+        let mut kind_combo = div().relative().w_full().child(
+            combo("new-inst-uploader", kinds.get(kind_idx).map(|k| SharedString::from(k.label.clone())), "Uploader", true, &p)
+                .h(px(32.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_combo = if this.open_combo == Some(OpenCombo::NewInstanceUploader) { None } else { Some(OpenCombo::NewInstanceUploader) };
+                    cx.notify();
+                })),
+        );
+        if self.open_combo == Some(OpenCombo::NewInstanceUploader) {
+            let labels: Vec<SharedString> = kinds.iter().map(|k| SharedString::from(k.label.clone())).collect();
+            let ids: Vec<String> = kinds.iter().map(|k| k.id.clone()).collect();
+            let entity = cx.entity().downgrade();
+            let list = combo_list("new-inst-uploader-list", labels, kind_idx, 260.0, &p, move |sel, _, cx| {
+                if let Some(id) = ids.get(sel).cloned() {
+                    let _ = entity.update(cx, |this, cx| {
+                        this.new_inst_uploader = id;
+                        this.open_combo = None;
+                        cx.notify();
+                    });
+                }
+            });
+            kind_combo = kind_combo.child(
+                div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)),
+            );
+        }
+
+        // Left sidebar: instances list + create new
+        let mut inst_list = div().id("instances-list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(3.0));
+        for (idx, inst) in table.instances.iter().enumerate() {
+            let selected = self.selected_instance_id.as_deref() == Some(inst.id.as_str());
+            let hover = hsla(p.control_background_hover);
+            let fg = if selected { p.accent_foreground } else { p.text };
+            let sub_fg = if selected { p.accent_foreground } else { p.text_secondary };
+            let id_click = inst.id.clone();
+            inst_list = inst_list.child(
+                div()
+                    .id(("inst-item", idx))
+                    .rounded(px(4.0))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .when(selected, |d| d.bg(accent_gradient(&p)))
+                    .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                    .child(div().text_color(hsla(fg)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(inst.name.clone()))
+                    .child(div().text_size(px(11.0)).font_weight(FontWeight::NORMAL).text_color(hsla(sub_fg)).child(inst.uploader.clone()))
+                    .on_click(cx.listener(move |this, _, w, cx| this.select_instance(Some(id_click.clone()), w, cx))),
+            );
+        }
+
+        let sidebar = card(&p)
+            .w(px(280.0))
+            .flex_none()
+            .gap(px(8.0))
+            .child(card_title("Destination instances", &p))
+            .child(dense_input(&self.new_inst_name_input, "Name (e.g. S3 Media)", &p, cx))
+            .child(kind_combo)
+            .child(
+                compact_btn("add-inst", true, true, &p)
+                    .w_full()
+                    .child(icon(i::PLUS, 14.0, p.accent_foreground))
+                    .child("Add instance")
+                    .on_click(cx.listener(|this, _, w, cx| this.add_instance(w, cx))),
+            )
+            .child(if table.instances.is_empty() {
+                div().flex_1().min_h(px(120.0)).relative().child(empty_state(i::SERVER, 22.0, p.text_secondary, "No instances yet.", &p)).into_any_element()
+            } else {
+                inst_list.into_any_element()
+            });
+
+        // Right panel: selected instance editor
+        let selected = self.selected_instance_id.as_deref().and_then(|id| table.instance_by_id(id));
+        let editor_card = match selected {
+            Some(inst) => {
+                let max_accepts = instances::max_accepts_for_uploader(&inst.uploader, &inst.settings);
+                let mut accepts_row = div().flex().flex_wrap().gap(px(6.0));
+                for pm in PremadeFileType::ALL {
+                    let supported = max_accepts.contains(&pm);
+                    let active = inst.accepts.contains(&pm);
+                    accepts_row = accepts_row.child(
+                        compact_btn(("accept-chip", pm as usize), active, supported, &p)
+                            .h(px(28.0))
+                            .px(px(8.0))
+                            .child(pm.display_name())
+                            .when(supported, |d| d.on_click(cx.listener(move |this, _, _, cx| this.toggle_selected_accepts(pm, cx)))),
+                    );
+                }
+
+                // Check if referenced by any route -> offer compatible replacement picker
+                let referencing: Vec<FileTypeRef> = table
+                    .routes
+                    .iter()
+                    .filter(|r| r.instance_id == inst.id)
+                    .map(|r| r.file_type.clone())
+                    .collect();
+                let replacements: Vec<&DestinationInstance> = table
+                    .instances
+                    .iter()
+                    .filter(|cand| {
+                        cand.id != inst.id
+                            && referencing
+                                .iter()
+                                .all(|ft| instances::instance_compatible_with(cand, ft, &table.custom_file_types).is_ok())
+                    })
+                    .collect();
+                let rep_idx = self
+                    .replacement_inst_id
+                    .as_deref()
+                    .and_then(|id| replacements.iter().position(|r| r.id == id))
+                    .unwrap_or(0);
+                if !referencing.is_empty() && self.replacement_inst_id.is_none()
+                    && let Some(first) = replacements.first()
+                {
+                    self.replacement_inst_id = Some(first.id.clone());
+                }
+
+                let mut rep_combo = div().relative().w(px(220.0)).child(
+                    combo(
+                        "rep-inst-combo",
+                        replacements.get(rep_idx).map(|r| SharedString::from(r.name.clone())),
+                        "No compatible replacement",
+                        !replacements.is_empty(),
+                        &p,
+                    )
+                    .h(px(30.0))
+                    .when(!replacements.is_empty(), |d| {
+                        d.on_click(cx.listener(|this, _, _, cx| {
+                            this.open_combo = if this.open_combo == Some(OpenCombo::RemoveReplacement) { None } else { Some(OpenCombo::RemoveReplacement) };
+                            cx.notify();
+                        }))
+                    }),
+                );
+                if self.open_combo == Some(OpenCombo::RemoveReplacement) {
+                    let labels: Vec<SharedString> = replacements.iter().map(|r| SharedString::from(r.name.clone())).collect();
+                    let ids: Vec<String> = replacements.iter().map(|r| r.id.clone()).collect();
+                    let entity = cx.entity().downgrade();
+                    let list = combo_list("rep-inst-list", labels, rep_idx, 220.0, &p, move |sel, _, cx| {
+                        if let Some(id) = ids.get(sel).cloned() {
+                            let _ = entity.update(cx, |this, cx| {
+                                this.replacement_inst_id = Some(id);
+                                this.open_combo = None;
+                                cx.notify();
+                            });
+                        }
+                    });
+                    rep_combo = rep_combo.child(
+                        div().absolute().top(px(32.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)),
+                    );
+                }
+
+                let can_remove = referencing.is_empty() || !replacements.is_empty();
+                card(&p)
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(div().flex_1().child(card_title(format!("{}  [{}]", inst.name, inst.uploader), &p)))
+                            .child(
+                                compact_btn("dup-inst", false, true, &p)
+                                    .child(icon(i::COPY, 14.0, p.text))
+                                    .child("Duplicate")
+                                    .on_click(cx.listener(|this, _, w, cx| this.duplicate_selected_instance(w, cx))),
+                            ),
+                    )
+                    .child(field_label(format!("Stable ID: {}", inst.id), &p))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(div().flex_1().child(dense_input(&self.rename_input, "Instance name", &p, cx)))
+                            .child(
+                                compact_btn("rename-inst", false, true, &p)
+                                    .child("Rename")
+                                    .on_click(cx.listener(|this, _, _, cx| this.rename_selected_instance(cx))),
+                            ),
+                    )
+                    .child(field_label("Accepted file types (narrow-only within what this uploader supports):", &p))
+                    .child(accepts_row)
+                    .child(field_label("Per-instance uploader settings JSON (independent from other instances and UploadersConfig.json):", &p))
+                    .child(
+                        text_box(&p)
+                            .flex_1()
+                            .min_h(px(120.0))
+                            .p(px(6.0))
+                            .items_start()
+                            .font_family("Cascadia Mono")
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .h_full()
+                                    .relative()
+                                    .child(Textarea::new(&self.settings_json_input).appearance(false))
+                                    .children(textarea_watermark(&self.settings_json_input, "{ }", 0.0, 0.0, cx)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                compact_btn("save-inst-json", true, true, &p)
+                                    .child(icon(i::SAVE, 14.0, p.accent_foreground))
+                                    .child("Apply settings")
+                                    .on_click(cx.listener(|this, _, _, cx| this.save_selected_instance_settings(cx))),
+                            )
+                            .child(div().flex_1())
+                            .when(!referencing.is_empty(), |d| d.child(field_label("Replace routes with:", &p)).child(rep_combo))
+                            .child(
+                                compact_btn("remove-inst", false, can_remove, &p)
+                                    .child(icon(i::TRASH, 14.0, if can_remove { p.text } else { disabled_foreground(&p) }))
+                                    .child("Remove")
+                                    .when(can_remove, |d| d.on_click(cx.listener(|this, _, w, cx| this.remove_selected_instance(w, cx)))),
+                            ),
+                    )
+            }
+            None => card(&p)
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(px(8.0))
+                .child(icon(i::SERVER, 28.0, p.text_secondary))
+                .child(field_label("Select an instance on the left, add a new one, or migrate your legacy UploadersConfig below.", &p)),
+        };
+
+        // Bottom card: Legacy Migration
+        let mut mig_card = card(&p)
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().flex_1().child(card_title("Migrate from legacy ShareX settings", &p)))
+                    .child(
+                        compact_btn("preview-mig", false, true, &p)
+                            .child(icon(i::EYE, 14.0, p.text))
+                            .child("Preview migration")
+                            .on_click(cx.listener(|this, _, _, cx| this.preview_legacy_migration(cx))),
+                    )
+                    .child(
+                        compact_btn("apply-mig", true, true, &p)
+                            .child(icon(i::DOWNLOAD, 14.0, p.accent_foreground))
+                            .child("Apply to FileTypeRoutes.json")
+                            .on_click(cx.listener(|this, _, w, cx| this.apply_legacy_migration(w, cx))),
+                    ),
+            )
+            .child(field_label("Reads ApplicationConfig.json, HotkeysConfig.json, and UploadersConfig.json losslessly (keeps legacy files untouched).", &p));
+
+        if let Some(rep) = &self.migration_preview {
+            let mut summary = format!(
+                "Instances: {}   |   Routes: {}   |   Hotkey overrides: {}   |   Unmapped: {}",
+                rep.created_instances.len(),
+                rep.created_routes.len(),
+                rep.hotkey_overrides.len(),
+                rep.unmapped.len()
+            );
+            if !rep.created_routes.is_empty() {
+                summary.push_str(&format!("\nRoutes: {}", rep.created_routes.join("  •  ")));
+            }
+            if !rep.unmapped.is_empty() {
+                summary.push_str(&format!("\nUnmapped: {}", rep.unmapped.join("; ")));
+            }
+            mig_card = mig_card.child(
+                div()
+                    .p(px(8.0))
+                    .rounded(px(4.0))
+                    .bg(hsla(p.background_main))
+                    .border_1()
+                    .border_color(hsla(p.border))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(hsla(p.text))
+                    .child(summary),
+            );
+        }
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(div().flex_1().min_h_0().flex().gap(px(10.0)).child(sidebar).child(editor_card))
+            .child(mig_card)
+            .into_any_element()
+    }
+}
+
+impl Render for DestinationSettingsWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (font_family, line_height, p) = {
+            let theme = Theme::get(cx);
+            (theme.font_family, theme.line_height, theme.palette.clone())
+        };
+        let (table, uploaders) = {
+            let s = AppState::get(cx);
+            (s.routes.snapshot(), s.uploaders.clone())
+        };
+
+        let mut tabs = div().flex().gap(px(4.0));
+        for (idx, (label, icon_key)) in TABS.iter().enumerate() {
+            let active = self.tab == idx;
+            let fg = if active { p.accent_foreground } else { p.text };
+            let hover = hsla(p.control_background_hover);
+            tabs = tabs.child(
+                div()
+                    .id(("dest-tab", idx))
+                    .px(px(12.0))
+                    .py(px(7.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .cursor_pointer()
+                    .text_color(hsla(fg))
+                    .when(active, |d| d.bg(accent_gradient(&p)))
+                    .when(!active, |d| d.hover(move |s| s.bg(hover)))
+                    .child(icon(icon_key, 15.0, fg))
+                    .child(*label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tab = idx;
+                        this.open_combo = None;
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let body = match self.tab {
+            0 => self.render_extension_routes_tab(&table, &uploaders, cx),
+            1 => self.render_file_type_routes_tab(&table, cx),
+            _ => self.render_instances_tab(&table, cx),
+        };
+
+        let status_icon = match self.status.0 {
+            StatusKind::Info => i::INFO,
+            StatusKind::Success => i::CIRCLE_CHECK,
+            StatusKind::Error => i::WARNING,
+        };
+
+        div()
+            .id("destination-settings-window")
+            .track_focus(&self.focus)
+            .size_full()
+            .relative()
+            .font_family(font_family)
+            .text_size(px(13.0))
+            .line_height(gpui::relative(line_height))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(p.text))
+            .bg(hsla(p.background_main))
+            .p(px(14.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .size(px(38.0))
+                            .rounded(px(6.0))
+                            .bg(hsla(p.background_panel))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(i::DESTINATION_SETTINGS, 20.0, p.accent_icon)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_size(px(18.0)).font_weight(FontWeight::SEMIBOLD).child(tr(m::MainMenuBuilder_DestinationSettings)))
+                            .child(field_label("Configure file extension routes, file type routing, and named destination instances.", &p)),
+                    )
+                    .child(
+                        compact_btn("open-custom-uploaders", false, true, &p)
+                            .child(icon(i::CUSTOM_UPLOADER_SETTINGS, 14.0, p.text))
+                            .child("Custom uploaders...")
+                            .on_click(|_, _, cx| crate::custom_uploader_settings::open(cx)),
+                    ),
+            )
+            .child(div().bg(hsla(p.background_toolbar)).rounded(px(6.0)).p(px(4.0)).child(tabs))
+            .child(body)
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(hsla(p.border))
+                    .pt(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .child(icon(status_icon, 14.0, if self.status.0 == StatusKind::Error { p.text_secondary } else { p.accent_icon }))
+                    .child(field_label(self.status.1.clone(), &p).text_color(hsla(p.text))),
+            )
+            .when(self.open_combo.is_some(), |d| {
+                let entity = cx.entity().downgrade();
+                d.child(sharex_ui::flyout::dismiss_layer(move |_, cx| {
+                    let _ = entity.update(cx, |this, cx| {
+                        this.open_combo = None;
+                        cx.notify();
+                    });
+                }))
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sharex_uploaders::CustomUploaderItem;
+
+    #[test]
+    fn parse_extension_list_normalizes_and_deduplicates() {
+        let exts = parse_extension_list(" .PNG, jpg ; .TAR.GZ  png ").unwrap();
+        assert_eq!(exts, vec!["png", "jpg", "tar.gz"]);
+        assert!(parse_extension_list("   , ; ").is_err());
+        assert!(parse_extension_list("bad/ext").is_err());
+    }
+
+    #[test]
+    fn build_target_options_lists_instances_builtins_and_custom_uploaders() {
+        let mut table = FileTypeRouteTable::default();
+        let inst = table.add_instance("S3 Media", "AmazonS3", serde_json::json!({}), None).unwrap();
+        let mut cfg = UploadersConfig::default();
+        cfg.custom_uploaders_list.push(CustomUploaderItem {
+            name: "My Host".into(),
+            request_url: "https://example.invalid/upload".into(),
+            ..Default::default()
+        });
+
+        let opts = build_target_options(&table, &cfg);
+        assert_eq!(opts[0].key, format!("{INSTANCE_TARGET_PREFIX}{}", inst.id));
+        assert!(opts[0].label.contains("S3 Media"));
+        assert!(opts.iter().any(|o| o.key == "Imgur"));
+        assert!(opts.iter().any(|o| o.key == "Gist"));
+        assert!(opts.iter().any(|o| o.key == format!("{CUSTOM_TARGET_PREFIX}My Host")));
+    }
+
+    #[test]
+    fn explain_filename_summary_reports_override_and_broken_route() {
+        let cfg = UploadersConfig::default();
+        let dests = Destinations {
+            image: "Imgur".into(),
+            image_file: "Dropbox".into(),
+            text: "Hastebin".into(),
+            text_file: "Dropbox".into(),
+            file: "Dropbox".into(),
+            url_shortener: "Isgd".into(),
+        };
+        let mut table = FileTypeRouteTable::default();
+        let gist = RouteTarget::resolve("Gist", &cfg).unwrap();
+        table.set("md", &gist).unwrap();
+
+        let (ok, headline, detail) = explain_filename_summary("notes.MD", &table, &cfg, &dests, &[]);
+        assert!(ok);
+        assert!(headline.contains("GitHub Gist"));
+        assert!(detail.contains("Extension override (.md)"));
+
+        table.file_type_overrides.push(sharex_uploaders::FileTypeRoute {
+            extension: "log".into(),
+            target: "custom:Deleted Host".into(),
+        });
+        let (ok_broken, broken_head, _) = explain_filename_summary("app.log", &table, &cfg, &dests, &[]);
+        assert!(!ok_broken);
+        assert!(broken_head.contains("Broken route"));
+    }
+
+    #[test]
+    fn parse_instance_settings_json_requires_object() {
+        assert_eq!(parse_instance_settings_json("").unwrap(), serde_json::json!({}));
+        assert_eq!(parse_instance_settings_json(r#"{"Bucket":"media"}"#).unwrap()["Bucket"], "media");
+        assert!(parse_instance_settings_json("[1, 2]").is_err());
+        assert!(parse_instance_settings_json("{bad").is_err());
+    }
+}

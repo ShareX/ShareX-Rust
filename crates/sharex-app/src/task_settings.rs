@@ -4,7 +4,7 @@
 use crate::state::AppState;
 use gpui::{App, SharedString};
 use serde_json::Value;
-use sharex_core::settings::TaskSettings;
+use sharex_core::settings::{TaskRouteOverride, TaskSettings};
 use sharex_core::*;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr, Key};
@@ -524,6 +524,80 @@ impl Pages {
         );
         Page { id: "advanced", level: 0, icon: i::SLIDERS, title: s(m::TaskSettingsWindow_Advanced), cards }
     }
+
+    fn upload_routes_card(&self, cx: &App) -> Card {
+        let t = self.t;
+        let table = AppState::get(cx).routes.snapshot();
+        let mut rows = vec![
+            Row::hint(format!(
+                "{} extension override(s), {} file type route(s), {} destination instance(s).",
+                table.file_type_overrides.len(),
+                table.routes.len(),
+                table.instances.len()
+            )),
+            Row::button("Edit file extension & destination routes...", |_, cx| crate::destination_settings::open(cx)),
+        ];
+        if t != Target::Default && !table.routes.is_empty() {
+            rows.push(Row::hint("Per-hotkey route overrides (choose 'Use default' to inherit the global route):"));
+            for route in &table.routes {
+                let ft_key = route.file_type.to_key();
+                let ft_name = table.file_type_name(&route.file_type);
+                let compat = table.compatible_instances_for(&route.file_type);
+                let default_inst_name = table
+                    .instance_by_id(&route.instance_id)
+                    .map(|i| i.name.as_str())
+                    .unwrap_or("default");
+                let mut labels: Vec<SharedString> = Vec::with_capacity(compat.len() + 1);
+                labels.push(SharedString::from(format!("Use default ({default_inst_name})")));
+                let mut ids: Vec<Option<String>> = Vec::with_capacity(compat.len() + 1);
+                ids.push(None);
+                for inst in compat {
+                    labels.push(SharedString::from(format!("{} [{}]", inst.name, inst.uploader)));
+                    ids.push(Some(inst.id.clone()));
+                }
+                let key_get = ft_key.clone();
+                let ids_get = ids.clone();
+                let key_set = ft_key;
+                let ids_set = ids;
+                rows.push(Row::combo(
+                    ft_name,
+                    labels,
+                    move |cx| {
+                        let raw = t.raw(cx);
+                        let cur = raw
+                            .route_overrides
+                            .iter()
+                            .find(|o| o.file_type.eq_ignore_ascii_case(&key_get))
+                            .and_then(|o| o.instance_id.as_deref());
+                        match cur {
+                            Some(id) => ids_get.iter().position(|cand| cand.as_deref() == Some(id)).unwrap_or(0),
+                            None => 0,
+                        }
+                    },
+                    move |idx, cx| {
+                        let chosen = ids_set.get(idx).cloned().flatten();
+                        let key = key_set.clone();
+                        t.update(cx, |task, _| {
+                            task.route_overrides.retain(|o| !o.file_type.eq_ignore_ascii_case(&key));
+                            if let Some(inst_id) = chosen {
+                                task.route_overrides.push(TaskRouteOverride { file_type: key, instance_id: Some(inst_id) });
+                            }
+                        });
+                    },
+                ));
+            }
+        }
+        Card::new("File extension & destination routes", rows)
+    }
+
+    fn upload_page(&self, cx: &App) -> Page {
+        let mut cards: Vec<Card> = self
+            .override_card(m::TaskSettingsWindow_OverrideUploadSettings, "UseDefaultUploadSettings")
+            .into_iter()
+            .collect();
+        cards.push(self.upload_routes_card(cx));
+        Page { id: "upload", level: 0, icon: i::UPLOAD, title: s(m::TaskSettingsWindow_Upload), cards }
+    }
 }
 
 const TOAST_ACTIONS: &[&str] = &[
@@ -549,7 +623,6 @@ fn flags_text(bits: u64, all: Vec<(u64, &'static str)>, type_name: &str) -> Shar
 
 
 fn pages(t: Target, cx: &App) -> Vec<Page> {
-    let _ = cx;
     let p = Pages { t };
     let child = |mut page: Page| {
         page.level = 1;
@@ -566,7 +639,7 @@ fn pages(t: Target, cx: &App) -> Vec<Page> {
     pages.push(child(p.thumbnail_page()));
     pages.push(p.capture_page());
     pages.push(child(p.region_page()));
-    pages.push(parent("upload", i::UPLOAD, m::TaskSettingsWindow_Upload, p.override_card(m::TaskSettingsWindow_OverrideUploadSettings, "UseDefaultUploadSettings")));
+    pages.push(p.upload_page(cx));
     pages.push(child(p.file_naming_page()));
     pages.push(child(p.clipboard_page()));
     pages.push(p.advanced_page());

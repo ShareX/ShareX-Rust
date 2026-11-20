@@ -2,8 +2,9 @@
 //! tasks.
 
 pub mod app_settings;
-pub mod history;
 pub mod custom_uploader_settings;
+pub mod destination_settings;
+pub mod history;
 pub mod hotkey_settings;
 pub mod hotkeys;
 pub mod jobs;
