@@ -107,3 +107,81 @@ fn null_text_fields_read_as_empty() {
     assert_eq!(item.thumbnail_url, "");
     assert_eq!(item.deletion_url, "");
 }
+
+#[test]
+fn uploader_filter_overrides_default_destination() {
+    let (address, received) = serve_once(r#"{"success":true,"files":[{"url":"https://pomf.example/clip.mp4"}]}"#);
+    let mut config = UploadersConfig::default();
+    config.pomf_uploader.upload_url = Some(format!("{address}/pomf"));
+
+    // Default image destination is Imgur (unconfigured); filter routes `.webp` to Pomf (file uploader).
+    let destinations = Destinations {
+        image: "Imgur".into(),
+        image_file: "Dropbox".into(),
+        text: "Hastebin".into(),
+        text_file: "Dropbox".into(),
+        file: "Dropbox".into(),
+        url_shortener: String::new(),
+    };
+    let filters = vec![
+        sharex_core::settings::UploaderFilter::new("pomf", [".webp", "tar.gz"]),
+        sharex_core::settings::UploaderFilter::new("CustomFileUploader", ["webp"]),
+    ];
+
+    assert_eq!(
+        sharex_uploaders::match_filter(&filters, "shot.WEBP"),
+        Some(sharex_uploaders::UploaderService::File("Pomf"))
+    );
+    assert_eq!(
+        sharex_uploaders::host_name_for(&destinations, &filters, DataKind::Image, "shot.webp"),
+        "Pomf"
+    );
+    assert_eq!(
+        sharex_uploaders::host_name_for(&destinations, &filters, DataKind::Image, "shot.png"),
+        "Imgur"
+    );
+
+    let interaction: Arc<dyn Interaction> = Arc::new(NoInteraction);
+    let result = sharex_uploaders::upload_with_filters(
+        &Job::default(),
+        &config,
+        &destinations,
+        &filters,
+        DataKind::Image,
+        Arc::from(b"webp-bytes".to_vec()),
+        "shot.webp",
+        &interaction,
+    );
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert_eq!(result.url, "https://pomf.example/clip.mp4");
+    let request = String::from_utf8_lossy(&received.lock().unwrap()).into_owned();
+    assert!(request.starts_with("POST /pomf HTTP/1.1"), "{request}");
+}
+
+#[test]
+fn uploader_filter_unknown_service_falls_back_to_default() {
+    // Matches WorkerTask.CheckUploadFilters: FirstOrDefault finds the first matching extension; if
+    // its Uploader is unknown, it falls back to the normal destination instead of checking later filters.
+    let filters = vec![
+        sharex_core::settings::UploaderFilter::new("NoSuchService", ["png"]),
+        sharex_core::settings::UploaderFilter::new("Pomf", ["png"]),
+    ];
+    assert_eq!(sharex_uploaders::match_filter(&filters, "shot.png"), None);
+    // "FileUploader" is a category sentinel, not a concrete generic uploader service.
+    let sentinel = vec![sharex_core::settings::UploaderFilter::new("FileUploader", ["png"])];
+    assert_eq!(sharex_uploaders::match_filter(&sentinel, "shot.png"), None);
+    // Case-insensitive resolution works for image, text and file services.
+    assert_eq!(
+        sharex_uploaders::UploaderService::from_identifier("imgur"),
+        Some(sharex_uploaders::UploaderService::Image("Imgur"))
+    );
+    assert_eq!(
+        sharex_uploaders::UploaderService::from_identifier("hastebin"),
+        Some(sharex_uploaders::UploaderService::Text("Hastebin"))
+    );
+    assert_eq!(
+        sharex_uploaders::UploaderService::from_identifier("amazons3"),
+        Some(sharex_uploaders::UploaderService::File("AmazonS3"))
+    );
+    assert!(!sharex_uploaders::UploaderService::all().is_empty());
+}
