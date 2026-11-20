@@ -14,7 +14,9 @@ use sharex_l10n::{main as m, tr, uploaders as u};
 use sharex_theme::Palette;
 use sharex_ui::controls::{button_frame, disabled_foreground};
 use sharex_ui::fields::{by_value, combo, empty_state, input, text_box, watermark};
+use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
 use sharex_ui::form::{check_box, combo_list};
+use sharex_ui::tooltip::Tooltip;
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::custom::{syntax::Parser, CustomUploaderBody, CustomUploaderDestinationType as Dest, HttpMethod};
 use sharex_uploaders::{CustomUploaderItem, Interaction, Job, NoInteraction, UploadResult};
@@ -26,6 +28,91 @@ const METHODS: [HttpMethod; 5] = [HttpMethod::GET, HttpMethod::POST, HttpMethod:
 const BODIES: [CustomUploaderBody; 6] =
     [CustomUploaderBody::None, CustomUploaderBody::MultipartFormData, CustomUploaderBody::FormURLEncoded, CustomUploaderBody::JSON, CustomUploaderBody::XML, CustomUploaderBody::Binary];
 const KINDS: [Dest; 5] = [Dest::ImageUploader, Dest::TextUploader, Dest::FileUploader, Dest::URLShortener, Dest::URLSharingService];
+
+/// Whether a syntax field accepts request-side input tokens or response-side output tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SyntaxTokenSet {
+    Input,
+    Output,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SyntaxToken {
+    token: &'static str,
+    description: sharex_l10n::Key,
+}
+
+const INPUT_TOKENS: &[SyntaxToken] = &[
+    SyntaxToken { token: "{input}", description: m::CustomUploaderSettingsWindow_TextOrURLInput },
+    SyntaxToken { token: "{filename}", description: m::CustomUploaderSettingsWindow_UploadedFileName },
+    SyntaxToken { token: "{random:input1|input2}", description: m::CustomUploaderSettingsWindow_RandomSelection },
+    SyntaxToken { token: "{select:input1|input2}", description: m::CustomUploaderSettingsWindow_UserSelection },
+    SyntaxToken { token: "{inputbox:title|default_value}", description: m::CustomUploaderSettingsWindow_UserTextInput },
+    SyntaxToken { token: "{base64:input}", description: m::CustomUploaderSettingsWindow_Base64Encoding },
+];
+
+const OUTPUT_TOKENS: &[SyntaxToken] = &[
+    SyntaxToken { token: "{response}", description: m::CustomUploaderSettingsWindow_ResponseText },
+    SyntaxToken { token: "{responseurl}", description: m::CustomUploaderSettingsWindow_ResponseOrRedirectionURL },
+    SyntaxToken { token: "{header:header_name}", description: m::CustomUploaderSettingsWindow_ResponseHeader },
+    SyntaxToken { token: "{json:path}", description: m::CustomUploaderSettingsWindow_JSONPathResponseValue },
+    SyntaxToken { token: "{xml:path}", description: m::CustomUploaderSettingsWindow_XPathResponseValue },
+    SyntaxToken { token: "{regex:pattern|group}", description: m::CustomUploaderSettingsWindow_RegularExpressionResult },
+    SyntaxToken { token: "{filename}", description: m::CustomUploaderSettingsWindow_UploadedFileName },
+    SyntaxToken { token: "{random:input1|input2}", description: m::CustomUploaderSettingsWindow_RandomSelection },
+    SyntaxToken { token: "{select:input1|input2}", description: m::CustomUploaderSettingsWindow_UserSelection },
+    SyntaxToken { token: "{inputbox:title|default_value}", description: m::CustomUploaderSettingsWindow_UserTextInput },
+    SyntaxToken { token: "{outputbox:title|text}", description: m::CustomUploaderSettingsWindow_DisplayOutputText },
+    SyntaxToken { token: "{base64:input}", description: m::CustomUploaderSettingsWindow_Base64Encoding },
+];
+
+fn syntax_tokens(set: SyntaxTokenSet) -> &'static [SyntaxToken] {
+    match set {
+        SyntaxTokenSet::Input => INPUT_TOKENS,
+        SyntaxTokenSet::Output => OUTPUT_TOKENS,
+    }
+}
+
+/// Identifies a syntax-capable text box in the editor or syntax-test modal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SyntaxTarget {
+    RequestUrl,
+    ParameterValue(usize),
+    HeaderValue(usize),
+    ArgumentValue(usize),
+    FileFormName,
+    BodyData,
+    ResultUrl,
+    ThumbnailUrl,
+    DeletionUrl,
+    ErrorMessage,
+    SyntaxTest,
+}
+
+impl SyntaxTarget {
+    fn token_set(&self) -> SyntaxTokenSet {
+        match self {
+            Self::RequestUrl | Self::ParameterValue(_) | Self::HeaderValue(_) | Self::ArgumentValue(_) | Self::FileFormName | Self::BodyData => SyntaxTokenSet::Input,
+            Self::ResultUrl | Self::ThumbnailUrl | Self::DeletionUrl | Self::ErrorMessage | Self::SyntaxTest => SyntaxTokenSet::Output,
+        }
+    }
+
+    fn button_id(&self) -> SharedString {
+        match self {
+            Self::RequestUrl => "syntax-btn-request-url".into(),
+            Self::ParameterValue(n) => format!("syntax-btn-param-{n}").into(),
+            Self::HeaderValue(n) => format!("syntax-btn-header-{n}").into(),
+            Self::ArgumentValue(n) => format!("syntax-btn-arg-{n}").into(),
+            Self::FileFormName => "syntax-btn-file-form-name".into(),
+            Self::BodyData => "syntax-btn-body-data".into(),
+            Self::ResultUrl => "syntax-btn-result-url".into(),
+            Self::ThumbnailUrl => "syntax-btn-thumbnail-url".into(),
+            Self::DeletionUrl => "syntax-btn-deletion-url".into(),
+            Self::ErrorMessage => "syntax-btn-error-message".into(),
+            Self::SyntaxTest => "syntax-btn-syntax-test".into(),
+        }
+    }
+}
 
 fn section_title(index: usize) -> &'static str {
     match index {
@@ -113,6 +200,7 @@ pub struct CustomUploaderSettings {
     status: String,
     fields: Option<Fields>,
     open_combo: Option<Combo>,
+    open_syntax_menu: Option<(SyntaxTarget, Entity<FlyoutMenu>)>,
     testing: bool,
     modal: Option<Modal>,
     focus: FocusHandle,
@@ -160,6 +248,7 @@ pub fn open(cx: &mut App) {
                 status: tr(m::CustomUploaderSettingsWindow_ChangesApplied).into(),
                 fields: None,
                 open_combo: None,
+                open_syntax_menu: None,
                 testing: false,
                 modal: None,
                 focus: cx.focus_handle(),
@@ -192,6 +281,7 @@ impl CustomUploaderSettings {
     fn select(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = index.filter(|i| *i < uploaders(cx).len());
         self.open_combo = None;
+        self.open_syntax_menu = None;
         self.fields = self.selected.map(|i| self.build_fields(uploaders(cx)[i].clone(), window, cx));
         cx.notify();
     }
@@ -295,6 +385,7 @@ impl CustomUploaderSettings {
         if index < rows.len() {
             rows.remove(index);
         }
+        self.open_syntax_menu = None;
         self.apply(cx);
     }
 
@@ -494,6 +585,8 @@ impl CustomUploaderSettings {
     }
 
     fn open_syntax_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_combo = None;
+        self.open_syntax_menu = None;
         let syntax_text = self.fields.as_ref().map(|f| f.url.read(cx).value().to_string()).unwrap_or_default();
         let response = cx.new(|cx| TextareaState::new(window, cx));
         let syntax = cx.new(|cx| InputState::new(window, cx).default_value(syntax_text));
@@ -518,6 +611,103 @@ impl CustomUploaderSettings {
             Err(e) => format!("{}\n{e}", tr(m::CustomUploaderSettingsWindow_Error)),
         };
         cx.notify();
+    }
+
+    fn toggle_syntax_menu(&mut self, target: SyntaxTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_syntax_menu.as_ref().is_some_and(|(open, _)| open == &target) {
+            self.open_syntax_menu = None;
+            cx.notify();
+            return;
+        }
+        self.open_combo = None;
+        let entity = cx.entity().downgrade();
+        let close_entity = entity.clone();
+        let window_handle = window.window_handle();
+        let menu_target = target.clone();
+        let menu_id = SharedString::from(format!("{}-flyout", target.button_id()));
+        let menu = cx.new(|_| {
+            FlyoutMenu::new(
+                menu_id,
+                move |_| {
+                    let entity = entity.clone();
+                    let target = menu_target.clone();
+                    syntax_tokens(target.token_set())
+                        .iter()
+                        .map(|entry| {
+                            let entity = entity.clone();
+                            let target = target.clone();
+                            let token = entry.token;
+                            FlyoutEntry::item(token, "", move |cx| {
+                                let entity = entity.clone();
+                                let target = target.clone();
+                                // Menu click runs while the window handles the event; defer updating the input until it finishes.
+                                cx.defer(move |cx| {
+                                    let _ = window_handle.update(cx, |_, window, cx| {
+                                        let _ = entity.update(cx, |this, cx| {
+                                            this.insert_syntax_token(&target, token, window, cx);
+                                        });
+                                    });
+                                });
+                            })
+                            .gesture(tr(entry.description))
+                        })
+                        .collect()
+                },
+                move |_, cx| {
+                    let _ = close_entity.update(cx, |this, cx| {
+                        this.open_syntax_menu = None;
+                        cx.notify();
+                    });
+                },
+            )
+        });
+        self.open_syntax_menu = Some((target, menu));
+        cx.notify();
+    }
+
+    fn insert_syntax_token(&mut self, target: &SyntaxTarget, token: &str, window: &mut Window, cx: &mut Context<Self>) {
+        macro_rules! replace_and_focus {
+            ($state:expr) => {{
+                let state = $state.clone();
+                state.update(cx, |s, cx| {
+                    // `replace` swaps the active selection (or inserts at caret) without resetting scroll.
+                    s.replace(token, window, cx);
+                    s.focus(window, cx);
+                });
+            }};
+        }
+        match target {
+            SyntaxTarget::BodyData => {
+                let Some(f) = &self.fields else { return };
+                replace_and_focus!(f.data);
+                self.apply(cx);
+            }
+            SyntaxTarget::SyntaxTest => {
+                let Some(Modal::SyntaxTest { syntax, .. }) = &self.modal else { return };
+                replace_and_focus!(syntax);
+                self.update_syntax_test(cx);
+            }
+            _ => {
+                let Some(f) = &self.fields else { return };
+                let state = match target {
+                    SyntaxTarget::RequestUrl => Some(&f.request_url),
+                    SyntaxTarget::ParameterValue(idx) => f.parameters.get(*idx).map(|(_, v)| v),
+                    SyntaxTarget::HeaderValue(idx) => f.headers.get(*idx).map(|(_, v)| v),
+                    SyntaxTarget::ArgumentValue(idx) => f.arguments.get(*idx).map(|(_, v)| v),
+                    SyntaxTarget::FileFormName => Some(&f.file_form_name),
+                    SyntaxTarget::ResultUrl => Some(&f.url),
+                    SyntaxTarget::ThumbnailUrl => Some(&f.thumbnail_url),
+                    SyntaxTarget::DeletionUrl => Some(&f.deletion_url),
+                    SyntaxTarget::ErrorMessage => Some(&f.error_message),
+                    SyntaxTarget::BodyData | SyntaxTarget::SyntaxTest => None,
+                }
+                .cloned();
+                if let Some(state) = state {
+                    replace_and_focus!(state);
+                    self.apply(cx);
+                }
+            }
+        }
     }
 }
 
@@ -683,12 +873,17 @@ impl CustomUploaderSettings {
         };
         let mut list = div().id(SharedString::from(format!("kv-{title}"))).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(3.0));
         for (n, (k, v)) in rows.iter().enumerate() {
+            let value_target = match map {
+                Map::Parameters => SyntaxTarget::ParameterValue(n),
+                Map::Headers => SyntaxTarget::HeaderValue(n),
+                Map::Arguments => SyntaxTarget::ArgumentValue(n),
+            };
             list = list.child(
                 div()
                     .flex()
                     .gap(px(4.0))
                     .child(div().flex_basis(gpui::relative(0.38)).flex_grow(0.38).min_w_0().child(dense(k, Some(tr(m::CustomUploaderKeyValueEditor_Name)), false, &p, cx)))
-                    .child(div().flex_basis(gpui::relative(0.62)).flex_grow(0.62).min_w_0().child(dense(v, Some(tr(m::CustomUploaderKeyValueEditor_Value)), true, &p, cx)))
+                    .child(div().flex_basis(gpui::relative(0.62)).flex_grow(0.62).min_w_0().child(self.syntax_dense(v, Some(tr(m::CustomUploaderKeyValueEditor_Value)), value_target, &p, cx)))
                     .child(compact(SharedString::from(format!("kv-remove-{title}-{n}")), false, true, &p).w(px(30.0)).px_0().child(icon(i::TRASH, 14.0, p.text)).on_click(cx.listener(move |this, _, _, cx| this.remove_row(map, n, cx)))),
             );
         }
@@ -808,11 +1003,12 @@ impl CustomUploaderSettings {
                                         .gap(px(3.0))
                                         .child(field_label(tr(m::CustomUploaderSettingsWindow_Method), &p))
                                         .child(div().relative().child(combo("method", Some(item.request_method.name().into()), "", true, &p).h(px(30.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_syntax_menu = None;
                                             this.open_combo = if open { None } else { Some(Combo::Method) };
                                             cx.notify();
                                         }))).when(open, |d| d.child(self.combo_popup(Combo::Method, METHODS.iter().map(|m| SharedString::from(m.name())).collect(), method_index, 120.0, cx)))),
                                 )
-                                .child(div().flex_1().flex().flex_col().gap(px(3.0)).child(field_label(tr(m::CustomUploaderSettingsWindow_RequestURL), &p)).child(dense(&f.request_url, None, true, &p, cx))),
+                                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.0)).child(field_label(tr(m::CustomUploaderSettingsWindow_RequestURL), &p)).child(self.syntax_dense(&f.request_url, None, SyntaxTarget::RequestUrl, &p, cx))),
                         ),
                     )
                     .child(
@@ -833,6 +1029,7 @@ impl CustomUploaderSettings {
                 let mut col = div().flex().flex_col().gap(px(10.0)).child(
                     card(&p).gap(px(5.0)).child(field_label(tr(m::CustomUploaderSettingsWindow_BodyType), &p)).child(
                         div().relative().max_w(px(360.0)).child(combo("body", Some(body_name(item.body).into()), "", true, &p).h(px(30.0)).on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_syntax_menu = None;
                             this.open_combo = if open { None } else { Some(Combo::Body) };
                             cx.notify();
                         }))).when(open, |d| d.child(self.combo_popup(Combo::Body, BODIES.iter().map(|b| SharedString::from(body_name(*b))).collect(), body_index, 360.0, cx))),
@@ -851,7 +1048,7 @@ impl CustomUploaderSettings {
                                         .gap(px(7.0))
                                         .child(card_title(tr(m::CustomUploaderSettingsWindow_UploadedFile), &p))
                                         .child(field_label(tr(m::CustomUploaderSettingsWindow_FileFormName), &p))
-                                        .child(dense(&f.file_form_name, None, true, &p, cx))
+                                        .child(self.syntax_dense(&f.file_form_name, None, SyntaxTarget::FileFormName, &p, cx))
                                         .child(field_label(tr(m::CustomUploaderSettingsWindow_FileFormNameDescription), &p)),
                                 )
                             }),
@@ -867,6 +1064,7 @@ impl CustomUploaderSettings {
                                     .items_center()
                                     .gap(px(5.0))
                                     .child(card_title(tr(m::CustomUploaderSettingsWindow_RequestData), &p).flex_1())
+                                    .child(self.syntax_menu_button(SyntaxTarget::BodyData, &p, cx))
                                     .child(compact("beautify", false, true, &p).child(tr(m::CustomUploaderSettingsWindow_Beautify)).on_click(cx.listener(|this, _, w, cx| this.format_data(true, w, cx))))
                                     .when(json, |d| d.child(compact("minify", false, true, &p).child(tr(m::CustomUploaderSettingsWindow_Minify)).on_click(cx.listener(|this, _, w, cx| this.format_data(false, w, cx))))),
                             )
@@ -878,17 +1076,24 @@ impl CustomUploaderSettings {
                 col.into_any_element()
             }
             3 => {
-                let row = |label: &'static str, state: &Entity<InputState>| card(&p).gap(px(5.0)).child(card_title(label, &p)).child(dense(state, None, true, &p, cx));
+                let syntax_test_click = cx.listener(|this, _, w, cx| this.open_syntax_test(w, cx));
+                let mut row = |label: &'static str, state: &Entity<InputState>, target: SyntaxTarget| {
+                    card(&p).gap(px(5.0)).child(card_title(label, &p)).child(self.syntax_dense(state, None, target, &p, cx))
+                };
+                let result_card = row(tr(m::CustomUploaderSettingsWindow_ResultURL), &f.url, SyntaxTarget::ResultUrl).child(
+                    div().flex().justify_end().child(compact("syntax-test", false, true, &p).h(px(36.0)).child(icon(i::FLASK, 14.0, p.text)).child(tr(m::CustomUploaderSettingsWindow_TestURLSyntaxButton)).on_click(syntax_test_click)),
+                );
+                let thumb_card = row(tr(m::CustomUploaderSettingsWindow_ThumbnailURL), &f.thumbnail_url, SyntaxTarget::ThumbnailUrl);
+                let del_card = row(tr(m::CustomUploaderSettingsWindow_DeletionURL), &f.deletion_url, SyntaxTarget::DeletionUrl);
+                let err_card = row(tr(m::CustomUploaderSettingsWindow_ErrorMessage), &f.error_message, SyntaxTarget::ErrorMessage);
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
-                    .child(row(tr(m::CustomUploaderSettingsWindow_ResultURL), &f.url).child(
-                        div().flex().justify_end().child(compact("syntax-test", false, true, &p).h(px(36.0)).child(icon(i::FLASK, 14.0, p.text)).child(tr(m::CustomUploaderSettingsWindow_TestURLSyntaxButton)).on_click(cx.listener(|this, _, w, cx| this.open_syntax_test(w, cx)))),
-                    ))
-                    .child(row(tr(m::CustomUploaderSettingsWindow_ThumbnailURL), &f.thumbnail_url))
-                    .child(row(tr(m::CustomUploaderSettingsWindow_DeletionURL), &f.deletion_url))
-                    .child(row(tr(m::CustomUploaderSettingsWindow_ErrorMessage), &f.error_message))
+                    .child(result_card)
+                    .child(thumb_card)
+                    .child(del_card)
+                    .child(err_card)
                     .into_any_element()
             }
             _ => {
@@ -957,10 +1162,51 @@ impl CustomUploaderSettings {
         }
     }
 
+    fn syntax_menu_button(&self, target: SyntaxTarget, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let open_menu = self.open_syntax_menu.as_ref().and_then(|(open, menu)| (open == &target).then(|| menu.clone()));
+        let is_open = open_menu.is_some();
+        let toggle_target = target.clone();
+        let icon_fg = if is_open { p.accent_foreground } else { p.accent_icon };
+        let chevron_fg = if is_open { p.accent_foreground } else { p.text_secondary };
+        let button = compact(target.button_id(), is_open, true, p)
+            .px(px(7.0))
+            .gap(px(4.0))
+            .cursor_pointer()
+            .tooltip(|window, cx| Tooltip::view("Insert syntax token".into(), window, cx))
+            .child(icon(i::BRACES, 14.0, icon_fg))
+            .child(icon(i::CHEVRON_DOWN, 10.0, chevron_fg))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_syntax_menu(toggle_target.clone(), window, cx);
+            }));
+        div()
+            .relative()
+            .flex_none()
+            .child(button)
+            .when_some(open_menu, |d, menu| {
+                d.child(
+                    div().absolute().top(px(32.0)).right_0().child(
+                        gpui::deferred(gpui::anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn syntax_dense(&self, state: &Entity<InputState>, mark: Option<&'static str>, target: SyntaxTarget, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(div().flex_1().min_w_0().child(dense(state, mark, true, p, cx)))
+            .child(self.syntax_menu_button(target, p, cx))
+            .into_any_element()
+    }
+
     fn modal_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = Theme::get(cx).palette.clone();
         let close = cx.listener(|this, _, _, cx| {
             this.modal = None;
+            this.open_syntax_menu = None;
             cx.notify();
         });
         let header = |icon_key: &'static str, title: &str| {
@@ -981,7 +1227,7 @@ impl CustomUploaderSettings {
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_ResponseText), &p))
                 .child(text_box(&p).h(px(230.0)).items_start().py(px(4.0)).font_family("Cascadia Mono").child(Textarea::new(response).appearance(false).h_full()))
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_URLSyntax), &p))
-                .child(dense(syntax, None, true, &p, cx))
+                .child(self.syntax_dense(syntax, None, SyntaxTarget::SyntaxTest, &p, cx))
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_Result), &p))
                 .child(text_box(&p).min_h(px(30.0)).px(px(7.0)).font_family("Cascadia Mono").child(result.clone()))
                 .into_any_element(),
@@ -1038,6 +1284,7 @@ impl Render for CustomUploaderSettings {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.section = n;
                                 this.open_combo = None;
+                                this.open_syntax_menu = None;
                                 cx.notify();
                             })),
                     );
@@ -1096,11 +1343,12 @@ impl Render for CustomUploaderSettings {
             .flex()
             .child(library)
             .child(editor)
-            .when(self.open_combo.is_some(), |d| {
+            .when(self.open_combo.is_some() || self.open_syntax_menu.is_some(), |d| {
                 let e = cx.entity().downgrade();
-                d.child(sharex_ui::flyout::dismiss_layer(move |_, cx| {
+                d.child(dismiss_layer(move |_, cx| {
                     let _ = e.update(cx, |v, cx| {
                         v.open_combo = None;
+                        v.open_syntax_menu = None;
                         cx.notify();
                     });
                 }))
@@ -1110,5 +1358,116 @@ impl Render for CustomUploaderSettings {
                 let files: Vec<PathBuf> = paths.paths().iter().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("sxcu"))).cloned().collect();
                 this.import_paths(files, window, cx);
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Replaces `range` (clamped to valid UTF-8 boundaries in `text`) with `token`,
+    /// returning the updated text and the new caret byte offset after the inserted token.
+    fn insert_token_in_text(text: &str, range: std::ops::Range<usize>, token: &str) -> (String, usize) {
+        let clamp = |idx: usize| -> usize {
+            let mut i = idx.min(text.len());
+            while i > 0 && !text.is_char_boundary(i) {
+                i -= 1;
+            }
+            i
+        };
+        let start = clamp(range.start.min(range.end));
+        let end = clamp(range.start.max(range.end)).max(start);
+        let mut out = String::with_capacity(text.len() - (end - start) + token.len());
+        out.push_str(&text[..start]);
+        out.push_str(token);
+        out.push_str(&text[end..]);
+        (out, start + token.len())
+    }
+
+    #[test]
+    fn request_and_response_token_lists_match_legacy() {
+        let input: Vec<&str> = syntax_tokens(SyntaxTokenSet::Input).iter().map(|t| t.token).collect();
+        assert_eq!(
+            input,
+            vec![
+                "{input}",
+                "{filename}",
+                "{random:input1|input2}",
+                "{select:input1|input2}",
+                "{inputbox:title|default_value}",
+                "{base64:input}",
+            ]
+        );
+
+        let output: Vec<&str> = syntax_tokens(SyntaxTokenSet::Output).iter().map(|t| t.token).collect();
+        assert_eq!(
+            output,
+            vec![
+                "{response}",
+                "{responseurl}",
+                "{header:header_name}",
+                "{json:path}",
+                "{xml:path}",
+                "{regex:pattern|group}",
+                "{filename}",
+                "{random:input1|input2}",
+                "{select:input1|input2}",
+                "{inputbox:title|default_value}",
+                "{outputbox:title|text}",
+                "{base64:input}",
+            ]
+        );
+
+        for set in [SyntaxTokenSet::Input, SyntaxTokenSet::Output] {
+            for entry in syntax_tokens(set) {
+                assert!(!tr(entry.description).is_empty(), "missing description for {}", entry.token);
+            }
+        }
+    }
+
+    #[test]
+    fn syntax_targets_select_expected_token_sets_and_unique_ids() {
+        let input_targets = [
+            SyntaxTarget::RequestUrl,
+            SyntaxTarget::ParameterValue(0),
+            SyntaxTarget::HeaderValue(0),
+            SyntaxTarget::ArgumentValue(0),
+            SyntaxTarget::FileFormName,
+            SyntaxTarget::BodyData,
+        ];
+        let output_targets = [
+            SyntaxTarget::ResultUrl,
+            SyntaxTarget::ThumbnailUrl,
+            SyntaxTarget::DeletionUrl,
+            SyntaxTarget::ErrorMessage,
+            SyntaxTarget::SyntaxTest,
+        ];
+
+        for target in &input_targets {
+            assert_eq!(target.token_set(), SyntaxTokenSet::Input);
+        }
+        for target in &output_targets {
+            assert_eq!(target.token_set(), SyntaxTokenSet::Output);
+        }
+
+        let ids: std::collections::HashSet<SharedString> = input_targets.iter().chain(output_targets.iter()).map(|t| t.button_id()).collect();
+        assert_eq!(ids.len(), input_targets.len() + output_targets.len());
+    }
+
+    #[test]
+    fn insert_token_in_text_inserts_replaces_and_clamps() {
+        // Insert at start, middle, and end.
+        assert_eq!(insert_token_in_text("https://example.com/", 0..0, "{input}"), ("{input}https://example.com/".to_string(), 7));
+        assert_eq!(insert_token_in_text("https://example.com/?q=", 23..23, "{input}"), ("https://example.com/?q={input}".to_string(), 30));
+        assert_eq!(insert_token_in_text("https:///path", 8..8, "{json:host}"), ("https://{json:host}/path".to_string(), 19));
+
+        // Replace selected range and reversed selection range.
+        assert_eq!(insert_token_in_text("https://example.com/OLD/img", 20..23, "{json:id}"), ("https://example.com/{json:id}/img".to_string(), 29));
+        assert_eq!(insert_token_in_text("https://example.com/OLD/img", 23..20, "{json:id}"), ("https://example.com/{json:id}/img".to_string(), 29));
+
+        // Clamp out-of-bounds and mid-UTF-8 byte offsets safely.
+        assert_eq!(insert_token_in_text("abc", 10..20, "{response}"), ("abc{response}".to_string(), 13));
+        assert_eq!(insert_token_in_text("aéb", 2..3, "{xml:url}"), ("a{xml:url}b".to_string(), 10));
+        assert_eq!(insert_token_in_text("aéb", 2..2, "{xml:url}"), ("a{xml:url}éb".to_string(), 10));
     }
 }
