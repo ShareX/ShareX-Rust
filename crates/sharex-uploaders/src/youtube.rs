@@ -29,6 +29,21 @@ fn oauth2_config_for(api_base: &str) -> OAuth2ClientConfig {
     cfg
 }
 
+fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + serde::Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn serialize_privacy_lowercase<S>(privacy: &YouTubeVideoPrivacy, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    serializer.serialize_str(&privacy.name().to_ascii_lowercase())
+}
+
 /// `YouTubeVideoUpload` (`YouTube.cs`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -41,6 +56,7 @@ pub struct YouTubeVideoUpload {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct YouTubeVideoResponse {
+    #[serde(deserialize_with = "de_null_default")]
     pub id: String,
     pub snippet: Option<YouTubeVideoSnippet>,
     pub status: Option<YouTubeVideoStatus>,
@@ -50,7 +66,9 @@ pub struct YouTubeVideoResponse {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct YouTubeVideoSnippet {
+    #[serde(deserialize_with = "de_null_default")]
     pub title: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub description: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
@@ -62,11 +80,11 @@ pub struct YouTubeVideoSnippet {
 pub struct YouTubeVideoStatus {
     #[serde(rename = "privacyStatus")]
     pub privacy_status: YouTubeVideoPrivacy,
-    #[serde(rename = "uploadStatus")]
+    #[serde(rename = "uploadStatus", deserialize_with = "de_null_default")]
     pub upload_status: String,
-    #[serde(rename = "failureReason")]
+    #[serde(rename = "failureReason", deserialize_with = "de_null_default")]
     pub failure_reason: String,
-    #[serde(rename = "rejectionReason")]
+    #[serde(rename = "rejectionReason", deserialize_with = "de_null_default")]
     pub rejection_reason: String,
 }
 
@@ -79,7 +97,7 @@ impl YouTubeVideoStatus {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct YouTubeVideoStatusUpload {
-    #[serde(rename = "privacyStatus")]
+    #[serde(rename = "privacyStatus", serialize_with = "serialize_privacy_lowercase")]
     pub privacy_status: YouTubeVideoPrivacy,
 }
 
@@ -288,8 +306,8 @@ mod tests {
         assert_eq!(cfg_oauth.scope, SCOPE);
 
         let (base, recorded) = serve_sequence(vec![
-            // 1. Standard watch URL
-            ("200 OK", r#"{"id":"vid-1","status":{"uploadStatus":"uploaded"}}"#),
+            // 1. Standard watch URL (includes lowercase privacyStatus + null description for deserialization coverage)
+            ("200 OK", r#"{"id":"vid-1","snippet":{"title":"my.clip","description":null},"status":{"privacyStatus":"unlisted","uploadStatus":"uploaded"}}"#),
             // 2. Expired token refresh + shortened youtu.be URL + failed upload status
             ("200 OK", r#"{"access_token":"yt-tok-2","expires_in":3600,"token_type":"Bearer"}"#),
             ("200 OK", r#"{"id":"vid-2","status":{"uploadStatus":"failed","failureReason":"codec"}}"#),
@@ -329,9 +347,9 @@ mod tests {
         assert!(reqs[0].starts_with("POST /upload/youtube/v3/videos?part=id,snippet,status HTTP/1.1"), "{}", reqs[0]);
         assert!(reqs[0].contains("multipart/related; boundary="), "{}", reqs[0]);
         assert!(reqs[0].contains(r#""title":"my.clip""#) && reqs[0].contains(r#""description":"""#), "{}", reqs[0]);
-        assert!(reqs[0].contains(r#""privacyStatus":"Unlisted""#), "{}", reqs[0]);
+        assert!(reqs[0].contains(r#""privacyStatus":"unlisted""#), "{}", reqs[0]);
         assert!(reqs[1].starts_with("POST /token HTTP/1.1"), "{}", reqs[1]);
-        assert!(reqs[2].contains(r#""title":"demo""#) && reqs[2].contains(r#""privacyStatus":"Private""#), "{}", reqs[2]);
+        assert!(reqs[2].contains(r#""title":"demo""#) && reqs[2].contains(r#""privacyStatus":"private""#), "{}", reqs[2]);
     }
 
     #[test]

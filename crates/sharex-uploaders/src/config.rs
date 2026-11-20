@@ -225,6 +225,7 @@ impl Default for GoogleDriveSharedDrive {
     }
 }
 
+<<<<<<< HEAD
 named_enum! {
     pub enum PastebinPrivacy { Public, Unlisted, Private }
 }
@@ -323,11 +324,21 @@ impl Default for PrivateBinSettings {
     }
 }
 
+fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + serde::Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// `OneDriveFileInfo` (`OneDrive.cs`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OneDriveFileInfo {
+    #[serde(deserialize_with = "de_null_default")]
     pub id: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub name: String,
     #[serde(rename = "webUrl")]
     pub web_url: Option<String>,

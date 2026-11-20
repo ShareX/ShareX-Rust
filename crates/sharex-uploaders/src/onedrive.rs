@@ -36,6 +36,14 @@ impl OneDriveLinkType {
     }
 }
 
+fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + serde::Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// `OneDrivePermission` (`OneDrive.cs`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -47,9 +55,9 @@ pub struct OneDrivePermission {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OneDriveShareableLink {
-    #[serde(rename = "webUrl")]
+    #[serde(rename = "webUrl", deserialize_with = "de_null_default")]
     pub web_url: String,
-    #[serde(rename = "webHtml")]
+    #[serde(rename = "webHtml", deserialize_with = "de_null_default")]
     pub web_html: String,
 }
 
@@ -57,6 +65,7 @@ pub struct OneDriveShareableLink {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OneDriveFileList {
+    #[serde(deserialize_with = "de_null_default")]
     pub value: Vec<OneDriveFileInfo>,
 }
 
@@ -64,9 +73,9 @@ pub struct OneDriveFileList {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OneDriveUploadSession {
-    #[serde(rename = "uploadUrl")]
+    #[serde(rename = "uploadUrl", deserialize_with = "de_null_default")]
     pub upload_url: String,
-    #[serde(rename = "nextExpectedRanges")]
+    #[serde(rename = "nextExpectedRanges", deserialize_with = "de_null_default")]
     pub next_expected_ranges: Vec<String>,
 }
 
@@ -145,11 +154,19 @@ fn check_auth(
     info.bearer_header()
 }
 
+fn encode_item_id(id: &str) -> String {
+    // Consumer OneDrive item IDs contain `!` (e.g. `D4B9F1234567890A!105`), which Graph expects literal.
+    id.split('!')
+        .map(|part| url::url_encode(part, false))
+        .collect::<Vec<_>>()
+        .join("!")
+}
+
 fn folder_path(folder_id: &str) -> String {
     if folder_id.is_empty() {
         "me/drive/root".into()
     } else {
-        format!("me/drive/items/{}", url::url_encode(folder_id, false))
+        format!("me/drive/items/{}", encode_item_id(folder_id))
     }
 }
 
@@ -213,7 +230,7 @@ pub fn create_shareable_link_at(
     let endpoint = format!(
         "{}/v1.0/me/drive/items/{}/createLink",
         graph_base.trim_end_matches('/'),
-        url::url_encode(item_id, false)
+        encode_item_id(item_id)
     );
     let body = serde_json::json!({
         "type": link_type.as_str(),
@@ -371,7 +388,9 @@ pub fn upload_with_segment_size_at(
 
     result.response = last_resp.text.clone();
     result.response_info = Some(last_resp);
-    if let Ok(upload_info) = serde_json::from_str::<OneDriveFileInfo>(&result.response) {
+    if let Ok(upload_info) = serde_json::from_str::<OneDriveFileInfo>(&result.response)
+        && !upload_info.id.is_empty()
+    {
         result.is_success = true;
         if config.onedrive_auto_create_shareable_link {
             if let Some(oauth) = auth.as_deref() {
@@ -489,7 +508,7 @@ mod tests {
         assert_eq!(auth.token.as_ref().unwrap().access_token, "od-tok-2");
         assert_eq!(auth.token.as_ref().unwrap().refresh_token, "od-ref-1");
 
-        let list = get_path_info_at(&Job::default(), &mut errors, &mut auth, "parent-1", &base, &token_ep).unwrap();
+        let list = get_path_info_at(&Job::default(), &mut errors, &mut auth, "D4B9F1234567890A!105", &base, &token_ep).unwrap();
         assert_eq!(list.value.len(), 1);
         assert_eq!(list.value[0].id, "fld-1");
         assert_eq!(list.value[0].name, "Screenshots");
@@ -499,7 +518,7 @@ mod tests {
         assert!(reqs[0].contains("grant_type=authorization_code"), "{}", reqs[0]);
         assert!(reqs[1].contains("grant_type=refresh_token") && reqs[1].contains("refresh_token=od-ref-1"), "{}", reqs[1]);
         assert!(
-            reqs[2].starts_with("GET /v1.0/me/drive/items/parent-1/children?select=id,name&filter=folder%20ne%20null HTTP/1.1"),
+            reqs[2].starts_with("GET /v1.0/me/drive/items/D4B9F1234567890A!105/children?select=id,name&filter=folder%20ne%20null HTTP/1.1"),
             "{}",
             reqs[2]
         );
@@ -515,14 +534,20 @@ mod tests {
         let recorded = Arc::new(Mutex::new(Vec::<String>::new()));
         let rec = recorded.clone();
         let responses = vec![
-            ("200 OK", serde_json::json!({ "uploadUrl": session_url }).to_string()),
+            (
+                "200 OK",
+                serde_json::json!({ "uploadUrl": session_url, "nextExpectedRanges": null }).to_string(),
+            ),
             ("202 Accepted", r#"{"nextExpectedRanges":["5-11"]}"#.into()),
             ("202 Accepted", r#"{"nextExpectedRanges":["10-11"]}"#.into()),
-            ("200 OK", r#"{"id":"item-1","name":"clip.bin","webUrl":"https://1drv.ms/item-1"}"#.into()),
-            ("200 OK", r#"{"link":{"webUrl":"https://1drv.ms/embed/item-1"}}"#.into()),
-            // Second upload: AutoCreateShareableLink = false, custom folder
+            ("200 OK", r#"{"id":"D4B9F1234567890A!201","name":"clip.bin","webUrl":"https://1drv.ms/item-1"}"#.into()),
+            ("200 OK", r#"{"link":{"webUrl":"https://1drv.ms/embed/item-1","webHtml":null}}"#.into()),
+            // Second upload: AutoCreateShareableLink = false, custom folder with `!`
             ("200 OK", serde_json::json!({ "uploadUrl": format!("{base}/upload-session/def") }).to_string()),
             ("200 OK", r#"{"id":"item-2","name":"shot.png","webUrl":"https://1drv.ms/item-2"}"#.into()),
+            // Third upload: empty 200 OK body `{}` should NOT mark success or call createLink
+            ("200 OK", serde_json::json!({ "uploadUrl": format!("{base}/upload-session/empty") }).to_string()),
+            ("200 OK", r#"{}"#.into()),
         ];
 
         thread::spawn(move || {
@@ -601,7 +626,7 @@ mod tests {
 
         let cfg2 = UploadersConfig {
             onedrive_v2_selected_folder: OneDriveFileInfo {
-                id: "fld-99".into(),
+                id: "D4B9F1234567890A!105".into(),
                 name: "Shots".into(),
                 web_url: None,
             },
@@ -620,15 +645,27 @@ mod tests {
         assert!(res2.is_success && res2.errors.is_empty(), "{:?}", res2.errors);
         assert_eq!(res2.url, "https://1drv.ms/item-2");
 
+        let res3 = upload_at(
+            &Job::default(),
+            &cfg,
+            Some(&mut auth),
+            Arc::from(b"EMPTY".to_vec()),
+            "empty.bin",
+            &base,
+            &format!("{base}/token"),
+        );
+        assert!(!res3.is_success && res3.url.is_empty());
+
         let reqs = recorded.lock().unwrap();
+        assert_eq!(reqs.len(), 9);
         assert!(reqs[0].starts_with("POST /v1.0/me/drive/root:/clip.bin:/createUploadSession HTTP/1.1"), "{}", reqs[0]);
         assert!(reqs[0].contains(r#"{"item":{"@microsoft.graph.conflictBehavior":"replace"}}"#), "{}", reqs[0]);
         assert!(reqs[1].starts_with("PUT /upload-session/abc HTTP/1.1") && reqs[1].contains("Content-Range: bytes 0-4/12"), "{}", reqs[1]);
         assert!(reqs[2].contains("Content-Range: bytes 5-9/12"), "{}", reqs[2]);
         assert!(reqs[3].contains("Content-Range: bytes 10-11/12"), "{}", reqs[3]);
-        assert!(reqs[4].starts_with("POST /v1.0/me/drive/items/item-1/createLink HTTP/1.1"), "{}", reqs[4]);
+        assert!(reqs[4].starts_with("POST /v1.0/me/drive/items/D4B9F1234567890A!201/createLink HTTP/1.1"), "{}", reqs[4]);
         assert!(reqs[4].contains(r#""type":"embed""#) && reqs[4].contains(r#""scope":"anonymous""#), "{}", reqs[4]);
-        assert!(reqs[5].starts_with("POST /v1.0/me/drive/items/fld-99:/shot.png:/createUploadSession HTTP/1.1"), "{}", reqs[5]);
+        assert!(reqs[5].starts_with("POST /v1.0/me/drive/items/D4B9F1234567890A!105:/shot.png:/createUploadSession HTTP/1.1"), "{}", reqs[5]);
     }
 
     #[test]
