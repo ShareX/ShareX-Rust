@@ -5,7 +5,7 @@
 //! All data lives in `FileTypeRoutes.json` (sidecar to `UploadersConfig.json`), guaranteeing strict
 //! backward compatibility with legacy C# Avalonia `UploadersConfig.json`.
 
-use crate::config::{AmazonS3Settings, LambdaSettings, LocalhostAccount, PomfUploader, UploadersConfig};
+use crate::config::{AmazonS3Settings, LambdaSettings, LocalhostAccount, PastebinSettings, PomfUploader, PrivateBinSettings, UploadersConfig};
 use crate::crypto;
 use crate::custom::{CustomUploaderDestinationType, CustomUploaderItem};
 use crate::oauth::secrets::{SecretError, SecretStore};
@@ -318,6 +318,18 @@ pub fn apply_instance_to_config(base: &UploadersConfig, instance: &DestinationIn
         }
         return (cfg, None);
     }
+    if instance.uploader.eq_ignore_ascii_case("Pastebin") {
+        if let Ok(pb) = serde_json::from_value::<PastebinSettings>(instance.settings.clone()) {
+            cfg.pastebin_settings = pb;
+        }
+        return (cfg, None);
+    }
+    if instance.uploader.eq_ignore_ascii_case("PrivateBin") {
+        if let Ok(pbin) = serde_json::from_value::<PrivateBinSettings>(instance.settings.clone()) {
+            cfg.private_bin_settings = pbin;
+        }
+        return (cfg, None);
+    }
     if instance.uploader.eq_ignore_ascii_case("SharedFolder") {
         if let Ok(acct) = serde_json::from_value::<LocalhostAccount>(instance.settings.clone()) {
             let idx = cfg.localhost_account_list.len() as i32;
@@ -454,6 +466,23 @@ pub fn snapshot_settings_from_config(uploader: &str, config: &UploadersConfig) -
             "HastebinSyntaxHighlighting": config.hastebin_syntax_highlighting,
             "HastebinUseFileExtension": config.hastebin_use_file_extension,
         }),
+        "Pastebin" => serde_json::to_value(&config.pastebin_settings).unwrap_or(Value::Object(Map::new())),
+        "Paste_ee" => serde_json::json!({
+            "Paste_eeUserKey": config.paste_ee_user_key,
+            "Paste_eeEncryptPaste": config.paste_ee_encrypt_paste,
+        }),
+        "Upaste" => serde_json::json!({
+            "UpasteUserKey": config.upaste_user_key,
+            "UpasteIsPublic": config.upaste_is_public,
+        }),
+        "OneTimeSecret" => serde_json::json!({
+            "OneTimeSecretAPIUsername": config.one_time_secret_api_username,
+            "OneTimeSecretAPIKey": config.one_time_secret_api_key,
+        }),
+        "Pastie" => serde_json::json!({
+            "PastieIsPublic": config.pastie_is_public,
+        }),
+        "PrivateBin" => serde_json::to_value(&config.private_bin_settings).unwrap_or(Value::Object(Map::new())),
         _ => Value::Object(Map::new()),
     }
 }
@@ -603,6 +632,11 @@ pub fn migrate_from_legacy(
         "Imgur",
         "Hastebin",
         "Gist",
+        "Pastebin",
+        "Paste_ee",
+        "Upaste",
+        "OneTimeSecret",
+        "PrivateBin",
         "Dropbox",
         "GoogleDrive",
         "GoogleCloudStorage",
@@ -617,6 +651,19 @@ pub fn migrate_from_legacy(
     ] {
         let has_config = match uploader_id {
             "Imgur" | "Dropbox" => true,
+            "Pastebin" => {
+                uploaders.pastebin_settings.username.as_deref().is_some_and(|s| !s.is_empty())
+                    || uploaders.pastebin_settings.user_key.as_deref().is_some_and(|s| !s.is_empty())
+                    || uploaders.pastebin_settings.raw_url
+            }
+            "Paste_ee" => !uploaders.paste_ee_user_key.is_empty(),
+            "Upaste" => !uploaders.upaste_user_key.is_empty(),
+            "OneTimeSecret" => !uploaders.one_time_secret_api_username.is_empty() || !uploaders.one_time_secret_api_key.is_empty(),
+            "PrivateBin" => {
+                (!uploaders.private_bin_settings.custom_url.is_empty()
+                    && uploaders.private_bin_settings.custom_url != "https://privatebin.net/")
+                    || !uploaders.private_bin_settings.paste_password.is_empty()
+            }
             "GoogleDrive" => uploaders.google_drive_oauth2_info.is_some(),
             "GoogleCloudStorage" => uploaders.google_cloud_storage_oauth2_info.is_some() || !uploaders.google_cloud_storage_bucket.is_empty(),
             "AmazonS3" => uploaders.amazon_s3_settings.bucket.as_deref().is_some_and(|b| !b.is_empty()),

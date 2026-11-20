@@ -22,6 +22,7 @@ pub mod s3;
 pub mod services;
 pub mod shorteners;
 pub mod sys;
+pub mod text_hosts;
 pub mod url;
 
 pub use config::UploadersConfig;
@@ -183,6 +184,34 @@ pub fn upload_file_to(job: &Job, config: &UploadersConfig, destination: &str, da
     }
 }
 
+/// Uploads with a text uploader (`TextDestination`).
+pub fn upload_text_to(
+    job: &Job,
+    config: &UploadersConfig,
+    destination: &str,
+    data: Arc<[u8]>,
+    text: &str,
+    file_name: &str,
+    interaction: &Arc<dyn Interaction>,
+) -> UploadResult {
+    match destination {
+        "Hastebin" => services::hastebin(job, config, text, file_name),
+        "Gist" => gist::upload(job, config, text, file_name),
+        "Pastebin" => text_hosts::pastebin(job, config, text),
+        "Paste2" => text_hosts::paste2(job, text),
+        "Slexy" => text_hosts::slexy(job, text),
+        "Paste_ee" => text_hosts::paste_ee(job, config, text),
+        "Upaste" => text_hosts::upaste(job, config, text),
+        "OneTimeSecret" => text_hosts::one_time_secret(job, config, text),
+        "Pastie" => text_hosts::pastie(job, config, text),
+        "PrivateBin" => text_hosts::private_bin(job, config, text),
+        "CustomTextUploader" => {
+            services::custom(job, config, CustomUploaderDestinationType::TextUploader, config.custom_text_uploader_selected, Some(data), file_name, text, interaction)
+        }
+        other => not_available(TEXT_DESTINATIONS.describe(other)),
+    }
+}
+
 /// Uploads directly to a resolved [`UploaderService`] (`WorkerTask.UploadData`).
 pub fn upload_to_service(
     job: &Job,
@@ -198,19 +227,10 @@ pub fn upload_to_service(
             services::custom(job, config, CustomUploaderDestinationType::ImageUploader, config.custom_image_uploader_selected, Some(data), file_name, "", interaction)
         }
         UploaderService::Image(other) => not_available(IMAGE_DESTINATIONS.describe(other)),
-        UploaderService::Text("Hastebin") => {
+        UploaderService::Text(dest) => {
             let text = String::from_utf8_lossy(&data).into_owned();
-            services::hastebin(job, config, &text, file_name)
+            upload_text_to(job, config, dest, data, &text, file_name, interaction)
         }
-        UploaderService::Text("Gist") => {
-            let text = String::from_utf8_lossy(&data).into_owned();
-            gist::upload(job, config, &text, file_name)
-        }
-        UploaderService::Text("CustomTextUploader") => {
-            let text = String::from_utf8_lossy(&data).into_owned();
-            services::custom(job, config, CustomUploaderDestinationType::TextUploader, config.custom_text_uploader_selected, Some(data), file_name, &text, interaction)
-        }
-        UploaderService::Text(other) => not_available(TEXT_DESTINATIONS.describe(other)),
         UploaderService::File(dest) => upload_file_to(job, config, dest, data, file_name, interaction),
     }
 }
@@ -245,15 +265,11 @@ pub fn upload_with_filters(
                 other => not_available(IMAGE_DESTINATIONS.describe(other)),
             },
             DataKind::Text => {
-                let text = String::from_utf8_lossy(&data).into_owned();
-                match destinations.text.as_str() {
-                    "Hastebin" => services::hastebin(job, config, &text, file_name),
-                    "Gist" => gist::upload(job, config, &text, file_name),
-                    "CustomTextUploader" => {
-                        services::custom(job, config, CustomUploaderDestinationType::TextUploader, config.custom_text_uploader_selected, Some(data), file_name, &text, interaction)
-                    }
-                    "FileUploader" => upload_file_to(job, config, &destinations.text_file, data, file_name, interaction),
-                    other => not_available(TEXT_DESTINATIONS.describe(other)),
+                if destinations.text == "FileUploader" {
+                    upload_file_to(job, config, &destinations.text_file, data, file_name, interaction)
+                } else {
+                    let text = String::from_utf8_lossy(&data).into_owned();
+                    upload_text_to(job, config, &destinations.text, data, &text, file_name, interaction)
                 }
             }
             DataKind::File => upload_file_to(job, config, &destinations.file, data, file_name, interaction),
