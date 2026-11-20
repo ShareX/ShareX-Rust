@@ -62,7 +62,7 @@ pub fn navigation(cx: &App) -> Vec<NavSection> {
     v.push(command(tr(m::MainMenuBuilder_TaskSettings), i::SLIDERS, |cx| crate::task_settings::open_default(cx)));
     v.push(command(tr(m::MainMenuBuilder_HotkeySettings), i::KEYBOARD, |cx| crate::hotkey_settings::open(cx)));
     if uploads {
-        v.push(command(tr(m::MainMenuBuilder_DestinationSettings), i::DESTINATION_SETTINGS, not_ported("Destination settings")));
+        v.push(command(tr(m::MainMenuBuilder_DestinationSettings), i::DESTINATION_SETTINGS, |cx: &mut App| crate::destination_settings::open(cx)));
         v.push(command(tr(m::MainMenuBuilder_CustomUploaderSettings), i::CUSTOM_UPLOADER_SETTINGS, |cx: &mut App| crate::custom_uploader_settings::open(cx)));
     }
     v.push(command(tr(m::MainMenuBuilder_ScreenshotsFolder), i::SCREENSHOTS_FOLDER, job(HotkeyType::OpenScreenshotsFolder)));
@@ -505,6 +505,8 @@ fn destinations_menu(cx: &App) -> Vec<FlyoutEntry> {
             enum_destinations(&destinations::URL_SHARING_SERVICES, selected, |t, v| t.url_sharing_service_destination = v.into())
         })
         .accent_text(sharing),
+        FlyoutEntry::Separator,
+        FlyoutEntry::item(tr(m::MainMenuBuilder_DestinationSettings), i::DESTINATION_SETTINGS, |cx| crate::destination_settings::open(cx)),
     ]
 }
 
@@ -570,8 +572,8 @@ pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
         job(HotkeyType::DisableHotkeys),
     ));
     if uploads {
-        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_DestinationSettings), i::DESTINATION_SETTINGS, not_ported("Destination settings")));
-        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_CustomUploaderSettings), i::CUSTOM_UPLOADER_SETTINGS, not_ported("Custom uploader settings")));
+        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_DestinationSettings), i::DESTINATION_SETTINGS, |cx| crate::destination_settings::open(cx)));
+        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_CustomUploaderSettings), i::CUSTOM_UPLOADER_SETTINGS, |cx| crate::custom_uploader_settings::open(cx)));
     }
     v.push(FlyoutEntry::Separator);
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ScreenshotsFolder), i::SCREENSHOTS_FOLDER, job(HotkeyType::OpenScreenshotsFolder)));
