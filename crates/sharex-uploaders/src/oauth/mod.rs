@@ -1,0 +1,453 @@
+//! OAuth 1.0a and OAuth 2.0 foundation (`ShareX.UploadersLib/OAuth/`):
+//! data models, PKCE, RFC 5849 signing, RFC 6749 token exchange and refresh,
+//! loopback browser sign-in, and out-of-settings secret storage (R008 §3.9).
+#![allow(non_camel_case_types)]
+
+pub mod listener;
+pub mod oauth1;
+pub mod oauth2;
+pub mod secrets;
+
+use crate::crypto;
+use secrets::{SecretError, SecretStore};
+use serde::{Deserialize, Serialize};
+use sharex_core::named_enum;
+use sharex_l10n::{tr, uploaders as s};
+
+pub use listener::{LoopbackListener, OAuthCallback, OAuthListenerError, authorize_in_browser};
+pub use oauth2::{OAuth2ClientConfig, google_oauth2_config};
+pub use secrets::{FileSecretStore, MemorySecretStore, PlatformSecretStore};
+
+named_enum! {
+    /// `OAuthInfo.OAuthInfoSignatureMethod`.
+    pub enum OAuth1SignatureMethod {
+        HMAC_SHA1,
+        RSA_SHA1,
+    }
+}
+
+/// OAuth 1.0a credentials (`ShareX.UploadersLib/OAuth/OAuthInfo.cs`).
+///
+/// Secret fields (`consumer_secret`, `consumer_private_key`, `auth_secret`, `auth_verifier`, `user_secret`)
+/// are marked `#[serde(skip_serializing)]` so serializing settings never writes secrets to disk (R008 §3.9),
+/// while legacy `UploadersConfig.json` files containing inline secrets can still be deserialized and migrated
+/// into a [`SecretStore`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct OAuthInfo {
+    pub description: String,
+    #[serde(rename = "OAuthVersion")]
+    pub oauth_version: String,
+    pub consumer_key: String,
+    #[serde(skip_serializing)]
+    pub consumer_secret: String,
+    #[serde(skip_serializing)]
+    pub consumer_private_key: String,
+    pub signature_method: OAuth1SignatureMethod,
+    pub auth_token: String,
+    #[serde(skip_serializing)]
+    pub auth_secret: String,
+    #[serde(skip_serializing)]
+    pub auth_verifier: String,
+    pub user_token: String,
+    #[serde(skip_serializing)]
+    pub user_secret: String,
+    /// Reference key in [`SecretStore`] holding this account's secrets (R008 §3.9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_ref: Option<String>,
+}
+
+impl Default for OAuthInfo {
+    fn default() -> Self {
+        Self {
+            description: tr(s::OAuthInfo_New_account).to_string(),
+            oauth_version: "1.0".into(),
+            consumer_key: String::new(),
+            consumer_secret: String::new(),
+            consumer_private_key: String::new(),
+            signature_method: OAuth1SignatureMethod::HMAC_SHA1,
+            auth_token: String::new(),
+            auth_secret: String::new(),
+            auth_verifier: String::new(),
+            user_token: String::new(),
+            user_secret: String::new(),
+            secret_ref: None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct OAuth1Secrets {
+    consumer_secret: String,
+    consumer_private_key: String,
+    auth_secret: String,
+    auth_verifier: String,
+    user_secret: String,
+}
+
+impl OAuthInfo {
+    pub fn new(consumer_key: impl Into<String>, consumer_secret: impl Into<String>) -> Self {
+        Self { consumer_key: consumer_key.into(), consumer_secret: consumer_secret.into(), ..Self::default() }
+    }
+
+    pub fn with_user_token(
+        consumer_key: impl Into<String>,
+        consumer_secret: impl Into<String>,
+        user_token: impl Into<String>,
+        user_secret: impl Into<String>,
+    ) -> Self {
+        Self {
+            consumer_key: consumer_key.into(),
+            consumer_secret: consumer_secret.into(),
+            user_token: user_token.into(),
+            user_secret: user_secret.into(),
+            ..Self::default()
+        }
+    }
+
+    /// `OAuthInfo.CheckOAuth`.
+    pub fn is_authorized(&self) -> bool {
+        let has_consumer = !self.consumer_key.is_empty()
+            && match self.signature_method {
+                OAuth1SignatureMethod::HMAC_SHA1 => !self.consumer_secret.is_empty(),
+                OAuth1SignatureMethod::RSA_SHA1 => !self.consumer_private_key.is_empty(),
+            };
+        has_consumer && !self.user_token.is_empty() && !self.user_secret.is_empty()
+    }
+
+    pub fn has_inline_secrets(&self) -> bool {
+        !self.consumer_secret.is_empty()
+            || !self.consumer_private_key.is_empty()
+            || !self.auth_secret.is_empty()
+            || !self.auth_verifier.is_empty()
+            || !self.user_secret.is_empty()
+    }
+
+    /// Returns a copy with all secret fields cleared, suitable for diagnostics or settings serialization.
+    pub fn redacted_for_settings(&self) -> Self {
+        let mut copy = self.clone();
+        copy.consumer_secret.clear();
+        copy.consumer_private_key.clear();
+        copy.auth_secret.clear();
+        copy.auth_verifier.clear();
+        copy.user_secret.clear();
+        copy
+    }
+
+    /// Persists all OAuth 1.0a secrets to `store` under `key` and sets `secret_ref`.
+    pub fn save_secrets(&mut self, store: &dyn SecretStore, key: &str) -> Result<(), SecretError> {
+        let payload = OAuth1Secrets {
+            consumer_secret: self.consumer_secret.clone(),
+            consumer_private_key: self.consumer_private_key.clone(),
+            auth_secret: self.auth_secret.clone(),
+            auth_verifier: self.auth_verifier.clone(),
+            user_secret: self.user_secret.clone(),
+        };
+        let json = serde_json::to_string(&payload).map_err(|e| SecretError::Backend(e.to_string()))?;
+        store.set(key, &json)?;
+        self.secret_ref = Some(key.to_string());
+        Ok(())
+    }
+
+    /// Loads OAuth 1.0a secrets from `store` using `self.secret_ref` (if set). Returns `Ok(true)` if loaded.
+    pub fn load_secrets(&mut self, store: &dyn SecretStore) -> Result<bool, SecretError> {
+        let Some(key) = self.secret_ref.clone() else { return Ok(false) };
+        self.load_secrets_from(store, &key)
+    }
+
+    /// Loads OAuth 1.0a secrets from `store` under `key`.
+    pub fn load_secrets_from(&mut self, store: &dyn SecretStore, key: &str) -> Result<bool, SecretError> {
+        let Some(raw) = store.get(key)? else { return Ok(false) };
+        let payload: OAuth1Secrets = serde_json::from_str(&raw).map_err(|e| SecretError::Corrupted(e.to_string()))?;
+        self.consumer_secret = payload.consumer_secret;
+        self.consumer_private_key = payload.consumer_private_key;
+        self.auth_secret = payload.auth_secret;
+        self.auth_verifier = payload.auth_verifier;
+        self.user_secret = payload.user_secret;
+        self.secret_ref = Some(key.to_string());
+        Ok(true)
+    }
+
+    /// Deletes stored secrets from `store` and clears in-memory secret fields.
+    pub fn delete_secrets(&mut self, store: &dyn SecretStore) -> Result<(), SecretError> {
+        if let Some(key) = self.secret_ref.take() {
+            store.delete(&key)?;
+        }
+        self.consumer_secret.clear();
+        self.consumer_private_key.clear();
+        self.auth_secret.clear();
+        self.auth_verifier.clear();
+        self.user_secret.clear();
+        Ok(())
+    }
+}
+
+/// PKCE challenge method (`OAuth2ChallengeMethod`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OAuth2ChallengeMethod {
+    Plain,
+    Sha256,
+}
+
+impl OAuth2ChallengeMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Sha256 => "S256",
+        }
+    }
+}
+
+/// RFC 7636 PKCE proof key (`OAuth2ProofKey.cs`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OAuth2ProofKey {
+    pub code_verifier: String,
+    pub code_challenge: String,
+    pub method: OAuth2ChallengeMethod,
+}
+
+impl OAuth2ProofKey {
+    /// Generates a new PKCE proof key from 32 CSPRNG bytes.
+    pub fn generate(method: OAuth2ChallengeMethod) -> Self {
+        let verifier = crypto::base64url_encode(&crypto::random_bytes(32));
+        Self::from_verifier(verifier, method)
+    }
+
+    /// Builds a PKCE proof key from an explicit `code_verifier` (useful for RFC 7636 test vectors).
+    pub fn from_verifier(code_verifier: impl Into<String>, method: OAuth2ChallengeMethod) -> Self {
+        let code_verifier = code_verifier.into();
+        let code_challenge = match method {
+            OAuth2ChallengeMethod::Plain => code_verifier.clone(),
+            OAuth2ChallengeMethod::Sha256 => crypto::base64url_encode(&crypto::sha256(code_verifier.as_bytes())),
+        };
+        Self { code_verifier, code_challenge, method }
+    }
+
+    pub fn challenge_method(&self) -> &'static str {
+        self.method.as_str()
+    }
+}
+
+/// OAuth 2.0 token (`OAuth2Token.cs`).
+///
+/// `access_token` and `refresh_token` are skipped during serialization so they stay out of settings JSON
+/// (R008 §3.9) while still deserializing from token endpoint responses and legacy `UploadersConfig.json`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OAuth2Token {
+    #[serde(skip_serializing)]
+    pub access_token: String,
+    #[serde(skip_serializing)]
+    pub refresh_token: String,
+    pub expires_in: i64,
+    pub token_type: String,
+    pub scope: String,
+    #[serde(rename = "ExpireDate", default, skip_serializing_if = "Option::is_none")]
+    pub expire_date: Option<String>,
+}
+
+impl OAuth2Token {
+    /// Updates `expire_date` to `now + (expires_in - 10)` in UTC ISO 8601 (`OAuth2Token.UpdateExpireDate`).
+    pub fn update_expire_date(&mut self) {
+        self.update_expire_date_at(crypto::unix_now_secs());
+    }
+
+    pub fn update_expire_date_at(&mut self, now_unix: i64) {
+        let exp = now_unix.saturating_add(self.expires_in.saturating_sub(10));
+        self.expire_date = Some(format_iso8601_utc(exp));
+    }
+
+    /// Returns the parsed UTC expiration timestamp in Unix seconds, if valid and non-zero.
+    pub fn expire_date_unix(&self) -> Option<i64> {
+        let s = self.expire_date.as_deref()?;
+        let ts = parse_iso8601_utc(s)?;
+        // Treat C#'s DateTime.MinValue ("0001-01-01T00:00:00...") as unset/expired.
+        (ts > 0).then_some(ts)
+    }
+
+    /// `OAuth2Token.IsExpired`: `true` if `expire_date` is unset/min or in the past.
+    pub fn is_expired(&self) -> bool {
+        self.is_expired_at(crypto::unix_now_secs())
+    }
+
+    pub fn is_expired_at(&self, now_unix: i64) -> bool {
+        match self.expire_date_unix() {
+            Some(exp) => now_unix > exp,
+            None => true,
+        }
+    }
+}
+
+/// OAuth 2.0 client & token state (`OAuth2Info.cs`).
+///
+/// `client_secret` and token secrets are skipped on serialization so settings files contain only non-secret
+/// metadata and a [`SecretStore`] reference (`secret_ref`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OAuth2Info {
+    #[serde(rename = "Client_ID")]
+    pub client_id: String,
+    #[serde(rename = "Client_Secret", skip_serializing)]
+    pub client_secret: String,
+    #[serde(rename = "Token", default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<OAuth2Token>,
+    /// Ephemeral PKCE verifier/challenge used during an interactive authorization flow (never persisted).
+    #[serde(skip)]
+    pub proof: Option<OAuth2ProofKey>,
+    /// Reference key in [`SecretStore`] holding this account's secrets (R008 §3.9).
+    #[serde(rename = "SecretRef", default, skip_serializing_if = "Option::is_none")]
+    pub secret_ref: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct OAuth2Secrets {
+    client_secret: String,
+    access_token: String,
+    refresh_token: String,
+}
+
+impl OAuth2Info {
+    pub fn new(client_id: impl Into<String>, client_secret: impl Into<String>) -> Self {
+        Self {
+            client_id: client_id.into(),
+            client_secret: client_secret.into(),
+            token: None,
+            proof: None,
+            secret_ref: None,
+        }
+    }
+
+    /// `OAuth2Info.CheckOAuth`: `true` when client ID and access token are present.
+    /// (Public PKCE clients may have an empty `client_secret`; confidential clients check it when required.)
+    pub fn is_authorized(&self) -> bool {
+        !self.client_id.is_empty()
+            && self.token.as_ref().is_some_and(|t| !t.access_token.is_empty())
+    }
+
+    /// Strict legacy `OAuth2Info.CheckOAuth` requiring `client_id`, `client_secret`, and `token.access_token`.
+    pub fn check_oauth(&self) -> bool {
+        !self.client_secret.is_empty() && self.is_authorized()
+    }
+
+    pub fn bearer_header(&self) -> Option<(String, String)> {
+        let token = self.token.as_ref().filter(|t| !t.access_token.is_empty())?;
+        Some(("Authorization".into(), format!("Bearer {}", token.access_token)))
+    }
+
+    pub fn has_inline_secrets(&self) -> bool {
+        !self.client_secret.is_empty()
+            || self.token.as_ref().is_some_and(|t| !t.access_token.is_empty() || !t.refresh_token.is_empty())
+    }
+
+    /// Returns a copy with all secret fields cleared.
+    pub fn redacted_for_settings(&self) -> Self {
+        let mut copy = self.clone();
+        copy.client_secret.clear();
+        copy.proof = None;
+        if let Some(t) = &mut copy.token {
+            t.access_token.clear();
+            t.refresh_token.clear();
+        }
+        copy
+    }
+
+    /// Persists `client_secret`, `access_token`, and `refresh_token` to `store` under `key` and sets `secret_ref`.
+    pub fn save_secrets(&mut self, store: &dyn SecretStore, key: &str) -> Result<(), SecretError> {
+        let (access_token, refresh_token) = match &self.token {
+            Some(t) => (t.access_token.clone(), t.refresh_token.clone()),
+            None => (String::new(), String::new()),
+        };
+        let payload = OAuth2Secrets { client_secret: self.client_secret.clone(), access_token, refresh_token };
+        let json = serde_json::to_string(&payload).map_err(|e| SecretError::Backend(e.to_string()))?;
+        store.set(key, &json)?;
+        self.secret_ref = Some(key.to_string());
+        Ok(())
+    }
+
+    /// Loads secrets from `store` using `self.secret_ref` (if set). Returns `Ok(true)` if loaded.
+    pub fn load_secrets(&mut self, store: &dyn SecretStore) -> Result<bool, SecretError> {
+        let Some(key) = self.secret_ref.clone() else { return Ok(false) };
+        self.load_secrets_from(store, &key)
+    }
+
+    /// Loads secrets from `store` under `key`.
+    pub fn load_secrets_from(&mut self, store: &dyn SecretStore, key: &str) -> Result<bool, SecretError> {
+        let Some(raw) = store.get(key)? else { return Ok(false) };
+        let payload: OAuth2Secrets = serde_json::from_str(&raw).map_err(|e| SecretError::Corrupted(e.to_string()))?;
+        self.client_secret = payload.client_secret;
+        if !payload.access_token.is_empty() || !payload.refresh_token.is_empty() {
+            let token = self.token.get_or_insert_with(OAuth2Token::default);
+            token.access_token = payload.access_token;
+            token.refresh_token = payload.refresh_token;
+        }
+        self.secret_ref = Some(key.to_string());
+        Ok(true)
+    }
+
+    /// Moves any inline secrets (e.g. imported from a legacy C# `UploadersConfig.json`) into `store`.
+    pub fn migrate_inline_secrets(&mut self, store: &dyn SecretStore, key: &str) -> Result<bool, SecretError> {
+        if !self.has_inline_secrets() {
+            return Ok(false);
+        }
+        self.save_secrets(store, key)?;
+        Ok(true)
+    }
+
+    /// Deletes stored secrets from `store` and clears in-memory secrets.
+    pub fn delete_secrets(&mut self, store: &dyn SecretStore) -> Result<(), SecretError> {
+        if let Some(key) = self.secret_ref.take() {
+            store.delete(&key)?;
+        }
+        self.client_secret.clear();
+        if let Some(t) = &mut self.token {
+            t.access_token.clear();
+            t.refresh_token.clear();
+        }
+        Ok(())
+    }
+}
+
+/// OpenID Connect / Google user info (`OAuthUserInfo.cs`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OAuthUserInfo {
+    pub sub: String,
+    pub name: String,
+    pub given_name: String,
+    pub picture: String,
+    pub locale: String,
+}
+
+fn format_iso8601_utc(unix_secs: i64) -> String {
+    let (y, m, d, h, mi, s, _) = crypto::utc_parts(unix_secs);
+    format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
+}
+
+/// Parses ISO 8601 UTC timestamps (`YYYY-MM-DDTHH:MM:SS[.fff][Z]`) into Unix seconds.
+pub(crate) fn parse_iso8601_utc(s: &str) -> Option<i64> {
+    let s = s.trim();
+    if s.len() < 19 {
+        return None;
+    }
+    let b = s.as_bytes();
+    if b[4] != b'-' || b[7] != b'-' || (b[10] != b'T' && b[10] != b' ') || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let year: i64 = s[0..4].parse().ok()?;
+    let month: u32 = s[5..7].parse().ok()?;
+    let day: u32 = s[8..10].parse().ok()?;
+    let hour: u32 = s[11..13].parse().ok()?;
+    let minute: u32 = s[14..16].parse().ok()?;
+    let second: u32 = s[17..19].parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let mp = if month > 2 { month - 3 } else { month + 9 } as u64;
+    let doy = (153 * mp + 2) / 5 + day as u64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    Some(days * 86_400 + hour as i64 * 3600 + minute as i64 * 60 + second as i64)
+}

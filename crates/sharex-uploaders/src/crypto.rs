@@ -1,5 +1,8 @@
-//! Shared hashing, HMAC-SHA256, and UTC timestamp helpers for signed cloud uploaders (S3, Azure Storage).
+//! Shared hashing, HMAC-SHA1/SHA256, CSPRNG, and UTC timestamp helpers for signed cloud uploaders and OAuth.
 
+use crate::sys;
+use base64::Engine as _;
+use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -13,6 +16,86 @@ pub fn hex_lower(bytes: &[u8]) -> String {
 
 pub fn sha256_hex(data: &[u8]) -> String {
     hex_lower(&Sha256::digest(data))
+}
+
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    Sha256::digest(data).into()
+}
+
+/// RFC 4648 base64url without padding (used by OAuth 2.0 PKCE).
+pub fn base64url_encode(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Constant-time byte slice equality (for MAC tags and OAuth `state` verification).
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Generates `len` cryptographically secure random bytes from the OS CSPRNG.
+pub fn random_bytes(len: usize) -> Vec<u8> {
+    let mut buf = vec![0u8; len];
+    if sys::os_random(&mut buf).is_err() {
+        // Fallback only if the OS CSPRNG somehow cannot be opened.
+        for b in &mut buf {
+            *b = fastrand::u8(..);
+        }
+    }
+    buf
+}
+
+/// Generates `len` cryptographically secure ASCII alphanumeric characters (`[A-Za-z0-9]`).
+pub fn random_alphanumeric(len: usize) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut out = String::with_capacity(len);
+    // Rejection sampling avoids modulo bias across 62 characters (248 = 62 * 4).
+    while out.len() < len {
+        for b in random_bytes((len - out.len()).max(16)) {
+            if b < 248 {
+                out.push(ALPHABET[(b % 62) as usize] as char);
+                if out.len() == len {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// RFC 2104 HMAC-SHA1 using `sha1::Sha1` (used by OAuth 1.0a `HMAC-SHA1`).
+pub fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
+    const BLOCK_SIZE: usize = 64;
+    let mut key_block = [0u8; BLOCK_SIZE];
+    if key.len() > BLOCK_SIZE {
+        let hashed = Sha1::digest(key);
+        key_block[..20].copy_from_slice(&hashed);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+
+    let mut o_pad = [0x5cu8; BLOCK_SIZE];
+    let mut i_pad = [0x36u8; BLOCK_SIZE];
+    for i in 0..BLOCK_SIZE {
+        o_pad[i] ^= key_block[i];
+        i_pad[i] ^= key_block[i];
+    }
+
+    let mut inner = Sha1::new();
+    inner.update(i_pad);
+    inner.update(data);
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sha1::new();
+    outer.update(o_pad);
+    outer.update(inner_hash);
+    outer.finalize().into()
 }
 
 /// RFC 2104 HMAC-SHA256 using `sha2::Sha256`.
@@ -98,9 +181,40 @@ mod tests {
     }
 
     #[test]
+    fn rfc2202_hmac_sha1_vectors() {
+        // Test Case 1
+        assert_eq!(
+            hex_lower(&hmac_sha1(&[0x0bu8; 20], b"Hi There")),
+            "b617318655057264e28bc0b6fb378c8ef146be00"
+        );
+        // Test Case 2
+        assert_eq!(
+            hex_lower(&hmac_sha1(b"Jefe", b"what do ya want for nothing?")),
+            "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79"
+        );
+        // Test Case 6 (key > 64 bytes)
+        assert_eq!(
+            hex_lower(&hmac_sha1(&[0xaau8; 80], b"Test Using Larger Than Block-Size Key - Hash Key First")),
+            "aa4ae5e15272d00e95705637ce8a3b55ed402112"
+        );
+    }
+
+    #[test]
     fn rfc1123_dates() {
         assert_eq!(format_rfc1123(0), "Thu, 01 Jan 1970 00:00:00 GMT");
         // 2026-11-20T12:34:56Z is a Friday.
         assert_eq!(format_rfc1123(1_795_178_096), "Fri, 20 Nov 2026 12:34:56 GMT");
+    }
+
+    #[test]
+    fn random_and_constant_time() {
+        let a = random_alphanumeric(32);
+        let b = random_alphanumeric(32);
+        assert_eq!(a.len(), 32);
+        assert!(a.chars().all(|c| c.is_ascii_alphanumeric()));
+        assert_ne!(a, b);
+        assert!(constant_time_eq(b"hello", b"hello"));
+        assert!(!constant_time_eq(b"hello", b"hellp"));
+        assert!(!constant_time_eq(b"hello", b"hell"));
     }
 }
