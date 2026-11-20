@@ -253,7 +253,7 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 | UP-10 | Google Drive | Not started | Not started | Not started | M | UP-07 | [#60](https://github.com/ShareX/ShareX-Rust/issues/60) | FileUploaders/GoogleDrive |  |
 | UP-11 | OneDrive | Not started | Not started | Not started | M | UP-07 | [#61](https://github.com/ShareX/ShareX-Rust/issues/61) | FileUploaders/OneDrive |  |
 | UP-12 | Box | Not started | Not started | Not started | M | UP-07 | [#62](https://github.com/ShareX/ShareX-Rust/issues/62) | FileUploaders/Box |  |
-| UP-13 | GitHub Gist | Not started | Not started | Not started | S | UP-07 | [#63](https://github.com/ShareX/ShareX-Rust/issues/63) | TextUploaders/GitHubGist |  |
+| UP-13 | GitHub Gist | Not checked | Not checked | Not checked | S | UP-07 | [#63](https://github.com/ShareX/ShareX-Rust/issues/63) | TextUploaders/GitHubGist | OAuth 2.0 authorization URL/code exchange, public/secret Gist upload (`POST /gists`), `GistRawURL`, `GistCustomURL` (GitHub Enterprise), `UploadersConfig` round-trip, and `Text("Gist")` dispatch wired in `gist.rs`; verified against mock HTTP server, not tested against live GitHub yet |
 | UP-14 | bit.ly and Firebase Dynamic Links shorteners | Not started | Not started | Not started | S | UP-07 | [#64](https://github.com/ShareX/ShareX-Rust/issues/64) | URLShorteners |  |
 | UP-15 | YouTube | Not started | Not started | Not started | M | UP-07 | [#65](https://github.com/ShareX/ShareX-Rust/issues/65) | FileUploaders/YouTube |  |
 | UP-16 | Google Cloud Storage | Not started | Not started | Not started | M | UP-07 | [#66](https://github.com/ShareX/ShareX-Rust/issues/66) | FileUploaders/GoogleCloudStorage |  |

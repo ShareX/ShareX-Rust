@@ -233,6 +233,11 @@ pub struct UploadersConfig {
     pub photobucket_oauth_info: Option<OAuthInfo>,
     #[serde(rename = "GistOAuth2Info")]
     pub gist_oauth2_info: Option<OAuth2Info>,
+    pub gist_publish_public: bool,
+    #[serde(rename = "GistRawURL")]
+    pub gist_raw_url: bool,
+    #[serde(rename = "GistCustomURL")]
+    pub gist_custom_url: String,
     #[serde(rename = "DropboxOAuth2Info")]
     pub dropbox_oauth2_info: Option<OAuth2Info>,
     #[serde(rename = "OneDriveV2OAuth2Info")]
@@ -377,6 +382,9 @@ impl Default for UploadersConfig {
             flickr_oauth_info: None,
             photobucket_oauth_info: None,
             gist_oauth2_info: None,
+            gist_publish_public: false,
+            gist_raw_url: false,
+            gist_custom_url: String::new(),
             dropbox_oauth2_info: None,
             onedrive_v2_oauth2_info: None,
             google_drive_oauth2_info: None,
