@@ -419,34 +419,54 @@ impl Pages {
         let g = Some("UseDefaultUploadSettings");
         let t = self.t;
         let mut cards: Vec<Card> = Vec::new();
-        let preview = move |path: &'static str, window: bool| {
+        let preview = move |window: bool| {
             Row::Custom(Rc::new(move |_, cx| {
-                let pattern = t.get(path, cx).as_str().unwrap_or_default().to_string();
-                let mut parser = name_parser::NameParser::new(name_parser::NameParserType::FileName);
-                parser.auto_increment_number = AppState::get(cx).config.name_parser_auto_increment_number;
-                parser.image_width = 1920;
-                parser.image_height = 1080;
-                parser.allow_file_read = false;
-                if window {
-                    parser.window_text = Some(tr(m::TaskSettingsWindow_WindowTitle).to_string());
-                    parser.process_name = Some("ShareX".into());
-                }
+                let upload = t.shown(cx).upload();
+                let pattern = if window {
+                    &upload.name_format_pattern_active_window
+                } else {
+                    &upload.name_format_pattern
+                };
+                let mut parser = build_file_naming_preview_parser(&upload, AppState::get(cx).config.name_parser_auto_increment_number, window);
                 let p = sharex_ui::form::palette(cx);
-                gpui::IntoElement::into_any_element(sharex_ui::form::hint(format!("{} {}", tr(m::TaskSettingsWindow_Preview), parser.parse(&pattern)), &p))
+                gpui::IntoElement::into_any_element(sharex_ui::form::hint(format!("{} {}", tr(m::TaskSettingsWindow_Preview), parser.parse(pattern)), &p))
             }))
         };
         cards.push(Card::new(
             s(m::TaskSettingsWindow_NamePatterns),
             vec![
                 self.text(m::TaskSettingsWindow_CaptureOrClipboardUpload, "UploadSettings.NameFormatPattern"),
-                preview("UploadSettings.NameFormatPattern", false),
+                preview(false),
                 self.text(m::TaskSettingsWindow_WindowCapture, "UploadSettings.NameFormatPatternActiveWindow"),
-                preview("UploadSettings.NameFormatPatternActiveWindow", true),
+                preview(true),
                 self.check(m::TaskSettingsWindow_UseNamePatternForFileUploads, "UploadSettings.FileUploadUseNamePattern", g),
                 self.check(m::TaskSettingsWindow_ReplaceURLProblematicCharactersWithUnderscores, "UploadSettings.FileUploadReplaceProblematicCharacters", g),
                 Row::number(tr(m::TaskSettingsWindow_AutoIncrementNumber), 0.0, i32::MAX as f64, |cx| AppState::get(cx).config.name_parser_auto_increment_number as f64, |v, cx| {
                     AppState::get_mut(cx).config.name_parser_auto_increment_number = v as i64
                 }),
+            ],
+        ));
+        let (tz_ids, tz_labels) = time_zone_options();
+        let tz_ids_get = tz_ids.clone();
+        let tz_ids_set = tz_ids;
+        cards.push(Card::new(
+            s(m::TaskSettingsWindow_TimeZone),
+            vec![
+                self.check(m::TaskSettingsWindow_UseCustomTimeZone, "UploadSettings.UseCustomTimeZone", g),
+                Row::combo(
+                    tr(m::TaskSettingsWindow_TimeZoneLabel),
+                    tz_labels,
+                    move |cx| time_zone_index(&tz_ids_get, &t.shown(cx).upload().custom_time_zone),
+                    move |idx, cx| {
+                        if let Some(id) = tz_ids_set.get(idx) {
+                            t.update(cx, |task, defaults| {
+                                task.ensure_section("UploadSettings", defaults);
+                                task.upload_settings.get_or_insert_with(Default::default).custom_time_zone = name_parser::TimeZone::from_id(id);
+                            });
+                        }
+                    },
+                )
+                .enabled_when(move |cx| t.overrides("UseDefaultUploadSettings", cx) && t.shown(cx).upload().use_custom_time_zone),
             ],
         ));
         cards.push(Card::new(
@@ -621,6 +641,40 @@ fn flags_text(bits: u64, all: Vec<(u64, &'static str)>, type_name: &str) -> Shar
     if names.is_empty() { text::enum_description(type_name, "None").into() } else { names.join(", ").into() }
 }
 
+fn time_zone_options() -> (Vec<String>, Vec<SharedString>) {
+    static OPTIONS: std::sync::OnceLock<(Vec<String>, Vec<SharedString>)> = std::sync::OnceLock::new();
+    OPTIONS
+        .get_or_init(|| {
+            let zones = name_parser::TimeZone::system_time_zones();
+            let ids = zones.iter().map(|(id, _)| id.clone()).collect();
+            let labels = zones.into_iter().map(|(_, label)| SharedString::from(label)).collect();
+            (ids, labels)
+        })
+        .clone()
+}
+
+fn time_zone_index(ids: &[String], tz: &name_parser::TimeZone) -> usize {
+    let target = tz.iana_id().unwrap_or_else(|| tz.id());
+    ids.iter()
+        .position(|id| id == target)
+        .or_else(|| ids.iter().position(|id| id == "UTC"))
+        .unwrap_or(0)
+}
+
+fn build_file_naming_preview_parser(upload: &sharex_core::settings::TaskSettingsUpload, auto_increment_number: i64, window: bool) -> name_parser::NameParser {
+    let mut parser = name_parser::NameParser::new(name_parser::NameParserType::FileName);
+    parser.auto_increment_number = auto_increment_number;
+    parser.image_width = 1920;
+    parser.image_height = 1080;
+    parser.custom_time_zone = upload.use_custom_time_zone.then(|| upload.custom_time_zone.clone());
+    parser.allow_file_read = false;
+    if window {
+        parser.window_text = Some(tr(m::TaskSettingsWindow_WindowTitle).to_string());
+        parser.process_name = Some("ShareX".into());
+    }
+    parser
+}
+
 
 fn pages(t: Target, cx: &App) -> Vec<Page> {
     let p = Pages { t };
@@ -684,4 +738,40 @@ pub fn open_default(cx: &mut App) {
 /// Opens the task settings of the hotkey at `index`.
 pub fn open_for_hotkey(index: usize, cx: &mut App) {
     open(Target::Hotkey(index), cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone as _;
+
+    #[test]
+    fn time_zone_index_resolves_iana_windows_and_fallback() {
+        let (ids, labels) = time_zone_options();
+        assert_eq!(ids.len(), labels.len());
+        assert_eq!(ids[time_zone_index(&ids, &name_parser::TimeZone::utc())], "UTC");
+        assert_eq!(ids[time_zone_index(&ids, &name_parser::TimeZone::from_id("Asia/Tokyo"))], "Asia/Tokyo");
+        assert_eq!(ids[time_zone_index(&ids, &name_parser::TimeZone::from_id("W. Europe Standard Time"))], "Europe/Berlin");
+        assert_eq!(ids[time_zone_index(&ids, &name_parser::TimeZone::from_id("Mars/Phobos"))], "UTC");
+    }
+
+    #[test]
+    fn file_naming_preview_parser_wires_custom_time_zone() {
+        let instant = chrono::Utc.with_ymd_and_hms(2026, 7, 15, 12, 0, 0).unwrap().with_timezone(&chrono::Local);
+        let mut upload = sharex_core::settings::TaskSettingsUpload::default();
+        upload.custom_time_zone = name_parser::TimeZone::from_id("Asia/Tokyo");
+        upload.use_custom_time_zone = false;
+
+        let p_off = build_file_naming_preview_parser(&upload, 5, false);
+        assert_eq!(p_off.custom_time_zone, None);
+        assert_eq!(p_off.window_text, None);
+        assert_eq!(p_off.process_name, None);
+
+        upload.use_custom_time_zone = true;
+        let mut p_on = build_file_naming_preview_parser(&upload, 5, true);
+        assert_eq!(p_on.custom_time_zone, Some(name_parser::TimeZone::from_id("Asia/Tokyo")));
+        assert_eq!(p_on.process_name.as_deref(), Some("ShareX"));
+        assert!(p_on.window_text.is_some());
+        assert_eq!(p_on.parse_at("%pn_%y-%mo-%d_%h-%mi", instant), "ShareX_2026-07-15_21-00");
+    }
 }
