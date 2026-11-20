@@ -337,7 +337,7 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | WF-01 | Watch folders (settings, per-folder task, filters) | Not started | Not started | Not started | M | TP-04 | [#126](https://github.com/ShareX/ShareX-Rust/issues/126) | WatchFolderManager.cs |  |
 | WF-02 | Command line: `-portable`, `-sandbox`, `-silent`, job arguments, `-ImageEditor [file]` | Done | Not checked | Not checked |  |  |  | ShareXCLIManager.cs |  |
-| WF-03 | Command line: upload and other commands of `ShareXCLIManager` | Not started | Not started | Not started | S |  | [#127](https://github.com/ShareX/ShareX-Rust/issues/127) | ShareXCLIManager.cs | Check what the legacy CLI accepts beyond jobs |
+| WF-03 | Command line: upload and other commands of `ShareXCLIManager` | Not checked | Not checked | Not checked | S |  | [#127](https://github.com/ShareX/ShareX-Rust/issues/127) | ShareXCLIManager.cs | `CLIManager` parsing and `UseCommandLineArgs` (`-task`, `-workflow`, `-CustomUploader` `.sxcu` import, `-ImageEffect` notice, `-NativeMessagingInput`, `-<HotkeyType> [filePath]`, positional HTTP/HTTPS URLs and files/folders) wired in `crates/sharex-app` and unit tested; not tested on screen yet |
 | WF-04 | Single instance | Not started | Not started | Not started | M | HK-05 | [#128](https://github.com/ShareX/ShareX-Rust/issues/128) | Program.cs | Same as HK-05 |
 
 ### Smaller windows and first run
