@@ -11,14 +11,17 @@ use gpui::{
 };
 use sharex_core::settings::TaskSettings;
 use sharex_icons::app as i;
-use sharex_l10n::{main as m, tr, uploaders as u};
+use sharex_l10n::{helpers as h, main as m, tr, uploaders as u};
 use sharex_theme::{Palette, Rgba8};
 use sharex_ui::controls::{button_frame, disabled_foreground};
 use sharex_ui::fields::{checkered, input, watermark};
 use sharex_ui::form::check_box;
-use sharex_ui::{content_text, hsla, icon, Theme};
+use sharex_ui::{accent_gradient, content_text, hsla, icon, Theme};
+use sharex_uploaders::Interaction;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -538,5 +541,702 @@ impl Render for UploadDialog {
                 _ => {}
             }))
             .child(content)
+    }
+}
+
+/// Result of a prompt request handled by the foreground UI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PromptOutcome<T> {
+    /// The dialog was shown and resolved by the user (`Some(...)` on OK/submit, `None` on Cancel/close).
+    Resolved(T),
+    /// A dialog window could not be opened (for example in a headless environment).
+    Unavailable,
+}
+
+enum PromptRequest {
+    InputBox {
+        title: String,
+        default: String,
+        reply: SyncSender<PromptOutcome<Option<String>>>,
+    },
+    Select {
+        values: Vec<String>,
+        reply: SyncSender<PromptOutcome<Option<String>>>,
+    },
+    OutputBox {
+        title: String,
+        text: String,
+        reply: SyncSender<PromptOutcome<()>>,
+    },
+}
+
+/// Formats the window title for `InputBoxWindow` (`ShareX - {0}`), using `"Input"` when empty.
+fn input_box_display_title(title: &str) -> &str {
+    if title.trim().is_empty() { tr(h::InputBoxWindow_Default_title) } else { title }
+}
+
+fn input_box_window_title(title: &str) -> String {
+    tr(h::InputBoxWindow_Title).replace("{0}", input_box_display_title(title))
+}
+
+/// Formats the window title for `OutputBoxWindow` (`ShareX - {0}`), using `"Output"` when empty.
+fn output_box_display_title(title: &str) -> &str {
+    if title.trim().is_empty() { tr(h::OutputBoxWindow_Default_title) } else { title }
+}
+
+fn output_box_window_title(title: &str) -> String {
+    tr(h::OutputBoxWindow_Title).replace("{0}", output_box_display_title(title))
+}
+
+/// Pure state for an `{inputbox:title|default}` prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InputPromptState {
+    title: String,
+    default_value: String,
+}
+
+impl InputPromptState {
+    fn new(title: &str, default: &str) -> Self {
+        Self { title: title.to_string(), default_value: default.to_string() }
+    }
+
+    fn display_title(&self) -> &str {
+        input_box_display_title(&self.title)
+    }
+
+    fn fallback(default: &str) -> Option<String> {
+        Some(default.to_string())
+    }
+}
+
+/// Pure state for a `{select:a|b|c}` prompt (`ParserSelectWindow`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SelectPromptState {
+    values: Vec<String>,
+    selected: usize,
+}
+
+impl SelectPromptState {
+    /// Filters out empty options (matching `ParserSelectWindow`) and selects the first item.
+    fn new(values: &[String]) -> Self {
+        let values: Vec<String> = values.iter().filter(|v| !v.is_empty()).cloned().collect();
+        Self { values, selected: 0 }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    fn selected_value(&self) -> Option<String> {
+        self.values.get(self.selected).cloned()
+    }
+
+    fn select_index(&mut self, index: usize) {
+        if index < self.values.len() {
+            self.selected = index;
+        }
+    }
+
+    fn move_selection(&mut self, delta: isize) {
+        if self.values.is_empty() {
+            return;
+        }
+        let max = (self.values.len() - 1) as isize;
+        self.selected = (self.selected as isize + delta).clamp(0, max) as usize;
+    }
+
+    fn fallback(values: &[String]) -> Option<String> {
+        values.iter().find(|v| !v.is_empty()).cloned()
+    }
+}
+
+/// Custom uploader [`Interaction`] implementation that opens GPUI dialog windows on the foreground thread.
+///
+/// Calls from a background upload thread block on a oneshot channel while the foreground GPUI loop displays
+/// the prompt window. If no foreground loop is running or a window cannot be opened (such as in headless
+/// tests), `input_box` falls back to `default` and `select` falls back to the first non-empty option.
+pub struct AppInteraction {
+    sender: Option<async_channel::Sender<PromptRequest>>,
+}
+
+impl AppInteraction {
+    /// Creates an [`AppInteraction`] wired to the GPUI foreground loop of `cx`.
+    ///
+    /// The spawned foreground listener exits automatically once all handles to this `AppInteraction` drop.
+    pub fn new(cx: &mut App) -> Self {
+        let (tx, rx) = async_channel::unbounded::<PromptRequest>();
+        cx.spawn(async move |cx| {
+            while let Ok(req) = rx.recv().await {
+                cx.update(|cx| open_prompt(req, cx));
+            }
+        })
+        .detach();
+        Self { sender: Some(tx) }
+    }
+
+    /// Creates a headless [`AppInteraction`] that always resolves via default fallbacks without opening windows.
+    pub fn headless() -> Self {
+        Self { sender: None }
+    }
+
+    #[cfg(test)]
+    fn with_sender(sender: async_channel::Sender<PromptRequest>) -> Self {
+        Self { sender: Some(sender) }
+    }
+}
+
+impl Interaction for AppInteraction {
+    fn input_box(&self, title: &str, default: &str) -> Option<String> {
+        let Some(sender) = &self.sender else {
+            return InputPromptState::fallback(default);
+        };
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        let req = PromptRequest::InputBox { title: title.to_string(), default: default.to_string(), reply: reply_tx };
+        if sender.try_send(req).is_err() {
+            return InputPromptState::fallback(default);
+        }
+        match reply_rx.recv() {
+            Ok(PromptOutcome::Resolved(value)) => value,
+            Ok(PromptOutcome::Unavailable) | Err(_) => InputPromptState::fallback(default),
+        }
+    }
+
+    fn select(&self, values: &[String]) -> Option<String> {
+        let filtered = SelectPromptState::new(values);
+        if filtered.is_empty() {
+            return None;
+        }
+        let Some(sender) = &self.sender else {
+            return SelectPromptState::fallback(&filtered.values);
+        };
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        let req = PromptRequest::Select { values: filtered.values.clone(), reply: reply_tx };
+        if sender.try_send(req).is_err() {
+            return SelectPromptState::fallback(&filtered.values);
+        }
+        match reply_rx.recv() {
+            Ok(PromptOutcome::Resolved(value)) => value,
+            Ok(PromptOutcome::Unavailable) | Err(_) => SelectPromptState::fallback(&filtered.values),
+        }
+    }
+
+    fn output_box(&self, title: &str, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let Some(sender) = &self.sender else {
+            return;
+        };
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        let req = PromptRequest::OutputBox { title: title.to_string(), text: text.to_string(), reply: reply_tx };
+        if sender.try_send(req).is_ok() {
+            let _ = reply_rx.recv();
+        }
+    }
+}
+
+type ReplySlot<T> = Arc<Mutex<Option<SyncSender<PromptOutcome<T>>>>>;
+
+fn send_reply<T>(slot: &ReplySlot<T>, outcome: PromptOutcome<T>) {
+    if let Some(tx) = slot.lock().unwrap().take() {
+        let _ = tx.send(outcome);
+    }
+}
+
+enum PromptReply {
+    Value(ReplySlot<Option<String>>),
+    Ack(ReplySlot<()>),
+}
+
+impl PromptReply {
+    fn resolve_value(&self, value: Option<String>) {
+        if let Self::Value(slot) = self {
+            send_reply(slot, PromptOutcome::Resolved(value));
+        }
+    }
+
+    fn resolve_ack(&self) {
+        if let Self::Ack(slot) = self {
+            send_reply(slot, PromptOutcome::Resolved(()));
+        }
+    }
+
+    fn send_unavailable(&self) {
+        match self {
+            Self::Value(slot) => send_reply(slot, PromptOutcome::Unavailable),
+            Self::Ack(slot) => send_reply(slot, PromptOutcome::Unavailable),
+        }
+    }
+
+    fn clone_handle(&self) -> Self {
+        match self {
+            Self::Value(slot) => Self::Value(slot.clone()),
+            Self::Ack(slot) => Self::Ack(slot.clone()),
+        }
+    }
+}
+
+enum PromptBody {
+    InputBox { state: InputPromptState, input: Entity<InputState> },
+    Select(SelectPromptState),
+    OutputBox { title: String, text: String, textarea: Entity<TextareaState> },
+}
+
+struct PromptDialog {
+    body: PromptBody,
+    reply: PromptReply,
+    opened: Arc<AtomicBool>,
+    focus: FocusHandle,
+    _subs: Vec<Subscription>,
+}
+
+impl Drop for PromptDialog {
+    fn drop(&mut self) {
+        if self.opened.load(Ordering::Acquire) {
+            match &self.body {
+                PromptBody::InputBox { .. } | PromptBody::Select(_) => self.reply.resolve_value(None),
+                PromptBody::OutputBox { .. } => self.reply.resolve_ack(),
+            }
+        } else {
+            self.reply.send_unavailable();
+        }
+    }
+}
+
+fn open_prompt(req: PromptRequest, cx: &mut App) {
+    let opened = Arc::new(AtomicBool::new(false));
+    let (title, width, height, min_w, min_h, resizable, reply_handle) = match &req {
+        PromptRequest::InputBox { title, reply, .. } => {
+            (input_box_window_title(title), 520.0, 180.0, 384.0, 120.0, false, PromptReply::Value(Arc::new(Mutex::new(Some(reply.clone())))))
+        }
+        PromptRequest::Select { values, reply } => {
+            let h = (168.0 + values.len().min(8) as f32 * 38.0).clamp(240.0, 460.0);
+            (tr(u::ParserSelectWindow_ShareX_Select).to_string(), 440.0, h, 320.0, 220.0, true, PromptReply::Value(Arc::new(Mutex::new(Some(reply.clone())))))
+        }
+        PromptRequest::OutputBox { title, reply, .. } => {
+            (output_box_window_title(title), 900.0, 650.0, 520.0, 360.0, true, PromptReply::Ack(Arc::new(Mutex::new(Some(reply.clone())))))
+        }
+    };
+    let bounds = gpui::Bounds::centered(None, gpui::size(px(width), px(height)), cx);
+    let title = SharedString::from(title);
+    let options = gpui::WindowOptions {
+        window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+        titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
+        window_min_size: Some(gpui::size(px(min_w), px(min_h))),
+        is_resizable: resizable,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let reply_for_view = reply_handle.clone_handle();
+    let opened_for_view = opened.clone();
+    let result = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title);
+        cx.new(|cx| PromptDialog::new(req, reply_for_view, opened_for_view, window, cx))
+    });
+    match result {
+        Ok(handle) => {
+            opened.store(true, Ordering::Release);
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+        }
+        Err(e) => {
+            log::error!("opening the custom uploader prompt dialog failed: {e:#}");
+            reply_handle.send_unavailable();
+        }
+    }
+}
+
+impl PromptDialog {
+    fn new(
+        req: PromptRequest,
+        reply: PromptReply,
+        opened: Arc<AtomicBool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut subs = Vec::new();
+        let focus = cx.focus_handle();
+        let body = match req {
+            PromptRequest::InputBox { title, default, .. } => {
+                let state = InputPromptState::new(&title, &default);
+                let input = cx.new(|cx| InputState::new(window, cx).default_value(default));
+                subs.push(cx.subscribe_in(&input, window, |this: &mut Self, _, e: &InputEvent, window, cx| match e {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => this.submit(window, cx),
+                    _ => {}
+                }));
+                let s = input.clone();
+                window.on_next_frame(move |window, cx| {
+                    s.update(cx, |s, cx| {
+                        s.focus(window, cx);
+                        s.select_all(window, cx);
+                    });
+                });
+                PromptBody::InputBox { state, input }
+            }
+            PromptRequest::Select { values, .. } => {
+                window.focus(&focus, cx);
+                PromptBody::Select(SelectPromptState::new(&values))
+            }
+            PromptRequest::OutputBox { title, text, .. } => {
+                let textarea = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false).default_value(text.clone()));
+                window.focus(&focus, cx);
+                PromptBody::OutputBox { title, text, textarea }
+            }
+        };
+        Self { body, reply, opened, focus, _subs: subs }
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.body {
+            PromptBody::InputBox { input, .. } => {
+                let value = input.read(cx).value().to_string();
+                self.reply.resolve_value(Some(value));
+            }
+            PromptBody::Select(select) => {
+                let Some(value) = select.selected_value() else { return };
+                self.reply.resolve_value(Some(value));
+            }
+            PromptBody::OutputBox { .. } => {
+                self.reply.resolve_ack();
+            }
+        }
+        close(window, cx);
+    }
+
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.body {
+            PromptBody::InputBox { .. } | PromptBody::Select(_) => self.reply.resolve_value(None),
+            PromptBody::OutputBox { .. } => self.reply.resolve_ack(),
+        }
+        close(window, cx);
+    }
+
+    fn header(&self, p: &Palette, cx: &App) -> impl IntoElement {
+        let line_height = Theme::get(cx).line_height;
+        let (icon_key, heading): (&str, SharedString) = match &self.body {
+            PromptBody::InputBox { state, .. } => (i::EDIT, state.display_title().to_string().into()),
+            PromptBody::Select(_) => (i::CLIPBOARD_LIST, tr(u::ParserSelectWindow_ShareX_Select).into()),
+            PromptBody::OutputBox { title, .. } => (i::TERMINAL, output_box_display_title(title).to_string().into()),
+        };
+        div()
+            .flex_none()
+            .bg(hsla(p.background_toolbar))
+            .px(px(18.0))
+            .py(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(div().size(px(36.0)).flex_none().rounded(px(6.0)).bg(hsla(p.background_panel)).flex().items_center().justify_center().child(icon(icon_key, 18.0, p.accent_icon)))
+            .child(div().flex_1().min_w_0().h(line_box(17.0, line_height)).text_size(px(17.0)).text_color(hsla(p.accent_text)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(heading))
+    }
+
+    fn body(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let hover = hsla(p.control_background_hover);
+        match &self.body {
+            PromptBody::InputBox { input: state, .. } => card(p)
+                .p(px(12.0))
+                .child(
+                    content_text(div())
+                        .h(px(36.0))
+                        .px(px(8.0))
+                        .flex()
+                        .items_center()
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(hsla(p.border))
+                        .bg(hsla(p.control_background))
+                        .hover(move |s| s.bg(hover))
+                        .font_weight(FontWeight::NORMAL)
+                        .child(div().flex_1().child(input(state))),
+                )
+                .into_any_element(),
+            PromptBody::Select(select) => {
+                let mut list = div().id("select-options").size_full().p(px(6.0)).overflow_y_scroll().flex().flex_col().gap(px(2.0));
+                for (idx, value) in select.values.iter().enumerate() {
+                    let is_selected = idx == select.selected;
+                    list = list.child(
+                        content_text(div())
+                            .id(("select-option", idx))
+                            .px(px(10.0))
+                            .py(px(8.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .font_weight(if is_selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                            .text_color(hsla(if is_selected { p.accent_foreground } else { p.text }))
+                            .when(is_selected, |d| d.bg(accent_gradient(p)))
+                            .when(!is_selected, |d| d.hover(move |s| s.bg(hover)))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(value.clone())
+                            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                                if let PromptBody::Select(s) = &mut this.body {
+                                    s.select_index(idx);
+                                    cx.notify();
+                                    if e.click_count() >= 2 {
+                                        this.submit(window, cx);
+                                    }
+                                }
+                            })),
+                    );
+                }
+                card(p).flex_1().min_h_0().child(list).into_any_element()
+            }
+            PromptBody::OutputBox { textarea, .. } => card(p)
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(hsla(p.border))
+                        .bg(hsla(p.control_background))
+                        .px(px(2.0))
+                        .py(px(4.0))
+                        .font_family("Cascadia Mono")
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::NORMAL)
+                        .child(Textarea::new(textarea).appearance(false).readonly(true).h_full()),
+                )
+                .into_any_element(),
+        }
+    }
+
+    fn footer(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut row = div().flex_none().px(px(18.0)).pb(px(18.0)).flex().items_center().gap(px(7.0));
+        match &self.body {
+            PromptBody::InputBox { .. } => {
+                row = row
+                    .child(div().flex_1())
+                    .child(content_text(dialog_button("cancel", tr(h::MyMessageBox_MyMessageBox_Cancel), 96.0, false, true, p)).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))))
+                    .child(content_text(dialog_button("ok", tr(h::MyMessageBox_MyMessageBox_OK), 96.0, true, true, p)).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))));
+            }
+            PromptBody::Select(select) => {
+                let enabled = select.selected_value().is_some();
+                row = row
+                    .child(div().flex_1())
+                    .child(content_text(dialog_button("cancel", tr(h::MyMessageBox_MyMessageBox_Cancel), 96.0, false, true, p)).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))))
+                    .child(content_text(dialog_button("ok", tr(h::MyMessageBox_MyMessageBox_OK), 96.0, true, enabled, p)).when(enabled, |b| b.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))));
+            }
+            PromptBody::OutputBox { text, .. } => {
+                let text = text.clone();
+                row = row
+                    .child(content_text(dialog_button("copy-all", tr(h::OutputBoxWindow_Copy_all), 96.0, false, !text.is_empty(), p)).when(!text.is_empty(), |b| {
+                        b.on_click(move |_, _, _| {
+                            let _ = crate::tasks::copy_text(&text);
+                        })
+                    }))
+                    .child(div().flex_1())
+                    .child(content_text(dialog_button("close", tr(h::OutputBoxWindow_Close), 96.0, true, true, p)).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))));
+            }
+        }
+        row
+    }
+}
+
+impl Render for PromptDialog {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx);
+        let (p, font_family, line_height) = (theme.palette.clone(), theme.font_family, theme.line_height);
+        let fits_content = matches!(self.body, PromptBody::InputBox { .. });
+        let content = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .when(!fits_content, |d| d.size_full())
+            .child(self.header(&p, cx))
+            .child(self.body(&p, cx))
+            .child(self.footer(&p, cx))
+            .when(fits_content, |d| d.child(sharex_ui::dialog::size_to_content()));
+        div()
+            .id("custom-prompt-dialog")
+            .track_focus(&self.focus)
+            .size_full()
+            .font_family(font_family)
+            .text_size(px(13.0))
+            .line_height(gpui::relative(line_height))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(p.text))
+            .bg(hsla(p.background_main))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| match e.keystroke.key.as_str() {
+                "escape" => this.cancel(window, cx),
+                "enter" => this.submit(window, cx),
+                "up" => {
+                    if let PromptBody::Select(select) = &mut this.body {
+                        select.move_selection(-1);
+                        cx.notify();
+                    }
+                }
+                "down" => {
+                    if let PromptBody::Select(select) = &mut this.body {
+                        select.move_selection(1);
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            }))
+            .child(content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_prompt_titles_and_fallbacks_match_legacy() {
+        assert_eq!(input_box_display_title(""), "Input");
+        assert_eq!(input_box_display_title("   "), "Input");
+        assert_eq!(input_box_display_title("API Key"), "API Key");
+        assert_eq!(input_box_window_title(""), "ShareX - Input");
+        assert_eq!(input_box_window_title("Token"), "ShareX - Token");
+        assert_eq!(InputPromptState::fallback("abc"), Some("abc".to_string()));
+        assert_eq!(InputPromptState::fallback(""), Some(String::new()));
+    }
+
+    #[test]
+    fn output_prompt_titles_match_legacy() {
+        assert_eq!(output_box_display_title(""), "Output");
+        assert_eq!(output_box_display_title("  "), "Output");
+        assert_eq!(output_box_display_title("Result"), "Result");
+        assert_eq!(output_box_window_title(""), "ShareX - Output");
+        assert_eq!(output_box_window_title("Response"), "ShareX - Response");
+    }
+
+    #[test]
+    fn select_prompt_state_filters_empty_and_moves_selection() {
+        let values = vec![String::new(), "a.example".into(), String::new(), "b.example".into(), "c.example".into()];
+        let mut state = SelectPromptState::new(&values);
+        assert_eq!(state.values, vec!["a.example", "b.example", "c.example"]);
+        assert_eq!(state.selected_value().as_deref(), Some("a.example"));
+
+        state.move_selection(-1);
+        assert_eq!(state.selected_value().as_deref(), Some("a.example"));
+
+        state.move_selection(1);
+        assert_eq!(state.selected_value().as_deref(), Some("b.example"));
+
+        state.move_selection(10);
+        assert_eq!(state.selected_value().as_deref(), Some("c.example"));
+
+        state.select_index(1);
+        assert_eq!(state.selected_value().as_deref(), Some("b.example"));
+
+        state.select_index(99);
+        assert_eq!(state.selected_value().as_deref(), Some("b.example"));
+    }
+
+    #[test]
+    fn select_prompt_empty_values_resolve_to_none() {
+        let empty = SelectPromptState::new(&[String::new(), String::new()]);
+        assert!(empty.is_empty());
+        assert_eq!(empty.selected_value(), None);
+        assert_eq!(SelectPromptState::fallback(&[String::new()]), None);
+    }
+
+    #[test]
+    fn headless_interaction_falls_back_cleanly() {
+        let interaction = AppInteraction::headless();
+        assert_eq!(interaction.input_box("Title", "default_val"), Some("default_val".to_string()));
+        assert_eq!(interaction.select(&["first".into(), "second".into()]), Some("first".to_string()));
+        assert_eq!(interaction.select(&[]), None);
+        assert_eq!(interaction.select(&[String::new()]), None);
+        interaction.output_box("Title", "Body");
+    }
+
+    #[test]
+    fn disconnected_channel_falls_back_cleanly() {
+        let (tx, rx) = async_channel::unbounded();
+        drop(rx);
+        let interaction = AppInteraction::with_sender(tx);
+        assert_eq!(interaction.input_box("Title", "fallback"), Some("fallback".to_string()));
+        assert_eq!(interaction.select(&["opt1".into(), "opt2".into()]), Some("opt1".to_string()));
+        interaction.output_box("Title", "Body");
+    }
+
+    #[test]
+    fn background_channel_handles_submit_cancel_and_unavailable() {
+        let (tx, rx) = async_channel::unbounded::<PromptRequest>();
+        let interaction = Arc::new(AppInteraction::with_sender(tx));
+
+        let worker_interaction = interaction.clone();
+        let worker = std::thread::spawn(move || {
+            let a = worker_interaction.input_box("Key", "def");
+            let b = worker_interaction.input_box("Key", "def");
+            let c = worker_interaction.input_box("Key", "def");
+            let d = worker_interaction.select(&["x".into(), "y".into()]);
+            let e = worker_interaction.select(&["x".into(), "y".into()]);
+            let f = worker_interaction.select(&["x".into(), "y".into()]);
+            worker_interaction.output_box("Out", "text");
+            worker_interaction.output_box("Out", "");
+            (a, b, c, d, e, f)
+        });
+
+        // 1. InputBox OK
+        match rx.recv_blocking().unwrap() {
+            PromptRequest::InputBox { title, default, reply } => {
+                assert_eq!(title, "Key");
+                assert_eq!(default, "def");
+                reply.send(PromptOutcome::Resolved(Some("custom".into()))).unwrap();
+            }
+            _ => panic!("expected InputBox"),
+        }
+        // 2. InputBox Cancel -> None
+        match rx.recv_blocking().unwrap() {
+            PromptRequest::InputBox { reply, .. } => {
+                reply.send(PromptOutcome::Resolved(None)).unwrap();
+            }
+            _ => panic!("expected InputBox"),
+        }
+        // 3. InputBox Unavailable -> fallback to default
+        match rx.recv_blocking().unwrap() {
+            PromptRequest::InputBox { reply, .. } => {
+                reply.send(PromptOutcome::Unavailable).unwrap();
+            }
+            _ => panic!("expected InputBox"),
+        }
+        // 4. Select OK
+        match rx.recv_blocking().unwrap() {
+            PromptRequest::Select { values, reply } => {
+                assert_eq!(values, vec!["x", "y"]);
+                reply.send(PromptOutcome::Resolved(Some("y".into()))).unwrap();
+            }
+            _ => panic!("expected Select"),
+        }
+        // 5. Select Cancel -> None
+        match rx.recv_blocking().unwrap() {
+            PromptRequest::Select { reply, .. } => {
+                reply.send(PromptOutcome::Resolved(None)).unwrap();
+            }
+            _ => panic!("expected Select"),
+        }
+        // 6. Select Unavailable -> fallback to first option
+        match rx.recv_blocking().unwrap() {
+            PromptRequest::Select { reply, .. } => {
+                reply.send(PromptOutcome::Unavailable).unwrap();
+            }
+            _ => panic!("expected Select"),
+        }
+        // 7. OutputBox with non-empty text (empty output_box should not send a request)
+        match rx.recv_blocking().unwrap() {
+            PromptRequest::OutputBox { title, text, reply } => {
+                assert_eq!(title, "Out");
+                assert_eq!(text, "text");
+                reply.send(PromptOutcome::Resolved(())).unwrap();
+            }
+            _ => panic!("expected OutputBox"),
+        }
+        assert!(rx.try_recv().is_err());
+
+        let (a, b, c, d, e, f) = worker.join().unwrap();
+        assert_eq!(a.as_deref(), Some("custom"));
+        assert_eq!(b, None);
+        assert_eq!(c.as_deref(), Some("def"));
+        assert_eq!(d.as_deref(), Some("y"));
+        assert_eq!(e, None);
+        assert_eq!(f.as_deref(), Some("x"));
     }
 }
