@@ -12,6 +12,7 @@ pub mod dropbox;
 pub mod gist;
 pub mod http;
 pub mod imgur;
+pub mod instances;
 pub mod oauth;
 pub mod result;
 pub mod routes;
@@ -24,8 +25,9 @@ pub mod url;
 pub use config::UploadersConfig;
 pub use custom::{CustomUploaderDestinationType, CustomUploaderItem, Interaction, NoInteraction};
 pub use http::{Job, Progress, ProxySettings};
+pub use instances::{CustomFileType, DestinationInstance, DestinationRoute, FileTypeRef, MigrationReport, MigrationResult, PremadeFileType, migrate_from_legacy};
 pub use result::UploadResult;
-pub use routes::{FileTypeRoute, FileTypeRouteTable, RouteOutcome, RouteResolution, RouteSource, RouteStore, RouteTarget, resolve_upload_route, upload_with_routes};
+pub use routes::{FileTypeRoute, FileTypeRouteTable, RouteOutcome, RouteResolution, RouteSource, RouteStore, RouteTarget, resolve_upload_route, resolve_upload_route_for_task, upload_with_routes, upload_with_routes_for_task};
 
 use sharex_core::destinations::{FILE_DESTINATIONS, IMAGE_DESTINATIONS, TEXT_DESTINATIONS, URL_SHARING_SERVICES, URL_SHORTENERS};
 use sharex_core::settings::UploaderFilter;

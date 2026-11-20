@@ -3,8 +3,9 @@
 //! Usage:
 //!   sharex [-portable|-p] [-sandbox] [-silent] [-<Job>]   Start ShareX; `-RectangleRegion`, `-PrintScreen`, ... run a job.
 //!   sharex -ImageEditor [FILE]                             Open only the Image Editor (an empty 800x600 image without FILE).
-//!   sharex route list|set|remove|explain ...               Manage or explain file extension upload routes (R008 §3.10).
-//!   sharex upload [--as-file] [--explain] [--uploader X] F Upload a file or explain its route without uploading.
+//!   sharex instance list|add|duplicate|rename|remove ...   Manage named destination instances (R008, ShareX#8868).
+//!   sharex route list|set|remove|explain|migrate ...       Manage, explain, or migrate file type routes (R008 §3.10).
+//!   sharex upload [--as-file] [--explain] [--instance X] F Upload a file or explain its route without uploading.
 
 // A GUI application on Windows; it attaches to the console of a terminal it was started from, for logs.
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]

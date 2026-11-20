@@ -268,6 +268,19 @@ fn create_thumbnail(image: &image::RgbaImage, folder: &Path, file_name: &str, ta
 
 /// Records a finished task in `History.db` (`TaskManager` with `HistorySaveTasks`), on a background thread.
 pub fn add_to_history(item: &TaskItem, kind: &str, host: &str, metadata: &TaskMetadata, cx: &mut App) {
+    add_to_history_with_tags(item, kind, host, metadata, &[], cx);
+}
+
+/// Same as [`add_to_history`], additionally attaching extra key-value tags (such as R008 §3.8 route and
+/// instance metadata) without changing the `History.db` schema.
+pub fn add_to_history_with_tags(
+    item: &TaskItem,
+    kind: &str,
+    host: &str,
+    metadata: &TaskMetadata,
+    extra_tags: &[(String, String)],
+    cx: &mut App,
+) {
     let state = AppState::get(cx);
     if !state.config.history_save_tasks || state.paths.sandbox {
         return;
@@ -295,6 +308,11 @@ pub fn add_to_history(item: &TaskItem, kind: &str, host: &str, metadata: &TaskMe
     }
     if let Some(p) = metadata.process_name.clone().filter(|p| !p.is_empty()) {
         history_item.tags.insert("ProcessName".into(), Some(p));
+    }
+    for (k, v) in extra_tags {
+        if !k.is_empty() && !v.is_empty() {
+            history_item.tags.insert(k.clone(), Some(v.clone()));
+        }
     }
     let path = state.paths.history_file();
     std::thread::spawn(move || {

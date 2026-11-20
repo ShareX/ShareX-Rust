@@ -145,15 +145,30 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
     let sharing_service = task.url_sharing_service_destination.clone();
     let config = config_for(&task, &state.uploaders);
     let routes = state.routes.snapshot();
+    let task_route_overrides = task.route_overrides.clone();
     let upload_settings = task.upload();
     let raw_file_name = state.tasks.iter().find(|t| t.id == item_id).map(|t| t.file_name.clone()).unwrap_or_default();
     let file_name = if upload_settings.file_upload_replace_problematic_characters { replace_reserved(&raw_file_name) } else { raw_file_name };
-    let host = if shorten_only {
-        sharex_uploaders::shortener_name(&destinations)
+    let (host, route_tags) = if shorten_only {
+        (sharex_uploaders::shortener_name(&destinations), Vec::new())
     } else if share_only {
-        sharex_uploaders::sharing_service_name(&sharing_service)
+        (sharex_uploaders::sharing_service_name(&sharing_service), Vec::new())
     } else {
-        sharex_uploaders::resolve_upload_route(&config, &destinations, &routes, &upload_settings.uploader_filters, None, kind, &file_name).host_name()
+        let outcome = sharex_uploaders::resolve_upload_route_for_task(
+            &config,
+            &destinations,
+            &routes,
+            &task_route_overrides,
+            &upload_settings.uploader_filters,
+            None,
+            kind,
+            &file_name,
+        );
+        let tags = match &outcome {
+            sharex_uploaders::RouteOutcome::Resolved(r) => r.history_tags(),
+            sharex_uploaders::RouteOutcome::BrokenRoute { .. } => Vec::new(),
+        };
+        (outcome.host_name(), tags)
     };
     let proxy = job_proxy(&state.config);
     let progress: Arc<Mutex<Option<Progress>>> = Arc::new(Mutex::new(None));
@@ -182,7 +197,19 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
         let mut downloaded_image = None;
         let mut result = match payload {
             Payload::Data(kind, data) => {
-                sharex_uploaders::upload_with_routes(&job, &config, &destinations, &routes, &upload_settings.uploader_filters, None, kind, data, &file_name, &interaction)
+                sharex_uploaders::upload_with_routes_for_task(
+                    &job,
+                    &config,
+                    &destinations,
+                    &routes,
+                    &task_route_overrides,
+                    &upload_settings.uploader_filters,
+                    None,
+                    kind,
+                    data,
+                    &file_name,
+                    &interaction,
+                )
             }
             Payload::ShortenUrl(url) => sharex_uploaders::UploadResult { url, ..Default::default() },
             Payload::ShareUrl(url) => sharex_uploaders::UploadResult { url, is_url_expected: false, ..Default::default() },
@@ -193,7 +220,19 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
                         if kind == DataKind::Image {
                             downloaded_image = image::load_from_memory(&data).ok().map(|i| Arc::new(i.to_rgba8()));
                         }
-                        sharex_uploaders::upload_with_routes(&job, &config, &destinations, &routes, &upload_settings.uploader_filters, None, kind, Arc::from(data), &file_name, &interaction)
+                        sharex_uploaders::upload_with_routes_for_task(
+                            &job,
+                            &config,
+                            &destinations,
+                            &routes,
+                            &task_route_overrides,
+                            &upload_settings.uploader_filters,
+                            None,
+                            kind,
+                            Arc::from(data),
+                            &file_name,
+                            &interaction,
+                        )
                     }
                     Err(e) => {
                         let message = sharex_l10n::tr(sharex_l10n::main::UploadManager_DownloadAndUploadFile_Download_failed).replace("{0}", &e.to_string());
@@ -269,7 +308,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
                     t.image.get_or_insert(image);
                 }
             }
-            finish(item_id, result, elapsed, cancelled, after, advanced, delete_file, host, metadata, cx)
+            finish(item_id, result, elapsed, cancelled, after, advanced, delete_file, host, route_tags, metadata, cx)
         });
     })
     .detach();
@@ -367,6 +406,7 @@ fn finish(
     advanced: sharex_core::settings::TaskSettingsAdvanced,
     delete_file: Option<CapturedFile>,
     host: String,
+    route_tags: Vec<(String, String)>,
     metadata: TaskMetadata,
     cx: &mut App,
 ) {
@@ -416,7 +456,7 @@ fn finish(
         DataKind::Text => "Text",
         DataKind::File => "File",
     };
-    crate::tasks::add_to_history(&item, kind, &host, &metadata, cx);
+    crate::tasks::add_to_history_with_tags(&item, kind, &host, &metadata, &route_tags, cx);
     if result.is_error() {
         crate::main_window::show_message(&result.errors.first().cloned().unwrap_or_default(), cx);
     }

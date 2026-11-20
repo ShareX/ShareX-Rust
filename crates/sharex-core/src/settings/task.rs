@@ -18,6 +18,17 @@ named_enum! {
     pub enum RegionCaptureMagnifierScrollAction { Resize, Zoom }
 }
 
+/// A per-task or per-hotkey destination route override (ShareX#8868, R008 §3.4).
+/// `instance_id: None` inherits the default route for `file_type` ("Use default").
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct TaskRouteOverride {
+    /// Stable file type key (`"Premade:Videos"`, `"Custom:<id>"`, or `"Ext:<ext>"`).
+    pub file_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct TaskSettings {
@@ -61,6 +72,9 @@ pub struct TaskSettings {
     pub advanced_settings: Option<TaskSettingsAdvanced>,
     pub watch_folder_enabled: bool,
     pub watch_folder_list: Value,
+    /// Per-task/hotkey route overrides (ShareX#8868, R008 §3.4). Omitted when empty so legacy JSON stays unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_overrides: Vec<TaskRouteOverride>,
     #[serde(flatten)]
     pub other: Other,
 }
@@ -105,6 +119,7 @@ impl Default for TaskSettings {
             advanced_settings: Some(TaskSettingsAdvanced::default()),
             watch_folder_enabled: false,
             watch_folder_list: Value::Array(Vec::new()),
+            route_overrides: Vec::new(),
             other: Other::new(),
         }
     }
@@ -137,6 +152,7 @@ impl TaskSettings {
             && self.use_default_tools_settings
             && self.use_default_advanced_settings
             && !self.watch_folder_enabled
+            && self.route_overrides.is_empty()
     }
 
     /// The settings a job runs with: each section this task uses the defaults for comes from `defaults`
@@ -164,6 +180,9 @@ impl TaskSettings {
             t.file_destination = defaults.file_destination.clone();
             t.url_shortener_destination = defaults.url_shortener_destination.clone();
             t.url_sharing_service_destination = defaults.url_sharing_service_destination.clone();
+        }
+        if t.route_overrides.is_empty() {
+            t.route_overrides = defaults.route_overrides.clone();
         }
         if t.use_default_general_settings || t.general_settings.is_none() {
             t.general_settings = defaults.general_settings.clone();
