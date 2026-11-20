@@ -111,6 +111,47 @@ pub struct UploadersConfig {
     // Pushbullet
     pub pushbullet_settings: PushbulletSettings,
 
+    // ownCloud / Nextcloud
+    pub own_cloud_host: String,
+    pub own_cloud_username: String,
+    pub own_cloud_password: String,
+    pub own_cloud_path: String,
+    pub own_cloud_expiry_time: i32,
+    pub own_cloud_create_share: bool,
+    pub own_cloud_direct_link: bool,
+    #[serde(rename = "OwnCloud81Compatibility")]
+    pub own_cloud_81_compatibility: bool,
+    pub own_cloud_use_preview_links: bool,
+    #[serde(rename = "OwnCloudAppendFileNameToURL")]
+    pub own_cloud_append_file_name_to_url: bool,
+    pub own_cloud_auto_expire: bool,
+
+    // Seafile
+    #[serde(rename = "SeafileAPIURL")]
+    pub seafile_api_url: String,
+    pub seafile_auth_token: String,
+    #[serde(rename = "SeafileRepoID")]
+    pub seafile_repo_id: String,
+    pub seafile_path: String,
+    pub seafile_is_library_encrypted: bool,
+    pub seafile_encrypted_library_password: String,
+    #[serde(rename = "SeafileCreateShareableURL")]
+    pub seafile_create_shareable_url: bool,
+    #[serde(rename = "SeafileCreateShareableURLRaw")]
+    pub seafile_create_shareable_url_raw: bool,
+    pub seafile_share_days_to_expire: i32,
+    pub seafile_share_password: String,
+    pub seafile_acc_info_email: String,
+    pub seafile_acc_info_usage: String,
+
+    // Immich
+    #[serde(rename = "ImmichURL")]
+    pub immich_url: String,
+    #[serde(rename = "ImmichAPIKey")]
+    pub immich_api_key: String,
+    pub immich_auto_create_shareable_link: bool,
+    pub immich_show_metadata: bool,
+
     // URL shorteners
     #[serde(rename = "YourlsAPIURL")]
     pub yourls_api_url: String,
@@ -162,6 +203,33 @@ impl Default for UploadersConfig {
             localhost_selected_files: 0,
             pomf_uploader: PomfUploader::default(),
             pushbullet_settings: PushbulletSettings::default(),
+            own_cloud_host: String::new(),
+            own_cloud_username: String::new(),
+            own_cloud_password: String::new(),
+            own_cloud_path: "/".into(),
+            own_cloud_expiry_time: 7,
+            own_cloud_create_share: true,
+            own_cloud_direct_link: false,
+            own_cloud_81_compatibility: true,
+            own_cloud_use_preview_links: false,
+            own_cloud_append_file_name_to_url: false,
+            own_cloud_auto_expire: false,
+            seafile_api_url: String::new(),
+            seafile_auth_token: String::new(),
+            seafile_repo_id: String::new(),
+            seafile_path: "/".into(),
+            seafile_is_library_encrypted: false,
+            seafile_encrypted_library_password: String::new(),
+            seafile_create_shareable_url: true,
+            seafile_create_shareable_url_raw: false,
+            seafile_share_days_to_expire: 0,
+            seafile_share_password: String::new(),
+            seafile_acc_info_email: String::new(),
+            seafile_acc_info_usage: String::new(),
+            immich_url: String::new(),
+            immich_api_key: String::new(),
+            immich_auto_create_shareable_link: true,
+            immich_show_metadata: false,
             yourls_api_url: "http://yoursite.com/yourls-api.php".into(),
             yourls_signature: String::new(),
             yourls_username: String::new(),

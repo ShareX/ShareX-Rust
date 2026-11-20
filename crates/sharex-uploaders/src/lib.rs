@@ -146,6 +146,9 @@ fn not_available(name: &str) -> UploadResult {
 /// Uploads with a file uploader (`FileDestination`).
 pub fn upload_file_to(job: &Job, config: &UploadersConfig, destination: &str, data: Arc<[u8]>, file_name: &str, interaction: &Arc<dyn Interaction>) -> UploadResult {
     match destination {
+        "OwnCloud" => services::owncloud(job, config, data, file_name),
+        "Seafile" => services::seafile(job, config, data, file_name),
+        "Immich" => services::immich(job, config, data, file_name),
         "Pomf" => services::pomf(job, config, data, file_name),
         "Uguu" => services::uguu(job, data, file_name),
         "SharedFolder" => {
