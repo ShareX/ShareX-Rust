@@ -366,7 +366,7 @@ pub fn build_output_path(
 /// component's first or last character, then append the extension with its dot. A final component without
 /// a dot gains the extension; the backwards scan stops at the first separator, so a folder's own dots are
 /// never touched; an empty path stays empty, as the C# helper's early return.
-fn change_extension(path: &Path, extension: &str) -> PathBuf {
+pub(crate) fn change_extension(path: &Path, extension: &str) -> PathBuf {
     let text = path.to_string_lossy();
     if text.is_empty() {
         return PathBuf::new();
@@ -480,7 +480,7 @@ fn round_to_even(value: f64) -> i64 {
 /// `SKCubicResampler.Mitchell`, which `SkiaImageHelpers.HighQualitySampling` holds for every legacy image
 /// resize. It sums to 1 over whole-pixel shifts, yet still takes 1/18 from each neighbour at an exact pixel
 /// centre, which is why the legacy helper copies instead whenever nothing moves (`SkiaImageHelpers.DrawImage`).
-fn mitchell_kernel(x: f32) -> f32 {
+pub(crate) fn mitchell_kernel(x: f32) -> f32 {
     let b = 1.0 / 3.0;
     let c = 1.0 / 3.0;
     let a = x.abs();
@@ -502,7 +502,7 @@ fn mitchell_kernel(x: f32) -> f32 {
 /// The four source pixels a Mitchell sample of `position` blends, and their weights: the pixels at
 /// `floor(position) - 1` to `floor(position) + 2`, clamped into `size`, weights normalised to 1. `position`
 /// is in source pixels, pixel centres at whole numbers, as Skia's rectangle sampling works.
-fn sample_taps(position: f32, size: u32) -> ([u32; 4], [f32; 4]) {
+pub(crate) fn sample_taps(position: f32, size: u32) -> ([u32; 4], [f32; 4]) {
     let base = position.floor();
     let fraction = position - base;
     let mut taps = [0_u32; 4];
@@ -523,7 +523,7 @@ fn sample_taps(position: f32, size: u32) -> ([u32; 4], [f32; 4]) {
 /// canvas with Mitchell sampling: the `canvas.DrawImage(source, sourceRectangle, destinationRectangle)` of
 /// the legacy service, whose helper passes `HighQualitySampling`. Filtering runs on premultiplied colour,
 /// like Skia's premultiplied bitmaps, so transparent edges blend without halos.
-fn resample(
+pub(crate) fn resample(
     source: &RgbaImage,
     source_rect: (f32, f32, f32, f32),
     destination: (u32, u32, u32, u32),
@@ -571,7 +571,7 @@ fn resample(
 /// The straight-alpha pixel for a premultiplied `[colour * alpha, ..., alpha]` accumulator. A zero alpha
 /// byte carries no colour: legacy stores premultiplied bytes, and unpremultiplying one that is fully
 /// transparent gives black.
-fn unpremultiply(accumulator: &[f32; 4]) -> Rgba<u8> {
+pub(crate) fn unpremultiply(accumulator: &[f32; 4]) -> Rgba<u8> {
     let alpha = accumulator[3].round().clamp(0.0, 255.0);
     if alpha <= 0.0 {
         return Rgba([0, 0, 0, 0]);
@@ -590,7 +590,10 @@ fn unpremultiply(accumulator: &[f32; 4]) -> Rgba<u8> {
 /// whole-pixel positions, is copied rather than resampled, because Mitchell blends neighbouring pixels even
 /// at the original size. The legacy check also requires an identity matrix and whole-pixel destination
 /// edges, both always true here.
-fn is_pixel_copy(source_rect: (f32, f32, f32, f32), destination: (u32, u32, u32, u32)) -> bool {
+pub(crate) fn is_pixel_copy(
+    source_rect: (f32, f32, f32, f32),
+    destination: (u32, u32, u32, u32),
+) -> bool {
     let (left, top, right, bottom) = source_rect;
     let (_, _, width, height) = destination;
     right - left == width as f32
@@ -600,7 +603,7 @@ fn is_pixel_copy(source_rect: (f32, f32, f32, f32), destination: (u32, u32, u32,
 }
 
 /// Copy the whole-pixel `source_rect` of `source` onto `destination` of the canvas, a row at a time.
-fn copy_rect(
+pub(crate) fn copy_rect(
     source: &RgbaImage,
     source_rect: (f32, f32, f32, f32),
     destination: (u32, u32, u32, u32),
@@ -625,7 +628,7 @@ fn copy_rect(
 /// `SkiaImageHelpers.LoadImage`: decode a file, applying its EXIF orientation, as
 /// `HelpersOptions.RotateImageByExifOrientationData` (on by default) makes legacy do. Returns nothing when
 /// the file cannot be decoded, like the null of the legacy helper.
-fn load_image(file_path: &Path) -> Option<RgbaImage> {
+pub(crate) fn load_image(file_path: &Path) -> Option<RgbaImage> {
     let reader = ImageReader::open(file_path)
         .ok()?
         .with_guessed_format()
