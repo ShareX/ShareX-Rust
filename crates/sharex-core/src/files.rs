@@ -30,3 +30,43 @@ pub fn is_text_file(path: &Path) -> bool {
 pub fn is_video_file(path: &Path) -> bool {
     has_extension(path, VIDEO_EXTENSIONS)
 }
+
+/// `FileHelpers.GetFileNameExtension(filePath, includeDot: false, checkSecondExtension: true)`:
+/// returns the extension without the leading dot, keeping compound `.tar.<ext>` extensions intact
+/// (e.g. `"archive.tar.gz"` -> `"tar.gz"`), or empty when the file name has no extension.
+pub fn file_name_extension(file_path: &str) -> String {
+    let name = file_path.rsplit(['/', '\\']).next().unwrap_or(file_path);
+    let Some(pos) = name.rfind('.') else {
+        return String::new();
+    };
+    let ext = &name[pos + 1..];
+    if ext.is_empty() {
+        return String::new();
+    }
+    let stem = &name[..pos];
+    if let Some(pos2) = stem.rfind('.') {
+        let ext2 = &stem[pos2 + 1..];
+        if ext2.eq_ignore_ascii_case("tar") {
+            return format!("{ext2}.{ext}");
+        }
+    }
+    ext.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_name_extension_matches_legacy() {
+        assert_eq!(file_name_extension("shot.png"), "png");
+        assert_eq!(file_name_extension("SHOT.PNG"), "PNG");
+        assert_eq!(file_name_extension("archive.tar.gz"), "tar.gz");
+        assert_eq!(file_name_extension("archive.TAR.XZ"), "TAR.XZ");
+        assert_eq!(file_name_extension("dir.with.dots/noext"), "");
+        assert_eq!(file_name_extension("C:\\dir.with.dots\\file.webp"), "webp");
+        assert_eq!(file_name_extension("trailing."), "");
+        assert_eq!(file_name_extension("noext"), "");
+        assert_eq!(file_name_extension(""), "");
+    }
+}

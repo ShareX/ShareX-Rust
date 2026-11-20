@@ -16,6 +16,7 @@ pub use http::{Job, Progress, ProxySettings};
 pub use result::UploadResult;
 
 use sharex_core::destinations::{FILE_DESTINATIONS, IMAGE_DESTINATIONS, TEXT_DESTINATIONS, URL_SHORTENERS};
+use sharex_core::settings::UploaderFilter;
 use std::sync::Arc;
 
 /// Where to upload, from the task settings.
@@ -37,6 +38,80 @@ pub enum DataKind {
     File,
 }
 
+/// A concrete generic upload service (`IGenericUploaderService` in `UploaderFactory.AllGenericUploaderServices`),
+/// resolved by its enum `ServiceIdentifier` for `UploaderFilter`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UploaderService {
+    Image(&'static str),
+    Text(&'static str),
+    File(&'static str),
+}
+
+impl UploaderService {
+    /// Resolves a `ServiceIdentifier` (`UploaderFilter.GetUploaderService`), matching case-insensitively
+    /// across image, text and file uploader services in `UploaderFactory.AllGenericUploaderServices` order.
+    pub fn from_identifier(identifier: &str) -> Option<Self> {
+        if identifier.is_empty() {
+            return None;
+        }
+        if let Some(name) = IMAGE_DESTINATIONS
+            .names()
+            .find(|n| *n != "FileUploader" && n.eq_ignore_ascii_case(identifier))
+        {
+            return Some(Self::Image(name));
+        }
+        if let Some(name) = TEXT_DESTINATIONS
+            .names()
+            .find(|n| *n != "FileUploader" && n.eq_ignore_ascii_case(identifier))
+        {
+            return Some(Self::Text(name));
+        }
+        if let Some(name) = FILE_DESTINATIONS.names().find(|n| n.eq_ignore_ascii_case(identifier)) {
+            return Some(Self::File(name));
+        }
+        None
+    }
+
+    /// Canonical enum identifier (`IUploaderService.ServiceIdentifier`).
+    pub fn identifier(self) -> &'static str {
+        match self {
+            Self::Image(n) | Self::Text(n) | Self::File(n) => n,
+        }
+    }
+
+    /// Localized display name (`IUploaderService.ServiceName`).
+    pub fn service_name(self) -> &'static str {
+        match self {
+            Self::Image(n) => IMAGE_DESTINATIONS.describe(n),
+            Self::Text(n) => TEXT_DESTINATIONS.describe(n),
+            Self::File(n) => FILE_DESTINATIONS.describe(n),
+        }
+    }
+
+    /// All generic uploader services (`UploaderFactory.AllGenericUploaderServices`), for settings UIs.
+    pub fn all() -> Vec<Self> {
+        IMAGE_DESTINATIONS
+            .names()
+            .filter(|n| *n != "FileUploader")
+            .map(Self::Image)
+            .chain(TEXT_DESTINATIONS.names().filter(|n| *n != "FileUploader").map(Self::Text))
+            .chain(FILE_DESTINATIONS.names().map(Self::File))
+            .collect()
+    }
+}
+
+/// Evaluates `TaskSettingsUpload.UploaderFilters` against `file_name` (`WorkerTask.CheckUploadFilters`).
+/// Finds the first filter whose extension list matches `file_name`, then resolves its `Uploader` service
+/// identifier; if that filter's uploader is unknown, returns `None` so the task falls back to its normal
+/// destination (matching ShareX's `FirstOrDefault` -> `GetUploaderService`).
+pub fn match_filter(filters: &[UploaderFilter], file_name: &str) -> Option<UploaderService> {
+    if file_name.is_empty() {
+        return None;
+    }
+    let filter = filters.iter().find(|f| f.is_valid_filter(file_name))?;
+    UploaderService::from_identifier(&filter.uploader)
+}
+
 /// The display name of the uploader that handles a kind of data (`ServiceName`), for errors and history.
 pub fn host_name(destinations: &Destinations, kind: DataKind) -> String {
     match kind {
@@ -45,6 +120,14 @@ pub fn host_name(destinations: &Destinations, kind: DataKind) -> String {
         DataKind::Text if destinations.text != "FileUploader" => TEXT_DESTINATIONS.describe(&destinations.text).into(),
         DataKind::Text => FILE_DESTINATIONS.describe(&destinations.text_file).into(),
         DataKind::File => FILE_DESTINATIONS.describe(&destinations.file).into(),
+    }
+}
+
+/// The display name of the uploader that handles `file_name`, applying `UploaderFilters` first.
+pub fn host_name_for(destinations: &Destinations, filters: &[UploaderFilter], kind: DataKind, file_name: &str) -> String {
+    match match_filter(filters, file_name) {
+        Some(service) => service.service_name().into(),
+        None => host_name(destinations, kind),
     }
 }
 
@@ -70,32 +153,80 @@ pub fn upload_file_to(job: &Job, config: &UploadersConfig, destination: &str, da
     }
 }
 
+/// Uploads directly to a resolved [`UploaderService`] (`WorkerTask.UploadData`).
+pub fn upload_to_service(
+    job: &Job,
+    config: &UploadersConfig,
+    service: UploaderService,
+    data: Arc<[u8]>,
+    file_name: &str,
+    interaction: &Arc<dyn Interaction>,
+) -> UploadResult {
+    match service {
+        UploaderService::Image("Imgur") => services::imgur(job, config, data, file_name),
+        UploaderService::Image("CustomImageUploader") => {
+            services::custom(job, config, CustomUploaderDestinationType::ImageUploader, config.custom_image_uploader_selected, Some(data), file_name, "", interaction)
+        }
+        UploaderService::Image(other) => not_available(IMAGE_DESTINATIONS.describe(other)),
+        UploaderService::Text("Hastebin") => {
+            let text = String::from_utf8_lossy(&data).into_owned();
+            services::hastebin(job, config, &text, file_name)
+        }
+        UploaderService::Text("CustomTextUploader") => {
+            let text = String::from_utf8_lossy(&data).into_owned();
+            services::custom(job, config, CustomUploaderDestinationType::TextUploader, config.custom_text_uploader_selected, Some(data), file_name, &text, interaction)
+        }
+        UploaderService::Text(other) => not_available(TEXT_DESTINATIONS.describe(other)),
+        UploaderService::File(dest) => upload_file_to(job, config, dest, data, file_name, interaction),
+    }
+}
+
 /// Uploads data of a kind with the destinations of the task (`WorkerTask.UploadImage`, `UploadText`, `UploadFile`).
 pub fn upload(job: &Job, config: &UploadersConfig, destinations: &Destinations, kind: DataKind, data: Arc<[u8]>, file_name: &str, interaction: &Arc<dyn Interaction>) -> UploadResult {
-    let mut result = match kind {
-        DataKind::Image => match destinations.image.as_str() {
-            "Imgur" => services::imgur(job, config, data, file_name),
-            "CustomImageUploader" => {
-                services::custom(job, config, CustomUploaderDestinationType::ImageUploader, config.custom_image_uploader_selected, Some(data), file_name, "", interaction)
-            }
-            "FileUploader" => upload_file_to(job, config, &destinations.image_file, data, file_name, interaction),
-            other => not_available(IMAGE_DESTINATIONS.describe(other)),
-        },
-        DataKind::Text => {
-            let text = String::from_utf8_lossy(&data).into_owned();
-            match destinations.text.as_str() {
-                "Hastebin" => services::hastebin(job, config, &text, file_name),
-                "CustomTextUploader" => {
-                    services::custom(job, config, CustomUploaderDestinationType::TextUploader, config.custom_text_uploader_selected, Some(data), file_name, &text, interaction)
+    upload_with_filters(job, config, destinations, &[], kind, data, file_name, interaction)
+}
+
+/// Uploads data of a kind, checking `UploaderFilters` before falling back to `destinations` (`WorkerTask.DoUpload`).
+#[allow(clippy::too_many_arguments)]
+pub fn upload_with_filters(
+    job: &Job,
+    config: &UploadersConfig,
+    destinations: &Destinations,
+    filters: &[UploaderFilter],
+    kind: DataKind,
+    data: Arc<[u8]>,
+    file_name: &str,
+    interaction: &Arc<dyn Interaction>,
+) -> UploadResult {
+    let (mut result, host) = if let Some(service) = match_filter(filters, file_name) {
+        (upload_to_service(job, config, service, data, file_name, interaction), service.service_name().to_string())
+    } else {
+        let res = match kind {
+            DataKind::Image => match destinations.image.as_str() {
+                "Imgur" => services::imgur(job, config, data, file_name),
+                "CustomImageUploader" => {
+                    services::custom(job, config, CustomUploaderDestinationType::ImageUploader, config.custom_image_uploader_selected, Some(data), file_name, "", interaction)
                 }
-                "FileUploader" => upload_file_to(job, config, &destinations.text_file, data, file_name, interaction),
-                other => not_available(TEXT_DESTINATIONS.describe(other)),
+                "FileUploader" => upload_file_to(job, config, &destinations.image_file, data, file_name, interaction),
+                other => not_available(IMAGE_DESTINATIONS.describe(other)),
+            },
+            DataKind::Text => {
+                let text = String::from_utf8_lossy(&data).into_owned();
+                match destinations.text.as_str() {
+                    "Hastebin" => services::hastebin(job, config, &text, file_name),
+                    "CustomTextUploader" => {
+                        services::custom(job, config, CustomUploaderDestinationType::TextUploader, config.custom_text_uploader_selected, Some(data), file_name, &text, interaction)
+                    }
+                    "FileUploader" => upload_file_to(job, config, &destinations.text_file, data, file_name, interaction),
+                    other => not_available(TEXT_DESTINATIONS.describe(other)),
+                }
             }
-        }
-        DataKind::File => upload_file_to(job, config, &destinations.file, data, file_name, interaction),
+            DataKind::File => upload_file_to(job, config, &destinations.file, data, file_name, interaction),
+        };
+        (res, host_name(destinations, kind))
     };
     if !result.errors.is_empty() {
-        let title = sharex_l10n::tr(sharex_l10n::main::WorkerTask_ErrorTitle).replace("{0}", &host_name(destinations, kind));
+        let title = sharex_l10n::tr(sharex_l10n::main::WorkerTask_ErrorTitle).replace("{0}", &host);
         if !title.is_empty() && !result.errors.iter().any(|e| e.starts_with(&title)) {
             result.errors.insert(0, title);
         }

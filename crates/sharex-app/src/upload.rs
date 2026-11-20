@@ -140,7 +140,13 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
     let state = AppState::get(cx);
     let destinations = destinations(&task);
     let config = config_for(&task, &state.uploaders);
-    let host = if shorten_only { sharex_uploaders::shortener_name(&destinations) } else { sharex_uploaders::host_name(&destinations, kind) };
+    let upload_settings = task.upload();
+    let raw_file_name = state.tasks.iter().find(|t| t.id == item_id).map(|t| t.file_name.clone()).unwrap_or_default();
+    let host = if shorten_only {
+        sharex_uploaders::shortener_name(&destinations)
+    } else {
+        sharex_uploaders::host_name_for(&destinations, &upload_settings.uploader_filters, kind, &raw_file_name)
+    };
     let proxy = job_proxy(&state.config);
     let progress: Arc<Mutex<Option<Progress>>> = Arc::new(Mutex::new(None));
     let cancel = Arc::new(AtomicBool::new(false));
@@ -152,8 +158,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
         cancel: cancel.clone(),
         proxy,
     };
-    let file_name = AppState::get(cx).tasks.iter().find(|t| t.id == item_id).map(|t| t.file_name.clone()).unwrap_or_default();
-    let file_name = if task.upload().file_upload_replace_problematic_characters { replace_reserved(&file_name) } else { file_name };
+    let file_name = if upload_settings.file_upload_replace_problematic_characters { replace_reserved(&raw_file_name) } else { raw_file_name };
     if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
         t.status = TaskStatus::Working;
         t.upload_cancel = Some(cancel);
@@ -163,14 +168,15 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
 
     let after = task.after_upload_job;
     let advanced = task.advanced();
-    let upload_settings = task.upload();
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(sharex_uploaders::NoInteraction);
     let work = cx.background_executor().spawn(async move {
         let started = std::time::Instant::now();
         // A downloaded image, for the task thumbnail.
         let mut downloaded_image = None;
         let mut result = match payload {
-            Payload::Data(kind, data) => sharex_uploaders::upload(&job, &config, &destinations, kind, data, &file_name, &interaction),
+            Payload::Data(kind, data) => {
+                sharex_uploaders::upload_with_filters(&job, &config, &destinations, &upload_settings.uploader_filters, kind, data, &file_name, &interaction)
+            }
             Payload::ShortenUrl(url) => sharex_uploaders::UploadResult { url, ..Default::default() },
             Payload::Download { url, path, kind } => {
                 let downloaded = sharex_uploaders::http::download_file(&job, &url, &path).and_then(|_| Ok(std::fs::read(&path)?));
@@ -179,7 +185,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
                         if kind == DataKind::Image {
                             downloaded_image = image::load_from_memory(&data).ok().map(|i| Arc::new(i.to_rgba8()));
                         }
-                        sharex_uploaders::upload(&job, &config, &destinations, kind, Arc::from(data), &file_name, &interaction)
+                        sharex_uploaders::upload_with_filters(&job, &config, &destinations, &upload_settings.uploader_filters, kind, Arc::from(data), &file_name, &interaction)
                     }
                     Err(e) => {
                         let message = sharex_l10n::tr(sharex_l10n::main::UploadManager_DownloadAndUploadFile_Download_failed).replace("{0}", &e.to_string());

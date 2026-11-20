@@ -536,6 +536,65 @@ impl Default for RegionCaptureOptions {
     }
 }
 
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// Routes files with matching extensions to a specific uploader (`ShareX.UploadersLib.UploaderFilter`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct UploaderFilter {
+    #[serde(deserialize_with = "null_as_default")]
+    pub uploader: String,
+    #[serde(deserialize_with = "null_as_default")]
+    pub extensions: Vec<String>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl UploaderFilter {
+    pub fn new(
+        uploader: impl Into<String>,
+        extensions: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            uploader: uploader.into(),
+            extensions: extensions.into_iter().map(Into::into).collect(),
+            other: Other::new(),
+        }
+    }
+
+    /// `UploaderFilter.IsValidFilter`: case-insensitive match on the file name's extension
+    /// (leading dots in configured extensions are ignored; `.tar.<ext>` is matched as one extension).
+    pub fn is_valid_filter(&self, file_name: &str) -> bool {
+        let extension = crate::files::file_name_extension(file_name);
+        !extension.is_empty()
+            && self
+                .extensions
+                .iter()
+                .any(|ext| ext.trim_start_matches('.').eq_ignore_ascii_case(&extension))
+    }
+
+    /// `UploaderFilter.SetExtensions`: parses a comma-separated extension list.
+    pub fn set_extensions(&mut self, extensions: &str) {
+        self.extensions = extensions
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+    }
+
+    /// `UploaderFilter.GetExtensions`: formats the extension list for display.
+    pub fn get_extensions(&self) -> String {
+        self.extensions.join(", ")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct TaskSettingsUpload {
@@ -560,6 +619,8 @@ pub struct TaskSettingsUpload {
     #[serde(rename = "ClipboardUploadShareURL")]
     pub clipboard_upload_share_url: bool,
     pub clipboard_upload_auto_index_folder: bool,
+    #[serde(deserialize_with = "null_as_default")]
+    pub uploader_filters: Vec<UploaderFilter>,
     #[serde(flatten)]
     pub other: Other,
 }
@@ -580,6 +641,7 @@ impl Default for TaskSettingsUpload {
             clipboard_upload_shorten_url: false,
             clipboard_upload_share_url: false,
             clipboard_upload_auto_index_folder: false,
+            uploader_filters: Vec::new(),
             other: Other::new(),
         }
     }
@@ -780,5 +842,43 @@ mod upload_tests {
         assert!(!out["UseCustomTimeZone"].as_bool().unwrap());
         assert_eq!(out["CustomTimeZone"]["Id"], "UTC");
         assert_eq!(out["CustomTimeZone"]["BaseUtcOffset"], "00:00:00");
+    }
+
+    #[test]
+    fn uploader_filters_match_and_round_trip() {
+        let json = r#"{"UploaderFilters":[{"Uploader":"Uguu","Extensions":[".mp4","tar.gz","PNG"]},{"Uploader":null,"Extensions":null}]}"#;
+        let upload: TaskSettingsUpload = serde_json::from_str(json).unwrap();
+        assert_eq!(upload.uploader_filters.len(), 2);
+
+        let f = &upload.uploader_filters[0];
+        assert_eq!(f.uploader, "Uguu");
+        assert!(f.is_valid_filter("clip.MP4"));
+        assert!(f.is_valid_filter("backup.tar.gz"));
+        assert!(f.is_valid_filter("shot.png"));
+        assert!(!f.is_valid_filter("backup.gz"));
+        assert!(!f.is_valid_filter("noext"));
+        assert!(!f.is_valid_filter(""));
+
+        let empty = &upload.uploader_filters[1];
+        assert_eq!(empty.uploader, "");
+        assert!(empty.extensions.is_empty());
+
+        let mut edited = UploaderFilter::new("Hastebin", Vec::<String>::new());
+        edited.set_extensions(" log, .txt , , md ");
+        assert_eq!(edited.extensions, vec!["log", ".txt", "md"]);
+        assert_eq!(edited.get_extensions(), "log, .txt, md");
+        assert!(edited.is_valid_filter("notes.TXT"));
+
+        // Null UploaderFilters deserializes as empty, and populated filters keep their PascalCase shape.
+        let null_filters: TaskSettingsUpload =
+            serde_json::from_str(r#"{"UploaderFilters":null}"#).unwrap();
+        assert!(null_filters.uploader_filters.is_empty());
+
+        let out = serde_json::to_value(&upload).unwrap();
+        assert_eq!(out["UploaderFilters"][0]["Uploader"], "Uguu");
+        assert_eq!(
+            out["UploaderFilters"][0]["Extensions"],
+            serde_json::json!([".mp4", "tar.gz", "PNG"])
+        );
     }
 }
