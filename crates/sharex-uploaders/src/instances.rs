@@ -1,0 +1,784 @@
+//! Destination instances, premade & custom file types, multi-instance settings overlay,
+//! and lossless migration from legacy ShareX `UploadersConfig.json` / `ApplicationConfig.json` / `HotkeysConfig.json`
+//! (ShareX/ShareX#8868, R008 §3.1–§3.4, §3.7–§3.9).
+//!
+//! All data lives in `FileTypeRoutes.json` (sidecar to `UploadersConfig.json`), guaranteeing strict
+//! backward compatibility with legacy C# Avalonia `UploadersConfig.json`.
+
+use crate::config::{AmazonS3Settings, LambdaSettings, LocalhostAccount, PomfUploader, UploadersConfig};
+use crate::crypto;
+use crate::custom::{CustomUploaderDestinationType, CustomUploaderItem};
+use crate::oauth::secrets::{SecretError, SecretStore};
+use crate::routes::{FileTypeRouteTable, TEXT_FILE_EXTENSIONS, normalize_extension};
+use crate::UploaderService;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use sharex_core::settings::{ApplicationConfig, HotkeysConfig, TaskRouteOverride, TaskSettings};
+use std::collections::BTreeSet;
+
+/// Premade file type categories (ShareX#8868 §2, R008 §3.2). Non-overlapping; `OtherFiles` always sorts last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum PremadeFileType {
+    Images,
+    Videos,
+    Audio,
+    Text,
+    Documents,
+    Archives,
+    OtherFiles,
+}
+
+pub const PREMADE_IMAGE_EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "png", "gif", "bmp", "ico", "webp", "avif", "heic", "heif", "jxl", "svg", "tif", "tiff",
+];
+
+/// Video extensions (note R008 §8 Q2: `ogv` is here, `ogg` is in Audio so premade types never overlap).
+pub const PREMADE_VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4", "webm", "mkv", "avi", "vob", "ogv", "mov", "qt", "wmv", "m4p", "m4v", "mpg", "mp2", "mpeg", "mpe", "mpv",
+    "m2v", "flv", "f4v", "gifv",
+];
+
+pub const PREMADE_AUDIO_EXTENSIONS: &[&str] = &[
+    "mp3", "wav", "flac", "ogg", "oga", "opus", "aac", "m4a", "wma", "aiff", "mid", "midi",
+];
+
+pub const PREMADE_DOCUMENT_EXTENSIONS: &[&str] = &[
+    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "epub",
+];
+
+pub const PREMADE_ARCHIVE_EXTENSIONS: &[&str] = &[
+    "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst", "tar.gz", "tar.xz", "tar.bz2", "tar.zst", "iso", "dmg",
+];
+
+impl PremadeFileType {
+    pub const ALL: [Self; 7] = [
+        Self::Images,
+        Self::Videos,
+        Self::Audio,
+        Self::Text,
+        Self::Documents,
+        Self::Archives,
+        Self::OtherFiles,
+    ];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Images => "Images",
+            Self::Videos => "Videos",
+            Self::Audio => "Audio",
+            Self::Text => "Text",
+            Self::Documents => "Documents",
+            Self::Archives => "Archives",
+            Self::OtherFiles => "Other files",
+        }
+    }
+
+    pub fn key_name(self) -> &'static str {
+        match self {
+            Self::Images => "Images",
+            Self::Videos => "Videos",
+            Self::Audio => "Audio",
+            Self::Text => "Text",
+            Self::Documents => "Documents",
+            Self::Archives => "Archives",
+            Self::OtherFiles => "OtherFiles",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        let norm: String = raw.trim().chars().filter(|c| !c.is_whitespace() && *c != '_' && *c != '-').collect();
+        match norm.to_ascii_lowercase().as_str() {
+            "image" | "images" => Some(Self::Images),
+            "video" | "videos" => Some(Self::Videos),
+            "audio" => Some(Self::Audio),
+            "text" => Some(Self::Text),
+            "document" | "documents" => Some(Self::Documents),
+            "archive" | "archives" => Some(Self::Archives),
+            "other" | "otherfile" | "otherfiles" | "default" => Some(Self::OtherFiles),
+            _ => None,
+        }
+    }
+
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Images => PREMADE_IMAGE_EXTENSIONS,
+            Self::Videos => PREMADE_VIDEO_EXTENSIONS,
+            Self::Audio => PREMADE_AUDIO_EXTENSIONS,
+            Self::Text => TEXT_FILE_EXTENSIONS,
+            Self::Documents => PREMADE_DOCUMENT_EXTENSIONS,
+            Self::Archives => PREMADE_ARCHIVE_EXTENSIONS,
+            Self::OtherFiles => &[],
+        }
+    }
+
+    /// Maps a normalized (or raw) file extension to its premade file type (`OtherFiles` if unknown).
+    pub fn from_extension(ext: &str) -> Self {
+        let Some(norm) = normalize_extension(ext) else {
+            return Self::OtherFiles;
+        };
+        for kind in [Self::Images, Self::Videos, Self::Audio, Self::Text, Self::Documents, Self::Archives] {
+            if kind.extensions().iter().any(|e| e.eq_ignore_ascii_case(&norm)) {
+                return kind;
+            }
+        }
+        // Check last segment for multi-part extensions like `notes.bak.txt` -> `txt`.
+        if let Some((_, last)) = norm.rsplit_once('.') {
+            for kind in [Self::Images, Self::Videos, Self::Audio, Self::Text, Self::Documents, Self::Archives] {
+                if kind.extensions().iter().any(|e| e.eq_ignore_ascii_case(last)) {
+                    return kind;
+                }
+            }
+        }
+        Self::OtherFiles
+    }
+}
+
+/// Identifies a premade or user-defined custom file type in routes and task overrides.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(tag = "Kind", content = "Value")]
+pub enum FileTypeRef {
+    Premade(PremadeFileType),
+    Custom(String),
+}
+
+impl FileTypeRef {
+    pub fn to_key(&self) -> String {
+        match self {
+            Self::Premade(p) => format!("Premade:{}", p.key_name()),
+            Self::Custom(id) => format!("Custom:{id}"),
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        if let Some(rest) = key.strip_prefix("Premade:") {
+            PremadeFileType::parse(rest).map(Self::Premade)
+        } else if let Some(rest) = key.strip_prefix("Custom:") {
+            (!rest.is_empty()).then(|| Self::Custom(rest.to_string()))
+        } else {
+            PremadeFileType::parse(key).map(Self::Premade)
+        }
+    }
+}
+
+/// User-defined file type grouping one or more extensions (e.g. `"PNG" = ["png"]`, `"JPG" = ["jpg", "jpeg"]`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct CustomFileType {
+    pub id: String,
+    pub name: String,
+    pub extensions: Vec<String>,
+}
+
+impl CustomFileType {
+    /// Returns the deduplicated set of premade types that this custom type's extensions fall into (R008 §3.2).
+    pub fn kind(&self) -> Vec<PremadeFileType> {
+        let mut set = BTreeSet::new();
+        for ext in &self.extensions {
+            set.insert(PremadeFileType::from_extension(ext));
+        }
+        if set.is_empty() {
+            set.insert(PremadeFileType::OtherFiles);
+        }
+        set.into_iter().collect()
+    }
+}
+
+/// A named, independently configurable destination instance (ShareX#8868 §1, R008 §3.1).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct DestinationInstance {
+    /// Stable UUID v4, created once and never changed.
+    pub id: String,
+    /// User-visible unique name, e.g. `"S3 Media"`, `"S3 Backups"`, `"R2 Videos"`.
+    pub name: String,
+    /// Stable uploader type ID (`"AmazonS3"`, `"BackblazeB2"`, `"Dropbox"`, `"Imgur"`, `"Gist"`, `"CustomUploader"`, etc.).
+    pub uploader: String,
+    /// Independent per-instance settings JSON (e.g. `AmazonS3Settings`, `CustomUploaderItem`, etc.).
+    #[serde(default)]
+    pub settings: Value,
+    /// Premade file types this instance can accept (may be narrowed by the user, never widened past uploader max).
+    #[serde(default)]
+    pub accepts: Vec<PremadeFileType>,
+    /// Optional secret key in [`SecretStore`] holding this instance's credentials (R008 §3.9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_ref: Option<String>,
+}
+
+/// Maps one premade or custom file type to one destination instance (ShareX#8868 §3, R008 §3.3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct DestinationRoute {
+    pub file_type: FileTypeRef,
+    pub instance_id: String,
+}
+
+/// Maximum premade file types an uploader type can accept (R008 §3.1).
+pub fn max_accepts_for_uploader(uploader: &str, settings: &Value) -> Vec<PremadeFileType> {
+    if uploader.eq_ignore_ascii_case("CustomUploader") {
+        let dest = serde_json::from_value::<CustomUploaderItem>(settings.clone())
+            .map(|c| c.destination_type)
+            .unwrap_or(CustomUploaderDestinationType::FileUploader);
+        if dest.is_empty() || dest.contains(CustomUploaderDestinationType::FileUploader) {
+            return PremadeFileType::ALL.to_vec();
+        }
+        let mut out = BTreeSet::new();
+        if dest.contains(CustomUploaderDestinationType::ImageUploader) {
+            out.insert(PremadeFileType::Images);
+        }
+        if dest.contains(CustomUploaderDestinationType::TextUploader) {
+            out.insert(PremadeFileType::Text);
+        }
+        if out.is_empty() {
+            return PremadeFileType::ALL.to_vec();
+        }
+        return out.into_iter().collect();
+    }
+
+    match UploaderService::from_identifier(uploader) {
+        Some(UploaderService::Image(_)) => vec![PremadeFileType::Images],
+        Some(UploaderService::Text(_)) => vec![PremadeFileType::Text],
+        Some(UploaderService::File(_)) | None => PremadeFileType::ALL.to_vec(),
+    }
+}
+
+/// Validates that `requested` does not widen `accepts` beyond what `uploader` supports.
+pub fn validate_accepts(uploader: &str, settings: &Value, requested: &[PremadeFileType]) -> Result<Vec<PremadeFileType>, String> {
+    let max: BTreeSet<PremadeFileType> = max_accepts_for_uploader(uploader, settings).into_iter().collect();
+    let mut normalized = BTreeSet::new();
+    for &ft in requested {
+        if !max.contains(&ft) {
+            return Err(format!(
+                "Uploader '{uploader}' does not support '{}' and cannot widen its accepted file types.",
+                ft.display_name()
+            ));
+        }
+        normalized.insert(ft);
+    }
+    if normalized.is_empty() {
+        return Err("An instance must accept at least one file type.".into());
+    }
+    Ok(normalized.into_iter().collect())
+}
+
+/// Returns `true` if `instance` accepts every premade file type required by `file_type`.
+pub fn instance_compatible_with(
+    instance: &DestinationInstance,
+    file_type: &FileTypeRef,
+    custom_types: &[CustomFileType],
+) -> Result<(), String> {
+    let required: Vec<PremadeFileType> = match file_type {
+        FileTypeRef::Premade(p) => vec![*p],
+        FileTypeRef::Custom(id) => custom_types
+            .iter()
+            .find(|c| c.id == *id || c.name.eq_ignore_ascii_case(id))
+            .map(CustomFileType::kind)
+            .ok_or_else(|| format!("Unknown custom file type '{id}'."))?,
+    };
+    for req in required {
+        if !instance.accepts.contains(&req) {
+            return Err(format!(
+                "Instance '{}' ({}) does not accept '{}' files.",
+                instance.name,
+                instance.uploader,
+                req.display_name()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Clones `base` and applies `instance.settings` onto it so multiple instances of the same uploader
+/// (e.g. `"S3 Media"`, `"S3 Backups"`, `"R2 Videos"`, or multiple custom uploaders) run independently.
+pub fn apply_instance_to_config(base: &UploadersConfig, instance: &DestinationInstance) -> (UploadersConfig, Option<usize>) {
+    let mut cfg = base.clone();
+    if instance.uploader.eq_ignore_ascii_case("CustomUploader") {
+        if let Ok(item) = serde_json::from_value::<CustomUploaderItem>(instance.settings.clone()) {
+            let idx = cfg.custom_uploaders_list.len();
+            cfg.custom_uploaders_list.push(item);
+            return (cfg, Some(idx));
+        }
+        return (cfg, None);
+    }
+
+    if instance.uploader.eq_ignore_ascii_case("AmazonS3") {
+        if let Ok(s3) = serde_json::from_value::<AmazonS3Settings>(instance.settings.clone()) {
+            cfg.amazon_s3_settings = s3;
+        }
+        return (cfg, None);
+    }
+    if instance.uploader.eq_ignore_ascii_case("Lambda") {
+        if let Ok(lam) = serde_json::from_value::<LambdaSettings>(instance.settings.clone()) {
+            cfg.lambda_settings = lam;
+        }
+        return (cfg, None);
+    }
+    if instance.uploader.eq_ignore_ascii_case("Pomf") {
+        if let Ok(pomf) = serde_json::from_value::<PomfUploader>(instance.settings.clone()) {
+            cfg.pomf_uploader = pomf;
+        }
+        return (cfg, None);
+    }
+    if instance.uploader.eq_ignore_ascii_case("SharedFolder") {
+        if let Ok(acct) = serde_json::from_value::<LocalhostAccount>(instance.settings.clone()) {
+            let idx = cfg.localhost_account_list.len() as i32;
+            cfg.localhost_account_list.push(acct);
+            cfg.localhost_selected_images = idx;
+            cfg.localhost_selected_text = idx;
+            cfg.localhost_selected_files = idx;
+        }
+        return (cfg, None);
+    }
+
+    // For flat-field uploaders (B2, Azure, OwnCloud, Seafile, Immich, Dropbox, Imgur, Gist, Hastebin),
+    // merge any PascalCase settings keys from `instance.settings` onto the serialized config object.
+    if let Value::Object(patch) = &instance.settings
+        && !patch.is_empty()
+        && let Ok(Value::Object(mut base_map)) = serde_json::to_value(&cfg)
+    {
+        for (k, v) in patch {
+            base_map.insert(k.clone(), v.clone());
+        }
+        if let Ok(mut merged) = serde_json::from_value::<UploadersConfig>(Value::Object(base_map)) {
+            // Preserve in-memory OAuth secrets (skipped during serialization per R008 §3.9).
+            if merged.imgur_oauth2_info.is_none() || !merged.imgur_oauth2_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
+                merged.imgur_oauth2_info = base.imgur_oauth2_info.clone();
+            }
+            if merged.gist_oauth2_info.is_none() || !merged.gist_oauth2_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
+                merged.gist_oauth2_info = base.gist_oauth2_info.clone();
+            }
+            if merged.dropbox_oauth2_info.is_none() || !merged.dropbox_oauth2_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
+                merged.dropbox_oauth2_info = base.dropbox_oauth2_info.clone();
+            }
+            cfg = merged;
+        }
+    }
+    (cfg, None)
+}
+
+/// Extracts the current legacy settings snapshot for a built-in uploader from `UploadersConfig`.
+pub fn snapshot_settings_from_config(uploader: &str, config: &UploadersConfig) -> Value {
+    match uploader {
+        "AmazonS3" => serde_json::to_value(&config.amazon_s3_settings).unwrap_or(Value::Object(Map::new())),
+        "Lambda" => serde_json::to_value(&config.lambda_settings).unwrap_or(Value::Object(Map::new())),
+        "Pomf" => serde_json::to_value(&config.pomf_uploader).unwrap_or(Value::Object(Map::new())),
+        "BackblazeB2" => serde_json::json!({
+            "B2ApplicationKeyId": config.b2_application_key_id,
+            "B2ApplicationKey": config.b2_application_key,
+            "B2BucketName": config.b2_bucket_name,
+            "B2UploadPath": config.b2_upload_path,
+            "B2UseCustomUrl": config.b2_use_custom_url,
+            "B2CustomUrl": config.b2_custom_url,
+        }),
+        "AzureStorage" => serde_json::json!({
+            "AzureStorageAccountName": config.azure_storage_account_name,
+            "AzureStorageAccountAccessKey": config.azure_storage_account_access_key,
+            "AzureStorageContainer": config.azure_storage_container,
+            "AzureStorageEnvironment": config.azure_storage_environment,
+            "AzureStorageCustomDomain": config.azure_storage_custom_domain,
+            "AzureStorageUploadPath": config.azure_storage_upload_path,
+            "AzureStorageCacheControl": config.azure_storage_cache_control,
+        }),
+        "OwnCloud" => serde_json::json!({
+            "OwnCloudHost": config.own_cloud_host,
+            "OwnCloudUsername": config.own_cloud_username,
+            "OwnCloudPassword": config.own_cloud_password,
+            "OwnCloudPath": config.own_cloud_path,
+            "OwnCloudExpiryTime": config.own_cloud_expiry_time,
+            "OwnCloudCreateShare": config.own_cloud_create_share,
+            "OwnCloudDirectLink": config.own_cloud_direct_link,
+            "OwnCloud81Compatibility": config.own_cloud_81_compatibility,
+            "OwnCloudUsePreviewLinks": config.own_cloud_use_preview_links,
+            "OwnCloudAppendFileNameToURL": config.own_cloud_append_file_name_to_url,
+            "OwnCloudAutoExpire": config.own_cloud_auto_expire,
+        }),
+        "Seafile" => serde_json::json!({
+            "SeafileAPIURL": config.seafile_api_url,
+            "SeafileAuthToken": config.seafile_auth_token,
+            "SeafileRepoID": config.seafile_repo_id,
+            "SeafilePath": config.seafile_path,
+            "SeafileIsLibraryEncrypted": config.seafile_is_library_encrypted,
+            "SeafileEncryptedLibraryPassword": config.seafile_encrypted_library_password,
+            "SeafileCreateShareableURL": config.seafile_create_shareable_url,
+            "SeafileCreateShareableURLRaw": config.seafile_create_shareable_url_raw,
+            "SeafileShareDaysToExpire": config.seafile_share_days_to_expire,
+            "SeafileSharePassword": config.seafile_share_password,
+        }),
+        "Immich" => serde_json::json!({
+            "ImmichURL": config.immich_url,
+            "ImmichAPIKey": config.immich_api_key,
+            "ImmichAutoCreateShareableLink": config.immich_auto_create_shareable_link,
+            "ImmichShowMetadata": config.immich_show_metadata,
+        }),
+        "Dropbox" => serde_json::json!({
+            "DropboxUploadPath": config.dropbox_upload_path,
+            "DropboxAutoCreateShareableLink": config.dropbox_auto_create_shareable_link,
+            "DropboxUseDirectLink": config.dropbox_use_direct_link,
+        }),
+        "Imgur" => serde_json::json!({
+            "ImgurAccountType": config.imgur_account_type,
+            "ImgurDirectLink": config.imgur_direct_link,
+            "ImgurThumbnailType": config.imgur_thumbnail_type,
+            "ImgurUseGIFV": config.imgur_use_gifv,
+            "ImgurUploadSelectedAlbum": config.imgur_upload_selected_album,
+            "ImgurSelectedAlbum": config.imgur_selected_album,
+        }),
+        "Gist" => serde_json::json!({
+            "GistPublishPublic": config.gist_publish_public,
+            "GistRawURL": config.gist_raw_url,
+            "GistCustomURL": config.gist_custom_url,
+        }),
+        "Hastebin" => serde_json::json!({
+            "HastebinCustomDomain": config.hastebin_custom_domain,
+            "HastebinSyntaxHighlighting": config.hastebin_syntax_highlighting,
+            "HastebinUseFileExtension": config.hastebin_use_file_extension,
+        }),
+        _ => Value::Object(Map::new()),
+    }
+}
+
+/// Structured report produced by [`migrate_from_legacy`] (ShareX#8868 §9, R008 §3.7).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MigrationReport {
+    pub created_instances: Vec<String>,
+    pub created_routes: Vec<String>,
+    pub hotkey_overrides: Vec<String>,
+    pub unmapped: Vec<String>,
+}
+
+impl MigrationReport {
+    pub fn format_summary(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&format!("Instances created ({}):\n", self.created_instances.len()));
+        for i in &self.created_instances {
+            out.push_str(&format!("  - {i}\n"));
+        }
+        out.push_str(&format!("Routes created ({}):\n", self.created_routes.len()));
+        for r in &self.created_routes {
+            out.push_str(&format!("  - {r}\n"));
+        }
+        if !self.hotkey_overrides.is_empty() {
+            out.push_str(&format!("Hotkey route overrides ({}):\n", self.hotkey_overrides.len()));
+            for h in &self.hotkey_overrides {
+                out.push_str(&format!("  - {h}\n"));
+            }
+        }
+        if !self.unmapped.is_empty() {
+            out.push_str(&format!("Unmapped items routed to Other files ({}):\n", self.unmapped.len()));
+            for u in &self.unmapped {
+                out.push_str(&format!("  ! {u}\n"));
+            }
+        }
+        out
+    }
+}
+
+/// Output of migrating legacy ShareX settings into destination instances and routes.
+#[derive(Clone, Debug)]
+pub struct MigrationResult {
+    pub table: FileTypeRouteTable,
+    pub hotkey_route_overrides: Vec<(usize, Vec<TaskRouteOverride>)>,
+    pub report: MigrationReport,
+}
+
+/// Migrates legacy ShareX 18 / Avalonia settings (`ApplicationConfig`, `HotkeysConfig`, `UploadersConfig`)
+/// into destination instances and routes (ShareX#8868 §9, R008 §3.7) without modifying `UploadersConfig.json`.
+///
+/// Guarantees:
+/// - Existing configurations route every image, text, and file upload identically to before.
+/// - No `Videos` route is created, so videos continue going to `Other files`.
+/// - List indexes (`Custom*Selected`, `LocalhostSelected*`) are turned into stable instance UUIDs once.
+/// - Out-of-bounds indexes or unknown destinations fall back to `Other files` and are explicitly listed in `report.unmapped`.
+pub fn migrate_from_legacy(
+    app: &ApplicationConfig,
+    hotkeys: &HotkeysConfig,
+    uploaders: &UploadersConfig,
+) -> MigrationResult {
+    let mut table = FileTypeRouteTable::default();
+    let mut report = MigrationReport::default();
+
+    // Helper: get or create a default instance for a built-in uploader.
+    let ensure_builtin = |table: &mut FileTypeRouteTable, report: &mut MigrationReport, uploader_id: &str| -> String {
+        if let Some(existing) = table
+            .instances
+            .iter()
+            .find(|i| i.uploader.eq_ignore_ascii_case(uploader_id))
+        {
+            return existing.id.clone();
+        }
+        let display = UploaderService::from_identifier(uploader_id)
+            .map(|s| s.service_name().to_string())
+            .unwrap_or_else(|| uploader_id.to_string());
+        let settings = snapshot_settings_from_config(uploader_id, uploaders);
+        let accepts = max_accepts_for_uploader(uploader_id, &settings);
+        let name = unique_instance_name(&table.instances, &display);
+        let inst = DestinationInstance {
+            id: crypto::uuid_v4(),
+            name: name.clone(),
+            uploader: uploader_id.to_string(),
+            settings,
+            accepts,
+            secret_ref: None,
+        };
+        let id = inst.id.clone();
+        table.instances.push(inst);
+        report.created_instances.push(format!("{name} [{uploader_id}] ({id})"));
+        id
+    };
+
+    // 1. Create an instance per custom uploader (preserving exact index mapping during migration).
+    let mut custom_ids: Vec<String> = Vec::with_capacity(uploaders.custom_uploaders_list.len());
+    for (idx, item) in uploaders.custom_uploaders_list.iter().enumerate() {
+        let base_name = if !item.name.trim().is_empty() {
+            item.name.trim().to_string()
+        } else {
+            format!("Custom uploader {}", idx + 1)
+        };
+        let name = unique_instance_name(&table.instances, &base_name);
+        let settings = serde_json::to_value(item).unwrap_or(Value::Object(Map::new()));
+        let accepts = max_accepts_for_uploader("CustomUploader", &settings);
+        let inst = DestinationInstance {
+            id: crypto::uuid_v4(),
+            name: name.clone(),
+            uploader: "CustomUploader".into(),
+            settings,
+            accepts,
+            secret_ref: None,
+        };
+        let id = inst.id.clone();
+        table.instances.push(inst);
+        report.created_instances.push(format!("{name} [CustomUploader] ({id})"));
+        custom_ids.push(id);
+    }
+
+    // 2. Create an instance per Shared Folder (LocalhostAccount).
+    let mut localhost_ids: Vec<String> = Vec::with_capacity(uploaders.localhost_account_list.len());
+    for (idx, acct) in uploaders.localhost_account_list.iter().enumerate() {
+        let base_name = acct
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Shared folder {}", idx + 1));
+        let name = unique_instance_name(&table.instances, &base_name);
+        let settings = serde_json::to_value(acct).unwrap_or(Value::Object(Map::new()));
+        let inst = DestinationInstance {
+            id: crypto::uuid_v4(),
+            name: name.clone(),
+            uploader: "SharedFolder".into(),
+            settings,
+            accepts: PremadeFileType::ALL.to_vec(),
+            secret_ref: None,
+        };
+        let id = inst.id.clone();
+        table.instances.push(inst);
+        report.created_instances.push(format!("{name} [SharedFolder] ({id})"));
+        localhost_ids.push(id);
+    }
+
+    // 3. Always seed the default built-in instances that have non-empty configs so they appear in Instances.
+    for uploader_id in [
+        "Imgur",
+        "Hastebin",
+        "Gist",
+        "Dropbox",
+        "AmazonS3",
+        "BackblazeB2",
+        "AzureStorage",
+        "OwnCloud",
+        "Seafile",
+        "Immich",
+        "Pomf",
+        "Uguu",
+    ] {
+        let has_config = match uploader_id {
+            "Imgur" | "Dropbox" => true,
+            "AmazonS3" => uploaders.amazon_s3_settings.bucket.as_deref().is_some_and(|b| !b.is_empty()),
+            "BackblazeB2" => !uploaders.b2_application_key_id.is_empty(),
+            "AzureStorage" => !uploaders.azure_storage_account_name.is_empty(),
+            "OwnCloud" => !uploaders.own_cloud_host.is_empty(),
+            "Seafile" => !uploaders.seafile_api_url.is_empty(),
+            "Immich" => !uploaders.immich_url.is_empty(),
+            "Pomf" => uploaders.pomf_uploader.upload_url.as_deref().is_some_and(|u| !u.is_empty()),
+            "Gist" => uploaders.gist_oauth2_info.is_some(),
+            _ => false,
+        };
+        if has_config {
+            let _ = ensure_builtin(&mut table, &mut report, uploader_id);
+        }
+    }
+
+    // Helper: resolve a legacy destination enum value + category selection index into an instance ID.
+    let resolve_legacy_dest = |table: &mut FileTypeRouteTable,
+                               report: &mut MigrationReport,
+                               dest_name: &str,
+                               custom_idx: i32,
+                               localhost_idx: i32,
+                               context: &str,
+                               fallback_other_id: Option<&str>|
+     -> String {
+        match dest_name {
+            "CustomImageUploader" | "CustomTextUploader" | "CustomFileUploader" => {
+                if let Ok(idx) = usize::try_from(custom_idx)
+                    && let Some(id) = custom_ids.get(idx)
+                {
+                    return id.clone();
+                }
+                report.unmapped.push(format!(
+                    "{context}: custom uploader index {custom_idx} is out of range ({} configured); routed to Other files.",
+                    custom_ids.len()
+                ));
+                fallback_other_id.map(str::to_string).unwrap_or_else(|| ensure_builtin(table, report, "Dropbox"))
+            }
+            "SharedFolder" => {
+                if let Ok(idx) = usize::try_from(localhost_idx)
+                    && let Some(id) = localhost_ids.get(idx)
+                {
+                    return id.clone();
+                }
+                report.unmapped.push(format!(
+                    "{context}: Shared folder index {localhost_idx} is out of range ({} configured); routed to Other files.",
+                    localhost_ids.len()
+                ));
+                fallback_other_id.map(str::to_string).unwrap_or_else(|| ensure_builtin(table, report, "Dropbox"))
+            }
+            other => {
+                if let Some(svc) = UploaderService::from_identifier(other) {
+                    ensure_builtin(table, report, svc.identifier())
+                } else {
+                    report.unmapped.push(format!("{context}: unknown destination '{other}'; routed to Other files."));
+                    fallback_other_id.map(str::to_string).unwrap_or_else(|| ensure_builtin(table, report, "Dropbox"))
+                }
+            }
+        }
+    };
+
+    // 4. Default routes from DefaultTaskSettings (OtherFiles first so fallback always exists).
+    let def = &app.default_task_settings;
+    let other_id = resolve_legacy_dest(
+        &mut table,
+        &mut report,
+        &def.file_destination,
+        uploaders.custom_file_uploader_selected,
+        uploaders.localhost_selected_files,
+        "Default Other files",
+        None,
+    );
+    let img_dest = if def.image_destination == "FileUploader" { &def.image_file_destination } else { &def.image_destination };
+    let images_id = resolve_legacy_dest(
+        &mut table,
+        &mut report,
+        img_dest,
+        uploaders.custom_image_uploader_selected,
+        uploaders.localhost_selected_images,
+        "Default Images",
+        Some(&other_id),
+    );
+    let txt_dest = if def.text_destination == "FileUploader" { &def.text_file_destination } else { &def.text_destination };
+    let text_id = resolve_legacy_dest(
+        &mut table,
+        &mut report,
+        txt_dest,
+        uploaders.custom_text_uploader_selected,
+        uploaders.localhost_selected_text,
+        "Default Text",
+        Some(&other_id),
+    );
+
+    table.routes = vec![
+        DestinationRoute { file_type: FileTypeRef::Premade(PremadeFileType::Images), instance_id: images_id.clone() },
+        DestinationRoute { file_type: FileTypeRef::Premade(PremadeFileType::Text), instance_id: text_id.clone() },
+        DestinationRoute { file_type: FileTypeRef::Premade(PremadeFileType::OtherFiles), instance_id: other_id.clone() },
+    ];
+    for route in &table.routes {
+        let inst_name = table.instances.iter().find(|i| i.id == route.instance_id).map(|i| i.name.as_str()).unwrap_or("?");
+        let ft_name = match &route.file_type {
+            FileTypeRef::Premade(p) => p.display_name(),
+            FileTypeRef::Custom(c) => c.as_str(),
+        };
+        report.created_routes.push(format!("{ft_name} -> {inst_name}"));
+    }
+
+    // 5. Migrate per-hotkey overrides (R008 §3.7 rule 4).
+    let mut hotkey_route_overrides = Vec::new();
+    for (hk_idx, hk) in hotkeys.hotkeys.iter().enumerate() {
+        let ts: &TaskSettings = &hk.task_settings;
+        if ts.use_default_destinations && !ts.override_custom_uploader {
+            continue;
+        }
+        let mut overrides = Vec::new();
+        let eff = ts.resolved(def);
+        let custom_idx_img = if ts.override_custom_uploader { ts.custom_uploader_index } else { uploaders.custom_image_uploader_selected };
+        let custom_idx_txt = if ts.override_custom_uploader { ts.custom_uploader_index } else { uploaders.custom_text_uploader_selected };
+        let custom_idx_file = if ts.override_custom_uploader { ts.custom_uploader_index } else { uploaders.custom_file_uploader_selected };
+
+        let hk_img_dest = if eff.image_destination == "FileUploader" { &eff.image_file_destination } else { &eff.image_destination };
+        let hk_img_id = resolve_legacy_dest(&mut table, &mut report, hk_img_dest, custom_idx_img, uploaders.localhost_selected_images, &format!("Hotkey #{hk_idx} Images"), Some(&other_id));
+        if hk_img_id != images_id {
+            overrides.push(TaskRouteOverride {
+                file_type: FileTypeRef::Premade(PremadeFileType::Images).to_key(),
+                instance_id: Some(hk_img_id),
+            });
+        }
+
+        let hk_txt_dest = if eff.text_destination == "FileUploader" { &eff.text_file_destination } else { &eff.text_destination };
+        let hk_txt_id = resolve_legacy_dest(&mut table, &mut report, hk_txt_dest, custom_idx_txt, uploaders.localhost_selected_text, &format!("Hotkey #{hk_idx} Text"), Some(&other_id));
+        if hk_txt_id != text_id {
+            overrides.push(TaskRouteOverride {
+                file_type: FileTypeRef::Premade(PremadeFileType::Text).to_key(),
+                instance_id: Some(hk_txt_id),
+            });
+        }
+
+        let hk_file_id = resolve_legacy_dest(&mut table, &mut report, &eff.file_destination, custom_idx_file, uploaders.localhost_selected_files, &format!("Hotkey #{hk_idx} Other files"), Some(&other_id));
+        if hk_file_id != other_id {
+            overrides.push(TaskRouteOverride {
+                file_type: FileTypeRef::Premade(PremadeFileType::OtherFiles).to_key(),
+                instance_id: Some(hk_file_id),
+            });
+        }
+
+        if !overrides.is_empty() {
+            report.hotkey_overrides.push(format!("Hotkey #{hk_idx} ({:?}): {} override(s)", ts.job, overrides.len()));
+            hotkey_route_overrides.push((hk_idx, overrides));
+        }
+    }
+
+    MigrationResult { table, hotkey_route_overrides, report }
+}
+
+pub(crate) fn unique_instance_name(existing: &[DestinationInstance], desired: &str) -> String {
+    let base = desired.trim();
+    if !existing.iter().any(|i| i.name.eq_ignore_ascii_case(base)) {
+        return base.to_string();
+    }
+    let copy_name = format!("{base} (copy)");
+    if !existing.iter().any(|i| i.name.eq_ignore_ascii_case(&copy_name)) {
+        return copy_name;
+    }
+    for n in 2.. {
+        let candidate = format!("{base} (copy {n})");
+        if !existing.iter().any(|i| i.name.eq_ignore_ascii_case(&candidate)) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+/// Copies secrets from `src_ref` to a newly minted secret key in `store`, returning the new `secret_ref`.
+pub(crate) fn clone_instance_secret(
+    store: Option<&dyn SecretStore>,
+    src_ref: Option<&str>,
+    uploader: &str,
+    new_instance_id: &str,
+) -> Result<Option<String>, SecretError> {
+    let (Some(store), Some(src_key)) = (store, src_ref) else {
+        return Ok(None);
+    };
+    let Some(secret_val) = store.get(src_key)? else {
+        return Ok(None);
+    };
+    let new_key = format!("instance:{}:{new_instance_id}", uploader.to_ascii_lowercase());
+    store.set(&new_key, &secret_val)?;
+    Ok(Some(new_key))
+}

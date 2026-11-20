@@ -1,24 +1,33 @@
-//! Command-line routing and upload commands (`R008 §3.10`, ported from `XerahS.CLI/Commands/RouteCommand.cs`).
+//! Command-line destination instance, routing, migration, and upload commands
+//! (`ShareX/ShareX#8868`, `R008 §3.10`, ported from `XerahS.CLI/Commands/RouteCommand.cs`).
 //!
 //! Usage:
+//!   sharex instance list
+//!   sharex instance add <uploader> <name>
+//!   sharex instance duplicate <source> [new-name]
+//!   sharex instance rename <source> <new-name>
+//!   sharex instance remove <instance> [--replace-with <other>]
 //!   sharex route list
-//!   sharex route set <extension> <uploader>
-//!   sharex route remove <extension>
+//!   sharex route set <extension|file-type> <uploader|instance>
+//!   sharex route remove <extension|file-type>
 //!   sharex route explain [--as-file] <file>
-//!   sharex upload [--as-file] [--explain] [--uploader <target>] <file>
+//!   sharex route migrate [--apply]
+//!   sharex upload [--as-file] [--explain] [--instance <name-or-id> | --uploader <target>] <file>
 
 use sharex_core::AppPaths;
-use sharex_core::settings::{self, ApplicationConfig};
+use sharex_core::settings::{self, ApplicationConfig, HotkeysConfig};
+use sharex_uploaders::instances::{self, FileTypeRef, PremadeFileType};
+use sharex_uploaders::oauth::secrets::PlatformSecretStore;
 use sharex_uploaders::routes::{self, RouteOutcome, RouteStore, RouteTarget};
-use sharex_uploaders::{DataKind, Destinations, Job, NoInteraction, UploadersConfig};
+use sharex_uploaders::{DataKind, Destinations, Job, NoInteraction, UploaderService, UploadersConfig};
 use std::path::Path;
 use std::sync::Arc;
 
-/// Checks if the command line invokes `route` or `upload`; if so, runs it and returns `Some(exit_code)`.
+/// Checks if the command line invokes `instance`, `route`, or `upload`; if so, runs it and returns `Some(exit_code)`.
 pub fn try_run(args: &[String]) -> Option<i32> {
     let sub_idx = args.iter().position(|a| !a.starts_with('-'))?;
     let cmd = args[sub_idx].as_str();
-    if cmd != "route" && cmd != "upload" {
+    if cmd != "route" && cmd != "upload" && cmd != "instance" {
         return None;
     }
 
@@ -29,10 +38,12 @@ pub fn try_run(args: &[String]) -> Option<i32> {
     let uploaders_path = paths.uploaders_config_file(custom_dir);
     let uploaders = UploadersConfig::load(&uploaders_path, Some(&backup));
     let routes_store = RouteStore::load(paths.file_type_routes_file(custom_dir), paths.sandbox);
+    let secret_store = PlatformSecretStore::for_personal_folder(&paths.personal_folder);
     let rest = &args[sub_idx + 1..];
 
     let code = match cmd {
-        "route" => run_route(rest, &app_config, &uploaders, &routes_store),
+        "instance" => run_instance(rest, &uploaders, &routes_store, &secret_store),
+        "route" => run_route(rest, &paths, &app_config, &uploaders, &routes_store),
         "upload" => run_upload(rest, &app_config, &uploaders, &routes_store),
         _ => unreachable!(),
     };
@@ -66,7 +77,128 @@ fn data_kind_for(path: &Path, app_config: &ApplicationConfig, as_file: bool) -> 
     }
 }
 
-fn run_route(args: &[String], app_config: &ApplicationConfig, uploaders: &UploadersConfig, store: &RouteStore) -> i32 {
+fn run_instance(args: &[String], uploaders: &UploadersConfig, store: &RouteStore, secrets: &PlatformSecretStore) -> i32 {
+    let Some(sub) = args.first().map(String::as_str) else {
+        print_instance_usage();
+        return 1;
+    };
+    match sub {
+        "list" => {
+            let table = store.snapshot();
+            if table.instances.is_empty() {
+                println!("No destination instances configured. Seed them from legacy settings with: sharex route migrate --apply");
+                return 0;
+            }
+            for inst in &table.instances {
+                let accepts: Vec<&str> = inst.accepts.iter().map(|a| a.display_name()).collect();
+                println!("{}  [{}]  id={}  accepts={}", inst.name, inst.uploader, inst.id, accepts.join(", "));
+            }
+            0
+        }
+        "add" => {
+            if args.len() < 3 {
+                eprintln!("Usage: sharex instance add <uploader> <name>");
+                return 1;
+            }
+            let uploader_raw = &args[1];
+            let uploader_id = if uploader_raw.eq_ignore_ascii_case("CustomUploader") {
+                "CustomUploader".to_string()
+            } else if let Some(svc) = UploaderService::from_identifier(uploader_raw) {
+                svc.identifier().to_string()
+            } else {
+                eprintln!("Unknown uploader type '{uploader_raw}'.");
+                return 1;
+            };
+            let name = args[2..].join(" ");
+            let settings = instances::snapshot_settings_from_config(&uploader_id, uploaders);
+            match store.update(|t| t.add_instance(&name, &uploader_id, settings, None)) {
+                Ok(inst) => {
+                    println!("Added instance '{}' [{}] ({})", inst.name, inst.uploader, inst.id);
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+        "duplicate" => {
+            if args.len() < 2 {
+                eprintln!("Usage: sharex instance duplicate <source> [new-name]");
+                return 1;
+            }
+            let src = &args[1];
+            let new_name = (args.len() >= 3).then(|| args[2..].join(" "));
+            match store.update(|t| t.duplicate_instance(src, new_name.as_deref(), Some(secrets))) {
+                Ok(inst) => {
+                    println!("Duplicated as '{}' [{}] ({})", inst.name, inst.uploader, inst.id);
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+        "rename" => {
+            if args.len() < 3 {
+                eprintln!("Usage: sharex instance rename <source> <new-name>");
+                return 1;
+            }
+            let src = &args[1];
+            let new_name = args[2..].join(" ");
+            match store.update(|t| t.rename_instance(src, &new_name)) {
+                Ok(()) => {
+                    println!("Renamed '{src}' -> '{new_name}'.");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+        "remove" | "rm" => {
+            if args.len() < 2 {
+                eprintln!("Usage: sharex instance remove <instance> [--replace-with <other>]");
+                return 1;
+            }
+            let target = &args[1];
+            let mut replacement: Option<String> = None;
+            let mut i = 2;
+            while i < args.len() {
+                if args[i] == "--replace-with" && i + 1 < args.len() {
+                    replacement = Some(args[i + 1].clone());
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            match store.update(|t| t.remove_instance(target, replacement.as_deref(), Some(secrets))) {
+                Ok(()) => {
+                    println!("Removed instance '{target}'.");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+        _ => {
+            print_instance_usage();
+            1
+        }
+    }
+}
+
+fn run_route(
+    args: &[String],
+    paths: &AppPaths,
+    app_config: &ApplicationConfig,
+    uploaders: &UploadersConfig,
+    store: &RouteStore,
+) -> i32 {
     let Some(sub) = args.first().map(String::as_str) else {
         print_route_usage();
         return 1;
@@ -74,34 +206,66 @@ fn run_route(args: &[String], app_config: &ApplicationConfig, uploaders: &Upload
     match sub {
         "list" => {
             let table = store.snapshot();
-            if table.file_type_overrides.is_empty() {
-                println!("No file type routes. Add one with: sharex route set <extension> <uploader>");
+            if table.file_type_overrides.is_empty() && table.routes.is_empty() {
+                println!("No file type routes. Add one with: sharex route set <extension|file-type> <uploader|instance>");
                 return 0;
             }
-            for r in &table.file_type_overrides {
-                let target_desc = match RouteTarget::resolve(&r.target, uploaders) {
-                    Ok(t) => format!("{} ({})", t.describe(), t.canonical_target()),
-                    Err(_) => format!("(missing target '{}')", r.target),
-                };
-                println!(".{:<10} -> {target_desc}", r.extension);
+            if !table.file_type_overrides.is_empty() {
+                println!("Extension overrides:");
+                for r in &table.file_type_overrides {
+                    let target_desc = match RouteTarget::resolve_with_table(&r.target, uploaders, &table) {
+                        Ok(t) => format!("{} ({})", t.describe(), t.canonical_target()),
+                        Err(_) => format!("(missing target '{}')", r.target),
+                    };
+                    println!("  .{:<10} -> {target_desc}", r.extension);
+                }
+            }
+            if !table.routes.is_empty() {
+                println!("File type routes:");
+                for r in &table.routes {
+                    let ft_name = table.file_type_name(&r.file_type);
+                    let inst_desc = match table.instance_by_id(&r.instance_id) {
+                        Some(inst) => format!("{} [{}] ({})", inst.name, inst.uploader, inst.id),
+                        None => format!("(missing instance {})", r.instance_id),
+                    };
+                    println!("  {:<12} -> {inst_desc}", ft_name);
+                }
             }
             0
         }
         "set" => {
             if args.len() < 3 {
-                eprintln!("Usage: sharex route set <extension> <uploader>");
+                eprintln!("Usage: sharex route set <extension|file-type> <uploader|instance>");
                 return 1;
             }
-            let ext_arg = &args[1];
+            let key_arg = &args[1];
             let target_arg = args[2..].join(" ");
-            let target = match RouteTarget::resolve(&target_arg, uploaders) {
+            let table = store.snapshot();
+
+            // Check if `key_arg` names a premade or custom file type (#8868 route) first.
+            if let Some(ft_ref) = table.resolve_file_type(key_arg) {
+                let ft_name = table.file_type_name(&ft_ref);
+                return match store.update(|t| t.set_destination_route(ft_ref, &target_arg)) {
+                    Ok(()) => {
+                        println!("{ft_name} -> {target_arg}");
+                        0
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        1
+                    }
+                };
+            }
+
+            // Otherwise treat as a direct extension override (XerahS style, e.g. `md` or `tar.gz`).
+            let target = match RouteTarget::resolve_with_table(&target_arg, uploaders, &table) {
                 Ok(t) => t,
                 Err(e) => {
                     eprintln!("{e}");
                     return 1;
                 }
             };
-            match store.set_route(ext_arg, &target) {
+            match store.set_route(key_arg, &target) {
                 Ok(ext) => {
                     println!(".{ext} -> {} ({})", target.describe(), target.canonical_target());
                     0
@@ -114,8 +278,26 @@ fn run_route(args: &[String], app_config: &ApplicationConfig, uploaders: &Upload
         }
         "remove" | "rm" => {
             if args.len() < 2 {
-                eprintln!("Usage: sharex route remove <extension>");
+                eprintln!("Usage: sharex route remove <extension|file-type>");
                 return 1;
+            }
+            let table = store.snapshot();
+            if let Some(ft_ref) = table.resolve_file_type(&args[1]) {
+                let name = table.file_type_name(&ft_ref);
+                return match store.update(|t| t.remove_destination_route(&ft_ref)) {
+                    Ok(true) => {
+                        println!("Removed the route for '{name}'.");
+                        0
+                    }
+                    Ok(false) => {
+                        println!("No route for '{name}'.");
+                        1
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        1
+                    }
+                };
             }
             let ext_display = args[1].trim().trim_start_matches('.');
             match store.remove_route(&args[1]) {
@@ -149,6 +331,36 @@ fn run_route(args: &[String], app_config: &ApplicationConfig, uploaders: &Upload
             };
             explain_file(file, as_file, None, app_config, uploaders, store)
         }
+        "migrate" => {
+            let apply = args.iter().any(|a| a == "--apply");
+            let backup = paths.backup_folder();
+            let hotkeys_path = paths.hotkeys_config_file(app_config.custom_hotkeys_config_path.as_deref().unwrap_or(""));
+            let hotkeys: HotkeysConfig = settings::load(&hotkeys_path, Some(&backup));
+            let migrated = instances::migrate_from_legacy(app_config, &hotkeys, uploaders);
+            print!("{}", migrated.report.format_summary());
+            if apply {
+                let res = store.update(|t| {
+                    // Preserve any existing direct extension overrides alongside migrated instances and routes.
+                    let existing_overrides = t.file_type_overrides.clone();
+                    *t = migrated.table;
+                    t.file_type_overrides = existing_overrides;
+                    Ok(())
+                });
+                match res {
+                    Ok(()) => {
+                        println!("Wrote migrated instances and routes to {} (UploadersConfig.json unchanged).", store.path().display());
+                        0
+                    }
+                    Err(e) => {
+                        eprintln!("Failed to save migrated routes: {e}");
+                        1
+                    }
+                }
+            } else {
+                println!("Dry run only. Pass --apply to write FileTypeRoutes.json (UploadersConfig.json is never modified).");
+                0
+            }
+        }
         _ => {
             print_route_usage();
             1
@@ -171,7 +383,7 @@ fn run_upload(args: &[String], app_config: &ApplicationConfig, uploaders: &Uploa
                     i += 1;
                     uploader_arg = Some(args[i].clone());
                 } else {
-                    eprintln!("{} requires an uploader name or ID.", args[i]);
+                    eprintln!("{} requires an uploader or instance name/ID.", args[i]);
                     return 1;
                 }
             }
@@ -182,12 +394,13 @@ fn run_upload(args: &[String], app_config: &ApplicationConfig, uploaders: &Uploa
     }
 
     let Some(file_str) = file else {
-        eprintln!("Usage: sharex upload [--as-file] [--explain] [--uploader <target>] <file>");
+        eprintln!("Usage: sharex upload [--as-file] [--explain] [--instance <name-or-id> | --uploader <target>] <file>");
         return 1;
     };
 
+    let table = store.snapshot();
     let explicit = match uploader_arg {
-        Some(ref q) => match RouteTarget::resolve(q, uploaders) {
+        Some(ref q) => match RouteTarget::resolve_with_table(q, uploaders, &table) {
             Ok(t) => Some(t),
             Err(e) => {
                 eprintln!("{e}");
@@ -211,17 +424,18 @@ fn run_upload(args: &[String], app_config: &ApplicationConfig, uploaders: &Uploa
     };
     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| file_str.clone());
     let destinations = default_destinations(app_config);
-    let table = store.snapshot();
     let filters = &app_config.default_task_settings.upload().uploader_filters;
+    let task_overrides = &app_config.default_task_settings.route_overrides;
     let kind = data_kind_for(path, app_config, as_file);
     let job = Job { proxy: sharex_app::upload::job_proxy(app_config), ..Job::default() };
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(NoInteraction);
 
-    let result = routes::upload_with_routes(
+    let result = routes::upload_with_routes_for_task(
         &job,
         uploaders,
         &destinations,
         &table,
+        task_overrides,
         filters,
         explicit.as_ref(),
         kind,
@@ -253,26 +467,38 @@ fn explain_file(
     let destinations = default_destinations(app_config);
     let table = store.snapshot();
     let filters = &app_config.default_task_settings.upload().uploader_filters;
+    let task_overrides = &app_config.default_task_settings.route_overrides;
     let kind = data_kind_for(path, app_config, as_file);
 
-    match routes::resolve_upload_route(uploaders, &destinations, &table, filters, explicit, kind, &name) {
+    match routes::resolve_upload_route_for_task(uploaders, &destinations, &table, task_overrides, filters, explicit, kind, &name) {
         RouteOutcome::Resolved(res) => {
             println!("{name} -> {} ({})", res.target.describe(), res.target.canonical_target());
             println!("Rule: {}", res.rule_description);
             0
         }
         RouteOutcome::BrokenRoute { extension, missing_target } => {
-            println!("{name} -> broken route (missing uploader '{missing_target}')");
-            println!("Rule: file type route for .{extension} points to a missing or removed uploader (upload will stop rather than redirect).");
+            println!("{name} -> broken route (missing target '{missing_target}')");
+            println!("Rule: route for '{extension}' points to a missing or removed uploader (upload will stop rather than redirect).");
             1
         }
     }
 }
 
+fn print_instance_usage() {
+    eprintln!("Usage:");
+    eprintln!("  sharex instance list");
+    eprintln!("  sharex instance add <uploader> <name>");
+    eprintln!("  sharex instance duplicate <source> [new-name]");
+    eprintln!("  sharex instance rename <source> <new-name>");
+    eprintln!("  sharex instance remove <instance> [--replace-with <other>]");
+}
+
 fn print_route_usage() {
     eprintln!("Usage:");
     eprintln!("  sharex route list");
-    eprintln!("  sharex route set <extension> <uploader>");
-    eprintln!("  sharex route remove <extension>");
+    eprintln!("  sharex route set <extension|file-type> <uploader|instance>");
+    eprintln!("  sharex route remove <extension|file-type>");
     eprintln!("  sharex route explain [--as-file] <file>");
+    eprintln!("  sharex route migrate [--apply]");
+    let _ = (FileTypeRef::Premade(PremadeFileType::OtherFiles), PremadeFileType::ALL);
 }

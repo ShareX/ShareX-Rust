@@ -182,6 +182,7 @@ fn broken_route_stops_instead_of_silently_redirecting() {
     let dests = default_dests();
     let table = FileTypeRouteTable {
         file_type_overrides: vec![FileTypeRoute { extension: "md".into(), target: "custom:Removed Docs".into() }],
+        ..Default::default()
     };
     let outcome = resolve_upload_route(&cfg, &dests, &table, &[], None, DataKind::File, "readme.md");
     assert_eq!(

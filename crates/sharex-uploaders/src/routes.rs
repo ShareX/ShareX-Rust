@@ -10,12 +10,17 @@ use crate::config::UploadersConfig;
 use crate::crypto;
 use crate::custom::{CustomUploaderDestinationType, CustomUploaderItem, Interaction};
 use crate::http::Job;
+use crate::instances::{
+    self, CustomFileType, DestinationInstance, DestinationRoute, FileTypeRef, PremadeFileType,
+};
+use crate::oauth::secrets::SecretStore;
 use crate::result::UploadResult;
 use crate::url;
 use crate::{DataKind, Destinations, UploaderService};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sharex_core::files::{IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, file_name_extension};
-use sharex_core::settings::UploaderFilter;
+use sharex_core::settings::{TaskRouteOverride, UploaderFilter};
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -36,6 +41,8 @@ pub const TEXT_FILE_EXTENSIONS: &[&str] = &[
 
 /// Prefix identifying a specific custom uploader by name in `FileTypeRoute.target`.
 pub const CUSTOM_TARGET_PREFIX: &str = "custom:";
+/// Prefix identifying a named destination instance by UUID in `FileTypeRoute.target`.
+pub const INSTANCE_TARGET_PREFIX: &str = "instance:";
 
 /// One extension-to-uploader route (`FileTypeOverride`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,15 +50,26 @@ pub const CUSTOM_TARGET_PREFIX: &str = "custom:";
 pub struct FileTypeRoute {
     /// Lowercase extension without the leading dot (e.g. `"md"` or `"tar.gz"`).
     pub extension: String,
-    /// Target uploader identifier (e.g. `"AmazonS3"`, `"Gist"`, `"Imgur"`, or `"custom:My Docs"`).
+    /// Target uploader identifier (e.g. `"AmazonS3"`, `"Gist"`, `"custom:My Docs"`, or `"instance:<uuid>"`).
     pub target: String,
 }
 
-/// Persistent container saved in `FileTypeRoutes.json`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Persistent container saved in `FileTypeRoutes.json` (sidecar to `UploadersConfig.json`, keeping
+/// legacy C# Avalonia `UploadersConfig.json` strictly untouched).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct FileTypeRouteTable {
+    /// XerahS-style direct extension overrides (`.ext` -> uploader / custom uploader / instance).
     pub file_type_overrides: Vec<FileTypeRoute>,
+    /// Named destination instances (ShareX#8868 §1, R008 §3.1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instances: Vec<DestinationInstance>,
+    /// User-defined custom file types grouping extensions (ShareX#8868 §2, R008 §3.2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_file_types: Vec<CustomFileType>,
+    /// Default file-type routes mapping premade/custom file types to instance UUIDs (ShareX#8868 §3, R008 §3.3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<DestinationRoute>,
 }
 
 /// A resolved uploader target for a route or upload.
@@ -62,6 +80,12 @@ pub enum RouteTarget {
         name: String,
         index: usize,
         destination_type: CustomUploaderDestinationType,
+    },
+    /// A named [`DestinationInstance`] resolved by its stable UUID (ShareX#8868).
+    Instance {
+        id: String,
+        name: String,
+        uploader: String,
     },
 }
 
@@ -86,16 +110,34 @@ impl std::fmt::Display for RouteTargetError {
 impl std::error::Error for RouteTargetError {}
 
 impl RouteTarget {
-    /// Resolves a target query (canonical target string, built-in identifier or display name, or custom uploader name).
+    /// Resolves a target query against built-in uploaders and legacy custom uploaders.
     pub fn resolve(query: &str, config: &UploadersConfig) -> Result<Self, RouteTargetError> {
+        Self::resolve_with_table(query, config, &FileTypeRouteTable::default())
+    }
+
+    /// Resolves a target query against named [`DestinationInstance`]s in `table` first, then built-in
+    /// uploaders and legacy custom uploaders.
+    pub fn resolve_with_table(query: &str, config: &UploadersConfig, table: &FileTypeRouteTable) -> Result<Self, RouteTargetError> {
         let q = query.trim();
         if q.is_empty() {
             return Err(RouteTargetError::NotFound(String::new()));
         }
 
+        // Explicit `instance:<id-or-name>` prefix matches `table.instances`.
+        if let Some(rest) = strip_prefix_ignore_ascii_case(q, INSTANCE_TARGET_PREFIX) {
+            return find_destination_instance(rest.trim(), table);
+        }
+
         // Explicit `custom:<name>` prefix matches `UploadersConfig.custom_uploaders_list`.
         if let Some(rest) = strip_prefix_ignore_ascii_case(q, CUSTOM_TARGET_PREFIX) {
             return find_custom_uploader(rest.trim(), config);
+        }
+
+        // Named destination instance by exact UUID, exact name, or 6+ char UUID prefix.
+        match find_destination_instance(q, table) {
+            Ok(inst) => return Ok(inst),
+            Err(e @ RouteTargetError::Ambiguous { .. }) => return Err(e),
+            Err(RouteTargetError::NotFound(_)) => {}
         }
 
         // Built-in service identifier (e.g. "AmazonS3", "Dropbox", "Gist", "Imgur").
@@ -133,6 +175,7 @@ impl RouteTarget {
         match self {
             Self::BuiltIn(svc) => svc.identifier().to_string(),
             Self::CustomUploader { name, .. } => format!("{CUSTOM_TARGET_PREFIX}{name}"),
+            Self::Instance { id, .. } => format!("{INSTANCE_TARGET_PREFIX}{id}"),
         }
     }
 
@@ -140,7 +183,7 @@ impl RouteTarget {
     pub fn display_name(&self) -> String {
         match self {
             Self::BuiltIn(svc) => svc.service_name().to_string(),
-            Self::CustomUploader { name, .. } => name.clone(),
+            Self::CustomUploader { name, .. } | Self::Instance { name, .. } => name.clone(),
         }
     }
 
@@ -161,6 +204,11 @@ impl RouteTarget {
                     "File"
                 }
             }
+            Self::Instance { uploader, .. } => match UploaderService::from_identifier(uploader) {
+                Some(UploaderService::Image(_)) => "Image",
+                Some(UploaderService::Text(_)) => "Text",
+                _ => "File",
+            },
         }
     }
 
@@ -187,6 +235,42 @@ fn custom_uploader_display_name(item: &CustomUploaderItem) -> String {
     } else {
         url::host_name(&item.request_url)
     }
+}
+
+fn find_destination_instance(query: &str, table: &FileTypeRouteTable) -> Result<RouteTarget, RouteTargetError> {
+    let exact: Vec<&DestinationInstance> = table
+        .instances
+        .iter()
+        .filter(|i| i.id.eq_ignore_ascii_case(query) || i.name.eq_ignore_ascii_case(query))
+        .collect();
+    if exact.len() == 1 {
+        let i = exact[0];
+        return Ok(RouteTarget::Instance { id: i.id.clone(), name: i.name.clone(), uploader: i.uploader.clone() });
+    }
+    if exact.len() > 1 {
+        return Err(RouteTargetError::Ambiguous {
+            query: query.into(),
+            matches: exact.iter().map(|i| format!("{} ({})", i.name, i.id)).collect(),
+        });
+    }
+    if query.len() >= 6 {
+        let prefix: Vec<&DestinationInstance> = table
+            .instances
+            .iter()
+            .filter(|i| i.id.to_ascii_lowercase().starts_with(&query.to_ascii_lowercase()))
+            .collect();
+        if prefix.len() == 1 {
+            let i = prefix[0];
+            return Ok(RouteTarget::Instance { id: i.id.clone(), name: i.name.clone(), uploader: i.uploader.clone() });
+        }
+        if prefix.len() > 1 {
+            return Err(RouteTargetError::Ambiguous {
+                query: query.into(),
+                matches: prefix.iter().map(|i| format!("{} ({})", i.name, i.id)).collect(),
+            });
+        }
+    }
+    Err(RouteTargetError::NotFound(query.into()))
 }
 
 fn find_custom_uploader(query: &str, config: &UploadersConfig) -> Result<RouteTarget, RouteTargetError> {
@@ -257,6 +341,13 @@ pub fn can_take_extension(target: &RouteTarget, extension: &str) -> Result<(), S
                 img_ok || txt_ok
             }
         }
+        RouteTarget::Instance { uploader, .. } => match UploaderService::from_identifier(uploader) {
+            Some(UploaderService::Image(id)) => {
+                is_override_image_ext(last) || (id.eq_ignore_ascii_case("Imgur") && is_video_ext(last))
+            }
+            Some(UploaderService::Text(_)) => is_override_text_ext(last),
+            _ => true,
+        },
     };
 
     if fits {
@@ -364,20 +455,326 @@ impl FileTypeRouteTable {
             })
             .max_by_key(|r| r.extension.len());
         if let Some(r) = multi {
-            name[name.len() - r.extension.len()..].to_string()
+            return name[name.len() - r.extension.len()..].to_string();
+        }
+        // Also preserve multi-part extensions declared in `#8868` custom file types (e.g. `tar.gz`).
+        let custom_multi = self
+            .custom_file_types
+            .iter()
+            .flat_map(|c| c.extensions.iter())
+            .filter(|ext| {
+                ext.contains('.')
+                    && name.len() > ext.len() + 1
+                    && name.as_bytes()[name.len() - ext.len() - 1] == b'.'
+                    && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext)
+            })
+            .max_by_key(|ext| ext.len());
+        if let Some(ext) = custom_multi {
+            name[name.len() - ext.len()..].to_string()
         } else {
             file_name_extension(name)
         }
+    }
+
+    // ---- ShareX#8868 / R008 instance, custom file type, and route operations ----
+
+    pub fn instance_by_id(&self, id: &str) -> Option<&DestinationInstance> {
+        self.instances.iter().find(|i| i.id.eq_ignore_ascii_case(id))
+    }
+
+    pub fn find_instance(&self, query: &str) -> Option<&DestinationInstance> {
+        self.instances
+            .iter()
+            .find(|i| i.id.eq_ignore_ascii_case(query) || i.name.eq_ignore_ascii_case(query))
+            .or_else(|| {
+                (query.len() >= 6).then(|| {
+                    let q = query.to_ascii_lowercase();
+                    let matches: Vec<&DestinationInstance> =
+                        self.instances.iter().filter(|i| i.id.to_ascii_lowercase().starts_with(&q)).collect();
+                    (matches.len() == 1).then_some(matches[0])
+                })?
+            })
+    }
+
+    /// Adds a new named destination instance (ShareX#8868 §1). Enforces unique name and valid `accepts`.
+    pub fn add_instance(
+        &mut self,
+        name: &str,
+        uploader: &str,
+        settings: Value,
+        accepts: Option<Vec<PremadeFileType>>,
+    ) -> Result<DestinationInstance, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Instance name must not be empty.".into());
+        }
+        if self.instances.iter().any(|i| i.name.eq_ignore_ascii_case(name)) {
+            return Err(format!("An instance named '{name}' already exists."));
+        }
+        let accepts = match accepts {
+            Some(req) => instances::validate_accepts(uploader, &settings, &req)?,
+            None => instances::max_accepts_for_uploader(uploader, &settings),
+        };
+        let inst = DestinationInstance {
+            id: crypto::uuid_v4(),
+            name: name.to_string(),
+            uploader: uploader.to_string(),
+            settings,
+            accepts,
+            secret_ref: None,
+        };
+        self.instances.push(inst.clone());
+        Ok(inst)
+    }
+
+    /// Deep-clones an instance with a new UUID and optional secret copy in `secret_store` (R008 §3.1).
+    pub fn duplicate_instance(
+        &mut self,
+        source_query: &str,
+        new_name: Option<&str>,
+        secret_store: Option<&dyn SecretStore>,
+    ) -> Result<DestinationInstance, String> {
+        let src = self
+            .find_instance(source_query)
+            .cloned()
+            .ok_or_else(|| format!("No instance matches '{source_query}'."))?;
+        let name = match new_name.map(str::trim).filter(|n| !n.is_empty()) {
+            Some(explicit) => {
+                if self.instances.iter().any(|i| i.name.eq_ignore_ascii_case(explicit)) {
+                    return Err(format!("An instance named '{explicit}' already exists."));
+                }
+                explicit.to_string()
+            }
+            None => instances::unique_instance_name(&self.instances, &src.name),
+        };
+        let new_id = crypto::uuid_v4();
+        let new_secret_ref = instances::clone_instance_secret(secret_store, src.secret_ref.as_deref(), &src.uploader, &new_id)
+            .map_err(|e| e.to_string())?;
+        let copy = DestinationInstance {
+            id: new_id,
+            name,
+            uploader: src.uploader,
+            settings: src.settings,
+            accepts: src.accepts,
+            secret_ref: new_secret_ref,
+        };
+        self.instances.push(copy.clone());
+        Ok(copy)
+    }
+
+    /// Renames an instance without changing its stable UUID.
+    pub fn rename_instance(&mut self, query: &str, new_name: &str) -> Result<(), String> {
+        let new_name = new_name.trim();
+        if new_name.is_empty() {
+            return Err("New instance name must not be empty.".into());
+        }
+        let id = self
+            .find_instance(query)
+            .map(|i| i.id.clone())
+            .ok_or_else(|| format!("No instance matches '{query}'."))?;
+        if self.instances.iter().any(|i| i.id != id && i.name.eq_ignore_ascii_case(new_name)) {
+            return Err(format!("An instance named '{new_name}' already exists."));
+        }
+        if let Some(inst) = self.instances.iter_mut().find(|i| i.id == id) {
+            inst.name = new_name.to_string();
+        }
+        Ok(())
+    }
+
+    /// Narrows an instance's accepted premade file types (never allows widening past the uploader's maximum).
+    pub fn set_instance_accepts(&mut self, query: &str, accepts: Vec<PremadeFileType>) -> Result<(), String> {
+        let id = self
+            .find_instance(query)
+            .map(|i| i.id.clone())
+            .ok_or_else(|| format!("No instance matches '{query}'."))?;
+        let (uploader, settings) = {
+            let inst = self.instance_by_id(&id).unwrap();
+            (inst.uploader.clone(), inst.settings.clone())
+        };
+        let validated = instances::validate_accepts(&uploader, &settings, &accepts)?;
+        if let Some(inst) = self.instances.iter_mut().find(|i| i.id == id) {
+            inst.accepts = validated;
+        }
+        Ok(())
+    }
+
+    /// Removes an instance, optionally replacing all routes pointing to it and deleting its stored secret (R008 §3.1).
+    /// Refuses removal if any route uses it without a compatible replacement (especially `OtherFiles`).
+    pub fn remove_instance(
+        &mut self,
+        query: &str,
+        replacement_query: Option<&str>,
+        secret_store: Option<&dyn SecretStore>,
+    ) -> Result<(), String> {
+        let inst = self
+            .find_instance(query)
+            .cloned()
+            .ok_or_else(|| format!("No instance matches '{query}'."))?;
+        let referencing: Vec<FileTypeRef> = self
+            .routes
+            .iter()
+            .filter(|r| r.instance_id == inst.id)
+            .map(|r| r.file_type.clone())
+            .collect();
+
+        if !referencing.is_empty() {
+            let rep_q = replacement_query.ok_or_else(|| {
+                let names: Vec<String> = referencing.iter().map(|ft| self.file_type_name(ft)).collect();
+                format!("Instance '{}' is used by route(s): {}. Specify a replacement instance first.", inst.name, names.join(", "))
+            })?;
+            let replacement = self
+                .find_instance(rep_q)
+                .cloned()
+                .ok_or_else(|| format!("Replacement instance '{rep_q}' not found."))?;
+            if replacement.id == inst.id {
+                return Err("Replacement instance must be different from the instance being removed.".into());
+            }
+            for ft in &referencing {
+                instances::instance_compatible_with(&replacement, ft, &self.custom_file_types)?;
+            }
+            for r in &mut self.routes {
+                if r.instance_id == inst.id {
+                    r.instance_id = replacement.id.clone();
+                }
+            }
+        }
+
+        if let (Some(store), Some(key)) = (secret_store, inst.secret_ref.as_deref()) {
+            store.delete(key).map_err(|e| e.to_string())?;
+        }
+        self.instances.retain(|i| i.id != inst.id);
+        Ok(())
+    }
+
+    /// Creates a user-defined custom file type (e.g. `"PNG" = ["png"]`, `"JPG" = ["jpg", "jpeg"]`).
+    /// Enforces R008 §3.2: an extension may appear in at most one custom file type.
+    pub fn add_custom_file_type(&mut self, name: &str, extensions: &[&str]) -> Result<CustomFileType, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Custom file type name must not be empty.".into());
+        }
+        if PremadeFileType::parse(name).is_some() {
+            return Err(format!("'{name}' is reserved for a premade file type."));
+        }
+        if self.custom_file_types.iter().any(|c| c.name.eq_ignore_ascii_case(name)) {
+            return Err(format!("Custom file type '{name}' already exists."));
+        }
+        let mut norm_exts = Vec::new();
+        for raw in extensions {
+            let ext = normalize_extension(raw).ok_or_else(|| format!("'{raw}' is not a valid extension."))?;
+            if let Some(existing) = self.custom_file_types.iter().find(|c| c.extensions.iter().any(|e| e == &ext)) {
+                return Err(format!("Extension '.{ext}' is already claimed by custom file type '{}'.", existing.name));
+            }
+            if !norm_exts.contains(&ext) {
+                norm_exts.push(ext);
+            }
+        }
+        if norm_exts.is_empty() {
+            return Err("A custom file type needs at least one extension.".into());
+        }
+        let ct = CustomFileType { id: crypto::uuid_v4(), name: name.to_string(), extensions: norm_exts };
+        self.custom_file_types.push(ct.clone());
+        Ok(ct)
+    }
+
+    /// Resolves a file type reference from a premade name or custom file type ID/name.
+    pub fn resolve_file_type(&self, query: &str) -> Option<FileTypeRef> {
+        if let Some(ft) = FileTypeRef::from_key(query) {
+            return Some(ft);
+        }
+        if let Some(p) = PremadeFileType::parse(query) {
+            return Some(FileTypeRef::Premade(p));
+        }
+        self.custom_file_types
+            .iter()
+            .find(|c| c.id.eq_ignore_ascii_case(query) || c.name.eq_ignore_ascii_case(query))
+            .map(|c| FileTypeRef::Custom(c.id.clone()))
+    }
+
+    /// Sets or replaces a `#8868` destination route after checking instance compatibility.
+    /// Keeps `OtherFiles` sorted last.
+    pub fn set_destination_route(&mut self, file_type: FileTypeRef, instance_query: &str) -> Result<(), String> {
+        let inst = self
+            .find_instance(instance_query)
+            .cloned()
+            .ok_or_else(|| format!("No instance matches '{instance_query}'."))?;
+        instances::instance_compatible_with(&inst, &file_type, &self.custom_file_types)?;
+        self.routes.retain(|r| r.file_type != file_type);
+        self.routes.push(DestinationRoute { file_type, instance_id: inst.id });
+        // Custom types first, then premade types in canonical order, with OtherFiles always last.
+        self.routes.sort_by_key(|r| match &r.file_type {
+            FileTypeRef::Custom(id) => (0u8, 0u8, id.clone()),
+            FileTypeRef::Premade(PremadeFileType::OtherFiles) => (2u8, 0u8, String::new()),
+            FileTypeRef::Premade(p) => (1u8, *p as u8, String::new()),
+        });
+        Ok(())
+    }
+
+    /// Removes a `#8868` destination route. Refuses removing `OtherFiles` (R008 §3.2).
+    pub fn remove_destination_route(&mut self, file_type: &FileTypeRef) -> Result<bool, String> {
+        if *file_type == FileTypeRef::Premade(PremadeFileType::OtherFiles) {
+            return Err("The 'Other files' catch-all route cannot be removed.".into());
+        }
+        let before = self.routes.len();
+        self.routes.retain(|r| &r.file_type != file_type);
+        Ok(self.routes.len() != before)
+    }
+
+    /// Lists all configured instances compatible with `file_type` (for menus and pickers, #8868 §4).
+    pub fn compatible_instances_for(&self, file_type: &FileTypeRef) -> Vec<&DestinationInstance> {
+        self.instances
+            .iter()
+            .filter(|i| instances::instance_compatible_with(i, file_type, &self.custom_file_types).is_ok())
+            .collect()
+    }
+
+    /// Human-readable label for a [`FileTypeRef`].
+    pub fn file_type_name(&self, ft: &FileTypeRef) -> String {
+        match ft {
+            FileTypeRef::Premade(p) => p.display_name().to_string(),
+            FileTypeRef::Custom(id) => self
+                .custom_file_types
+                .iter()
+                .find(|c| c.id == *id)
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| id.clone()),
+        }
+    }
+
+    /// Finds the custom file type matching `file_name` by longest matching extension (case-insensitive).
+    pub fn match_custom_file_type(&self, file_name: &str) -> Option<(&CustomFileType, String)> {
+        let name = base_file_name(file_name).to_ascii_lowercase();
+        if name.is_empty() {
+            return None;
+        }
+        let mut best: Option<(&CustomFileType, String)> = None;
+        for ct in &self.custom_file_types {
+            for ext in &ct.extensions {
+                if !ext.is_empty()
+                    && name.len() > ext.len() + 1
+                    && name.as_bytes()[name.len() - ext.len() - 1] == b'.'
+                    && name.ends_with(ext)
+                    && best.as_ref().is_none_or(|(_, b)| ext.len() > b.len())
+                {
+                    best = Some((ct, ext.clone()));
+                }
+            }
+        }
+        best
     }
 }
 
 /// Why a particular uploader was selected for an upload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RouteSource {
-    /// Explicitly picked for this one upload (`--uploader` or per-upload picker); beats everything.
+    /// Explicitly picked for this one upload (`--uploader` / `--instance` or per-upload picker); beats everything.
     ExplicitOverride,
-    /// Matched an entry in `FileTypeRouteTable`; beats category destinations and legacy filters.
+    /// Matched a per-task or per-hotkey route override (ShareX#8868 §6, R008 §3.4).
+    TaskOverride { file_type: String },
+    /// Matched an entry in `FileTypeRouteTable.file_type_overrides`; beats category destinations and legacy filters.
     FileTypeRoute { extension: String },
+    /// Matched a `#8868` destination route (custom file type, premade file type, or `Other files`).
+    DestinationRoute { file_type: String },
     /// Matched a legacy `TaskSettingsUpload.UploaderFilters` rule.
     LegacyUploaderFilter { uploader: String },
     /// Fell through to the default destination for `DataKind`.
@@ -390,6 +787,34 @@ pub struct RouteResolution {
     pub target: RouteTarget,
     pub source: RouteSource,
     pub rule_description: String,
+    /// Display name of the matched route / file type (recorded in History tags per R008 §3.8).
+    pub route_name: Option<String>,
+    /// Stable instance ID if routed to a [`DestinationInstance`].
+    pub instance_id: Option<String>,
+}
+
+impl RouteResolution {
+    /// Key-value tags to store on `sharex_history::HistoryItem.tags` (R008 §3.8), preserving the route and
+    /// instance snapshot at upload time without altering `History.db` schema.
+    pub fn history_tags(&self) -> Vec<(String, String)> {
+        let mut tags = Vec::new();
+        if let Some(route_name) = &self.route_name {
+            tags.push(("RouteFileType".into(), route_name.clone()));
+        }
+        if let Some(inst_id) = &self.instance_id {
+            tags.push(("RouteInstanceId".into(), inst_id.clone()));
+            tags.push(("RouteInstanceName".into(), self.target.display_name()));
+        }
+        let source_label = match &self.source {
+            RouteSource::ExplicitOverride => "picker",
+            RouteSource::TaskOverride { .. } => "task_override",
+            RouteSource::FileTypeRoute { .. } | RouteSource::DestinationRoute { .. } => "default",
+            RouteSource::LegacyUploaderFilter { .. } => "legacy_filter",
+            RouteSource::CategoryDefault(_) => "category_default",
+        };
+        tags.push(("RouteSource".into(), source_label.into()));
+        tags
+    }
 }
 
 /// Outcome of resolving an upload route.
@@ -417,9 +842,10 @@ impl RouteOutcome {
 ///
 /// Precedence:
 /// 1. `explicit_override` (picked for this single upload)
-/// 2. `routes` (`FileTypeRouteTable`, category-independent, longest extension wins)
-/// 3. `filters` (legacy `TaskSettingsUpload.UploaderFilters`)
-/// 4. `destinations` (category default for `kind`)
+/// 2. Per-task/hotkey `route_overrides` (when provided via [`resolve_upload_route_for_task`])
+/// 3. Direct `file_type_overrides` (XerahS single-extension overrides, longest extension wins)
+/// 4. `#8868` `routes` table (custom file type -> premade file type -> `Other files`)
+/// 5. Legacy `UploaderFilters` -> category default (`destinations`)
 pub fn resolve_upload_route(
     config: &UploadersConfig,
     destinations: &Destinations,
@@ -429,24 +855,92 @@ pub fn resolve_upload_route(
     kind: DataKind,
     file_name: &str,
 ) -> RouteOutcome {
+    resolve_upload_route_for_task(config, destinations, routes, &[], filters, explicit_override, kind, file_name)
+}
+
+/// Same as [`resolve_upload_route`], also applying per-task / per-hotkey `task_overrides` (ShareX#8868 §6, R008 §3.4).
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_upload_route_for_task(
+    config: &UploadersConfig,
+    destinations: &Destinations,
+    routes: &FileTypeRouteTable,
+    task_overrides: &[TaskRouteOverride],
+    filters: &[UploaderFilter],
+    explicit_override: Option<&RouteTarget>,
+    kind: DataKind,
+    file_name: &str,
+) -> RouteOutcome {
     if let Some(target) = explicit_override {
+        let instance_id = match target {
+            RouteTarget::Instance { id, .. } => Some(id.clone()),
+            _ => None,
+        };
         return RouteOutcome::Resolved(RouteResolution {
             target: target.clone(),
             source: RouteSource::ExplicitOverride,
             rule_description: "Explicit destination chosen for this upload.".into(),
+            route_name: None,
+            instance_id,
         });
     }
 
+    // Determine matching custom file type and premade file type for `file_name` (used by both task overrides and default routes).
+    let matched_custom = routes.match_custom_file_type(file_name);
+    let raw_ext = routes.extension_to_keep(file_name);
+    let matched_premade = if raw_ext.is_empty() {
+        PremadeFileType::OtherFiles
+    } else {
+        PremadeFileType::from_extension(&raw_ext)
+    };
+
+    // 2. Per-task / hotkey route overrides (custom type -> premade type -> OtherFiles; None = "Use default").
+    if !task_overrides.is_empty() {
+        let find_task_override = |ft: &FileTypeRef| -> Option<&str> {
+            let key = ft.to_key();
+            task_overrides
+                .iter()
+                .find(|o| o.file_type.eq_ignore_ascii_case(&key))
+                .and_then(|o| o.instance_id.as_deref())
+                .filter(|id| !id.is_empty())
+        };
+        let candidate = matched_custom
+            .as_ref()
+            .and_then(|(ct, _)| {
+                let ft = FileTypeRef::Custom(ct.id.clone());
+                find_task_override(&ft).map(|id| (ft, ct.name.clone(), id))
+            })
+            .or_else(|| {
+                let ft = FileTypeRef::Premade(matched_premade);
+                find_task_override(&ft).map(|id| (ft, matched_premade.display_name().to_string(), id))
+            })
+            .or_else(|| {
+                let ft = FileTypeRef::Premade(PremadeFileType::OtherFiles);
+                find_task_override(&ft).map(|id| (ft, PremadeFileType::OtherFiles.display_name().to_string(), id))
+            });
+        if let Some((_ft, ft_name, inst_id)) = candidate {
+            return resolve_instance_id(routes, inst_id, &ft_name, RouteSource::TaskOverride { file_type: ft_name.clone() }, format!("Task/hotkey override for '{ft_name}'."));
+        }
+    }
+
+    // 3. Direct XerahS single-extension overrides (`file_type_overrides`).
     if let Some(route) = routes.find_route(file_name) {
-        return match RouteTarget::resolve(&route.target, config) {
-            Ok(target) => RouteOutcome::Resolved(RouteResolution {
-                target,
-                source: RouteSource::FileTypeRoute { extension: route.extension.clone() },
-                rule_description: format!(
-                    "File type route for .{} (applies to image, text and file uploads alike).",
-                    route.extension
-                ),
-            }),
+        return match RouteTarget::resolve_with_table(&route.target, config, routes) {
+            Ok(target) => {
+                let instance_id = match &target {
+                    RouteTarget::Instance { id, .. } => Some(id.clone()),
+                    _ => None,
+                };
+                RouteOutcome::Resolved(RouteResolution {
+                    target,
+                    source: RouteSource::FileTypeRoute { extension: route.extension.clone() },
+                    rule_description: format!(
+                        "File type route for .{} (applies to image, text and file uploads alike).",
+                        route.extension
+                    ),
+                    route_name: Some(format!(".{}", route.extension)),
+                    instance_id,
+                })
+            }
             Err(_) => RouteOutcome::BrokenRoute {
                 extension: route.extension.clone(),
                 missing_target: route.target.clone(),
@@ -454,12 +948,55 @@ pub fn resolve_upload_route(
         };
     }
 
+    // 4. ShareX#8868 / R008 default routes table (custom file type -> premade file type -> OtherFiles).
+    if !routes.routes.is_empty() {
+        let find_route_inst = |ft: &FileTypeRef| -> Option<&str> {
+            routes.routes.iter().find(|r| &r.file_type == ft).map(|r| r.instance_id.as_str())
+        };
+        if let Some((ct, matched_ext)) = &matched_custom
+            && let Some(inst_id) = find_route_inst(&FileTypeRef::Custom(ct.id.clone()))
+        {
+            return resolve_instance_id(
+                routes,
+                inst_id,
+                &ct.name,
+                RouteSource::DestinationRoute { file_type: ct.name.clone() },
+                format!("Custom file type '{}' matched .{matched_ext}.", ct.name),
+            );
+        }
+        if matched_premade != PremadeFileType::OtherFiles
+            && let Some(inst_id) = find_route_inst(&FileTypeRef::Premade(matched_premade))
+        {
+            let name = matched_premade.display_name().to_string();
+            return resolve_instance_id(
+                routes,
+                inst_id,
+                &name,
+                RouteSource::DestinationRoute { file_type: name.clone() },
+                format!("Premade file type '{name}' matched .{raw_ext}."),
+            );
+        }
+        if let Some(inst_id) = find_route_inst(&FileTypeRef::Premade(PremadeFileType::OtherFiles)) {
+            let name = PremadeFileType::OtherFiles.display_name().to_string();
+            return resolve_instance_id(
+                routes,
+                inst_id,
+                &name,
+                RouteSource::DestinationRoute { file_type: name.clone() },
+                "Catch-all 'Other files' route.".into(),
+            );
+        }
+    }
+
+    // 5. Legacy `UploaderFilters` -> Category default (unmigrated ShareX 18 behavior).
     if let Some(svc) = crate::match_filter(filters, file_name) {
         let ext = file_name_extension(file_name);
         return RouteOutcome::Resolved(RouteResolution {
             target: RouteTarget::BuiltIn(svc),
             source: RouteSource::LegacyUploaderFilter { uploader: svc.identifier().into() },
             rule_description: format!("Legacy uploader filter matched .{ext}."),
+            route_name: Some(format!(".{ext}")),
+            instance_id: None,
         });
     }
 
@@ -479,7 +1016,35 @@ pub fn resolve_upload_route(
         target: RouteTarget::BuiltIn(default_service),
         source: RouteSource::CategoryDefault(kind),
         rule_description: format!("{kind_label} upload; default {kind_label} uploader. {no_route_note}"),
+        route_name: Some(kind_label.into()),
+        instance_id: None,
     })
+}
+
+fn resolve_instance_id(
+    table: &FileTypeRouteTable,
+    instance_id: &str,
+    route_label: &str,
+    source: RouteSource,
+    rule_description: String,
+) -> RouteOutcome {
+    match table.instance_by_id(instance_id) {
+        Some(inst) => RouteOutcome::Resolved(RouteResolution {
+            target: RouteTarget::Instance {
+                id: inst.id.clone(),
+                name: inst.name.clone(),
+                uploader: inst.uploader.clone(),
+            },
+            source,
+            rule_description,
+            route_name: Some(route_label.to_string()),
+            instance_id: Some(inst.id.clone()),
+        }),
+        None => RouteOutcome::BrokenRoute {
+            extension: route_label.to_string(),
+            missing_target: format!("{INSTANCE_TARGET_PREFIX}{instance_id}"),
+        },
+    }
 }
 
 fn default_service_for_kind(destinations: &Destinations, kind: DataKind) -> UploaderService {
@@ -501,6 +1066,7 @@ fn default_service_for_kind(destinations: &Destinations, kind: DataKind) -> Uplo
 pub fn upload_resolved(
     job: &Job,
     config: &UploadersConfig,
+    routes: &FileTypeRouteTable,
     target: &RouteTarget,
     data: Arc<[u8]>,
     file_name: &str,
@@ -509,21 +1075,52 @@ pub fn upload_resolved(
     match target {
         RouteTarget::BuiltIn(svc) => crate::upload_to_service(job, config, *svc, data, file_name, interaction),
         RouteTarget::CustomUploader { index, destination_type, .. } => {
-            let kind = if destination_type.contains(CustomUploaderDestinationType::FileUploader) || destination_type.is_empty() {
-                CustomUploaderDestinationType::FileUploader
-            } else if destination_type.contains(CustomUploaderDestinationType::TextUploader) {
-                CustomUploaderDestinationType::TextUploader
-            } else {
-                CustomUploaderDestinationType::ImageUploader
+            upload_custom_index(job, config, *index, *destination_type, data, file_name, interaction)
+        }
+        RouteTarget::Instance { id, name, uploader } => {
+            let Some(inst) = routes.instance_by_id(id) else {
+                return UploadResult::error(format!("Destination instance '{name}' ({id}) was removed."));
             };
-            let text_input = if kind == CustomUploaderDestinationType::TextUploader {
-                String::from_utf8_lossy(&data).into_owned()
+            let (instance_cfg, custom_idx) = instances::apply_instance_to_config(config, inst);
+            if let Some(idx) = custom_idx {
+                let dest_type = instance_cfg
+                    .custom_uploaders_list
+                    .get(idx)
+                    .map(|c| c.destination_type)
+                    .unwrap_or(CustomUploaderDestinationType::FileUploader);
+                return upload_custom_index(job, &instance_cfg, idx, dest_type, data, file_name, interaction);
+            }
+            if let Some(svc) = UploaderService::from_identifier(uploader) {
+                crate::upload_to_service(job, &instance_cfg, svc, data, file_name, interaction)
             } else {
-                String::new()
-            };
-            crate::services::custom(job, config, kind, *index as i32, Some(data), file_name, &text_input, interaction)
+                UploadResult::error(format!("Instance '{name}': unknown uploader '{uploader}'."))
+            }
         }
     }
+}
+
+fn upload_custom_index(
+    job: &Job,
+    config: &UploadersConfig,
+    index: usize,
+    destination_type: CustomUploaderDestinationType,
+    data: Arc<[u8]>,
+    file_name: &str,
+    interaction: &Arc<dyn Interaction>,
+) -> UploadResult {
+    let kind = if destination_type.contains(CustomUploaderDestinationType::FileUploader) || destination_type.is_empty() {
+        CustomUploaderDestinationType::FileUploader
+    } else if destination_type.contains(CustomUploaderDestinationType::TextUploader) {
+        CustomUploaderDestinationType::TextUploader
+    } else {
+        CustomUploaderDestinationType::ImageUploader
+    };
+    let text_input = if kind == CustomUploaderDestinationType::TextUploader {
+        String::from_utf8_lossy(&data).into_owned()
+    } else {
+        String::new()
+    };
+    crate::services::custom(job, config, kind, index as i32, Some(data), file_name, &text_input, interaction)
 }
 
 /// Uploads `data` using the unified route resolver (`resolve_upload_route`).
@@ -541,12 +1138,30 @@ pub fn upload_with_routes(
     file_name: &str,
     interaction: &Arc<dyn Interaction>,
 ) -> UploadResult {
-    match resolve_upload_route(config, destinations, routes, filters, explicit_override, kind, file_name) {
+    upload_with_routes_for_task(job, config, destinations, routes, &[], filters, explicit_override, kind, data, file_name, interaction)
+}
+
+/// Same as [`upload_with_routes`], also applying per-task/hotkey `task_overrides` (ShareX#8868 §6).
+#[allow(clippy::too_many_arguments)]
+pub fn upload_with_routes_for_task(
+    job: &Job,
+    config: &UploadersConfig,
+    destinations: &Destinations,
+    routes: &FileTypeRouteTable,
+    task_overrides: &[TaskRouteOverride],
+    filters: &[UploaderFilter],
+    explicit_override: Option<&RouteTarget>,
+    kind: DataKind,
+    data: Arc<[u8]>,
+    file_name: &str,
+    interaction: &Arc<dyn Interaction>,
+) -> UploadResult {
+    match resolve_upload_route_for_task(config, destinations, routes, task_overrides, filters, explicit_override, kind, file_name) {
         RouteOutcome::BrokenRoute { extension, missing_target } => UploadResult::error(format!(
-            "File type route for .{extension} points to '{missing_target}', which is missing or removed. Fix or remove the route (`sharex route remove {extension}`) before uploading."
+            "Route for '{extension}' points to '{missing_target}', which is missing or removed. Fix or remove the route before uploading."
         )),
         RouteOutcome::Resolved(res) => {
-            let mut result = upload_resolved(job, config, &res.target, data, file_name, interaction);
+            let mut result = upload_resolved(job, config, routes, &res.target, data, file_name, interaction);
             if !result.errors.is_empty() {
                 let host = res.target.display_name();
                 let title = sharex_l10n::tr(sharex_l10n::main::WorkerTask_ErrorTitle).replace("{0}", &host);
@@ -590,6 +1205,22 @@ impl RouteStore {
     /// Convenience helper calling [`FileTypeRouteTable::extension_to_keep`] against the synchronized table.
     pub fn extension_to_keep(&self, file_name: &str) -> String {
         self.snapshot().extension_to_keep(file_name)
+    }
+
+    /// Runs an arbitrary atomic read-modify-write update on the route table under the cross-process lock.
+    pub fn update<F, R>(&self, f: F) -> Result<R, String>
+    where
+        F: FnOnce(&mut FileTypeRouteTable) -> Result<R, String>,
+    {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = if self.sandbox { None } else { Some(acquire_file_lock(&self.path).map_err(|e| e.to_string())?) };
+        read_while_locked(&self.path, &mut guard);
+        let out = f(&mut guard.1)?;
+        if !self.sandbox {
+            write_table_atomic(&self.path, &guard.1).map_err(|e| e.to_string())?;
+            guard.0 = file_mtime(&self.path);
+        }
+        Ok(out)
     }
 
     /// Sets a file extension route atomically under the cross-process lock.
