@@ -114,6 +114,289 @@ pub fn uguu(job: &Job, data: Arc<[u8]>, file_name: &str) -> UploadResult {
     result
 }
 
+fn without_progress(job: &Job) -> Job {
+    Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone() }
+}
+
+fn basic_auth_header(username: &str, password: &str) -> (String, String) {
+    let token = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
+    ("Authorization".to_string(), format!("Basic {token}"))
+}
+
+/// Converts Unix seconds since 1970-01-01T00:00:00Z to `(year, month, day, hour, minute, second)` in UTC.
+fn utc_ymdhms(unix_secs: i64) -> (i32, u32, u32, u32, u32, u32) {
+    let days = unix_secs.div_euclid(86_400);
+    let secs_of_day = unix_secs.rem_euclid(86_400) as u32;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let year = (y + if m <= 2 { 1 } else { 0 }) as i32;
+    (year, m, d, secs_of_day / 3600, (secs_of_day % 3600) / 60, secs_of_day % 60)
+}
+
+fn unix_now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Uploads to ownCloud / Nextcloud over WebDAV and optionally creates an OCS v1 public share link (`OwnCloud`).
+pub fn owncloud(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: &str) -> UploadResult {
+    let mut result = UploadResult::default();
+    if config.own_cloud_host.is_empty() {
+        result.errors.push(tr(s::OwnCloud_Host_is_empty).into());
+        return result;
+    }
+    if config.own_cloud_username.is_empty() || config.own_cloud_password.is_empty() {
+        result.errors.push(tr(s::OwnCloud_Credentials_are_empty).into());
+        return result;
+    }
+    let dir = if config.own_cloud_path.is_empty() { "/" } else { config.own_cloud_path.as_str() };
+    let path = url::combine(dir, file_name);
+    let encoded_path = url::combine(dir, &url::url_encode(file_name, false));
+    let upload_url = url::fix_prefix(&url::combine(&url::combine(&config.own_cloud_host, "remote.php/webdav"), &encoded_path));
+    let headers = vec![basic_auth_header(&config.own_cloud_username, &config.own_cloud_password), ("OCS-APIREQUEST".into(), "true".into())];
+    let body = Body::Stream { data, content_type: Some(http::mime_type(file_name)) };
+    let Some(r) = http::request(job, &mut result.errors, Method::Put, &upload_url, &headers, body) else {
+        return result;
+    };
+    result.response = r.text.clone();
+    result.is_success = r.is_success();
+    result.response_info = Some(r);
+    if !result.is_success {
+        return result;
+    }
+    if !config.own_cloud_create_share {
+        result.is_url_expected = false;
+        return result;
+    }
+
+    let mut args = vec![
+        ("path".to_string(), path.clone()),
+        ("shareType".to_string(), "3".to_string()),
+        ("permissions".to_string(), "1".to_string()),
+    ];
+    if config.own_cloud_auto_expire {
+        if config.own_cloud_expiry_time == 0 {
+            result.errors.push(tr(s::OwnCloud_Auto_expire_time_is_invalid).into());
+            result.is_success = false;
+            return result;
+        }
+        let Some(expire_secs) = unix_now_secs().checked_add((config.own_cloud_expiry_time as i64).saturating_mul(86_400)) else {
+            result.errors.push(tr(s::OwnCloud_Auto_expire_time_is_invalid).into());
+            result.is_success = false;
+            return result;
+        };
+        let (year, month, day, _, _, _) = utc_ymdhms(expire_secs);
+        args.push(("expireDate".to_string(), format!("{year}-{month}-{day}")));
+    }
+    let share_url = url::fix_prefix(&url::combine(&config.own_cloud_host, "ocs/v1.php/apps/files_sharing/api/v1/shares?format=json"));
+    let share_job = without_progress(job);
+    let Some(sr) = http::request(&share_job, &mut result.errors, Method::Post, &share_url, &headers, Body::Multipart(Multipart::new(args))) else {
+        result.is_success = false;
+        return result;
+    };
+    if let Some(v) = json(&sr.text) {
+        let ocs = v.get("ocs");
+        let meta = ocs.and_then(|o| o.get("meta"));
+        let statuscode = meta.and_then(|m| m.get("statuscode")).and_then(Value::as_i64).unwrap_or(0);
+        if statuscode == 100 {
+            if let Some(mut link) = ocs.and_then(|o| o.get("data")).and_then(|d| str_at(d, "url")).map(str::to_string) {
+                if config.own_cloud_use_preview_links && sharex_core::files::is_image_file(Path::new(&path)) {
+                    link.push_str("/preview");
+                } else if config.own_cloud_direct_link {
+                    link.push_str(if config.own_cloud_81_compatibility { "/download" } else { "&download" });
+                    if config.own_cloud_append_file_name_to_url {
+                        link = url::combine(&link, &url::url_encode(file_name, false));
+                    }
+                }
+                result.url = link;
+            }
+        } else if let Some(meta) = meta {
+            let status = str_at(meta, "status").unwrap_or_default();
+            let message = str_at(meta, "message").unwrap_or_default();
+            result.errors.push(
+                tr(s::OwnCloud_Error_details)
+                    .replace("{0}", status)
+                    .replace("{1}", &statuscode.to_string())
+                    .replace("{2}", message),
+            );
+            result.is_success = false;
+        }
+    }
+    result
+}
+
+/// Uploads to Seafile via `/repos/{id}/upload-link/` and optionally creates a shareable link (`Seafile`).
+pub fn seafile(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: &str) -> UploadResult {
+    let mut result = UploadResult::default();
+    if config.seafile_api_url.is_empty() {
+        result.errors.push(tr(s::Seafile_API_URL_is_empty).into());
+        return result;
+    }
+    if config.seafile_auth_token.is_empty() {
+        result.errors.push(tr(s::Seafile_Authentication_token_is_empty).into());
+        return result;
+    }
+    if config.seafile_repo_id.is_empty() {
+        result.errors.push(invalid_config(sharex_core::destinations::FILE_DESTINATIONS.describe("Seafile")));
+        return result;
+    }
+    let path = if config.seafile_path.is_empty() {
+        "/".to_string()
+    } else if config.seafile_path.ends_with('/') {
+        config.seafile_path.clone()
+    } else {
+        format!("{}/", config.seafile_path)
+    };
+    let api_base = url::fix_prefix(&config.seafile_api_url);
+    let headers = vec![("Authorization".to_string(), format!("Token {}", config.seafile_auth_token))];
+    let link_url = url::combine(&api_base, &format!("repos/{}/upload-link/?format=json", config.seafile_repo_id));
+    let meta_job = without_progress(job);
+    let Some(link_resp) = http::request(&meta_job, &mut result.errors, Method::Get, &link_url, &headers, Body::None) else {
+        return result;
+    };
+    if !link_resp.is_success() {
+        return result;
+    }
+    let upload_url = link_resp.text.trim().trim_matches('"').to_string();
+    if upload_url.is_empty() {
+        return result;
+    }
+
+    let args = vec![("filename".to_string(), file_name.to_string()), ("parent_dir".to_string(), path.clone())];
+    if !send_file(job, &mut result, &upload_url, &headers, "file", file_name, data, args) {
+        return result;
+    }
+    if !config.seafile_create_shareable_url || config.seafile_is_library_encrypted {
+        result.is_url_expected = false;
+        return result;
+    }
+
+    let share_endpoint = url::combine(&api_base, &format!("repos/{}/file/shared-link/", config.seafile_repo_id));
+    let mut share_args = vec![("p".to_string(), format!("{path}{file_name}")), ("share_type".to_string(), "download".to_string())];
+    if !config.seafile_share_password.is_empty() {
+        share_args.push(("password".to_string(), config.seafile_share_password.clone()));
+    }
+    if config.seafile_share_days_to_expire > 0 {
+        share_args.push(("expire".to_string(), config.seafile_share_days_to_expire.to_string()));
+    }
+    let form_body = url::query_string(&share_args, false).into_bytes();
+    let Some(sr) = http::request(
+        &meta_job,
+        &mut result.errors,
+        Method::Put,
+        &share_endpoint,
+        &headers,
+        Body::Bytes(form_body, Some("application/x-www-form-urlencoded".into())),
+    ) else {
+        result.is_success = false;
+        return result;
+    };
+    if let Some(location) = sr.header("Location") {
+        let mut share_link = location.to_string();
+        if config.seafile_create_shareable_url_raw {
+            share_link = url::with_query(&share_link, &[("raw".into(), "1".into())]);
+        }
+        result.url = share_link;
+    }
+    result
+}
+
+/// Normalizes an Immich server URL to its asset upload endpoint (`Immich.GetUploadURL`).
+pub fn immich_upload_url(base: &str) -> String {
+    let trimmed = base.trim_end_matches('/');
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with("/api/assets") {
+        trimmed.to_string()
+    } else if lower.ends_with("/api") {
+        url::combine(trimmed, "assets")
+    } else {
+        url::combine(trimmed, "api/assets")
+    }
+}
+
+/// Normalizes an Immich server URL to its web root (`Immich.GetWebURL`).
+pub fn immich_web_url(base: &str) -> String {
+    let trimmed = base.trim_end_matches('/');
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with("/api/assets") {
+        trimmed[..trimmed.len() - 11].to_string()
+    } else if lower.ends_with("/api") {
+        trimmed[..trimmed.len() - 4].to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Uploads to Immich via `/api/assets` and optionally creates a shared link via `/api/shared-links` (`Immich`).
+pub fn immich(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: &str) -> UploadResult {
+    let mut result = UploadResult::default();
+    let url_ok = {
+        let lower = config.immich_url.trim().to_ascii_lowercase();
+        lower.starts_with("http://") || lower.starts_with("https://")
+    };
+    if !url_ok || config.immich_api_key.trim().is_empty() {
+        result.errors.push(invalid_config(sharex_core::destinations::FILE_DESTINATIONS.describe("Immich")));
+        return result;
+    }
+    let (y, mo, d, h, mi, sec) = utc_ymdhms(unix_now_secs());
+    let timestamp = format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{sec:02}Z");
+    let device_asset_id = format!("ShareX-{:016x}{:016x}", fastrand::u64(..), fastrand::u64(..));
+    let args = vec![
+        ("deviceAssetId".to_string(), device_asset_id),
+        ("deviceId".to_string(), "ShareX".to_string()),
+        ("fileCreatedAt".to_string(), timestamp.clone()),
+        ("fileModifiedAt".to_string(), timestamp),
+        ("isFavorite".to_string(), "false".to_string()),
+        ("filename".to_string(), file_name.to_string()),
+    ];
+    let headers = vec![("Accept".to_string(), "application/json".to_string()), ("x-api-key".to_string(), config.immich_api_key.clone())];
+    let upload_url = immich_upload_url(&config.immich_url);
+    if !send_file(job, &mut result, &upload_url, &headers, "assetData", file_name, data, args) {
+        return result;
+    }
+    let asset_id = json(&result.response).and_then(|v| str_at(&v, "id").or_else(|| str_at(&v, "Id")).map(str::to_string));
+    let Some(asset_id) = asset_id.filter(|id| !id.trim().is_empty()) else {
+        result.is_success = false;
+        return result;
+    };
+    let web_url = immich_web_url(&config.immich_url);
+    if config.immich_auto_create_shareable_link {
+        let share_url = url::combine(&web_url, "api/shared-links");
+        let body = serde_json::json!({
+            "type": "INDIVIDUAL",
+            "assetIds": [asset_id],
+            "allowUpload": false,
+            "allowDownload": true,
+            "showMetadata": config.immich_show_metadata,
+        })
+        .to_string();
+        let share_job = without_progress(job);
+        if let Some(sr) = http::request(&share_job, &mut result.errors, Method::Post, &share_url, &headers, Body::Bytes(body.into_bytes(), Some("application/json".into()))) {
+            let key = json(&sr.text).and_then(|v| str_at(&v, "key").or_else(|| str_at(&v, "Key")).map(str::to_string));
+            if let Some(key) = key.filter(|k| !k.trim().is_empty()) {
+                result.url = url::combine(&web_url, &format!("share/{key}"));
+                result.is_success = true;
+            } else {
+                result.is_success = false;
+            }
+        } else {
+            result.is_success = false;
+        }
+    } else {
+        result.url = url::combine(&web_url, &format!("photos/{asset_id}"));
+    }
+    result
+}
+
 pub fn hastebin(job: &Job, config: &UploadersConfig, text: &str, file_name: &str) -> UploadResult {
     let mut result = UploadResult::default();
     if text.is_empty() {
