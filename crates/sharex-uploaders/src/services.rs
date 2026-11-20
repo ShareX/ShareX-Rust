@@ -479,6 +479,8 @@ pub fn shorten(job: &Job, config: &UploadersConfig, kind: &str, long_url: &str, 
     };
     let a = |k: &str, v: &str| (k.to_string(), v.to_string());
     match kind {
+        "BITLY" => return crate::shorteners::bitly_shorten(job, config, long_url),
+        "FirebaseDynamicLinks" => return crate::shorteners::firebase_shorten(job, config, long_url),
         "ISGD" | "VGD" => {
             let api = if kind == "ISGD" { "http://is.gd/create.php" } else { "http://v.gd/create.php" };
             if let Some(text) = get(&mut result, api, vec![a("format", "simple"), a("url", long_url)]) {
