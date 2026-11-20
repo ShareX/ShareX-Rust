@@ -8,6 +8,7 @@ pub mod b2;
 pub mod config;
 pub mod crypto;
 pub mod custom;
+pub mod dropbox;
 pub mod gist;
 pub mod http;
 pub mod imgur;
@@ -159,6 +160,7 @@ pub fn upload_file_to(job: &Job, config: &UploadersConfig, destination: &str, da
         "Lambda" => s3::lambda_upload(job, config, data, file_name),
         "AzureStorage" => azure::upload(job, config, data, file_name),
         "BackblazeB2" => b2::upload(job, config, data, file_name),
+        "Dropbox" => dropbox::upload(job, config, data, file_name),
         "OwnCloud" => services::owncloud(job, config, data, file_name),
         "Seafile" => services::seafile(job, config, data, file_name),
         "Immich" => services::immich(job, config, data, file_name),

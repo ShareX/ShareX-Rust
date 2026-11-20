@@ -240,6 +240,9 @@ pub struct UploadersConfig {
     pub gist_custom_url: String,
     #[serde(rename = "DropboxOAuth2Info")]
     pub dropbox_oauth2_info: Option<OAuth2Info>,
+    pub dropbox_upload_path: String,
+    pub dropbox_auto_create_shareable_link: bool,
+    pub dropbox_use_direct_link: bool,
     #[serde(rename = "OneDriveV2OAuth2Info")]
     pub onedrive_v2_oauth2_info: Option<OAuth2Info>,
     #[serde(rename = "GoogleDriveOAuth2Info")]
@@ -393,6 +396,9 @@ impl Default for UploadersConfig {
             gist_raw_url: false,
             gist_custom_url: String::new(),
             dropbox_oauth2_info: None,
+            dropbox_upload_path: "ShareX/%y/%mo".into(),
+            dropbox_auto_create_shareable_link: true,
+            dropbox_use_direct_link: false,
             onedrive_v2_oauth2_info: None,
             google_drive_oauth2_info: None,
             box_oauth2_info: None,
