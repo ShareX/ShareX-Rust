@@ -1,16 +1,24 @@
 name: Rust
 
+# Minutes are billed (private repo; Windows costs 2x and macOS 10x), so the full three-system matrix runs only nightly,
+# by hand, or on a pull request labelled `ci:full`. Pull requests and pushes to rust run on Linux. Pull requests test
+# only the packages their change can reach (.github/scripts/affected-packages.py).
 on:
   push:
     branches: [rust]
-    paths: ["crates/**", "benchmarking/**", "Cargo.toml", "Cargo.lock", ".github/workflows/rust.yml"]
+    paths: ["crates/**", "benchmarking/**", "Cargo.toml", "Cargo.lock", ".github/workflows/rust.yml", ".github/scripts/**"]
   pull_request:
     branches: [rust]
-    paths: ["crates/**", "benchmarking/**", "Cargo.toml", "Cargo.lock", ".github/workflows/rust.yml"]
+    types: [opened, synchronize, reopened, labeled]
+    paths: ["crates/**", "benchmarking/**", "Cargo.toml", "Cargo.lock", ".github/workflows/rust.yml", ".github/scripts/**"]
+  schedule:
+    # 15:00 UTC is 01:00 in Brisbane. Skipped when nothing Rust changed in the last day.
+    - cron: "0 15 * * *"
   workflow_dispatch:
 
+# Adding any other label must not cancel a run in progress, so those events get a group of their own (and skip below).
 concurrency:
-  group: rust-${{ github.ref }}
+  group: rust-${{ github.ref }}-${{ (github.event.action == 'labeled' && github.event.label.name != 'ci:full') && github.run_id || 'ci' }}
   cancel-in-progress: true
 
 env:
@@ -21,18 +29,41 @@ env:
   # free (rust-lld died with a bus error while linking tests).
 
 jobs:
+  # Nightly only: is there anything new to test?
+  changes:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 100
+      - id: check
+        run: |
+          last=$(git log -1 --format=%ct -- crates benchmarking Cargo.toml Cargo.lock .github/workflows/rust.yml .github/scripts)
+          age=$(( $(date +%s) - ${last:-0} ))
+          echo "Last Rust change ${age}s ago"
+          echo "changed=$([ "$age" -lt 90000 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.os }}
+    needs: changes
+    if: >-
+      !cancelled() &&
+      (needs.changes.result == 'skipped' || needs.changes.outputs.changed == 'true') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'ci:full')
     strategy:
       fail-fast: false
       matrix:
-        # macOS minutes cost the most, so macOS runs on pushes to rust and by hand, not on every pull request. Linux and
-        # Windows still gate every pull request. (The matrix context is not allowed in a job-level `if`, so the list
-        # itself depends on the event.)
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["windows-latest","ubuntu-24.04"]' || '["windows-latest","ubuntu-24.04","macos-latest"]') }}
+        # The matrix context is not allowed in a job-level `if`, so the list itself depends on the event.
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && '["ubuntu-24.04","windows-latest","macos-latest"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # A pull request checks out its merge commit: HEAD^1 is rust, so HEAD^1..HEAD is the change.
+          fetch-depth: 2
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -45,6 +76,15 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Choose packages
+        id: packages
+        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full')
+        shell: bash
+        run: |
+          args=$(python3 .github/scripts/affected-packages.py HEAD^1 HEAD)
+          echo "Testing: ${args:-nothing}"
+          echo "args=$args" >> "$GITHUB_OUTPUT"
+
       # Only pushes to rust save the cache; pull requests restore it. A new prefix starts a cache for the ci profile.
       - uses: Swatinem/rust-cache@v2
         with:
@@ -53,7 +93,14 @@ jobs:
 
       # `cargo test` builds every crate, binaries and examples included, so a separate build step only doubles the disk use.
       - name: Test
-        run: cargo test --workspace --locked --profile ci
+        shell: bash
+        run: |
+          args="${{ steps.packages.outputs.args }}"
+          if [ "${{ steps.packages.outcome }}" = "success" ] && [ -z "$args" ]; then
+            echo "No package changed."
+            exit 0
+          fi
+          cargo test ${args:---workspace} --locked --profile ci
 
       - name: Disk left
         if: always() && runner.os != 'Windows'
