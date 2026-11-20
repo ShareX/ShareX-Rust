@@ -323,6 +323,68 @@ impl Default for PrivateBinSettings {
     }
 }
 
+/// `OneDriveFileInfo` (`OneDrive.cs`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OneDriveFileInfo {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "webUrl")]
+    pub web_url: Option<String>,
+}
+
+impl Default for OneDriveFileInfo {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: sharex_l10n::tr(sharex_l10n::uploaders::OneDrive_Root_folder).into(),
+            web_url: None,
+        }
+    }
+}
+
+/// `BoxFileSharedLink` (`Box.cs`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoxFileSharedLink {
+    pub url: Option<String>,
+}
+
+/// `BoxFileEntry` (`Box.cs`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoxFileEntry {
+    #[serde(rename = "type")]
+    pub entry_type: String,
+    pub id: String,
+    pub sequence_id: Option<String>,
+    pub etag: Option<String>,
+    pub name: String,
+    pub shared_link: Option<BoxFileSharedLink>,
+    pub parent: Option<Box<BoxFileEntry>>,
+}
+
+impl Default for BoxFileEntry {
+    fn default() -> Self {
+        Self {
+            entry_type: "folder".into(),
+            id: "0".into(),
+            sequence_id: None,
+            etag: None,
+            name: "Root folder".into(),
+            shared_link: None,
+            parent: None,
+        }
+    }
+}
+
+named_enum! {
+    pub enum BoxShareAccessLevel { Open, Company, Collaborators }
+}
+
+named_enum! {
+    pub enum YouTubeVideoPrivacy { Public, Unlisted, Private }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct UploadersConfig {
@@ -357,6 +419,12 @@ pub struct UploadersConfig {
     pub dropbox_use_direct_link: bool,
     #[serde(rename = "OneDriveV2OAuth2Info")]
     pub onedrive_v2_oauth2_info: Option<OAuth2Info>,
+    #[serde(rename = "OneDriveV2SelectedFolder")]
+    pub onedrive_v2_selected_folder: OneDriveFileInfo,
+    #[serde(rename = "OneDriveAutoCreateShareableLink")]
+    pub onedrive_auto_create_shareable_link: bool,
+    #[serde(rename = "OneDriveUseDirectLink")]
+    pub onedrive_use_direct_link: bool,
     #[serde(rename = "GoogleDriveOAuth2Info")]
     pub google_drive_oauth2_info: Option<OAuth2Info>,
     pub google_drive_user_info: Option<OAuthUserInfo>,
@@ -368,8 +436,19 @@ pub struct UploadersConfig {
     pub google_drive_selected_drive: GoogleDriveSharedDrive,
     #[serde(rename = "BoxOAuth2Info")]
     pub box_oauth2_info: Option<OAuth2Info>,
+    pub box_selected_folder: BoxFileEntry,
+    pub box_share: bool,
+    pub box_share_access_level: BoxShareAccessLevel,
     #[serde(rename = "YouTubeOAuth2Info")]
     pub youtube_oauth2_info: Option<OAuth2Info>,
+    #[serde(rename = "YouTubeUserInfo")]
+    pub youtube_user_info: Option<OAuthUserInfo>,
+    #[serde(rename = "YouTubePrivacyType")]
+    pub youtube_privacy_type: YouTubeVideoPrivacy,
+    #[serde(rename = "YouTubeUseShortenedLink")]
+    pub youtube_use_shortened_link: bool,
+    #[serde(rename = "YouTubeShowDialog")]
+    pub youtube_show_dialog: bool,
     #[serde(rename = "GoogleCloudStorageOAuth2Info")]
     pub google_cloud_storage_oauth2_info: Option<OAuth2Info>,
     pub google_cloud_storage_user_info: Option<OAuthUserInfo>,
@@ -541,6 +620,9 @@ impl Default for UploadersConfig {
             dropbox_auto_create_shareable_link: true,
             dropbox_use_direct_link: false,
             onedrive_v2_oauth2_info: None,
+            onedrive_v2_selected_folder: OneDriveFileInfo::default(),
+            onedrive_auto_create_shareable_link: true,
+            onedrive_use_direct_link: false,
             google_drive_oauth2_info: None,
             google_drive_user_info: None,
             google_drive_is_public: true,
@@ -549,7 +631,14 @@ impl Default for UploadersConfig {
             google_drive_folder_id: String::new(),
             google_drive_selected_drive: GoogleDriveSharedDrive::default(),
             box_oauth2_info: None,
+            box_selected_folder: BoxFileEntry::default(),
+            box_share: true,
+            box_share_access_level: BoxShareAccessLevel::Open,
             youtube_oauth2_info: None,
+            youtube_user_info: None,
+            youtube_privacy_type: YouTubeVideoPrivacy::Public,
+            youtube_use_shortened_link: false,
+            youtube_show_dialog: false,
             google_cloud_storage_oauth2_info: None,
             google_cloud_storage_user_info: None,
             google_cloud_storage_bucket: String::new(),
