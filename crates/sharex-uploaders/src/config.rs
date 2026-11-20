@@ -3,6 +3,7 @@
 //! `other` so saving does not drop them.
 
 use crate::custom::CustomUploaderItem;
+use crate::oauth::{OAuth2Info, OAuthInfo};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sharex_core::named_enum;
@@ -163,6 +164,30 @@ pub struct UploadersConfig {
     pub imgur_thumbnail_type: ImgurThumbnailType,
     #[serde(rename = "ImgurUseGIFV")]
     pub imgur_use_gifv: bool,
+    #[serde(rename = "ImgurOAuth2Info")]
+    pub imgur_oauth2_info: Option<OAuth2Info>,
+
+    // OAuth accounts (secrets stay out of settings JSON via SecretStore; R008 §3.9)
+    #[serde(rename = "FlickrOAuthInfo")]
+    pub flickr_oauth_info: Option<OAuthInfo>,
+    #[serde(rename = "PhotobucketOAuthInfo")]
+    pub photobucket_oauth_info: Option<OAuthInfo>,
+    #[serde(rename = "GistOAuth2Info")]
+    pub gist_oauth2_info: Option<OAuth2Info>,
+    #[serde(rename = "DropboxOAuth2Info")]
+    pub dropbox_oauth2_info: Option<OAuth2Info>,
+    #[serde(rename = "OneDriveV2OAuth2Info")]
+    pub onedrive_v2_oauth2_info: Option<OAuth2Info>,
+    #[serde(rename = "GoogleDriveOAuth2Info")]
+    pub google_drive_oauth2_info: Option<OAuth2Info>,
+    #[serde(rename = "BoxOAuth2Info")]
+    pub box_oauth2_info: Option<OAuth2Info>,
+    #[serde(rename = "YouTubeOAuth2Info")]
+    pub youtube_oauth2_info: Option<OAuth2Info>,
+    #[serde(rename = "GoogleCloudStorageOAuth2Info")]
+    pub google_cloud_storage_oauth2_info: Option<OAuth2Info>,
+    #[serde(rename = "BitlyOAuth2Info")]
+    pub bitly_oauth2_info: Option<OAuth2Info>,
 
     // Hastebin
     pub hastebin_custom_domain: String,
@@ -286,6 +311,17 @@ impl Default for UploadersConfig {
             imgur_direct_link: true,
             imgur_thumbnail_type: ImgurThumbnailType::Medium_Thumbnail,
             imgur_use_gifv: true,
+            imgur_oauth2_info: None,
+            flickr_oauth_info: None,
+            photobucket_oauth_info: None,
+            gist_oauth2_info: None,
+            dropbox_oauth2_info: None,
+            onedrive_v2_oauth2_info: None,
+            google_drive_oauth2_info: None,
+            box_oauth2_info: None,
+            youtube_oauth2_info: None,
+            google_cloud_storage_oauth2_info: None,
+            bitly_oauth2_info: None,
             hastebin_custom_domain: "https://hastebin.com".into(),
             hastebin_syntax_highlighting: "hs".into(),
             hastebin_use_file_extension: true,

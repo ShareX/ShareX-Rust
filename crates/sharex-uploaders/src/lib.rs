@@ -9,9 +9,11 @@ pub mod config;
 pub mod crypto;
 pub mod custom;
 pub mod http;
+pub mod oauth;
 pub mod result;
 pub mod s3;
 pub mod services;
+pub mod sys;
 pub mod url;
 
 pub use config::UploadersConfig;
