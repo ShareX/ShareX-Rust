@@ -138,6 +138,302 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     outer.finalize().into()
 }
 
+const BASE58_ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+/// Encodes `data` into Base58 (matching `ShareX.UploadersLib.Base58Converter.Encode`).
+pub fn base58_encode(data: &[u8]) -> String {
+    let leading_zeros = data.iter().take_while(|&&b| b == 0).count();
+    let mut buf = data[leading_zeros..].to_vec();
+    let mut digits = Vec::new();
+    while !buf.is_empty() {
+        let mut remainder = 0u32;
+        let mut next = Vec::with_capacity(buf.len());
+        for &b in &buf {
+            let acc = (remainder << 8) | (b as u32);
+            let q = acc / 58;
+            remainder = acc % 58;
+            if !next.is_empty() || q != 0 {
+                next.push(q as u8);
+            }
+        }
+        digits.push(BASE58_ALPHABET[remainder as usize] as char);
+        buf = next;
+    }
+    let mut out = String::with_capacity(leading_zeros + digits.len());
+    for _ in 0..leading_zeros {
+        out.push('1');
+    }
+    for ch in digits.into_iter().rev() {
+        out.push(ch);
+    }
+    out
+}
+
+/// Decodes a Base58 string back to raw bytes (matching `ShareX.UploadersLib.Base58Converter.Decode`).
+pub fn base58_decode(data: &str) -> Result<Vec<u8>, String> {
+    let leading_ones = data.bytes().take_while(|&b| b == b'1').count();
+    let mut bytes: Vec<u8> = Vec::new();
+    for (idx, b) in data.bytes().enumerate() {
+        let val = BASE58_ALPHABET
+            .iter()
+            .position(|&c| c == b)
+            .ok_or_else(|| format!("Invalid Base58 character '{}' at index {idx}.", b as char))? as u32;
+        let mut carry = val;
+        for out_b in bytes.iter_mut().rev() {
+            let acc = (*out_b as u32) * 58 + carry;
+            *out_b = (acc & 0xff) as u8;
+            carry = acc >> 8;
+        }
+        while carry > 0 {
+            bytes.insert(0, (carry & 0xff) as u8);
+            carry >>= 8;
+        }
+    }
+    let mut out = vec![0u8; leading_ones];
+    out.extend_from_slice(&bytes);
+    Ok(out)
+}
+
+/// Derives `dk_len` bytes with PBKDF2-HMAC-SHA256 (RFC 2898 / PKCS#5 v2.0).
+pub fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32, dk_len: usize) -> Vec<u8> {
+    let iterations = iterations.max(1);
+    let mut dk = Vec::with_capacity(dk_len);
+    let mut block_idx = 1u32;
+    while dk.len() < dk_len {
+        let mut salt_block = Vec::with_capacity(salt.len() + 4);
+        salt_block.extend_from_slice(salt);
+        salt_block.extend_from_slice(&block_idx.to_be_bytes());
+        let mut u = hmac_sha256(password, &salt_block);
+        let mut t = u;
+        for _ in 1..iterations {
+            u = hmac_sha256(password, &u);
+            for (dst, src) in t.iter_mut().zip(u.iter()) {
+                *dst ^= *src;
+            }
+        }
+        let need = (dk_len - dk.len()).min(32);
+        dk.extend_from_slice(&t[..need]);
+        block_idx = block_idx.wrapping_add(1);
+    }
+    dk
+}
+
+const AES_SBOX: [u8; 256] = [
+    0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
+    0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
+    0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
+    0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a, 0x07, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75,
+    0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84,
+    0x53, 0xd1, 0x00, 0xed, 0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
+    0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
+    0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2,
+    0xcd, 0x0c, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
+    0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14, 0xde, 0x5e, 0x0b, 0xdb,
+    0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c, 0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79,
+    0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08,
+    0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a,
+    0x70, 0x3e, 0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
+    0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
+    0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
+];
+
+const AES_INV_SBOX: [u8; 256] = {
+    let mut inv = [0u8; 256];
+    let mut i = 0;
+    while i < 256 {
+        inv[AES_SBOX[i] as usize] = i as u8;
+        i += 1;
+    }
+    inv
+};
+
+const AES_RCON: [u8; 8] = [0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40];
+
+#[inline]
+fn xtime(x: u8) -> u8 {
+    (x << 1) ^ (if x & 0x80 != 0 { 0x1b } else { 0 })
+}
+
+#[inline]
+fn gf_mul(mut a: u8, mut b: u8) -> u8 {
+    let mut p = 0u8;
+    for _ in 0..8 {
+        if b & 1 != 0 {
+            p ^= a;
+        }
+        a = xtime(a);
+        b >>= 1;
+    }
+    p
+}
+
+fn aes256_key_expansion(key: &[u8; 32]) -> [[u8; 16]; 15] {
+    let mut w = [[0u8; 4]; 60];
+    let (key_words, _) = key.as_chunks::<4>();
+    for (i, chunk) in key_words.iter().enumerate() {
+        w[i] = *chunk;
+    }
+    for i in 8..60 {
+        let mut temp = w[i - 1];
+        if i % 8 == 0 {
+            temp = [
+                AES_SBOX[temp[1] as usize] ^ AES_RCON[i / 8],
+                AES_SBOX[temp[2] as usize],
+                AES_SBOX[temp[3] as usize],
+                AES_SBOX[temp[0] as usize],
+            ];
+        } else if i % 8 == 4 {
+            temp = [
+                AES_SBOX[temp[0] as usize],
+                AES_SBOX[temp[1] as usize],
+                AES_SBOX[temp[2] as usize],
+                AES_SBOX[temp[3] as usize],
+            ];
+        }
+        for j in 0..4 {
+            w[i][j] = w[i - 8][j] ^ temp[j];
+        }
+    }
+    let mut round_keys = [[0u8; 16]; 15];
+    for r in 0..15 {
+        for c in 0..4 {
+            round_keys[r][c * 4..c * 4 + 4].copy_from_slice(&w[r * 4 + c]);
+        }
+    }
+    round_keys
+}
+
+fn aes256_encrypt_block(round_keys: &[[u8; 16]; 15], input: &[u8; 16]) -> [u8; 16] {
+    let mut s = *input;
+    for (dst, rk) in s.iter_mut().zip(round_keys[0].iter()) {
+        *dst ^= *rk;
+    }
+    for (round, round_key) in round_keys.iter().enumerate().skip(1) {
+        for b in &mut s {
+            *b = AES_SBOX[*b as usize];
+        }
+        // ShiftRows (column-major 4x4 state)
+        let t1 = s[1];
+        s[1] = s[5];
+        s[5] = s[9];
+        s[9] = s[13];
+        s[13] = t1;
+        s.swap(2, 10);
+        s.swap(6, 14);
+        let t3 = s[15];
+        s[15] = s[11];
+        s[11] = s[7];
+        s[7] = s[3];
+        s[3] = t3;
+
+        if round < 14 {
+            let (cols, _) = s.as_chunks_mut::<4>();
+            for col in cols {
+                let (a0, a1, a2, a3) = (col[0], col[1], col[2], col[3]);
+                let x0 = xtime(a0 ^ a1);
+                let x1 = xtime(a1 ^ a2);
+                let x2 = xtime(a2 ^ a3);
+                let x3 = xtime(a3 ^ a0);
+                let all = a0 ^ a1 ^ a2 ^ a3;
+                col[0] ^= x0 ^ all;
+                col[1] ^= x1 ^ all;
+                col[2] ^= x2 ^ all;
+                col[3] ^= x3 ^ all;
+            }
+        }
+        for (dst, rk) in s.iter_mut().zip(round_key.iter()) {
+            *dst ^= *rk;
+        }
+    }
+    s
+}
+
+fn aes256_decrypt_block(round_keys: &[[u8; 16]; 15], input: &[u8; 16]) -> [u8; 16] {
+    let mut s = *input;
+    for (dst, rk) in s.iter_mut().zip(round_keys[14].iter()) {
+        *dst ^= *rk;
+    }
+    for round in (0..14).rev() {
+        // InvShiftRows
+        let t1 = s[13];
+        s[13] = s[9];
+        s[9] = s[5];
+        s[5] = s[1];
+        s[1] = t1;
+        s.swap(2, 10);
+        s.swap(6, 14);
+        let t3 = s[3];
+        s[3] = s[7];
+        s[7] = s[11];
+        s[11] = s[15];
+        s[15] = t3;
+
+        for b in &mut s {
+            *b = AES_INV_SBOX[*b as usize];
+        }
+        for (dst, rk) in s.iter_mut().zip(round_keys[round].iter()) {
+            *dst ^= *rk;
+        }
+        if round > 0 {
+            let (cols, _) = s.as_chunks_mut::<4>();
+            for col in cols {
+                let (s0, s1, s2, s3) = (col[0], col[1], col[2], col[3]);
+                col[0] = gf_mul(s0, 0x0e) ^ gf_mul(s1, 0x0b) ^ gf_mul(s2, 0x0d) ^ gf_mul(s3, 0x09);
+                col[1] = gf_mul(s0, 0x09) ^ gf_mul(s1, 0x0e) ^ gf_mul(s2, 0x0b) ^ gf_mul(s3, 0x0d);
+                col[2] = gf_mul(s0, 0x0d) ^ gf_mul(s1, 0x09) ^ gf_mul(s2, 0x0e) ^ gf_mul(s3, 0x0b);
+                col[3] = gf_mul(s0, 0x0b) ^ gf_mul(s1, 0x0d) ^ gf_mul(s2, 0x09) ^ gf_mul(s3, 0x0e);
+            }
+        }
+    }
+    s
+}
+
+/// Encrypts `plaintext` using AES-256-CBC with PKCS#7 padding.
+pub fn aes256_cbc_encrypt(key: &[u8; 32], iv: &[u8; 16], plaintext: &[u8]) -> Vec<u8> {
+    let round_keys = aes256_key_expansion(key);
+    let pad_len = 16 - (plaintext.len() % 16);
+    let mut padded = Vec::with_capacity(plaintext.len() + pad_len);
+    padded.extend_from_slice(plaintext);
+    padded.resize(plaintext.len() + pad_len, pad_len as u8);
+
+    let mut out = Vec::with_capacity(padded.len());
+    let mut prev = *iv;
+    let (blocks, _) = padded.as_chunks::<16>();
+    for chunk in blocks {
+        let mut block = [0u8; 16];
+        for i in 0..16 {
+            block[i] = chunk[i] ^ prev[i];
+        }
+        prev = aes256_encrypt_block(&round_keys, &block);
+        out.extend_from_slice(&prev);
+    }
+    out
+}
+
+/// Decrypts AES-256-CBC ciphertext with PKCS#7 unpadding.
+pub fn aes256_cbc_decrypt(key: &[u8; 32], iv: &[u8; 16], ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+    if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(16) {
+        return Err("Invalid AES-CBC ciphertext length.".into());
+    }
+    let round_keys = aes256_key_expansion(key);
+    let mut out = Vec::with_capacity(ciphertext.len());
+    let mut prev = *iv;
+    let (blocks, _) = ciphertext.as_chunks::<16>();
+    for &block in blocks {
+        let dec = aes256_decrypt_block(&round_keys, &block);
+        for i in 0..16 {
+            out.push(dec[i] ^ prev[i]);
+        }
+        prev = block;
+    }
+    let pad = *out.last().unwrap_or(&0) as usize;
+    if pad == 0 || pad > 16 || out.len() < pad || !out[out.len() - pad..].iter().all(|&b| b as usize == pad) {
+        return Err("Invalid PKCS#7 padding.".into());
+    }
+    out.truncate(out.len() - pad);
+    Ok(out)
+}
+
 /// Converts Unix seconds since 1970-01-01T00:00:00Z to `(year, month, day, hour, minute, second, weekday_sun0)` in UTC.
 pub fn utc_parts(unix_secs: i64) -> (i32, u32, u32, u32, u32, u32, u32) {
     let days = unix_secs.div_euclid(86_400);
@@ -227,5 +523,60 @@ mod tests {
         assert!(constant_time_eq(b"hello", b"hello"));
         assert!(!constant_time_eq(b"hello", b"hellp"));
         assert!(!constant_time_eq(b"hello", b"hell"));
+    }
+
+    #[test]
+    fn base58_roundtrip_and_leading_zeros() {
+        assert_eq!(base58_encode(&[]), "");
+        assert_eq!(base58_encode(&[0, 0, 1]), "112");
+        assert_eq!(base58_encode(b"Hello World!"), "2NEpo7TZRRrLZSi2U");
+        assert_eq!(base58_decode("2NEpo7TZRRrLZSi2U").unwrap(), b"Hello World!");
+        assert_eq!(base58_decode("112").unwrap(), vec![0, 0, 1]);
+        assert!(base58_decode("0OIl").is_err());
+    }
+
+    #[test]
+    fn pbkdf2_sha256_rfc_vectors() {
+        // Test vectors derived from RFC 7914 / Python hashlib.pbkdf2_hmac('sha256', ...)
+        assert_eq!(
+            hex_lower(&pbkdf2_hmac_sha256(b"password", b"salt", 1, 32)),
+            "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+        );
+        assert_eq!(
+            hex_lower(&pbkdf2_hmac_sha256(b"password", b"salt", 2, 32)),
+            "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"
+        );
+        assert_eq!(
+            hex_lower(&pbkdf2_hmac_sha256(b"password", b"salt", 4096, 32)),
+            "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"
+        );
+    }
+
+    #[test]
+    fn aes256_cbc_nist_sp800_38a_and_pkcs7_roundtrip() {
+        // NIST SP 800-38A F.2.5 CBC-AES256 first block vector
+        let key: [u8; 32] = [
+            0x60, 0x3d, 0xeb, 0x10, 0x15, 0xca, 0x71, 0xbe,
+            0x2b, 0x73, 0xae, 0xf0, 0x85, 0x7d, 0x77, 0x81,
+            0x1f, 0x35, 0x2c, 0x07, 0x3b, 0x61, 0x08, 0xd7,
+            0x2d, 0x98, 0x10, 0xa3, 0x09, 0x14, 0xdf, 0xf4,
+        ];
+        let iv: [u8; 16] = [
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+            0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+        ];
+        let pt: [u8; 16] = [
+            0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96,
+            0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93, 0x17, 0x2a,
+        ];
+        let ct = aes256_cbc_encrypt(&key, &iv, &pt);
+        assert_eq!(ct.len(), 32); // 16-byte plaintext + 16-byte PKCS#7 padding block
+        assert_eq!(hex_lower(&ct[..16]), "f58c4c04d6e5f1ba779eabfb5f7bfbd6");
+        assert_eq!(aes256_cbc_decrypt(&key, &iv, &ct).unwrap(), pt);
+
+        // Multi-block unaligned payload roundtrip
+        let msg = br#"{"paste":"Hello PrivateBin v2 encryption!"}"#;
+        let enc = aes256_cbc_encrypt(&key, &iv, msg);
+        assert_eq!(aes256_cbc_decrypt(&key, &iv, &enc).unwrap(), msg);
     }
 }

@@ -225,6 +225,104 @@ impl Default for GoogleDriveSharedDrive {
     }
 }
 
+named_enum! {
+    pub enum PastebinPrivacy { Public, Unlisted, Private }
+}
+
+named_enum! {
+    pub enum PastebinExpiration { N, M10, H1, D1, W1, W2, M1 }
+}
+
+/// `PastebinSettings` (`Pastebin.cs`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct PastebinSettings {
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub exposure: PastebinPrivacy,
+    pub expiration: PastebinExpiration,
+    pub title: Option<String>,
+    pub text_format: Option<String>,
+    pub user_key: Option<String>,
+    #[serde(rename = "RawURL")]
+    pub raw_url: bool,
+}
+
+impl Default for PastebinSettings {
+    fn default() -> Self {
+        Self {
+            username: None,
+            password: None,
+            exposure: PastebinPrivacy::Unlisted,
+            expiration: PastebinExpiration::N,
+            title: None,
+            text_format: Some("text".into()),
+            user_key: None,
+            raw_url: false,
+        }
+    }
+}
+
+named_enum! {
+    pub enum PrivateBinExpiration { M5, M10, H1, D1, W1, M1, Y1, N }
+}
+
+impl PrivateBinExpiration {
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::M5 => "5min",
+            Self::M10 => "10min",
+            Self::H1 => "1hour",
+            Self::D1 => "1day",
+            Self::W1 => "1week",
+            Self::M1 => "1month",
+            Self::Y1 => "1year",
+            Self::N => "never",
+        }
+    }
+}
+
+named_enum! {
+    pub enum PrivateBinFormat { PlainText, SyntaxHighlighting, Markdown }
+}
+
+impl PrivateBinFormat {
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::PlainText => "plaintext",
+            Self::SyntaxHighlighting => "syntaxhighlighting",
+            Self::Markdown => "markdown",
+        }
+    }
+}
+
+/// `PrivateBinSettings` (`PrivateBin.cs`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct PrivateBinSettings {
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub burn_after_reading: bool,
+    pub expiration: PrivateBinExpiration,
+    pub format: PrivateBinFormat,
+    pub custom_url: String,
+    pub paste_password: String,
+}
+
+impl Default for PrivateBinSettings {
+    fn default() -> Self {
+        Self {
+            username: None,
+            password: None,
+            burn_after_reading: false,
+            expiration: PrivateBinExpiration::W1,
+            format: PrivateBinFormat::PlainText,
+            custom_url: "https://privatebin.net/".into(),
+            paste_password: String::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct UploadersConfig {
@@ -293,10 +391,23 @@ pub struct UploadersConfig {
     pub firebase_dynamic_link_domain: String,
     pub firebase_is_short: bool,
 
-    // Hastebin
+    // Hastebin & text hosts
     pub hastebin_custom_domain: String,
     pub hastebin_syntax_highlighting: String,
     pub hastebin_use_file_extension: bool,
+    pub pastebin_settings: PastebinSettings,
+    #[serde(rename = "Paste_eeUserKey")]
+    pub paste_ee_user_key: String,
+    #[serde(rename = "Paste_eeEncryptPaste")]
+    pub paste_ee_encrypt_paste: bool,
+    pub upaste_user_key: String,
+    pub upaste_is_public: bool,
+    #[serde(rename = "OneTimeSecretAPIUsername")]
+    pub one_time_secret_api_username: String,
+    #[serde(rename = "OneTimeSecretAPIKey")]
+    pub one_time_secret_api_key: String,
+    pub pastie_is_public: bool,
+    pub private_bin_settings: PrivateBinSettings,
 
     // Shared folder
     pub localhost_account_list: Vec<LocalhostAccount>,
@@ -456,6 +567,15 @@ impl Default for UploadersConfig {
             hastebin_custom_domain: "https://hastebin.com".into(),
             hastebin_syntax_highlighting: "hs".into(),
             hastebin_use_file_extension: true,
+            pastebin_settings: PastebinSettings::default(),
+            paste_ee_user_key: String::new(),
+            paste_ee_encrypt_paste: false,
+            upaste_user_key: String::new(),
+            upaste_is_public: false,
+            one_time_secret_api_username: String::new(),
+            one_time_secret_api_key: String::new(),
+            pastie_is_public: false,
+            private_bin_settings: PrivateBinSettings::default(),
             localhost_account_list: Vec::new(),
             localhost_selected_images: 0,
             localhost_selected_text: 0,
