@@ -7172,6 +7172,8 @@ dependencies = [
  "roxmltree 0.20.0",
  "serde",
  "serde_json",
+ "sha1",
+ "sha2 0.10.9",
  "sharex-core",
  "sharex-history",
  "sharex-l10n",
