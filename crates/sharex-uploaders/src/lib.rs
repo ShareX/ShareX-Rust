@@ -5,6 +5,7 @@
 
 pub mod azure;
 pub mod b2;
+pub mod box_storage;
 pub mod config;
 pub mod crypto;
 pub mod custom;
@@ -16,6 +17,7 @@ pub mod http;
 pub mod imgur;
 pub mod instances;
 pub mod oauth;
+pub mod onedrive;
 pub mod result;
 pub mod routes;
 pub mod s3;
@@ -24,6 +26,7 @@ pub mod shorteners;
 pub mod sys;
 pub mod text_hosts;
 pub mod url;
+pub mod youtube;
 
 pub use config::UploadersConfig;
 pub use custom::{CustomUploaderDestinationType, CustomUploaderItem, Interaction, NoInteraction};
@@ -168,7 +171,10 @@ pub fn upload_file_to(job: &Job, config: &UploadersConfig, destination: &str, da
         "AzureStorage" => azure::upload(job, config, data, file_name),
         "BackblazeB2" => b2::upload(job, config, data, file_name),
         "Dropbox" => dropbox::upload(job, config, data, file_name),
+        "OneDrive" => onedrive::upload(job, config, data, file_name),
         "GoogleDrive" => google_drive::upload(job, config, data, file_name),
+        "Box" => box_storage::upload(job, config, data, file_name),
+        "YouTube" => youtube::upload(job, config, data, file_name),
         "GoogleCloudStorage" => gcs::upload(job, config, data, file_name),
         "OwnCloud" => services::owncloud(job, config, data, file_name),
         "Seafile" => services::seafile(job, config, data, file_name),
