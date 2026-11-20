@@ -132,7 +132,7 @@ impl NativeMessagingInput {
 }
 
 fn is_parameterless_startup_flag(name: &str) -> bool {
-    ["silent", "s", "portable", "p", "sandbox", "nohotkeys"]
+    ["silent", "s", "portable", "p", "sandbox", "nohotkeys", "multi", "m"]
         .iter()
         .any(|flag| name.eq_ignore_ascii_case(flag))
 }
@@ -175,7 +175,12 @@ impl StartOptions {
                 last_command_idx = None;
                 continue;
             }
-            if let Some(name) = raw.strip_prefix('-') {
+            if raw.starts_with('-') {
+                let name = raw.trim_start_matches('-');
+                if name.is_empty() {
+                    last_command_idx = None;
+                    continue;
+                }
                 let parameterless = is_parameterless_startup_flag(name);
                 commands.push(CliCommand { command: name.to_string(), parameter: None, is_command: true });
                 last_command_idx = if parameterless { None } else { Some(commands.len() - 1) };
@@ -244,11 +249,12 @@ impl StartOptions {
 /// `ShareXCLIManager.FindCLITask`: finds the hotkey task whose display name matches `-task <name>`, resolved
 /// against the default task settings.
 pub fn find_cli_task(commands: &[CliCommand], state: &AppState) -> Option<TaskSettings> {
-    let name = commands
-        .iter()
-        .find(|c| c.is_command && c.check_command("task"))
-        .and_then(|c| c.parameter.as_deref())
-        .filter(|s| !s.is_empty())?;
+    let name = commands.iter().find_map(|c| {
+        (c.is_command && c.check_command("task"))
+            .then_some(c.parameter.as_deref())
+            .flatten()
+            .filter(|s| !s.is_empty())
+    })?;
     state
         .hotkeys
         .hotkeys
@@ -621,7 +627,7 @@ mod tests {
         ]);
 
         assert!(opts.silent);
-        assert_eq!(opts.files, vec![file, sub]);
+        assert_eq!(opts.files, vec![file.clone(), sub]);
         assert_eq!(
             opts.urls,
             vec!["https://example.com/pic.png".to_string(), "http://example.org/doc?a=1".to_string()]
@@ -629,6 +635,18 @@ mod tests {
 
         let slash = StartOptions::parse(vec!["/s".into()]);
         assert!(slash.silent);
+
+        let double_dash = StartOptions::parse(vec![
+            "--silent".into(),
+            "--portable".into(),
+            "-multi".into(),
+            "-m".into(),
+            "--".into(),
+            file.to_string_lossy().into_owned(),
+        ]);
+        assert!(double_dash.silent);
+        assert_eq!(double_dash.files, vec![file]);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -721,6 +739,12 @@ mod tests {
         assert_eq!(resolved.file_destination, "AmazonS3");
         // Unmodified sections inherit from `default_task_settings`.
         assert!(resolved.general_settings.is_some());
+
+        // An empty `-task` before `-task <name>` must be skipped, matching `FirstOrDefault` in C#.
+        let repeated_task = StartOptions::parse(vec!["-task".into(), "-task".into(), "Custom Bucket".into()]);
+        assert_eq!(repeated_task.task.as_deref(), Some("Custom Bucket"));
+        let repeated_resolved = find_cli_task(&repeated_task.commands, &state).expect("second -task should resolve");
+        assert_eq!(repeated_resolved.file_destination, "AmazonS3");
 
         let wf_opts = StartOptions::parse(vec!["-task".into(), "Snap & S3".into()]);
         let wf_resolved = find_cli_task(&wf_opts.commands, &state).expect("workflow task should match");

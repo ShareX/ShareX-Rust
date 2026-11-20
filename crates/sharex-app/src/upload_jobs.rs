@@ -373,6 +373,10 @@ pub fn upload_data_url_or_download_image(url: String, task: TaskSettings, cx: &m
     }
     if task.advanced().process_images_during_extension_upload && is_valid_http_url(&url) {
         let download_url = url.trim().to_string();
+        let job = sharex_uploaders::Job {
+            proxy: crate::upload::job_proxy(&AppState::get(cx).config),
+            ..Default::default()
+        };
         cx.spawn(async move |cx| {
             let loaded = cx
                 .background_executor()
@@ -382,7 +386,7 @@ pub fn upload_data_url_or_download_image(url: String, task: TaskSettings, cx: &m
                         .map(|d| d.as_nanos())
                         .unwrap_or(0);
                     let temp_path = std::env::temp_dir().join(format!("sharex-ext-{}-{nonce}.tmp", std::process::id()));
-                    let res = sharex_uploaders::http::download_file(&sharex_uploaders::Job::default(), &download_url, &temp_path)
+                    let res = sharex_uploaders::http::download_file(&job, &download_url, &temp_path)
                         .and_then(|()| sharex_imaging::load_image(&temp_path));
                     let _ = std::fs::remove_file(&temp_path);
                     res.ok()
