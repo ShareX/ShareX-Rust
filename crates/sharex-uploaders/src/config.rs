@@ -186,6 +186,15 @@ pub struct UploadersConfig {
     pub amazon_s3_settings: AmazonS3Settings,
     pub lambda_settings: LambdaSettings,
 
+    // Azure Storage
+    pub azure_storage_account_name: String,
+    pub azure_storage_account_access_key: String,
+    pub azure_storage_container: String,
+    pub azure_storage_environment: String,
+    pub azure_storage_custom_domain: String,
+    pub azure_storage_upload_path: String,
+    pub azure_storage_cache_control: String,
+
     // ownCloud / Nextcloud
     pub own_cloud_host: String,
     pub own_cloud_username: String,
@@ -288,6 +297,13 @@ impl Default for UploadersConfig {
             pushbullet_settings: PushbulletSettings::default(),
             amazon_s3_settings: AmazonS3Settings::default(),
             lambda_settings: LambdaSettings::default(),
+            azure_storage_account_name: String::new(),
+            azure_storage_account_access_key: String::new(),
+            azure_storage_container: String::new(),
+            azure_storage_environment: "blob.core.windows.net".into(),
+            azure_storage_custom_domain: String::new(),
+            azure_storage_upload_path: String::new(),
+            azure_storage_cache_control: String::new(),
             own_cloud_host: String::new(),
             own_cloud_username: String::new(),
             own_cloud_password: String::new(),
