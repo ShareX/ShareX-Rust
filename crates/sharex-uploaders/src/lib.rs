@@ -3,6 +3,7 @@
 //!
 //! Uploads block; run them on a background thread. Progress and cancellation go through [`Job`].
 
+pub mod azure;
 pub mod b2;
 pub mod config;
 pub mod crypto;
@@ -151,6 +152,7 @@ pub fn upload_file_to(job: &Job, config: &UploadersConfig, destination: &str, da
     match destination {
         "AmazonS3" => s3::upload(job, config, data, file_name),
         "Lambda" => s3::lambda_upload(job, config, data, file_name),
+        "AzureStorage" => azure::upload(job, config, data, file_name),
         "BackblazeB2" => b2::upload(job, config, data, file_name),
         "OwnCloud" => services::owncloud(job, config, data, file_name),
         "Seafile" => services::seafile(job, config, data, file_name),
