@@ -274,6 +274,15 @@ fn html_encode(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
+/// `URLHelpers.IsValidURL` for CLI HTTP/HTTPS URLs: an `http://` or `https://` URL with a valid host and no whitespace.
+pub fn is_valid_http_url(text: &str) -> bool {
+    let trimmed = text.trim();
+    let Some((scheme, _)) = trimmed.split_once("://") else { return false };
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        && !trimmed.contains(char::is_whitespace)
+        && is_supported_url(trimmed)
+}
+
 /// `URLInputValidation.IsSupported`: what the URL dialogs accept, an absolute http, https or ftp URL with a host.
 pub fn is_supported_url(text: &str) -> bool {
     let Some((scheme, rest)) = text.split_once("://") else { return false };
@@ -349,6 +358,99 @@ pub fn download_and_upload_file(url: String, task: TaskSettings, cx: &mut App) {
     .detach();
 }
 
+/// Downloads `url` into the screenshots folder and uploads the resulting file.
+pub fn download_and_upload_url(url: String, task: TaskSettings, cx: &mut App) {
+    download_and_upload_file(url, task, cx);
+}
+
+/// Handles `NativeMessagingAction::UploadImage`: decodes `data:image/...;base64,...` data URLs directly,
+/// downloads and processes remote images when `ProcessImagesDuringExtensionUpload` is enabled, or falls back to
+/// `download_and_upload_url`.
+pub fn upload_data_url_or_download_image(url: String, task: TaskSettings, cx: &mut App) {
+    if let Some(image) = decode_data_url_image(&url) {
+        crate::tasks::run_capture_task(image, TaskMetadata::default(), task, cx);
+        return;
+    }
+    if task.advanced().process_images_during_extension_upload && is_valid_http_url(&url) {
+        let download_url = url.trim().to_string();
+        let job = sharex_uploaders::Job {
+            proxy: crate::upload::job_proxy(&AppState::get(cx).config),
+            ..Default::default()
+        };
+        cx.spawn(async move |cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async move {
+                    let nonce = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    let temp_path = std::env::temp_dir().join(format!("sharex-ext-{}-{nonce}.tmp", std::process::id()));
+                    let res = sharex_uploaders::http::download_file(&job, &download_url, &temp_path)
+                        .and_then(|()| sharex_imaging::load_image(&temp_path));
+                    let _ = std::fs::remove_file(&temp_path);
+                    res.ok()
+                })
+                .await;
+            cx.update(|cx| match loaded {
+                Some(image) => crate::tasks::run_capture_task(image, TaskMetadata::default(), task, cx),
+                None => download_and_upload_url(url, task, cx),
+            });
+        })
+        .detach();
+        return;
+    }
+    download_and_upload_url(url, task, cx);
+}
+
+fn decode_data_url_image(url: &str) -> Option<image::RgbaImage> {
+    let trimmed = url.trim();
+    if trimmed.len() < 5 || !trimmed[..5].eq_ignore_ascii_case("data:") {
+        return None;
+    }
+    let (meta, payload) = trimmed[5..].split_once(',')?;
+    if !meta.to_ascii_lowercase().contains(";base64") {
+        return None;
+    }
+    let bytes = decode_base64(payload)?;
+    image::load_from_memory(&bytes).ok().map(|img| img.to_rgba8())
+}
+
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    let mut chars: usize = 0;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            break;
+        }
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        chars += 1;
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1 << bits) - 1;
+        }
+    }
+    if chars % 4 == 1 {
+        return None;
+    }
+    Some(out)
+}
+
 /// `WorkerTask.CreateURLShortenerTask`.
 pub fn shorten_url(url: String, task: TaskSettings, cx: &mut App) {
     if url.is_empty() {
@@ -407,6 +509,24 @@ mod tests {
         assert_eq!(find_data_type(Path::new("a.PNG"), &task), DataKind::Image);
         assert_eq!(find_data_type(Path::new("a.txt"), &task), DataKind::Text);
         assert_eq!(find_data_type(Path::new("a.zip"), &task), DataKind::File);
+    }
+
+    #[test]
+    fn valid_http_urls() {
+        assert!(is_valid_http_url("https://example.com/a.png"));
+        assert!(is_valid_http_url(" HTTP://example.org:8080/path?x=1 "));
+        assert!(!is_valid_http_url("ftp://example.com/a.zip"));
+        assert!(!is_valid_http_url("https://example.com/has space"));
+        assert!(!is_valid_http_url("https://"));
+    }
+
+    #[test]
+    fn base64_data_url_decoding() {
+        // 1x1 transparent PNG.
+        let data_url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+        let img = decode_data_url_image(data_url).expect("should decode data URL PNG");
+        assert_eq!(img.dimensions(), (1, 1));
+        assert!(decode_data_url_image("https://example.com/a.png").is_none());
     }
 
     #[test]

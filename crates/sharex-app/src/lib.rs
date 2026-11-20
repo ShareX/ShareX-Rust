@@ -21,35 +21,460 @@ pub mod tray;
 pub(crate) mod tray_menu;
 
 use gpui::App;
-use sharex_core::AppPaths;
+use sharex_core::settings::TaskSettings;
+use sharex_core::{AppPaths, HotkeyType};
+use sharex_uploaders::custom::CustomUploaderDestinationType;
+use sharex_uploaders::CustomUploaderItem;
 use state::AppState;
+use std::path::{Path, PathBuf};
 
-/// Command line options (`ShareXCLIManager`).
-#[derive(Clone, Debug, Default)]
+/// A parsed command line entry (`CLICommand` in `ShareX.HelpersLib/CLI/CLIManager.cs`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CliCommand {
+    pub command: String,
+    pub parameter: Option<String>,
+    pub is_command: bool,
+}
+
+impl CliCommand {
+    pub fn check_command(&self, expected: &str) -> bool {
+        !self.command.is_empty() && self.command.eq_ignore_ascii_case(expected)
+    }
+}
+
+/// Command line options (`ShareXCLIManager` and `CLIManager`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StartOptions {
     pub args: Vec<String>,
-    /// `-silent`: start without showing the main window.
+    /// Parsed `CLIManager` commands and positional arguments in invocation order.
+    pub commands: Vec<CliCommand>,
+    /// `-silent` or `-s`: start without showing the main window.
     pub silent: bool,
+    /// `-task <name>`: workflow name whose `TaskSettings` is used for positional uploads.
+    pub task: Option<String>,
+    /// `-workflow <name>`: workflow name(s) to execute.
+    pub workflows: Vec<String>,
+    /// `-CustomUploader <file.sxcu>`: `.sxcu` files to import.
+    pub custom_uploaders: Vec<PathBuf>,
+    /// `-ImageEffect <file.sxie>`: `.sxie` files passed on the command line.
+    pub image_effects: Vec<PathBuf>,
+    /// `-NativeMessagingInput <file.json>`: `.json` native messaging files to process.
+    pub native_messaging_inputs: Vec<PathBuf>,
     /// A job to run right away (`-RectangleRegion`, `-PrintScreen`, ...).
-    pub job: Option<sharex_core::HotkeyType>,
-    /// Files and folders to upload (arguments that are not options).
-    pub files: Vec<std::path::PathBuf>,
+    pub job: Option<HotkeyType>,
+    /// Jobs with optional existing file path parameters (`-<HotkeyType> [filePath]`).
+    pub hotkey_jobs: Vec<(HotkeyType, Option<PathBuf>)>,
+    /// Files and folders to upload (positional arguments).
+    pub files: Vec<PathBuf>,
+    /// Valid positional HTTP/HTTPS URLs to download and upload.
+    pub urls: Vec<String>,
+}
+
+/// Browser extension native messaging action (`NativeMessagingAction`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NativeMessagingAction {
+    #[default]
+    None,
+    UploadImage,
+    UploadVideo,
+    UploadAudio,
+    UploadText,
+    ShortenURL,
+}
+
+impl NativeMessagingAction {
+    fn from_value(v: &serde_json::Value) -> Self {
+        match v {
+            serde_json::Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "uploadimage" => Self::UploadImage,
+                "uploadvideo" => Self::UploadVideo,
+                "uploadaudio" => Self::UploadAudio,
+                "uploadtext" => Self::UploadText,
+                "shortenurl" => Self::ShortenURL,
+                _ => Self::None,
+            },
+            serde_json::Value::Number(n) => match n.as_u64() {
+                Some(1) => Self::UploadImage,
+                Some(2) => Self::UploadVideo,
+                Some(3) => Self::UploadAudio,
+                Some(4) => Self::UploadText,
+                Some(5) => Self::ShortenURL,
+                _ => Self::None,
+            },
+            _ => Self::None,
+        }
+    }
+}
+
+/// Payload deserialized from `-NativeMessagingInput <file.json>` (`NativeMessagingInput`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NativeMessagingInput {
+    pub action: NativeMessagingAction,
+    pub url: String,
+    pub text: String,
+    pub title: String,
+}
+
+impl NativeMessagingInput {
+    pub fn from_json(text: &str) -> anyhow::Result<Self> {
+        let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+        let obj = v.as_object().ok_or_else(|| anyhow::anyhow!("NativeMessagingInput must be a JSON object"))?;
+        let field = |name: &str| obj.get(name).or_else(|| obj.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v));
+        let get_str = |name: &str| field(name).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        let action = field("Action").map(NativeMessagingAction::from_value).unwrap_or_default();
+        Ok(Self {
+            action,
+            url: get_str("URL"),
+            text: get_str("Text"),
+            title: get_str("Title"),
+        })
+    }
+}
+
+fn is_parameterless_startup_flag(name: &str) -> bool {
+    ["silent", "s", "portable", "p", "sandbox", "nohotkeys", "multi", "m"]
+        .iter()
+        .any(|flag| name.eq_ignore_ascii_case(flag))
+}
+
+fn is_slash_startup_flag(arg: &str) -> bool {
+    let Some(name) = arg.strip_prefix('/') else { return false };
+    is_parameterless_startup_flag(name) && !Path::new(arg).exists()
+}
+
+fn has_extension_ignore_case(path: &str, ext: &str) -> bool {
+    Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))
+}
+
+fn resolve_cli_file_path(raw: &str) -> Option<PathBuf> {
+    let expanded = PathBuf::from(sharex_core::paths::expand_folder_variables(raw));
+    if expanded.is_file() {
+        return Some(expanded);
+    }
+    let abs = sharex_core::paths::absolute_path(raw);
+    abs.is_file().then_some(abs)
+}
+
+fn resolve_cli_existing_path(raw: &str) -> Option<PathBuf> {
+    let expanded = PathBuf::from(sharex_core::paths::expand_folder_variables(raw));
+    if expanded.exists() {
+        return Some(expanded);
+    }
+    let abs = sharex_core::paths::absolute_path(raw);
+    abs.exists().then_some(abs)
 }
 
 impl StartOptions {
+    /// Parses CLI arguments using `CLIManager` rules (`-command [parameter]` and positional paths/URLs).
     pub fn parse(args: Vec<String>) -> Self {
-        let mut o = StartOptions { args: args.clone(), ..Default::default() };
-        for a in &args {
-            let name = a.trim_start_matches(['-', '/']);
-            if name.eq_ignore_ascii_case("silent") || name.eq_ignore_ascii_case("s") {
-                o.silent = true;
-            } else if let Some(job) = sharex_core::HotkeyType::from_name(name).filter(|j| *j != sharex_core::HotkeyType::None) {
-                o.job = Some(job);
-            } else if !a.starts_with('-') && std::path::Path::new(a).exists() {
-                o.files.push(std::path::PathBuf::from(a));
+        let mut commands: Vec<CliCommand> = Vec::new();
+        let mut last_command_idx: Option<usize> = None;
+
+        for raw in &args {
+            if raw.is_empty() {
+                last_command_idx = None;
+                continue;
+            }
+            if raw.starts_with('-') {
+                let name = raw.trim_start_matches('-');
+                if name.is_empty() {
+                    last_command_idx = None;
+                    continue;
+                }
+                let parameterless = is_parameterless_startup_flag(name);
+                commands.push(CliCommand { command: name.to_string(), parameter: None, is_command: true });
+                last_command_idx = if parameterless { None } else { Some(commands.len() - 1) };
+            } else if is_slash_startup_flag(raw) {
+                commands.push(CliCommand { command: raw[1..].to_string(), parameter: None, is_command: true });
+                last_command_idx = None;
+            } else if let Some(idx) = last_command_idx {
+                commands[idx].parameter = Some(raw.clone());
+                last_command_idx = None;
+            } else {
+                commands.push(CliCommand { command: raw.clone(), parameter: None, is_command: false });
+            }
+        }
+
+        let mut o = StartOptions { args, commands, ..Default::default() };
+        for cmd in &o.commands {
+            if cmd.is_command {
+                if cmd.check_command("silent") || cmd.check_command("s") {
+                    o.silent = true;
+                } else if cmd.check_command("task") {
+                    if let Some(name) = cmd.parameter.as_deref().filter(|s| !s.is_empty())
+                        && o.task.is_none()
+                    {
+                        o.task = Some(name.to_string());
+                    }
+                } else if cmd.check_command("workflow") {
+                    if let Some(name) = cmd.parameter.as_deref().filter(|s| !s.is_empty()) {
+                        o.workflows.push(name.to_string());
+                    }
+                } else if cmd.check_command("CustomUploader") {
+                    if let Some(p) = cmd.parameter.as_deref().filter(|s| has_extension_ignore_case(s, "sxcu")) {
+                        o.custom_uploaders.push(PathBuf::from(p));
+                    }
+                } else if cmd.check_command("ImageEffect") {
+                    if let Some(p) = cmd.parameter.as_deref().filter(|s| has_extension_ignore_case(s, "sxie")) {
+                        o.image_effects.push(PathBuf::from(p));
+                    }
+                } else if cmd.check_command("NativeMessagingInput") {
+                    if let Some(p) = cmd.parameter.as_deref().filter(|s| has_extension_ignore_case(s, "json")) {
+                        o.native_messaging_inputs.push(PathBuf::from(p));
+                    }
+                } else if let Some(job) = HotkeyType::from_name(&cmd.command).filter(|j| *j != HotkeyType::None) {
+                    match cmd.parameter.as_deref().filter(|s| !s.is_empty()) {
+                        Some(p) => {
+                            if let Some(path) = resolve_cli_file_path(p) {
+                                o.job = Some(job);
+                                o.hotkey_jobs.push((job, Some(path)));
+                            }
+                        }
+                        None => {
+                            o.job = Some(job);
+                            o.hotkey_jobs.push((job, None));
+                        }
+                    }
+                }
+            } else if upload_jobs::is_valid_http_url(&cmd.command) {
+                o.urls.push(cmd.command.trim().to_string());
+            } else if let Some(path) = resolve_cli_existing_path(&cmd.command) {
+                o.files.push(path);
             }
         }
         o
+    }
+}
+
+/// `ShareXCLIManager.FindCLITask`: finds the hotkey task whose display name matches `-task <name>`, resolved
+/// against the default task settings.
+pub fn find_cli_task(commands: &[CliCommand], state: &AppState) -> Option<TaskSettings> {
+    let name = commands.iter().find_map(|c| {
+        (c.is_command && c.check_command("task"))
+            .then_some(c.parameter.as_deref())
+            .flatten()
+            .filter(|s| !s.is_empty())
+    })?;
+    state
+        .hotkeys
+        .hotkeys
+        .iter()
+        .find(|h| h.task_settings.display_name() == name)
+        .map(|h| state.resolve(&h.task_settings))
+}
+
+/// `ShareXCLIManager.CheckCLIWorkflow`: finds the hotkey workflow with `job != HotkeyType::None` whose display
+/// name matches `<name>`.
+pub fn find_cli_workflow(name: &str, state: &AppState) -> Option<TaskSettings> {
+    if name.is_empty() {
+        return None;
+    }
+    state
+        .hotkeys
+        .hotkeys
+        .iter()
+        .find(|h| h.task_settings.job != HotkeyType::None && h.task_settings.display_name() == name)
+        .map(|h| h.task_settings.clone())
+}
+
+/// `TaskHelpers.ImportCustomUploader`: reads a `.sxcu` file, appends it to `custom_uploaders_list`, updates the
+/// selected custom uploader index(es) and default task destinations, and saves settings.
+pub fn import_custom_uploader_into_state(path: &Path, state: &mut AppState) -> anyhow::Result<usize> {
+    let text = std::fs::read_to_string(path)?;
+    let item = CustomUploaderItem::from_json(&text)?;
+    let dest = item.destination_type;
+    state.uploaders.custom_uploaders_list.push(item);
+    let index = state.uploaders.custom_uploaders_list.len() - 1;
+    let idx = index as i32;
+
+    if dest.contains(CustomUploaderDestinationType::ImageUploader) {
+        state.uploaders.custom_image_uploader_selected = idx;
+        state.config.default_task_settings.image_destination = "CustomImageUploader".into();
+    }
+    if dest.contains(CustomUploaderDestinationType::TextUploader) {
+        state.uploaders.custom_text_uploader_selected = idx;
+        state.config.default_task_settings.text_destination = "CustomTextUploader".into();
+    }
+    if dest.contains(CustomUploaderDestinationType::FileUploader) {
+        state.uploaders.custom_file_uploader_selected = idx;
+        state.config.default_task_settings.file_destination = "CustomFileUploader".into();
+    }
+    if dest.contains(CustomUploaderDestinationType::URLShortener) {
+        state.uploaders.custom_url_shortener_selected = idx;
+        state.config.default_task_settings.url_shortener_destination = "CustomURLShortener".into();
+    }
+    if dest.contains(CustomUploaderDestinationType::URLSharingService) {
+        state.uploaders.custom_url_sharing_service_selected = idx;
+        state.config.default_task_settings.url_sharing_service_destination = "CustomURLSharingService".into();
+    }
+
+    state.save();
+    Ok(index)
+}
+
+fn check_custom_uploader(cmd: &CliCommand, cx: &mut App) -> bool {
+    if !cmd.check_command("CustomUploader") {
+        return false;
+    }
+    if let Some(raw) = cmd.parameter.as_deref().filter(|s| has_extension_ignore_case(s, "sxcu")) {
+        match resolve_cli_file_path(raw) {
+            Some(path) => match import_custom_uploader_into_state(&path, AppState::get_mut(cx)) {
+                Ok(idx) => {
+                    log::info!("imported custom uploader #{idx} from {}", path.display());
+                    main_window::refresh(cx);
+                }
+                Err(e) => log::error!("importing custom uploader {} failed: {e:#}", path.display()),
+            },
+            None => log::warn!("custom uploader file not found: {raw}"),
+        }
+    }
+    true
+}
+
+fn check_image_effect(cmd: &CliCommand) -> bool {
+    if !cmd.check_command("ImageEffect") {
+        return false;
+    }
+    if let Some(raw) = cmd.parameter.as_deref().filter(|s| has_extension_ignore_case(s, "sxie")) {
+        log::warn!("importing .sxie image effects is not ported yet: {raw}");
+    } else {
+        log::warn!("importing .sxie image effects is not ported yet");
+    }
+    true
+}
+
+fn check_cli_hotkey(cmd: &CliCommand, cx: &mut App) -> bool {
+    let Some(job) = HotkeyType::from_name(&cmd.command) else {
+        return false;
+    };
+    if job == HotkeyType::None {
+        return true;
+    }
+    let file_path = match cmd.parameter.as_deref().filter(|s| !s.is_empty()) {
+        Some(raw) => match resolve_cli_file_path(raw) {
+            Some(path) => Some(path),
+            None => {
+                log::error!("file not found for -{}: {raw}", cmd.command);
+                return true;
+            }
+        },
+        None => None,
+    };
+    jobs::execute_job_with_file(job, None, file_path, cx);
+    true
+}
+
+fn check_cli_workflow(cmd: &CliCommand, cx: &mut App) -> bool {
+    if !cmd.check_command("workflow") {
+        return false;
+    }
+    if let Some(name) = cmd.parameter.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(task) = find_cli_workflow(name, AppState::get(cx)) {
+            jobs::execute_job(task.job, Some(task), cx);
+        } else {
+            log::warn!("workflow not found: {name}");
+        }
+    }
+    true
+}
+
+fn dispatch_native_messaging_input(input: NativeMessagingInput, task: TaskSettings, cx: &mut App) {
+    match input.action {
+        NativeMessagingAction::UploadImage => {
+            if !input.url.is_empty() {
+                upload_jobs::upload_data_url_or_download_image(input.url, task, cx);
+            }
+        }
+        NativeMessagingAction::UploadVideo | NativeMessagingAction::UploadAudio => {
+            if !input.url.is_empty() {
+                upload_jobs::download_and_upload_url(input.url, task, cx);
+            }
+        }
+        NativeMessagingAction::UploadText => {
+            if !input.text.is_empty() {
+                upload_jobs::upload_text(input.text, task, false, cx);
+            }
+        }
+        NativeMessagingAction::ShortenURL => {
+            if !input.url.is_empty() {
+                upload_jobs::shorten_url(input.url, task, cx);
+            }
+        }
+        NativeMessagingAction::None => {
+            if !input.url.is_empty() {
+                upload_jobs::download_and_upload_url(input.url, task, cx);
+            } else if !input.text.is_empty() {
+                upload_jobs::upload_text(input.text, task, false, cx);
+            }
+        }
+    }
+}
+
+fn check_native_messaging_input(cmd: &CliCommand, task: TaskSettings, cx: &mut App) -> bool {
+    if !cmd.check_command("NativeMessagingInput") {
+        return false;
+    }
+    if let Some(raw) = cmd.parameter.as_deref().filter(|s| has_extension_ignore_case(s, "json")) {
+        if let Some(path) = resolve_cli_file_path(raw) {
+            let content = std::fs::read_to_string(&path);
+            let _ = std::fs::remove_file(&path);
+            match content.map_err(anyhow::Error::from).and_then(|s| NativeMessagingInput::from_json(&s)) {
+                Ok(input) => dispatch_native_messaging_input(input, task, cx),
+                Err(e) => log::error!("reading native messaging input {} failed: {e:#}", path.display()),
+            }
+        } else {
+            log::warn!("native messaging input file not found: {raw}");
+        }
+    }
+    true
+}
+
+/// Runs parsed CLI commands and positional file/folder/URL uploads (`ShareXCLIManager.UseCommandLineArgs`).
+fn use_command_line_args(options: &StartOptions, cx: &mut App) {
+    if options.commands.is_empty() {
+        if let Some(job) = options.job {
+            jobs::execute_job(job, None, cx);
+        }
+        if !options.urls.is_empty() {
+            let task = AppState::get(cx).default_task_settings();
+            for url in &options.urls {
+                upload_jobs::download_and_upload_url(url.clone(), task.clone(), cx);
+            }
+        }
+        if !options.files.is_empty() {
+            let task = AppState::get(cx).default_task_settings();
+            upload_jobs::upload_files(options.files.clone(), task, cx);
+        }
+        return;
+    }
+
+    let explicit_task = find_cli_task(&options.commands, AppState::get(cx));
+    let mut files_to_upload = Vec::new();
+
+    for cmd in &options.commands {
+        if cmd.is_command {
+            let handled = check_custom_uploader(cmd, cx)
+                || check_image_effect(cmd)
+                || check_cli_hotkey(cmd, cx)
+                || check_cli_workflow(cmd, cx);
+            if !handled && cmd.check_command("NativeMessagingInput") {
+                let task = explicit_task.clone().unwrap_or_else(|| AppState::get(cx).default_task_settings());
+                check_native_messaging_input(cmd, task, cx);
+            }
+            continue;
+        }
+
+        if upload_jobs::is_valid_http_url(&cmd.command) {
+            let task = explicit_task.clone().unwrap_or_else(|| AppState::get(cx).default_task_settings());
+            upload_jobs::download_and_upload_url(cmd.command.trim().to_string(), task, cx);
+        } else if let Some(path) = resolve_cli_existing_path(&cmd.command) {
+            files_to_upload.push(path);
+        }
+    }
+
+    if !files_to_upload.is_empty() {
+        let task = explicit_task.unwrap_or_else(|| AppState::get(cx).default_task_settings());
+        upload_jobs::upload_files(files_to_upload, task, cx);
     }
 }
 
@@ -70,18 +495,12 @@ pub fn run(options: StartOptions, cx: &mut App) {
     // ShareX keeps running in the tray when its windows close; `exit` quits.
     cx.set_quit_mode(gpui::QuitMode::Explicit);
     // Without a tray icon a silent start would leave no way to reach ShareX.
-    if !silent || !tray::is_active(cx) {
-        if let Err(e) = main_window::open(cx) {
-            log::error!("opening the main window failed: {e:#}");
-        }
+    if (!silent || !tray::is_active(cx))
+        && let Err(e) = main_window::open(cx)
+    {
+        log::error!("opening the main window failed: {e:#}");
     }
-    if let Some(job) = options.job {
-        jobs::execute_job(job, None, cx);
-    }
-    if !options.files.is_empty() {
-        let task = AppState::get(cx).default_task_settings();
-        upload_jobs::upload_files(options.files, task, cx);
-    }
+    use_command_line_args(&options, cx);
 }
 
 /// Saves the settings and quits (`ApplicationLifecycle.ForceClose`).
@@ -166,4 +585,262 @@ pub fn apply_theme(cx: &mut App) {
         cx.global_mut::<sharex_ui::Theme>().icon_pack = sharex_icons::IconPack::Legacy;
     }
     cx.refresh_windows();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sharex_core::input_key::InputKey;
+    use sharex_core::settings::HotkeySettings;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let id = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("sharex-cli-test-{label}-{}-{id}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn sandbox_state(dir: &Path) -> AppState {
+        AppState::load(AppPaths { personal_folder: dir.to_path_buf(), portable: false, sandbox: true })
+    }
+
+    #[test]
+    fn parse_silent_and_positional_files_and_urls() {
+        let dir = temp_dir("positional");
+        let file = dir.join("shot.png");
+        let sub = dir.join("folder");
+        std::fs::write(&file, b"png").unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+
+        let opts = StartOptions::parse(vec![
+            "-silent".into(),
+            file.to_string_lossy().into_owned(),
+            sub.to_string_lossy().into_owned(),
+            "https://example.com/pic.png".into(),
+            "http://example.org/doc?a=1".into(),
+            "ftp://example.com/ignored.zip".into(),
+            dir.join("missing.png").to_string_lossy().into_owned(),
+        ]);
+
+        assert!(opts.silent);
+        assert_eq!(opts.files, vec![file.clone(), sub]);
+        assert_eq!(
+            opts.urls,
+            vec!["https://example.com/pic.png".to_string(), "http://example.org/doc?a=1".to_string()]
+        );
+
+        let slash = StartOptions::parse(vec!["/s".into()]);
+        assert!(slash.silent);
+
+        let double_dash = StartOptions::parse(vec![
+            "--silent".into(),
+            "--portable".into(),
+            "-multi".into(),
+            "-m".into(),
+            "--".into(),
+            file.to_string_lossy().into_owned(),
+        ]);
+        assert!(double_dash.silent);
+        assert_eq!(double_dash.files, vec![file]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_task_workflow_custom_uploader_image_effect_and_native_messaging() {
+        let opts = StartOptions::parse(vec![
+            "-task".into(),
+            "S3 Upload".into(),
+            "-task".into(),
+            "Second Ignored".into(),
+            "-workflow".into(),
+            "Capture Region".into(),
+            "-CustomUploader".into(),
+            "my.SXCU".into(),
+            "-CustomUploader".into(),
+            "not_sxcu.json".into(),
+            "-ImageEffect".into(),
+            "blur.sxie".into(),
+            "-NativeMessagingInput".into(),
+            "payload.JSON".into(),
+        ]);
+
+        assert_eq!(opts.task.as_deref(), Some("S3 Upload"));
+        assert_eq!(opts.workflows, vec!["Capture Region".to_string()]);
+        assert_eq!(opts.custom_uploaders, vec![PathBuf::from("my.SXCU")]);
+        assert_eq!(opts.image_effects, vec![PathBuf::from("blur.sxie")]);
+        assert_eq!(opts.native_messaging_inputs, vec![PathBuf::from("payload.JSON")]);
+    }
+
+    #[test]
+    fn parse_hotkey_with_and_without_file_parameter() {
+        let dir = temp_dir("hotkey-file");
+        let existing = dir.join("pic.png");
+        let missing = dir.join("missing.png");
+        std::fs::write(&existing, b"data").unwrap();
+
+        let no_param = StartOptions::parse(vec!["-RectangleRegion".into()]);
+        assert_eq!(no_param.job, Some(HotkeyType::RectangleRegion));
+        assert_eq!(no_param.hotkey_jobs, vec![(HotkeyType::RectangleRegion, None)]);
+
+        let with_file = StartOptions::parse(vec![
+            "-FileUpload".into(),
+            existing.to_string_lossy().into_owned(),
+            "-ImageEditor".into(),
+            existing.to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(with_file.job, Some(HotkeyType::ImageEditor));
+        assert_eq!(
+            with_file.hotkey_jobs,
+            vec![
+                (HotkeyType::FileUpload, Some(existing.clone())),
+                (HotkeyType::ImageEditor, Some(existing.clone())),
+            ]
+        );
+        assert!(with_file.files.is_empty());
+
+        let with_missing = StartOptions::parse(vec![
+            "-FileUpload".into(),
+            missing.to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(with_missing.job, None);
+        assert!(with_missing.hotkey_jobs.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn find_cli_task_and_workflow_resolution() {
+        let dir = temp_dir("resolve");
+        let mut state = sandbox_state(&dir);
+        state.config.default_task_settings.file_destination = "Dropbox".into();
+        state.config.default_task_settings.image_destination = "Imgur".into();
+
+        // A task-only hotkey (`HotkeyType::None`) can still be selected with `-task`,
+        // while `-workflow` requires `job != HotkeyType::None`.
+        let mut task_only = HotkeySettings::new(HotkeyType::None, InputKey::NONE);
+        task_only.task_settings.description = "Custom Bucket".into();
+        task_only.task_settings.use_default_destinations = false;
+        task_only.task_settings.file_destination = "AmazonS3".into();
+
+        let mut workflow_hk = HotkeySettings::new(HotkeyType::RectangleRegion, InputKey::NONE);
+        workflow_hk.task_settings.description = "Snap & S3".into();
+        workflow_hk.task_settings.use_default_destinations = false;
+        workflow_hk.task_settings.image_destination = "AmazonS3".into();
+
+        state.hotkeys.hotkeys = vec![task_only, workflow_hk];
+
+        let opts = StartOptions::parse(vec!["-task".into(), "Custom Bucket".into()]);
+        let resolved = find_cli_task(&opts.commands, &state).expect("task should match");
+        assert_eq!(resolved.file_destination, "AmazonS3");
+        // Unmodified sections inherit from `default_task_settings`.
+        assert!(resolved.general_settings.is_some());
+
+        // An empty `-task` before `-task <name>` must be skipped, matching `FirstOrDefault` in C#.
+        let repeated_task = StartOptions::parse(vec!["-task".into(), "-task".into(), "Custom Bucket".into()]);
+        assert_eq!(repeated_task.task.as_deref(), Some("Custom Bucket"));
+        let repeated_resolved = find_cli_task(&repeated_task.commands, &state).expect("second -task should resolve");
+        assert_eq!(repeated_resolved.file_destination, "AmazonS3");
+
+        let wf_opts = StartOptions::parse(vec!["-task".into(), "Snap & S3".into()]);
+        let wf_resolved = find_cli_task(&wf_opts.commands, &state).expect("workflow task should match");
+        assert_eq!(wf_resolved.image_destination, "AmazonS3");
+
+        let missing_opts = StartOptions::parse(vec!["-task".into(), "Does Not Exist".into()]);
+        assert!(find_cli_task(&missing_opts.commands, &state).is_none());
+
+        // `find_cli_workflow` skips `HotkeyType::None` and returns workflows with a real job.
+        assert!(find_cli_workflow("Custom Bucket", &state).is_none());
+        let wf = find_cli_workflow("Snap & S3", &state).expect("workflow should match");
+        assert_eq!(wf.job, HotkeyType::RectangleRegion);
+        assert_eq!(wf.image_destination, "AmazonS3");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_custom_uploader_updates_destinations_and_saves() {
+        let dir = temp_dir("sxcu-import");
+        let mut state = AppState::load(AppPaths { personal_folder: dir.clone(), portable: false, sandbox: false });
+        state.paths.create_folders(&state.screenshots_folder());
+
+        // Pre-populate one uploader so the imported index is 1.
+        state.uploaders.custom_uploaders_list.push(CustomUploaderItem::new());
+
+        let sxcu_path = dir.join("multi.sxcu");
+        let sxcu_json = r#"{
+  "Version": "15.0.0",
+  "Name": "MultiCustom",
+  "DestinationType": "ImageUploader, TextUploader, FileUploader, URLShortener, URLSharingService",
+  "RequestMethod": "POST",
+  "RequestURL": "https://example.com/upload",
+  "Body": "MultipartFormData",
+  "FileFormName": "file",
+  "URL": "{json:url}"
+}"#;
+        std::fs::write(&sxcu_path, sxcu_json).unwrap();
+
+        let idx = import_custom_uploader_into_state(&sxcu_path, &mut state).unwrap();
+        assert_eq!(idx, 1);
+        assert_eq!(state.uploaders.custom_uploaders_list.len(), 2);
+        assert_eq!(state.uploaders.custom_uploaders_list[1].name, "MultiCustom");
+        assert_eq!(state.uploaders.custom_image_uploader_selected, 1);
+        assert_eq!(state.uploaders.custom_text_uploader_selected, 1);
+        assert_eq!(state.uploaders.custom_file_uploader_selected, 1);
+        assert_eq!(state.uploaders.custom_url_shortener_selected, 1);
+        assert_eq!(state.uploaders.custom_url_sharing_service_selected, 1);
+        assert_eq!(state.config.default_task_settings.image_destination, "CustomImageUploader");
+        assert_eq!(state.config.default_task_settings.text_destination, "CustomTextUploader");
+        assert_eq!(state.config.default_task_settings.file_destination, "CustomFileUploader");
+        assert_eq!(state.config.default_task_settings.url_shortener_destination, "CustomURLShortener");
+        assert_eq!(state.config.default_task_settings.url_sharing_service_destination, "CustomURLSharingService");
+
+        // Verify settings were saved to disk and reload cleanly.
+        let reloaded = AppState::load(AppPaths { personal_folder: dir.clone(), portable: false, sandbox: false });
+        assert_eq!(reloaded.uploaders.custom_uploaders_list.len(), 2);
+        assert_eq!(reloaded.uploaders.custom_image_uploader_selected, 1);
+        assert_eq!(reloaded.config.default_task_settings.image_destination, "CustomImageUploader");
+
+        // DestinationType::None appends without overwriting active selections/destinations.
+        let none_path = dir.join("none.sxcu");
+        std::fs::write(
+            &none_path,
+            r#"{"Version":"15.0.0","Name":"Inactive","RequestURL":"https://example.com/idle"}"#,
+        )
+        .unwrap();
+        let idx2 = import_custom_uploader_into_state(&none_path, &mut state).unwrap();
+        assert_eq!(idx2, 2);
+        assert_eq!(state.uploaders.custom_image_uploader_selected, 1);
+        assert_eq!(state.config.default_task_settings.image_destination, "CustomImageUploader");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_native_messaging_input_variants() {
+        let str_action = NativeMessagingInput::from_json(
+            r#"{"Action":"UploadImage","URL":"https://example.com/a.png","Text":null,"Title":"Pic"}"#,
+        )
+        .unwrap();
+        assert_eq!(str_action.action, NativeMessagingAction::UploadImage);
+        assert_eq!(str_action.url, "https://example.com/a.png");
+        assert_eq!(str_action.text, "");
+        assert_eq!(str_action.title, "Pic");
+
+        let num_action = NativeMessagingInput::from_json(
+            "\u{feff}{\"Action\":4,\"Text\":\"hello world\"}",
+        )
+        .unwrap();
+        assert_eq!(num_action.action, NativeMessagingAction::UploadText);
+        assert_eq!(num_action.text, "hello world");
+        assert_eq!(num_action.url, "");
+
+        let shorten = NativeMessagingInput::from_json(r#"{"Action":"shortenurl","URL":"https://example.com"}"#).unwrap();
+        assert_eq!(shorten.action, NativeMessagingAction::ShortenURL);
+        assert_eq!(shorten.url, "https://example.com");
+    }
 }
