@@ -3,7 +3,7 @@
 //! `other` so saving does not drop them.
 
 use crate::custom::CustomUploaderItem;
-use crate::oauth::{OAuth2Info, OAuthInfo};
+use crate::oauth::{OAuth2Info, OAuthInfo, OAuthUserInfo};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sharex_core::named_enum;
@@ -211,6 +211,20 @@ impl PushbulletSettings {
     }
 }
 
+/// `GoogleDriveSharedDrive` (`GoogleDrive.cs`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GoogleDriveSharedDrive {
+    pub id: String,
+    pub name: String,
+}
+
+impl Default for GoogleDriveSharedDrive {
+    fn default() -> Self {
+        Self { id: String::new(), name: "My drive".into() }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct UploadersConfig {
@@ -247,12 +261,28 @@ pub struct UploadersConfig {
     pub onedrive_v2_oauth2_info: Option<OAuth2Info>,
     #[serde(rename = "GoogleDriveOAuth2Info")]
     pub google_drive_oauth2_info: Option<OAuth2Info>,
+    pub google_drive_user_info: Option<OAuthUserInfo>,
+    pub google_drive_is_public: bool,
+    pub google_drive_direct_link: bool,
+    pub google_drive_use_folder: bool,
+    #[serde(rename = "GoogleDriveFolderID")]
+    pub google_drive_folder_id: String,
+    pub google_drive_selected_drive: GoogleDriveSharedDrive,
     #[serde(rename = "BoxOAuth2Info")]
     pub box_oauth2_info: Option<OAuth2Info>,
     #[serde(rename = "YouTubeOAuth2Info")]
     pub youtube_oauth2_info: Option<OAuth2Info>,
     #[serde(rename = "GoogleCloudStorageOAuth2Info")]
     pub google_cloud_storage_oauth2_info: Option<OAuth2Info>,
+    pub google_cloud_storage_user_info: Option<OAuthUserInfo>,
+    pub google_cloud_storage_bucket: String,
+    pub google_cloud_storage_domain: String,
+    pub google_cloud_storage_object_prefix: String,
+    pub google_cloud_storage_remove_extension_image: bool,
+    pub google_cloud_storage_remove_extension_video: bool,
+    pub google_cloud_storage_remove_extension_text: bool,
+    #[serde(rename = "GoogleCloudStorageSetPublicACL")]
+    pub google_cloud_storage_set_public_acl: bool,
     #[serde(rename = "BitlyOAuth2Info")]
     pub bitly_oauth2_info: Option<OAuth2Info>,
     pub bitly_domain: String,
@@ -401,9 +431,23 @@ impl Default for UploadersConfig {
             dropbox_use_direct_link: false,
             onedrive_v2_oauth2_info: None,
             google_drive_oauth2_info: None,
+            google_drive_user_info: None,
+            google_drive_is_public: true,
+            google_drive_direct_link: false,
+            google_drive_use_folder: false,
+            google_drive_folder_id: String::new(),
+            google_drive_selected_drive: GoogleDriveSharedDrive::default(),
             box_oauth2_info: None,
             youtube_oauth2_info: None,
             google_cloud_storage_oauth2_info: None,
+            google_cloud_storage_user_info: None,
+            google_cloud_storage_bucket: String::new(),
+            google_cloud_storage_domain: String::new(),
+            google_cloud_storage_object_prefix: "ShareX/%y/%mo".into(),
+            google_cloud_storage_remove_extension_image: false,
+            google_cloud_storage_remove_extension_video: false,
+            google_cloud_storage_remove_extension_text: false,
+            google_cloud_storage_set_public_acl: true,
             bitly_oauth2_info: None,
             bitly_domain: String::new(),
             firebase_web_api_key: String::new(),

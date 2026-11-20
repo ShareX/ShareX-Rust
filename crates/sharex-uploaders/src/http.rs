@@ -81,6 +81,34 @@ pub enum Body {
     /// A file or data streamed with progress.
     Stream { data: Arc<[u8]>, content_type: Option<String> },
     Multipart(Multipart),
+    /// A `multipart/related` body with a JSON metadata part followed by a file part.
+    MultipartRelated {
+        boundary: String,
+        metadata_json: String,
+        data: Arc<[u8]>,
+        file_content_type: String,
+    },
+}
+
+impl Body {
+    /// Builds a `multipart/related` body (`CreateRelatedMultipartContent`) for JSON metadata + file bytes.
+    pub fn multipart_related(metadata_json: impl Into<String>, file_name: &str, data: Arc<[u8]>) -> Self {
+        Self::MultipartRelated {
+            boundary: format!("--------------------{:x}", fastrand::u64(..)),
+            metadata_json: metadata_json.into(),
+            data,
+            file_content_type: mime_type(file_name),
+        }
+    }
+}
+
+fn multipart_related_parts(boundary: &str, metadata_json: &str, file_content_type: &str) -> (Vec<u8>, Vec<u8>) {
+    let ct = if file_content_type.is_empty() { "application/octet-stream" } else { file_content_type };
+    let head = format!(
+        "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata_json}\r\n--{boundary}\r\nContent-Type: {ct}\r\n\r\n"
+    );
+    let tail = format!("\r\n--{boundary}--\r\n");
+    (head.into_bytes(), tail.into_bytes())
 }
 
 /// A `multipart/form-data` body: text fields and at most one file.
@@ -751,6 +779,15 @@ fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)],
             let reader = Cursor::new(head).chain(Cursor::new(data)).chain(Cursor::new(tail));
             request.send(make(Box::new(reader), h + d + t, (h, h + d)))
         }
+        Body::MultipartRelated { boundary, metadata_json, data, file_content_type } => {
+            let (head, tail) = multipart_related_parts(&boundary, &metadata_json, &file_content_type);
+            let (h, d, t) = (head.len() as u64, data.len() as u64, tail.len() as u64);
+            request = request
+                .set("Content-Type", &format!("multipart/related; boundary={boundary}"))
+                .set("Content-Length", &(h + d + t).to_string());
+            let reader = Cursor::new(head).chain(Cursor::new(data)).chain(Cursor::new(tail));
+            request.send(make(Box::new(reader), h + d + t, (h, h + d)))
+        }
     };
     let response = match result {
         Ok(r) => r,
@@ -887,6 +924,16 @@ mod tests {
         assert!(head.contains("name=\"a\"\r\n\r\n1\r\n"));
         assert!(head.contains("name=\"files[]\"; filename=\"x \\\"y\\\".png\"\r\nContent-Type: image/png\r\n\r\n"));
         assert_eq!(String::from_utf8(tail).unwrap(), format!("\r\n--{}--\r\n", form.boundary));
+    }
+
+    #[test]
+    fn multipart_related_layout() {
+        let (head, tail) = multipart_related_parts("b123", r#"{"name":"shot.png"}"#, "image/png");
+        assert_eq!(
+            String::from_utf8(head).unwrap(),
+            "--b123\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{\"name\":\"shot.png\"}\r\n--b123\r\nContent-Type: image/png\r\n\r\n"
+        );
+        assert_eq!(String::from_utf8(tail).unwrap(), "\r\n--b123--\r\n");
     }
 
     #[test]

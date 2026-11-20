@@ -9,7 +9,9 @@ pub mod config;
 pub mod crypto;
 pub mod custom;
 pub mod dropbox;
+pub mod gcs;
 pub mod gist;
+pub mod google_drive;
 pub mod http;
 pub mod imgur;
 pub mod instances;
@@ -165,6 +167,8 @@ pub fn upload_file_to(job: &Job, config: &UploadersConfig, destination: &str, da
         "AzureStorage" => azure::upload(job, config, data, file_name),
         "BackblazeB2" => b2::upload(job, config, data, file_name),
         "Dropbox" => dropbox::upload(job, config, data, file_name),
+        "GoogleDrive" => google_drive::upload(job, config, data, file_name),
+        "GoogleCloudStorage" => gcs::upload(job, config, data, file_name),
         "OwnCloud" => services::owncloud(job, config, data, file_name),
         "Seafile" => services::seafile(job, config, data, file_name),
         "Immich" => services::immich(job, config, data, file_name),

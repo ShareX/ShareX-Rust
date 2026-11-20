@@ -349,6 +349,12 @@ pub fn apply_instance_to_config(base: &UploadersConfig, instance: &DestinationIn
             if merged.dropbox_oauth2_info.is_none() || !merged.dropbox_oauth2_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
                 merged.dropbox_oauth2_info = base.dropbox_oauth2_info.clone();
             }
+            if merged.google_drive_oauth2_info.is_none() || !merged.google_drive_oauth2_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
+                merged.google_drive_oauth2_info = base.google_drive_oauth2_info.clone();
+            }
+            if merged.google_cloud_storage_oauth2_info.is_none() || !merged.google_cloud_storage_oauth2_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
+                merged.google_cloud_storage_oauth2_info = base.google_cloud_storage_oauth2_info.clone();
+            }
             cfg = merged;
         }
     }
@@ -413,6 +419,22 @@ pub fn snapshot_settings_from_config(uploader: &str, config: &UploadersConfig) -
             "DropboxUploadPath": config.dropbox_upload_path,
             "DropboxAutoCreateShareableLink": config.dropbox_auto_create_shareable_link,
             "DropboxUseDirectLink": config.dropbox_use_direct_link,
+        }),
+        "GoogleDrive" => serde_json::json!({
+            "GoogleDriveIsPublic": config.google_drive_is_public,
+            "GoogleDriveDirectLink": config.google_drive_direct_link,
+            "GoogleDriveUseFolder": config.google_drive_use_folder,
+            "GoogleDriveFolderID": config.google_drive_folder_id,
+            "GoogleDriveSelectedDrive": config.google_drive_selected_drive,
+        }),
+        "GoogleCloudStorage" => serde_json::json!({
+            "GoogleCloudStorageBucket": config.google_cloud_storage_bucket,
+            "GoogleCloudStorageDomain": config.google_cloud_storage_domain,
+            "GoogleCloudStorageObjectPrefix": config.google_cloud_storage_object_prefix,
+            "GoogleCloudStorageRemoveExtensionImage": config.google_cloud_storage_remove_extension_image,
+            "GoogleCloudStorageRemoveExtensionVideo": config.google_cloud_storage_remove_extension_video,
+            "GoogleCloudStorageRemoveExtensionText": config.google_cloud_storage_remove_extension_text,
+            "GoogleCloudStorageSetPublicACL": config.google_cloud_storage_set_public_acl,
         }),
         "Imgur" => serde_json::json!({
             "ImgurAccountType": config.imgur_account_type,
@@ -582,6 +604,8 @@ pub fn migrate_from_legacy(
         "Hastebin",
         "Gist",
         "Dropbox",
+        "GoogleDrive",
+        "GoogleCloudStorage",
         "AmazonS3",
         "BackblazeB2",
         "AzureStorage",
@@ -593,6 +617,8 @@ pub fn migrate_from_legacy(
     ] {
         let has_config = match uploader_id {
             "Imgur" | "Dropbox" => true,
+            "GoogleDrive" => uploaders.google_drive_oauth2_info.is_some(),
+            "GoogleCloudStorage" => uploaders.google_cloud_storage_oauth2_info.is_some() || !uploaders.google_cloud_storage_bucket.is_empty(),
             "AmazonS3" => uploaders.amazon_s3_settings.bucket.as_deref().is_some_and(|b| !b.is_empty()),
             "BackblazeB2" => !uploaders.b2_application_key_id.is_empty(),
             "AzureStorage" => !uploaders.azure_storage_account_name.is_empty(),
