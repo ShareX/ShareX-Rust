@@ -36,6 +36,8 @@ compare:
 cargo build -p parity --release
 target/release/parity compare reference.png port.png out/ [--threshold N] [--crop-border] [--fail]
 target/release/parity align reference.png port.png X Y W H [--range N]
+target/release/parity batch reference/ port/ out/ [--align-rows] [--crop-border]    # many screens, out/report.md
+target/release/parity publish out/ --pr N [--dry-run]                                # one sticky comment on a PR
 ```
 
 `compare` writes `side-by-side.png`, `diff.png` (the reference dimmed, differing pixels in magenta) and `overlay.png`
@@ -45,8 +47,11 @@ colour channel differs by more). `--fail` exits 1 when anything differs, and `--
 more than P percent of the pixels do, so it can gate a script. `--crop-border` first cuts a black Windows window border
 of up to 3 pixels from each image and prints how much it cut. `align` tries shifts up to `--range` pixels (default 4)
 and finds layout shifts (a whole toolbar 1px off), `compare` the remaining rendering differences. More in
-[benchmarking/README.md](../../benchmarking/README.md). A feature is checked when the remaining differences are only
-antialiasing of identical shapes.
+[benchmarking/README.md](../../benchmarking/README.md). `batch` compares two folders of
+screenshots by file name and writes composites, zoomed crops and `report.md`; `--align-rows` stops a few pixels of
+vertical shift from marking the rest of the window as changed. `publish` posts that report to a pull request from your
+own machine (no CI minutes). A feature is checked when the remaining differences are only antialiasing of identical
+shapes.
 
 ## Porting rules
 

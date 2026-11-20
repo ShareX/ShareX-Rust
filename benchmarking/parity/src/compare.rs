@@ -1,3 +1,4 @@
+use crate::rows::{align_rows, RowBlock};
 use image::{Rgba, RgbaImage};
 
 /// A rectangle in pixels: `x..x + width`, `y..y + height`.
@@ -20,11 +21,15 @@ pub struct CompareOptions {
     /// The differing pixels are grouped on a grid of cells this many pixels wide; occupied cells that touch (diagonals
     /// too) form one region. So pixels in the same or neighbouring cells merge, up to `2 * merge_distance - 1` apart.
     pub merge_distance: u32,
+    /// Align rows first (see [`crate::rows`]), so content that only moved up or down is compared with itself. Needs
+    /// the two images (after any border crop) to be the same width; otherwise it is skipped. When it runs, the boxes
+    /// are in the port's coordinates, because the port's rows are the ones every row is compared at.
+    pub align_rows: bool,
 }
 
 impl Default for CompareOptions {
     fn default() -> Self {
-        Self { threshold: 8, crop_border: false, merge_distance: 8 }
+        Self { threshold: 8, crop_border: false, merge_distance: 8, align_rows: false }
     }
 }
 
@@ -41,8 +46,14 @@ pub struct Report {
     pub differing: u64,
     /// The box around every differing pixel, in the reference's original coordinates.
     pub bounds: Option<Rect>,
-    /// The differing areas, largest first, in the reference's original coordinates.
+    /// The differing areas, largest first, in the reference's original coordinates (the port's with `aligned`).
     pub regions: Vec<Region>,
+    /// Rows were aligned, so the boxes are in the port's coordinates.
+    pub aligned: bool,
+    /// With `aligned`: runs of rows that match but moved (port coordinates), and how many reference rows the port
+    /// does not have at all.
+    pub shifted: Vec<RowBlock>,
+    pub removed_rows: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,7 +64,7 @@ pub struct Region {
 
 impl Report {
     pub fn identical(&self) -> bool {
-        self.differing == 0 && self.size_differs.is_none()
+        self.differing == 0 && self.size_differs.is_none() && self.removed_rows == 0
     }
 
     /// The share of compared pixels that differ, in percent.
@@ -75,6 +86,12 @@ pub struct Comparison {
     pub diff: RgbaImage,
     /// A and B blended 50/50: an offset shows as doubled edges.
     pub overlay: RgbaImage,
+    /// The two images as compared (after any border crop, before row alignment).
+    pub reference: RgbaImage,
+    pub port: RgbaImage,
+    /// With row alignment: the reference rearranged onto the port's rows, grey where the port has inserted rows. Crop
+    /// it and the port at the same box to see the same content side by side.
+    pub aligned_reference: Option<RgbaImage>,
 }
 
 const GAP: u32 = 4;
@@ -85,17 +102,35 @@ pub fn compare(a: &RgbaImage, b: &RgbaImage, options: &CompareOptions) -> Compar
     let ((a, crop_reference), (b, crop_port)) =
         if options.crop_border { (crop_with_offset(a), crop_with_offset(b)) } else { ((a.clone(), (0, 0)), (b.clone(), (0, 0))) };
     let size_differs = (a.dimensions() != b.dimensions()).then(|| (a.dimensions(), b.dimensions()));
-    let (w, h) = (a.width().min(b.width()), a.height().min(b.height()));
+    // With alignment, each port row is compared with the reference row it matches; inserted rows have none.
+    let alignment = (options.align_rows && a.width() == b.width()).then(|| align_rows(&a, &b));
+    let (w, h) = match &alignment {
+        Some(_) => (b.width(), b.height()),
+        None => (a.width().min(b.width()), a.height().min(b.height())),
+    };
+    let reference_row = |y: u32| -> Option<u32> {
+        match &alignment {
+            Some(al) => al.source[y as usize],
+            None => Some(y),
+        }
+    };
 
     let mut diff = RgbaImage::new(w, h);
     let mut overlay = RgbaImage::new(w, h);
+    let mut aligned_reference = alignment.as_ref().map(|_| RgbaImage::from_pixel(w, h, Rgba([128, 128, 128, 255])));
     let mut mask = vec![false; (w as usize) * (h as usize)];
     let mut differing = 0u64;
     for y in 0..h {
+        let ay = reference_row(y);
         for x in 0..w {
-            let (pa, pb) = (a.get_pixel(x, y), b.get_pixel(x, y));
+            let pb = b.get_pixel(x, y);
+            // An inserted row has no reference: show the port there, and count all of it as differing.
+            let pa = ay.map_or(pb, |ay| a.get_pixel(x, ay));
+            if let (Some(out), Some(_)) = (aligned_reference.as_mut(), ay) {
+                out.put_pixel(x, y, *pa);
+            }
             let delta = (0..3).map(|i| pa[i].abs_diff(pb[i])).max().unwrap_or(0);
-            if delta > options.threshold {
+            if ay.is_none() || delta > options.threshold {
                 differing += 1;
                 mask[(y * w + x) as usize] = true;
                 diff.put_pixel(x, y, MAGENTA);
@@ -108,17 +143,44 @@ pub fn compare(a: &RgbaImage, b: &RgbaImage, options: &CompareOptions) -> Compar
     }
 
     let mut regions = regions(&mask, w, h, options.merge_distance);
-    // Boxes are reported in the reference's own coordinates, so they can be fed to `align` or looked up in the file.
+    let (mut shifted, mut removed_rows) = (Vec::new(), 0);
+    if let Some(al) = &alignment {
+        // Removed content leaves no differing pixel behind: mark where it was with a thin band across the width.
+        for &(y, rows) in &al.removed {
+            let top = y.saturating_sub(1).min(h.saturating_sub(1));
+            regions.push(Region { rect: Rect { x: 0, y: top, width: w, height: 2.min(h - top) }, pixels: rows as u64 * w as u64 });
+        }
+        regions.sort_by_key(|r| std::cmp::Reverse(r.pixels));
+        shifted = al.shifted(4);
+        removed_rows = al.removed_rows();
+    }
+    // Boxes are reported in the original coordinates of the image they were measured in, so they can be fed to
+    // `align` or looked up in the file.
+    let offset = if alignment.is_some() { crop_port } else { crop_reference };
     for r in &mut regions {
-        r.rect.x += crop_reference.0;
-        r.rect.y += crop_reference.1;
+        r.rect.x += offset.0;
+        r.rect.y += offset.1;
     }
     let bounds = regions.iter().map(|r| r.rect).reduce(union);
     Comparison {
-        report: Report { size_differs, crop_reference, crop_port, compared: w as u64 * h as u64, differing, bounds, regions },
+        report: Report {
+            size_differs,
+            crop_reference,
+            crop_port,
+            compared: w as u64 * h as u64,
+            differing,
+            bounds,
+            regions,
+            aligned: alignment.is_some(),
+            shifted,
+            removed_rows,
+        },
         side_by_side: side_by_side(&a, &b),
         diff,
         overlay,
+        reference: a,
+        port: b,
+        aligned_reference,
     }
 }
 
@@ -405,5 +467,49 @@ mod tests {
             c.put_pixel(x, 10, Rgba([255, 255, 255, 255]));
         }
         assert_eq!(compare(&a, &c, &opts()).report.regions.len(), 2);
+    }
+
+    /// A 30-wide white image with one distinct dark mark per row, so every row is unique.
+    fn marked(rows: &[u32]) -> RgbaImage {
+        let mut im = solid(30, rows.len() as u32, [255, 255, 255, 255]);
+        for (y, &p) in rows.iter().enumerate() {
+            im.put_pixel(p % 30, y as u32, Rgba([0, 0, 0, 255]));
+            im.put_pixel((p / 30) % 30, y as u32, Rgba([0, 0, 160, 255]));
+        }
+        im
+    }
+
+    #[test]
+    fn aligned_rows_count_only_the_inserted_content() {
+        let a: Vec<u32> = (1..40).collect();
+        let mut b = a.clone();
+        b.splice(8..8, [300, 301]);
+        let (ra, rb) = (marked(&a), marked(&b));
+        let plain = compare(&ra, &rb, &opts()).report;
+        let aligned = compare(&ra, &rb, &CompareOptions { align_rows: true, ..opts() }).report;
+        assert!(plain.differing > 60);
+        assert!(aligned.aligned);
+        assert_eq!(aligned.differing, 2 * 30);
+        assert_eq!(aligned.regions[0].rect, Rect { x: 0, y: 8, width: 30, height: 2 });
+        assert_eq!(aligned.shifted.len(), 1);
+        assert_eq!(aligned.shifted[0].dy, 2);
+    }
+
+    #[test]
+    fn aligned_removed_rows_are_not_identical() {
+        let a: Vec<u32> = (1..40).collect();
+        let mut b = a.clone();
+        b.drain(10..13);
+        let r = compare(&marked(&a), &marked(&b), &CompareOptions { align_rows: true, ..opts() }).report;
+        assert_eq!(r.differing, 0);
+        assert_eq!(r.removed_rows, 3);
+        assert!(!r.identical());
+        assert_eq!(r.regions.len(), 1);
+    }
+
+    #[test]
+    fn alignment_is_skipped_when_widths_differ() {
+        let r = compare(&solid(10, 10, [0, 0, 0, 255]), &solid(12, 10, [0, 0, 0, 255]), &CompareOptions { align_rows: true, ..opts() }).report;
+        assert!(!r.aligned);
     }
 }
