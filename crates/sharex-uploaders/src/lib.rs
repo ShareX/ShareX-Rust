@@ -5,9 +5,11 @@
 
 pub mod b2;
 pub mod config;
+pub mod crypto;
 pub mod custom;
 pub mod http;
 pub mod result;
+pub mod s3;
 pub mod services;
 pub mod url;
 
@@ -147,6 +149,8 @@ fn not_available(name: &str) -> UploadResult {
 /// Uploads with a file uploader (`FileDestination`).
 pub fn upload_file_to(job: &Job, config: &UploadersConfig, destination: &str, data: Arc<[u8]>, file_name: &str, interaction: &Arc<dyn Interaction>) -> UploadResult {
     match destination {
+        "AmazonS3" => s3::upload(job, config, data, file_name),
+        "Lambda" => s3::lambda_upload(job, config, data, file_name),
         "BackblazeB2" => b2::upload(job, config, data, file_name),
         "OwnCloud" => services::owncloud(job, config, data, file_name),
         "Seafile" => services::seafile(job, config, data, file_name),

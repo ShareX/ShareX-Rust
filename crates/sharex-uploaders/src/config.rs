@@ -15,6 +15,76 @@ named_enum! {
     pub enum ImgurThumbnailType { Small_Square, Big_Square, Small_Thumbnail, Medium_Thumbnail, Large_Thumbnail, Huge_Thumbnail }
 }
 
+named_enum! {
+    pub enum AmazonS3StorageClass { STANDARD, STANDARD_IA, ONEZONE_IA, INTELLIGENT_TIERING }
+}
+
+/// `AmazonS3Settings`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct AmazonS3Settings {
+    #[serde(rename = "AccessKeyID")]
+    pub access_key_id: Option<String>,
+    pub secret_access_key: Option<String>,
+    pub endpoint: Option<String>,
+    pub region: Option<String>,
+    pub use_path_style: bool,
+    pub bucket: Option<String>,
+    pub object_prefix: Option<String>,
+    #[serde(rename = "UseCustomCNAME")]
+    pub use_custom_cname: bool,
+    pub custom_domain: Option<String>,
+    pub storage_class: AmazonS3StorageClass,
+    #[serde(rename = "SetPublicACL")]
+    pub set_public_acl: bool,
+    pub signed_payload: bool,
+    pub use_multipart_upload: bool,
+    pub multipart_concurrency: i32,
+    pub remove_extension_image: bool,
+    pub remove_extension_video: bool,
+    pub remove_extension_text: bool,
+}
+
+impl Default for AmazonS3Settings {
+    fn default() -> Self {
+        Self {
+            access_key_id: None,
+            secret_access_key: None,
+            endpoint: None,
+            region: None,
+            use_path_style: false,
+            bucket: None,
+            object_prefix: Some("ShareX/%y/%mo".into()),
+            use_custom_cname: false,
+            custom_domain: None,
+            storage_class: AmazonS3StorageClass::STANDARD,
+            set_public_acl: true,
+            signed_payload: false,
+            use_multipart_upload: false,
+            multipart_concurrency: 4,
+            remove_extension_image: false,
+            remove_extension_video: false,
+            remove_extension_text: false,
+        }
+    }
+}
+
+/// `LambdaSettings`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct LambdaSettings {
+    #[serde(rename = "UserAPIKey")]
+    pub user_api_key: String,
+    #[serde(rename = "UploadURL")]
+    pub upload_url: String,
+}
+
+impl Default for LambdaSettings {
+    fn default() -> Self {
+        Self { user_api_key: String::new(), upload_url: "https://lbda.net/".into() }
+    }
+}
+
 /// A Pomf-compatible host (`PomfUploader`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
@@ -110,6 +180,11 @@ pub struct UploadersConfig {
 
     // Pushbullet
     pub pushbullet_settings: PushbulletSettings,
+
+    // Amazon S3 & Lambda
+    #[serde(rename = "AmazonS3Settings")]
+    pub amazon_s3_settings: AmazonS3Settings,
+    pub lambda_settings: LambdaSettings,
 
     // ownCloud / Nextcloud
     pub own_cloud_host: String,
@@ -211,6 +286,8 @@ impl Default for UploadersConfig {
             localhost_selected_files: 0,
             pomf_uploader: PomfUploader::default(),
             pushbullet_settings: PushbulletSettings::default(),
+            amazon_s3_settings: AmazonS3Settings::default(),
+            lambda_settings: LambdaSettings::default(),
             own_cloud_host: String::new(),
             own_cloud_username: String::new(),
             own_cloud_password: String::new(),
