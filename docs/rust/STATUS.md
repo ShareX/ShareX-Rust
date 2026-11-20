@@ -12,7 +12,7 @@ touched. States: `not started`, `in progress`, `working`, `checked` (compared ag
 | Global hotkeys on Linux (GlobalShortcuts portal, trigger client) | Jaex | not started | `sharex-ipc` and the trigger binary | 2026-11-20 |
 | Windows | Michael | builds; main window, Image Editor and Region Capture checked at 100% scaling | multi-monitor and mixed DPI | 2026-11-20 |
 | macOS | Michael | builds in CI | first run on a Mac | 2026-11-20 |
-| Uploaders and destination instances (R008) | Michael | uploads, Custom uploader settings, proxy, uploader filters, URL sharing services, ownCloud/Seafile/Immich in place | OAuth foundation (`#57`), S3/B2/Azure/FTP uploaders, R008 instances and routes | 2026-11-20 |
+| Uploaders and destination instances (R008) | Michael | uploads, Custom uploader settings, proxy, uploader filters, URL sharing services, ownCloud/Seafile/Immich, Backblaze B2 in place | OAuth foundation (`#57`), S3/Azure/FTP uploaders, R008 instances and routes | 2026-11-20 |
 | Main window, settings windows | CubityFirst | like-for-like in progress | compare against the C# app | 2026-11-20 |
 | Image Editor | CubityFirst | checked on Windows at 100% | Linux and macOS | 2026-11-20 |
 | CI | Michael | `rust.yml` is the gate; the C# workflows run by hand only | branch protection on `rust` | 2026-11-20 |

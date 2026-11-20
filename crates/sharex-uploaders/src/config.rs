@@ -152,6 +152,14 @@ pub struct UploadersConfig {
     pub immich_auto_create_shareable_link: bool,
     pub immich_show_metadata: bool,
 
+    // Backblaze B2
+    pub b2_application_key_id: String,
+    pub b2_application_key: String,
+    pub b2_bucket_name: String,
+    pub b2_upload_path: String,
+    pub b2_use_custom_url: bool,
+    pub b2_custom_url: String,
+
     // URL shorteners
     #[serde(rename = "YourlsAPIURL")]
     pub yourls_api_url: String,
@@ -230,6 +238,12 @@ impl Default for UploadersConfig {
             immich_api_key: String::new(),
             immich_auto_create_shareable_link: true,
             immich_show_metadata: false,
+            b2_application_key_id: String::new(),
+            b2_application_key: String::new(),
+            b2_bucket_name: String::new(),
+            b2_upload_path: "ShareX/%y/%mo".into(),
+            b2_use_custom_url: false,
+            b2_custom_url: "https://example.com".into(),
             yourls_api_url: "http://yoursite.com/yourls-api.php".into(),
             yourls_signature: String::new(),
             yourls_username: String::new(),

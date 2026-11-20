@@ -3,6 +3,7 @@
 //!
 //! Uploads block; run them on a background thread. Progress and cancellation go through [`Job`].
 
+pub mod b2;
 pub mod config;
 pub mod custom;
 pub mod http;
@@ -146,6 +147,7 @@ fn not_available(name: &str) -> UploadResult {
 /// Uploads with a file uploader (`FileDestination`).
 pub fn upload_file_to(job: &Job, config: &UploadersConfig, destination: &str, data: Arc<[u8]>, file_name: &str, interaction: &Arc<dyn Interaction>) -> UploadResult {
     match destination {
+        "BackblazeB2" => b2::upload(job, config, data, file_name),
         "OwnCloud" => services::owncloud(job, config, data, file_name),
         "Seafile" => services::seafile(job, config, data, file_name),
         "Immich" => services::immich(job, config, data, file_name),
