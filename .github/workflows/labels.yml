@@ -3,8 +3,9 @@ name: Labels
 # Pull requests are labelled from the files they change (labeler.yml). Issues that carry `sharex --diagnose` output
 # are labelled with the compositor, session, distribution and sandbox it reports.
 on:
+  # Not on every push to a pull request: each run is a billed minute, and the labels rarely change after opening.
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, reopened]
   issues:
     types: [opened, edited]
 
