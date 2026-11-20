@@ -225,7 +225,6 @@ impl Default for GoogleDriveSharedDrive {
     }
 }
 
-<<<<<<< HEAD
 named_enum! {
     pub enum PastebinPrivacy { Public, Unlisted, Private }
 }
@@ -396,6 +395,7 @@ named_enum! {
 named_enum! {
     pub enum YouTubeVideoPrivacy { Public, Unlisted, Private }
 }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct UploadersConfig {
