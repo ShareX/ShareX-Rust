@@ -15,6 +15,7 @@ pub mod oauth;
 pub mod result;
 pub mod s3;
 pub mod services;
+pub mod shorteners;
 pub mod sys;
 pub mod url;
 

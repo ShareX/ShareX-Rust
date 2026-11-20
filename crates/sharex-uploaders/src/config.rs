@@ -252,6 +252,13 @@ pub struct UploadersConfig {
     pub google_cloud_storage_oauth2_info: Option<OAuth2Info>,
     #[serde(rename = "BitlyOAuth2Info")]
     pub bitly_oauth2_info: Option<OAuth2Info>,
+    pub bitly_domain: String,
+
+    // Firebase Dynamic Links
+    #[serde(rename = "FirebaseWebAPIKey")]
+    pub firebase_web_api_key: String,
+    pub firebase_dynamic_link_domain: String,
+    pub firebase_is_short: bool,
 
     // Hastebin
     pub hastebin_custom_domain: String,
@@ -392,6 +399,10 @@ impl Default for UploadersConfig {
             youtube_oauth2_info: None,
             google_cloud_storage_oauth2_info: None,
             bitly_oauth2_info: None,
+            bitly_domain: String::new(),
+            firebase_web_api_key: String::new(),
+            firebase_dynamic_link_domain: String::new(),
+            firebase_is_short: false,
             hastebin_custom_domain: "https://hastebin.com".into(),
             hastebin_syntax_highlighting: "hs".into(),
             hastebin_use_file_extension: true,
