@@ -11,6 +11,11 @@ use std::time::Duration;
 
 /// Runs `job` with `task` (resolved against the defaults), or with the default task settings.
 pub fn execute_job(job: HotkeyType, task: Option<TaskSettings>, cx: &mut App) {
+    execute_job_with_file(job, task, None, cx);
+}
+
+/// Runs `job` with `task` and an optional existing file path from the command line (`TaskHelpers.ExecuteJob`).
+pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_path: Option<std::path::PathBuf>, cx: &mut App) {
     let task = match task {
         Some(t) => AppState::get(cx).resolve(&t),
         None => {
@@ -27,9 +32,15 @@ pub fn execute_job(job: HotkeyType, task: Option<TaskSettings>, cx: &mut App) {
         HotkeyType::RectangleRegion => capture(CaptureKind::Region, task, cx),
         HotkeyType::CustomRegion => capture(CaptureKind::CustomRegion, task, cx),
         HotkeyType::LastRegion => capture(CaptureKind::LastRegion, task, cx),
-        HotkeyType::ImageEditor => open_image_editor(cx),
+        HotkeyType::ImageEditor => match file_path {
+            Some(ref path) => annotate_image_from_file_with_options(path, task.image_editor_options(), cx),
+            None => open_image_editor(cx),
+        },
         HotkeyType::OpenHistory => crate::history::open_history(cx),
-        HotkeyType::FileUpload => crate::upload_jobs::upload_file_dialog(task, cx),
+        HotkeyType::FileUpload => match file_path {
+            Some(path) => crate::upload_jobs::upload_file(path, task, cx),
+            None => crate::upload_jobs::upload_file_dialog(task, cx),
+        },
         HotkeyType::FolderUpload => crate::upload_jobs::upload_folder_dialog(task, cx),
         HotkeyType::ClipboardUpload => crate::upload_jobs::clipboard_upload(task, cx),
         HotkeyType::ClipboardUploadWithContentViewer => crate::upload_dialogs::show_clipboard_upload(task, cx),
@@ -198,9 +209,13 @@ pub fn open_image_editor(cx: &mut App) {
 
 /// `TaskHelpers.AnnotateImageFromFile`: opens an image file in the editor.
 pub fn annotate_image_from_file(path: &std::path::Path, cx: &mut App) {
+    let options = AppState::get(cx).config.default_task_settings.image_editor_options();
+    annotate_image_from_file_with_options(path, options, cx);
+}
+
+fn annotate_image_from_file_with_options(path: &std::path::Path, options: sharex_annotate::EditorOptions, cx: &mut App) {
     match sharex_imaging::load_image(path) {
         Ok(image) => {
-            let options = AppState::get(cx).config.default_task_settings.image_editor_options();
             let config = sharex_editor::EditorConfig::default();
             if let Err(e) = sharex_editor::open_editor_window(image, Some(path.to_path_buf()), options, config, cx) {
                 log::error!("{e:#}");
