@@ -214,7 +214,7 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 | TS-07 | Effects page | Not started | Not started | Not started | M | image effects (Image Editor table) | [#43](https://github.com/ShareX/ShareX-Rust/issues/43) |  |  |
 | TS-08 | Screen recorder page | Not started | Not started | Not started | M | screen recording (Capture table) | [#44](https://github.com/ShareX/ShareX-Rust/issues/44) |  |  |
 | TS-09 | OCR page | Not started | Not started | Not started | S | TL-24 | [#45](https://github.com/ShareX/ShareX-Rust/issues/45) |  |  |
-| TS-10 | Uploader filters page | Not started | Not started | Not started | S | UP-23 | [#46](https://github.com/ShareX/ShareX-Rust/issues/46) |  |  |
+| TS-10 | Uploader filters page | Not checked | Not checked | Not checked | S | UP-23 | [#46](https://github.com/ShareX/ShareX-Rust/issues/46) | Presentation/TaskSettings | Uploader filters settings page (`uploader_filters_page` in `task_settings.rs` with filter list, sorted `Uploader` combo, `Extensions` input, and Add/Update/Remove actions) implemented and unit tested; not compared on screen yet |
 | TS-11 | Tools page | Not started | Not started | Not started | S |  | [#47](https://github.com/ShareX/ShareX-Rust/issues/47) |  |  |
 | TS-12 | Image editor page | Not started | Not started | Not started | S |  | [#48](https://github.com/ShareX/ShareX-Rust/issues/48) |  |  |
 | TS-13 | Mouse highlighter page | Not started | Not started | Not started | S | TL-15 | [#49](https://github.com/ShareX/ShareX-Rust/issues/49) |  |  |
