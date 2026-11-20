@@ -60,6 +60,30 @@ impl Default for KuttSettings {
     }
 }
 
+/// `PushbulletDevice`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct PushbulletDevice {
+    pub key: Option<String>,
+    pub name: Option<String>,
+}
+
+/// `PushbulletSettings`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct PushbulletSettings {
+    #[serde(rename = "UserAPIKey")]
+    pub user_api_key: String,
+    pub device_list: Vec<PushbulletDevice>,
+    pub selected_device: i32,
+}
+
+impl PushbulletSettings {
+    pub fn current_device(&self) -> Option<&PushbulletDevice> {
+        usize::try_from(self.selected_device).ok().and_then(|i| self.device_list.get(i))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct UploadersConfig {
@@ -83,6 +107,9 @@ pub struct UploadersConfig {
 
     // Pomf
     pub pomf_uploader: PomfUploader,
+
+    // Pushbullet
+    pub pushbullet_settings: PushbulletSettings,
 
     // URL shorteners
     #[serde(rename = "YourlsAPIURL")]
@@ -134,6 +161,7 @@ impl Default for UploadersConfig {
             localhost_selected_text: 0,
             localhost_selected_files: 0,
             pomf_uploader: PomfUploader::default(),
+            pushbullet_settings: PushbulletSettings::default(),
             yourls_api_url: "http://yoursite.com/yourls-api.php".into(),
             yourls_signature: String::new(),
             yourls_username: String::new(),

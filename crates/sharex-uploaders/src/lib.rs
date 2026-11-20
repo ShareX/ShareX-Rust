@@ -15,7 +15,7 @@ pub use custom::{CustomUploaderDestinationType, CustomUploaderItem, Interaction,
 pub use http::{Job, Progress, ProxySettings};
 pub use result::UploadResult;
 
-use sharex_core::destinations::{FILE_DESTINATIONS, IMAGE_DESTINATIONS, TEXT_DESTINATIONS, URL_SHORTENERS};
+use sharex_core::destinations::{FILE_DESTINATIONS, IMAGE_DESTINATIONS, TEXT_DESTINATIONS, URL_SHARING_SERVICES, URL_SHORTENERS};
 use sharex_core::settings::UploaderFilter;
 use std::sync::Arc;
 
@@ -135,6 +135,10 @@ pub fn shortener_name(destinations: &Destinations) -> String {
     URL_SHORTENERS.describe(&destinations.url_shortener).into()
 }
 
+pub fn sharing_service_name(service: &str) -> String {
+    URL_SHARING_SERVICES.describe(service).into()
+}
+
 fn not_available(name: &str) -> UploadResult {
     UploadResult::error(format!("{name}: this uploader is not available in this version yet."))
 }
@@ -237,4 +241,16 @@ pub fn upload_with_filters(
 /// Shortens a URL with the task's URL shortener (`WorkerTask.ShortenURL`).
 pub fn shorten_url(job: &Job, config: &UploadersConfig, destinations: &Destinations, url: &str, interaction: &Arc<dyn Interaction>) -> UploadResult {
     services::shorten(job, config, &destinations.url_shortener, url, interaction)
+}
+
+/// Shares a URL with a `URLSharingServices` destination (`WorkerTask.ShareURL`).
+pub fn share_url(job: &Job, config: &UploadersConfig, service: &str, url: &str, interaction: &Arc<dyn Interaction>) -> UploadResult {
+    let mut result = services::share_url(job, config, service, url, interaction);
+    if !result.errors.is_empty() {
+        let title = sharex_l10n::tr(sharex_l10n::main::WorkerTask_ErrorTitle).replace("{0}", &sharing_service_name(service));
+        if !title.is_empty() && !result.errors.iter().any(|e| e.starts_with(&title)) {
+            result.errors.insert(0, title);
+        }
+    }
+    result
 }

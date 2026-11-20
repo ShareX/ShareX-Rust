@@ -220,6 +220,10 @@ pub fn process_text_upload(text: String, task: TaskSettings, cx: &mut App) {
         shorten_url(url.to_string(), task, cx);
         return;
     }
+    if is_url(url) && upload.clipboard_upload_share_url {
+        share_url(url.to_string(), task, cx);
+        return;
+    }
     if upload.clipboard_upload_auto_index_folder && text.len() <= 260 && Path::new(&text).is_dir() {
         log::warn!("indexing folders is not ported yet");
     }
@@ -351,6 +355,17 @@ pub fn shorten_url(url: String, task: TaskSettings, cx: &mut App) {
     let name = sharex_l10n::tr(sharex_l10n::main::UploadTask_CreateURLShortenerTask_Shorten_URL___0__).replace("{0}", &sharex_uploaders::shortener_name(&destinations));
     let id = add_task(name, None, DataKind::File, None, cx);
     crate::upload::start(id, Payload::ShortenUrl(url), SHORTEN_URL_JOB, task, None, TaskMetadata::default(), cx);
+}
+
+/// `WorkerTask.CreateShareURLTask`.
+pub fn share_url(url: String, task: TaskSettings, cx: &mut App) {
+    if url.is_empty() {
+        return;
+    }
+    let service = sharex_uploaders::sharing_service_name(&task.url_sharing_service_destination);
+    let name = sharex_l10n::tr(sharex_l10n::main::UploadTask_CreateShareURLTask_Share_URL___0__).replace("{0}", &service);
+    let id = add_task(name, None, DataKind::File, None, cx);
+    crate::upload::start(id, Payload::ShareUrl(url), TaskJob::ShareURL, task, None, TaskMetadata::default(), cx);
 }
 
 #[cfg(test)]
