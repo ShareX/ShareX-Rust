@@ -768,6 +768,8 @@ fn has_transparency(image: &RgbaImage) -> bool {
 /// JPEG, 24-bit PNG and 24-bit BMP output onto. Straight source-over in exact integer arithmetic: an
 /// opaque colour gives an opaque result, and an opaque source is kept as it is.
 fn flatten_background(source: &RgbaImage, color: Rgba<u8>) -> RgbaImage {
+    // Legacy builds the background with `new SKColor(r, g, b)`: it is always opaque, whatever alpha the window colour has.
+    let color = Rgba([color.0[0], color.0[1], color.0[2], 255]);
     let mut output = RgbaImage::new(source.width(), source.height());
     for (destination, source) in output.pixels_mut().zip(source.pixels()) {
         let source_alpha = u32::from(source.0[3]);
@@ -962,7 +964,7 @@ mod gif {
             GifQuality::Adaptive => adaptive::quantize(source),
             GifQuality::Bit4 => octree::quantize(source, 15, 4),
             GifQuality::Default | GifQuality::Bit8 => octree::quantize(source, 255, 4),
-            GifQuality::Grayscale => Ok(grayscale(source)),
+            GifQuality::Grayscale => grayscale(source),
         }
     }
 
@@ -1130,7 +1132,7 @@ mod gif {
     /// `SkiaGrayscaleQuantizer`: a 256-shade ramp, pixels mapped by rounded luminance. Alpha is
     /// ignored, exactly as the legacy override does, so transparent pixels take the luminance of
     /// their colour.
-    fn grayscale(source: &RgbaImage) -> IndexedGifImage {
+    fn grayscale(source: &RgbaImage) -> Result<IndexedGifImage> {
         let palette: Vec<Rgba<u8>> = (0..256)
             .map(|shade| Rgba([shade as u8, shade as u8, shade as u8, 255]))
             .collect();
@@ -1144,7 +1146,6 @@ mod gif {
             })
             .collect();
         IndexedGifImage::new(source.width(), source.height(), pixels, palette)
-            .expect("the grayscale quantizer builds a valid indexed image")
     }
 
     /// `AdaptiveGifQuantizer` and `GifPaletteMapper`: the adaptive palette with Sierra Lite dithering.
@@ -3177,5 +3178,13 @@ mod tests {
         let decoded = image::load_from_memory(&bytes).unwrap().to_rgba8();
         assert_eq!(decoded.get_pixel(0, 0), &Rgba([76, 76, 76, 255]));
         assert_eq!(decoded.get_pixel(1, 0), &Rgba([29, 29, 29, 255]));
+    }
+
+    #[test]
+    fn the_flatten_background_is_opaque_whatever_alpha_the_colour_has() {
+        // Legacy builds it with `new SKColor(r, g, b)`: a half transparent white must flatten like opaque white.
+        let source = RgbaImage::from_pixel(2, 2, Rgba([0, 0, 0, 0]));
+        let flattened = flatten_background(&source, Rgba([255, 255, 255, 128]));
+        assert!(flattened.pixels().all(|pixel| pixel == &Rgba([255, 255, 255, 255])));
     }
 }
