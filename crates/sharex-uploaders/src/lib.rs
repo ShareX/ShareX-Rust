@@ -8,6 +8,7 @@ pub mod b2;
 pub mod config;
 pub mod crypto;
 pub mod custom;
+pub mod gist;
 pub mod http;
 pub mod imgur;
 pub mod oauth;
@@ -190,6 +191,10 @@ pub fn upload_to_service(
             let text = String::from_utf8_lossy(&data).into_owned();
             services::hastebin(job, config, &text, file_name)
         }
+        UploaderService::Text("Gist") => {
+            let text = String::from_utf8_lossy(&data).into_owned();
+            gist::upload(job, config, &text, file_name)
+        }
         UploaderService::Text("CustomTextUploader") => {
             let text = String::from_utf8_lossy(&data).into_owned();
             services::custom(job, config, CustomUploaderDestinationType::TextUploader, config.custom_text_uploader_selected, Some(data), file_name, &text, interaction)
@@ -232,6 +237,7 @@ pub fn upload_with_filters(
                 let text = String::from_utf8_lossy(&data).into_owned();
                 match destinations.text.as_str() {
                     "Hastebin" => services::hastebin(job, config, &text, file_name),
+                    "Gist" => gist::upload(job, config, &text, file_name),
                     "CustomTextUploader" => {
                         services::custom(job, config, CustomUploaderDestinationType::TextUploader, config.custom_text_uploader_selected, Some(data), file_name, &text, interaction)
                     }
