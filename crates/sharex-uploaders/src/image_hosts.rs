@@ -25,6 +25,50 @@ pub const PHOTOBUCKET_ACCESS_TOKEN_URL: &str = "http://api.photobucket.com/login
 pub const PHOTOBUCKET_API_HOST: &str = "api.photobucket.com";
 pub const SHAREX_CALLBACK_URL: &str = "https://getsharex.com/callback/";
 
+fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + serde::Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn de_flex_i64<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match Option::<Value>::deserialize(deserializer)? {
+        None | Some(Value::Null) => Ok(0),
+        Some(Value::Number(n)) => Ok(n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)).unwrap_or(0)),
+        Some(Value::String(s)) => Ok(s.trim().parse::<i64>().unwrap_or(0)),
+        Some(Value::Bool(b)) => Ok(i64::from(b)),
+        Some(_) => Ok(0),
+    }
+}
+
+fn de_flex_i32<'de, D>(deserializer: D) -> Result<i32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(i32::try_from(de_flex_i64(deserializer)?).unwrap_or(0))
+}
+
+fn de_flex_bool<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match Option::<Value>::deserialize(deserializer)? {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(b),
+        Some(Value::Number(n)) => Ok(n.as_i64().is_some_and(|i| i != 0)),
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            Ok(t == "1" || t.eq_ignore_ascii_case("true"))
+        }
+        Some(_) => Ok(false),
+    }
+}
+
 // ---- Chevereto (`Chevereto.cs`, `CheveretoUploader.cs`) ----
 
 #[derive(Debug, Default, Deserialize)]
@@ -38,7 +82,9 @@ struct CheveretoResponse {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct CheveretoImage {
+    #[serde(deserialize_with = "de_null_default")]
     url: String,
+    #[serde(deserialize_with = "de_null_default")]
     url_viewer: String,
     image: Option<CheveretoMedia>,
     thumb: Option<CheveretoMedia>,
@@ -47,12 +93,14 @@ struct CheveretoImage {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct CheveretoMedia {
+    #[serde(deserialize_with = "de_null_default")]
     url: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct CheveretoError {
+    #[serde(deserialize_with = "de_null_default")]
     message: String,
 }
 
@@ -82,7 +130,6 @@ pub fn chevereto(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name
     };
     result.response = resp.text.clone();
     let http_ok = resp.is_success();
-    result.is_success = http_ok;
     result.response_info = Some(resp);
 
     let Ok(parsed) = serde_json::from_str::<CheveretoResponse>(&result.response) else {
@@ -91,7 +138,6 @@ pub fn chevereto(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name
 
     let status_failed = parsed.status_code.is_some_and(|code| code != 200);
     if !http_ok || status_failed {
-        result.is_success = false;
         if let Some(msg) = parsed.error.map(|e| e.message).filter(|m| !m.is_empty()) {
             result.errors.push(msg);
         } else if http_ok {
@@ -126,6 +172,7 @@ pub fn chevereto(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct VgymeResponse {
+    #[serde(deserialize_with = "de_flex_bool")]
     error: bool,
     image: Option<String>,
     delete: Option<String>,
@@ -172,7 +219,6 @@ pub fn vgyme_at(
     };
     result.response = resp.text.clone();
     let http_ok = resp.is_success();
-    result.is_success = http_ok;
     result.response_info = Some(resp);
     if !http_ok {
         return result;
@@ -186,7 +232,6 @@ pub fn vgyme_at(
         result.deletion_url = parsed.delete.unwrap_or_default();
         result.is_success = !result.url.is_empty();
     } else {
-        result.is_success = false;
         let mut msgs = Vec::new();
         if let Some(m) = parsed.messages.as_ref() {
             collect_vgyme_messages(m, &mut msgs);
@@ -205,6 +250,7 @@ pub fn vgyme_at(
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct ImageShackLoginResponse {
+    #[serde(deserialize_with = "de_flex_bool")]
     success: bool,
     result: Option<ImageShackLoginResult>,
     error: Option<ImageShackErrorInfo>,
@@ -213,19 +259,23 @@ struct ImageShackLoginResponse {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct ImageShackLoginResult {
+    #[serde(deserialize_with = "de_null_default")]
     auth_token: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct ImageShackErrorInfo {
+    #[serde(deserialize_with = "de_flex_i64")]
     error_code: i64,
+    #[serde(deserialize_with = "de_null_default")]
     error_message: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct ImageShackUploadResponse {
+    #[serde(deserialize_with = "de_flex_bool")]
     success: bool,
     result: Option<ImageShackUploadResult>,
     error: Option<ImageShackErrorInfo>,
@@ -234,15 +284,20 @@ struct ImageShackUploadResponse {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct ImageShackUploadResult {
+    #[serde(deserialize_with = "de_null_default")]
     images: Vec<ImageShackImage>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct ImageShackImage {
+    #[serde(deserialize_with = "de_flex_i64")]
     server: i64,
+    #[serde(deserialize_with = "de_flex_i64")]
     bucket: i64,
+    #[serde(deserialize_with = "de_null_default")]
     filename: String,
+    #[serde(deserialize_with = "de_null_default")]
     direct_link: String,
 }
 
@@ -323,8 +378,10 @@ pub fn imageshack_at(
     };
     result.response = resp.text.clone();
     let http_ok = resp.is_success();
-    result.is_success = http_ok;
     result.response_info = Some(resp);
+    if !http_ok {
+        return result;
+    }
 
     let Ok(parsed) = serde_json::from_str::<ImageShackUploadResponse>(&result.response) else {
         return result;
@@ -342,19 +399,16 @@ pub fn imageshack_at(
             }
             if image.server > 0 && !image.filename.is_empty() {
                 result.thumbnail_url = format!(
-                    "https://imagizer.imageshack.com/v2/{}x{}q90/{}/{}",
+                    "https://imagizer.imageshack.us/v2/{}x{}q90/{}/{}",
                     opts.thumbnail_width, opts.thumbnail_height, image.server, image.filename
                 );
             }
             result.is_success = !result.url.is_empty();
         }
-    } else {
-        result.is_success = false;
-        if let Some(err) = parsed.error {
-            result
-                .errors
-                .push(format!("Error message: {}\r\nError code: {}", err.error_message, err.error_code));
-        }
+    } else if let Some(err) = parsed.error {
+        result
+            .errors
+            .push(format!("Error message: {}\r\nError code: {}", err.error_message, err.error_code));
     }
     result
 }
@@ -365,26 +419,37 @@ pub fn imageshack_at(
 #[serde(default)]
 pub struct FlickrPhotosGetSizesResponse {
     pub sizes: Option<FlickrPhotosGetSizesSizes>,
+    #[serde(deserialize_with = "de_null_default")]
     pub stat: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct FlickrPhotosGetSizesSizes {
+    #[serde(deserialize_with = "de_flex_i32")]
     pub canblog: i32,
-    pub canprint: i32,
+    #[serde(deserialize_with = "de_flex_bool")]
+    pub canprint: bool,
+    #[serde(deserialize_with = "de_flex_i32")]
     pub candownload: i32,
+    #[serde(deserialize_with = "de_null_default")]
     pub size: Vec<FlickrPhotosGetSizesSize>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct FlickrPhotosGetSizesSize {
+    #[serde(deserialize_with = "de_null_default")]
     pub label: String,
+    #[serde(deserialize_with = "de_flex_i32")]
     pub width: i32,
+    #[serde(deserialize_with = "de_flex_i32")]
     pub height: i32,
+    #[serde(deserialize_with = "de_null_default")]
     pub source: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub url: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub media: String,
 }
 
@@ -686,14 +751,7 @@ pub fn photobucket_at(
     ];
 
     let sign_url = match api_base_override {
-        Some(base) => {
-            let encoded_album = if album_id.is_empty() {
-                "!".to_string()
-            } else {
-                url::url_encode(album_id, false)
-            };
-            format!("{}/album/{encoded_album}/upload", base.trim_end_matches('/'))
-        }
+        Some(base) => format!("{}/album/!/upload", base.trim_end_matches('/')),
         None => format!("http://{PHOTOBUCKET_API_HOST}/album/!/upload"),
     };
 
@@ -851,6 +909,21 @@ mod tests {
                 })
                 .to_string(),
             ),
+            (
+                "200 OK",
+                "<html><body>502 Bad Gateway</body></html>".to_string(),
+            ),
+            (
+                "200 OK",
+                serde_json::json!({
+                    "status_code": 200,
+                    "image": {
+                        "url": null,
+                        "url_viewer": null
+                    }
+                })
+                .to_string(),
+            ),
         ]);
 
         let job = Job::default();
@@ -886,8 +959,18 @@ mod tests {
         assert!(!res3.is_success);
         assert!(res3.errors.iter().any(|e| e.contains("Invalid API v1 key.")));
 
+        // Non-JSON 200 HTML response must not mark upload as successful
+        let res4 = chevereto(&job, &cfg, sample_png(), "shot.png");
+        assert!(!res4.is_success);
+        assert!(res4.url.is_empty());
+
+        // Nullable fields in 200 JSON without URL must not mark upload as successful
+        let res5 = chevereto(&job, &cfg, sample_png(), "shot.png");
+        assert!(!res5.is_success);
+        assert!(res5.url.is_empty());
+
         let captured = reqs.lock().unwrap();
-        assert_eq!(captured.len(), 3);
+        assert_eq!(captured.len(), 5);
         let body_str = String::from_utf8_lossy(&captured[0].body);
         assert!(body_str.contains("name=\"key\"\r\n\r\nsecret-key\r\n"));
         assert!(body_str.contains("name=\"format\"\r\n\r\njson\r\n"));
@@ -923,6 +1006,7 @@ mod tests {
                 })
                 .to_string(),
             ),
+            ("200 OK", "<html>error</html>".to_string()),
         ]);
 
         let job = Job::default();
@@ -941,6 +1025,10 @@ mod tests {
         let res3 = vgyme_at(&job, &cfg, sample_png(), "c.png", &format!("{base}/upload"));
         assert!(!res3.is_success);
         assert!(res3.errors.iter().any(|e| e.contains("Invalid user key")));
+
+        let res4 = vgyme_at(&job, &cfg, sample_png(), "d.png", &format!("{base}/upload"));
+        assert!(!res4.is_success);
+        assert!(res4.url.is_empty());
 
         let captured = reqs.lock().unwrap();
         assert!(!String::from_utf8_lossy(&captured[0].body).contains("name=\"userkey\""));
@@ -982,6 +1070,15 @@ mod tests {
                 })
                 .to_string(),
             ),
+            (
+                "200 OK",
+                serde_json::json!({
+                    "success": true,
+                    "result": { "images": [] }
+                })
+                .to_string(),
+            ),
+            ("200 OK", "<html>bad response</html>".to_string()),
         ]);
 
         let job = Job::default();
@@ -1004,11 +1101,19 @@ mod tests {
         let res = imageshack_at(&job, &cfg, sample_png(), "shot.png", "dev-key", &base);
         assert!(res.is_success);
         assert_eq!(res.url, "https://imagizer.imageshack.com/a/img905/1234/shot.png");
-        assert_eq!(res.thumbnail_url, "https://imagizer.imageshack.com/v2/300x200q90/905/shot.png");
+        assert_eq!(res.thumbnail_url, "https://imagizer.imageshack.us/v2/300x200q90/905/shot.png");
 
         let err_res = imageshack_at(&job, &cfg, sample_png(), "shot.png", "dev-key", &base);
         assert!(!err_res.is_success);
         assert!(err_res.errors.iter().any(|e| e.contains("Invalid auth_token") && e.contains("1001")));
+
+        let empty_res = imageshack_at(&job, &cfg, sample_png(), "shot.png", "dev-key", &base);
+        assert!(!empty_res.is_success);
+        assert!(empty_res.url.is_empty());
+
+        let html_res = imageshack_at(&job, &cfg, sample_png(), "shot.png", "dev-key", &base);
+        assert!(!html_res.is_success);
+        assert!(html_res.url.is_empty());
 
         let captured = reqs.lock().unwrap();
         assert_eq!(captured[0].path, "/user/login");
@@ -1025,20 +1130,25 @@ mod tests {
         let sizes_json = serde_json::json!({
             "stat": "ok",
             "sizes": {
+                "canblog": 0,
+                "canprint": false,
+                "candownload": 1,
                 "size": [
                     {
                         "label": "Thumbnail",
-                        "width": 100,
-                        "height": 75,
+                        "width": "100",
+                        "height": "75",
                         "source": "https://live.staticflickr.com/1/thumb.jpg",
-                        "url": "https://www.flickr.com/photos/user1/999888/sizes/t/"
+                        "url": "https://www.flickr.com/photos/user1/999888/sizes/t/",
+                        "media": null
                     },
                     {
                         "label": "Original",
-                        "width": 1920,
+                        "width": "1920",
                         "height": 1080,
                         "source": "https://live.staticflickr.com/1/orig.png",
-                        "url": "https://www.flickr.com/photos/user1/999888/sizes/o/"
+                        "url": "https://www.flickr.com/photos/user1/999888/sizes/o/",
+                        "media": "photo"
                     }
                 ]
             }
@@ -1154,7 +1264,8 @@ mod tests {
         assert!(fail_res.errors.iter().any(|e| e.contains("Authentication failed")));
 
         let captured = reqs.lock().unwrap();
-        assert!(captured[2].path.starts_with("/album/alice/upload?"));
+        assert!(captured[2].path.starts_with("/album/!/upload?"));
+        assert!(captured[2].path.contains("id=alice"));
         assert!(captured[2].path.contains("type=image"));
         assert!(captured[2].path.contains("oauth_signature="));
         assert!(String::from_utf8_lossy(&captured[2].body).contains("name=\"uploadfile\"; filename=\"shot.png\""));
@@ -1208,26 +1319,33 @@ mod tests {
     #[test]
     fn instances_snapshot_and_overlay_cover_image_hosts() {
         use crate::instances::{DestinationInstance, apply_instance_to_config, snapshot_settings_from_config};
-        let mut cfg = UploadersConfig::default();
-        cfg.flickr_oauth_info = Some(OAuthInfo::with_user_token("ck", "cs", "ut", "us"));
-        cfg.flickr_settings.direct_link = false;
-        cfg.photobucket_oauth_info = Some(OAuthInfo::with_user_token("pk", "ps", "put", "pus"));
-        cfg.photobucket_account_info = Some(PhotobucketAccountInfo {
+        let mut populated = UploadersConfig::default();
+        populated.flickr_oauth_info = Some(OAuthInfo::with_user_token("ck", "cs", "ut", "us"));
+        populated.flickr_settings.direct_link = false;
+        populated.flickr_settings.title = Some("Instance Shot".into());
+        populated.photobucket_oauth_info = Some(OAuthInfo::with_user_token("pk", "ps", "put", "pus"));
+        populated.photobucket_account_info = Some(PhotobucketAccountInfo {
             subdomain: "api9.photobucket.com".into(),
             album_id: "alice".into(),
             album_list: vec!["alice/shots".into()],
             active_album_id: 0,
         });
-        cfg.image_shack_settings.is_public = true;
-        cfg.chevereto_uploader = CheveretoUploader {
+        populated.image_shack_settings.is_public = true;
+        populated.image_shack_settings.thumbnail_width = 512;
+        populated.chevereto_uploader = CheveretoUploader {
             upload_url: Some("https://img.example.com/api/1/upload".into()),
             api_key: Some("k".into()),
         };
-        cfg.chevereto_direct_url = false;
-        cfg.vgyme_user_key = "vgy-k".into();
+        populated.chevereto_direct_url = false;
+        populated.vgyme_user_key = "vgy-k".into();
 
-        for uploader in ["ImageShack", "Flickr", "Photobucket", "Chevereto", "Vgyme"] {
-            let settings = snapshot_settings_from_config(uploader, &cfg);
+        // Base config has default host settings and only OAuth tokens (whose secrets are skipped on JSON serialize).
+        let mut base = UploadersConfig::default();
+        base.flickr_oauth_info = populated.flickr_oauth_info.clone();
+        base.photobucket_oauth_info = populated.photobucket_oauth_info.clone();
+
+        let apply = |uploader: &str| {
+            let settings = snapshot_settings_from_config(uploader, &populated);
             let inst = DestinationInstance {
                 id: format!("id-{uploader}"),
                 name: uploader.into(),
@@ -1236,11 +1354,31 @@ mod tests {
                 accepts: vec![],
                 secret_ref: None,
             };
-            let (applied, _) = apply_instance_to_config(&cfg, &inst);
-            assert_eq!(applied.flickr_oauth_info, cfg.flickr_oauth_info);
-            assert_eq!(applied.photobucket_oauth_info, cfg.photobucket_oauth_info);
-            assert_eq!(applied.chevereto_direct_url, false);
-            assert_eq!(applied.vgyme_user_key, "vgy-k");
-        }
+            apply_instance_to_config(&base, &inst).0
+        };
+
+        let is_cfg = apply("ImageShack");
+        assert!(is_cfg.image_shack_settings.is_public);
+        assert_eq!(is_cfg.image_shack_settings.thumbnail_width, 512);
+
+        let fl_cfg = apply("Flickr");
+        assert!(!fl_cfg.flickr_settings.direct_link);
+        assert_eq!(fl_cfg.flickr_settings.title.as_deref(), Some("Instance Shot"));
+        assert_eq!(fl_cfg.flickr_oauth_info, base.flickr_oauth_info);
+
+        let pb_cfg = apply("Photobucket");
+        assert_eq!(pb_cfg.photobucket_account_info, populated.photobucket_account_info);
+        assert_eq!(pb_cfg.photobucket_oauth_info, base.photobucket_oauth_info);
+
+        let ch_cfg = apply("Chevereto");
+        assert_eq!(ch_cfg.chevereto_uploader, populated.chevereto_uploader);
+        assert!(!ch_cfg.chevereto_direct_url);
+        assert_eq!(ch_cfg.flickr_oauth_info, base.flickr_oauth_info);
+        assert_eq!(ch_cfg.photobucket_oauth_info, base.photobucket_oauth_info);
+
+        let vg_cfg = apply("Vgyme");
+        assert_eq!(vg_cfg.vgyme_user_key, "vgy-k");
+        assert_eq!(vg_cfg.flickr_oauth_info, base.flickr_oauth_info);
+        assert_eq!(vg_cfg.photobucket_oauth_info, base.photobucket_oauth_info);
     }
 }
