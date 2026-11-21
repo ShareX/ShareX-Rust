@@ -4,20 +4,24 @@
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    div, prelude::FluentBuilder, px, App, AppContext, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window,
+    deferred, div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Entity, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window,
 };
 use serde_json::Value;
+use sharex_core::drawing::DRect;
 use sharex_core::settings::{TaskRouteOverride, TaskSettings, UploaderFilter};
 use sharex_core::*;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr, Key};
-use sharex_ui::controls::disabled_foreground;
+use sharex_theme::Rgba8;
+use sharex_ui::controls::{button_frame, color_swatch, disabled_foreground};
 use sharex_ui::flyout::{FlyoutEntry, Toggle};
 use sharex_ui::form::{compact_button, text_box_frame};
 use sharex_ui::settings::{Card, Page, Row};
-use sharex_ui::{accent_gradient, hsla, Theme};
+use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::UploaderService;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Which task settings the window edits.
@@ -140,8 +144,9 @@ impl Pages {
     }
 
     /// The "Override ... settings" check box of a hotkey section (`OverrideCard`).
-    fn override_card(&self, label: Key, use_default_flag: &'static str) -> Option<Card> {
+    fn override_card(&self, label: Key, use_default_flag: &'static str, ui: Option<&Entity<TaskSettingsUiState>>) -> Option<Card> {
         let t = self.t;
+        let ui = ui.cloned();
         (t != Target::Default).then(|| {
             Card::untitled(vec![Row::check(
                 tr(label),
@@ -163,7 +168,13 @@ impl Pages {
                             };
                             task.ensure_section(section, defaults);
                         }
-                    })
+                    });
+                    if let Some(ui) = &ui {
+                        ui.update(cx, |u, _| {
+                            u.inputs.clear();
+                            u.canvas_color_open = false;
+                        });
+                    }
                 },
             )])
         })
@@ -300,27 +311,156 @@ impl Pages {
         Page { id: "general-notifications", level: 0, icon: i::BELL, title: s(m::TaskSettingsWindow_Notifications), cards }
     }
 
-    fn image_page(&self) -> Page {
+    fn image_page(&self, ui: &Entity<TaskSettingsUiState>, cx: &App) -> Page {
+        let t = self.t;
         let g = Some("UseDefaultImageSettings");
-        let mut cards: Vec<Card> = self.override_card(m::TaskSettingsWindow_OverrideImageSettings, "UseDefaultImageSettings").into_iter().collect();
-        cards.push(Card::new(
-            s(m::TaskSettingsWindow_ImageQuality),
-            vec![
-                self.combo(m::TaskSettingsWindow_ImageFormat, "ImageSettings.ImageFormat", "EImageFormat", &["PNG", "JPEG", "WEBP", "GIF", "BMP"], g),
-                self.number(m::TaskSettingsWindow_JPEGQuality, "ImageSettings.ImageJPEGQuality", 0.0, 100.0),
-                self.check(m::TaskSettingsWindow_WebPLossless, "ImageSettings.ImageWebPLossless", g),
-                self.number(m::TaskSettingsWindow_WebPQuality, "ImageSettings.ImageWebPQuality", 0.0, 100.0),
-                self.combo(m::TaskSettingsWindow_IfFileExists, "ImageSettings.FileExistAction", "FileExistAction", &["Ask", "Overwrite", "UniqueName", "Cancel"], g),
-            ],
+        let image = t.shown(cx).image();
+        let mut cards: Vec<Card> = self.override_card(m::TaskSettingsWindow_OverrideImageSettings, "UseDefaultImageSettings", Some(ui)).into_iter().collect();
+
+        let mut quality_rows = vec![self.combo(
+            m::TaskSettingsWindow_ImageFormat,
+            "ImageSettings.ImageFormat",
+            "EImageFormat",
+            &["PNG", "JPEG", "WEBP", "GIF", "BMP"],
+            g,
+        )];
+
+        match image.image_format {
+            ImageFormat::PNG => {
+                quality_rows.push(self.combo(
+                    m::TaskSettingsWindow_PNGBitDepth,
+                    "ImageSettings.ImagePNGBitDepth",
+                    "PNGBitDepth",
+                    &["Default", "Automatic", "Bit32", "Bit24"],
+                    g,
+                ));
+                let compression_options: Vec<SharedString> = (0..=9).map(|n| SharedString::from(n.to_string())).collect();
+                quality_rows.push(
+                    Row::combo(
+                        tr(m::TaskSettingsWindow_PNGCompressionLevel),
+                        compression_options,
+                        move |cx| t.shown(cx).image().image_png_compression_level.clamp(0, 9) as usize,
+                        move |idx, cx| t.set("ImageSettings.ImagePNGCompressionLevel", Value::from(idx.clamp(0, 9) as i64), cx),
+                    )
+                    .enabled_when(move |cx| t.overrides("UseDefaultImageSettings", cx)),
+                );
+                quality_rows.push(Row::hint(tr(m::TaskSettingsWindow_PNGCompressionHint)));
+
+                let filter_options: Vec<SharedString> = PNG_FILTER_ENTRIES.iter().map(|(_, k)| s(*k)).collect();
+                quality_rows.push(
+                    Row::combo(
+                        tr(m::TaskSettingsWindow_PNGFilter),
+                        filter_options,
+                        move |cx| png_filter_index(t.shown(cx).image().image_png_filter.name()),
+                        move |idx, cx| {
+                            if let Some((name, _)) = PNG_FILTER_ENTRIES.get(idx) {
+                                t.set("ImageSettings.ImagePNGFilter", Value::String((*name).to_string()), cx);
+                            }
+                        },
+                    )
+                    .enabled_when(move |cx| t.overrides("UseDefaultImageSettings", cx)),
+                );
+            }
+            ImageFormat::JPEG => {
+                quality_rows.push(self.path_number_row(
+                    ui,
+                    m::TaskSettingsWindow_JPEGQuality,
+                    "image-jpeg-quality",
+                    "ImageSettings.ImageJPEGQuality",
+                    NumberSpec::int(0.0, 100.0),
+                    move |cx| t.overrides("UseDefaultImageSettings", cx),
+                ));
+                let subsampling_options: Vec<SharedString> = JPEG_SUBSAMPLING_ENTRIES.iter().map(|(_, k)| s(*k)).collect();
+                quality_rows.push(
+                    Row::combo(
+                        tr(m::TaskSettingsWindow_JPEGSubsampling),
+                        subsampling_options,
+                        move |cx| jpeg_subsampling_index(t.shown(cx).image().image_jpeg_subsampling.name()),
+                        move |idx, cx| {
+                            if let Some((name, _)) = JPEG_SUBSAMPLING_ENTRIES.get(idx) {
+                                t.set("ImageSettings.ImageJPEGSubsampling", Value::String((*name).to_string()), cx);
+                            }
+                        },
+                    )
+                    .enabled_when(move |cx| t.overrides("UseDefaultImageSettings", cx)),
+                );
+                quality_rows.push(Row::hint(tr(m::TaskSettingsWindow_JPEGSubsamplingHint)));
+            }
+            ImageFormat::GIF => {
+                quality_rows.push(self.combo(
+                    m::TaskSettingsWindow_GIFQuality,
+                    "ImageSettings.ImageGIFQuality",
+                    "GIFQuality",
+                    &["Default", "Bit8", "Bit4", "Grayscale", "Adaptive"],
+                    g,
+                ));
+            }
+            ImageFormat::BMP => {
+                quality_rows.push(self.combo(
+                    m::TaskSettingsWindow_BMPBitDepth,
+                    "ImageSettings.ImageBMPBitDepth",
+                    "BMPBitDepth",
+                    &["Automatic", "Bit32", "Bit24"],
+                    g,
+                ));
+            }
+            ImageFormat::WEBP => {
+                quality_rows.push(self.check(m::TaskSettingsWindow_WebPLossless, "ImageSettings.ImageWebPLossless", g));
+                if !image.image_web_p_lossless {
+                    quality_rows.push(self.path_number_row(
+                        ui,
+                        m::TaskSettingsWindow_WebPQuality,
+                        "image-webp-quality",
+                        "ImageSettings.ImageWebPQuality",
+                        NumberSpec::int(0.0, 100.0),
+                        move |cx| t.overrides("UseDefaultImageSettings", cx),
+                    ));
+                } else {
+                    quality_rows.push(self.path_number_row(
+                        ui,
+                        m::TaskSettingsWindow_WebPCompressionEffort,
+                        "image-webp-effort",
+                        "ImageSettings.ImageWebPCompressionEffort",
+                        NumberSpec::int(0.0, 100.0),
+                        move |cx| t.overrides("UseDefaultImageSettings", cx),
+                    ));
+                    quality_rows.push(Row::hint(tr(m::TaskSettingsWindow_WebPCompressionEffortHint)));
+                }
+            }
+        }
+
+        quality_rows.push(self.combo(
+            m::TaskSettingsWindow_IfFileExists,
+            "ImageSettings.FileExistAction",
+            "FileExistAction",
+            &["Ask", "Overwrite", "UniqueName", "Cancel"],
+            g,
         ));
-        cards.push(Card::new(
-            s(m::TaskSettingsWindow_AutomaticJPEG),
-            vec![
-                self.check(m::TaskSettingsWindow_UseJPEGIfImageSizeIsBiggerThanTheSpecifiedSize, "ImageSettings.ImageAutoUseJPEG", g),
-                self.number(m::TaskSettingsWindow_SizeLimitKB, "ImageSettings.ImageAutoUseJPEGSize", 0.0, i32::MAX as f64),
-                self.check(m::TaskSettingsWindow_AdjustJPEGQualityAutomaticallyToKeepImageSizeNearTheSpecifiedSize, "ImageSettings.ImageAutoJPEGQuality", g),
-            ],
-        ));
+        cards.push(Card::new(s(m::TaskSettingsWindow_ImageQuality), quality_rows));
+
+        if image.image_format != ImageFormat::JPEG {
+            cards.push(Card::new(
+                s(m::TaskSettingsWindow_AutomaticJPEG),
+                vec![
+                    self.check(m::TaskSettingsWindow_UseJPEGIfImageSizeIsBiggerThanTheSpecifiedSize, "ImageSettings.ImageAutoUseJPEG", g),
+                    self.path_number_row(
+                        ui,
+                        m::TaskSettingsWindow_SizeLimitKB,
+                        "image-auto-jpeg-size",
+                        "ImageSettings.ImageAutoUseJPEGSize",
+                        NumberSpec::int(0.0, i32::MAX as f64),
+                        move |cx| t.overrides("UseDefaultImageSettings", cx) && t.shown(cx).image().image_auto_use_jpeg,
+                    ),
+                    self.check(
+                        m::TaskSettingsWindow_AdjustJPEGQualityAutomaticallyToKeepImageSizeNearTheSpecifiedSize,
+                        "ImageSettings.ImageAutoJPEGQuality",
+                        g,
+                    )
+                    .enabled_when(move |cx| t.overrides("UseDefaultImageSettings", cx) && t.shown(cx).image().image_auto_use_jpeg),
+                ],
+            ));
+        }
+
         Page { id: "image", level: 0, icon: i::IMAGE, title: s(m::TaskSettingsWindow_Image), cards }
     }
 
@@ -349,24 +489,141 @@ impl Pages {
         }
     }
 
-    fn capture_page(&self) -> Page {
+    fn capture_page(&self, ui: &Entity<TaskSettingsUiState>) -> Page {
+        let t = self.t;
         let g = Some("UseDefaultCaptureSettings");
-        let mut cards: Vec<Card> = self.override_card(m::TaskSettingsWindow_OverrideCaptureSettings, "UseDefaultCaptureSettings").into_iter().collect();
+        let mut cards: Vec<Card> = self.override_card(m::TaskSettingsWindow_OverrideCaptureSettings, "UseDefaultCaptureSettings", Some(ui)).into_iter().collect();
         cards.push(Card::new(
             s(m::TaskSettingsWindow_Screenshots),
             vec![
                 self.check(m::TaskSettingsWindow_ShowCursorInScreenshots, "CaptureSettings.ShowCursor", g),
-                self.number(m::TaskSettingsWindow_ScreenshotDelaySeconds, "CaptureSettings.ScreenshotDelay", 0.0, 60.0),
+                self.path_number_row(
+                    ui,
+                    m::TaskSettingsWindow_ScreenshotDelaySeconds,
+                    "capture-screenshot-delay",
+                    "CaptureSettings.ScreenshotDelay",
+                    NumberSpec::float(0.0, 60.0, 0.1),
+                    move |cx| t.overrides("UseDefaultCaptureSettings", cx),
+                ),
                 self.check(m::TaskSettingsWindow_CaptureWindowWithTransparency, "CaptureSettings.CaptureTransparent", g),
-                self.check(m::TaskSettingsWindow_CaptureWindowWithShadow, "CaptureSettings.CaptureShadow", g),
-                self.number(m::TaskSettingsWindow_ShadowOffset, "CaptureSettings.CaptureShadowOffset", 0.0, 1000.0),
+                self.check(m::TaskSettingsWindow_CaptureWindowWithShadow, "CaptureSettings.CaptureShadow", g)
+                    .enabled_when(move |cx| t.overrides("UseDefaultCaptureSettings", cx) && t.shown(cx).capture().capture_transparent),
+                self.path_number_row(
+                    ui,
+                    m::TaskSettingsWindow_ShadowOffset,
+                    "capture-shadow-offset",
+                    "CaptureSettings.CaptureShadowOffset",
+                    NumberSpec::int(0.0, 1000.0),
+                    move |cx| t.overrides("UseDefaultCaptureSettings", cx) && t.shown(cx).capture().capture_transparent,
+                ),
                 self.check(m::TaskSettingsWindow_CaptureClientAreaForWindowCaptures, "CaptureSettings.CaptureClientArea", g),
                 self.check(m::TaskSettingsWindow_HideTaskbarWhenItIntersectsACapturedWindow, "CaptureSettings.CaptureAutoHideTaskbar", g),
                 self.check(m::TaskSettingsWindow_AutomaticallyHideDesktopIcons, "CaptureSettings.CaptureAutoHideDesktopIcons", g),
                 self.check(m::TaskSettingsWindow_HDRScreenshotColorCorrector, "CaptureSettings.HDRScreenshotColorCorrection", g),
             ],
         ));
-        cards.push(Card::new(s(m::TaskSettingsWindow_PreconfiguredWindow), vec![self.text(m::TaskSettingsWindow_WindowTitle, "CaptureSettings.CaptureCustomWindow")]));
+
+        let ui_region = ui.clone();
+        let region_grid = Row::Custom(Rc::new(move |window, cx| {
+            let enabled = t.overrides("UseDefaultCaptureSettings", cx);
+            let p = Theme::get(cx).palette.clone();
+            let fg = if enabled { p.text } else { disabled_foreground(&p) };
+            let mut axis_box = |key: &'static str, axis: RegionAxis, min: f64, max: f64| {
+                let get: GetNumber = Rc::new(move |cx| {
+                    let r = t.shown(cx).capture().capture_custom_region;
+                    match axis {
+                        RegionAxis::X => r.x as f64,
+                        RegionAxis::Y => r.y as f64,
+                        RegionAxis::Width => r.width as f64,
+                        RegionAxis::Height => r.height as f64,
+                    }
+                });
+                let set: SetNumber = Rc::new(move |v, cx| {
+                    t.update(cx, |task, defaults| {
+                        task.ensure_section("CaptureSettings", defaults);
+                        let cap = task.capture_settings.get_or_insert_with(Default::default);
+                        cap.capture_custom_region = update_custom_region_component(cap.capture_custom_region, axis, v.round() as i32);
+                    });
+                });
+                number_control(&ui_region, key, NumberSpec::int(min, max).enabled(enabled), get, set, window, cx)
+            };
+            let cell_label = |label: Key| {
+                div()
+                    .h(px(40.0))
+                    .flex()
+                    .items_center()
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(hsla(fg))
+                    .child(tr(label))
+            };
+            div()
+                .flex()
+                .items_start()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(cell_label(m::TaskSettingsWindow_X))
+                        .child(cell_label(m::TaskSettingsWindow_Width)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(axis_box("capture-region-x", RegionAxis::X, -100000.0, 100000.0))
+                        .child(axis_box("capture-region-width", RegionAxis::Width, 0.0, 100000.0)),
+                )
+                .child(
+                    div()
+                        .ml(px(8.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(cell_label(m::TaskSettingsWindow_Y))
+                        .child(cell_label(m::TaskSettingsWindow_Height)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(axis_box("capture-region-y", RegionAxis::Y, -100000.0, 100000.0))
+                        .child(axis_box("capture-region-height", RegionAxis::Height, 0.0, 100000.0)),
+                )
+                .into_any_element()
+        }));
+
+        let ui_select = ui.clone();
+        let select_region_btn = Row::Custom(Rc::new(move |_, cx| {
+            let enabled = t.overrides("UseDefaultCaptureSettings", cx);
+            let p = Theme::get(cx).palette.clone();
+            let ui_select = ui_select.clone();
+            div()
+                .flex()
+                .child(compact_button(
+                    "capture-select-region",
+                    tr(m::TaskSettingsWindow_SelectRegionWithEllipsis),
+                    enabled,
+                    &p,
+                    move |_, cx| select_custom_region(t, &ui_select, cx),
+                ))
+                .into_any_element()
+        }));
+
+        cards.push(Card::new(s(m::TaskSettingsWindow_PreconfiguredRegion), vec![region_grid, select_region_btn]));
+        cards.push(Card::new(
+            s(m::TaskSettingsWindow_PreconfiguredWindow),
+            vec![self.path_text_row(
+                ui,
+                m::TaskSettingsWindow_WindowTitle,
+                "capture-custom-window",
+                "CaptureSettings.CaptureCustomWindow",
+                move |cx| t.overrides("UseDefaultCaptureSettings", cx),
+            )],
+        ));
         Page { id: "capture", level: 0, icon: i::CAMERA, title: s(m::TaskSettingsWindow_Capture), cards }
     }
 
@@ -693,7 +950,7 @@ impl Pages {
 
     fn advanced_page(&self) -> Page {
         let g = Some("UseDefaultAdvancedSettings");
-        let mut cards: Vec<Card> = self.override_card(m::TaskSettingsWindow_OverrideAdvancedSettings, "UseDefaultAdvancedSettings").into_iter().collect();
+        let mut cards: Vec<Card> = self.override_card(m::TaskSettingsWindow_OverrideAdvancedSettings, "UseDefaultAdvancedSettings", None).into_iter().collect();
         let bool_row = |name: &'static str| {
             let t = self.t;
             let path: &'static str = Box::leak(format!("AdvancedSettings.{name}").into_boxed_str());
@@ -804,12 +1061,551 @@ impl Pages {
 
     fn upload_page(&self, cx: &App) -> Page {
         let mut cards: Vec<Card> = self
-            .override_card(m::TaskSettingsWindow_OverrideUploadSettings, "UseDefaultUploadSettings")
+            .override_card(m::TaskSettingsWindow_OverrideUploadSettings, "UseDefaultUploadSettings", None)
             .into_iter()
             .collect();
         cards.push(self.upload_routes_card(cx));
         Page { id: "upload", level: 0, icon: i::UPLOAD, title: s(m::TaskSettingsWindow_Upload), cards }
     }
+
+    fn tools_page(&self, ui: &Entity<TaskSettingsUiState>) -> Page {
+        let t = self.t;
+        let g = Some("UseDefaultToolsSettings");
+        let mut cards: Vec<Card> = self
+            .override_card(m::TaskSettingsWindow_OverrideToolsSettings, "UseDefaultToolsSettings", Some(ui))
+            .into_iter()
+            .collect();
+        cards.push(Card::new(
+            s(m::TaskSettingsWindow_ScreenColorPicker),
+            vec![
+                self.path_text_row(
+                    ui,
+                    m::TaskSettingsWindow_Format,
+                    "tools-picker-format",
+                    "ToolsSettings.ScreenColorPickerOptions.Format",
+                    move |cx| t.overrides("UseDefaultToolsSettings", cx),
+                ),
+                self.path_text_row(
+                    ui,
+                    m::TaskSettingsWindow_FormatCtrlPlusClick,
+                    "tools-picker-format-ctrl",
+                    "ToolsSettings.ScreenColorPickerOptions.FormatCtrl",
+                    move |cx| t.overrides("UseDefaultToolsSettings", cx),
+                ),
+                self.path_text_row(
+                    ui,
+                    m::TaskSettingsWindow_InfoText,
+                    "tools-picker-info-text",
+                    "ToolsSettings.ScreenColorPickerOptions.InfoText",
+                    move |cx| t.overrides("UseDefaultToolsSettings", cx),
+                ),
+                self.check(
+                    m::TaskSettingsWindow_ShowMagnifier,
+                    "ToolsSettings.ScreenColorPickerOptions.ShowMagnifier",
+                    g,
+                ),
+            ],
+        ));
+        Page { id: "tools", level: 0, icon: i::WRENCH, title: s(m::TaskSettingsWindow_Tools), cards }
+    }
+
+    fn image_editor_page(&self, ui: &Entity<TaskSettingsUiState>) -> Page {
+        let t = self.t;
+        let g = Some("UseDefaultToolsSettings");
+        let ui_color = ui.clone();
+        let canvas_fill_color = Row::Custom(Rc::new(move |window, cx| {
+            let enabled = t.overrides("UseDefaultToolsSettings", cx);
+            let open = enabled && ui_color.read(cx).canvas_color_open;
+            let color = t.shown(cx).image_editor_options().canvas_fill_color;
+            let hex = color.to_hex_argb();
+            let p = Theme::get(cx).palette.clone();
+            let fg = if enabled { p.text } else { disabled_foreground(&p) };
+
+            let ui_toggle = ui_color.clone();
+            let mut wrapper = div().relative().child(
+                button_frame("canvas-fill-color-btn", &p, open, !enabled)
+                    .min_w(px(130.0))
+                    .h(px(32.0))
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(color_swatch(color, 20.0, 4.0, false, &p))
+                    .child(div().flex_1().font_weight(FontWeight::NORMAL).text_color(hsla(fg)).child(hex.clone()))
+                    .child(icon(i::CHEVRON_DOWN, 14.0, fg))
+                    .when(enabled, |d| {
+                        d.on_click(move |_, _, cx| {
+                            ui_toggle.update(cx, |u, cx| {
+                                u.canvas_color_open = !u.canvas_color_open;
+                                if !u.canvas_color_open {
+                                    u.inputs.remove("image-editor-canvas-hex");
+                                }
+                                cx.notify();
+                            });
+                            cx.refresh_windows();
+                        })
+                    }),
+            );
+
+            if open {
+                let ui_out = ui_color.clone();
+                let ui_swatch = ui_color.clone();
+                let hex_input = ensure_ui_input(
+                    &ui_color,
+                    "image-editor-canvas-hex",
+                    hex,
+                    move |val, cx| {
+                        let mut changed = false;
+                        t.update(cx, |task, defaults| {
+                            changed = set_canvas_fill_color_hex(task, defaults, &val);
+                        });
+                        if changed {
+                            cx.refresh_windows();
+                        }
+                    },
+                    window,
+                    cx,
+                );
+                let mut grid = div().flex().flex_wrap().w(px(6.0 * 28.0)).gap(px(4.0));
+                for (idx, c) in COLOR_PICKER_PALETTE.iter().enumerate() {
+                    let c = Rgba8::argb(*c);
+                    let ui_s = ui_swatch.clone();
+                    let hex_s = hex_input.clone();
+                    grid = grid.child(
+                        div()
+                            .id(("canvas-swatch", idx))
+                            .cursor_pointer()
+                            .child(color_swatch(c, 24.0, 4.0, false, &p))
+                            .on_click(move |_, window, cx| {
+                                let chosen_hex = c.to_hex_argb();
+                                t.update(cx, |task, defaults| {
+                                    set_canvas_fill_color_hex(task, defaults, &chosen_hex);
+                                });
+                                hex_s.update(cx, |s, cx| s.set_value(chosen_hex, window, cx));
+                                ui_s.update(cx, |u, cx| {
+                                    u.canvas_color_open = false;
+                                    u.inputs.remove("image-editor-canvas-hex");
+                                    cx.notify();
+                                });
+                                crate::main_window::refresh(cx);
+                                cx.refresh_windows();
+                            }),
+                    );
+                }
+                let popup = div()
+                    .id("canvas-fill-color-popup")
+                    .occlude()
+                    .bg(hsla(p.control_background))
+                    .border_1()
+                    .border_color(hsla(p.border))
+                    .rounded(px(4.0))
+                    .p(px(8.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .shadow(vec![gpui::BoxShadow {
+                        color: hsla(Rgba8::argb(0x40000000)),
+                        offset: gpui::point(px(0.0), px(4.0)),
+                        blur_radius: px(16.0),
+                        spread_radius: px(0.0),
+                        inset: false,
+                    }])
+                    .on_mouse_down_out(move |_, _, cx| {
+                        ui_out.update(cx, |u, cx| {
+                            u.canvas_color_open = false;
+                            u.inputs.remove("image-editor-canvas-hex");
+                            cx.notify();
+                        });
+                        cx.refresh_windows();
+                    })
+                    .child(grid)
+                    .child(
+                        text_box_frame(true, &p)
+                            .w(px(6.0 * 28.0))
+                            .child(Input::new(&hex_input).appearance(false)),
+                    );
+                wrapper = wrapper.child(
+                    div()
+                        .absolute()
+                        .top(px(36.0))
+                        .left_0()
+                        .child(deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(popup)).with_priority(2)),
+                );
+            }
+
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().w(px(210.0)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(fg)).child(tr(m::TaskSettingsWindow_CanvasFillColor)))
+                .child(wrapper)
+                .into_any_element()
+        }));
+
+        Page {
+            id: "tools-image-editor",
+            level: 1,
+            icon: i::IMAGE,
+            title: s(m::TaskSettingsWindow_ImageEditor),
+            cards: vec![Card::new(
+                s(m::TaskSettingsWindow_General),
+                vec![
+                    self.check(m::TaskSettingsWindow_RememberWindowState, "ToolsSettings.ImageEditorOptions.RememberWindowState", g),
+                    self.check(m::TaskSettingsWindow_AutoSizeWindow, "ToolsSettings.ImageEditorOptions.AutoSizeWindow", g),
+                    self.check(m::TaskSettingsWindow_ShowExitConfirmation, "ToolsSettings.ImageEditorOptions.ShowExitConfirmation", g),
+                    self.check(m::TaskSettingsWindow_ZoomToFitOnOpen, "ToolsSettings.ImageEditorOptions.ZoomToFitOnOpen", g),
+                    self.check(m::TaskSettingsWindow_QuickCrop, "ToolsSettings.ImageEditorOptions.QuickCrop", g),
+                    self.check(m::TaskSettingsWindow_RightClickDeletesShape, "ToolsSettings.ImageEditorOptions.RightClickDeletesShape", g),
+                    self.check(m::TaskSettingsWindow_AutoCloseEditorOnTask, "ToolsSettings.ImageEditorOptions.AutoCloseEditorOnTask", g),
+                    self.check(m::TaskSettingsWindow_AutoCopyImageToClipboard, "ToolsSettings.ImageEditorOptions.AutoCopyImageToClipboard", g),
+                    self.check(m::TaskSettingsWindow_ShowInsertImageDialog, "ToolsSettings.ImageEditorOptions.ShowInsertImageDialog", g),
+                    self.check(m::TaskSettingsWindow_AutoExpandCanvas, "ToolsSettings.ImageEditorOptions.AutoExpandCanvas", g),
+                    canvas_fill_color,
+                    self.check(m::TaskSettingsWindow_ShowNotifications, "ToolsSettings.ImageEditorOptions.ShowNotifications", g),
+                ],
+            )],
+        }
+    }
+
+    fn path_number_row(
+        &self,
+        ui: &Entity<TaskSettingsUiState>,
+        label: Key,
+        key: &'static str,
+        path: &'static str,
+        spec: NumberSpec,
+        enabled: impl Fn(&App) -> bool + 'static,
+    ) -> Row {
+        let t = self.t;
+        let ui = ui.clone();
+        Row::Custom(Rc::new(move |window, cx| {
+            let is_enabled = enabled(cx);
+            let p = Theme::get(cx).palette.clone();
+            let fg = if is_enabled { p.text } else { disabled_foreground(&p) };
+            let get: GetNumber = Rc::new(move |cx| t.get(path, cx).as_f64().unwrap_or(0.0));
+            let set: SetNumber = Rc::new(move |v, cx| {
+                let value = if !spec.is_float || v.fract() == 0.0 {
+                    Value::from(v.round() as i64)
+                } else {
+                    Value::from((v * 100.0).round() / 100.0)
+                };
+                t.set(path, value, cx);
+            });
+            let control = number_control(&ui, key, spec.enabled(is_enabled), get, set, window, cx);
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().w(px(210.0)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(fg)).child(tr(label)))
+                .child(control)
+                .into_any_element()
+        }))
+    }
+
+    fn path_text_row(
+        &self,
+        ui: &Entity<TaskSettingsUiState>,
+        label: Key,
+        key: &'static str,
+        path: &'static str,
+        enabled: impl Fn(&App) -> bool + 'static,
+    ) -> Row {
+        let t = self.t;
+        let ui = ui.clone();
+        Row::Custom(Rc::new(move |window, cx| {
+            let is_enabled = enabled(cx);
+            let p = Theme::get(cx).palette.clone();
+            let fg = if is_enabled { p.text } else { disabled_foreground(&p) };
+            let current = t.get(path, cx).as_str().unwrap_or_default().to_string();
+            let input_state = ensure_ui_input(
+                &ui,
+                key,
+                current,
+                move |val, cx| {
+                    t.set(path, Value::String(val), cx);
+                },
+                window,
+                cx,
+            );
+            let control = text_box_frame(is_enabled, &p)
+                .min_w(px(300.0))
+                .flex_1()
+                .child(Input::new(&input_state).appearance(false).disabled(!is_enabled))
+                .into_any_element();
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().w(px(210.0)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(fg)).child(tr(label)))
+                .child(div().flex_1().flex().child(control))
+                .into_any_element()
+        }))
+    }
+}
+
+const PNG_FILTER_ENTRIES: &[(&str, Key)] = &[
+    ("AllFilters", m::TaskSettingsWindow_PNGFilterAutomatic),
+    ("None", m::TaskSettingsWindow_PNGFilterNone),
+    ("Sub", m::TaskSettingsWindow_PNGFilterSub),
+    ("Up", m::TaskSettingsWindow_PNGFilterUp),
+    ("Avg", m::TaskSettingsWindow_PNGFilterAverage),
+    ("Paeth", m::TaskSettingsWindow_PNGFilterPaeth),
+];
+
+const JPEG_SUBSAMPLING_ENTRIES: &[(&str, Key)] = &[
+    ("Downsample420", m::TaskSettingsWindow_JPEGSubsampling420),
+    ("Downsample422", m::TaskSettingsWindow_JPEGSubsampling422),
+    ("Downsample444", m::TaskSettingsWindow_JPEGSubsampling444),
+];
+
+const COLOR_PICKER_PALETTE: [u32; 24] = [
+    0xFFFFFFFF, 0xFFC0C0C0, 0xFF808080, 0xFF404040, 0xFF000000, 0x00000000, 0xFFF23C3C, 0xFFFF8C00, 0xFFFFD700, 0xFF32CD32,
+    0xFF00CED1, 0xFF1E90FF, 0xFF8A2BE2, 0xFFFF69B4, 0xFF8B4513, 0xFFFFFF00, 0xFF00FF00, 0xFF00FFFF, 0xFF0000FF, 0xFFFF00FF,
+    0xFFFF0000, 0xFF800000, 0xFF008000, 0xFF000080,
+];
+
+fn png_filter_index(name: &str) -> usize {
+    PNG_FILTER_ENTRIES.iter().position(|(n, _)| *n == name).unwrap_or(0)
+}
+
+fn jpeg_subsampling_index(name: &str) -> usize {
+    JPEG_SUBSAMPLING_ENTRIES.iter().position(|(n, _)| *n == name).unwrap_or(0)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RegionAxis {
+    X,
+    Y,
+    Width,
+    Height,
+}
+
+fn update_custom_region_component(rect: DRect, axis: RegionAxis, value: i32) -> DRect {
+    match axis {
+        RegionAxis::X => DRect { x: value.clamp(-100000, 100000), ..rect },
+        RegionAxis::Y => DRect { y: value.clamp(-100000, 100000), ..rect },
+        RegionAxis::Width => DRect { width: value.clamp(0, 100000), ..rect },
+        RegionAxis::Height => DRect { height: value.clamp(0, 100000), ..rect },
+    }
+}
+
+fn apply_custom_region_selection(task: &mut TaskSettings, defaults: &TaskSettings, rect: DRect) {
+    task.ensure_section("CaptureSettings", defaults);
+    task.capture_settings.get_or_insert_with(Default::default).capture_custom_region = rect;
+}
+
+fn set_canvas_fill_color_hex(task: &mut TaskSettings, defaults: &TaskSettings, hex: &str) -> bool {
+    let Some(color) = Rgba8::parse(hex) else {
+        return false;
+    };
+    task.ensure_section("ToolsSettings", defaults);
+    let mut options = task.image_editor_options();
+    options.canvas_fill_color = color;
+    task.set_image_editor_options(&options);
+    true
+}
+
+fn select_custom_region(t: Target, ui: &Entity<TaskSettingsUiState>, cx: &mut App) {
+    let task = t.shown(cx);
+    let rc = task.capture().region_capture_options;
+    let options = sharex_region::RegionOptions {
+        quick_capture: rc.quick_capture,
+        detect_windows: rc.detect_windows,
+        background_dim_strength: rc.background_dim_strength.clamp(0, 100) as u8,
+        show_info: rc.show_info,
+        show_magnifier: rc.show_magnifier,
+        use_square_magnifier: rc.use_square_magnifier,
+        magnifier_size: rc.magnifier_size.clamp(50, 500) as u32,
+        magnifier_pixel_count: rc.magnifier_pixel_count.clamp(3, 35) as u32,
+        show_center_crosshair: rc.show_center_crosshair,
+        show_screen_crosshair: rc.show_screen_crosshair,
+    };
+    let editor_options = task.image_editor_options();
+    let screenshot = match sharex_capture::capture_all() {
+        Ok(s) => s,
+        Err(e) => {
+            log::error!("capture failed: {e:#}");
+            return;
+        }
+    };
+    let ui = ui.clone();
+    let result = sharex_region::start(screenshot, options, editor_options, cx, move |result, cx| {
+        if let sharex_region::RegionResult::Captured { rect, .. } = result {
+            let region = DRect {
+                x: rect.x.clamp(-100000, 100000),
+                y: rect.y.clamp(-100000, 100000),
+                width: (rect.width as i32).clamp(0, 100000),
+                height: (rect.height as i32).clamp(0, 100000),
+            };
+            t.update(cx, |task, defaults| {
+                apply_custom_region_selection(task, defaults, region);
+            });
+            ui.update(cx, |u, _| {
+                for key in ["capture-region-x", "capture-region-y", "capture-region-width", "capture-region-height"] {
+                    u.inputs.remove(key);
+                }
+            });
+            crate::main_window::refresh(cx);
+            cx.refresh_windows();
+        }
+    });
+    if let Err(e) = result {
+        log::error!("region selection failed: {e:#}");
+    }
+}
+
+struct TaskSettingsUiState {
+    inputs: HashMap<String, (Entity<InputState>, Subscription)>,
+    canvas_color_open: bool,
+}
+
+impl TaskSettingsUiState {
+    fn new() -> Self {
+        Self {
+            inputs: HashMap::new(),
+            canvas_color_open: false,
+        }
+    }
+}
+
+fn ensure_ui_input(
+    ui: &Entity<TaskSettingsUiState>,
+    key: &str,
+    initial: String,
+    on_change: impl Fn(String, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<InputState> {
+    if let Some((existing, _)) = ui.read(cx).inputs.get(key) {
+        return existing.clone();
+    }
+    let input_state = cx.new(|cx| InputState::new(window, cx).default_value(initial));
+    let sub = cx.subscribe(&input_state, move |state, e: &InputEvent, cx| {
+        if matches!(e, InputEvent::Change) {
+            let val = state.read(cx).value().to_string();
+            on_change(val, cx);
+            crate::main_window::refresh(cx);
+        }
+    });
+    ui.update(cx, |u, _| {
+        u.inputs.insert(key.to_string(), (input_state.clone(), sub));
+    });
+    input_state
+}
+
+fn format_number_input(v: f64, is_float: bool) -> String {
+    if !is_float || v.fract() == 0.0 {
+        format!("{}", v.round() as i64)
+    } else {
+        let rounded = (v * 100.0).round() / 100.0;
+        format!("{rounded}")
+    }
+}
+
+type GetNumber = Rc<dyn Fn(&App) -> f64>;
+type SetNumber = Rc<dyn Fn(f64, &mut App)>;
+
+#[derive(Clone, Copy)]
+struct NumberSpec {
+    min: f64,
+    max: f64,
+    step: f64,
+    is_float: bool,
+    enabled: bool,
+}
+
+impl NumberSpec {
+    const fn int(min: f64, max: f64) -> Self {
+        Self { min, max, step: 1.0, is_float: false, enabled: true }
+    }
+
+    const fn float(min: f64, max: f64, step: f64) -> Self {
+        Self { min, max, step, is_float: true, enabled: true }
+    }
+
+    const fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+}
+
+fn number_control(
+    ui: &Entity<TaskSettingsUiState>,
+    key: &'static str,
+    spec: NumberSpec,
+    get: GetNumber,
+    set: SetNumber,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let p = Theme::get(cx).palette.clone();
+    let enabled = spec.enabled;
+    let current = get(cx).clamp(spec.min, spec.max);
+    let set_text = set.clone();
+    let state = ensure_ui_input(
+        ui,
+        key,
+        format_number_input(current, spec.is_float),
+        move |text, cx| {
+            if let Ok(v) = text.trim().parse::<f64>() {
+                set_text(v.clamp(spec.min, spec.max), cx);
+            }
+        },
+        window,
+        cx,
+    );
+    let step_btn = |delta: f64| {
+        let get = get.clone();
+        let set = set.clone();
+        let state = state.clone();
+        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+            let next = (get(cx) + delta).clamp(spec.min, spec.max);
+            set(next, cx);
+            state.update(cx, |s, cx| s.set_value(format_number_input(next, spec.is_float), window, cx));
+            crate::main_window::refresh(cx);
+            cx.refresh_windows();
+        }
+    };
+    let icon_fg = if enabled { p.text } else { disabled_foreground(&p) };
+    text_box_frame(enabled, &p)
+        .w(px(130.0))
+        .h(px(40.0))
+        .pr(px(0.0))
+        .child(div().flex_1().child(Input::new(&state).appearance(false).disabled(!enabled)))
+        .child(
+            div()
+                .h_full()
+                .flex()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{key}-up")))
+                        .w(px(34.0))
+                        .h_full()
+                        .border_l_1()
+                        .border_color(hsla(p.border))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(i::CHEVRON_UP, 16.0, icon_fg))
+                        .when(enabled, |d| d.hover(|s| s.bg(hsla(p.control_background_hover))).on_click(step_btn(spec.step))),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{key}-down")))
+                        .w(px(34.0))
+                        .h_full()
+                        .border_l_1()
+                        .border_color(hsla(p.border))
+                        .rounded_tr(px(4.0))
+                        .rounded_br(px(4.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(i::CHEVRON_DOWN, 16.0, icon_fg))
+                        .when(enabled, |d| d.hover(|s| s.bg(hsla(p.control_background_hover))).on_click(step_btn(-spec.step))),
+                ),
+        )
+        .into_any_element()
 }
 
 const TOAST_ACTIONS: &[&str] = &[
@@ -982,7 +1778,7 @@ fn remove_uploader_filter(task: &mut TaskSettings, defaults: &TaskSettings, inde
     }
 }
 
-fn pages(t: Target, filters_editor: &Entity<UploaderFiltersEditorState>, cx: &App) -> Vec<Page> {
+fn pages(t: Target, filters_editor: &Entity<UploaderFiltersEditorState>, ui: &Entity<TaskSettingsUiState>, cx: &App) -> Vec<Page> {
     let p = Pages { t };
     let child = |mut page: Page| {
         page.level = 1;
@@ -993,16 +1789,18 @@ fn pages(t: Target, filters_editor: &Entity<UploaderFiltersEditorState>, cx: &Ap
     if t != Target::Default {
         pages.push(p.task_page());
     }
-    pages.push(parent("general", i::SETTINGS, m::TaskSettingsWindow_General, p.override_card(m::TaskSettingsWindow_OverrideGeneralSettings, "UseDefaultGeneralSettings")));
+    pages.push(parent("general", i::SETTINGS, m::TaskSettingsWindow_General, p.override_card(m::TaskSettingsWindow_OverrideGeneralSettings, "UseDefaultGeneralSettings", None)));
     pages.push(child(p.notifications_page()));
-    pages.push(p.image_page());
+    pages.push(p.image_page(ui, cx));
     pages.push(child(p.thumbnail_page()));
-    pages.push(p.capture_page());
+    pages.push(p.capture_page(ui));
     pages.push(child(p.region_page()));
     pages.push(p.upload_page(cx));
     pages.push(child(p.file_naming_page()));
     pages.push(child(p.clipboard_page()));
     pages.push(child(p.uploader_filters_page(filters_editor)));
+    pages.push(p.tools_page(ui));
+    pages.push(child(p.image_editor_page(ui)));
     pages.push(p.advanced_page());
     for page in &mut pages {
         for card in &mut page.cards {
@@ -1023,7 +1821,16 @@ fn open(t: Target, cx: &mut App) {
         }
     };
     let filters_editor = cx.new(|_| UploaderFiltersEditorState::new());
-    match sharex_ui::settings::open_settings_window(&title, move |cx| pages(t, &filters_editor, cx), |cx| crate::main_window::refresh(cx), cx) {
+    let ui_state = cx.new(|_| TaskSettingsUiState::new());
+    match sharex_ui::settings::open_settings_window(
+        &title,
+        move |cx| pages(t, &filters_editor, &ui_state, cx),
+        |cx| {
+            crate::main_window::refresh(cx);
+            cx.refresh_windows();
+        },
+        cx,
+    ) {
         Ok(handle) => {
             let _ = handle.update(cx, |view, window, cx| {
                 view.section_title_top = 1.0;
@@ -1151,5 +1958,66 @@ mod tests {
         // Removing the final remaining item clears selection.
         assert_eq!(remove_uploader_filter(&mut task, &defaults, 0), None);
         assert!(task.upload_settings.as_ref().unwrap().uploader_filters.is_empty());
+    }
+
+    #[test]
+    fn encoder_combo_mappings_match_expected_variants() {
+        assert_eq!(PNG_FILTER_ENTRIES.len(), 6);
+        assert_eq!(png_filter_index("AllFilters"), 0);
+        assert_eq!(png_filter_index("None"), 1);
+        assert_eq!(png_filter_index("Sub"), 2);
+        assert_eq!(png_filter_index("Up"), 3);
+        assert_eq!(png_filter_index("Avg"), 4);
+        assert_eq!(png_filter_index("Paeth"), 5);
+        assert_eq!(png_filter_index("Unknown"), 0);
+
+        assert_eq!(JPEG_SUBSAMPLING_ENTRIES.len(), 3);
+        assert_eq!(jpeg_subsampling_index("Downsample420"), 0);
+        assert_eq!(jpeg_subsampling_index("Downsample422"), 1);
+        assert_eq!(jpeg_subsampling_index("Downsample444"), 2);
+        assert_eq!(jpeg_subsampling_index("Unknown"), 0);
+    }
+
+    #[test]
+    fn custom_region_updates_clamp_and_apply_override_section() {
+        let defaults = TaskSettings::default();
+        let mut task = TaskSettings::for_job(HotkeyType::RectangleRegion);
+        assert!(task.capture_settings.is_none());
+
+        let mut rect = DRect::default();
+        rect = update_custom_region_component(rect, RegionAxis::X, -150000);
+        rect = update_custom_region_component(rect, RegionAxis::Y, 120);
+        rect = update_custom_region_component(rect, RegionAxis::Width, -20);
+        rect = update_custom_region_component(rect, RegionAxis::Height, 120000);
+        assert_eq!(rect, DRect { x: -100000, y: 120, width: 0, height: 100000 });
+
+        let selected = DRect { x: 10, y: 20, width: 300, height: 400 };
+        apply_custom_region_selection(&mut task, &defaults, selected);
+        assert_eq!(task.capture().capture_custom_region, selected);
+    }
+
+    #[test]
+    fn canvas_fill_color_and_tools_paths_respect_override_state() {
+        let defaults = TaskSettings::default();
+        let mut hotkey = TaskSettings::for_job(HotkeyType::RectangleRegion);
+
+        assert!(!set_canvas_fill_color_hex(&mut hotkey, &defaults, "not-a-color"));
+        assert!(set_canvas_fill_color_hex(&mut hotkey, &defaults, "#336699"));
+        assert_eq!(hotkey.image_editor_options().canvas_fill_color.to_hex_argb(), "#FF336699");
+
+        hotkey.set_path("ToolsSettings.ScreenColorPickerOptions.Format", Value::String("$rgb".into()));
+        hotkey.set_path("ToolsSettings.ScreenColorPickerOptions.ShowMagnifier", Value::Bool(false));
+        assert_eq!(hotkey.tools().screen_color_picker_options.format, "$rgb");
+        assert!(!hotkey.tools().screen_color_picker_options.show_magnifier);
+
+        // When UseDefaultToolsSettings is true, resolved() inherits defaults and cleanup() drops ToolsSettings.
+        assert!(hotkey.use_default_tools_settings);
+        let resolved = hotkey.resolved(&defaults);
+        assert_eq!(resolved.tools().screen_color_picker_options.format, "$HEX");
+        assert!(resolved.tools().screen_color_picker_options.show_magnifier);
+        assert_eq!(resolved.image_editor_options().canvas_fill_color, Rgba8::TRANSPARENT);
+
+        hotkey.cleanup();
+        assert!(hotkey.tools_settings.is_none());
     }
 }
