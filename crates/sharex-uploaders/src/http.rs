@@ -62,6 +62,7 @@ pub struct ResponseInfo {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub text: String,
+    pub bytes: Vec<u8>,
 }
 
 impl ResponseInfo {
@@ -805,10 +806,12 @@ fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)],
         url: response.get_url().to_string(),
         headers: response.headers_names().iter().filter_map(|n| response.header(n).map(|v| (n.clone(), v.to_string()))).collect(),
         text: String::new(),
+        bytes: Vec::new(),
     };
-    let mut text = String::new();
-    response.into_reader().take(64 * 1024 * 1024).read_to_string(&mut text)?;
-    Ok(ResponseInfo { text, ..info })
+    let mut bytes = Vec::new();
+    response.into_reader().take(64 * 1024 * 1024).read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    Ok(ResponseInfo { text, bytes, ..info })
 }
 
 /// A request of the download helpers, through the job's proxy for this URL. ureq follows redirects here. It does not

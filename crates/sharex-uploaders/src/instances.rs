@@ -6,8 +6,9 @@
 //! backward compatibility with legacy C# Avalonia `UploadersConfig.json`.
 
 use crate::config::{
-    AmazonS3Settings, FlickrSettings, ImageShackOptions, LambdaSettings, LocalhostAccount, PastebinSettings,
-    PomfUploader, PrivateBinSettings, UploadersConfig,
+    AmazonS3Settings, FlickrSettings, ImageShackOptions, ImgFishSettings, LambdaSettings, LobFileSettings,
+    LocalhostAccount, PastebinSettings, PlikSettings, PomfUploader, PrivateBinSettings, PushbulletSettings,
+    UploadersConfig,
 };
 use crate::crypto;
 use crate::custom::{CustomUploaderDestinationType, CustomUploaderItem};
@@ -345,6 +346,30 @@ pub fn apply_instance_to_config(base: &UploadersConfig, instance: &DestinationIn
         }
         return (cfg, None);
     }
+    if instance.uploader.eq_ignore_ascii_case("ImgFish") {
+        if let Ok(settings) = serde_json::from_value::<ImgFishSettings>(instance.settings.clone()) {
+            cfg.img_fish_settings = settings;
+        }
+        return (cfg, None);
+    }
+    if instance.uploader.eq_ignore_ascii_case("Lithiio") {
+        if let Ok(settings) = serde_json::from_value::<LobFileSettings>(instance.settings.clone()) {
+            cfg.lithiio_settings = settings;
+        }
+        return (cfg, None);
+    }
+    if instance.uploader.eq_ignore_ascii_case("Plik") {
+        if let Ok(settings) = serde_json::from_value::<PlikSettings>(instance.settings.clone()) {
+            cfg.plik_settings = settings;
+        }
+        return (cfg, None);
+    }
+    if instance.uploader.eq_ignore_ascii_case("Pushbullet") {
+        if let Ok(settings) = serde_json::from_value::<PushbulletSettings>(instance.settings.clone()) {
+            cfg.pushbullet_settings = settings;
+        }
+        return (cfg, None);
+    }
     if instance.uploader.eq_ignore_ascii_case("SharedFolder") {
         if let Ok(acct) = serde_json::from_value::<LocalhostAccount>(instance.settings.clone()) {
             let idx = cfg.localhost_account_list.len() as i32;
@@ -516,6 +541,43 @@ pub fn snapshot_settings_from_config(uploader: &str, config: &UploadersConfig) -
             "PastieIsPublic": config.pastie_is_public,
         }),
         "PrivateBin" => serde_json::to_value(&config.private_bin_settings).unwrap_or(Value::Object(Map::new())),
+        "Puush" => serde_json::json!({
+            "PuushAPIKey": config.puush_api_key,
+        }),
+        "Mega" => serde_json::json!({
+            "MegaEmail": config.mega_email,
+            "MegaSessionID": config.mega_session_id,
+            "MegaMasterKey": config.mega_master_key,
+            "MegaSelectedFolder": config.mega_selected_folder,
+        }),
+        "MediaFire" => serde_json::json!({
+            "MediaFireUsername": config.media_fire_username,
+            "MediaFirePassword": config.media_fire_password,
+            "MediaFirePath": config.media_fire_path,
+            "MediaFireUseLongLink": config.media_fire_use_long_link,
+        }),
+        "SendSpace" => serde_json::json!({
+            "SendSpaceAccountType": config.send_space_account_type,
+            "SendSpaceUsername": config.send_space_username,
+            "SendSpacePassword": config.send_space_password,
+        }),
+        "ImgFish" => serde_json::to_value(&config.img_fish_settings).unwrap_or(Value::Object(Map::new())),
+        "Streamable" => serde_json::json!({
+            "StreamableUsername": config.streamable_username,
+            "StreamablePassword": config.streamable_password,
+            "StreamableUseDirectURL": config.streamable_use_direct_url,
+        }),
+        "Sul" => serde_json::json!({
+            "SulAPIKey": config.sul_api_key,
+        }),
+        "Lithiio" => serde_json::to_value(&config.lithiio_settings).unwrap_or(Value::Object(Map::new())),
+        "Plik" => serde_json::to_value(&config.plik_settings).unwrap_or(Value::Object(Map::new())),
+        "Pushbullet" => serde_json::to_value(&config.pushbullet_settings).unwrap_or(Value::Object(Map::new())),
+        "Localhostr" => serde_json::json!({
+            "LocalhostrEmail": config.localhostr_email,
+            "LocalhostrPassword": config.localhostr_password,
+            "LocalhostrDirectURL": config.localhostr_direct_url,
+        }),
         _ => Value::Object(Map::new()),
     }
 }
@@ -684,6 +746,17 @@ pub fn migrate_from_legacy(
         "OwnCloud",
         "Seafile",
         "Immich",
+        "Puush",
+        "Mega",
+        "MediaFire",
+        "SendSpace",
+        "ImgFish",
+        "Streamable",
+        "Sul",
+        "Lithiio",
+        "Plik",
+        "Pushbullet",
+        "Localhostr",
         "Pomf",
         "Uguu",
     ] {
@@ -715,6 +788,17 @@ pub fn migrate_from_legacy(
             "OwnCloud" => !uploaders.own_cloud_host.is_empty(),
             "Seafile" => !uploaders.seafile_api_url.is_empty(),
             "Immich" => !uploaders.immich_url.is_empty(),
+            "Puush" => !uploaders.puush_api_key.is_empty(),
+            "Mega" => !uploaders.mega_session_id.is_empty() && !uploaders.mega_master_key.is_empty(),
+            "MediaFire" => !uploaders.media_fire_username.is_empty() && !uploaders.media_fire_password.is_empty(),
+            "SendSpace" => !uploaders.send_space_username.is_empty() && !uploaders.send_space_password.is_empty(),
+            "ImgFish" => !uploaders.img_fish_settings.api_key.is_empty(),
+            "Streamable" => !uploaders.streamable_username.is_empty() && !uploaders.streamable_password.is_empty(),
+            "Sul" => !uploaders.sul_api_key.is_empty(),
+            "Lithiio" => !uploaders.lithiio_settings.user_api_key.is_empty(),
+            "Plik" => !uploaders.plik_settings.url.is_empty() && !uploaders.plik_settings.api_key.is_empty(),
+            "Pushbullet" => !uploaders.pushbullet_settings.user_api_key.is_empty(),
+            "Localhostr" => !uploaders.localhostr_email.is_empty() && !uploaders.localhostr_password.is_empty(),
             "Pomf" => uploaders.pomf_uploader.upload_url.as_deref().is_some_and(|u| !u.is_empty()),
             "Gist" => uploaders.gist_oauth2_info.is_some(),
             _ => false,

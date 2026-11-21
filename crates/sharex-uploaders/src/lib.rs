@@ -10,6 +10,7 @@ pub mod config;
 pub mod crypto;
 pub mod custom;
 pub mod dropbox;
+pub mod file_hosts;
 pub mod gcs;
 pub mod gist;
 pub mod google_drive;
@@ -17,6 +18,7 @@ pub mod http;
 pub mod image_hosts;
 pub mod imgur;
 pub mod instances;
+pub mod mega;
 pub mod oauth;
 pub mod onedrive;
 pub mod result;
@@ -180,6 +182,18 @@ pub fn upload_file_to(job: &Job, config: &UploadersConfig, destination: &str, da
         "OwnCloud" => services::owncloud(job, config, data, file_name),
         "Seafile" => services::seafile(job, config, data, file_name),
         "Immich" => services::immich(job, config, data, file_name),
+        "Puush" => file_hosts::puush(job, config, data, file_name),
+        "Mega" => mega::upload(job, config, data, file_name),
+        "MediaFire" => file_hosts::mediafire(job, config, data, file_name),
+        "SendSpace" => file_hosts::sendspace(job, config, data, file_name),
+        "ImgFish" => file_hosts::imgfish(job, config, data, file_name),
+        "Streamable" => file_hosts::streamable(job, config, data, file_name),
+        "Sul" => file_hosts::sul(job, config, data, file_name),
+        "Lithiio" => file_hosts::lobfile(job, config, data, file_name),
+        "Transfersh" => file_hosts::transfersh(job, data, file_name),
+        "Plik" => file_hosts::plik(job, config, data, file_name),
+        "Pushbullet" => file_hosts::pushbullet(job, config, data, file_name),
+        "Localhostr" => file_hosts::hostr(job, config, data, file_name),
         "Pomf" => services::pomf(job, config, data, file_name),
         "Uguu" => services::uguu(job, data, file_name),
         "SharedFolder" => {
