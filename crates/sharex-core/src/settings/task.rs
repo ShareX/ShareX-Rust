@@ -67,7 +67,7 @@ pub struct TaskSettings {
     pub use_default_actions: bool,
     pub external_programs: Option<Value>,
     pub use_default_tools_settings: bool,
-    pub tools_settings: Option<Value>,
+    pub tools_settings: Option<TaskSettingsTools>,
     pub use_default_advanced_settings: bool,
     pub advanced_settings: Option<TaskSettingsAdvanced>,
     pub watch_folder_enabled: bool,
@@ -114,7 +114,7 @@ impl Default for TaskSettings {
             use_default_actions: true,
             external_programs: Some(Value::Array(Vec::new())),
             use_default_tools_settings: true,
-            tools_settings: Some(Value::Object(Map::new())),
+            tools_settings: Some(TaskSettingsTools::default()),
             use_default_advanced_settings: true,
             advanced_settings: Some(TaskSettingsAdvanced::default()),
             watch_folder_enabled: false,
@@ -249,6 +249,10 @@ impl TaskSettings {
         self.upload_settings.clone().unwrap_or_default()
     }
 
+    pub fn tools(&self) -> TaskSettingsTools {
+        self.tools_settings.clone().unwrap_or_default()
+    }
+
     pub fn advanced(&self) -> TaskSettingsAdvanced {
         self.advanced_settings.clone().unwrap_or_default()
     }
@@ -257,18 +261,14 @@ impl TaskSettings {
     pub fn image_editor_options(&self) -> sharex_annotate::EditorOptions {
         self.tools_settings
             .as_ref()
-            .and_then(|t| t.get("ImageEditorOptions"))
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .map(|t| t.image_editor_options.clone())
             .unwrap_or_default()
     }
 
     pub fn set_image_editor_options(&mut self, options: &sharex_annotate::EditorOptions) {
-        let tools = self
-            .tools_settings
-            .get_or_insert_with(|| Value::Object(Map::new()));
-        if let (Value::Object(map), Ok(v)) = (tools, serde_json::to_value(options)) {
-            map.insert("ImageEditorOptions".into(), v);
-        }
+        self.tools_settings
+            .get_or_insert_with(TaskSettingsTools::default)
+            .image_editor_options = options.clone();
     }
 
     /// The text shown for a workflow (`TaskSettings.ToString`): the description or the job's name.
@@ -391,10 +391,24 @@ impl NotificationActionButton {
 #[serde(rename_all = "PascalCase", default)]
 pub struct TaskSettingsImage {
     pub image_format: ImageFormat,
+    #[serde(rename = "ImagePNGBitDepth")]
+    pub image_png_bit_depth: PNGBitDepth,
+    #[serde(rename = "ImageBMPBitDepth")]
+    pub image_bmp_bit_depth: BMPBitDepth,
+    #[serde(rename = "ImagePNGCompressionLevel")]
+    pub image_png_compression_level: i32,
+    #[serde(rename = "ImagePNGFilter")]
+    pub image_png_filter: SKPngEncoderFilterFlags,
     #[serde(rename = "ImageJPEGQuality")]
     pub image_jpeg_quality: i32,
+    #[serde(rename = "ImageJPEGSubsampling")]
+    pub image_jpeg_subsampling: SKJpegEncoderDownsample,
+    #[serde(rename = "ImageGIFQuality")]
+    pub image_gif_quality: GIFQuality,
     pub image_web_p_quality: i32,
     pub image_web_p_lossless: bool,
+    #[serde(rename = "ImageWebPCompressionEffort")]
+    pub image_web_p_compression_effort: i32,
     #[serde(rename = "ImageAutoUseJPEG")]
     pub image_auto_use_jpeg: bool,
     #[serde(rename = "ImageAutoUseJPEGSize")]
@@ -418,9 +432,16 @@ impl Default for TaskSettingsImage {
     fn default() -> Self {
         Self {
             image_format: ImageFormat::PNG,
+            image_png_bit_depth: PNGBitDepth::Default,
+            image_bmp_bit_depth: BMPBitDepth::Bit24,
+            image_png_compression_level: 1,
+            image_png_filter: SKPngEncoderFilterFlags::AllFilters,
             image_jpeg_quality: 90,
+            image_jpeg_subsampling: SKJpegEncoderDownsample::Downsample420,
+            image_gif_quality: GIFQuality::Adaptive,
             image_web_p_quality: 90,
             image_web_p_lossless: true,
+            image_web_p_compression_effort: 100,
             image_auto_use_jpeg: true,
             image_auto_use_jpeg_size: 2048,
             image_auto_jpeg_quality: false,
@@ -666,6 +687,42 @@ impl Default for TaskSettingsUpload {
     }
 }
 
+/// Options for the Screen Color Picker (`ShareX.AvaloniaUI.Windows.ScreenColorPickerOptions`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct ScreenColorPickerOptions {
+    pub format: String,
+    pub format_ctrl: String,
+    pub info_text: String,
+    pub show_magnifier: bool,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for ScreenColorPickerOptions {
+    fn default() -> Self {
+        Self {
+            format: "$HEX".into(),
+            format_ctrl: "$r255, $g255, $b255".into(),
+            info_text: "#$HEX".into(),
+            show_magnifier: true,
+            other: Other::new(),
+        }
+    }
+}
+
+/// Tools section of `TaskSettings` (`TaskSettingsTools`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct TaskSettingsTools {
+    #[serde(deserialize_with = "null_as_default")]
+    pub screen_color_picker_options: ScreenColorPickerOptions,
+    #[serde(deserialize_with = "null_as_default")]
+    pub image_editor_options: sharex_annotate::EditorOptions,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct TaskSettingsAdvanced {
@@ -781,7 +838,7 @@ impl TaskSettings {
                 self.upload_settings = defaults.upload_settings.clone()
             }
             "ToolsSettings" if self.tools_settings.is_none() => {
-                self.tools_settings = defaults.tools_settings.clone()
+                self.tools_settings = Some(defaults.tools_settings.clone().unwrap_or_default())
             }
             "AdvancedSettings" if self.advanced_settings.is_none() => {
                 self.advanced_settings = defaults.advanced_settings.clone()
@@ -899,5 +956,130 @@ mod upload_tests {
             out["UploaderFilters"][0]["Extensions"],
             serde_json::json!([".mp4", "tar.gz", "PNG"])
         );
+    }
+}
+
+#[cfg(test)]
+mod image_capture_tools_tests {
+    use super::*;
+
+    #[test]
+    fn image_encoder_options_defaults_and_round_trip() {
+        let img = TaskSettingsImage::default();
+        assert_eq!(img.image_format, ImageFormat::PNG);
+        assert_eq!(img.image_png_bit_depth, PNGBitDepth::Default);
+        assert_eq!(img.image_bmp_bit_depth, BMPBitDepth::Bit24);
+        assert_eq!(img.image_png_compression_level, 1);
+        assert_eq!(img.image_png_filter, SKPngEncoderFilterFlags::AllFilters);
+        assert_eq!(img.image_jpeg_quality, 90);
+        assert_eq!(img.image_jpeg_subsampling, SKJpegEncoderDownsample::Downsample420);
+        assert_eq!(img.image_gif_quality, GIFQuality::Adaptive);
+        assert_eq!(img.image_web_p_quality, 90);
+        assert!(img.image_web_p_lossless);
+        assert_eq!(img.image_web_p_compression_effort, 100);
+
+        let val = serde_json::to_value(&img).unwrap();
+        assert_eq!(val["ImagePNGBitDepth"], "Default");
+        assert_eq!(val["ImageBMPBitDepth"], "Bit24");
+        assert_eq!(val["ImagePNGCompressionLevel"], 1);
+        assert_eq!(val["ImagePNGFilter"], "AllFilters");
+        assert_eq!(val["ImageJPEGSubsampling"], "Downsample420");
+        assert_eq!(val["ImageGIFQuality"], "Adaptive");
+        assert_eq!(val["ImageWebPCompressionEffort"], 100);
+
+        let csharp_json = r#"{
+            "ImageFormat": "JPEG",
+            "ImagePNGBitDepth": "Bit32",
+            "ImageBMPBitDepth": "Automatic",
+            "ImagePNGCompressionLevel": 9,
+            "ImagePNGFilter": "Paeth",
+            "ImageJPEGQuality": 85,
+            "ImageJPEGSubsampling": "Downsample444",
+            "ImageGIFQuality": "Grayscale",
+            "ImageWebPQuality": 75,
+            "ImageWebPLossless": false,
+            "ImageWebPCompressionEffort": 42
+        }"#;
+        let parsed: TaskSettingsImage = serde_json::from_str(csharp_json).unwrap();
+        assert_eq!(parsed.image_format, ImageFormat::JPEG);
+        assert_eq!(parsed.image_png_bit_depth, PNGBitDepth::Bit32);
+        assert_eq!(parsed.image_bmp_bit_depth, BMPBitDepth::Automatic);
+        assert_eq!(parsed.image_png_compression_level, 9);
+        assert_eq!(parsed.image_png_filter, SKPngEncoderFilterFlags::Paeth);
+        assert_eq!(parsed.image_jpeg_quality, 85);
+        assert_eq!(parsed.image_jpeg_subsampling, SKJpegEncoderDownsample::Downsample444);
+        assert_eq!(parsed.image_gif_quality, GIFQuality::Grayscale);
+        assert_eq!(parsed.image_web_p_quality, 75);
+        assert!(!parsed.image_web_p_lossless);
+        assert_eq!(parsed.image_web_p_compression_effort, 42);
+
+        let round_tripped: TaskSettingsImage = serde_json::from_value(serde_json::to_value(&parsed).unwrap()).unwrap();
+        assert_eq!(round_tripped, parsed);
+    }
+
+    #[test]
+    fn capture_custom_region_paths_and_round_trip() {
+        let mut t = TaskSettings::default();
+        assert_eq!(t.get_path("CaptureSettings.CaptureCustomRegion"), Value::String("0, 0, 0, 0".into()));
+        t.set_path("CaptureSettings.CaptureCustomRegion", Value::String("-10, 25, 640, 480".into()));
+        assert_eq!(
+            t.capture().capture_custom_region,
+            DRect { x: -10, y: 25, width: 640, height: 480 }
+        );
+    }
+
+    #[test]
+    fn tools_settings_defaults_paths_unknown_preservation_and_override() {
+        let mut defaults = TaskSettings::default();
+        let tools = defaults.tools();
+        assert_eq!(tools.screen_color_picker_options.format, "$HEX");
+        assert_eq!(tools.screen_color_picker_options.format_ctrl, "$r255, $g255, $b255");
+        assert_eq!(tools.screen_color_picker_options.info_text, "#$HEX");
+        assert!(tools.screen_color_picker_options.show_magnifier);
+        assert!(tools.image_editor_options.remember_window_state);
+        assert!(!tools.image_editor_options.auto_size_window);
+        assert_eq!(defaults.get_path("ToolsSettings.ScreenColorPickerOptions.Format"), Value::String("$HEX".into()));
+        assert_eq!(defaults.get_path("ToolsSettings.ImageEditorOptions.CanvasFillColorHex"), Value::String("#00000000".into()));
+
+        defaults.set_path("ToolsSettings.ScreenColorPickerOptions.Format", Value::String("$r, $g, $b".into()));
+        defaults.set_path("ToolsSettings.ScreenColorPickerOptions.ShowMagnifier", Value::Bool(false));
+        defaults.set_path("ToolsSettings.ImageEditorOptions.QuickCrop", Value::Bool(false));
+        defaults.set_path("ToolsSettings.ImageEditorOptions.CanvasFillColorHex", Value::String("#FF112233".into()));
+        assert_eq!(defaults.tools().screen_color_picker_options.format, "$r, $g, $b");
+        assert!(!defaults.tools().screen_color_picker_options.show_magnifier);
+        assert!(!defaults.image_editor_options().quick_crop);
+        assert_eq!(defaults.image_editor_options().canvas_fill_color.to_hex_argb(), "#FF112233");
+
+        // Unknown fields in ToolsSettings and null sub-objects are preserved / handled cleanly.
+        let json = r#"{
+            "ScreenColorPickerOptions": null,
+            "ImageEditorOptions": null,
+            "PinToScreenOptions": { "InitialScale": 150 }
+        }"#;
+        let parsed_tools: TaskSettingsTools = serde_json::from_str(json).unwrap();
+        assert_eq!(parsed_tools.screen_color_picker_options, ScreenColorPickerOptions::default());
+        assert_eq!(parsed_tools.image_editor_options, sharex_annotate::EditorOptions::default());
+        assert_eq!(parsed_tools.other["PinToScreenOptions"]["InitialScale"], 150);
+
+        // UseDefaultToolsSettings resolution and cleanup on a hotkey task.
+        let mut hotkey = TaskSettings::for_job(HotkeyType::RectangleRegion);
+        assert!(hotkey.use_default_tools_settings);
+        assert!(hotkey.tools_settings.is_none());
+        let resolved = hotkey.resolved(&defaults);
+        assert_eq!(resolved.tools().screen_color_picker_options.format, "$r, $g, $b");
+        assert!(!resolved.image_editor_options().quick_crop);
+
+        // Overriding ToolsSettings copies defaults via ensure_section.
+        hotkey.set_path("UseDefaultToolsSettings", Value::Bool(false));
+        hotkey.ensure_section("ToolsSettings", &defaults);
+        assert!(hotkey.tools_settings.is_some());
+        hotkey.set_path("ToolsSettings.ScreenColorPickerOptions.Format", Value::String("$rgb".into()));
+        assert_eq!(hotkey.resolved(&defaults).tools().screen_color_picker_options.format, "$rgb");
+
+        // Switching back to UseDefaultToolsSettings drops ToolsSettings on cleanup.
+        hotkey.set_path("UseDefaultToolsSettings", Value::Bool(true));
+        hotkey.cleanup();
+        assert!(hotkey.tools_settings.is_none());
+        assert_eq!(hotkey.resolved(&defaults).tools().screen_color_picker_options.format, "$r, $g, $b");
     }
 }

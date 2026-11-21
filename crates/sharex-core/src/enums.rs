@@ -196,6 +196,31 @@ named_enum! {
     pub enum ImageFormat { PNG, JPEG, WEBP, GIF, BMP }
 }
 
+named_enum! {
+    /// `PNGBitDepth` (HelpersLib).
+    pub enum PNGBitDepth { Default, Automatic, Bit32, Bit24 }
+}
+
+named_enum! {
+    /// `BMPBitDepth` (HelpersLib).
+    pub enum BMPBitDepth { Automatic, Bit32, Bit24 }
+}
+
+named_enum! {
+    /// `GIFQuality` (HelpersLib).
+    pub enum GIFQuality { Default, Bit8, Bit4, Grayscale, Adaptive }
+}
+
+named_enum! {
+    /// `SKPngEncoderFilterFlags` (SkiaSharp).
+    pub enum SKPngEncoderFilterFlags { AllFilters, None, Sub, Up, Avg, Paeth }
+}
+
+named_enum! {
+    /// `SKJpegEncoderDownsample` (SkiaSharp).
+    pub enum SKJpegEncoderDownsample { Downsample420, Downsample422, Downsample444 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,5 +252,35 @@ mod tests {
             serde_json::from_str::<HotkeyType>("14").unwrap(),
             HotkeyType::RectangleRegion
         );
+    }
+
+    #[test]
+    fn encoder_enums_round_trip() {
+        assert_eq!(PNGBitDepth::default(), PNGBitDepth::Default);
+        assert_eq!(BMPBitDepth::default(), BMPBitDepth::Automatic);
+        assert_eq!(GIFQuality::default(), GIFQuality::Default);
+        assert_eq!(SKPngEncoderFilterFlags::default(), SKPngEncoderFilterFlags::AllFilters);
+        assert_eq!(SKJpegEncoderDownsample::default(), SKJpegEncoderDownsample::Downsample420);
+
+        for v in PNGBitDepth::ALL {
+            let s = serde_json::to_string(v).unwrap();
+            assert_eq!(serde_json::from_str::<PNGBitDepth>(&s).unwrap(), *v);
+        }
+        for v in BMPBitDepth::ALL {
+            let s = serde_json::to_string(v).unwrap();
+            assert_eq!(serde_json::from_str::<BMPBitDepth>(&s).unwrap(), *v);
+        }
+        for v in GIFQuality::ALL {
+            let s = serde_json::to_string(v).unwrap();
+            assert_eq!(serde_json::from_str::<GIFQuality>(&s).unwrap(), *v);
+        }
+        for v in SKPngEncoderFilterFlags::ALL {
+            let s = serde_json::to_string(v).unwrap();
+            assert_eq!(serde_json::from_str::<SKPngEncoderFilterFlags>(&s).unwrap(), *v);
+        }
+        for v in SKJpegEncoderDownsample::ALL {
+            let s = serde_json::to_string(v).unwrap();
+            assert_eq!(serde_json::from_str::<SKJpegEncoderDownsample>(&s).unwrap(), *v);
+        }
     }
 }
