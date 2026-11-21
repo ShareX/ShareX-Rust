@@ -11,6 +11,7 @@ pub mod jobs;
 pub mod main_window;
 pub mod menus;
 pub(crate) mod platform;
+pub mod response_window;
 pub mod state;
 pub mod task_settings;
 pub mod tasks;

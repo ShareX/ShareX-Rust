@@ -19,7 +19,7 @@ use sharex_ui::form::{check_box, combo_list};
 use sharex_ui::tooltip::Tooltip;
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::custom::{syntax::Parser, CustomUploaderBody, CustomUploaderDestinationType as Dest, HttpMethod};
-use sharex_uploaders::{CustomUploaderItem, Interaction, Job, NoInteraction, UploadResult};
+use sharex_uploaders::{CustomUploaderItem, Interaction, Job, NoInteraction};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -190,7 +190,6 @@ enum Map {
 
 enum Modal {
     SyntaxTest { response: Entity<TextareaState>, syntax: Entity<InputState>, result: String, _subs: Vec<Subscription> },
-    Result(Box<UploadResult>),
 }
 
 pub struct CustomUploaderSettings {
@@ -577,7 +576,7 @@ impl CustomUploaderSettings {
             let _ = this.update(cx, |this, cx| {
                 this.testing = false;
                 this.status = tr(if result.is_error() { m::CustomUploaderSettingsWindow_TestFailed } else { m::CustomUploaderSettingsWindow_TestCompleted }).into();
-                this.modal = Some(Modal::Result(Box::new(result)));
+                crate::response_window::show(result, cx);
                 cx.notify();
             });
         })
@@ -1231,22 +1230,6 @@ impl CustomUploaderSettings {
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_Result), &p))
                 .child(text_box(&p).min_h(px(30.0)).px(px(7.0)).font_family("Cascadia Mono").child(result.clone()))
                 .into_any_element(),
-            Modal::Result(result) => {
-                let line = |label: &str, value: &str| {
-                    div().flex().gap(px(10.0)).child(div().w(px(110.0)).flex_none().text_color(hsla(p.text_secondary)).child(SharedString::from(label.to_string()))).child(div().flex_1().min_w_0().font_weight(FontWeight::NORMAL).child(SharedString::from(value.to_string())))
-                };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(header(i::FLASK, tr(m::CustomUploaderSettingsWindow_Result)))
-                    .child(line(tr(u::ResponseWindow_URL), &result.url))
-                    .child(line(tr(u::ResponseWindow_Thumbnail_URL), &result.thumbnail_url))
-                    .child(line(tr(u::ResponseWindow_Shortened_URL), &result.shortened_url))
-                    .child(line(tr(u::ResponseWindow_Deletion_URL), &result.deletion_url))
-                    .child(div().id("result-text").max_h(px(320.0)).overflow_y_scroll().p(px(8.0)).rounded(px(4.0)).bg(hsla(p.background_main)).font_weight(FontWeight::NORMAL).font_family("Cascadia Mono").text_size(px(12.0)).child(if result.is_error() { result.errors_text() } else { result.response.clone() }))
-                    .into_any_element()
-            }
         };
         let panel = card(&p).w(px(720.0)).p(px(16.0)).child(content);
         Some(sharex_ui::dialog::modal(panel, &p, |_, _| {}).into_any_element())
