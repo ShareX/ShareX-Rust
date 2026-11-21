@@ -4,16 +4,31 @@ use crate::state::AppState;
 use gpui::App;
 use sharex_history_ui::HistoryServices;
 use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
-fn services() -> HistoryServices {
-    HistoryServices { edit_image: Some(Rc::new(|path, cx| crate::jobs::annotate_image_from_file(path, cx))), ..Default::default() }
+const MAX_PREVIEW_BYTES: usize = 64 * 1024 * 1024;
+
+fn download_preview_image(proxy: Option<sharex_uploaders::http::ProxySettings>, url: &str, cancel: Arc<AtomicBool>) -> anyhow::Result<Vec<u8>> {
+    let job = sharex_uploaders::Job { cancel, proxy, ..Default::default() };
+    sharex_uploaders::http::download_bytes(&job, url, MAX_PREVIEW_BYTES)
+}
+
+fn services(cx: &App) -> HistoryServices {
+    let proxy = crate::upload::job_proxy(&AppState::get(cx).config);
+    HistoryServices {
+        edit_image: Some(Rc::new(|path, cx| crate::jobs::annotate_image_from_file(path, cx))),
+        download_image: Some(Arc::new(move |url, cancel| download_preview_image(proxy.clone(), url, cancel))),
+        ..Default::default()
+    }
 }
 
 pub fn open_history(cx: &mut App) {
     let state = AppState::get(cx);
     let settings = state.config.history_settings.clone();
     let db = state.paths.history_file();
-    let result = sharex_history_ui::open_history_window(db, settings, services(), |s, cx| AppState::get_mut(cx).config.history_settings = s, cx);
+    let services = services(cx);
+    let result = sharex_history_ui::open_history_window(db, settings, services, |s, cx| AppState::get_mut(cx).config.history_settings = s, cx);
     if let Err(e) = result {
         log::error!("{e:#}");
     }
@@ -23,7 +38,8 @@ pub fn open_image_history(cx: &mut App) {
     let state = AppState::get(cx);
     let settings = state.config.image_history_settings.clone();
     let db = state.paths.history_file();
-    let result = sharex_history_ui::open_image_history_window(db, settings, services(), |s, cx| AppState::get_mut(cx).config.image_history_settings = s, cx);
+    let services = services(cx);
+    let result = sharex_history_ui::open_image_history_window(db, settings, services, |s, cx| AppState::get_mut(cx).config.image_history_settings = s, cx);
     if let Err(e) = result {
         log::error!("{e:#}");
     }
@@ -33,4 +49,38 @@ pub fn open_image_history(cx: &mut App) {
 pub fn open_stats(cx: &mut App) {
     let db = AppState::get(cx).paths.history_file();
     sharex_history_ui::open_stats_window(db, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::download_preview_image;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    #[test]
+    fn download_preview_image_returns_bytes_and_respects_cancel() {
+        let payload = b"png-bytes".to_vec();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = payload.clone();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+
+        let url = format!("http://127.0.0.1:{}/shot.png", addr.port());
+        let got = download_preview_image(None, &url, Arc::new(AtomicBool::new(false))).unwrap();
+        assert_eq!(got, payload);
+        handle.join().unwrap();
+
+        let err = download_preview_image(None, "http://127.0.0.1:1/shot.png", Arc::new(AtomicBool::new(true))).unwrap_err();
+        assert!(err.to_string().contains("cancelled"));
+    }
 }

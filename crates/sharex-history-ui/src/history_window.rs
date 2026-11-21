@@ -23,6 +23,7 @@ use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -69,6 +70,22 @@ struct Preview {
     id: Option<i64>,
     image: Option<(Arc<RenderImage>, u32, u32)>,
     loading: Option<Task<()>>,
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+impl Preview {
+    fn cancel_loading(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.loading = None;
+    }
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        self.cancel_loading();
+    }
 }
 
 pub struct HistoryView {
@@ -508,7 +525,7 @@ impl HistoryView {
         cx.notify();
     }
 
-    /// Shows the primary item's image: the local file, or nothing for other items (`UpdatePreviewAsync`).
+    /// Shows the primary item's image: the local file, or a remote image URL (`UpdatePreviewAsync`).
     fn update_preview(&mut self, cx: &mut Context<Self>) {
         let item = self.primary_item().cloned();
         let id = item.as_ref().map(|i| i.id);
@@ -519,20 +536,32 @@ impl HistoryView {
         if let Some((img, _, _)) = self.preview.image.take() {
             self.stale_images.push(img);
         }
-        self.preview.loading = None;
+        self.preview.cancel_loading();
         let Some(item) = item else { return };
-        if !(file_exists(&item.file_path) && is_image(&item.file_path)) {
-            return;
-        }
-        let path = PathBuf::from(&item.file_path);
-        let task = cx.background_executor().spawn(async move { load_preview(&path) });
+        let task = match preview_source(&item) {
+            Some(PreviewSource::LocalFile(path)) => cx.background_executor().spawn(async move { load_preview(&path) }),
+            Some(PreviewSource::RemoteUrl(url)) => {
+                let Some(download) = self.services.download_image.clone() else { return };
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.preview.cancel = Some(cancel.clone());
+                cx.background_executor().spawn(async move {
+                    let bytes = download(&url, cancel.clone())?;
+                    if cancel.load(Ordering::Relaxed) {
+                        anyhow::bail!("cancelled");
+                    }
+                    load_preview_bytes(&bytes)
+                })
+            }
+            None => return,
+        };
         self.preview.loading = Some(cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.preview.loading = None;
                 if this.preview.id != id {
                     return;
                 }
+                this.preview.loading = None;
+                this.preview.cancel = None;
                 match result {
                     Ok(image) => this.preview.image = Some(image),
                     Err(e) => log::warn!("history preview: {e:#}"),
@@ -872,9 +901,24 @@ impl HistoryView {
     }
 }
 
-/// Loads an image for the preview, scaled down to at most 4096 pixels on a side, as a GPUI image.
-fn load_preview(path: &std::path::Path) -> anyhow::Result<(Arc<RenderImage>, u32, u32)> {
-    let mut img = image::open(path)?;
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PreviewSource {
+    LocalFile(PathBuf),
+    RemoteUrl(String),
+}
+
+pub(crate) fn preview_source(item: &HistoryItem) -> Option<PreviewSource> {
+    if file_exists(&item.file_path) && is_image(&item.file_path) {
+        Some(PreviewSource::LocalFile(PathBuf::from(&item.file_path)))
+    } else if crate::is_image_url(&item.url) {
+        Some(PreviewSource::RemoteUrl(item.url.trim().to_string()))
+    } else {
+        None
+    }
+}
+
+/// Converts a decoded image for the preview, scaled down to at most 4096 pixels on a side, as a GPUI image.
+pub(crate) fn decode_preview_image(mut img: image::DynamicImage) -> (Arc<RenderImage>, u32, u32) {
     if img.width() > 4096 || img.height() > 4096 {
         img = img.resize(4096, 4096, image::imageops::FilterType::Triangle);
     }
@@ -883,7 +927,17 @@ fn load_preview(path: &std::path::Path) -> anyhow::Result<(Arc<RenderImage>, u32
     for px in rgba.pixels_mut() {
         px.0.swap(0, 2);
     }
-    Ok((Arc::new(RenderImage::new([image::Frame::new(rgba)])), w, h))
+    (Arc::new(RenderImage::new([image::Frame::new(rgba)])), w, h)
+}
+
+/// Loads an image file for the preview, scaled down to at most 4096 pixels on a side, as a GPUI image.
+fn load_preview(path: &std::path::Path) -> anyhow::Result<(Arc<RenderImage>, u32, u32)> {
+    Ok(decode_preview_image(image::open(path)?))
+}
+
+/// Decodes in-memory image bytes for the preview, scaled down to at most 4096 pixels on a side, as a GPUI image.
+pub(crate) fn load_preview_bytes(bytes: &[u8]) -> anyhow::Result<(Arc<RenderImage>, u32, u32)> {
+    Ok(decode_preview_image(image::load_from_memory(bytes)?))
 }
 
 /// The date and time column (`{0:g}`).
@@ -1513,5 +1567,121 @@ impl HistoryView {
                     )
                     .child(self.preview_pane(cx)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{load_preview_bytes, preview_source, PreviewSource};
+    use sharex_history::HistoryItem;
+    use std::io::Cursor;
+
+    #[test]
+    fn load_preview_bytes_decodes_png_to_bgra_render_image() {
+        let mut rgba = image::RgbaImage::new(2, 1);
+        rgba.put_pixel(0, 0, image::Rgba([0x11, 0x22, 0x33, 0xff]));
+        rgba.put_pixel(1, 0, image::Rgba([0xaa, 0xbb, 0xcc, 0x80]));
+        let mut png_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(rgba)
+            .write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .unwrap();
+
+        let (render_image, w, h) = load_preview_bytes(&png_bytes).unwrap();
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(render_image.size(0), gpui::size(gpui::DevicePixels(2), gpui::DevicePixels(1)));
+        let bytes = render_image.as_bytes(0).expect("BGRA frame bytes");
+        assert_eq!(&bytes[0..4], &[0x33, 0x22, 0x11, 0xff]);
+        assert_eq!(&bytes[4..8], &[0xcc, 0xbb, 0xaa, 0x80]);
+    }
+
+    #[test]
+    fn load_preview_bytes_decodes_jpeg_and_rejects_invalid_bytes() {
+        let mut rgb = image::RgbImage::new(4, 3);
+        for p in rgb.pixels_mut() {
+            *p = image::Rgb([10, 200, 30]);
+        }
+        let mut jpg_bytes = Vec::new();
+        image::DynamicImage::ImageRgb8(rgb)
+            .write_to(&mut Cursor::new(&mut jpg_bytes), image::ImageFormat::Jpeg)
+            .unwrap();
+
+        let (render_image, w, h) = load_preview_bytes(&jpg_bytes).unwrap();
+        assert_eq!((w, h), (4, 3));
+        assert!(render_image.as_bytes(0).is_some());
+
+        assert!(load_preview_bytes(b"").is_err());
+        assert!(load_preview_bytes(b"not an image").is_err());
+    }
+
+    #[test]
+    fn preview_source_prefers_existing_local_image_then_remote_url_then_none() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("sharex-history-preview-test-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img_path = dir.join("shot.png");
+        let txt_path = dir.join("notes.txt");
+        std::fs::write(&img_path, b"png").unwrap();
+        std::fs::write(&txt_path, b"txt").unwrap();
+
+        let local_item = HistoryItem {
+            file_path: img_path.to_string_lossy().into_owned(),
+            url: "https://example.com/remote.png".into(),
+            ..Default::default()
+        };
+        assert_eq!(preview_source(&local_item), Some(PreviewSource::LocalFile(img_path.clone())));
+
+        let missing_local_with_url = HistoryItem {
+            file_path: dir.join("missing.png").to_string_lossy().into_owned(),
+            url: "  https://example.com/remote.jpg?size=large#view  ".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            preview_source(&missing_local_with_url),
+            Some(PreviewSource::RemoteUrl("https://example.com/remote.jpg?size=large#view".into()))
+        );
+
+        let non_image_local_with_url = HistoryItem {
+            file_path: txt_path.to_string_lossy().into_owned(),
+            url: "https://example.com/fallback.webp".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            preview_source(&non_image_local_with_url),
+            Some(PreviewSource::RemoteUrl("https://example.com/fallback.webp".into()))
+        );
+
+        let neither = HistoryItem {
+            file_path: txt_path.to_string_lossy().into_owned(),
+            url: "https://example.com/page.html".into(),
+            ..Default::default()
+        };
+        assert_eq!(preview_source(&neither), None);
+
+        let empty = HistoryItem::default();
+        assert_eq!(preview_source(&empty), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_cancels_in_flight_token_on_cancel_and_drop() {
+        use super::Preview;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let cancel1 = Arc::new(AtomicBool::new(false));
+        let mut preview = Preview::default();
+        preview.cancel = Some(cancel1.clone());
+        preview.cancel_loading();
+        assert!(cancel1.load(Ordering::Relaxed));
+        assert!(preview.cancel.is_none());
+
+        let cancel2 = Arc::new(AtomicBool::new(false));
+        preview.cancel = Some(cancel2.clone());
+        drop(preview);
+        assert!(cancel2.load(Ordering::Relaxed));
     }
 }

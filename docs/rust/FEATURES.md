@@ -231,7 +231,7 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 | HI-02 | Image history window: thumbnail cards, batches, selection, settings | Done | Not checked | Not checked |  |  |  | ShareX.HistoryLib | Pixel-compared; opens the system viewer until TL-28 |
 | HI-03 | Stats window | Partial | Not checked | Not checked | S | UP-34 | [#52](https://github.com/ShareX/ShareX-Rust/issues/52) | ShareX.HistoryLib | Share button needs the image upload task |
 | HI-04 | Drag files out of the history list | Not started | Not started | Not started | S |  | [#53](https://github.com/ShareX/ShareX-Rust/issues/53) |  |  |
-| HI-05 | Previews of remote image URLs | Not started | Not started | Not started | S |  | [#54](https://github.com/ShareX/ShareX-Rust/issues/54) |  |  |
+| HI-05 | Previews of remote image URLs | Not checked | Not checked | Not checked | S |  | [#54](https://github.com/ShareX/ShareX-Rust/issues/54) | ShareX.HistoryLib | Remote HTTP/HTTPS image URL fallback in HistoryView::update_preview via HistoryServices::download_image + sharex_uploaders::http::download_bytes (64 MiB cap, cancellation on selection change/window close, ProgressReader cancellation fix); unit tested, not checked on screen yet |
 | HI-06 | Video thumbnails in image history | Not started | Not started | Not started | M | screen recording (Capture table) | [#55](https://github.com/ShareX/ShareX-Rust/issues/55) |  |  |
 | HI-07 | History actions that need other features: upload, photo editor, trim, pin, analyze, image viewer | Not started | Not started | Not started | M | TL-*, PE-* | [#56](https://github.com/ShareX/ShareX-Rust/issues/56) |  | Wire each in as its feature lands |
 
