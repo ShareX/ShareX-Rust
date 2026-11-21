@@ -23,6 +23,7 @@ use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -69,6 +70,22 @@ struct Preview {
     id: Option<i64>,
     image: Option<(Arc<RenderImage>, u32, u32)>,
     loading: Option<Task<()>>,
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+impl Preview {
+    fn cancel_loading(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.loading = None;
+    }
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        self.cancel_loading();
+    }
 }
 
 pub struct HistoryView {
@@ -519,13 +536,21 @@ impl HistoryView {
         if let Some((img, _, _)) = self.preview.image.take() {
             self.stale_images.push(img);
         }
-        self.preview.loading = None;
+        self.preview.cancel_loading();
         let Some(item) = item else { return };
         let task = match preview_source(&item) {
             Some(PreviewSource::LocalFile(path)) => cx.background_executor().spawn(async move { load_preview(&path) }),
             Some(PreviewSource::RemoteUrl(url)) => {
                 let Some(download) = self.services.download_image.clone() else { return };
-                cx.background_executor().spawn(async move { download(&url).and_then(|bytes| load_preview_bytes(&bytes)) })
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.preview.cancel = Some(cancel.clone());
+                cx.background_executor().spawn(async move {
+                    let bytes = download(&url, cancel.clone())?;
+                    if cancel.load(Ordering::Relaxed) {
+                        anyhow::bail!("cancelled");
+                    }
+                    load_preview_bytes(&bytes)
+                })
             }
             None => return,
         };
@@ -536,6 +561,7 @@ impl HistoryView {
                     return;
                 }
                 this.preview.loading = None;
+                this.preview.cancel = None;
                 match result {
                     Ok(image) => this.preview.image = Some(image),
                     Err(e) => log::warn!("history preview: {e:#}"),
@@ -1638,5 +1664,24 @@ mod tests {
         assert_eq!(preview_source(&empty), None);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_cancels_in_flight_token_on_cancel_and_drop() {
+        use super::Preview;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let cancel1 = Arc::new(AtomicBool::new(false));
+        let mut preview = Preview::default();
+        preview.cancel = Some(cancel1.clone());
+        preview.cancel_loading();
+        assert!(cancel1.load(Ordering::Relaxed));
+        assert!(preview.cancel.is_none());
+
+        let cancel2 = Arc::new(AtomicBool::new(false));
+        preview.cancel = Some(cancel2.clone());
+        drop(preview);
+        assert!(cancel2.load(Ordering::Relaxed));
     }
 }

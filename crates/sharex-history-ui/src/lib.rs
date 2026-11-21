@@ -15,10 +15,11 @@ pub use stats_window::{open_stats_window, StatsView};
 use gpui::App;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 pub type FileAction = Rc<dyn Fn(&Path, &mut App)>;
-pub type ImageDownloader = Arc<dyn Fn(&str) -> anyhow::Result<Vec<u8>> + Send + Sync>;
+pub type ImageDownloader = Arc<dyn Fn(&str, Arc<AtomicBool>) -> anyhow::Result<Vec<u8>> + Send + Sync>;
 
 /// What the windows can ask the application to do with a file (`HistoryWindowServices`). An action that is
 /// `None` hides its menu item.
@@ -52,10 +53,10 @@ pub(crate) fn is_image_url(url: &str) -> bool {
         return false;
     };
     let path = rest.split(['?', '#']).next().unwrap_or("");
-    let Some((_, file_part)) = path.split_once('/') else {
+    let Some((host, file_part)) = path.split_once('/') else {
         return false;
     };
-    !file_part.is_empty() && !file_part.ends_with('/') && is_image(file_part)
+    !host.is_empty() && !file_part.is_empty() && !file_part.ends_with('/') && is_image(file_part)
 }
 
 pub(crate) fn is_text(path: &str) -> bool {
@@ -110,6 +111,8 @@ mod tests {
         assert!(!is_image_url("photo.png"));
         assert!(!is_image_url("https://example.com"));
         assert!(!is_image_url("https://example.com/"));
+        assert!(!is_image_url("https:///photo.png"));
+        assert!(!is_image_url("http:///photo.jpg"));
         assert!(!is_image_url("https://example.com/dir.png/"));
         assert!(!is_image_url("https://example.com/.png"));
         assert!(!is_image_url("https://example.com/noext"));

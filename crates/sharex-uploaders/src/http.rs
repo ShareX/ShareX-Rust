@@ -176,7 +176,7 @@ struct ProgressReader<R> {
 impl<R: Read> Read for ProgressReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.job.is_cancelled() {
-            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+            return Err(std::io::Error::other("cancelled"));
         }
         let n = self.inner.read(buf)?;
         let start = self.position;
@@ -838,16 +838,17 @@ fn content_disposition_file_name(header: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-/// `WebHelpers.DownloadFileAsync`: downloads `url` into `path` with progress, stopping when the job is cancelled.
-/// A failed download leaves no file behind.
-pub fn download_file(job: &Job, url: &str, path: &std::path::Path) -> anyhow::Result<()> {
+fn open_download(job: &Job, url: &str) -> anyhow::Result<(ProgressReader<Box<dyn Read + Send + Sync>>, u64)> {
+    if job.is_cancelled() {
+        anyhow::bail!("cancelled");
+    }
     let response = match download_request(job, "GET", url).call() {
         Ok(r) => r,
         Err(ureq::Error::Status(code, r)) => anyhow::bail!("Response status code does not indicate success: {code} ({}).", r.status_text()),
         Err(e) => return Err(e.into()),
     };
     let length = response.header("Content-Length").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-    let mut reader = ProgressReader {
+    let reader = ProgressReader {
         inner: response.into_reader(),
         job: job.clone(),
         counted: (0, if length > 0 { length } else { u64::MAX }),
@@ -856,6 +857,45 @@ pub fn download_file(job: &Job, url: &str, path: &std::path::Path) -> anyhow::Re
         started: Instant::now(),
         last_report: Instant::now() - Duration::from_secs(1),
     };
+    Ok((reader, length))
+}
+
+/// Downloads `url` into memory up to `max_bytes`, stopping when the job is cancelled or the limit is exceeded.
+pub fn download_bytes(job: &Job, url: &str, max_bytes: usize) -> anyhow::Result<Vec<u8>> {
+    let (mut reader, length) = open_download(job, url)?;
+    if length > max_bytes as u64 {
+        anyhow::bail!("Response exceeds maximum allowed size of {max_bytes} bytes ({length} bytes).");
+    }
+    let mut out = Vec::with_capacity((length as usize).min(max_bytes).min(1024 * 1024));
+    let mut buf = [0u8; 8192];
+    loop {
+        if job.is_cancelled() {
+            anyhow::bail!("cancelled");
+        }
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if out.len() + n > max_bytes {
+                    anyhow::bail!("Response exceeds maximum allowed size of {max_bytes} bytes.");
+                }
+                out.extend_from_slice(&buf[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                if job.is_cancelled() {
+                    anyhow::bail!("cancelled");
+                }
+                return Err(e.into());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `WebHelpers.DownloadFileAsync`: downloads `url` into `path` with progress, stopping when the job is cancelled.
+/// A failed download leaves no file behind.
+pub fn download_file(job: &Job, url: &str, path: &std::path::Path) -> anyhow::Result<()> {
+    let (mut reader, _) = open_download(job, url)?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -1119,5 +1159,81 @@ mod tests {
         assert_eq!(content_disposition_file_name("attachment; FileName=\"a b.png\"; size=3").as_deref(), Some("a b.png"));
         assert_eq!(content_disposition_file_name("inline"), None);
         assert_eq!(content_disposition_file_name("attachment; filename=\"\""), None);
+    }
+
+    fn serve_http(response_bytes: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(&response_bytes);
+            }
+        });
+        (format!("http://127.0.0.1:{}/image.png", addr.port()), handle)
+    }
+
+    #[test]
+    fn download_file_cancels_promptly_during_transfer() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n12345");
+                let _ = stream.flush();
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+        });
+
+        let job = Job::default();
+        let cancel_on_progress = job.cancel.clone();
+        let job = Job {
+            progress: Some(Arc::new(move |_| cancel_on_progress.store(true, Ordering::Relaxed))),
+            ..job
+        };
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let path = std::env::temp_dir().join(format!("sharex-http-cancel-test-{}-{nonce}.tmp", std::process::id()));
+        let url = format!("http://127.0.0.1:{}/file.bin", addr.port());
+        let err = download_file(&job, &url, &path).unwrap_err();
+        let _ = tx.send(());
+        let _ = handle.join();
+        assert!(err.to_string().contains("cancelled"));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn download_bytes_handles_success_cancellation_and_limits() {
+        let payload = b"hello-image-bytes";
+        let ok_resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", payload.len())
+            .into_bytes()
+            .into_iter()
+            .chain(payload.iter().copied())
+            .collect();
+        let (url, handle) = serve_http(ok_resp);
+        let got = download_bytes(&Job::default(), &url, 64).unwrap();
+        assert_eq!(got, payload);
+        handle.join().unwrap();
+
+        let cancelled_job = Job { cancel: Arc::new(AtomicBool::new(true)), ..Default::default() };
+        let err = download_bytes(&cancelled_job, "http://127.0.0.1:1/x.png", 64).unwrap_err();
+        assert!(err.to_string().contains("cancelled"));
+
+        let oversized_len_resp = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhello".to_vec();
+        let (url, handle) = serve_http(oversized_len_resp);
+        let err = download_bytes(&Job::default(), &url, 16).unwrap_err();
+        assert!(err.to_string().contains("exceeds maximum allowed size"));
+        handle.join().unwrap();
+
+        let chunked_oversized = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n15\r\n0123456789abcdef01234\r\n0\r\n\r\n".to_vec();
+        let (url, handle) = serve_http(chunked_oversized);
+        let err = download_bytes(&Job::default(), &url, 16).unwrap_err();
+        assert!(err.to_string().contains("exceeds maximum allowed size"));
+        handle.join().unwrap();
     }
 }
