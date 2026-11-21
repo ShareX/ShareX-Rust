@@ -14,6 +14,7 @@ pub mod gcs;
 pub mod gist;
 pub mod google_drive;
 pub mod http;
+pub mod image_hosts;
 pub mod imgur;
 pub mod instances;
 pub mod oauth;
@@ -229,6 +230,11 @@ pub fn upload_to_service(
 ) -> UploadResult {
     match service {
         UploaderService::Image("Imgur") => services::imgur(job, config, data, file_name),
+        UploaderService::Image("ImageShack") => image_hosts::imageshack(job, config, data, file_name),
+        UploaderService::Image("Flickr") => image_hosts::flickr(job, config, data, file_name),
+        UploaderService::Image("Photobucket") => image_hosts::photobucket(job, config, data, file_name),
+        UploaderService::Image("Chevereto") => image_hosts::chevereto(job, config, data, file_name),
+        UploaderService::Image("Vgyme") => image_hosts::vgyme(job, config, data, file_name),
         UploaderService::Image("CustomImageUploader") => {
             services::custom(job, config, CustomUploaderDestinationType::ImageUploader, config.custom_image_uploader_selected, Some(data), file_name, "", interaction)
         }
@@ -264,6 +270,11 @@ pub fn upload_with_filters(
         let res = match kind {
             DataKind::Image => match destinations.image.as_str() {
                 "Imgur" => services::imgur(job, config, data, file_name),
+                "ImageShack" => image_hosts::imageshack(job, config, data, file_name),
+                "Flickr" => image_hosts::flickr(job, config, data, file_name),
+                "Photobucket" => image_hosts::photobucket(job, config, data, file_name),
+                "Chevereto" => image_hosts::chevereto(job, config, data, file_name),
+                "Vgyme" => image_hosts::vgyme(job, config, data, file_name),
                 "CustomImageUploader" => {
                     services::custom(job, config, CustomUploaderDestinationType::ImageUploader, config.custom_image_uploader_selected, Some(data), file_name, "", interaction)
                 }

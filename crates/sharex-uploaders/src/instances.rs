@@ -5,7 +5,10 @@
 //! All data lives in `FileTypeRoutes.json` (sidecar to `UploadersConfig.json`), guaranteeing strict
 //! backward compatibility with legacy C# Avalonia `UploadersConfig.json`.
 
-use crate::config::{AmazonS3Settings, LambdaSettings, LocalhostAccount, PastebinSettings, PomfUploader, PrivateBinSettings, UploadersConfig};
+use crate::config::{
+    AmazonS3Settings, FlickrSettings, ImageShackOptions, LambdaSettings, LocalhostAccount, PastebinSettings,
+    PomfUploader, PrivateBinSettings, UploadersConfig,
+};
 use crate::crypto;
 use crate::custom::{CustomUploaderDestinationType, CustomUploaderItem};
 use crate::oauth::secrets::{SecretError, SecretStore};
@@ -330,6 +333,18 @@ pub fn apply_instance_to_config(base: &UploadersConfig, instance: &DestinationIn
         }
         return (cfg, None);
     }
+    if instance.uploader.eq_ignore_ascii_case("ImageShack") {
+        if let Ok(opts) = serde_json::from_value::<ImageShackOptions>(instance.settings.clone()) {
+            cfg.image_shack_settings = opts;
+        }
+        return (cfg, None);
+    }
+    if instance.uploader.eq_ignore_ascii_case("Flickr") {
+        if let Ok(settings) = serde_json::from_value::<FlickrSettings>(instance.settings.clone()) {
+            cfg.flickr_settings = settings;
+        }
+        return (cfg, None);
+    }
     if instance.uploader.eq_ignore_ascii_case("SharedFolder") {
         if let Ok(acct) = serde_json::from_value::<LocalhostAccount>(instance.settings.clone()) {
             let idx = cfg.localhost_account_list.len() as i32;
@@ -354,6 +369,12 @@ pub fn apply_instance_to_config(base: &UploadersConfig, instance: &DestinationIn
             // Preserve in-memory OAuth secrets (skipped during serialization per R008 §3.9).
             if merged.imgur_oauth2_info.is_none() || !merged.imgur_oauth2_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
                 merged.imgur_oauth2_info = base.imgur_oauth2_info.clone();
+            }
+            if merged.flickr_oauth_info.is_none() || !merged.flickr_oauth_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
+                merged.flickr_oauth_info = base.flickr_oauth_info.clone();
+            }
+            if merged.photobucket_oauth_info.is_none() || !merged.photobucket_oauth_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
+                merged.photobucket_oauth_info = base.photobucket_oauth_info.clone();
             }
             if merged.gist_oauth2_info.is_none() || !merged.gist_oauth2_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
                 merged.gist_oauth2_info = base.gist_oauth2_info.clone();
@@ -455,6 +476,18 @@ pub fn snapshot_settings_from_config(uploader: &str, config: &UploadersConfig) -
             "ImgurUseGIFV": config.imgur_use_gifv,
             "ImgurUploadSelectedAlbum": config.imgur_upload_selected_album,
             "ImgurSelectedAlbum": config.imgur_selected_album,
+        }),
+        "ImageShack" => serde_json::to_value(&config.image_shack_settings).unwrap_or(Value::Object(Map::new())),
+        "Flickr" => serde_json::to_value(&config.flickr_settings).unwrap_or(Value::Object(Map::new())),
+        "Photobucket" => serde_json::json!({
+            "PhotobucketAccountInfo": config.photobucket_account_info,
+        }),
+        "Chevereto" => serde_json::json!({
+            "CheveretoUploader": config.chevereto_uploader,
+            "CheveretoDirectURL": config.chevereto_direct_url,
+        }),
+        "Vgyme" => serde_json::json!({
+            "VgymeUserKey": config.vgyme_user_key,
         }),
         "Gist" => serde_json::json!({
             "GistPublishPublic": config.gist_publish_public,
@@ -630,6 +663,11 @@ pub fn migrate_from_legacy(
     // 3. Always seed the default built-in instances that have non-empty configs so they appear in Instances.
     for uploader_id in [
         "Imgur",
+        "ImageShack",
+        "Flickr",
+        "Photobucket",
+        "Chevereto",
+        "Vgyme",
         "Hastebin",
         "Gist",
         "Pastebin",
@@ -651,6 +689,11 @@ pub fn migrate_from_legacy(
     ] {
         let has_config = match uploader_id {
             "Imgur" | "Dropbox" => true,
+            "ImageShack" => uploaders.image_shack_settings.auth_token.as_deref().is_some_and(|t| !t.is_empty()),
+            "Flickr" => uploaders.flickr_oauth_info.is_some(),
+            "Photobucket" => uploaders.photobucket_oauth_info.is_some() || uploaders.photobucket_account_info.is_some(),
+            "Chevereto" => uploaders.chevereto_uploader.upload_url.as_deref().is_some_and(|u| !u.is_empty()),
+            "Vgyme" => !uploaders.vgyme_user_key.is_empty(),
             "Pastebin" => {
                 uploaders.pastebin_settings.username.as_deref().is_some_and(|s| !s.is_empty())
                     || uploaders.pastebin_settings.user_key.as_deref().is_some_and(|s| !s.is_empty())
