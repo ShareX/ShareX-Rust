@@ -211,9 +211,73 @@ named_enum! {
     pub enum GIFQuality { Default, Bit8, Bit4, Grayscale, Adaptive }
 }
 
-named_enum! {
-    /// `SKPngEncoderFilterFlags` (SkiaSharp).
-    pub enum SKPngEncoderFilterFlags { AllFilters, None, Sub, Up, Avg, Paeth }
+/// `SKPngEncoderFilterFlags` (SkiaSharp): `[Flags]` enum serialized by name (`StringEnumConverter`)
+/// or SkiaSharp numeric bitmask (`NoFilters = 0`, `None = 8`, `Sub = 16`, `Up = 32`, `Avg = 64`,
+/// `Paeth = 128`, `AllFilters = 248`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SKPngEncoderFilterFlags {
+    #[default]
+    AllFilters,
+    None,
+    Sub,
+    Up,
+    Avg,
+    Paeth,
+}
+
+impl SKPngEncoderFilterFlags {
+    pub const ALL: &'static [SKPngEncoderFilterFlags] = &[
+        SKPngEncoderFilterFlags::AllFilters,
+        SKPngEncoderFilterFlags::None,
+        SKPngEncoderFilterFlags::Sub,
+        SKPngEncoderFilterFlags::Up,
+        SKPngEncoderFilterFlags::Avg,
+        SKPngEncoderFilterFlags::Paeth,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AllFilters => "AllFilters",
+            Self::None => "None",
+            Self::Sub => "Sub",
+            Self::Up => "Up",
+            Self::Avg => "Avg",
+            Self::Paeth => "Paeth",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        let s = s.trim();
+        Self::ALL.iter().copied().find(|v| v.name().eq_ignore_ascii_case(s))
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|v| *v == self).unwrap_or(0)
+    }
+}
+
+impl serde::Serialize for SKPngEncoderFilterFlags {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.name())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SKPngEncoderFilterFlags {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        Ok(match v {
+            serde_json::Value::String(s) => Self::from_name(&s).unwrap_or(Self::AllFilters),
+            serde_json::Value::Number(n) => match n.as_u64() {
+                Some(8) => Self::None,
+                Some(16) => Self::Sub,
+                Some(32) => Self::Up,
+                Some(64) => Self::Avg,
+                Some(128) => Self::Paeth,
+                _ => Self::AllFilters,
+            },
+            _ => Self::AllFilters,
+        })
+    }
 }
 
 named_enum! {
@@ -282,5 +346,15 @@ mod tests {
             let s = serde_json::to_string(v).unwrap();
             assert_eq!(serde_json::from_str::<SKJpegEncoderDownsample>(&s).unwrap(), *v);
         }
+
+        // SkiaSharp numeric flag values for SKPngEncoderFilterFlags.
+        assert_eq!(serde_json::from_str::<SKPngEncoderFilterFlags>("8").unwrap(), SKPngEncoderFilterFlags::None);
+        assert_eq!(serde_json::from_str::<SKPngEncoderFilterFlags>("16").unwrap(), SKPngEncoderFilterFlags::Sub);
+        assert_eq!(serde_json::from_str::<SKPngEncoderFilterFlags>("32").unwrap(), SKPngEncoderFilterFlags::Up);
+        assert_eq!(serde_json::from_str::<SKPngEncoderFilterFlags>("64").unwrap(), SKPngEncoderFilterFlags::Avg);
+        assert_eq!(serde_json::from_str::<SKPngEncoderFilterFlags>("128").unwrap(), SKPngEncoderFilterFlags::Paeth);
+        assert_eq!(serde_json::from_str::<SKPngEncoderFilterFlags>("248").unwrap(), SKPngEncoderFilterFlags::AllFilters);
+        assert_eq!(serde_json::from_str::<SKPngEncoderFilterFlags>("0").unwrap(), SKPngEncoderFilterFlags::AllFilters);
+        assert_eq!(serde_json::from_str::<SKPngEncoderFilterFlags>("\"NoFilters\"").unwrap(), SKPngEncoderFilterFlags::AllFilters);
     }
 }

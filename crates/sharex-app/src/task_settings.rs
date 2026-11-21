@@ -545,36 +545,52 @@ impl Pages {
                         cap.capture_custom_region = update_custom_region_component(cap.capture_custom_region, axis, v.round() as i32);
                     });
                 });
-                number_control(&ui_region, key, NumberSpec::int(min, max), enabled, get, set, window, cx)
+                number_control(&ui_region, key, NumberSpec::int(min, max).enabled(enabled), get, set, window, cx)
             };
             let cell_label = |label: Key| {
                 div()
+                    .h(px(40.0))
+                    .flex()
+                    .items_center()
                     .font_weight(FontWeight::NORMAL)
                     .text_color(hsla(fg))
                     .child(tr(label))
             };
             div()
                 .flex()
-                .flex_col()
-                .gap(px(4.0))
+                .items_start()
+                .gap(px(8.0))
                 .child(
                     div()
                         .flex()
-                        .items_center()
-                        .gap(px(8.0))
+                        .flex_col()
+                        .gap(px(4.0))
                         .child(cell_label(m::TaskSettingsWindow_X))
-                        .child(axis_box("capture-region-x", RegionAxis::X, -100000.0, 100000.0))
-                        .child(cell_label(m::TaskSettingsWindow_Y))
-                        .child(axis_box("capture-region-y", RegionAxis::Y, -100000.0, 100000.0)),
+                        .child(cell_label(m::TaskSettingsWindow_Width)),
                 )
                 .child(
                     div()
                         .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(cell_label(m::TaskSettingsWindow_Width))
-                        .child(axis_box("capture-region-width", RegionAxis::Width, 0.0, 100000.0))
-                        .child(cell_label(m::TaskSettingsWindow_Height))
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(axis_box("capture-region-x", RegionAxis::X, -100000.0, 100000.0))
+                        .child(axis_box("capture-region-width", RegionAxis::Width, 0.0, 100000.0)),
+                )
+                .child(
+                    div()
+                        .ml(px(8.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(cell_label(m::TaskSettingsWindow_Y))
+                        .child(cell_label(m::TaskSettingsWindow_Height)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(axis_box("capture-region-y", RegionAxis::Y, -100000.0, 100000.0))
                         .child(axis_box("capture-region-height", RegionAxis::Height, 0.0, 100000.0)),
                 )
                 .into_any_element()
@@ -1121,6 +1137,9 @@ impl Pages {
                         d.on_click(move |_, _, cx| {
                             ui_toggle.update(cx, |u, cx| {
                                 u.canvas_color_open = !u.canvas_color_open;
+                                if !u.canvas_color_open {
+                                    u.inputs.remove("image-editor-canvas-hex");
+                                }
                                 cx.notify();
                             });
                             cx.refresh_windows();
@@ -1136,9 +1155,13 @@ impl Pages {
                     "image-editor-canvas-hex",
                     hex,
                     move |val, cx| {
+                        let mut changed = false;
                         t.update(cx, |task, defaults| {
-                            set_canvas_fill_color_hex(task, defaults, &val);
+                            changed = set_canvas_fill_color_hex(task, defaults, &val);
                         });
+                        if changed {
+                            cx.refresh_windows();
+                        }
                     },
                     window,
                     cx,
@@ -1161,6 +1184,7 @@ impl Pages {
                                 hex_s.update(cx, |s, cx| s.set_value(chosen_hex, window, cx));
                                 ui_s.update(cx, |u, cx| {
                                     u.canvas_color_open = false;
+                                    u.inputs.remove("image-editor-canvas-hex");
                                     cx.notify();
                                 });
                                 crate::main_window::refresh(cx);
@@ -1189,6 +1213,7 @@ impl Pages {
                     .on_mouse_down_out(move |_, _, cx| {
                         ui_out.update(cx, |u, cx| {
                             u.canvas_color_open = false;
+                            u.inputs.remove("image-editor-canvas-hex");
                             cx.notify();
                         });
                         cx.refresh_windows();
@@ -1266,7 +1291,7 @@ impl Pages {
                 };
                 t.set(path, value, cx);
             });
-            let control = number_control(&ui, key, spec, is_enabled, get, set, window, cx);
+            let control = number_control(&ui, key, spec.enabled(is_enabled), get, set, window, cx);
             div()
                 .flex()
                 .items_center()
@@ -1486,15 +1511,21 @@ struct NumberSpec {
     max: f64,
     step: f64,
     is_float: bool,
+    enabled: bool,
 }
 
 impl NumberSpec {
     const fn int(min: f64, max: f64) -> Self {
-        Self { min, max, step: 1.0, is_float: false }
+        Self { min, max, step: 1.0, is_float: false, enabled: true }
     }
 
     const fn float(min: f64, max: f64, step: f64) -> Self {
-        Self { min, max, step, is_float: true }
+        Self { min, max, step, is_float: true, enabled: true }
+    }
+
+    const fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 }
 
@@ -1502,13 +1533,13 @@ fn number_control(
     ui: &Entity<TaskSettingsUiState>,
     key: &'static str,
     spec: NumberSpec,
-    enabled: bool,
     get: GetNumber,
     set: SetNumber,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let p = Theme::get(cx).palette.clone();
+    let enabled = spec.enabled;
     let current = get(cx).clamp(spec.min, spec.max);
     let set_text = set.clone();
     let state = ensure_ui_input(

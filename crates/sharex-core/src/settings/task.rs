@@ -691,8 +691,11 @@ impl Default for TaskSettingsUpload {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct ScreenColorPickerOptions {
+    #[serde(deserialize_with = "null_as_default")]
     pub format: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub format_ctrl: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub info_text: String,
     pub show_magnifier: bool,
     #[serde(flatten)]
@@ -1049,6 +1052,16 @@ mod image_capture_tools_tests {
         assert!(!defaults.tools().screen_color_picker_options.show_magnifier);
         assert!(!defaults.image_editor_options().quick_crop);
         assert_eq!(defaults.image_editor_options().canvas_fill_color.to_hex_argb(), "#FF112233");
+
+        // Null string properties in ScreenColorPickerOptions deserialize cleanly instead of failing.
+        let null_picker: ScreenColorPickerOptions = serde_json::from_str(
+            r#"{"Format": null, "FormatCtrl": null, "InfoText": null, "ShowMagnifier": false}"#,
+        )
+        .unwrap();
+        assert_eq!(null_picker.format, "");
+        assert_eq!(null_picker.format_ctrl, "");
+        assert_eq!(null_picker.info_text, "");
+        assert!(!null_picker.show_magnifier);
 
         // Unknown fields in ToolsSettings and null sub-objects are preserved / handled cleanly.
         let json = r#"{
