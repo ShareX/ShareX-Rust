@@ -491,6 +491,90 @@ named_enum! {
     pub enum YouTubeVideoPrivacy { Public, Unlisted, Private }
 }
 
+/// `MegaFolderInfo` (`Mega.cs`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct MegaFolderInfo {
+    #[serde(rename = "ID", deserialize_with = "de_null_default")]
+    pub id: String,
+    #[serde(deserialize_with = "de_null_default")]
+    pub name: String,
+}
+
+/// `ImgFishSettings` (`ImgFish.cs`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct ImgFishSettings {
+    #[serde(rename = "APIKey", deserialize_with = "de_null_default")]
+    pub api_key: String,
+    #[serde(rename = "FileIDLength")]
+    pub file_id_length: i32,
+}
+
+impl ImgFishSettings {
+    pub const MIN_FILE_ID_LENGTH: i32 = 8;
+    pub const MAX_FILE_ID_LENGTH: i32 = 32;
+}
+
+impl Default for ImgFishSettings {
+    fn default() -> Self {
+        Self {
+            api_key: String::new(),
+            file_id_length: Self::MIN_FILE_ID_LENGTH,
+        }
+    }
+}
+
+/// `LobFileSettings` (`LobFile.cs`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct LobFileSettings {
+    #[serde(rename = "UserAPIKey", deserialize_with = "de_null_default")]
+    pub user_api_key: String,
+}
+
+/// `PlikSettings` (`PlikSettings.cs`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct PlikSettings {
+    #[serde(rename = "URL", deserialize_with = "de_null_default")]
+    pub url: String,
+    #[serde(rename = "APIKey", deserialize_with = "de_null_default")]
+    pub api_key: String,
+    pub is_secured: bool,
+    #[serde(deserialize_with = "de_null_default")]
+    pub login: String,
+    #[serde(deserialize_with = "de_null_default")]
+    pub password: String,
+    pub removable: bool,
+    pub one_shot: bool,
+    #[serde(rename = "TTLUnit")]
+    pub ttl_unit: i32,
+    #[serde(rename = "TTL")]
+    pub ttl: f64,
+    pub has_comment: bool,
+    #[serde(deserialize_with = "de_null_default")]
+    pub comment: String,
+}
+
+impl Default for PlikSettings {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            api_key: String::new(),
+            is_secured: false,
+            login: String::new(),
+            password: String::new(),
+            removable: false,
+            one_shot: false,
+            ttl_unit: 2,
+            ttl: 30.0,
+            has_comment: false,
+            comment: String::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct UploadersConfig {
@@ -617,6 +701,48 @@ pub struct UploadersConfig {
 
     // Pushbullet
     pub pushbullet_settings: PushbulletSettings,
+
+    // Other file hosts (UP-26)
+    #[serde(rename = "PuushAPIKey", deserialize_with = "de_null_default")]
+    pub puush_api_key: String,
+    pub send_space_account_type: AccountType,
+    #[serde(deserialize_with = "de_null_default")]
+    pub send_space_username: String,
+    #[serde(deserialize_with = "de_null_default")]
+    pub send_space_password: String,
+    #[serde(deserialize_with = "de_null_default")]
+    pub mega_email: String,
+    #[serde(deserialize_with = "de_null_default")]
+    pub mega_password: String,
+    #[serde(rename = "MegaSessionID", deserialize_with = "de_null_default")]
+    pub mega_session_id: String,
+    #[serde(deserialize_with = "de_null_default")]
+    pub mega_master_key: String,
+    pub mega_selected_folder: MegaFolderInfo,
+    #[serde(deserialize_with = "de_null_default")]
+    pub localhostr_email: String,
+    #[serde(deserialize_with = "de_null_default")]
+    pub localhostr_password: String,
+    #[serde(rename = "LocalhostrDirectURL")]
+    pub localhostr_direct_url: bool,
+    #[serde(deserialize_with = "de_null_default")]
+    pub media_fire_username: String,
+    #[serde(deserialize_with = "de_null_default")]
+    pub media_fire_password: String,
+    #[serde(deserialize_with = "de_null_default")]
+    pub media_fire_path: String,
+    pub media_fire_use_long_link: bool,
+    pub img_fish_settings: ImgFishSettings,
+    pub lithiio_settings: LobFileSettings,
+    #[serde(rename = "SulAPIKey", deserialize_with = "de_null_default")]
+    pub sul_api_key: String,
+    #[serde(deserialize_with = "de_null_default")]
+    pub streamable_username: String,
+    #[serde(deserialize_with = "de_null_default")]
+    pub streamable_password: String,
+    #[serde(rename = "StreamableUseDirectURL")]
+    pub streamable_use_direct_url: bool,
+    pub plik_settings: PlikSettings,
 
     // Amazon S3 & Lambda
     #[serde(rename = "AmazonS3Settings")]
@@ -795,6 +921,29 @@ impl Default for UploadersConfig {
             localhost_selected_files: 0,
             pomf_uploader: PomfUploader::default(),
             pushbullet_settings: PushbulletSettings::default(),
+            puush_api_key: String::new(),
+            send_space_account_type: AccountType::Anonymous,
+            send_space_username: String::new(),
+            send_space_password: String::new(),
+            mega_email: String::new(),
+            mega_password: String::new(),
+            mega_session_id: String::new(),
+            mega_master_key: String::new(),
+            mega_selected_folder: MegaFolderInfo::default(),
+            localhostr_email: String::new(),
+            localhostr_password: String::new(),
+            localhostr_direct_url: true,
+            media_fire_username: String::new(),
+            media_fire_password: String::new(),
+            media_fire_path: String::new(),
+            media_fire_use_long_link: false,
+            img_fish_settings: ImgFishSettings::default(),
+            lithiio_settings: LobFileSettings::default(),
+            sul_api_key: String::new(),
+            streamable_username: String::new(),
+            streamable_password: String::new(),
+            streamable_use_direct_url: false,
+            plik_settings: PlikSettings::default(),
             amazon_s3_settings: AmazonS3Settings::default(),
             lambda_settings: LambdaSettings::default(),
             azure_storage_account_name: String::new(),

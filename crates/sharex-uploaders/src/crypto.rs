@@ -3,7 +3,7 @@
 use crate::sys;
 use base64::Engine as _;
 use sha1::Sha1;
-use sha2::{Digest as _, Sha256};
+use sha2::{Digest as _, Sha256, Sha512};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn hex_lower(bytes: &[u8]) -> String {
@@ -14,6 +14,10 @@ pub fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
+pub fn sha1_hex(data: &[u8]) -> String {
+    hex_lower(&Sha1::digest(data))
+}
+
 pub fn sha256_hex(data: &[u8]) -> String {
     hex_lower(&Sha256::digest(data))
 }
@@ -22,9 +26,94 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }
 
-/// RFC 4648 base64url without padding (used by OAuth 2.0 PKCE).
+/// RFC 1321 MD5 digest (used by MediaFire request signatures and SendSpace login).
+pub fn md5(data: &[u8]) -> [u8; 16] {
+    const S: [u32; 64] = [
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+        5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+    ];
+    const K: [u32; 64] = [
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+    ];
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity((data.len() + 9).div_ceil(64) * 64);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_le_bytes());
+
+    let mut a0: u32 = 0x67452301;
+    let mut b0: u32 = 0xefcdab89;
+    let mut c0: u32 = 0x98badcfe;
+    let mut d0: u32 = 0x10325476;
+
+    let (blocks, _) = padded.as_chunks::<64>();
+    for block in blocks {
+        let mut m = [0u32; 16];
+        let (words, _) = block.as_chunks::<4>();
+        for (dst, src) in m.iter_mut().zip(words.iter()) {
+            *dst = u32::from_le_bytes(*src);
+        }
+        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
+        for i in 0..64 {
+            let (f, g) = match i {
+                0..=15 => ((b & c) | ((!b) & d), i),
+                16..=31 => ((d & b) | ((!d) & c), (5 * i + 1) % 16),
+                32..=47 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | (!d)), (7 * i) % 16),
+            };
+            let f = f.wrapping_add(a).wrapping_add(K[i]).wrapping_add(m[g]);
+            a = d;
+            d = c;
+            c = b;
+            b = b.wrapping_add(f.rotate_left(S[i]));
+        }
+        a0 = a0.wrapping_add(a);
+        b0 = b0.wrapping_add(b);
+        c0 = c0.wrapping_add(c);
+        d0 = d0.wrapping_add(d);
+    }
+
+    let mut out = [0u8; 16];
+    out[0..4].copy_from_slice(&a0.to_le_bytes());
+    out[4..8].copy_from_slice(&b0.to_le_bytes());
+    out[8..12].copy_from_slice(&c0.to_le_bytes());
+    out[12..16].copy_from_slice(&d0.to_le_bytes());
+    out
+}
+
+pub fn md5_hex(data: &[u8]) -> String {
+    hex_lower(&md5(data))
+}
+
+/// RFC 4648 base64url without padding (used by OAuth 2.0 PKCE and MEGA).
 pub fn base64url_encode(bytes: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Decodes RFC 4648 base64url with or without padding (`Mega.FromBase64URL`).
+pub fn base64url_decode(value: &str) -> Result<Vec<u8>, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err("Invalid base64url value.".into());
+    }
+    let normalized = trimmed.replace('-', "+").replace('_', "/");
+    let unpadded = normalized.trim_end_matches('=');
+    base64::engine::general_purpose::STANDARD_NO_PAD
+        .decode(unpadded)
+        .map_err(|e| format!("Invalid base64url value: {e}"))
 }
 
 /// Constant-time byte slice equality (for MAC tags and OAuth `state` verification).
@@ -218,6 +307,59 @@ pub fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32, dk_len:
     dk
 }
 
+/// RFC 2104 HMAC-SHA512 using `sha2::Sha512`.
+pub fn hmac_sha512(key: &[u8], data: &[u8]) -> [u8; 64] {
+    const BLOCK_SIZE: usize = 128;
+    let mut key_block = [0u8; BLOCK_SIZE];
+    if key.len() > BLOCK_SIZE {
+        let hashed = Sha512::digest(key);
+        key_block[..64].copy_from_slice(&hashed);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+
+    let mut o_pad = [0x5cu8; BLOCK_SIZE];
+    let mut i_pad = [0x36u8; BLOCK_SIZE];
+    for i in 0..BLOCK_SIZE {
+        o_pad[i] ^= key_block[i];
+        i_pad[i] ^= key_block[i];
+    }
+
+    let mut inner = Sha512::new();
+    inner.update(i_pad);
+    inner.update(data);
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sha512::new();
+    outer.update(o_pad);
+    outer.update(inner_hash);
+    outer.finalize().into()
+}
+
+/// Derives `dk_len` bytes with PBKDF2-HMAC-SHA512 (RFC 2898 / PKCS#5 v2.0, used by MEGA v2 login).
+pub fn pbkdf2_hmac_sha512(password: &[u8], salt: &[u8], iterations: u32, dk_len: usize) -> Vec<u8> {
+    let iterations = iterations.max(1);
+    let mut dk = Vec::with_capacity(dk_len);
+    let mut block_idx = 1u32;
+    while dk.len() < dk_len {
+        let mut salt_block = Vec::with_capacity(salt.len() + 4);
+        salt_block.extend_from_slice(salt);
+        salt_block.extend_from_slice(&block_idx.to_be_bytes());
+        let mut u = hmac_sha512(password, &salt_block);
+        let mut t = u;
+        for _ in 1..iterations {
+            u = hmac_sha512(password, &u);
+            for (dst, src) in t.iter_mut().zip(u.iter()) {
+                *dst ^= *src;
+            }
+        }
+        let need = (dk_len - dk.len()).min(64);
+        dk.extend_from_slice(&t[..need]);
+        block_idx = block_idx.wrapping_add(1);
+    }
+    dk
+}
+
 const AES_SBOX: [u8; 256] = [
     0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
     0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
@@ -247,7 +389,7 @@ const AES_INV_SBOX: [u8; 256] = {
     inv
 };
 
-const AES_RCON: [u8; 8] = [0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40];
+const AES_RCON: [u8; 11] = [0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
 
 #[inline]
 fn xtime(x: u8) -> u8 {
@@ -434,6 +576,380 @@ pub fn aes256_cbc_decrypt(key: &[u8; 32], iv: &[u8; 16], ciphertext: &[u8]) -> R
     Ok(out)
 }
 
+fn aes128_key_expansion(key: &[u8; 16]) -> [[u8; 16]; 11] {
+    let mut w = [[0u8; 4]; 44];
+    let (key_words, _) = key.as_chunks::<4>();
+    for (i, chunk) in key_words.iter().enumerate() {
+        w[i] = *chunk;
+    }
+    for i in 4..44 {
+        let mut temp = w[i - 1];
+        if i % 4 == 0 {
+            temp = [
+                AES_SBOX[temp[1] as usize] ^ AES_RCON[i / 4],
+                AES_SBOX[temp[2] as usize],
+                AES_SBOX[temp[3] as usize],
+                AES_SBOX[temp[0] as usize],
+            ];
+        }
+        for j in 0..4 {
+            w[i][j] = w[i - 4][j] ^ temp[j];
+        }
+    }
+    let mut round_keys = [[0u8; 16]; 11];
+    for r in 0..11 {
+        for c in 0..4 {
+            round_keys[r][c * 4..c * 4 + 4].copy_from_slice(&w[r * 4 + c]);
+        }
+    }
+    round_keys
+}
+
+/// Encrypts a single 16-byte block with AES-128 (FIPS 197).
+pub fn aes128_encrypt_block(key: &[u8; 16], input: &[u8; 16]) -> [u8; 16] {
+    let round_keys = aes128_key_expansion(key);
+    aes128_encrypt_block_expanded(&round_keys, input)
+}
+
+pub(crate) fn aes128_expand(key: &[u8; 16]) -> [[u8; 16]; 11] {
+    aes128_key_expansion(key)
+}
+
+pub(crate) fn aes128_encrypt_block_expanded(round_keys: &[[u8; 16]; 11], input: &[u8; 16]) -> [u8; 16] {
+    let mut s = *input;
+    for (dst, rk) in s.iter_mut().zip(round_keys[0].iter()) {
+        *dst ^= *rk;
+    }
+    for (round, round_key) in round_keys.iter().enumerate().skip(1) {
+        for b in &mut s {
+            *b = AES_SBOX[*b as usize];
+        }
+        let t1 = s[1];
+        s[1] = s[5];
+        s[5] = s[9];
+        s[9] = s[13];
+        s[13] = t1;
+        s.swap(2, 10);
+        s.swap(6, 14);
+        let t3 = s[15];
+        s[15] = s[11];
+        s[11] = s[7];
+        s[7] = s[3];
+        s[3] = t3;
+
+        if round < 10 {
+            let (cols, _) = s.as_chunks_mut::<4>();
+            for col in cols {
+                let (a0, a1, a2, a3) = (col[0], col[1], col[2], col[3]);
+                let x0 = xtime(a0 ^ a1);
+                let x1 = xtime(a1 ^ a2);
+                let x2 = xtime(a2 ^ a3);
+                let x3 = xtime(a3 ^ a0);
+                let all = a0 ^ a1 ^ a2 ^ a3;
+                col[0] ^= x0 ^ all;
+                col[1] ^= x1 ^ all;
+                col[2] ^= x2 ^ all;
+                col[3] ^= x3 ^ all;
+            }
+        }
+        for (dst, rk) in s.iter_mut().zip(round_key.iter()) {
+            *dst ^= *rk;
+        }
+    }
+    s
+}
+
+/// Decrypts a single 16-byte block with AES-128 (FIPS 197).
+pub fn aes128_decrypt_block(key: &[u8; 16], input: &[u8; 16]) -> [u8; 16] {
+    let round_keys = aes128_key_expansion(key);
+    aes128_decrypt_block_expanded(&round_keys, input)
+}
+
+pub(crate) fn aes128_decrypt_block_expanded(round_keys: &[[u8; 16]; 11], input: &[u8; 16]) -> [u8; 16] {
+    let mut s = *input;
+    for (dst, rk) in s.iter_mut().zip(round_keys[10].iter()) {
+        *dst ^= *rk;
+    }
+    for round in (0..10).rev() {
+        let t1 = s[13];
+        s[13] = s[9];
+        s[9] = s[5];
+        s[5] = s[1];
+        s[1] = t1;
+        s.swap(2, 10);
+        s.swap(6, 14);
+        let t3 = s[3];
+        s[3] = s[7];
+        s[7] = s[11];
+        s[11] = s[15];
+        s[15] = t3;
+
+        for b in &mut s {
+            *b = AES_INV_SBOX[*b as usize];
+        }
+        for (dst, rk) in s.iter_mut().zip(round_keys[round].iter()) {
+            *dst ^= *rk;
+        }
+        if round > 0 {
+            let (cols, _) = s.as_chunks_mut::<4>();
+            for col in cols {
+                let (s0, s1, s2, s3) = (col[0], col[1], col[2], col[3]);
+                col[0] = gf_mul(s0, 0x0e) ^ gf_mul(s1, 0x0b) ^ gf_mul(s2, 0x0d) ^ gf_mul(s3, 0x09);
+                col[1] = gf_mul(s0, 0x09) ^ gf_mul(s1, 0x0e) ^ gf_mul(s2, 0x0b) ^ gf_mul(s3, 0x0d);
+                col[2] = gf_mul(s0, 0x0d) ^ gf_mul(s1, 0x09) ^ gf_mul(s2, 0x0e) ^ gf_mul(s3, 0x0b);
+                col[3] = gf_mul(s0, 0x0b) ^ gf_mul(s1, 0x0d) ^ gf_mul(s2, 0x09) ^ gf_mul(s3, 0x0e);
+            }
+        }
+    }
+    s
+}
+
+/// AES-128-ECB transform without padding (input must be a non-empty multiple of 16 bytes; used by MEGA).
+pub fn aes128_ecb_transform(key: &[u8; 16], data: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
+    if data.is_empty() || !data.len().is_multiple_of(16) {
+        return Err("Invalid AES-128-ECB block length.".into());
+    }
+    let round_keys = aes128_key_expansion(key);
+    let mut out = Vec::with_capacity(data.len());
+    let (blocks, _) = data.as_chunks::<16>();
+    for block in blocks {
+        let transformed = if encrypt {
+            aes128_encrypt_block_expanded(&round_keys, block)
+        } else {
+            aes128_decrypt_block_expanded(&round_keys, block)
+        };
+        out.extend_from_slice(&transformed);
+    }
+    Ok(out)
+}
+
+/// AES-128-CBC encryption without padding (input must be a multiple of 16 bytes; used by MEGA attributes).
+pub fn aes128_cbc_encrypt_nopad(key: &[u8; 16], iv: &[u8; 16], data: &[u8]) -> Result<Vec<u8>, String> {
+    if data.is_empty() || !data.len().is_multiple_of(16) {
+        return Err("Invalid AES-128-CBC block length.".into());
+    }
+    let round_keys = aes128_key_expansion(key);
+    let mut out = Vec::with_capacity(data.len());
+    let mut prev = *iv;
+    let (blocks, _) = data.as_chunks::<16>();
+    for chunk in blocks {
+        let mut block = [0u8; 16];
+        for i in 0..16 {
+            block[i] = chunk[i] ^ prev[i];
+        }
+        prev = aes128_encrypt_block_expanded(&round_keys, &block);
+        out.extend_from_slice(&prev);
+    }
+    Ok(out)
+}
+
+/// AES-128-CBC decryption without padding (input must be a multiple of 16 bytes; used by MEGA node names).
+pub fn aes128_cbc_decrypt_nopad(key: &[u8; 16], iv: &[u8; 16], data: &[u8]) -> Result<Vec<u8>, String> {
+    if data.is_empty() || !data.len().is_multiple_of(16) {
+        return Err("Invalid AES-128-CBC block length.".into());
+    }
+    let round_keys = aes128_key_expansion(key);
+    let mut out = Vec::with_capacity(data.len());
+    let mut prev = *iv;
+    let (blocks, _) = data.as_chunks::<16>();
+    for &block in blocks {
+        let dec = aes128_decrypt_block_expanded(&round_keys, &block);
+        for i in 0..16 {
+            out.push(dec[i] ^ prev[i]);
+        }
+        prev = block;
+    }
+    Ok(out)
+}
+
+// ---- Unsigned arbitrary-precision integer arithmetic (for MEGA RSA session decryption) ----
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BigUint {
+    /// Little-endian base-2^64 limbs, with no trailing zero limbs.
+    limbs: Vec<u64>,
+}
+
+impl BigUint {
+    fn from_be_bytes(bytes: &[u8]) -> Self {
+        let mut limbs = Vec::with_capacity(bytes.len().div_ceil(8));
+        let mut i = bytes.len();
+        while i > 0 {
+            let start = i.saturating_sub(8);
+            let mut val = 0u64;
+            for &b in &bytes[start..i] {
+                val = (val << 8) | (b as u64);
+            }
+            limbs.push(val);
+            i = start;
+        }
+        let mut n = Self { limbs };
+        n.normalize();
+        n
+    }
+
+    fn to_be_bytes(&self) -> Vec<u8> {
+        if self.limbs.is_empty() {
+            return vec![0];
+        }
+        let mut out = Vec::with_capacity(self.limbs.len() * 8);
+        for &limb in self.limbs.iter().rev() {
+            out.extend_from_slice(&limb.to_be_bytes());
+        }
+        let first_nz = out.iter().position(|&b| b != 0).unwrap_or(out.len() - 1);
+        out[first_nz..].to_vec()
+    }
+
+    fn normalize(&mut self) {
+        while self.limbs.last() == Some(&0) {
+            self.limbs.pop();
+        }
+    }
+
+    fn is_zero(&self) -> bool {
+        self.limbs.is_empty()
+    }
+
+    fn bit_len(&self) -> usize {
+        match self.limbs.last() {
+            None => 0,
+            Some(&top) => (self.limbs.len() - 1) * 64 + (64 - top.leading_zeros() as usize),
+        }
+    }
+
+    fn bit(&self, idx: usize) -> bool {
+        let limb_idx = idx / 64;
+        let bit_idx = idx % 64;
+        limb_idx < self.limbs.len() && ((self.limbs[limb_idx] >> bit_idx) & 1) != 0
+    }
+
+    fn cmp_limbs(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
+        if a.len() != b.len() {
+            return a.len().cmp(&b.len());
+        }
+        for (&x, &y) in a.iter().rev().zip(b.iter().rev()) {
+            if x != y {
+                return x.cmp(&y);
+            }
+        }
+        std::cmp::Ordering::Equal
+    }
+
+    fn shl_bits(&self, shift: usize) -> Self {
+        if self.is_zero() || shift == 0 {
+            return self.clone();
+        }
+        let word_shift = shift / 64;
+        let bit_shift = shift % 64;
+        let mut limbs = vec![0u64; word_shift + self.limbs.len() + 1];
+        if bit_shift == 0 {
+            limbs[word_shift..word_shift + self.limbs.len()].copy_from_slice(&self.limbs);
+        } else {
+            let mut carry = 0u64;
+            for (i, &w) in self.limbs.iter().enumerate() {
+                limbs[word_shift + i] = (w << bit_shift) | carry;
+                carry = w >> (64 - bit_shift);
+            }
+            limbs[word_shift + self.limbs.len()] = carry;
+        }
+        let mut res = Self { limbs };
+        res.normalize();
+        res
+    }
+
+    fn shr1_assign(&mut self) {
+        let mut carry = 0u64;
+        for limb in self.limbs.iter_mut().rev() {
+            let next_carry = *limb << 63;
+            *limb = (*limb >> 1) | carry;
+            carry = next_carry;
+        }
+        self.normalize();
+    }
+
+    fn sub_assign(&mut self, rhs: &Self) {
+        let mut borrow = 0u128;
+        for i in 0..self.limbs.len() {
+            let a = self.limbs[i] as u128;
+            let b = rhs.limbs.get(i).copied().unwrap_or(0) as u128 + borrow;
+            if a >= b {
+                self.limbs[i] = (a - b) as u64;
+                borrow = 0;
+            } else {
+                self.limbs[i] = ((1u128 << 64) + a - b) as u64;
+                borrow = 1;
+            }
+        }
+        self.normalize();
+    }
+
+    fn mul(&self, rhs: &Self) -> Self {
+        if self.is_zero() || rhs.is_zero() {
+            return Self { limbs: Vec::new() };
+        }
+        let mut limbs = vec![0u64; self.limbs.len() + rhs.limbs.len()];
+        for (i, &a) in self.limbs.iter().enumerate() {
+            let mut carry = 0u128;
+            for (j, &b) in rhs.limbs.iter().enumerate() {
+                let acc = (a as u128) * (b as u128) + (limbs[i + j] as u128) + carry;
+                limbs[i + j] = acc as u64;
+                carry = acc >> 64;
+            }
+            limbs[i + rhs.limbs.len()] = limbs[i + rhs.limbs.len()].wrapping_add(carry as u64);
+        }
+        let mut res = Self { limbs };
+        res.normalize();
+        res
+    }
+
+    fn rem(&self, modulus: &Self) -> Self {
+        let mut r = self.clone();
+        if Self::cmp_limbs(&r.limbs, &modulus.limbs) == std::cmp::Ordering::Less {
+            return r;
+        }
+        let shift = r.bit_len() - modulus.bit_len();
+        let mut d = modulus.shl_bits(shift);
+        for _ in 0..=shift {
+            if Self::cmp_limbs(&r.limbs, &d.limbs) != std::cmp::Ordering::Less {
+                r.sub_assign(&d);
+            }
+            d.shr1_assign();
+        }
+        r
+    }
+
+    fn mod_pow(&self, exp: &Self, modulus: &Self) -> Self {
+        let mut result = Self { limbs: vec![1] }.rem(modulus);
+        let mut base = self.rem(modulus);
+        let bits = exp.bit_len();
+        for bit_idx in 0..bits {
+            if exp.bit(bit_idx) {
+                result = result.mul(&base).rem(modulus);
+            }
+            if bit_idx + 1 < bits {
+                base = base.mul(&base).rem(modulus);
+            }
+        }
+        result
+    }
+}
+
+/// Computes `(base^exp) mod modulus` on unsigned big-endian byte slices (used by MEGA RSA session decryption).
+pub fn mod_pow_be(base: &[u8], exp: &[u8], modulus: &[u8]) -> Result<Vec<u8>, String> {
+    let m = BigUint::from_be_bytes(modulus);
+    if m.is_zero() {
+        return Err("Modulus cannot be zero.".into());
+    }
+    let b = BigUint::from_be_bytes(base);
+    let e = BigUint::from_be_bytes(exp);
+    Ok(b.mod_pow(&e, &m).to_be_bytes())
+}
+
+/// Computes `a * b` on unsigned big-endian byte slices (used to compute RSA modulus `p * q`).
+pub fn mul_be(a: &[u8], b: &[u8]) -> Vec<u8> {
+    BigUint::from_be_bytes(a).mul(&BigUint::from_be_bytes(b)).to_be_bytes()
+}
+
 /// Converts Unix seconds since 1970-01-01T00:00:00Z to `(year, month, day, hour, minute, second, weekday_sun0)` in UTC.
 pub fn utc_parts(unix_secs: i64) -> (i32, u32, u32, u32, u32, u32, u32) {
     let days = unix_secs.div_euclid(86_400);
@@ -578,5 +1094,75 @@ mod tests {
         let msg = br#"{"paste":"Hello PrivateBin v2 encryption!"}"#;
         let enc = aes256_cbc_encrypt(&key, &iv, msg);
         assert_eq!(aes256_cbc_decrypt(&key, &iv, &enc).unwrap(), msg);
+    }
+
+    #[test]
+    fn rfc1321_md5_vectors() {
+        assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
+        assert_eq!(md5_hex(b"a"), "0cc175b9c0f1b6a831c399e269772661");
+        assert_eq!(md5_hex(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(md5_hex(b"message digest"), "f96b697d7cb7938d525a2f31aaf161d0");
+        assert_eq!(md5_hex(b"abcdefghijklmnopqrstuvwxyz"), "c3fcd3d76192e4007dfb496cca67e13b");
+    }
+
+    #[test]
+    fn rfc4231_hmac_sha512_and_pbkdf2_sha512() {
+        // RFC 4231 Test Case 1
+        assert_eq!(
+            hex_lower(&hmac_sha512(&[0x0bu8; 20], b"Hi There")),
+            "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854"
+        );
+        // PBKDF2-HMAC-SHA512 vector ("password", "salt", 1, 32)
+        assert_eq!(
+            hex_lower(&pbkdf2_hmac_sha512(b"password", b"salt", 1, 32)),
+            "867f70cf1ade02cff3752599a3a53dc4af34c7a669815ae5d513554e1c8cf252"
+        );
+    }
+
+    #[test]
+    fn fips197_aes128_vectors() {
+        let key: [u8; 16] = [
+            0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6,
+            0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c,
+        ];
+        let pt: [u8; 16] = [
+            0x32, 0x43, 0xf6, 0xa8, 0x88, 0x5a, 0x30, 0x8d,
+            0x31, 0x31, 0x98, 0xa2, 0xe0, 0x37, 0x07, 0x34,
+        ];
+        let ct = aes128_encrypt_block(&key, &pt);
+        assert_eq!(hex_lower(&ct), "3925841d02dc09fbdc118597196a0b32");
+        assert_eq!(aes128_decrypt_block(&key, &ct), pt);
+
+        let ecb = aes128_ecb_transform(&key, &pt, true).unwrap();
+        assert_eq!(ecb, ct);
+        assert_eq!(aes128_ecb_transform(&key, &ecb, false).unwrap(), pt);
+
+        let iv = [0u8; 16];
+        let cbc = aes128_cbc_encrypt_nopad(&key, &iv, &pt).unwrap();
+        assert_eq!(cbc, ct);
+        assert_eq!(aes128_cbc_decrypt_nopad(&key, &iv, &cbc).unwrap(), pt);
+    }
+
+    #[test]
+    fn biguint_rsa_mod_pow_roundtrip() {
+        // Classic textbook RSA: p = 61, q = 53 -> n = 3233, e = 17, d = 2753
+        let p = [61u8];
+        let q = [53u8];
+        let n = mul_be(&p, &q);
+        assert_eq!(n, [0x0c, 0xa1]); // 3233
+        let msg = [65u8];
+        let enc = mod_pow_be(&msg, &[17], &n).unwrap();
+        assert_eq!(enc, [0x0a, 0xe6]); // 2790
+        let dec = mod_pow_be(&enc, &[0x0a, 0xc1], &n).unwrap(); // 2753
+        assert_eq!(dec, [65]);
+
+        // Larger 128-bit primes test
+        let a = [0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 0x11, 0x22, 0x33, 0x44];
+        let b = [0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10];
+        let m = [0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01, 0x23, 0x45, 0x67, 0x89];
+        let res = mod_pow_be(&a, &[3], &m).unwrap();
+        let expected = BigUint::from_be_bytes(&a).mul(&BigUint::from_be_bytes(&a)).mul(&BigUint::from_be_bytes(&a)).rem(&BigUint::from_be_bytes(&m)).to_be_bytes();
+        assert_eq!(res, expected);
+        assert!(!mul_be(&a, &b).is_empty());
     }
 }
