@@ -15,8 +15,10 @@ pub use stats_window::{open_stats_window, StatsView};
 use gpui::App;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub type FileAction = Rc<dyn Fn(&Path, &mut App)>;
+pub type ImageDownloader = Arc<dyn Fn(&str) -> anyhow::Result<Vec<u8>> + Send + Sync>;
 
 /// What the windows can ask the application to do with a file (`HistoryWindowServices`). An action that is
 /// `None` hides its menu item.
@@ -31,10 +33,29 @@ pub struct HistoryServices {
     pub analyze_image: Option<FileAction>,
     /// Shows images in the image viewer, starting at the index.
     pub show_images: Option<Rc<dyn Fn(Vec<PathBuf>, usize, &mut App)>>,
+    /// Downloads a remote image URL on a background thread for the History preview pane (`UpdatePreviewAsync`).
+    pub download_image: Option<ImageDownloader>,
 }
 
 pub(crate) fn is_image(path: &str) -> bool {
     !path.is_empty() && sharex_core::files::is_image_file(Path::new(path))
+}
+
+pub(crate) fn is_image_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let Some(rest) = trimmed
+        .get(..8)
+        .filter(|s| s.eq_ignore_ascii_case("https://"))
+        .map(|_| &trimmed[8..])
+        .or_else(|| trimmed.get(..7).filter(|s| s.eq_ignore_ascii_case("http://")).map(|_| &trimmed[7..]))
+    else {
+        return false;
+    };
+    let path = rest.split(['?', '#']).next().unwrap_or("");
+    let Some((_, file_part)) = path.split_once('/') else {
+        return false;
+    };
+    !file_part.is_empty() && !file_part.ends_with('/') && is_image(file_part)
 }
 
 pub(crate) fn is_text(path: &str) -> bool {
@@ -60,4 +81,40 @@ pub(crate) fn format_count(format: &str, n: usize) -> String {
         grouped.push(c);
     }
     format.replace("{0:N0}", &grouped).replace("{0}", &digits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_image_url;
+
+    #[test]
+    fn is_image_url_accepts_http_and_https_image_urls() {
+        assert!(is_image_url("https://example.com/photo.png"));
+        assert!(is_image_url("http://example.com/dir/photo.jpeg"));
+        assert!(is_image_url("HTTPS://EXAMPLE.COM/PHOTO.PNG"));
+        assert!(is_image_url("HTTP://example.com/anim.GIF"));
+        assert!(is_image_url("  https://example.com/icon.ico  "));
+        assert!(is_image_url("https://example.com/pic.bmp"));
+        assert!(is_image_url("https://example.com/pic.webp"));
+        assert!(is_image_url("https://example.com/photo.jpg?size=large#view"));
+        assert!(is_image_url("https://example.com/photo.png#section?x=1"));
+    }
+
+    #[test]
+    fn is_image_url_rejects_non_image_non_http_and_empty_urls() {
+        assert!(!is_image_url(""));
+        assert!(!is_image_url("   "));
+        assert!(!is_image_url("ftp://example.com/photo.png"));
+        assert!(!is_image_url("file:///tmp/photo.png"));
+        assert!(!is_image_url("/tmp/photo.png"));
+        assert!(!is_image_url("photo.png"));
+        assert!(!is_image_url("https://example.com"));
+        assert!(!is_image_url("https://example.com/"));
+        assert!(!is_image_url("https://example.com/dir.png/"));
+        assert!(!is_image_url("https://example.com/.png"));
+        assert!(!is_image_url("https://example.com/noext"));
+        assert!(!is_image_url("https://example.com/file.txt"));
+        assert!(!is_image_url("https://example.com/page.html?img=photo.png"));
+        assert!(!is_image_url("https://example.com/page#photo.jpg"));
+    }
 }
