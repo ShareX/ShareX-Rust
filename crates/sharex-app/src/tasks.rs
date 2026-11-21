@@ -31,6 +31,8 @@ pub struct TaskItem {
     /// Upload progress while uploading, and the flag that stops the upload.
     pub progress: Option<sharex_uploaders::Progress>,
     pub upload_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// The full upload response (`TaskInfo.Result`), for inspecting in the Response window.
+    pub upload_result: Option<sharex_uploaders::UploadResult>,
 }
 
 fn image_format(f: ImageFormat) -> image::ImageFormat {
@@ -108,6 +110,7 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
         shortened_url: None,
         progress: None,
         upload_cancel: None,
+        upload_result: None,
     };
     let metadata = TaskMetadata { image_size: Some((image.width(), image.height())), ..metadata };
 

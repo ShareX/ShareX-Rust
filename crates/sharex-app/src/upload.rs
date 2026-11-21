@@ -421,6 +421,7 @@ fn finish(
         item.thumbnail_url = (!result.thumbnail_url.is_empty()).then(|| result.thumbnail_url.clone());
         item.deletion_url = (!result.deletion_url.is_empty()).then(|| result.deletion_url.clone());
         item.shortened_url = (!result.shortened_url.is_empty()).then(|| result.shortened_url.clone());
+        item.upload_result = Some(result.clone());
         if result.is_error() {
             item.status = TaskStatus::Failed;
             item.error = Some(result.errors_text());
@@ -504,6 +505,7 @@ mod tests {
             shortened_url: None,
             progress: None,
             upload_cancel: None,
+            upload_result: None,
         }
     }
 

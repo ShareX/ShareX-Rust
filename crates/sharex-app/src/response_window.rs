@@ -1,0 +1,780 @@
+//! Upload response inspection window (`ShareX.UploadersLib/Presentation/Response/ResponseWindow.axaml`):
+//! singleton 820x600 window displaying Result URLs/errors, HTTP Response info (status, URL, headers, body),
+//! and editable Response text with JSON and XML pretty-formatting.
+
+use gpui::component::input::{Textarea, TextareaState};
+use gpui::{
+    div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight,
+    Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, Window, WindowHandle,
+};
+use sharex_icons::app as i;
+use sharex_l10n::{tr, uploaders as u};
+use sharex_theme::Palette;
+use sharex_ui::controls::button_frame;
+use sharex_ui::{accent_gradient, hsla, icon, Theme};
+use sharex_uploaders::http::ResponseInfo;
+use sharex_uploaders::UploadResult;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Section {
+    Result,
+    ResponseInfo,
+    ResponseText,
+}
+
+impl Section {
+    const ALL: [Self; 3] = [Self::Result, Self::ResponseInfo, Self::ResponseText];
+
+    fn index(self) -> usize {
+        match self {
+            Self::Result => 0,
+            Self::ResponseInfo => 1,
+            Self::ResponseText => 2,
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Result => i::CIRCLE_CHECK,
+            Self::ResponseInfo => i::INFO,
+            Self::ResponseText => i::CODE,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Result => tr(u::ResponseWindow_Result),
+            Self::ResponseInfo => tr(u::ResponseWindow_Response_info),
+            Self::ResponseText => tr(u::ResponseWindow_Response_text),
+        }
+    }
+}
+
+/// The single open response window (`ResponseWindow._instance`).
+#[derive(Default)]
+struct OpenResponseWindow(Option<WindowHandle<ResponseWindow>>);
+impl Global for OpenResponseWindow {}
+
+pub struct ResponseWindow {
+    result: UploadResult,
+    section: Section,
+    result_text: Entity<TextareaState>,
+    response_info_text: Entity<TextareaState>,
+    response_text: Entity<TextareaState>,
+    format_error: Option<String>,
+    focus: FocusHandle,
+}
+
+/// Opens the singleton Response window (or updates and activates it if already open)
+/// matching `ResponseWindow.ShowInstance(UploadResult)`.
+pub fn show(result: UploadResult, cx: &mut App) {
+    cx.default_global::<OpenResponseWindow>();
+    if let Some(handle) = cx.global::<OpenResponseWindow>().0 {
+        let updated = handle.update(cx, |view, window, cx| {
+            view.update_result(result.clone(), window, cx);
+            window.activate_window();
+        });
+        if updated.is_ok() {
+            return;
+        }
+    }
+
+    let bounds = gpui::Bounds::centered(None, gpui::size(px(820.0), px(600.0)), cx);
+    let title = SharedString::from(tr(u::ResponseWindow_ShareX_Response));
+    let options = gpui::WindowOptions {
+        window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some(title.clone()),
+            appears_transparent: false,
+            traffic_light_position: None,
+        }),
+        window_min_size: Some(gpui::size(px(620.0), px(440.0))),
+        is_resizable: true,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+
+    let opened = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title);
+        window.on_window_should_close(cx, |_, cx| {
+            cx.global_mut::<OpenResponseWindow>().0 = None;
+            true
+        });
+        cx.new(|cx| ResponseWindow::new(result, window, cx))
+    });
+
+    match opened {
+        Ok(handle) => cx.global_mut::<OpenResponseWindow>().0 = Some(handle),
+        Err(e) => log::error!("opening the response window failed: {e:#}"),
+    }
+}
+
+/// Builds the formatted text shown in the Result tab (`ResponseWindow.BuildResultText`).
+pub fn build_result_text(result: &UploadResult) -> String {
+    let mut text = String::new();
+    append_info(&mut text, tr(u::ResponseWindow_Shortened_URL), &result.shortened_url);
+    append_info(&mut text, tr(u::ResponseWindow_URL), &result.url);
+    append_info(&mut text, tr(u::ResponseWindow_Thumbnail_URL), &result.thumbnail_url);
+    append_info(&mut text, tr(u::ResponseWindow_Deletion_URL), &result.deletion_url);
+    if result.is_error() {
+        append_info(&mut text, tr(u::Common_Error), &result.errors_text());
+    }
+    if text.is_empty() {
+        tr(u::ResponseWindow_No_result_details_are_available).to_string()
+    } else {
+        text
+    }
+}
+
+/// Builds the formatted text shown in the Response info tab (`ResponseWindow.BuildResponseInfoText`).
+pub fn build_response_info_text(info: &ResponseInfo) -> String {
+    let mut text = String::new();
+    let status = format!("({}) {}", info.status, info.status_text);
+    append_info(&mut text, tr(u::ResponseWindow_Status_code), &status);
+    append_info(&mut text, tr(u::ResponseWindow_Response_URL), &info.url);
+    if !info.headers.is_empty() {
+        let headers = info
+            .headers
+            .iter()
+            .map(|(k, v)| format!("{k}: {v}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        append_info(&mut text, tr(u::ResponseWindow_Headers), &headers);
+    }
+    append_info(&mut text, tr(u::ResponseWindow_Response_text), &info.text);
+    text
+}
+
+/// Returns the raw response text displayed in the Response text tab.
+pub fn raw_response_text(result: &UploadResult) -> &str {
+    result
+        .response_info
+        .as_ref()
+        .map(|i| i.text.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(result.response.as_str())
+}
+
+fn append_info(out: &mut String, name: &str, value: &str) {
+    if value.is_empty() {
+        return;
+    }
+    if !out.is_empty() {
+        out.push_str("\n\n");
+    }
+    out.push_str(name);
+    out.push_str(":\n");
+    out.push_str(value);
+}
+
+/// Pretty-formats a JSON string (`Helpers.JSONFormat`).
+pub fn format_json(input: &str) -> Result<String, String> {
+    let parsed: serde_json::Value = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    serde_json::to_string_pretty(&parsed).map_err(|e| e.to_string())
+}
+
+/// Pretty-formats an XML string with 2-space indentation (`Helpers.XMLFormat`),
+/// validating well-formedness first.
+pub fn format_xml(input: &str) -> Result<String, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("empty XML".into());
+    }
+    // Validate well-formedness and tokenize via a lightweight XML serializer.
+    let bytes = trimmed.as_bytes();
+    let mut tokens: Vec<XmlToken> = Vec::new();
+    let mut i = 0;
+    let mut depth: i32 = 0;
+    let mut saw_element = false;
+
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            if trimmed[i..].starts_with("<!--") {
+                let Some(end) = trimmed[i + 4..].find("-->") else {
+                    return Err("unclosed XML comment".into());
+                };
+                let raw = trimmed[i..i + 4 + end + 3].to_string();
+                tokens.push(XmlToken::Misc(raw));
+                i += 4 + end + 3;
+            } else if trimmed[i..].starts_with("<![CDATA[") {
+                let Some(end) = trimmed[i + 9..].find("]]>") else {
+                    return Err("unclosed CDATA section".into());
+                };
+                let raw = trimmed[i..i + 9 + end + 3].to_string();
+                tokens.push(XmlToken::Text(raw));
+                i += 9 + end + 3;
+            } else if trimmed[i..].starts_with("<?") {
+                let Some(end) = trimmed[i + 2..].find("?>") else {
+                    return Err("unclosed XML processing instruction".into());
+                };
+                let raw = trimmed[i..i + 2 + end + 2].to_string();
+                tokens.push(XmlToken::Misc(raw));
+                i += 2 + end + 2;
+            } else if trimmed[i..].starts_with("<!") {
+                let Some(end) = find_tag_end(trimmed, i + 2) else {
+                    return Err("unclosed XML declaration".into());
+                };
+                tokens.push(XmlToken::Misc(trimmed[i..=end].to_string()));
+                i = end + 1;
+            } else {
+                let Some(end) = find_tag_end(trimmed, i + 1) else {
+                    return Err("unclosed XML tag".into());
+                };
+                let tag = &trimmed[i..=end];
+                if let Some(close_inner) = tag.strip_prefix("</").and_then(|s| s.strip_suffix('>')) {
+                    let name = close_inner.trim();
+                    if name.is_empty() {
+                        return Err("empty closing XML tag".into());
+                    }
+                    depth -= 1;
+                    if depth < 0 {
+                        return Err("unexpected closing XML tag".into());
+                    }
+                    tokens.push(XmlToken::Close(name.to_string()));
+                } else if tag.ends_with("/>") {
+                    saw_element = true;
+                    tokens.push(XmlToken::SelfClosing(tag.to_string()));
+                } else {
+                    let inner = &tag[1..tag.len() - 1];
+                    let name = inner.split_whitespace().next().unwrap_or("");
+                    if name.is_empty() {
+                        return Err("empty opening XML tag".into());
+                    }
+                    saw_element = true;
+                    depth += 1;
+                    tokens.push(XmlToken::Open { name: name.to_string(), raw: tag.to_string() });
+                }
+                i = end + 1;
+            }
+        } else {
+            let next = trimmed[i..].find('<').map(|p| i + p).unwrap_or(bytes.len());
+            let text = trimmed[i..next].trim();
+            if !text.is_empty() {
+                tokens.push(XmlToken::Text(text.to_string()));
+            }
+            i = next;
+        }
+    }
+
+    if !saw_element || depth != 0 {
+        return Err("invalid or unbalanced XML document".into());
+    }
+
+    // Verify matching tag names with a stack.
+    let mut stack: Vec<&str> = Vec::new();
+    for tok in &tokens {
+        match tok {
+            XmlToken::Open { name, .. } => stack.push(name.as_str()),
+            XmlToken::Close(name) => {
+                if stack.pop() != Some(name.as_str()) {
+                    return Err(format!("mismatched closing XML tag </{name}>"));
+                }
+            }
+            _ => {}
+        }
+    }
+    if !stack.is_empty() {
+        return Err("unclosed XML element".into());
+    }
+
+    let mut out = String::new();
+    let mut indent = 0usize;
+    let mut idx = 0usize;
+    while idx < tokens.len() {
+        match &tokens[idx] {
+            XmlToken::Misc(raw) | XmlToken::SelfClosing(raw) => {
+                push_indent(&mut out, indent);
+                out.push_str(raw);
+                out.push('\n');
+                idx += 1;
+            }
+            XmlToken::Open { name, raw } => {
+                // Keep `<tag>text</tag>` or `<tag></tag>` compact on one line like .NET `XDocument.ToString()`.
+                if idx + 2 < tokens.len()
+                    && let XmlToken::Text(t) = &tokens[idx + 1]
+                    && let XmlToken::Close(close_name) = &tokens[idx + 2]
+                    && close_name == name
+                {
+                    push_indent(&mut out, indent);
+                    out.push_str(raw);
+                    out.push_str(t);
+                    out.push_str("</");
+                    out.push_str(close_name);
+                    out.push_str(">\n");
+                    idx += 3;
+                } else if idx + 1 < tokens.len()
+                    && let XmlToken::Close(close_name) = &tokens[idx + 1]
+                    && close_name == name
+                {
+                    push_indent(&mut out, indent);
+                    out.push_str(raw);
+                    out.push_str("</");
+                    out.push_str(close_name);
+                    out.push_str(">\n");
+                    idx += 2;
+                } else {
+                    push_indent(&mut out, indent);
+                    out.push_str(raw);
+                    out.push('\n');
+                    indent += 1;
+                    idx += 1;
+                }
+            }
+            XmlToken::Close(name) => {
+                indent = indent.saturating_sub(1);
+                push_indent(&mut out, indent);
+                out.push_str("</");
+                out.push_str(name);
+                out.push_str(">\n");
+                idx += 1;
+            }
+            XmlToken::Text(t) => {
+                push_indent(&mut out, indent);
+                out.push_str(t);
+                out.push('\n');
+                idx += 1;
+            }
+        }
+    }
+    Ok(out.trim_end_matches('\n').to_string())
+}
+
+enum XmlToken {
+    Open { name: String, raw: String },
+    Close(String),
+    SelfClosing(String),
+    Text(String),
+    Misc(String),
+}
+
+fn find_tag_end(s: &str, start: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = start;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'>' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn push_indent(out: &mut String, level: usize) {
+    for _ in 0..level {
+        out.push_str("  ");
+    }
+}
+
+impl ResponseWindow {
+    fn new(result: UploadResult, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let res_str = build_result_text(&result);
+        let info_str = result
+            .response_info
+            .as_ref()
+            .map(build_response_info_text)
+            .unwrap_or_else(|| tr(u::ResponseWindow_No_response_information_is_available).to_string());
+        let raw_str = raw_response_text(&result).to_string();
+
+        let result_text = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false).default_value(res_str));
+        let response_info_text = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false).default_value(info_str));
+        let response_text = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false).default_value(raw_str));
+
+        Self {
+            result,
+            section: Section::Result,
+            result_text,
+            response_info_text,
+            response_text,
+            format_error: None,
+            focus: cx.focus_handle(),
+        }
+    }
+
+    fn update_result(&mut self, result: UploadResult, window: &mut Window, cx: &mut Context<Self>) {
+        let res_str = build_result_text(&result);
+        let info_str = result
+            .response_info
+            .as_ref()
+            .map(build_response_info_text)
+            .unwrap_or_else(|| tr(u::ResponseWindow_No_response_information_is_available).to_string());
+        let raw_str = raw_response_text(&result).to_string();
+
+        self.result = result;
+        self.format_error = None;
+        self.result_text.update(cx, |s, cx| s.set_value(res_str, window, cx));
+        self.response_info_text.update(cx, |s, cx| s.set_value(info_str, window, cx));
+        self.response_text.update(cx, |s, cx| s.set_value(raw_str, window, cx));
+        cx.notify();
+    }
+
+    fn format_response(&mut self, json_mode: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.response_text.read(cx).value().to_string();
+        if current.is_empty() {
+            return;
+        }
+        let formatted = if json_mode { format_json(&current) } else { format_xml(&current) };
+        match formatted {
+            Ok(out) => {
+                self.format_error = None;
+                self.response_text.update(cx, |s, cx| s.set_value(out, window, cx));
+            }
+            Err(_) => {
+                self.format_error = Some(
+                    tr(if json_mode {
+                        u::ResponseWindow_JSON_formatting_failed
+                    } else {
+                        u::ResponseWindow_XML_formatting_failed
+                    })
+                    .to_string(),
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    fn header(&self, p: &Palette) -> gpui::Div {
+        let summary = if self.result.is_error() {
+            tr(u::ResponseWindow_The_upload_completed_with_an_error)
+        } else {
+            tr(u::ResponseWindow_Inspect_the_URLs_and_response_returned_by_the_destination)
+        };
+        div()
+            .bg(hsla(p.background_toolbar))
+            .border_b_1()
+            .border_color(hsla(p.border))
+            .px(px(20.0))
+            .py(px(18.0))
+            .flex()
+            .items_center()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .w(px(44.0))
+                    .h(px(44.0))
+                    .flex_none()
+                    .rounded(px(10.0))
+                    .bg(accent_gradient(p))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(i::SERVER, 22.0, p.accent_foreground)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .text_size(px(24.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hsla(p.text))
+                            .child(SharedString::from(tr(u::ResponseWindow_Upload_response))),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(hsla(p.text_secondary))
+                            .child(SharedString::from(summary)),
+                    ),
+            )
+    }
+
+    fn tabs(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let mut bar = div()
+            .bg(hsla(p.background_toolbar))
+            .rounded(px(6.0))
+            .p(px(4.0))
+            .flex()
+            .items_center()
+            .gap(px(3.0));
+        for sec in Section::ALL {
+            let selected = self.section == sec;
+            let fg = if selected { p.accent_foreground } else { p.text };
+            let hover = hsla(p.control_background_hover);
+            bar = bar.child(
+                div()
+                    .id(SharedString::from(format!("response-tab-{}", sec.index())))
+                    .px(px(11.0))
+                    .py(px(6.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_color(hsla(fg))
+                    .when(selected, |d| d.bg(accent_gradient(p)))
+                    .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                    .child(icon(sec.icon(), 15.0, fg))
+                    .child(SharedString::from(sec.label()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.section = sec;
+                        cx.notify();
+                    })),
+            );
+        }
+        div().flex().child(bar)
+    }
+
+    fn result_panel(&self, p: &Palette) -> AnyElement {
+        let mut bar = div().flex().flex_wrap().items_center().gap(px(6.0));
+        if !self.result.shortened_url.is_empty() {
+            let url = self.result.shortened_url.clone();
+            bar = bar.child(action_button("copy-shortened-url", i::COPY, tr(u::ResponseWindow_Copy_shortened_URL), p).on_click(move |_, _, _| {
+                let _ = crate::tasks::copy_text(&url);
+            }));
+        }
+        if !self.result.url.is_empty() {
+            let url_copy = self.result.url.clone();
+            let url_open = self.result.url.clone();
+            bar = bar
+                .child(action_button("copy-url", i::COPY, tr(u::ResponseWindow_Copy_URL), p).on_click(move |_, _, _| {
+                    let _ = crate::tasks::copy_text(&url_copy);
+                }))
+                .child(action_button("open-url", i::EXTERNAL_LINK, tr(u::ResponseWindow_Open_URL), p).on_click(move |_, _, _| {
+                    sharex_core::shell::open_url(&url_open);
+                }));
+        }
+        if !self.result.thumbnail_url.is_empty() {
+            let url = self.result.thumbnail_url.clone();
+            bar = bar.child(action_button("copy-thumbnail-url", i::COPY, tr(u::ResponseWindow_Copy_thumbnail_URL), p).on_click(move |_, _, _| {
+                let _ = crate::tasks::copy_text(&url);
+            }));
+        }
+        if !self.result.deletion_url.is_empty() {
+            let url = self.result.deletion_url.clone();
+            bar = bar.child(action_button("copy-deletion-url", i::COPY, tr(u::ResponseWindow_Copy_deletion_URL), p).on_click(move |_, _, _| {
+                let _ = crate::tasks::copy_text(&url);
+            }));
+        }
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(content_card(p).p(px(8.0)).child(bar))
+            .child(editor_card(&self.result_text, true, p))
+            .into_any_element()
+    }
+
+    fn response_info_panel(&self, p: &Palette) -> AnyElement {
+        let info_entity = self.response_info_text.clone();
+        let mut bar = div().flex().items_center().gap(px(6.0)).child(
+            action_button("copy-response-info", i::COPY, tr(u::ResponseWindow_Copy_response_info), p).on_click(move |_, _, cx| {
+                let text = info_entity.read(cx).value().to_string();
+                if !text.is_empty() {
+                    let _ = crate::tasks::copy_text(&text);
+                }
+            }),
+        );
+        if let Some(resp_url) = self.result.response_info.as_ref().map(|r| r.url.clone()).filter(|u| !u.is_empty()) {
+            bar = bar.child(action_button("open-response-url", i::EXTERNAL_LINK, tr(u::ResponseWindow_Open_response_URL), p).on_click(move |_, _, _| {
+                sharex_core::shell::open_url(&resp_url);
+            }));
+        }
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(content_card(p).p(px(8.0)).child(bar))
+            .child(editor_card(&self.response_info_text, true, p))
+            .into_any_element()
+    }
+
+    fn response_text_panel(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let text_entity = self.response_text.clone();
+        let bar = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                action_button("format-json", i::FILE_JSON, tr(u::ResponseWindow_JSON_format), p).on_click(cx.listener(|this, _, window, cx| {
+                    this.format_response(true, window, cx);
+                })),
+            )
+            .child(
+                action_button("format-xml", i::CODE, tr(u::ResponseWindow_XML_format), p).on_click(cx.listener(|this, _, window, cx| {
+                    this.format_response(false, window, cx);
+                })),
+            )
+            .child(
+                action_button("copy-response-text", i::COPY, tr(u::ResponseWindow_Copy_response), p).on_click(move |_, _, cx| {
+                    let text = text_entity.read(cx).value().to_string();
+                    if !text.is_empty() {
+                        let _ = crate::tasks::copy_text(&text);
+                    }
+                }),
+            );
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(content_card(p).p(px(8.0)).child(bar))
+            .when_some(self.format_error.clone(), |d, err| {
+                d.child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(hsla(p.task_cancel_border))
+                        .child(SharedString::from(err)),
+                )
+            })
+            .child(editor_card(&self.response_text, false, p))
+            .into_any_element()
+    }
+}
+
+fn content_card(p: &Palette) -> gpui::Div {
+    div()
+        .bg(hsla(p.background_panel))
+        .border_1()
+        .border_color(hsla(p.border))
+        .rounded(px(6.0))
+}
+
+fn editor_card(state: &Entity<TextareaState>, readonly: bool, p: &Palette) -> gpui::Div {
+    content_card(p)
+        .flex_1()
+        .min_h_0()
+        .p(px(11.0))
+        .font_family("Cascadia Mono")
+        .text_size(px(12.0))
+        .font_weight(FontWeight::NORMAL)
+        .child(Textarea::new(state).appearance(false).readonly(readonly).h_full())
+}
+
+fn action_button(id: &'static str, icon_key: &'static str, label: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    button_frame(id, p, false, false)
+        .min_h(px(30.0))
+        .px(px(10.0))
+        .py(px(4.0))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .cursor_pointer()
+        .font_weight(FontWeight::NORMAL)
+        .text_color(hsla(p.text))
+        .child(icon(icon_key, 15.0, p.text))
+        .child(SharedString::from(label))
+}
+
+impl Render for ResponseWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        let header = self.header(&p);
+        let tabs = self.tabs(&p, cx);
+        let body = match self.section {
+            Section::Result => self.result_panel(&p),
+            Section::ResponseInfo => self.response_info_panel(&p),
+            Section::ResponseText => self.response_text_panel(&p, cx),
+        };
+
+        div()
+            .id("response-window")
+            .track_focus(&self.focus)
+            .size_full()
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .line_height(gpui::relative(theme.line_height))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(p.text))
+            .bg(hsla(p.background_main))
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(tabs)
+                    .child(body),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_result_text_includes_present_fields_and_errors() {
+        let empty = UploadResult::default();
+        assert_eq!(build_result_text(&empty), tr(u::ResponseWindow_No_result_details_are_available));
+
+        let res = UploadResult {
+            url: "https://example.com/img.png".into(),
+            thumbnail_url: "https://example.com/thumb.png".into(),
+            shortened_url: "https://ex.co/1".into(),
+            deletion_url: "https://example.com/del/1".into(),
+            ..Default::default()
+        };
+        let text = build_result_text(&res);
+        assert!(text.contains("https://ex.co/1"));
+        assert!(text.contains("https://example.com/img.png"));
+        assert!(text.contains("https://example.com/thumb.png"));
+        assert!(text.contains("https://example.com/del/1"));
+        // Shortened URL appears before URL (matching ResponseWindow.axaml.cs order)
+        assert!(text.find("https://ex.co/1").unwrap() < text.find("https://example.com/img.png").unwrap());
+
+        let err_res = UploadResult::error("boom");
+        let err_text = build_result_text(&err_res);
+        assert!(err_text.contains("boom"));
+    }
+
+    #[test]
+    fn build_response_info_text_formats_status_url_headers_and_body() {
+        let info = ResponseInfo {
+            status: 201,
+            status_text: "Created".into(),
+            url: "https://api.example.com/upload".into(),
+            headers: vec![("Content-Type".into(), "application/json".into()), ("X-Id".into(), "42".into())],
+            text: r#"{"ok":true}"#.into(),
+            bytes: Vec::new(),
+        };
+        let text = build_response_info_text(&info);
+        assert!(text.contains("(201) Created"));
+        assert!(text.contains("https://api.example.com/upload"));
+        assert!(text.contains("Content-Type: application/json\nX-Id: 42"));
+        assert!(text.contains(r#"{"ok":true}"#));
+    }
+
+    #[test]
+    fn json_and_xml_formatters_handle_valid_and_invalid_inputs() {
+        let pretty_json = format_json(r#"{"a":1,"b":[true,"x"]}"#).unwrap();
+        assert!(pretty_json.contains("\n  \"a\": 1,"));
+        assert!(format_json("{bad json").is_err());
+
+        let pretty_xml = format_xml(r#"<?xml version="1.0"?><root><item id="1">hello</item><empty/></root>"#).unwrap();
+        assert_eq!(
+            pretty_xml,
+            "<?xml version=\"1.0\"?>\n<root>\n  <item id=\"1\">hello</item>\n  <empty/>\n</root>"
+        );
+        assert!(format_xml("<root><unclosed></root>").is_err());
+        assert!(format_xml("plain text without tags").is_err());
+    }
+}

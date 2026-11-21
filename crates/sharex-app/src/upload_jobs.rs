@@ -53,6 +53,7 @@ fn add_task(file_name: String, file_path: Option<PathBuf>, kind: DataKind, image
         shortened_url: None,
         progress: None,
         upload_cancel: None,
+        upload_result: None,
     });
     id
 }
