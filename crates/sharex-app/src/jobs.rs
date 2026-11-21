@@ -46,6 +46,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::ClipboardUploadWithContentViewer => crate::upload_dialogs::show_clipboard_upload(task, cx),
         HotkeyType::UploadText => crate::upload_dialogs::show_text_upload(task, cx),
         HotkeyType::UploadURL => crate::upload_dialogs::show_url_upload(task, cx),
+        HotkeyType::DragDropUpload => crate::drag_drop_upload::show(Some(task), cx),
         HotkeyType::ShortenURL => crate::upload_dialogs::show_shorten_url(task, cx),
         HotkeyType::StopUploads => crate::upload::stop_all(cx),
         HotkeyType::OpenImageHistory => crate::history::open_image_history(cx),
