@@ -1,0 +1,277 @@
+//! Transparent region capture (`RegionCaptureTransparentWindow`): a rectangle drawn over the live desktop, which is
+//! captured after the selection windows close. One transparent window covers each monitor.
+
+use gpui::{
+    canvas, div, fill, point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, CursorStyle, DispatchPhase,
+    Entity, FocusHandle, HitboxBehavior, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Styled, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
+};
+use sharex_capture::{MonitorInfo, PixelRect};
+use sharex_theme::Rgba8;
+use sharex_ui::hsla;
+use std::collections::HashMap;
+
+/// `MinimumRectangleSize`: the selection must be wider and taller than this.
+const MINIMUM_SIZE: u32 = 5;
+
+type Done = Box<dyn FnOnce(Option<PixelRect>, &mut App)>;
+
+struct TransparentSelection {
+    screen: PixelRect,
+    monitors: Vec<MonitorInfo>,
+    /// Which monitor each window covers.
+    slots: HashMap<gpui::WindowId, (usize, AnyWindowHandle)>,
+    start: (i32, i32),
+    end: (i32, i32),
+    selecting: bool,
+    suppress_right_release: bool,
+    lock_cursor: bool,
+    focus: FocusHandle,
+    done: Option<Done>,
+}
+
+impl TransparentSelection {
+    /// `ToScreenPixel`: the desktop pixel under a window point, clamped to the screen.
+    fn to_screen(&self, window: &Window, p: Point<Pixels>) -> Option<(i32, i32)> {
+        let (monitor, _) = self.slots.get(&window.window_handle().window_id())?;
+        let m = self.monitors[*monitor].bounds;
+        let s = window.scale_factor();
+        let x = m.x + (f32::from(p.x) * s + 0.001).floor() as i32;
+        let y = m.y + (f32::from(p.y) * s + 0.001).floor() as i32;
+        Some((x.clamp(self.screen.x, self.screen.right() - 1), y.clamp(self.screen.y, self.screen.bottom() - 1)))
+    }
+
+    /// `CaptureHelpers.CreateRectangle`: both corner pixels included.
+    fn selection(&self) -> PixelRect {
+        let (a, b) = (self.start, self.end);
+        PixelRect { x: a.0.min(b.0), y: a.1.min(b.1), width: (a.0 - b.0).unsigned_abs() + 1, height: (a.1 - b.1).unsigned_abs() + 1 }
+    }
+
+    fn is_valid(r: &PixelRect) -> bool {
+        r.width > MINIMUM_SIZE && r.height > MINIMUM_SIZE
+    }
+
+    fn complete(&mut self, result: Option<PixelRect>, cx: &mut Context<Self>) {
+        let Some(done) = self.done.take() else { return };
+        self.selecting = false;
+        if self.lock_cursor {
+            sharex_capture::clip_cursor(None);
+        }
+        let handles: Vec<AnyWindowHandle> = self.slots.values().map(|(_, h)| *h).collect();
+        cx.notify();
+        // Let the cleared overlay render before the windows go away, so no border is left on screen.
+        cx.defer(move |cx| {
+            for h in handles {
+                let _ = h.update(cx, |_, window, _| window.remove_window());
+            }
+            done(result, cx);
+        });
+    }
+
+    fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let Some(p) = self.to_screen(window, e.position) else { return };
+        match e.button {
+            MouseButton::Left => {
+                self.start = p;
+                self.end = p;
+                self.selecting = true;
+                self.suppress_right_release = false;
+            }
+            // Right click while the left button is held cancels the selection being drawn; releasing the right
+            // button afterwards must not also cancel the capture.
+            MouseButton::Right if self.selecting => {
+                self.selecting = false;
+                self.suppress_right_release = true;
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selecting {
+            if let Some(p) = self.to_screen(window, e.position) {
+                self.end = p;
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match e.button {
+            MouseButton::Left => {
+                if self.selecting {
+                    if let Some(p) = self.to_screen(window, e.position) {
+                        self.end = p;
+                    }
+                    let r = self.selection();
+                    if Self::is_valid(&r) {
+                        return self.complete(Some(r), cx);
+                    }
+                }
+                self.selecting = false;
+            }
+            MouseButton::Right => {
+                if self.suppress_right_release {
+                    self.suppress_right_release = false;
+                } else if self.selecting {
+                    self.selecting = false;
+                } else {
+                    return self.complete(None, cx);
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn on_key_down(&mut self, e: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if e.keystroke.key == "escape" {
+            self.complete(None, cx);
+        }
+    }
+}
+
+impl Render for TransparentSelection {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity: Entity<Self> = cx.entity();
+        let s = window.scale_factor();
+        let monitor = self.slots.get(&window.window_handle().window_id()).map(|(m, _)| self.monitors[*m].bounds);
+        // The selection in this window's pixels.
+        let selection = monitor.filter(|_| self.selecting && Self::is_valid(&self.selection())).and_then(|m| {
+            let r = self.selection();
+            r.intersect(&m)?;
+            Some(Bounds::new(point(px((r.x - m.x) as f32 / s), px((r.y - m.y) as f32 / s)), size(px(r.width as f32 / s), px(r.height as f32 / s))))
+        });
+        let surface = canvas(
+            move |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |bounds, hitbox, window, _| {
+                // Fully transparent pixels let clicks through to the windows below, so keep an invisible alpha of 1.
+                window.paint_quad(fill(bounds, hsla(Rgba8::BLACK.with_alpha(1))));
+                if let Some(sel) = selection {
+                    paint_selection(sel, s, window);
+                }
+                window.set_cursor_style(CursorStyle::Crosshair, &hitbox);
+                let v = entity.clone();
+                let hb = hitbox.clone();
+                window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble && hb.is_hovered(window) {
+                        v.update(cx, |this, cx| this.on_mouse_down(e, window, cx));
+                    }
+                });
+                let v = entity.clone();
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        v.update(cx, |this, cx| this.on_mouse_move(e, window, cx));
+                    }
+                });
+                let v = entity.clone();
+                window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        v.update(cx, |this, cx| this.on_mouse_up(e, window, cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0();
+        div().id("transparent-selection").track_focus(&self.focus).on_key_down(cx.listener(Self::on_key_down)).size_full().relative().child(surface)
+    }
+}
+
+/// `SelectionSurface`: a white line with black dashes, one physical pixel wide, on pixel centers.
+fn paint_selection(b: Bounds<Pixels>, s: f32, window: &mut Window) {
+    let one = px(1.0 / s);
+    let (l, t) = (b.origin.x, b.origin.y);
+    let (r, btm) = (b.origin.x + b.size.width - one, b.origin.y + b.size.height - one);
+    let white = hsla(Rgba8::WHITE);
+    let black = hsla(Rgba8::BLACK);
+    window.paint_quad(fill(Bounds::new(point(l, t), size(b.size.width, one)), white));
+    window.paint_quad(fill(Bounds::new(point(l, btm), size(b.size.width, one)), white));
+    window.paint_quad(fill(Bounds::new(point(l, t), size(one, b.size.height)), white));
+    window.paint_quad(fill(Bounds::new(point(r, t), size(one, b.size.height)), white));
+    let mut dashes = |horizontal: bool, start: Point<Pixels>, length: f32| {
+        let mut d = 0.0;
+        while d < length {
+            let len = 5.0f32.min(length - d);
+            let rect = if horizontal {
+                Bounds::new(point(start.x + px(d / s), start.y), size(px(len / s), one))
+            } else {
+                Bounds::new(point(start.x, start.y + px(d / s)), size(one, px(len / s)))
+            };
+            window.paint_quad(fill(rect, black));
+            d += 10.0;
+        }
+    };
+    let (wd, hd) = (f32::from(b.size.width) * s, f32::from(b.size.height) * s);
+    dashes(true, point(l, t), wd);
+    dashes(true, point(l, btm), wd);
+    dashes(false, point(l, t), hd);
+    dashes(false, point(r, t), hd);
+}
+
+/// Lets the user draw a rectangle over the live desktop within `screen` (desktop pixels) and calls `done` with it, or
+/// `None` when cancelled, after the selection windows close (`SelectTransparentRegionAsync`). With `lock_cursor` the
+/// pointer cannot leave `screen` (active monitor mode).
+pub fn select_transparent_region(screen: PixelRect, lock_cursor: bool, cx: &mut App, done: impl FnOnce(Option<PixelRect>, &mut App) + 'static) -> anyhow::Result<()> {
+    let monitors: Vec<MonitorInfo> = sharex_capture::monitors()?.into_iter().filter(|m| m.bounds.intersect(&screen).is_some()).collect();
+    let pointer = sharex_capture::cursor_position();
+    let focused = pointer.and_then(|(x, y)| monitors.iter().position(|m| m.bounds.contains(x, y))).unwrap_or(0);
+    if lock_cursor {
+        sharex_capture::clip_cursor(Some(screen));
+    }
+    let state = cx.new(|cx| TransparentSelection {
+        screen,
+        monitors: monitors.clone(),
+        slots: HashMap::new(),
+        start: (0, 0),
+        end: (0, 0),
+        selecting: false,
+        suppress_right_release: false,
+        lock_cursor,
+        focus: cx.focus_handle(),
+        done: Some(Box::new(done)),
+    });
+    let displays = cx.displays();
+    for (index, monitor) in monitors.iter().enumerate() {
+        let display = displays.iter().find(|d| {
+            let b = d.bounds();
+            let (x, y, w, h) = monitor.logical;
+            (f32::from(b.origin.x) - x).abs() < 2.0 && (f32::from(b.origin.y) - y).abs() < 2.0 && (f32::from(b.size.width) - w).abs() < 2.0 && (f32::from(b.size.height) - h).abs() < 2.0
+        });
+        let bounds = display.map(|d| d.bounds()).unwrap_or_else(|| {
+            let (x, y, w, h) = monitor.logical;
+            Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+        });
+        let options = WindowOptions {
+            window_bounds: Some(if cfg!(target_os = "windows") { WindowBounds::Fullscreen(bounds) } else { WindowBounds::Windowed(bounds) }),
+            titlebar: None::<TitlebarOptions>,
+            focus: index == focused,
+            show: true,
+            kind: WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            display_id: display.map(|d| d.id()),
+            window_background: WindowBackgroundAppearance::Transparent,
+            app_id: Some("ShareX".into()),
+            ..Default::default()
+        };
+        let s = state.clone();
+        let handle: WindowHandle<TransparentSelection> = cx.open_window(options, move |window, cx| {
+            window.set_window_title("ShareX - Region capture (Transparent)");
+            if index == focused {
+                let focus = s.read(cx).focus.clone();
+                window.focus(&focus, cx);
+            }
+            s.clone()
+        })?;
+        let any: AnyWindowHandle = handle.into();
+        state.update(cx, |st, _| {
+            st.slots.insert(any.window_id(), (index, any));
+        });
+    }
+    Ok(())
+}

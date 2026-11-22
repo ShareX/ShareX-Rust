@@ -10,6 +10,16 @@ fn main() {
     gpui::application().run(move |cx| {
         gpui::init(cx);
         sharex_ui::Theme::init(cx, sharex_theme::ThemeKind::Dark);
+        if has("transparent") {
+            let monitors = sharex_capture::monitors().expect("monitors");
+            let screen = monitors.iter().map(|m| m.bounds).reduce(|a, b| a.union(&b)).expect("a monitor");
+            sharex_region::select_transparent_region(screen, false, cx, |rect, cx| {
+                println!("transparent {rect:?}");
+                cx.quit();
+            })
+            .expect("transparent selection");
+            return;
+        }
         let monitors = sharex_capture::monitors().expect("monitors");
         let bounds = monitors.iter().map(|m| m.bounds).reduce(|a, b| a.union(&b)).expect("a monitor");
         // A gradient with a few "windows" to hover.
@@ -39,6 +49,9 @@ fn main() {
         }
         if has("crosshair") {
             options.show_screen_crosshair = true;
+        }
+        if has("cursor") {
+            options.cursor = sharex_capture::cursor_image(None);
         }
         if has("compact") {
             options.compact_toolbar = true;

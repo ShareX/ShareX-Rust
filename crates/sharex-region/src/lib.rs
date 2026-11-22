@@ -8,6 +8,9 @@
 mod magnifier;
 mod paint;
 pub mod selection;
+mod transparent;
+
+pub use transparent::select_transparent_region;
 
 use gpui::{
     canvas, div, point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Corners, CursorStyle,
@@ -92,6 +95,11 @@ pub struct RegionOptions {
     /// `ToolbarPosition`: the desktop pixel of the toolbar's top centre, saved by dragging it. `None` centres it on
     /// the monitor under the pointer.
     pub toolbar_position: Option<(i32, i32)>,
+    /// `ActiveMonitorMode`: the pointer stays on the captured monitor until the capture ends.
+    pub active_monitor_mode: bool,
+    /// The cursor to show as a movable image annotation, with the desktop pixel of its top left
+    /// (`AvaloniaRegionCaptureRequest.CursorBitmap`, `CursorPosition`).
+    pub cursor: Option<(RgbaImage, (i32, i32))>,
     /// The last captured regions in desktop pixels (`RegionCaptureIntegration.LastRegionRectangles`), for the
     /// capture last region action.
     pub last_regions: Vec<PixelRect>,
@@ -126,6 +134,8 @@ impl Default for RegionOptions {
             use_custom_toolbar_button_size: false,
             toolbar_button_size: 32,
             toolbar_position: None,
+            active_monitor_mode: false,
+            cursor: None,
             last_regions: Vec::new(),
         }
     }
@@ -436,6 +446,9 @@ impl RegionCapture {
 
     fn finish(&mut self, result: RegionResult, cx: &mut Context<Self>) {
         let handles: Vec<AnyWindowHandle> = self.slots.values().map(|s| s.handle).collect();
+        if self.options.active_monitor_mode {
+            sharex_capture::clip_cursor(None);
+        }
         let options = self.options.clone();
         if let Some(done) = self.completion.take() {
             cx.defer(move |cx| {
@@ -1788,6 +1801,17 @@ fn start_with(
     let mut editor = Editor::new(image, editor_options);
     editor.set_text_measure(Box::new(EngineMeasure));
     editor.set_tool(EditorTool::Rectangle);
+    let mut options = options;
+    if let Some((image, (x, y))) = options.cursor.take() {
+        // `InsertWorkspaceImageAnnotation`: the cursor can be moved or deleted before capturing.
+        editor.insert_image(image, sharex_annotate::Point::new((x - origin.0) as f32, (y - origin.1) as f32), EditorTool::Image, None);
+        editor.select(None);
+    }
+    if options.active_monitor_mode {
+        if let Some(bounds) = monitors.iter().map(|m| m.bounds).reduce(|a, b| a.union(&b)) {
+            sharex_capture::clip_cursor(Some(bounds));
+        }
+    }
 
     let toolbar_layout = region_toolbar_layout(&options.toolbar_items, options.enable_annotations);
     let cursor_monitor = cursor_monitor_index(&monitors).unwrap_or(0);

@@ -273,6 +273,50 @@ pub fn set_cursor_position(x: i32, y: i32) -> bool {
     }
 }
 
+/// The visible mouse cursor as an image and the desktop pixel its top left goes to (Windows). `screenshot` supplies
+/// the pixels under it, which the inverting parts of monochrome cursors (the text cursor) are drawn over.
+pub fn cursor_image(screenshot: Option<&Screenshot>) -> Option<(RgbaImage, (i32, i32))> {
+    #[cfg(target_os = "windows")]
+    {
+        let background = |x: i32, y: i32| -> Option<[u8; 3]> {
+            let s = screenshot?;
+            let (ix, iy) = (x - s.origin.0, y - s.origin.1);
+            (ix >= 0 && iy >= 0 && (ix as u32) < s.image.width() && (iy as u32) < s.image.height()).then(|| {
+                let p = s.image.get_pixel(ix as u32, iy as u32).0;
+                [p[0], p[1], p[2]]
+            })
+        };
+        sys::windows::cursor_image(&background)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = screenshot;
+        None
+    }
+}
+
+/// Keeps the pointer inside `rect` (desktop pixels) until called with `None` (`Helpers.LockCursorToWindow`, Windows).
+pub fn clip_cursor(rect: Option<PixelRect>) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::clip_cursor(rect.map(|r| (r.x, r.y, r.width as i32, r.height as i32)))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = rect;
+        false
+    }
+}
+
+impl Screenshot {
+    /// The part of the screenshot on one monitor, for active monitor mode.
+    pub fn restrict_to(&self, monitor: usize) -> Option<Screenshot> {
+        let m = self.monitors.get(monitor)?.clone();
+        let image = self.crop(m.bounds)?;
+        Some(Screenshot { image, origin: (m.bounds.x, m.bounds.y), monitors: vec![m], windows: self.windows.clone() })
+    }
+}
+
 /// The name of a process for file name patterns (`%pn`).
 pub fn process_name(pid: u32) -> String {
     #[cfg(target_os = "windows")]

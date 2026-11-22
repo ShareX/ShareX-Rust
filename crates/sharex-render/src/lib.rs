@@ -213,7 +213,7 @@ impl Renderer {
                 let pattern_transform = view.transform.pre_concat(Transform::from_row(zoom, 0.0, 0.0, zoom, c.x - c.x * zoom, c.y - c.y * zoom));
                 if let Some(path) = region_path(rect, *ellipse) {
                     let paint = Paint {
-                        shader: Pattern::new(source.as_ref().as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, 1.0, pattern_transform),
+                        shader: Pattern::new(source.as_ref().as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, 1.0, local_shader(transform, pattern_transform)),
                         anti_alias: true,
                         ..Default::default()
                     };
@@ -293,7 +293,7 @@ impl Renderer {
                 if let Some(path) = region_path(rect, false) {
                     let pattern = transform.pre_concat(Transform::from_row(sx, 0.0, 0.0, sy, rect.left, rect.top));
                     let paint = Paint {
-                        shader: Pattern::new(pixmap.as_ref().as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1.0, pattern),
+                        shader: Pattern::new(pixmap.as_ref().as_ref(), SpreadMode::Pad, image_filter(&pattern), 1.0, local_shader(transform, pattern)),
                         anti_alias: true,
                         ..Default::default()
                     };
@@ -376,7 +376,7 @@ fn paint_figures(target: &mut Pixmap, figures: &[Figure], pen: &shapes::Pen, str
 
 fn fill_pattern(target: &mut Pixmap, path: &Path, pixmap: &Pixmap, pattern_transform: Transform, path_transform: Transform) {
     let paint = Paint {
-        shader: Pattern::new(pixmap.as_ref(), SpreadMode::Pad, FilterQuality::Nearest, 1.0, pattern_transform),
+        shader: Pattern::new(pixmap.as_ref(), SpreadMode::Pad, FilterQuality::Nearest, 1.0, local_shader(path_transform, pattern_transform)),
         anti_alias: true,
         ..Default::default()
     };
@@ -473,4 +473,41 @@ fn clip_mask(target: &Pixmap, clip: &Rect, transform: Transform) -> Option<Mask>
     let r = tiny_skia::Rect::from_ltrb(clip.left, clip.top, clip.right, clip.bottom)?;
     mask.fill_path(&tiny_skia::PathBuilder::from_rect(r), FillRule::Winding, true, transform);
     Some(mask)
+}
+
+/// Nearest sampling when an image lands 1:1 on whole device pixels, so it stays sharp; bilinear otherwise (scaled,
+/// rotated or between pixels). tiny-skia's bilinear sampling shifts a 1:1 image by half a pixel and blurs it.
+fn image_filter(t: &Transform) -> FilterQuality {
+    let whole = |v: f32| (v - v.round()).abs() < 1e-3;
+    if (t.sx - 1.0).abs() < 1e-4 && (t.sy - 1.0).abs() < 1e-4 && t.kx.abs() < 1e-6 && t.ky.abs() < 1e-6 && whole(t.tx) && whole(t.ty) {
+        FilterQuality::Nearest
+    } else {
+        FilterQuality::Bilinear
+    }
+}
+
+/// tiny-skia applies a fill's transform to its shader too, so a pattern that should land at `device` (its transform
+/// to device pixels) is given relative to the path: `path_transform⁻¹ · device`. Without this the view's offset and
+/// zoom were applied twice, which moved images and effect regions whenever the view was not the identity.
+fn local_shader(path_transform: Transform, device: Transform) -> Transform {
+    path_transform.invert().map_or(device, |inverse| inverse.pre_concat(device))
+}
+
+#[cfg(test)]
+mod pattern_tests {
+    use super::*;
+
+    #[test]
+    fn images_land_on_their_rectangle_under_an_offset_view() {
+        let mut e = sharex_annotate::Editor::new(image::RgbaImage::new(100, 100), sharex_annotate::EditorOptions::default());
+        // A transparent image with one opaque pixel: edge padding cannot hide an offset.
+        let mut img = image::RgbaImage::new(8, 8);
+        img.put_pixel(3, 5, image::Rgba([255, 0, 0, 255]));
+        e.insert_image(img, sharex_annotate::Point::new(30.0, 40.0), sharex_annotate::EditorTool::Image, None);
+        let mut r = Renderer::new();
+        let mut pm = Pixmap::new(20, 20).unwrap();
+        r.draw(&mut pm, &e.document, &e.document.annotations, View::new(1.0, 26.0, 33.0), &|_| 0.0);
+        let opaque: Vec<(u32, u32)> = (0..400).filter(|i| pm.pixels()[*i as usize].alpha() > 200).map(|i| (i % 20, i / 20)).collect();
+        assert_eq!(opaque, vec![(30 + 3 - 26, 40 + 5 - 33)]);
+    }
 }
