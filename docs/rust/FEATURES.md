@@ -42,7 +42,7 @@ compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 | Copy / cut / paste annotations (Ctrl+Shift+C, Ctrl+X, Ctrl+V), flatten (Ctrl+Shift+F) | Done | Not checked | Not checked | Process-wide annotation clipboard, 20px paste offset |
 | Paste image from clipboard (bitmap or image files), drag & drop images | Done | Not checked | Not checked | Goes through the insert image dialog |
 | Selection: click to select, move, 8 resize handles, rotate handle | Done | Not checked | Not checked | Handles drawn as in `SelectionResizeNode` |
-| Hover outline (black/white dashes) | Not started | Not started | Not started |  |
+| Hover outline (black/white dashes) | Done | Not checked | Not checked | Along lines, arrows and freehand paths, an ellipse for ellipses, round effects and steps without a tail, else the rotated bounds 2px out; active tool shapes only (any with Select) |
 | Rectangle | Done | Not checked | Not checked | Pixel-compared with the reference |
 | Ellipse | Done | Not checked | Not checked |  |
 | Line (with curve handle) | Done | Not checked | Not checked |  |
@@ -56,7 +56,7 @@ compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 | Emoji (picker dialog) | Not started | Not started | Not started |  |
 | Cursor | Done | Not checked | Not checked | The bundled split, no-move and pan cursors decode on every platform; the other types are the system cursors on Windows only. Cursor type picker with previews; changing the type updates the selected cursor |
 | Highlight | Done | Not checked | Not checked | `HighlightAnnotation` per-pixel math |
-| Smart eraser | Partial | Not checked | Not checked | Draws the placeholder fill; edge sampling fill (`ConfigureFill`) not ported |
+| Smart eraser | Done | Not checked | Not checked | `ConfigureFill`: stretches matching left/right columns, else top/bottom rows, else the color sampled where drawing started |
 | Blur | Done | Not checked | Not checked | Triple box blur approximating Skia's Gaussian |
 | Pixelate | Done | Not checked | Not checked | Linear downscale + nearest upscale, as Skia |
 | Magnify | Done | Not checked | Not checked |  |

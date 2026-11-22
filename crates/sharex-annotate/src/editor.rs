@@ -752,6 +752,14 @@ impl Editor {
                         }
                     }
                 }
+                // `UpdateSmartEraserFill`: the fill follows the new bounds.
+                let image = self.document.image.clone();
+                if let Some(a) = self.document.find_mut(id) {
+                    let r = a.rect();
+                    if let Kind::SmartEraser { fill } = &mut a.kind {
+                        *fill = EraserFill::configure(&image, r);
+                    }
+                }
                 self.interaction = Interaction::Drawing { id, origin, last: p, moving: false, ctrl_was_held: mods.control };
                 Changes::CONTENT
             }
@@ -893,7 +901,7 @@ impl Editor {
                 blur: o.spotlight_blur,
                 ellipse: o.spotlight_ellipse,
             },
-            EditorTool::SmartEraser => Kind::SmartEraser,
+            EditorTool::SmartEraser => Kind::SmartEraser { fill: EraserFill::configure(&self.document.image, crate::geometry::Rect::new(p.x, p.y, p.x, p.y)) },
             EditorTool::Text => Kind::Text { text: String::new(), style: o.text_style_for(EditorTool::Text) },
             EditorTool::Step => Kind::Step {
                 number: self.next_step_number,
@@ -928,8 +936,15 @@ impl Editor {
             }
             EditorTool::Magnify => a.shadow = None,
             EditorTool::SmartEraser => {
-                a.stroke_color = Rgba8::argb(0x80FF0000);
-                a.fill_color = Rgba8::argb(0x80FF0000);
+                // `SampleCanvasColor`: the image's color where drawing starts, else the preview red.
+                let image = &self.document.image;
+                let sampled = (p.x >= 0.0 && p.y >= 0.0 && (p.x as u32) < image.width() && (p.y as u32) < image.height()).then(|| {
+                    let [r, g, b, a] = image.get_pixel(p.x as u32, p.y as u32).0;
+                    Rgba8 { r, g, b, a }
+                });
+                let color = sampled.unwrap_or(Rgba8::argb(0x80FF0000));
+                a.stroke_color = color;
+                a.fill_color = color;
                 a.stroke_width = 0.0;
                 a.shadow = None;
             }
@@ -951,7 +966,7 @@ fn supports_rotation(a: &Annotation) -> bool {
             | Kind::Highlight
             | Kind::Magnify { .. }
             | Kind::Text { .. }
-            | Kind::SmartEraser
+            | Kind::SmartEraser { .. }
     ) || (matches!(a.kind, Kind::Image { .. }) && a.tool != EditorTool::Cursor)
 }
 
