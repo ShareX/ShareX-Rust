@@ -3,7 +3,7 @@
 
 use crate::surface::{self, ImageTile, Layer};
 use crate::toolbar::{self, Popup, ToolbarHost};
-use crate::tools;
+use crate::toolbar_items::ToolbarLayout;
 use gpui::AppContext as _;
 use gpui::{
     canvas, div, fill, point, prelude::FluentBuilder, px, size, App, BorderStyle, Bounds, BoxShadow, Context, Corners,
@@ -47,6 +47,7 @@ impl Default for EditorConfig {
 
 pub struct EditorView {
     pub editor: Editor,
+    toolbar_layout: ToolbarLayout,
     pub config: EditorConfig,
     pub file_path: Option<PathBuf>,
     /// Set when the editor runs as an after capture task.
@@ -129,9 +130,11 @@ fn modifiers(m: &gpui::Modifiers) -> Modifiers {
 
 impl EditorView {
     pub fn new(image: image::RgbaImage, options: EditorOptions, config: EditorConfig, cx: &mut Context<Self>) -> Self {
+        let toolbar_layout = ToolbarLayout::editor(&options.toolbar_items).with_emoji_easter_egg();
         let mut editor = Editor::new(image, options);
         editor.set_text_measure(Box::new(EngineMeasure));
         Self {
+            toolbar_layout,
             editor,
             config,
             file_path: None,
@@ -499,14 +502,12 @@ impl EditorView {
                 };
                 self.editor.nudge_selected(dx, dy)
             }
-            (false, false, _) => {
-                let name = if key.starts_with("numpad") { format!("NumPad{}", &key[6..]) } else { key.to_uppercase() };
-                if let Some(t) = tools::tool_for_hotkey(&name).and_then(|d| d.item.tool()) {
-                    self.activate_tool(t, window, cx);
+            _ => {
+                if self.modal.is_none() {
+                    self.try_toolbar_hotkey(k, window, cx);
                 }
                 Changes::NONE
             }
-            _ => Changes::NONE,
         };
         self.apply(changes, window, cx);
     }
@@ -1089,6 +1090,10 @@ impl ToolbarHost for EditorView {
     fn set_popup(&mut self, popup: Option<Popup>, cx: &mut Context<Self>) {
         self.popup = popup;
         cx.notify();
+    }
+
+    fn toolbar_layout(&self) -> &ToolbarLayout {
+        &self.toolbar_layout
     }
 
     /// The Image tool inserts an image instead of becoming active (`MainViewModel.SelectTool`).

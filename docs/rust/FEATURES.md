@@ -20,8 +20,8 @@ compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 | Canvas: centered image, checkerboard, 1px border, 8px margin | Done | Not checked | Not checked | Pixel-compared |
 | Zoom (Ctrl+wheel, Ctrl +/-, Ctrl+0 fit, zoom picker with levels and Zoom to Fit) | Partial | Not checked | Not checked | Picker popup position and hover state not compared yet |
 | Scrolling (wheel, Shift+wheel, middle-button pan), collapsed scroll bars | Partial | Not checked | Not checked | Fluent's expanding scroll bars on hover and dragging the thumb are missing |
-| Main toolbar (File, tools, groups, separators, tooltips with hotkeys) | Done | Not checked | Not checked | Pixel-compared; sub-1px icon antialiasing differs from Skia |
-| Tool hotkeys (V R E L A F T O N I D J K H W B P M S C U X, numpad) | Partial | Not checked | Not checked | X (canvas size) has no action yet |
+| Main toolbar (File, tools, groups, separators, tooltips with hotkeys) | Done | Not checked | Not checked | Pixel-compared; sub-1px icon antialiasing differs from Skia. Layout read from `ToolbarItems` (order, hidden items, groups, spacer width and line, edited hotkeys) |
+| Tool hotkeys (V R E L A F T O N I D J K H W B P M S C U X, numpad) | Partial | Not checked | Not checked | Hotkeys come from `ToolbarItems` and hidden items keep them; X (canvas size) has no action yet; GPUI reports number row and number pad digits alike, so `D1` and `NumPad1` both match either |
 | Tool options row (per-tool visibility from `MainViewModel.ToolOptions`) | Done | Not checked | Not checked |  |
 | Border/fill/text color dropdowns | Partial | Not checked | Not checked | Popup is a quick palette; `ColorPickerPanel` (HSV, hex, recent colors, screen color picker) not ported |
 | Thickness picker | Done | Not checked | Not checked |  |
@@ -88,7 +88,7 @@ compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 | Click on a hovered window selects it | Done | Not checked | Not checked |  |
 | Magnifier (circle/square, pixel grid, center highlight, size/pixel count via wheel) | Done | Not checked | Not checked |  |
 | Pointer and selection info labels | Done | Not checked | Not checked | Pointer label text is 1px higher than the reference |
-| Toolbar (drag handle, region tool, annotation tools, options row) | Partial | Not checked | Not checked | Toolbar dragging and button size scaling not ported |
+| Toolbar (drag handle, region tool, annotation tools, options row) | Partial | Not checked | Not checked | Layout from Region Capture's own `ToolbarItems` with the rectangle, ellipse and freehand region items (ellipse and freehand regions not ported yet); toolbar dragging and button size scaling not ported |
 | Annotating in Region Capture (shared editor tools) | Partial | Not checked | Not checked | Same status as the editor tools |
 | Resize nodes on the selection (non-quick mode), moving the selection | Partial | Not checked | Not checked | Moving works; resize nodes missing |
 | Right click: remove shape / cancel capture; middle click: swap tool | Done | Not checked | Not checked |  |

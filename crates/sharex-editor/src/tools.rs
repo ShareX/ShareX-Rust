@@ -2,7 +2,7 @@
 
 use sharex_annotate::EditorTool;
 use sharex_icons::{app, image_editor as ie};
-use sharex_l10n::{image_editor as s, tr, Key};
+use sharex_l10n::{image_editor as s, Key};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolbarItem {
@@ -66,23 +66,4 @@ pub static DEFAULT_ITEMS: &[ItemDefinition] = &[
 
 pub fn item_for_tool(t: EditorTool) -> &'static ItemDefinition {
     DEFAULT_ITEMS.iter().find(|d| d.item == ToolbarItem::Tool(t)).unwrap_or(&DEFAULT_ITEMS[1])
-}
-
-/// The tool for a single-key hotkey (`R`, `E`, ...), or a numpad key name.
-pub fn tool_for_hotkey(key: &str) -> Option<&'static ItemDefinition> {
-    DEFAULT_ITEMS
-        .iter()
-        .find(|d| !d.hotkey.is_empty() && (d.hotkey.eq_ignore_ascii_case(key) || d.secondary_hotkey.eq_ignore_ascii_case(key)))
-}
-
-/// `Rectangle (R, NumPad1)`: the name with its hotkeys, as the toolbar tooltip shows it.
-pub fn tooltip_with_hotkey(d: &ItemDefinition) -> String {
-    let name = tr(d.name);
-    let hotkeys: Vec<&str> = [d.hotkey, d.secondary_hotkey].into_iter().filter(|h| !h.is_empty()).collect();
-    let header = if hotkeys.is_empty() { name.to_string() } else { format!("{name} ({})", hotkeys.join(", ")) };
-    if d.item == ToolbarItem::ImageEffects {
-        tr(s::ToolbarCustomizationItemViewModel_FavoriteImageEffectsRightClick).replace("{0}", &header)
-    } else {
-        header
-    }
 }

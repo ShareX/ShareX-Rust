@@ -168,10 +168,9 @@ fn run_capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
     }
 }
 
-/// Region Capture with the task's options; the selection becomes the last region.
-fn region_capture(screenshot: Screenshot, task: TaskSettings, cx: &mut App) {
-    let rc = task.capture().region_capture_options;
-    let options = sharex_region::RegionOptions {
+/// Region Capture's options from a task's `RegionCaptureOptions`.
+pub fn region_options(rc: &sharex_core::settings::task::RegionCaptureOptions) -> sharex_region::RegionOptions {
+    sharex_region::RegionOptions {
         quick_capture: rc.quick_capture,
         detect_windows: rc.detect_windows,
         background_dim_strength: rc.background_dim_strength.clamp(0, 100) as u8,
@@ -182,7 +181,13 @@ fn region_capture(screenshot: Screenshot, task: TaskSettings, cx: &mut App) {
         magnifier_pixel_count: rc.magnifier_pixel_count.clamp(3, 35) as u32,
         show_center_crosshair: rc.show_center_crosshair,
         show_screen_crosshair: rc.show_screen_crosshair,
-    };
+        toolbar_items: serde_json::from_value(rc.toolbar_items.clone()).unwrap_or_default(),
+    }
+}
+
+/// Region Capture with the task's options; the selection becomes the last region.
+fn region_capture(screenshot: Screenshot, task: TaskSettings, cx: &mut App) {
+    let options = region_options(&task.capture().region_capture_options);
     let editor_options = task.image_editor_options();
     let result = sharex_region::start(screenshot, options, editor_options, cx, move |result, cx| {
         if let sharex_region::RegionResult::Captured { image, rect } = result {
