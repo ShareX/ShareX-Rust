@@ -1809,6 +1809,7 @@ fn start_with(
     let tiles = surface::tiles(&image);
     let mut editor = Editor::new(image, editor_options);
     editor.set_text_measure(Box::new(EngineMeasure));
+    editor.set_cursor_images(Box::new(sharex_editor::cursors::cursor_image));
     editor.set_tool(EditorTool::Rectangle);
     let mut options = options;
     if let Some((image, (x, y))) = options.cursor.take() {

@@ -54,7 +54,7 @@ compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 | Image (insert image, insert dialog: center, expand down, expand right) | Partial | Not checked | Not checked | Insert, move, resize, rotate work; replacing the image of an existing annotation (double click) missing |
 | Clone | Done | Not checked | Not checked | Copies the image region into a movable image annotation |
 | Emoji (picker dialog) | Not started | Not started | Not started |  |
-| Cursor | Not started | Not started | Not started |  |
+| Cursor | Done | Not checked | Not checked | The bundled split, no-move and pan cursors decode on every platform; the other types are the system cursors on Windows only. Cursor type picker with previews; changing the type updates the selected cursor |
 | Highlight | Done | Not checked | Not checked | `HighlightAnnotation` per-pixel math |
 | Smart eraser | Partial | Not checked | Not checked | Draws the placeholder fill; edge sampling fill (`ConfigureFill`) not ported |
 | Blur | Done | Not checked | Not checked | Triple box blur approximating Skia's Gaussian |

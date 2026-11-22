@@ -8,7 +8,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ClipCursor, CopyIcon, DestroyIcon, DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL,
+    ClipCursor, CopyIcon, DestroyIcon, DrawIconEx, GetCursorInfo, GetIconInfo, LoadCursorW, CURSORINFO, CURSOR_SHOWING, DI_NORMAL,
     HICON, ICONINFO,
 };
 
@@ -26,51 +26,70 @@ pub fn cursor_image(background: &dyn Fn(i32, i32) -> Option<[u8; 3]>) -> Option<
         if icon.is_null() {
             return None;
         }
-        let result = (|| {
-            let mut ii: ICONINFO = std::mem::zeroed();
-            if GetIconInfo(icon, &mut ii) == 0 {
-                return None;
-            }
-            let size = bitmap_size(if ii.hbmColor.is_null() { ii.hbmMask } else { ii.hbmColor });
-            let has_color = !ii.hbmColor.is_null();
-            if !ii.hbmColor.is_null() {
-                DeleteObject(ii.hbmColor);
-            }
-            if !ii.hbmMask.is_null() {
-                DeleteObject(ii.hbmMask);
-            }
-            let (w, h) = size?;
-            // A monochrome cursor's mask holds the AND and XOR halves stacked.
-            let h = if has_color { h } else { h / 2 };
-            if w <= 0 || h <= 0 {
-                return None;
-            }
-            let at = (info.ptScreenPos.x - ii.xHotspot as i32, info.ptScreenPos.y - ii.yHotspot as i32);
-            let black = draw(icon, w, h, |_, _| [0, 0, 0])?;
-            let white = draw(icon, w, h, |_, _| [255, 255, 255])?;
-            let over_screen = draw(icon, w, h, |x, y| background(at.0 + x, at.1 + y).unwrap_or([0, 0, 0]))?;
-            let mut out = RgbaImage::new(w as u32, h as u32);
-            for (i, px) in out.pixels_mut().enumerate() {
-                let d = black[i];
-                let l = white[i];
-                if l[0] < d[0] || l[1] < d[1] || l[2] < d[2] {
-                    // XOR pixels depend on what is under them; take them as drawn over the screen.
-                    let c = over_screen[i];
-                    px.0 = [c[0], c[1], c[2], 255];
-                    continue;
-                }
-                let diff = (l[0] - d[0]).max(l[1] - d[1]).max(l[2] - d[2]) as u32;
-                let alpha = 255 - diff.min(255);
-                if alpha == 0 {
-                    continue;
-                }
-                let un = |c: u8| ((c as u32 * 255 / alpha).min(255)) as u8;
-                px.0 = [un(d[0]), un(d[1]), un(d[2]), alpha as u8];
-            }
-            Some((out, at))
-        })();
+        let result = icon_image(icon, |hotspot| (info.ptScreenPos.x - hotspot.0, info.ptScreenPos.y - hotspot.1), background);
         DestroyIcon(icon);
         result
+    }
+}
+
+/// A system cursor (`LoadCursor` with an `IDC_*` id, such as 32512 for the arrow) as an image, its inverting pixels
+/// drawn over black (`WindowsCursorBitmapRenderer.DrawCursorToBitmap`).
+pub fn system_cursor_image(id: u32) -> Option<RgbaImage> {
+    unsafe {
+        let cursor = LoadCursorW(std::ptr::null_mut(), id as usize as *const u16);
+        if cursor.is_null() {
+            return None;
+        }
+        // Shared system cursors are not destroyed.
+        icon_image(cursor as HICON, |_| (0, 0), &|_, _| None).map(|(image, _)| image)
+    }
+}
+
+/// Draws an icon or cursor with alpha: drawn over black and over white, the difference is the alpha; inverting
+/// (XOR) pixels are drawn over `background` instead. `place` turns the hotspot into the desktop position.
+unsafe fn icon_image(icon: HICON, place: impl Fn((i32, i32)) -> (i32, i32), background: &dyn Fn(i32, i32) -> Option<[u8; 3]>) -> Option<(RgbaImage, (i32, i32))> {
+    unsafe {
+        let mut ii: ICONINFO = std::mem::zeroed();
+        if GetIconInfo(icon, &mut ii) == 0 {
+            return None;
+        }
+        let size = bitmap_size(if ii.hbmColor.is_null() { ii.hbmMask } else { ii.hbmColor });
+        let has_color = !ii.hbmColor.is_null();
+        if !ii.hbmColor.is_null() {
+            DeleteObject(ii.hbmColor);
+        }
+        if !ii.hbmMask.is_null() {
+            DeleteObject(ii.hbmMask);
+        }
+        let (w, h) = size?;
+        // A monochrome cursor's mask holds the AND and XOR halves stacked.
+        let h = if has_color { h } else { h / 2 };
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let at = place((ii.xHotspot as i32, ii.yHotspot as i32));
+        let black = draw(icon, w, h, |_, _| [0, 0, 0])?;
+        let white = draw(icon, w, h, |_, _| [255, 255, 255])?;
+        let over_screen = draw(icon, w, h, |x, y| background(at.0 + x, at.1 + y).unwrap_or([0, 0, 0]))?;
+        let mut out = RgbaImage::new(w as u32, h as u32);
+        for (i, px) in out.pixels_mut().enumerate() {
+            let d = black[i];
+            let l = white[i];
+            if l[0] < d[0] || l[1] < d[1] || l[2] < d[2] {
+                // XOR pixels depend on what is under them; take them as drawn over the background.
+                let c = over_screen[i];
+                px.0 = [c[0], c[1], c[2], 255];
+                continue;
+            }
+            let diff = (l[0] - d[0]).max(l[1] - d[1]).max(l[2] - d[2]) as u32;
+            let alpha = 255 - diff.min(255);
+            if alpha == 0 {
+                continue;
+            }
+            let un = |c: u8| ((c as u32 * 255 / alpha).min(255)) as u8;
+            px.0 = [un(d[0]), un(d[1]), un(d[2]), alpha as u8];
+        }
+        Some((out, at))
     }
 }
 

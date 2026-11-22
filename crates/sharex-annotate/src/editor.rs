@@ -211,6 +211,8 @@ pub struct Editor {
     /// The starting number picked in the options row (`StepStartNumber`, 1 to 10).
     pub step_start_number: i32,
     measure: Box<dyn TextMeasure>,
+    /// The Cursor tool's images, from the UI crate (the platform's cursors).
+    cursor_images: Option<Box<dyn Fn(CursorType) -> Option<RgbaImage>>>,
     /// A pending crop rectangle awaiting confirmation (Enter or double click).
     pub pending_crop: Option<Rect>,
     /// The text annotation being edited, and the document before the edit for undo.
@@ -231,10 +233,21 @@ impl Editor {
             next_step_number: 1,
             step_start_number: 1,
             measure: Box::new(ApproximateMeasure),
+            cursor_images: None,
             pending_crop: None,
             text_edit: None,
             coalesce: None,
         }
+    }
+
+    /// Sets where the Cursor tool gets its images.
+    pub fn set_cursor_images(&mut self, images: Box<dyn Fn(CursorType) -> Option<RgbaImage>>) {
+        self.cursor_images = Some(images);
+    }
+
+    /// The image of a cursor type, for the Cursor tool and its picker.
+    pub fn cursor_image(&self, t: CursorType) -> Option<RgbaImage> {
+        self.cursor_images.as_ref().and_then(|f| f(t))
     }
 
     pub fn set_text_measure(&mut self, measure: Box<dyn TextMeasure>) {
@@ -726,6 +739,12 @@ impl Editor {
                             a.set_segment_ends(origin, end);
                         }
                         Kind::Step { .. } => {}
+                        // The cursor follows the pointer at its own size.
+                        Kind::Image { .. } if tool == EditorTool::Cursor => {
+                            let (w, h) = (a.end.x - a.start.x, a.end.y - a.start.y);
+                            a.start = p;
+                            a.end = Point::new(p.x + w, p.y + h);
+                        }
                         _ => {
                             let r = shift_square(origin, p, mods.shift);
                             a.start = r.top_left();
@@ -883,6 +902,16 @@ impl Editor {
                 tail: None,
                 tail_enabled: o.step_tail,
             },
+            // The cursor image at its own size, its top left at the pointer; nothing without an image.
+            EditorTool::Cursor => {
+                let image = self.cursor_image(o.cursor_type)?;
+                let (w, h) = (image.width() as f32, image.height() as f32);
+                let mut a = Annotation::new(tool, Kind::Image { image: crate::model::SharedImage::new(image), path: None }, p);
+                a.end = Point::new(p.x + w, p.y + h);
+                a.stroke_width = 0.0;
+                a.stroke_color = Rgba8::TRANSPARENT;
+                return Some(a);
+            }
             // Tools whose annotations are not ported yet create nothing.
             _ => return None,
         };
@@ -1092,6 +1121,25 @@ mod tests {
         e.undo();
         assert_eq!(e.document.annotations[0].stroke_color, original);
         e.undo();
+        assert!(e.document.annotations.is_empty());
+    }
+
+    #[test]
+    fn cursor_tool_places_the_cursor_image_at_the_pointer() {
+        let mut e = editor();
+        e.set_cursor_images(Box::new(|_| Some(RgbaImage::from_pixel(12, 19, image::Rgba([0, 0, 0, 255])))));
+        e.set_tool(EditorTool::Cursor);
+        e.press(Point::new(10.0, 10.0), Modifiers::default());
+        e.drag(Point::new(40.0, 30.0), Modifiers::default());
+        e.release(Point::new(40.0, 30.0), Modifiers::default());
+        let a = &e.document.annotations[0];
+        assert_eq!(a.tool, EditorTool::Cursor);
+        assert_eq!(a.rect(), Rect::new(40.0, 30.0, 52.0, 49.0));
+        // Without images nothing is created.
+        let mut e = editor();
+        e.set_tool(EditorTool::Cursor);
+        e.press(Point::new(10.0, 10.0), Modifiers::default());
+        e.release(Point::new(10.0, 10.0), Modifiers::default());
         assert!(e.document.annotations.is_empty());
     }
 
