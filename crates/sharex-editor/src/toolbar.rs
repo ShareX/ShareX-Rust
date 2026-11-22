@@ -12,6 +12,7 @@ use sharex_annotate::{
 };
 use sharex_l10n::{image_editor as s, tr};
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::slider::Slider;
 use sharex_ui::controls::{button_frame, color_swatch, v_separator, DropdownButton, IconButton};
 use sharex_ui::menu::{Menu, MenuEntry, MenuStyle};
 use sharex_ui::vector::{svg_hex, vector};
@@ -30,7 +31,11 @@ pub enum Popup {
     ArrowStyle,
     StepType,
     FontSize,
+    StepStart,
+    /// The shadow options with the shadow color picker open in them.
+    ShadowColor,
     TextAlignment,
+    /// The shadow options, opened by right clicking the shadow button.
     Shadow,
     Zoom,
 }
@@ -202,6 +207,15 @@ pub fn apply_color<H: ToolbarHost>(host: &mut H, which: Popup, c: Rgba8, group: 
         Popup::FillColor => {
             e.options.set_fill_color_for(tool, c);
             modify(e, &|a| a.fill_color = c)
+        }
+        Popup::ShadowColor => {
+            e.options.shadow_color = c;
+            let settings = e.options.shadow_settings();
+            modify(e, &|a| {
+                if a.shadow.is_some() {
+                    a.shadow = Some(settings);
+                }
+            })
         }
         _ => {
             e.options.set_text_color_for(tool, c);
@@ -393,7 +407,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
     if vis.strength {
         if let Some((value, max)) = o.strength_for(tool) {
             let value = selected.and_then(effect_strength).unwrap_or(value);
-            row = row.child(strength_slider(value, max, &p, cx));
+            row = row.child(strength_slider("strength", value, 1.0, max, tr(s::AnnotationToolbar_Effectstrength), &p, cx, set_effect_strength::<H>));
         }
     }
 
@@ -571,12 +585,95 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
         );
     }
     if vis.step_type {
-        row = row.child(
-            DropdownButton::new("step-type", div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(o.step_type.preview_text()))
+        // `StepTypePickerDropdown`: the preview text ("1, 2, 3 ..."), and a list of 118px wide, 32px tall options.
+        let current = o.step_type;
+        let mut wrapper = div().relative().child(
+            DropdownButton::new("step-type", div().mr(px(8.0)).text_size(px(12.0)).text_color(hsla(p.text)).child(current.preview_text()))
                 .height(metrics().button()).min_width(metrics().min_width(90.0)).compact(metrics().compact)
+                .open(popup == Some(Popup::StepType))
                 .tooltip(tr(s::AnnotationToolbar_Steptype))
                 .on_click(cx.listener(toggle_popup::<H>(Popup::StepType))),
         );
+        if popup == Some(Popup::StepType) {
+            let mut list = div().flex().flex_col();
+            for (i, t) in StepType::ALL.into_iter().enumerate() {
+                list = list.child(
+                    picker_button(("step-type-option", i), 118.0, 32.0, t == current, &p)
+                        .px(px(8.0))
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.0))
+                        .text_color(hsla(if t == current { p.accent_foreground } else { p.text }))
+                        .child(t.preview_text())
+                        .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                            host.editor_mut().options.step_type = t;
+                            host.set_popup(None, cx);
+                            host.apply(Changes::SELECTION, window, cx);
+                        })),
+                );
+            }
+            wrapper = wrapper.child(popup_panel(list, &p, cx));
+        }
+        row = row.child(wrapper);
+    }
+    if vis.step_start {
+        // `NumberPickerDropdown`: the starting number of the next steps, 1 to 10.
+        let current = editor.step_start_number;
+        let mut wrapper = div().relative().child(
+            DropdownButton::new(
+                "step-start",
+                div().flex().gap(px(4.0)).mr(px(8.0)).text_size(px(12.0)).child(div().text_color(hsla(p.text)).child(current.to_string())).child(div().text_color(hsla(p.text_secondary)).child("...")),
+            )
+            .height(metrics().button()).min_width(metrics().min_width(60.0)).compact(metrics().compact)
+            .open(popup == Some(Popup::StepStart))
+            .tooltip(tr(s::AnnotationToolbar_Startingnumber))
+            .on_click(cx.listener(toggle_popup::<H>(Popup::StepStart))),
+        );
+        if popup == Some(Popup::StepStart) {
+            let mut list = div().flex().flex_col();
+            for n in 1..=10 {
+                list = list.child(
+                    picker_button(("step-start-option", n as usize), 50.0, 32.0, n == current, &p)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.0))
+                        .text_color(hsla(if n == current { p.accent_foreground } else { p.text }))
+                        .child(n.to_string())
+                        .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                            // `OnStepStartNumberChanged`: the next step gets this number.
+                            let e = host.editor_mut();
+                            e.step_start_number = n;
+                            e.next_step_number = n;
+                            host.set_popup(None, cx);
+                            host.apply(Changes::SELECTION, window, cx);
+                        })),
+                );
+            }
+            wrapper = wrapper.child(popup_panel(list, &p, cx));
+        }
+        row = row.child(wrapper);
+    }
+    if vis.spotlight_blur {
+        let blur = selected
+            .and_then(|a| match a.kind {
+                Kind::Spotlight { blur, .. } => Some(blur),
+                _ => None,
+            })
+            .unwrap_or(o.spotlight_blur);
+        let m = metrics();
+        row = row
+            .child(
+                div()
+                    .id("spotlight-blur-indicator")
+                    .size(px(m.button()))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .tooltip(tooltip(tr(s::AnnotationToolbar_Bluramount).to_string()))
+                    .child(icon(sharex_icons::image_editor::BLUR, m.s(if m.compact { 16.0 } else { 24.0 }), p.text_secondary)),
+            )
+            .child(strength_slider("spotlight-blur", blur, 0.0, 200.0, tr(s::AnnotationToolbar_Bluramount), &p, cx, set_spotlight_blur::<H>));
     }
     if vis.effect_ellipse {
         let on = o.effect_ellipse_for(tool);
@@ -651,7 +748,8 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
     }
     if vis.shadow {
         let on = selected.map(|a| a.shadow.is_some()).unwrap_or(o.shadow);
-        row = row.child(
+        let entity = cx.entity();
+        let mut wrapper = div().relative().child(
             metrics().icon_button(IconButton::new("shadow", sharex_icons::app::THEME))
                 .active(on)
                 .tooltip(tr(s::AnnotationToolbar_ToggleshadowShadowoptionsRightclick))
@@ -662,8 +760,18 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                     let mut changes = e.modify_selected(|a| a.shadow = (!on).then_some(settings));
                     changes |= Changes::SELECTION;
                     host.apply(changes, window, cx);
-                })),
+                }))
+                .on_right_click(move |_, cx| {
+                    entity.update(cx, |host, cx| {
+                        let next = if matches!(host.popup(), Some(Popup::Shadow | Popup::ShadowColor)) { None } else { Some(Popup::Shadow) };
+                        host.set_popup(next, cx);
+                    })
+                }),
         );
+        if matches!(popup, Some(Popup::Shadow | Popup::ShadowColor)) {
+            wrapper = wrapper.child(shadow_options(host, &p, cx));
+        }
+        row = row.child(wrapper);
     }
 
     // `Border#ToolOptionsBorder`: attached under the main toolbar (margin -1 top), border 1,0,1,1, radius 0,0,4,4,
@@ -1007,32 +1115,79 @@ fn arrow_style_dropdown<H: ToolbarHost>(style: ArrowStyle, open: bool, p: &share
     wrapper
 }
 
-fn strength_slider<H: ToolbarHost>(value: f32, max: f32, p: &sharex_theme::Palette, _cx: &mut Context<H>) -> impl IntoElement {
-    // `StrengthSlider`: a track with the value; dragging is not ported yet.
-    let fraction = (value / max).clamp(0.0, 1.0);
+/// Undo groups of the option sliders: dragging one undoes as one step.
+const STRENGTH_GROUP: u64 = u64::MAX - 1;
+const SPOTLIGHT_BLUR_GROUP: u64 = u64::MAX - 2;
+const SHADOW_GROUP: u64 = u64::MAX - 3;
+
+/// `StrengthSlider`: the value (24px wide, 12px, `Text.Secondary`) and a 120px slider snapping to whole numbers.
+fn strength_slider<H: ToolbarHost>(
+    id: &'static str,
+    value: f32,
+    min: f32,
+    max: f32,
+    tip: &'static str,
+    p: &sharex_theme::Palette,
+    cx: &mut Context<H>,
+    on_change: impl Fn(&mut H, f32, &mut Window, &mut Context<H>) + 'static,
+) -> impl IntoElement {
+    let entity = cx.entity();
+    let m = metrics();
     div()
-        .id("strength")
-        .h(px(metrics().button()))
-        .w(px(140.0))
+        .id(id)
+        .h(px(m.button()))
         .flex()
         .items_center()
-        .gap(px(8.0))
-        .tooltip(tooltip(tr(s::AnnotationToolbar_Effectstrength).to_string()))
+        .tooltip(tooltip(tip.to_string()))
+        .child(div().w(px(24.0)).mr(px(5.0)).text_center().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(format!("{}", value.round() as i32)))
         .child(
-            div()
-                .flex_1()
-                .h(px(4.0))
-                .rounded_full()
-                .bg(hsla(p.control_background_disabled))
-                .child(div().h_full().w(gpui::relative(fraction)).rounded_full().bg(hsla(p.accent_start))),
+            Slider::new(SharedString::from(format!("{id}-slider")), value, min, max).width(120.0).height(m.button()).track(p.control_background_disabled).on_change(move |v, window, cx| {
+                entity.update(cx, |host, cx| on_change(host, v, window, cx));
+            }),
         )
-        .child(div().text_size(px(12.0)).text_color(hsla(p.text)).child(format!("{}", value.round() as i32)))
+        .child(div().w(px(4.0)))
 }
 
-#[allow(dead_code)]
-fn step_types() -> [StepType; 5] {
-    StepType::ALL
+/// The effect strength of the tool and of the selected annotation (`ApplySelectedEffectStrength`).
+fn set_effect_strength<H: ToolbarHost>(host: &mut H, v: f32, window: &mut Window, cx: &mut Context<H>) {
+    let tool = effective_tool(host.editor());
+    let e = host.editor_mut();
+    e.options.set_strength_for(tool, v);
+    let changes = e.modify_selected_coalesced(STRENGTH_GROUP, |a| match &mut a.kind {
+        Kind::Blur { amount, .. } | Kind::Pixelate { amount, .. } => *amount = v,
+        Kind::Magnify { zoom, .. } => *zoom = v,
+        Kind::Spotlight { darken_opacity, .. } => *darken_opacity = (v / 100.0 * 255.0).clamp(0.0, 255.0) as u8,
+        _ => {}
+    });
+    host.apply(changes | Changes::SELECTION, window, cx);
 }
+
+/// The spotlight blur of the tool and of the selected spotlight (`ApplySelectedSpotlightBlur`).
+fn set_spotlight_blur<H: ToolbarHost>(host: &mut H, v: f32, window: &mut Window, cx: &mut Context<H>) {
+    let e = host.editor_mut();
+    e.options.spotlight_blur = v;
+    let changes = e.modify_selected_coalesced(SPOTLIGHT_BLUR_GROUP, |a| {
+        if let Kind::Spotlight { blur, .. } = &mut a.kind {
+            *blur = v;
+        }
+    });
+    host.apply(changes | Changes::SELECTION, window, cx);
+}
+
+/// Changes a shadow setting of the tool, and of the selected annotation when it has a shadow
+/// (`ApplySelectedShadowSettings`).
+fn set_shadow<H: ToolbarHost>(host: &mut H, f: impl Fn(&mut sharex_annotate::EditorOptions), window: &mut Window, cx: &mut Context<H>) {
+    let e = host.editor_mut();
+    f(&mut e.options);
+    let settings = e.options.shadow_settings();
+    let changes = e.modify_selected_coalesced(SHADOW_GROUP, |a| {
+        if a.shadow.is_some() {
+            a.shadow = Some(settings);
+        }
+    });
+    host.apply(changes | Changes::SELECTION, window, cx);
+}
+
 
 fn alignment_icon(align: TextAlignment) -> &'static str {
     match align {
@@ -1044,4 +1199,67 @@ fn alignment_icon(align: TextAlignment) -> &'static str {
 
 fn picker_for<H: ToolbarHost>(host: &H, which: Popup) -> Option<Entity<ColorPicker>> {
     host.color_picker().filter(|o| o.which == which).map(|o| o.picker.clone())
+}
+
+/// `ShadowOptionsPopup`: color, blur, opacity and offsets of the shadow, in a 240px panel (`Background.Panel`,
+/// radius 8, padding 10).
+fn shadow_options<H: ToolbarHost>(host: &H, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
+    let o = &host.editor().options;
+    let entity = cx.entity();
+    let color_open = host.popup() == Some(Popup::ShadowColor);
+    let shadow_color = o.shadow_color;
+    let capsule = |text: String| {
+        div().px(px(6.0)).py(px(3.0)).rounded(px(4.0)).bg(hsla(p.accent_start)).text_color(hsla(p.accent_foreground)).text_size(px(12.0)).child(text)
+    };
+    let slider_row = |id: &'static str, label: &'static str, value: f64, min: f32, max: f32, step: f32, text: String, set: fn(&mut sharex_annotate::EditorOptions, f64), cx: &mut Context<H>| {
+        let entity = cx.entity();
+        div()
+            .flex()
+            .flex_col()
+            .child(div().flex().items_center().child(div().flex_1().child(label)).child(capsule(text)))
+            .child(
+                Slider::new(id, value as f32, min, max).step(step).width(220.0).track(p.control_background_disabled).on_change(move |v, window, cx| {
+                    entity.update(cx, |host, cx| set_shadow(host, |o| set(o, v as f64), window, cx));
+                }),
+            )
+    };
+    let swatch = color_swatch(shadow_color, 24.0, 4.0, false, p);
+    let color_button = DropdownButton::new("shadow-color", div().mr(px(6.0)).child(swatch))
+        .open(color_open)
+        .tooltip(tr(s::AnnotationToolbar_Shadowcolor))
+        .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+            if host.popup() == Some(Popup::ShadowColor) {
+                host.set_popup(Some(Popup::Shadow), cx);
+            } else {
+                open_color_picker(host, Popup::ShadowColor, shadow_color, window, cx);
+            }
+        }));
+    let mut panel = div()
+        .id("shadow-options")
+        .occlude()
+        .min_w(px(240.0))
+        .bg(hsla(p.background_panel))
+        .border_1()
+        .border_color(hsla(p.border))
+        .rounded(px(8.0))
+        .p(px(10.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .text_size(px(13.0))
+        .text_color(hsla(p.text))
+        .shadow(vec![gpui::BoxShadow { color: hsla(Rgba8::argb(0x40000000)), offset: gpui::point(px(0.0), px(4.0)), blur_radius: px(16.0), spread_radius: px(0.0), inset: false }])
+        .on_mouse_down_out(move |_, _, cx| entity.update(cx, |h, cx| h.set_popup(None, cx)))
+        .child(div().text_size(px(16.0)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(hsla(p.accent_text)).child(tr(s::AnnotationToolbar_Shadow)))
+        .child(div().flex().items_center().gap(px(8.0)).mb(px(8.0)).child(div().w(px(90.0)).child(tr(s::AnnotationToolbar_Color))).child(div().flex_1()).child(color_button));
+    if let Some(picker) = picker_for(host, Popup::ShadowColor) {
+        panel = panel.child(picker);
+    }
+    let panel = panel
+        .child(slider_row("shadow-blur", tr(s::AnnotationToolbar_Blur), o.shadow_blur_radius, 0.0, 200.0, 1.0, format!("{:.0} px", o.shadow_blur_radius), |o, v| o.shadow_blur_radius = v.max(0.0), cx))
+        .child(slider_row("shadow-opacity", tr(s::AnnotationToolbar_Opacity), o.shadow_opacity, 0.0, 1.0, 0.01, format!("{:.0}%", o.shadow_opacity * 100.0), |o, v| o.shadow_opacity = v, cx))
+        .child(slider_row("shadow-offset-x", tr(s::AnnotationToolbar_OffsetX), o.shadow_offset_x, -200.0, 200.0, 1.0, format!("{:.0} px", o.shadow_offset_x), |o, v| o.shadow_offset_x = v, cx))
+        .child(slider_row("shadow-offset-y", tr(s::AnnotationToolbar_OffsetY), o.shadow_offset_y, -200.0, 200.0, 1.0, format!("{:.0} px", o.shadow_offset_y), |o, v| o.shadow_offset_y = v, cx));
+    // `Placement="Bottom"`: centred under the button, 4px below it.
+    deferred(div().absolute().top(px(metrics().button() + 4.0)).left_0().right_0().flex().justify_center().child(panel)).with_priority(1)
 }

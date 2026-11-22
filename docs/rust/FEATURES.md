@@ -30,9 +30,9 @@ compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 | Arrow style picker | Partial | Not checked | Not checked | Names are not localized; popup style not compared |
 | Font size, font family, text alignment pickers | Partial | Not checked | Not checked | Font size and alignment work; the font family popup (system font list) is missing |
 | Bold / italic toggles | Done | Not checked | Not checked |  |
-| Step type and start number pickers | Not started | Not started | Not started |  |
-| Effect strength slider | Partial | Not checked | Not checked | Shows the value; dragging not ported |
-| Shadow toggle and shadow options popup (right click) | Partial | Not checked | Not checked | Toggle works; options popup not ported |
+| Step type and start number pickers | Done | Not checked | Not checked | `StepTypePickerDropdown` and `NumberPickerDropdown` (1 to 10) |
+| Effect strength slider | Done | Not checked | Not checked | `StrengthSlider` on a Fluent-style slider (sharex-ui `Slider`); dragging undoes as one step |
+| Shadow toggle and shadow options popup (right click) | Done | Not checked | Not checked | Color (with the color picker), blur, opacity and offsets; applied to the selected shape when it has a shadow |
 | Bottom toolbar (zoom, copy, save, save as, pin, print, upload) | Partial | Not checked | Not checked | Pin/print/upload need the main app (disabled in the standalone editor, as in ShareX) |
 | File menu (New, Open, Open recent, New from screenshot, Save, Save as, Exit) | Partial | Not checked | Not checked | Open, Save, Save as, Exit work; New, Open recent and New from screenshot missing |
 | Context menu (undo, redo, delete, flatten, cut, copy, paste, duplicate, z-order, toggle toolbars) | Partial | Not checked | Not checked | All entries work, enabled states follow `CanExecute`; not pixel-compared yet |
@@ -60,7 +60,7 @@ compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 | Blur | Done | Not checked | Not checked | Triple box blur approximating Skia's Gaussian |
 | Pixelate | Done | Not checked | Not checked | Linear downscale + nearest upscale, as Skia |
 | Magnify | Done | Not checked | Not checked |  |
-| Spotlight (darken, blur, ellipse) | Partial | Not checked | Not checked | Strength/blur sliders missing |
+| Spotlight (darken, blur, ellipse) | Done | Not checked | Not checked | Strength and blur sliders |
 | Crop (quick crop on release, or drag, Shift square, Enter/double-click confirm, right-click cancel) | Partial | Not checked | Not checked | Crop adorner handles for the non-quick mode missing |
 | Cut out | Done | Not checked | Not checked | Direction picked after 15px, strip overlay, annotations shifted or removed |
 | Canvas size, auto expand canvas | Partial | Not checked | Not checked | `resize_canvas` exists (used by image insertion); the canvas size panel and auto expand are missing |

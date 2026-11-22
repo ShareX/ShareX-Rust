@@ -8,6 +8,7 @@ pub mod fields;
 pub mod flyout;
 pub mod form;
 pub mod settings;
+pub mod slider;
 pub mod tool_grid;
 pub mod icon;
 pub mod menu;
