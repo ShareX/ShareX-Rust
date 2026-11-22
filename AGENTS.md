@@ -109,8 +109,8 @@ Agents: before you open a PR, review your own diff for bugs with a second model 
 confirms. Say in the PR what you ran and what you did not.
 
 **Merge your own green pull requests, and delete the branch, without waiting to be asked** (Michael, 20 Nov 2026). When
-CI is green and the review found nothing blocking, squash-merge the PR, delete its branch (remote, local and any
-worktree), pull `rust`, and say in one line what merged. Update the next PR on `rust` first if it conflicts. Do not
+CI is green and the review found nothing blocking, squash-merge the PR, delete its branch (remote and local), pull
+`rust`, and say in one line what merged. Update the next PR on `rust` first if it conflicts. Do not
 leave green PRs open. Do not merge a red PR, one with a blocking finding, or one that needs a product decision (open a
 `spec-gap` issue and merge the safe default, as in #135).
 
@@ -135,12 +135,10 @@ leave green PRs open. Do not merge a red PR, one with a blocking finding, or one
 - Commit messages are one line, imperative, and say what changed (`Add the layer-shell overlay surface`).
 - Every ShareX org repo has the same attribution rule: commits and PRs carry no `Co-Authored-By` trailer and no mention
   of AI, Claude or any model. Agents without their own wrapper push as McoreD over HTTPS through `gh`.
-- Each agent session works in its own git worktree under `worktrees/<short-name>` (ignored locally), so two sessions never
-  share a working tree.
-  Give each worktree its own cargo target directory (the default, `<worktree>/target`). Do not point several worktrees at
-  one `CARGO_TARGET_DIR`: build scripts bake in the manifest path, and a shared directory kept the path of a deleted
-  worktree, so `sharex-icons` and `sharex-l10n` failed to build and tests ran stale binaries. If you see that, run
-  `cargo clean -p sharex-icons -p sharex-l10n`.
+- Agents work in the repository's own checkout, on the task's branch (rule 3). Do not create git worktrees (Jaex,
+  22 Nov 2026). Use the checkout's own cargo target directory (the default, `target`); do not point several checkouts
+  at one `CARGO_TARGET_DIR`: build scripts bake in the manifest path, so `sharex-icons` and `sharex-l10n` failed to
+  build and tests ran stale binaries. If you see that, run `cargo clean -p sharex-icons -p sharex-l10n`.
 - Never force-push `rust`. Never store agent prompts in this repo or the planning repo.
 - Do not name competitor products in committed files.
 - The skills in `.agents/skills` describe the C# repo's flow (commit, merge-pr, changelog, resx). Where they disagree
