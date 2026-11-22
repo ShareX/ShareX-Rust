@@ -930,7 +930,7 @@ impl RegionCapture {
             .child(
                 IconButton::new("region-tool", sharex_icons::image_editor::REGION)
                     .active(self.region_tool)
-                    .tooltip(tr(sc::RegionCaptureWindow_RectangleRegionTab))
+                    .tooltip(format!("{} (Tab)", tr(sc::RegionCaptureWindow_RectangleRegion)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.region_tool = true;
                         this.popup = None;
