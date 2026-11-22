@@ -135,6 +135,7 @@ impl EditorView {
         let toolbar_layout = ToolbarLayout::editor(&options.toolbar_items).with_emoji_easter_egg();
         let mut editor = Editor::new(image, options);
         editor.set_text_measure(Box::new(EngineMeasure));
+        editor.set_cursor_images(Box::new(crate::cursors::cursor_image));
         Self {
             toolbar_layout,
             editor,
@@ -756,6 +757,7 @@ impl EditorView {
         let tool = self.editor.tool;
         self.editor = Editor::new(image, options);
         self.editor.set_text_measure(Box::new(EngineMeasure));
+        self.editor.set_cursor_images(Box::new(crate::cursors::cursor_image));
         self.editor.set_tool(tool);
         self.file_path = path;
         self.zoom = 1.0;

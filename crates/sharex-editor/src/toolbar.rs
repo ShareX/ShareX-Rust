@@ -9,7 +9,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
 use sharex_annotate::{
-    ArrowStyle, BorderStyle, Changes, Editor, EditorTool, Kind, Rgba8, StepType, TextAlignment, ToolOptionVisibility,
+    ArrowStyle, BorderStyle, Changes, CursorType, Editor, EditorTool, Kind, Rgba8, StepType, TextAlignment, ToolOptionVisibility,
 };
 use sharex_l10n::{image_editor as s, tr};
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
@@ -34,6 +34,7 @@ pub enum Popup {
     FontSize,
     StepStart,
     FontFamily,
+    CursorType,
     /// The shadow options with the shadow color picker open in them.
     ShadowColor,
     TextAlignment,
@@ -555,6 +556,67 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
             })
             .unwrap_or(o.arrow_style);
         row = row.child(arrow_style_dropdown(style, popup == Some(Popup::ArrowStyle), &p, cx));
+    }
+    if vis.cursor_type {
+        // `CursorTypePickerDropdown`: the name (12px, secondary) and a 24px preview; options are 32px tall rows with the
+        // name (14px) and the preview.
+        let current = o.cursor_type;
+        let preview = |t: CursorType| {
+            let image = crate::cursors::preview(t, 28);
+            div().size(px(24.0)).flex_none().children(image.map(|img| {
+                gpui::canvas(|_, _, _| (), move |bounds, _, window, _| {
+                    let _ = window.paint_image(bounds, bounds, gpui::Corners::default(), img.clone(), 0, false);
+                })
+                .size_full()
+            }))
+        };
+        let mut wrapper = div().relative().child(
+            DropdownButton::new(
+                "cursor-type",
+                div().flex().items_center().child(div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).mr(px(6.0)).child(crate::cursors::display_name(current))).child(div().mx(px(8.0)).child(preview(current))),
+            )
+            .height(metrics().button()).min_width(metrics().min_width(90.0)).compact(metrics().compact)
+            .open(popup == Some(Popup::CursorType))
+            .tooltip(tr(s::AnnotationToolbar_Cursortype))
+            .on_click(cx.listener(toggle_popup::<H>(Popup::CursorType))),
+        );
+        if popup == Some(Popup::CursorType) {
+            let mut list = div().id("cursor-type-list").flex().flex_col().max_h(px(420.0)).overflow_y_scroll();
+            for (i, t) in CursorType::ALL.into_iter().enumerate() {
+                let name = crate::cursors::display_name(t);
+                list = list.child(
+                    picker_button(("cursor-type-option", i), 136.0, 32.0, t == current, &p)
+                        .min_w(px(136.0))
+                        .flex_none()
+                        .w_full()
+                        .px(px(8.0))
+                        .flex()
+                        .items_center()
+                        .tooltip(tooltip(name.to_string()))
+                        .child(div().flex_1().text_size(px(14.0)).text_color(hsla(if t == current { p.accent_foreground } else { p.text })).child(name))
+                        .child(div().ml(px(8.0)).child(preview(t)))
+                        .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                            // The selected cursor takes the new image (`ApplySelectedCursorType`).
+                            let e = host.editor_mut();
+                            e.options.cursor_type = t;
+                            let image = e.cursor_image(t);
+                            let changes = e.modify_selected(|a| {
+                                if a.tool == EditorTool::Cursor {
+                                    if let (Kind::Image { image: current, .. }, Some(new)) = (&mut a.kind, image.clone()) {
+                                        let (w, h) = (new.width() as f32, new.height() as f32);
+                                        *current = sharex_annotate::SharedImage::new(new);
+                                        a.end = sharex_annotate::Point::new(a.start.x + w, a.start.y + h);
+                                    }
+                                }
+                            });
+                            host.set_popup(None, cx);
+                            host.apply(changes | Changes::SELECTION, window, cx);
+                        })),
+                );
+            }
+            wrapper = wrapper.child(popup_panel(list, &p, cx));
+        }
+        row = row.child(wrapper);
     }
     if vis.font_size {
         let size = o.text_style_for(tool).font_size;

@@ -7029,6 +7029,7 @@ dependencies = [
  "image",
  "log",
  "sharex-annotate",
+ "sharex-capture",
  "sharex-icons",
  "sharex-imaging",
  "sharex-l10n",

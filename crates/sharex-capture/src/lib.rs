@@ -329,3 +329,16 @@ pub fn process_name(pid: u32) -> String {
         String::new()
     }
 }
+
+/// A system cursor by its `IDC_*` id (32512 is the arrow), for the editor's Cursor tool. Windows only.
+pub fn system_cursor_image(id: u32) -> Option<RgbaImage> {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::system_cursor_image(id)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = id;
+        None
+    }
+}
