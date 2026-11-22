@@ -1,5 +1,7 @@
 //! Image loading, saving and pixel operations.
 
+pub mod color;
+
 use anyhow::{Context, Result};
 use image::{ImageFormat, RgbaImage};
 use std::path::Path;

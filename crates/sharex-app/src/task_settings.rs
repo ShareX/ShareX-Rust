@@ -629,7 +629,7 @@ impl Pages {
 
     fn region_page(&self) -> Page {
         let g = Some("UseDefaultCaptureSettings");
-        const ACTIONS: &[&str] = &["None", "CancelCapture", "RemoveShapeCancelCapture", "RemoveShape", "SwapToolType", "CaptureFullscreen", "CaptureActiveMonitor", "CaptureLastRegion"];
+        const ACTIONS: &[&str] = &["None", "CancelCapture", "RemoveShapeCancelCapture", "RemoveShape", "SwapToolType", "CaptureFullscreen", "CaptureActiveMonitor", "CaptureLastRegion", "CaptureSelection"];
         let r = |name: &str| -> &'static str { Box::leak(format!("CaptureSettings.RegionCaptureOptions.{name}").into_boxed_str()) };
         Page {
             id: "capture-region",
@@ -1407,7 +1407,9 @@ fn set_canvas_fill_color_hex(task: &mut TaskSettings, defaults: &TaskSettings, h
 
 fn select_custom_region(t: Target, ui: &Entity<TaskSettingsUiState>, cx: &mut App) {
     let task = t.shown(cx);
-    let options = crate::jobs::region_options(&task.capture().region_capture_options);
+    let mut options = crate::jobs::region_options(&task.capture().region_capture_options);
+    // `GetRectangleRegionAsync`: one rectangle, no annotation tools.
+    options.enable_annotations = false;
     let editor_options = task.image_editor_options();
     let screenshot = match sharex_capture::capture_all() {
         Ok(s) => s,

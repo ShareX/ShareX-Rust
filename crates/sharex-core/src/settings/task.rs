@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 type Other = Map<String, Value>;
 
 named_enum! {
-    pub enum RegionCaptureAction { None, CancelCapture, RemoveShapeCancelCapture, RemoveShape, SwapToolType, CaptureFullscreen, CaptureActiveMonitor, CaptureLastRegion }
+    pub enum RegionCaptureAction { None, CancelCapture, RemoveShapeCancelCapture, RemoveShape, SwapToolType, CaptureFullscreen, CaptureActiveMonitor, CaptureLastRegion, CaptureSelection }
 }
 
 named_enum! {

@@ -7101,6 +7101,7 @@ dependencies = [
  "sharex-capture",
  "sharex-editor",
  "sharex-icons",
+ "sharex-imaging",
  "sharex-l10n",
  "sharex-render",
  "sharex-theme",

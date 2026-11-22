@@ -184,3 +184,9 @@ pub fn cursor_position() -> Option<(i32, i32)> {
     let mut p = POINT { x: 0, y: 0 };
     (unsafe { GetCursorPos(&mut p) } != 0).then_some((p.x, p.y))
 }
+
+/// Moves the pointer to a desktop pixel (`CaptureHelpers.SetCursorPosition`).
+pub fn set_cursor_position(x: i32, y: i32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
+    unsafe { SetCursorPos(x, y) != 0 }
+}

@@ -159,7 +159,15 @@ fn run_capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
         }
         CaptureKind::LastRegion => match AppState::get(cx).last_region {
             Some(rect) => {
-                let image = screenshot.crop(rect);
+                // `CaptureLastRegion`: several regions keep only their own pixels.
+                let regions = AppState::get(cx).last_regions.clone();
+                let image = screenshot.crop(rect).map(|image| {
+                    if regions.len() > 1 {
+                        sharex_region::mask_regions(&image, rect, &regions)
+                    } else {
+                        image
+                    }
+                });
                 finish(image, TaskMetadata::default(), task, cx);
             }
             None => region_capture(screenshot, task, cx),
@@ -170,11 +178,38 @@ fn run_capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
 
 /// Region Capture's options from a task's `RegionCaptureOptions`.
 pub fn region_options(rc: &sharex_core::settings::task::RegionCaptureOptions) -> sharex_region::RegionOptions {
+    use sharex_core::settings::task::{RegionCaptureAction as A, RegionCaptureMagnifierScrollAction as M};
+    use sharex_region::{MagnifierScrollAction, RegionAction};
+    let action = |a: A| match a {
+        A::None => RegionAction::None,
+        A::CancelCapture => RegionAction::CancelCapture,
+        A::RemoveShapeCancelCapture => RegionAction::RemoveShapeCancelCapture,
+        A::RemoveShape => RegionAction::RemoveShape,
+        A::SwapToolType => RegionAction::SwapToolType,
+        A::CaptureFullscreen => RegionAction::CaptureFullscreen,
+        A::CaptureActiveMonitor => RegionAction::CaptureActiveMonitor,
+        A::CaptureLastRegion => RegionAction::CaptureLastRegion,
+        A::CaptureSelection => RegionAction::CaptureSelection,
+    };
     sharex_region::RegionOptions {
         quick_capture: rc.quick_capture,
+        multi_region_mode: rc.multi_region_mode,
+        allow_multiple_regions: false,
+        enable_annotations: true,
         detect_windows: rc.detect_windows,
         background_dim_strength: rc.background_dim_strength.clamp(0, 100) as u8,
+        dim_all_except_selection: rc.dim_all_except_selection,
+        action_right_click: action(rc.region_capture_action_right_click),
+        action_middle_click: action(rc.region_capture_action_middle_click),
+        action_x1_click: action(rc.region_capture_action_x1_click),
+        action_x2_click: action(rc.region_capture_action_x2_click),
+        magnifier_scroll_action: match rc.magnifier_scroll_action {
+            M::Resize => MagnifierScrollAction::Resize,
+            M::Zoom => MagnifierScrollAction::Zoom,
+        },
         show_info: rc.show_info,
+        use_custom_info_text: rc.use_custom_info_text,
+        custom_info_text: rc.custom_info_text.clone(),
         show_magnifier: rc.show_magnifier,
         use_square_magnifier: rc.use_square_magnifier,
         magnifier_size: rc.magnifier_size.clamp(50, 500) as u32,
@@ -182,17 +217,28 @@ pub fn region_options(rc: &sharex_core::settings::task::RegionCaptureOptions) ->
         show_center_crosshair: rc.show_center_crosshair,
         show_screen_crosshair: rc.show_screen_crosshair,
         toolbar_items: serde_json::from_value(rc.toolbar_items.clone()).unwrap_or_default(),
+        last_regions: Vec::new(),
     }
 }
 
-/// Region Capture with the task's options; the selection becomes the last region.
+/// Region Capture with the task's options (`CaptureRegion.ExecuteRegionCaptureAvaloniaAsync`); the selected regions
+/// become the last region.
 fn region_capture(screenshot: Screenshot, task: TaskSettings, cx: &mut App) {
-    let options = region_options(&task.capture().region_capture_options);
+    let mut options = region_options(&task.capture().region_capture_options);
+    options.allow_multiple_regions = true;
+    options.enable_annotations = !task.advanced().region_capture_disable_annotation;
+    options.last_regions = AppState::get(cx).last_regions.clone();
     let editor_options = task.image_editor_options();
     let result = sharex_region::start(screenshot, options, editor_options, cx, move |result, cx| {
-        if let sharex_region::RegionResult::Captured { image, rect } = result {
-            AppState::get_mut(cx).last_region = Some(rect);
-            tasks::run_capture_task(image, TaskMetadata::default(), task, cx);
+        if let sharex_region::RegionResult::Captured { image, rect, regions, window } = result {
+            let state = AppState::get_mut(cx);
+            state.last_region = Some(rect);
+            state.last_regions = regions;
+            let meta = match window {
+                Some(w) => TaskMetadata { window_title: Some(w.title), process_name: Some(w.app_name), ..Default::default() },
+                None => TaskMetadata::default(),
+            };
+            tasks::run_capture_task(image, meta, task, cx);
         }
     });
     if let Err(e) = result {

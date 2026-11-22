@@ -16,6 +16,8 @@ pub struct AppState {
     pub next_task_id: u64,
     /// The last region captured, for `LastRegion`.
     pub last_region: Option<sharex_capture::PixelRect>,
+    /// Each region of the last region capture (`RegionCaptureIntegration.LastRegionRectangles`).
+    pub last_regions: Vec<sharex_capture::PixelRect>,
 }
 
 impl Global for AppState {}
@@ -31,7 +33,7 @@ impl AppState {
         let uploaders = sharex_uploaders::UploadersConfig::load(&uploaders_path, Some(&backup));
         let routes_path = paths.file_type_routes_file(custom_uploaders_dir);
         let routes = sharex_uploaders::RouteStore::load(routes_path, paths.sandbox);
-        Self { paths, config, hotkeys, uploaders, routes, tasks: Vec::new(), next_task_id: 1, last_region: None }
+        Self { paths, config, hotkeys, uploaders, routes, tasks: Vec::new(), next_task_id: 1, last_region: None, last_regions: Vec::new() }
     }
 
     pub fn get(cx: &App) -> &AppState {

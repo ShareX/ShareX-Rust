@@ -81,23 +81,23 @@ compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 | --- | --- | --- | --- | --- |
 | Frozen screenshot of all monitors, one borderless topmost window per monitor | Done | Not checked | Not checked | Windows: fullscreen popups; Linux/macOS untested |
 | Dim outside the selection (`BackgroundDimStrength`, 20%) | Done | Not checked | Not checked | Pixel-compared |
-| Window and client-area detection on hover | Done | Not checked | Not checked | Windows: `WindowsRectangleList` port (client areas, controls, cloaked/tool windows skipped) |
+| Window and client-area detection on hover | Done | Not checked | Not checked | Windows: `WindowsRectangleList` port (client areas, controls, cloaked/tool windows skipped). The selected or clicked window's title and process name go to the task (`%t`, `%pn`) |
 | Ant outline (accent + halo dashes 5/5), center crosshair | Done | Not checked | Not checked |  |
-| Rectangle selection (inclusive pixels, Shift square, minimum size 5) | Done | Not checked | Not checked |  |
+| Rectangle selection (inclusive pixels, Shift square, minimum size 5) | Done | Not checked | Not checked | Shift squares at once when pressed or released while drawing; Ctrl moves the region being drawn; a press on a hovered window becomes a new region after 4px |
 | Quick capture (release captures) | Done | Not checked | Not checked |  |
 | Click on a hovered window selects it | Done | Not checked | Not checked |  |
-| Magnifier (circle/square, pixel grid, center highlight, size/pixel count via wheel) | Done | Not checked | Not checked |  |
+| Magnifier (circle/square, pixel grid, center highlight, size/pixel count via wheel) | Done | Not checked | Not checked | Wheel follows `MagnifierScrollAction` (resize or zoom, Ctrl for the other); shrinking past the smallest size hides it until scrolled up. The changed size is not saved back to the task settings yet |
 | Pointer and selection info labels | Done | Not checked | Not checked | Pointer label text is 1px higher than the reference |
 | Toolbar (drag handle, region tool, annotation tools, options row) | Partial | Not checked | Not checked | Layout from Region Capture's own `ToolbarItems` with the rectangle, ellipse and freehand region items (ellipse and freehand regions not ported yet); toolbar dragging and button size scaling not ported |
 | Annotating in Region Capture (shared editor tools) | Partial | Not checked | Not checked | Same status as the editor tools |
-| Resize nodes on the selection (non-quick mode), moving the selection | Partial | Not checked | Not checked | Moving works; resize nodes missing |
-| Right click: remove shape / cancel capture; middle click: swap tool | Done | Not checked | Not checked |  |
-| X1/X2 buttons (fullscreen / active monitor) | Not started | Not started | Not started |  |
+| Resize nodes on the selection (non-quick mode), moving the selection | Done | Not checked | Not checked | Eight nodes, none on freehand regions |
+| Right, middle, X1 and X2 click actions (`RegionCaptureAction*Click`) | Done | Not checked | Not checked | All nine actions, in region and annotation mode; a right press while drawing cancels the region |
+| Keys: Enter, Space (fullscreen), ` (active monitor), arrows move the pointer (Shift: 10px), Delete, Ctrl+H, Tab | Done | Not checked | Not checked | 500ms input delay as in ShareX (Escape always works). Arrow keys move the pointer on Windows only |
 | Enter captures the selection or the monitor under the pointer; Esc cancels | Done | Not checked | Not checked |  |
-| Multi-region mode, ellipse and freehand regions | Not started | Not started | Not started |  |
-| Last region, custom region, transparent region capture | Not started | Not started | Not started |  |
-| Screen crosshair option | Not started | Not started | Not started |  |
-| Custom info text (`$x $y $r $g $b $hex`) | Not started | Not started | Not started |  |
+| Multi-region mode, ellipse and freehand regions | Done | Not checked | Not checked | Ellipse/freehand outlines are dashed GPUI paths; their dim is an antialiased image cut to the shapes; the capture keeps only pixels inside the regions |
+| Last region, custom region, transparent region capture | Partial | Not checked | Not checked | Capture last region action and the last region job (several regions masked) work, for the session; custom region selection has no annotation tools. Transparent region capture not ported |
+| Screen crosshair option, dim all except selection | Done | Not checked | Not checked |  |
+| Custom info text (`$x $y $r $g $b $hex $HEX $name $c100` ...) | Done | Not checked | Not checked | `CodeMenuEntryPixelInfo` with the closest known color name |
 | Custom cursors (Crosshair.cur, open/closed hand) | Partial | Not checked | Not checked | System cursors are used |
 
 ## Capture
