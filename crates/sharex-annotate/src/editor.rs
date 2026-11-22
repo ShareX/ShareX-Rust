@@ -208,6 +208,8 @@ pub struct Editor {
     history: History,
     /// The number the next step annotation gets.
     pub next_step_number: i32,
+    /// The starting number picked in the options row (`StepStartNumber`, 1 to 10).
+    pub step_start_number: i32,
     measure: Box<dyn TextMeasure>,
     /// A pending crop rectangle awaiting confirmation (Enter or double click).
     pub pending_crop: Option<Rect>,
@@ -227,6 +229,7 @@ impl Editor {
             interaction: Interaction::Idle,
             history: History::default(),
             next_step_number: 1,
+            step_start_number: 1,
             measure: Box::new(ApproximateMeasure),
             pending_crop: None,
             text_edit: None,
