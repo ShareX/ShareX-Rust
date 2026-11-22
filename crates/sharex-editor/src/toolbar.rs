@@ -35,6 +35,70 @@ pub enum Popup {
     Zoom,
 }
 
+/// The toolbar's density and size: Region Capture's compact toolbar (`AnnotationToolbar:compact`) and its custom
+/// button size, which scales the toolbar (`CaptureToolbarScale`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToolbarMetrics {
+    pub compact: bool,
+    pub scale: f32,
+    /// The main toolbar's corner radius: 0,0,4,4 below the top edge, or all corners in the compact toolbar.
+    pub all_corners: bool,
+}
+
+impl Default for ToolbarMetrics {
+    fn default() -> Self {
+        Self { compact: false, scale: 1.0, all_corners: false }
+    }
+}
+
+impl ToolbarMetrics {
+    fn s(&self, v: f32) -> f32 {
+        v * self.scale
+    }
+
+    /// `Button.toolbar-button`: 40, or 28 compact.
+    pub fn button(&self) -> f32 {
+        self.s(if self.compact { 28.0 } else { 40.0 })
+    }
+
+    pub fn icon(&self) -> f32 {
+        self.s(if self.compact { 16.0 } else { 20.0 })
+    }
+
+    fn padding(&self) -> f32 {
+        self.s(if self.compact { 2.0 } else { 4.0 })
+    }
+
+    fn gap(&self) -> f32 {
+        self.s(if self.compact { 1.0 } else { 4.0 })
+    }
+
+    fn radius(&self) -> f32 {
+        self.s(if self.compact { 3.0 } else { 4.0 })
+    }
+
+    fn min_width(&self, normal: f32) -> f32 {
+        if self.compact {
+            0.0
+        } else {
+            self.s(normal)
+        }
+    }
+
+    fn icon_button(&self, b: IconButton) -> IconButton {
+        b.size(self.button()).icon_size(self.icon()).flat(self.compact.then_some(self.s(2.0)))
+    }
+}
+
+thread_local! {
+    /// The metrics of the toolbar being built, for the option pickers' helpers.
+    static METRICS: std::cell::Cell<ToolbarMetrics> = std::cell::Cell::new(ToolbarMetrics::default());
+}
+
+fn metrics() -> ToolbarMetrics {
+    METRICS.with(|m| m.get())
+}
+
 /// The color picker of an open color popup, kept by the host while the popup is open.
 pub struct OpenColorPicker {
     pub which: Popup,
@@ -78,6 +142,10 @@ pub trait ToolbarHost: 'static + Sized {
     fn activate_host_item(&mut self, _id: &'static str, _window: &mut Window, _cx: &mut Context<Self>) {}
     /// The toolbar's items in order, hidden ones included.
     fn toolbar_layout(&self) -> &ToolbarLayout;
+    /// The toolbar's density and size.
+    fn toolbar_metrics(&self) -> ToolbarMetrics {
+        ToolbarMetrics::default()
+    }
     /// Whether a tool button shows as active.
     fn is_tool_active(&self, tool: EditorTool) -> bool {
         self.editor().tool == tool
@@ -205,7 +273,9 @@ fn toggle_popup<H: ToolbarHost>(popup: Popup) -> impl Fn(&mut H, &gpui::ClickEve
 pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_file_menu: bool, window: &mut Window, cx: &mut Context<H>) -> impl IntoElement + use<H> {
     let theme = Theme::get(cx).clone();
     let p = &theme.palette;
-    let mut row = div().flex().flex_row().gap(px(4.0)).items_stretch();
+    let m = host.toolbar_metrics();
+    METRICS.with(|c| c.set(m));
+    let mut row = div().flex().flex_row().gap(px(m.gap())).items_stretch();
     if let Some(l) = leading {
         row = row.child(l);
     }
@@ -222,7 +292,11 @@ pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_
             if !item.show_spacer_line {
                 line = line.opacity(0.0);
             }
-            row = row.child(div().flex().flex_none().self_stretch().ml(px(left as f32)).mr(px(right as f32)).child(line));
+            // The compact toolbar's separators have a 2,3 margin.
+            let (mh, mv) = if m.compact { (m.s(2.0), m.s(3.0)) } else { (0.0, 0.0) };
+            row = row.child(
+                div().flex().flex_none().self_stretch().ml(px(m.s(left as f32) + mh)).mr(px(m.s(right as f32) + mh)).py(px(mv)).child(line),
+            );
         }
         match item.kind {
             ItemKind::Builtin(ToolbarItem::File) => {
@@ -256,7 +330,7 @@ pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_
             kind => {
                 let active = host.is_item_active(kind);
                 row = row.child(
-                    IconButton::new(SharedString::from(format!("tool-{index}")), item.icon)
+                    m.icon_button(IconButton::new(SharedString::from(format!("tool-{index}")), item.icon))
                         .active(active)
                         .tooltip(item.tooltip())
                         .on_click(cx.listener(move |host: &mut H, _, window, cx| host.execute_item(kind, window, cx))),
@@ -267,15 +341,17 @@ pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_
     let _ = window;
 
     // `Border#MainToolbarBorder`: Background.Toolbar, 1px border, corner radius 0,0,4,4, padding 4.
+    let radius = px(m.radius());
     div()
         .id("main-toolbar")
         .occlude()
         .bg(hsla(p.background_toolbar))
         .border_1()
         .border_color(hsla(p.border))
-        .rounded_bl(px(4.0))
-        .rounded_br(px(4.0))
-        .p(px(4.0))
+        .rounded_bl(radius)
+        .rounded_br(radius)
+        .when(m.all_corners, |d| d.rounded_tl(radius).rounded_tr(radius))
+        .p(px(m.padding()))
         .child(row)
 }
 
@@ -297,19 +373,21 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
     let o = &editor.options;
     let selected = editor.selected().filter(|a| editor.tool == EditorTool::Select || a.tool == editor.tool);
     let popup = host.popup();
+    let m = host.toolbar_metrics();
+    METRICS.with(|c| c.set(m));
 
-    let mut row = div().flex().flex_row().gap(px(4.0)).items_center();
+    let mut row = div().flex().flex_row().gap(px(m.gap())).items_center();
 
     // `Border.option-indicator`: the active tool's icon in the accent color.
     row = row.child(
         div()
             .id("option-indicator")
-            .size(px(40.0))
+            .size(px(m.button()))
             .flex()
             .items_center()
             .justify_center()
             .tooltip(tooltip(tr(tools::item_for_tool(tool).name).to_string()))
-            .child(icon(tools::item_for_tool(tool).icon, 24.0, p.accent_icon)),
+            .child(icon(tools::item_for_tool(tool).icon, m.s(if m.compact { 16.0 } else { 24.0 }), p.accent_icon)),
     );
 
     if vis.strength {
@@ -363,7 +441,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                     .whitespace_nowrap()
                     .child(family),
             )
-            .min_width(180.0)
+            .height(metrics().button()).min_width(metrics().min_width(180.0)).compact(metrics().compact)
             .tooltip(tr(s::AnnotationToolbar_Fontfamily)),
         );
     }
@@ -372,7 +450,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
         let icon_key = alignment_icon(align);
         let mut wrapper = div().relative().child(
             DropdownButton::new("text-align", div().mr(px(8.0)).child(icon(icon_key, 18.0, p.text)))
-                .min_width(58.0)
+                .height(metrics().button()).min_width(metrics().min_width(58.0)).compact(metrics().compact)
                 .open(popup == Some(Popup::TextAlignment))
                 .tooltip(tr(s::AnnotationToolbar_Horizontalalignment))
                 .on_click(cx.listener(toggle_popup::<H>(Popup::TextAlignment))),
@@ -417,7 +495,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
         let size = o.text_style_for(tool).font_size;
         let mut wrapper = div().relative().child(
             DropdownButton::new("font-size", div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).mr(px(6.0)).child(format!("{size} pt")))
-                .min_width(70.0)
+                .height(metrics().button()).min_width(metrics().min_width(70.0)).compact(metrics().compact)
                 .open(popup == Some(Popup::FontSize))
                 .tooltip(tr(s::AnnotationToolbar_Fontsize))
                 .on_click(cx.listener(toggle_popup::<H>(Popup::FontSize))),
@@ -455,7 +533,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
     if vis.text_style {
         let bold = o.text_style_for(tool).bold;
         row = row.child(
-            IconButton::new("text-bold", sharex_icons::app::BOLD)
+            metrics().icon_button(IconButton::new("text-bold", sharex_icons::app::BOLD))
                 .active(bold)
                 .tooltip(tr(s::AnnotationToolbar_Togglebold))
                 .on_click(cx.listener(move |host: &mut H, _, window, cx| {
@@ -475,7 +553,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
     if vis.text_style && tool != EditorTool::Step {
         let italic = o.text_style_for(tool).italic;
         row = row.child(
-            IconButton::new("text-italic", sharex_icons::app::ITALIC)
+            metrics().icon_button(IconButton::new("text-italic", sharex_icons::app::ITALIC))
                 .active(italic)
                 .tooltip(tr(s::AnnotationToolbar_Toggleitalic))
                 .on_click(cx.listener(move |host: &mut H, _, window, cx| {
@@ -495,7 +573,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
     if vis.step_type {
         row = row.child(
             DropdownButton::new("step-type", div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(o.step_type.preview_text()))
-                .min_width(90.0)
+                .height(metrics().button()).min_width(metrics().min_width(90.0)).compact(metrics().compact)
                 .tooltip(tr(s::AnnotationToolbar_Steptype))
                 .on_click(cx.listener(toggle_popup::<H>(Popup::StepType))),
         );
@@ -503,7 +581,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
     if vis.effect_ellipse {
         let on = o.effect_ellipse_for(tool);
         row = row.child(
-            IconButton::new("effect-ellipse", sharex_icons::image_editor::ELLIPSE)
+            metrics().icon_button(IconButton::new("effect-ellipse", sharex_icons::image_editor::ELLIPSE))
                 .active(on)
                 .tooltip(tr(s::AnnotationToolbar_Toggleellipseshape))
                 .on_click(cx.listener(move |host: &mut H, _, window, cx| {
@@ -531,7 +609,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
             })
             .unwrap_or(o.arrow_rounded_corners);
         row = row.child(
-            IconButton::new("arrow-rounded", sharex_icons::image_effect::ROUNDED_CORNER)
+            metrics().icon_button(IconButton::new("arrow-rounded", sharex_icons::image_effect::ROUNDED_CORNER))
                 .active(on)
                 .tooltip(tr(s::AnnotationToolbar_Roundedcorners))
                 .on_click(cx.listener(move |host: &mut H, _, window, cx| {
@@ -550,7 +628,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
     if vis.freehand_arrow {
         let on = o.freehand_arrow;
         row = row.child(
-            IconButton::new("freehand-arrow", sharex_icons::image_editor::ARROW)
+            metrics().icon_button(IconButton::new("freehand-arrow", sharex_icons::image_editor::ARROW))
                 .active(on)
                 .tooltip(tr(s::AnnotationToolbar_Freehandarrow))
                 .on_click(cx.listener(move |host: &mut H, _, window, cx| {
@@ -562,7 +640,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
     if vis.speech_balloon_tail {
         let on = o.step_tail;
         row = row.child(
-            IconButton::new("tail", sharex_icons::app::MESSAGE_CHECK)
+            metrics().icon_button(IconButton::new("tail", sharex_icons::app::MESSAGE_CHECK))
                 .active(on)
                 .tooltip(tr(s::AnnotationToolbar_Toggletail))
                 .on_click(cx.listener(move |host: &mut H, _, window, cx| {
@@ -574,7 +652,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
     if vis.shadow {
         let on = selected.map(|a| a.shadow.is_some()).unwrap_or(o.shadow);
         row = row.child(
-            IconButton::new("shadow", sharex_icons::app::THEME)
+            metrics().icon_button(IconButton::new("shadow", sharex_icons::app::THEME))
                 .active(on)
                 .tooltip(tr(s::AnnotationToolbar_ToggleshadowShadowoptionsRightclick))
                 .on_click(cx.listener(move |host: &mut H, _, window, cx| {
@@ -600,11 +678,11 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
             .border_r_1()
             .border_b_1()
             .border_color(hsla(p.border))
-            .rounded_bl(px(4.0))
-            .rounded_br(px(4.0))
-            .pl(px(4.0))
-            .pr(px(4.0))
-            .pb(px(4.0))
+            .rounded_bl(px(m.radius()))
+            .rounded_br(px(m.radius()))
+            .pl(px(m.padding()))
+            .pr(px(m.padding()))
+            .pb(px(m.padding()))
             .child(row),
     )
 }
@@ -690,7 +768,7 @@ fn color_dropdown<H: ToolbarHost>(
     let open = popup == Some(which);
     let mut wrapper = div().relative().child(
         DropdownButton::new(id, div().mr(px(6.0)).child(swatch))
-            .min_width(60.0)
+            .height(metrics().button()).min_width(metrics().min_width(60.0)).compact(metrics().compact)
             .open(open)
             .tooltip(tip)
             .on_click(cx.listener(move |host: &mut H, _, window, cx| {
@@ -718,7 +796,7 @@ fn width_dropdown<H: ToolbarHost>(width: i32, open: bool, p: &sharex_theme::Pale
     };
     let mut wrapper = div().relative().child(
         DropdownButton::new("width", div().mr(px(6.0)).child(dot(width, p.text_secondary)))
-            .min_width(60.0)
+            .height(metrics().button()).min_width(metrics().min_width(60.0)).compact(metrics().compact)
             .open(open)
             .tooltip(tr(s::AnnotationToolbar_Thickness))
             .on_click(cx.listener(toggle_popup::<H>(Popup::Width))),
@@ -789,7 +867,7 @@ fn border_style_dropdown<H: ToolbarHost>(style: BorderStyle, open: bool, p: &sha
         .child(div().mx(px(8.0)).child(vector(dash_svg(style, p.text_secondary), 36.0, 14.0)));
     let mut wrapper = div().relative().child(
         DropdownButton::new("border-style", content)
-            .min_width(92.0)
+            .height(metrics().button()).min_width(metrics().min_width(92.0)).compact(metrics().compact)
             .open(open)
             .tooltip(tr(s::AnnotationToolbar_Borderstyle))
             .on_click(cx.listener(toggle_popup::<H>(Popup::BorderStyle))),
@@ -844,7 +922,7 @@ fn corner_svg(radius: i32, color: Rgba8) -> String {
 fn corner_radius_dropdown<H: ToolbarHost>(radius: i32, open: bool, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
     let mut wrapper = div().relative().child(
         DropdownButton::new("corner-radius", div().mr(px(6.0)).child(vector(corner_svg(radius, p.text_secondary), 24.0, 24.0)))
-            .min_width(60.0)
+            .height(metrics().button()).min_width(metrics().min_width(60.0)).compact(metrics().compact)
             .open(open)
             .tooltip(tr(s::AnnotationToolbar_Cornerradius))
             .on_click(cx.listener(toggle_popup::<H>(Popup::CornerRadius))),
@@ -891,7 +969,7 @@ fn arrow_style_name(style: ArrowStyle) -> &'static str {
 fn arrow_style_dropdown<H: ToolbarHost>(style: ArrowStyle, open: bool, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
     let mut wrapper = div().relative().child(
         DropdownButton::new("arrow-style", div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).mr(px(6.0)).child(arrow_style_name(style)))
-            .min_width(80.0)
+            .height(metrics().button()).min_width(metrics().min_width(80.0)).compact(metrics().compact)
             .open(open)
             .tooltip(tr(s::AnnotationToolbar_Arrowstyle))
             .on_click(cx.listener(toggle_popup::<H>(Popup::ArrowStyle))),
@@ -934,7 +1012,7 @@ fn strength_slider<H: ToolbarHost>(value: f32, max: f32, p: &sharex_theme::Palet
     let fraction = (value / max).clamp(0.0, 1.0);
     div()
         .id("strength")
-        .h(px(40.0))
+        .h(px(metrics().button()))
         .w(px(140.0))
         .flex()
         .items_center()

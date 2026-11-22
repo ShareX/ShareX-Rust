@@ -217,6 +217,11 @@ pub fn region_options(rc: &sharex_core::settings::task::RegionCaptureOptions) ->
         show_center_crosshair: rc.show_center_crosshair,
         show_screen_crosshair: rc.show_screen_crosshair,
         toolbar_items: serde_json::from_value(rc.toolbar_items.clone()).unwrap_or_default(),
+        compact_toolbar: rc.compact_toolbar,
+        use_custom_toolbar_button_size: rc.use_custom_toolbar_button_size,
+        toolbar_button_size: rc.toolbar_button_size.clamp(16, 96) as u32,
+        // `Point.Empty` means not saved.
+        toolbar_position: (rc.toolbar_position.x != 0 || rc.toolbar_position.y != 0).then_some((rc.toolbar_position.x, rc.toolbar_position.y)),
         last_regions: Vec::new(),
     }
 }
@@ -229,7 +234,8 @@ fn region_capture(screenshot: Screenshot, task: TaskSettings, cx: &mut App) {
     options.enable_annotations = !task.advanced().region_capture_disable_annotation;
     options.last_regions = AppState::get(cx).last_regions.clone();
     let editor_options = task.image_editor_options();
-    let result = sharex_region::start(screenshot, options, editor_options, cx, move |result, cx| {
+    let result = sharex_region::start(screenshot, options, editor_options, cx, move |result, options, cx| {
+        save_region_options(&task, options, cx);
         if let sharex_region::RegionResult::Captured { image, rect, regions, window } = result {
             let state = AppState::get_mut(cx);
             state.last_region = Some(rect);
@@ -274,5 +280,29 @@ fn annotate_image_from_file_with_options(path: &std::path::Path, options: sharex
             }
         }
         Err(e) => log::error!("{e:#}"),
+    }
+}
+
+/// Keeps what the user changed during a region capture (the magnifier size and zoom, the toolbar position and button
+/// size) in the settings the task's capture options came from, as ShareX changes `RegionCaptureOptions` in place.
+pub fn save_region_options(task: &TaskSettings, o: &sharex_region::RegionOptions, cx: &mut App) {
+    let apply = |rc: &mut sharex_core::settings::task::RegionCaptureOptions| {
+        rc.magnifier_size = o.magnifier_size as i32;
+        rc.magnifier_pixel_count = o.magnifier_pixel_count as i32;
+        rc.use_custom_toolbar_button_size = o.use_custom_toolbar_button_size;
+        rc.toolbar_button_size = o.toolbar_button_size as i32;
+        let (x, y) = o.toolbar_position.unwrap_or((0, 0));
+        rc.toolbar_position = sharex_core::drawing::DPoint { x, y };
+    };
+    let state = AppState::get_mut(cx);
+    if task.is_using_default_settings() || task.use_default_capture_settings {
+        let capture = state.config.default_task_settings.capture_settings.get_or_insert_with(Default::default);
+        apply(&mut capture.region_capture_options);
+        return;
+    }
+    // A hotkey with its own capture settings: the one this task came from.
+    if let Some(h) = state.hotkeys.hotkeys.iter_mut().find(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_capture_settings) {
+        let capture = h.task_settings.capture_settings.get_or_insert_with(Default::default);
+        apply(&mut capture.region_capture_options);
     }
 }

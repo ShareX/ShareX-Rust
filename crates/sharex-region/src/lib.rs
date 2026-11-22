@@ -13,7 +13,8 @@ use gpui::{
     canvas, div, point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Corners, CursorStyle,
     DispatchPhase, Entity, FocusHandle, HitboxBehavior, InteractiveElement, IntoElement, KeyDownEvent,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection,
-    ParentElement, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent, Styled, TitlebarOptions, Window,
+    ParentElement, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled,
+    TitlebarOptions, Window,
     WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions,
 };
 use image::RgbaImage;
@@ -22,7 +23,7 @@ use selection::{CaptureRegion, MagnifierChange, PointD, RectD, RegionShape, Resi
 use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Modifiers, PressResult, Rect, Rgba8, ToolbarItemOptions};
 use sharex_capture::{MonitorInfo, PixelRect, Screenshot, WindowInfo};
 use sharex_editor::surface::{self, ImageTile, Layer};
-use sharex_editor::toolbar::{self, Popup, ToolbarHost};
+use sharex_editor::toolbar::{self, Popup, ToolbarHost, ToolbarMetrics};
 use sharex_editor::toolbar_items::{HostItem, ItemKind, ToolbarLayout};
 use sharex_editor::tools::ToolbarItem;
 use sharex_l10n::screen_capture as sc;
@@ -83,6 +84,14 @@ pub struct RegionOptions {
     pub show_screen_crosshair: bool,
     /// `ToolbarItems`: Region Capture's own toolbar layout. Empty means the default layout.
     pub toolbar_items: Vec<ToolbarItemOptions>,
+    /// `CompactToolbar`: small flat buttons and tight spacing, as in ShareX 21.
+    pub compact_toolbar: bool,
+    /// `UseCustomToolbarButtonSize` and `ToolbarButtonSize`: scales the toolbar so its buttons are this tall.
+    pub use_custom_toolbar_button_size: bool,
+    pub toolbar_button_size: u32,
+    /// `ToolbarPosition`: the desktop pixel of the toolbar's top centre, saved by dragging it. `None` centres it on
+    /// the monitor under the pointer.
+    pub toolbar_position: Option<(i32, i32)>,
     /// The last captured regions in desktop pixels (`RegionCaptureIntegration.LastRegionRectangles`), for the
     /// capture last region action.
     pub last_regions: Vec<PixelRect>,
@@ -113,6 +122,10 @@ impl Default for RegionOptions {
             show_center_crosshair: true,
             show_screen_crosshair: false,
             toolbar_items: Vec::new(),
+            compact_toolbar: false,
+            use_custom_toolbar_button_size: false,
+            toolbar_button_size: 32,
+            toolbar_position: None,
             last_regions: Vec::new(),
         }
     }
@@ -180,7 +193,9 @@ enum ColorPick {
     Popup(Popup),
 }
 
-type Completion = Box<dyn FnOnce(RegionResult, &mut App)>;
+/// Called once with the result and the options as they ended, so the host can keep what the user changed (the
+/// magnifier size, the toolbar position and button size), as ShareX does.
+type Completion = Box<dyn FnOnce(RegionResult, &RegionOptions, &mut App)>;
 
 /// `RegionInteraction`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,6 +216,8 @@ struct Slot {
     /// The dim over ellipse and freehand regions: its key, image and bounds in image pixels.
     dim: Option<(u64, Arc<RenderImage>, RectD)>,
     stale: Vec<Arc<RenderImage>>,
+    /// Where the main toolbar was laid out in this window, while it is shown.
+    toolbar_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
 }
 
 /// The state shared by all Region Capture windows.
@@ -240,7 +257,12 @@ pub struct RegionCapture {
     toolbar_hidden: bool,
     cursor: Option<PointD>,
     /// The monitor the toolbar is on: the one under the pointer when capture started.
-    toolbar_monitor: usize,
+    /// The toolbar's top centre in desktop pixels.
+    toolbar_anchor: (f64, f64),
+    /// Until the user interacts with the capture, the toolbar follows the pointer to whichever monitor it is on.
+    toolbar_follows_pointer: bool,
+    /// While the toolbar is dragged: the pointer's offset from its anchor, in desktop pixels.
+    toolbar_drag: Option<(f64, f64)>,
     slots: HashMap<WindowId, Slot>,
     focus: FocusHandle,
     popup: Option<Popup>,
@@ -414,12 +436,13 @@ impl RegionCapture {
 
     fn finish(&mut self, result: RegionResult, cx: &mut Context<Self>) {
         let handles: Vec<AnyWindowHandle> = self.slots.values().map(|s| s.handle).collect();
+        let options = self.options.clone();
         if let Some(done) = self.completion.take() {
             cx.defer(move |cx| {
                 for h in handles {
                     let _ = h.update(cx, |_, window, _| window.remove_window());
                 }
-                done(result, cx);
+                done(result, &options, cx);
             });
         }
     }
@@ -731,6 +754,19 @@ impl RegionCapture {
         let Some(p) = self.to_image(window, e.position) else { return };
         self.cursor = Some(p);
         self.last_pointer = p;
+        let desktop = (p.0 + self.origin.0 as f64, p.1 + self.origin.1 as f64);
+        if let Some((ox, oy)) = self.toolbar_drag {
+            self.toolbar_anchor = (desktop.0 - ox, desktop.1 - oy);
+            cx.notify();
+            return;
+        }
+        // `FollowPointerWithCaptureToolbar`: a position the user saved by dragging the toolbar always wins.
+        if self.toolbar_follows_pointer && self.options.toolbar_position.is_none() {
+            let d = (desktop.0.round() as i32, desktop.1.round() as i32);
+            if self.monitor_at(d).is_some_and(|i| i != self.toolbar_monitor()) {
+                self.update_toolbar_position(d);
+            }
+        }
 
         if !self.region_tool || self.color_pick.is_some() {
             if !self.region_tool && e.pressed_button == Some(MouseButton::Left) && self.color_pick.is_none() {
@@ -839,6 +875,14 @@ impl RegionCapture {
     fn on_mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.to_image(window, e.position) else { return };
         self.last_pointer = p;
+        if self.toolbar_drag.take().is_some() {
+            // Save where the toolbar ended up after clamping, not where the pointer was released.
+            let (x, y) = self.clamped_toolbar_anchor();
+            self.toolbar_anchor = (x, y);
+            self.options.toolbar_position = Some((x.round() as i32, y.round() as i32));
+            cx.notify();
+            return;
+        }
         if self.color_pick.is_some() {
             return;
         }
@@ -895,6 +939,11 @@ impl RegionCapture {
     }
 
     fn on_scroll(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let over_toolbar = self.slot(window).and_then(|s| s.toolbar_bounds.get()).is_some_and(|b| b.contains(&e.position)) && monitor_has_toolbar(self, window);
+        if over_toolbar {
+            self.on_toolbar_scroll(e, window, cx);
+            return;
+        }
         if !self.region_tool || !self.options.show_magnifier {
             return;
         }
@@ -937,6 +986,10 @@ impl RegionCapture {
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
+        // Modifier keys alone are not an interaction, e.g. holding Shift while moving to another monitor.
+        if self.keyboard_enabled && !matches!(k.key.as_str(), "shift" | "control" | "alt" | "platform" | "function") {
+            self.toolbar_follows_pointer = false;
+        }
         if let Some(pick) = self.color_pick {
             if k.key == "escape" {
                 self.end_color_pick(pick, None, window, cx);
@@ -1295,6 +1348,10 @@ impl ToolbarHost for RegionCapture {
         cx.notify();
     }
 
+    fn toolbar_metrics(&self) -> ToolbarMetrics {
+        self.capture_toolbar_metrics()
+    }
+
     fn toolbar_layout(&self) -> &ToolbarLayout {
         &self.toolbar_layout
     }
@@ -1403,12 +1460,34 @@ impl Render for RegionCapture {
             hud = hud.child(div().absolute().left(px(x)).top(px(y)).child(info_panel(text, &p)));
         }
 
-        let show_toolbar = monitor_index == self.toolbar_monitor && self.color_pick.is_none() && !self.toolbar_hidden && self.options.enable_annotations;
+        let show_toolbar = monitor_index == self.toolbar_monitor() && self.color_pick.is_none() && !self.toolbar_hidden && self.options.enable_annotations;
         let toolbar = show_toolbar.then(|| {
             let leading = self.toolbar_leading(&p, cx);
             let main = toolbar::main_toolbar(self, Some(leading), false, window, cx);
             let options = if self.region_tool { None } else { toolbar::options_toolbar(self, cx) };
-            div().absolute().top_0().left_0().right(px(-1.0)).flex().flex_col().items_center().child(main).children(options)
+            // Anchored by its top centre, so it stays put when the options row changes its width.
+            let m = &self.monitors[monitor_index].bounds;
+            let (ax, ay) = self.clamped_toolbar_anchor();
+            let center = ((ax - m.x as f64) / s as f64) as f32;
+            let top = ((ay - m.y as f64) / s as f64) as f32;
+            let span = 8000.0;
+            div()
+                .id("capture-toolbar")
+                .absolute()
+                .top(px(top))
+                .left(px(center - span / 2.0))
+                .w(px(span))
+                .flex()
+                .flex_col()
+                .items_center()
+                .child({
+                    // Records where the main toolbar is, so the wheel over it sizes it instead of the magnifier.
+                    let cell = self.slot(window).map(|s| s.toolbar_bounds.clone());
+                    div().relative().child(main).child(
+                        canvas(move |bounds, _, _| { if let Some(c) = &cell { c.set(Some(bounds)) } }, |_, _, _, _| ()).absolute().inset_0(),
+                    )
+                })
+                .children(options)
         });
 
         div()
@@ -1417,6 +1496,7 @@ impl Render for RegionCapture {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.toolbar_follows_pointer = false))
             .size_full()
             .relative()
             .overflow_hidden()
@@ -1527,27 +1607,159 @@ impl RegionCapture {
         (col.into_any_element(), (w, h))
     }
 
-    /// The drag handle (6 dots wide, `toolbar-drag-handle`, 14px).
-    fn toolbar_leading(&mut self, p: &sharex_theme::Palette, _cx: &mut Context<Self>) -> gpui::AnyElement {
-        let dots = sharex_ui::vector::vector(
-            format!(
-                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 6 14\" width=\"6\" height=\"14\"><path fill=\"{}\" d=\"M0,0h2v2h-2z M4,0h2v2h-2z M0,4h2v2h-2z M4,4h2v2h-2z M0,8h2v2h-2z M4,8h2v2h-2z M0,12h2v2h-2z M4,12h2v2h-2z\"/></svg>",
-                sharex_ui::vector::svg_hex(p.text_secondary)
-            ),
-            6.0,
-            14.0,
-        );
+    /// The drag handle (`toolbar-drag-handle`: 14px wide, six dots, `Text.Secondary`, `Text` when hovered). Dragging it
+    /// moves the toolbar; a double click puts it back in its default place.
+    fn toolbar_leading(&mut self, p: &sharex_theme::Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let m = self.capture_toolbar_metrics();
+        let dots = |color: Rgba8| {
+            sharex_ui::vector::vector(
+                format!(
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 6 14\" width=\"6\" height=\"14\"><path fill=\"{}\" d=\"M0,0h2v2h-2z M4,0h2v2h-2z M0,4h2v2h-2z M4,4h2v2h-2z M0,8h2v2h-2z M4,8h2v2h-2z M0,12h2v2h-2z M4,12h2v2h-2z\"/></svg>",
+                    sharex_ui::vector::svg_hex(color)
+                ),
+                6.0 * m.scale,
+                14.0 * m.scale,
+            )
+        };
+        let tip = sharex_l10n::tr(sc::RegionCaptureWindow_MoveToolbar);
         div()
+            .id("toolbar-drag-handle")
+            .group("toolbar-drag-handle")
+            .w(px(14.0 * m.scale))
             .flex()
-            .flex_row()
-            .gap(px(4.0))
-            .child(div().w(px(14.0)).flex().items_center().justify_center().cursor(CursorStyle::ResizeUpDown).child(dots))
+            .items_center()
+            .justify_center()
+            // `SizeAll`; GPUI has no four-way move cursor, so the open hand stands in for it.
+            .cursor(CursorStyle::OpenHand)
+            .relative()
+            .child(div().group_hover("toolbar-drag-handle", |d| d.invisible()).child(dots(p.text_secondary)))
+            .child(div().absolute().inset_0().flex().items_center().justify_center().invisible().group_hover("toolbar-drag-handle", |d| d.visible()).child(dots(p.text)))
+            .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.into(), window, cx))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                let Some(p) = this.to_image(window, e.position) else { return };
+                let desktop = (p.0 + this.origin.0 as f64, p.1 + this.origin.1 as f64);
+                if e.click_count >= 2 {
+                    this.toolbar_drag = None;
+                    this.options.toolbar_position = None;
+                    this.update_toolbar_position((desktop.0 as i32, desktop.1 as i32));
+                } else {
+                    let anchor = this.clamped_toolbar_anchor();
+                    this.toolbar_anchor = anchor;
+                    this.toolbar_drag = Some((desktop.0 - anchor.0, desktop.1 - anchor.1));
+                }
+                cx.notify();
+            }))
             .into_any_element()
+    }
+
+    /// The toolbar's metrics: compact, and scaled so its buttons are the custom button size tall.
+    fn capture_toolbar_metrics(&self) -> ToolbarMetrics {
+        let compact = self.options.compact_toolbar;
+        let base = if compact { 28.0 } else { 40.0 };
+        let scale = if self.options.use_custom_toolbar_button_size {
+            self.options.toolbar_button_size.clamp(TOOLBAR_BUTTON_SIZE_MIN, TOOLBAR_BUTTON_SIZE_MAX) as f32 / base
+        } else {
+            1.0
+        };
+        ToolbarMetrics { compact, scale, all_corners: compact }
+    }
+
+    /// The main toolbar's size in logical pixels, from its items (the options row is centred under it).
+    fn toolbar_size(&self) -> (f64, f64) {
+        let m = self.capture_toolbar_metrics();
+        let s = m.scale as f64;
+        let button = m.button() as f64;
+        let (pad, gap) = if m.compact { (2.0 * s, s) } else { (4.0 * s, 4.0 * s) };
+        let mut w = 2.0 + 2.0 * pad + 14.0 * s;
+        let mut children = 1;
+        for item in self.toolbar_layout.visible() {
+            if item.shows_group_separator() {
+                w += 1.0 + item.spacer_width as f64 * s + if m.compact { 4.0 * s } else { 0.0 };
+                children += 1;
+            }
+            w += button;
+            children += 1;
+        }
+        w += gap * (children - 1) as f64;
+        (w, 2.0 + 2.0 * pad + button)
+    }
+
+    fn monitor_at(&self, (x, y): (i32, i32)) -> Option<usize> {
+        self.monitors.iter().position(|m| m.bounds.contains(x, y))
+    }
+
+    /// The monitor the toolbar is on: the one with its anchor, else the nearest.
+    fn toolbar_monitor(&self) -> usize {
+        let (x, y) = (self.toolbar_anchor.0 as i32, self.toolbar_anchor.1 as i32);
+        self.monitor_at((x, y)).unwrap_or_else(|| {
+            let distance = |m: &MonitorInfo| {
+                let dx = (m.bounds.x - x).max(0).max(x - m.bounds.right());
+                let dy = (m.bounds.y - y).max(0).max(y - m.bounds.bottom());
+                dx as i64 * dx as i64 + dy as i64 * dy as i64
+            };
+            (0..self.monitors.len()).min_by_key(|i| distance(&self.monitors[*i])).unwrap_or(0)
+        })
+    }
+
+    /// `UpdateToolbarPosition`: the saved position when it is on a monitor, else the top centre of the monitor at
+    /// `desktop`.
+    fn update_toolbar_position(&mut self, desktop: (i32, i32)) {
+        if let Some(saved) = self.options.toolbar_position {
+            if self.monitor_at(saved).is_some() {
+                self.toolbar_anchor = (saved.0 as f64, saved.1 as f64);
+                return;
+            }
+        }
+        if let Some(i) = self.monitor_at(desktop) {
+            let b = self.monitors[i].bounds;
+            self.toolbar_anchor = (b.x as f64 + b.width as f64 / 2.0, b.y as f64);
+        }
+    }
+
+    /// `PositionCaptureToolbar`: the anchor, moved so the whole toolbar stays on its monitor.
+    fn clamped_toolbar_anchor(&self) -> (f64, f64) {
+        let m = &self.monitors[self.toolbar_monitor()];
+        let s = m.scale_factor as f64;
+        let (w, h) = self.toolbar_size();
+        let (w, h) = (w * s, h * s);
+        let b = m.bounds;
+        let x = if w >= b.width as f64 { b.x as f64 + b.width as f64 / 2.0 } else { self.toolbar_anchor.0.clamp(b.x as f64 + w / 2.0, b.right() as f64 - w / 2.0) };
+        let y = self.toolbar_anchor.1.clamp(b.y as f64, (b.bottom() as f64 - h).max(b.y as f64));
+        (x, y)
+    }
+
+    /// Ctrl + mouse wheel over the toolbar makes it bigger or smaller, and keeps the size for the next capture.
+    fn on_toolbar_scroll(&mut self, e: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let dy = match e.delta {
+            ScrollDelta::Pixels(p) => f32::from(p.y),
+            ScrollDelta::Lines(l) => l.y,
+        };
+        if !e.modifiers.control || dy == 0.0 {
+            return;
+        }
+        cx.stop_propagation();
+        let current = if self.options.use_custom_toolbar_button_size {
+            self.options.toolbar_button_size as i32
+        } else if self.options.compact_toolbar {
+            28
+        } else {
+            40
+        };
+        let size = (current + if dy > 0.0 { TOOLBAR_BUTTON_SIZE_STEP } else { -TOOLBAR_BUTTON_SIZE_STEP }).clamp(TOOLBAR_BUTTON_SIZE_MIN as i32, TOOLBAR_BUTTON_SIZE_MAX as i32);
+        self.options.use_custom_toolbar_button_size = true;
+        self.options.toolbar_button_size = size as u32;
+        cx.notify();
     }
 }
 
+/// `ToolbarButtonSizeWheelStep` and the button size limits.
+const TOOLBAR_BUTTON_SIZE_STEP: i32 = 4;
+const TOOLBAR_BUTTON_SIZE_MIN: u32 = 16;
+const TOOLBAR_BUTTON_SIZE_MAX: u32 = 96;
+
 /// Starts Region Capture on every monitor. `done` receives the result after the windows close.
-pub fn start(screenshot: Screenshot, options: RegionOptions, editor_options: EditorOptions, cx: &mut App, done: impl FnOnce(RegionResult, &mut App) + 'static) -> anyhow::Result<()> {
+pub fn start(screenshot: Screenshot, options: RegionOptions, editor_options: EditorOptions, cx: &mut App, done: impl FnOnce(RegionResult, &RegionOptions, &mut App) + 'static) -> anyhow::Result<()> {
     start_with(screenshot, options, editor_options, None, cx, done)
 }
 
@@ -1555,7 +1767,7 @@ pub fn start(screenshot: Screenshot, options: RegionOptions, editor_options: Edi
 /// pointer follow the mouse; a left click or Enter picks the color, right click or Escape cancels.
 pub fn pick_color(screenshot: Screenshot, cx: &mut App, done: impl FnOnce(Option<Rgba8>, &mut App) + 'static) -> anyhow::Result<()> {
     let options = RegionOptions { detect_windows: false, background_dim_strength: 0, show_info: true, show_magnifier: true, show_center_crosshair: false, enable_annotations: false, ..RegionOptions::default() };
-    start_with(screenshot, options, EditorOptions::default(), Some(ColorPick::Finish), cx, move |result, cx| {
+    start_with(screenshot, options, EditorOptions::default(), Some(ColorPick::Finish), cx, move |result, _, cx| {
         done(if let RegionResult::Color(c) = result { Some(c) } else { None }, cx)
     })
 }
@@ -1569,7 +1781,7 @@ fn start_with(
     editor_options: EditorOptions,
     color_pick: Option<ColorPick>,
     cx: &mut App,
-    done: impl FnOnce(RegionResult, &mut App) + 'static,
+    done: impl FnOnce(RegionResult, &RegionOptions, &mut App) + 'static,
 ) -> anyhow::Result<()> {
     let Screenshot { image, origin, monitors, windows } = screenshot;
     let tiles = surface::tiles(&image);
@@ -1611,7 +1823,9 @@ fn start_with(
             keyboard_enabled: false,
             toolbar_hidden: false,
             cursor,
-            toolbar_monitor: cursor_monitor,
+            toolbar_anchor: (0.0, 0.0),
+            toolbar_follows_pointer: true,
+            toolbar_drag: None,
             slots: HashMap::new(),
             focus: cx.focus_handle(),
             popup: None,
@@ -1624,6 +1838,11 @@ fn start_with(
         if let Some(c) = cursor {
             state.update_hover(c);
         }
+        let pointer = sharex_capture::cursor_position().unwrap_or_else(|| {
+            let b = state.monitors.get(cursor_monitor).map(|m| m.bounds).unwrap_or_default();
+            (b.x, b.y)
+        });
+        state.update_toolbar_position(pointer);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(INPUT_DELAY).await;
             let _ = this.update(cx, |s: &mut RegionCapture, _| s.keyboard_enabled = true);
@@ -1668,7 +1887,7 @@ fn start_with(
         })?;
         let any: AnyWindowHandle = handle.into();
         state.update(cx, |s, _| {
-            s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layer: None, layer_dirty: true, dim: None, stale: Vec::new() });
+            s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layer: None, layer_dirty: true, dim: None, stale: Vec::new(), toolbar_bounds: Default::default() });
         });
     }
     Ok(())
@@ -1685,4 +1904,8 @@ fn cursor_monitor_index(monitors: &[MonitorInfo]) -> Option<usize> {
 pub fn mask_regions(image: &RgbaImage, bounds: PixelRect, regions: &[PixelRect]) -> RgbaImage {
     let shapes: Vec<CaptureRegion> = regions.iter().map(|r| CaptureRegion::rectangle(RectD::from_pixel(*r))).collect();
     paint::apply_region_mask(image, &shapes, (bounds.x as f64, bounds.y as f64))
+}
+
+fn monitor_has_toolbar(this: &RegionCapture, window: &Window) -> bool {
+    this.slot(window).is_some_and(|s| s.monitor == this.toolbar_monitor()) && this.color_pick.is_none() && !this.toolbar_hidden && this.options.enable_annotations
 }
