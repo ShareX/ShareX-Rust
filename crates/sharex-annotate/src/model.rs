@@ -335,6 +335,19 @@ pub enum Kind {
     SmartEraser { fill: EraserFill },
     Step { number: i32, step_type: StepType, text: TextStyle, tail: Option<Point>, tail_enabled: bool },
     Text { text: String, style: TextStyle },
+    /// A rounded box of text with a tail pointing at `tail` (`SpeechBalloonAnnotation`). `tail` is `None` until it is
+    /// first set, and then sits under the body ([`crate::balloon::default_tail`]); `tail_placed` once the user drags
+    /// it, after which it stays where it is on the canvas while the body moves. The tail is in the body's unrotated
+    /// frame, so it turns with the body.
+    SpeechBalloon {
+        text: String,
+        style: TextStyle,
+        corner_radius: f32,
+        tail: Option<Point>,
+        tail_placed: bool,
+        tail_enabled: bool,
+        auto_size: bool,
+    },
     /// A bitmap stretched over the annotation's rectangle: the Image, Clone, Emoji and Cursor tools
     /// (`ImageAnnotation` and its subclasses); `path` is the source file, if any.
     Image { image: SharedImage, path: Option<String> },
@@ -478,6 +491,10 @@ impl Annotation {
                 let r = step_radius(self);
                 p.distance(self.start) <= r + tolerance
             }
+            Kind::SpeechBalloon { .. } => {
+                bounds.inflate(tolerance, tolerance).contains(unrotated)
+                    || self.balloon_tail_polygon().is_some_and(|t| crate::balloon::tail_hit_test(unrotated, t, tolerance))
+            }
             _ => bounds.inflate(tolerance, tolerance).contains(unrotated),
         }
     }
@@ -485,27 +502,43 @@ impl Annotation {
     /// Moves every point of the annotation.
     pub fn move_by(&mut self, dx: f32, dy: f32) {
         let d = Point::new(dx, dy);
+        // A placed tail stays where it is on the canvas (`SpeechBalloonAnnotation.MoveBy`).
+        if let Kind::SpeechBalloon { tail_placed: true, .. } = self.kind {
+            let world = self.balloon_world_tail();
+            self.start = self.start + d;
+            self.end = self.end + d;
+            if self.rotation != 0.0 {
+                self.set_balloon_tail_from_world(world);
+            }
+            return;
+        }
         self.start = self.start + d;
         self.end = self.end + d;
         match &mut self.kind {
             Kind::Freehand { points, .. } => points.iter_mut().for_each(|p| *p = *p + d),
             Kind::Line { curve, .. } | Kind::Arrow { curve, .. } if curve.activated => curve.point = curve.point + d,
-            Kind::Step { tail: Some(t), .. } => *t = *t + d,
+            Kind::Step { tail: Some(t), .. } | Kind::SpeechBalloon { tail: Some(t), .. } => *t = *t + d,
             _ => {}
         }
+    }
+
+    /// Moves the annotation with all its points, a placed balloon tail included (the paste and duplicate offset).
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        let d = Point::new(dx, dy);
+        self.transform_points(|p| p + d);
     }
 
     /// The text formatting of text, step and speech balloon annotations.
     pub fn text_style(&self) -> Option<&TextStyle> {
         match &self.kind {
-            Kind::Text { style, .. } | Kind::Step { text: style, .. } => Some(style),
+            Kind::Text { style, .. } | Kind::Step { text: style, .. } | Kind::SpeechBalloon { style, .. } => Some(style),
             _ => None,
         }
     }
 
     pub fn text_style_mut(&mut self) -> Option<&mut TextStyle> {
         match &mut self.kind {
-            Kind::Text { style, .. } | Kind::Step { text: style, .. } => Some(style),
+            Kind::Text { style, .. } | Kind::Step { text: style, .. } | Kind::SpeechBalloon { style, .. } => Some(style),
             _ => None,
         }
     }
@@ -523,7 +556,7 @@ impl Annotation {
         match &mut self.kind {
             Kind::Freehand { points, .. } => points.iter_mut().for_each(|p| *p = f(*p)),
             Kind::Line { curve, .. } | Kind::Arrow { curve, .. } => curve.point = f(curve.point),
-            Kind::Step { tail: Some(t), .. } => *t = f(*t),
+            Kind::Step { tail: Some(t), .. } | Kind::SpeechBalloon { tail: Some(t), .. } => *t = f(*t),
             _ => {}
         }
     }

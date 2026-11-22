@@ -325,6 +325,7 @@ pub struct ToolOptionVisibility {
     pub arrow_rounded_corners: bool,
     pub freehand_arrow: bool,
     pub speech_balloon_tail: bool,
+    pub speech_balloon_auto_size: bool,
     pub shadow: bool,
 }
 
@@ -386,7 +387,9 @@ impl ToolOptionVisibility {
                 v.text_alignment = true;
                 v.font_size = true;
                 v.text_style = true;
+                v.corner_radius = true;
                 v.speech_balloon_tail = true;
+                v.speech_balloon_auto_size = true;
                 v.shadow = true;
             }
             EditorTool::Step => {

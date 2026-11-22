@@ -5,6 +5,7 @@ use crate::surface::{self, ImageTile, Layer};
 use crate::toolbar::{self, Popup, ToolbarHost};
 use crate::toolbar_items::ToolbarLayout;
 use gpui::AppContext as _;
+use gpui::component::Sizable as _;
 use gpui::{
     canvas, div, fill, point, prelude::FluentBuilder, px, size, App, BorderStyle, Bounds, BoxShadow, Context, Corners,
     CursorStyle, DispatchPhase, Edges, Entity, FocusHandle, Focusable, Hitbox, HitboxBehavior, InteractiveElement,
@@ -104,7 +105,7 @@ pub(crate) enum InsertPlacement {
 
 struct TextInput {
     id: uuid::Uuid,
-    state: Entity<gpui::component::input::InputState>,
+    state: TextBoxState,
     _subscription: gpui::Subscription,
 }
 
@@ -306,10 +307,10 @@ impl EditorView {
                 if self.text_input.is_some() {
                     self.commit_text(window, cx);
                 }
-                // Double click on a text annotation edits it.
+                // Double click on a text annotation or speech balloon edits its text.
                 if e.click_count == 2 {
                     if let Some(id) = self.editor.hit_test(p, None) {
-                        if matches!(self.editor.document.find(id).map(|a| &a.kind), Some(sharex_annotate::Kind::Text { .. })) {
+                        if matches!(self.editor.document.find(id).map(|a| &a.kind), Some(Kind::Text { .. } | Kind::SpeechBalloon { .. })) {
                             let changes = self.editor.begin_text_edit(id);
                             self.apply(changes, window, cx);
                             return;
@@ -872,8 +873,20 @@ impl EditorView {
         let oy = f32::from(pl.origin.y) * scale - dy0;
         let view = View { transform: tiny_skia::Transform::from_row(s, 0.0, 0.0, s, ox, oy), scale: s };
         let editor = &self.editor;
+        // A text annotation being edited is the text box; a speech balloon keeps its body under the box.
         let editing = editor.editing_text();
-        self.renderer.draw(&mut pixmap, &editor.document, editor.document.annotations.iter().filter(|a| Some(a.id) != editing), view, &|a| editor.step_radius(a));
+        let blank_balloon = editing.and_then(|id| editor.document.find(id)).and_then(|a| match &a.kind {
+            Kind::SpeechBalloon { .. } => {
+                let mut a = a.clone();
+                if let Kind::SpeechBalloon { text, .. } = &mut a.kind {
+                    text.clear();
+                }
+                Some(a)
+            }
+            _ => None,
+        });
+        let annotations = editor.document.annotations.iter().filter_map(|a| if Some(a.id) == editing { blank_balloon.as_ref() } else { Some(a) });
+        self.renderer.draw(&mut pixmap, &editor.document, annotations, view, &|a| editor.step_radius(a));
 
         self.layer = Some(Layer {
             image: surface::pixmap_image(&pixmap),
@@ -1365,39 +1378,61 @@ impl Render for EditorView {
 }
 
 impl EditorView {
-    /// Opens or closes the text box to match the editor's text editing state.
+    /// Opens or closes the text box to match the editor's text editing state: one line for a text annotation, a
+    /// wrapping box for a speech balloon (Enter ends it, Shift+Enter starts a new line).
     fn sync_text_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui::component::input::{InputEvent, InputState, TextareaState};
         let editing = self.editor.editing_text();
         if self.text_input.as_ref().map(|t| t.id) == editing {
             return;
         }
         self.text_input = None;
         let Some(id) = editing else { return };
-        let text = match self.editor.document.find(id).map(|a| &a.kind) {
-            Some(sharex_annotate::Kind::Text { text, .. }) => text.clone(),
-            _ => String::new(),
-        };
-        let state = cx.new(|cx| gpui::component::input::InputState::new(window, cx).default_value(text));
-        let subscription = cx.subscribe_in(&state, window, |this: &mut Self, state, event: &gpui::component::input::InputEvent, window, cx| {
-            use gpui::component::input::InputEvent;
+        fn on_event(this: &mut EditorView, value: String, event: &InputEvent, window: &mut Window, cx: &mut Context<EditorView>) {
             match event {
                 InputEvent::Change => {
-                    let value = state.read(cx).value().to_string();
                     let changes = this.editor.set_editing_text(&value);
                     this.apply(changes, window, cx);
                 }
                 InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_text(window, cx),
                 _ => {}
             }
-        });
-        state.update(cx, |s, cx| s.focus(window, cx));
+        }
+        let (state, subscription) = match self.editor.document.find(id).map(|a| &a.kind) {
+            Some(sharex_annotate::Kind::SpeechBalloon { text, .. }) => {
+                let text = text.clone();
+                let state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true).submit_on_enter(true).auto_grow(1, 1000).default_value(text));
+                let subscription = cx.subscribe_in(&state, window, |this: &mut Self, state, event: &InputEvent, window, cx| {
+                    let value = state.read(cx).value().to_string();
+                    on_event(this, value, event, window, cx);
+                });
+                state.update(cx, |s, cx| s.focus(window, cx));
+                (TextBoxState::Balloon(state), subscription)
+            }
+            kind => {
+                let text = match kind {
+                    Some(sharex_annotate::Kind::Text { text, .. }) => text.clone(),
+                    _ => String::new(),
+                };
+                let state = cx.new(|cx| InputState::new(window, cx).default_value(text));
+                let subscription = cx.subscribe_in(&state, window, |this: &mut Self, state, event: &InputEvent, window, cx| {
+                    let value = state.read(cx).value().to_string();
+                    on_event(this, value, event, window, cx);
+                });
+                state.update(cx, |s, cx| s.focus(window, cx));
+                (TextBoxState::Line(state), subscription)
+            }
+        };
         self.text_input = Some(TextInput { id, state, _subscription: subscription });
     }
 
     /// Ends text editing with the text box's text (`TextAnnotation.SetCreatedText`).
     fn commit_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(input) = self.text_input.take() else { return };
-        let value = input.state.read(cx).value().to_string();
+        let value = match &input.state {
+            TextBoxState::Line(s) => s.read(cx).value().to_string(),
+            TextBoxState::Balloon(s) => s.read(cx).value().to_string(),
+        };
         let changes = self.editor.finish_text_edit(&value, |a| match &a.kind {
             sharex_annotate::Kind::Text { text, style } => sharex_render::text_natural_size(text, style, a.stroke_width),
             _ => (0.0, 0.0),
@@ -1406,12 +1441,20 @@ impl EditorView {
         window.focus(&self.focus, cx);
     }
 
-    /// The text box over the annotation being edited: transparent, 1px white border, padding 4, in the
-    /// annotation's font and text color, scaled with the zoom (`CreateCreationTextEditor`).
+    /// The text box over the annotation being edited, scaled with the zoom.
     fn text_input_element(&self) -> Option<gpui::AnyElement> {
         let input = self.text_input.as_ref()?;
         let a = self.editor.document.find(input.id)?;
-        let sharex_annotate::Kind::Text { style, .. } = &a.kind else { return None };
+        match (&a.kind, &input.state) {
+            (sharex_annotate::Kind::Text { style, .. }, TextBoxState::Line(state)) => Some(self.text_box(a, style, state)),
+            (sharex_annotate::Kind::SpeechBalloon { style, .. }, TextBoxState::Balloon(state)) => Some(self.balloon_text_box(a, style, state)),
+            _ => None,
+        }
+    }
+
+    /// A text annotation's box: transparent, 1px white border, padding 4, in the annotation's font and text color
+    /// (`CreateCreationTextEditor`).
+    fn text_box(&self, a: &sharex_annotate::Annotation, style: &sharex_annotate::TextStyle, state: &Entity<gpui::component::input::InputState>) -> gpui::AnyElement {
         let pl = self.placement;
         let bounds = sharex_render::text_bounds(a);
         let origin = pl.to_window(bounds.top_left());
@@ -1420,7 +1463,7 @@ impl EditorView {
         let line = font_size * 1.33;
         let width = (bounds.width() * zoom).max(line * 2.0);
         let height = (bounds.height() * zoom).max(line + 8.0 * zoom + 2.0);
-        let mut text = div()
+        let text = div()
             .absolute()
             .left(origin.x)
             .top(origin.y)
@@ -1431,18 +1474,85 @@ impl EditorView {
             .p(px(4.0 * zoom))
             .flex()
             .items_center()
-            .font_family(SharedString::from(style.font_family.clone()))
-            .text_size(px(font_size))
-            .text_color(hsla(style.color))
-            .child(gpui::component::input::Input::new(&input.state).appearance(false).text_size(px(font_size)));
-        if style.bold {
-            text = text.font_weight(gpui::FontWeight::BOLD);
-        }
-        if style.italic {
-            text = text.italic();
-        }
-        Some(text.into_any_element())
+            .child(gpui::component::input::Input::new(state).appearance(false).text_size(px(font_size)));
+        text_font(text, style, font_size, style.color).into_any_element()
     }
+
+    /// A speech balloon's box: over the body, padding 12, the text centered vertically, on the fill color
+    /// (`SpeechBalloonAnnotation.CreateTextEditor`, `ApplySpeechBalloonTextEditorLayout`).
+    fn balloon_text_box(&self, a: &sharex_annotate::Annotation, style: &sharex_annotate::TextStyle, state: &Entity<gpui::component::input::TextareaState>) -> gpui::AnyElement {
+        let pl = self.placement;
+        let body = a.rect();
+        let origin = pl.to_window(body.top_left());
+        let zoom = pl.zoom;
+        let (foreground, background) = balloon_editor_colors(style.color, a.fill_color);
+        let font_size = style.font_size * zoom;
+        let text = div()
+            .id("balloon-text")
+            .occlude()
+            .absolute()
+            .left(origin.x)
+            .top(origin.y)
+            .w(px(body.width() * zoom))
+            .h(px(body.height() * zoom))
+            .bg(hsla(background))
+            .p(px(sharex_annotate::balloon::TEXT_PADDING * zoom))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .overflow_hidden()
+            // The text area pads its text (4px a side at the smallest size) and wraps 10px before its right edge
+            // (room for the caret), so it reaches out by those amounts: text starts at the balloon's padding and
+            // text that fits the balloon (auto size) stays on one line. Its own line height is a fixed 1.25rem, so it
+            // is set to follow the font size like the drawn text.
+            .child(text_font(
+                gpui::component::input::Textarea::new(state)
+                    .appearance(false)
+                    .with_size(gpui::component::Size::XSmall)
+                    .ml(px(-TEXTAREA_PADDING))
+                    .w(px((body.width() - 2.0 * sharex_annotate::balloon::TEXT_PADDING).max(0.0) * zoom + 2.0 * TEXTAREA_PADDING + 10.0))
+                    .flex_none()
+                    .line_height(px(font_size * sharex_render::text::LINE_HEIGHT)),
+                style,
+                font_size,
+                foreground,
+            ));
+        text_font(text, style, font_size, foreground).into_any_element()
+    }
+}
+
+/// The text box's state: one line for a text annotation, wrapping lines for a speech balloon.
+enum TextBoxState {
+    Line(Entity<gpui::component::input::InputState>),
+    Balloon(Entity<gpui::component::input::TextareaState>),
+}
+
+/// The font of a text box.
+fn text_font<E: Styled>(e: E, style: &sharex_annotate::TextStyle, font_size: f32, color: Rgba8) -> E {
+    let mut e = e.font_family(SharedString::from(style.font_family.clone())).text_size(px(font_size)).text_color(hsla(color));
+    if style.bold {
+        e = e.font_weight(gpui::FontWeight::BOLD);
+    }
+    if style.italic {
+        e = e.italic();
+    }
+    e
+}
+
+/// The speech balloon text box's text and background colors (`GetTextEditorColors`): text too close in brightness to
+/// the fill turns black or white, and a (nearly) transparent fill gets a translucent backdrop behind the text.
+fn balloon_editor_colors(text: Rgba8, fill: Rgba8) -> (Rgba8, Rgba8) {
+    let lum = |c: Rgba8| (0.299 * c.r as f32 + 0.587 * c.g as f32 + 0.114 * c.b as f32) / 255.0;
+    let mut foreground = text;
+    if fill.a as f32 / 255.0 > 0.1 && (lum(text) - lum(fill)).abs() < 0.3 {
+        foreground = if lum(fill) > 0.5 { Rgba8::BLACK } else { Rgba8::WHITE };
+    }
+    let background = if fill.a < 20 {
+        if foreground.r > 127 { Rgba8::argb(0xAA000000) } else { Rgba8::argb(0xAAFFFFFF) }
+    } else {
+        fill
+    };
+    (foreground, background)
 }
 
 impl EditorView {
@@ -1512,3 +1622,6 @@ fn task_buttons(p: &sharex_theme::Palette, cx: &mut Context<EditorView>) -> impl
                 .on_click(cx.listener(|v, _, window, cx| v.finish_task(true, window, cx))),
         )
 }
+
+/// The horizontal padding of an extra small text area (`Size::XSmall.input_px()`).
+const TEXTAREA_PADDING: f32 = 4.0;

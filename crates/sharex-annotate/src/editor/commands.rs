@@ -69,7 +69,7 @@ impl Editor {
     pub fn paste_annotation(&mut self) -> Changes {
         let Some(mut a) = CLIPBOARD.lock().ok().and_then(|c| c.clone()) else { return Changes::NONE };
         a.id = Uuid::new_v4();
-        a.move_by(PASTE_OFFSET, PASTE_OFFSET);
+        a.translate(PASTE_OFFSET, PASTE_OFFSET);
         self.add_annotation(a)
     }
 

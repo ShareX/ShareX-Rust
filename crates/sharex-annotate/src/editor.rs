@@ -43,6 +43,7 @@ pub enum Handle {
     SegmentEnd,
     SegmentCenter,
     StepTail,
+    BalloonTail,
 }
 
 impl Handle {
@@ -121,10 +122,15 @@ struct History {
 
 const MAX_HISTORY: usize = 100;
 
-/// Measures text for annotations whose size depends on it (the step circle).
+/// Measures text for annotations whose size depends on it (the step circle, an auto-sized speech balloon).
 pub trait TextMeasure {
     /// Width and height of `text` drawn with `font_size` pixels.
     fn measure(&self, text: &str, font_size: f32, bold: bool) -> (f32, f32);
+
+    /// Width and height of `text` in `style`, on its own lines without wrapping.
+    fn measure_styled(&self, text: &str, style: &TextStyle) -> (f32, f32) {
+        self.measure(text, style.font_size, style.bold)
+    }
 }
 
 /// A rough measurer used when the renderer's is not available (tests).
@@ -374,6 +380,9 @@ impl Editor {
                 if supports_rotation(a) {
                     out.push((Handle::Rotate, Point::new(c.x, b.top - ROTATE_HANDLE_OFFSET).rotate_around(c, a.rotation)));
                 }
+                if let Kind::SpeechBalloon { tail_enabled: true, .. } = a.kind {
+                    out.push((Handle::BalloonTail, a.balloon_world_tail()));
+                }
             }
         }
         out
@@ -520,7 +529,7 @@ impl Editor {
         let before = self.snapshot();
         let mut copy = a;
         copy.id = Uuid::new_v4();
-        copy.move_by(PASTE_OFFSET, PASTE_OFFSET);
+        copy.translate(PASTE_OFFSET, PASTE_OFFSET);
         self.selected = Some(copy.id);
         self.document.annotations.push(copy);
         self.push_undo(before);
@@ -823,11 +832,15 @@ impl Editor {
                 if let Some(Kind::Step { .. }) = self.document.find(id).map(|a| &a.kind) {
                     self.next_step_number += 1;
                 }
-                // A new text box is edited first; it enters the history when the text is committed.
-                if tool == EditorTool::Text {
-                    let before = self.history.undo.pop();
-                    if let Some(before) = before {
-                        self.text_edit = Some((id, before));
+                // A new text box or speech balloon is edited first; it enters the history when the text is committed.
+                if matches!(tool, EditorTool::Text | EditorTool::SpeechBalloon) {
+                    if let Some(a) = self.document.find_mut(id) {
+                        if matches!(a.kind, Kind::SpeechBalloon { tail_enabled: true, .. }) {
+                            a.ensure_balloon_tail();
+                        }
+                    }
+                    if let Some(before) = self.history.undo.pop() {
+                        self.start_text_edit(id, before);
                     }
                     return Changes::SELECTION;
                 }
@@ -903,6 +916,15 @@ impl Editor {
             },
             EditorTool::SmartEraser => Kind::SmartEraser { fill: EraserFill::configure(&self.document.image, crate::geometry::Rect::new(p.x, p.y, p.x, p.y)) },
             EditorTool::Text => Kind::Text { text: String::new(), style: o.text_style_for(EditorTool::Text) },
+            EditorTool::SpeechBalloon => Kind::SpeechBalloon {
+                text: String::new(),
+                style: o.text_style_for(EditorTool::SpeechBalloon),
+                corner_radius: o.corner_radius as f32,
+                tail: None,
+                tail_placed: false,
+                tail_enabled: o.speech_balloon_tail,
+                auto_size: o.speech_balloon_auto_size,
+            },
             EditorTool::Step => Kind::Step {
                 number: self.next_step_number,
                 step_type: o.step_type,
@@ -935,6 +957,12 @@ impl Editor {
                 a.shadow = None;
             }
             EditorTool::Magnify => a.shadow = None,
+            // A transparent fill becomes black or white, whichever stands out from the border.
+            EditorTool::SpeechBalloon if a.fill_color.a == 0 => {
+                let c = a.stroke_color;
+                let light = (0.299 * c.r as f32 + 0.587 * c.g as f32 + 0.114 * c.b as f32) / 255.0 > 0.5;
+                a.fill_color = if light { Rgba8::BLACK } else { Rgba8::WHITE };
+            }
             EditorTool::SmartEraser => {
                 // `SampleCanvasColor`: the image's color where drawing starts, else the preview red.
                 let image = &self.document.image;
@@ -966,6 +994,7 @@ fn supports_rotation(a: &Annotation) -> bool {
             | Kind::Highlight
             | Kind::Magnify { .. }
             | Kind::Text { .. }
+            | Kind::SpeechBalloon { .. }
             | Kind::SmartEraser { .. }
     ) || (matches!(a.kind, Kind::Image { .. }) && a.tool != EditorTool::Cursor)
 }
@@ -1042,6 +1071,12 @@ fn apply_handle(a: &mut Annotation, original: &Annotation, handle: Handle, origi
                 *tail = Some(p);
             }
         }
+        // The tail is placed once the pointer moves (`BalloonTail` handle).
+        Handle::BalloonTail => {
+            if matches!(original.kind, Kind::SpeechBalloon { tail_placed: true, .. }) || p != origin {
+                a.set_balloon_tail_from_world(p);
+            }
+        }
         Handle::Rotate => {
             let angle = (p.y - center.y).atan2(p.x - center.x).to_degrees() + 90.0;
             let mut angle = angle.rem_euclid(360.0);
@@ -1049,6 +1084,10 @@ fn apply_handle(a: &mut Annotation, original: &Annotation, handle: Handle, origi
                 angle = (angle / 15.0).round() * 15.0;
             }
             a.rotation = if angle > 180.0 { angle - 360.0 } else { angle };
+            // A placed balloon tail stays where it is on the canvas.
+            if let Kind::SpeechBalloon { tail_placed: true, .. } = original.kind {
+                a.set_balloon_tail_from_world(original.balloon_world_tail());
+            }
         }
         _ => {
             // Resize in the annotation's own (unrotated) frame.
@@ -1060,16 +1099,18 @@ fn apply_handle(a: &mut Annotation, original: &Annotation, handle: Handle, origi
                 delta
             };
             let (hx, hy) = handle.direction();
+            let balloon = matches!(original.kind, Kind::SpeechBalloon { .. });
+            let min = if balloon { crate::balloon::MIN_BODY_SIZE } else { 1.0 };
             let (mut left, mut top, mut right, mut bottom) = (r.left, r.top, r.right, r.bottom);
             if hx > 0 {
-                right = (right + local.x).max(left + 1.0);
+                right = (right + local.x).max(left + min);
             } else if hx < 0 {
-                left = (left + local.x).min(right - 1.0);
+                left = (left + local.x).min(right - min);
             }
             if hy > 0 {
-                bottom = (bottom + local.y).max(top + 1.0);
+                bottom = (bottom + local.y).max(top + min);
             } else if hy < 0 {
-                top = (top + local.y).min(bottom - 1.0);
+                top = (top + local.y).min(bottom - min);
             }
             if mods.shift && hx != 0 && hy != 0 {
                 let size = (right - left).max(bottom - top);
@@ -1089,6 +1130,10 @@ fn apply_handle(a: &mut Annotation, original: &Annotation, handle: Handle, origi
             if let Kind::Step { .. } = a.kind {
                 a.start = original.start + delta;
             }
+            if balloon {
+                a.kind = original.kind.clone();
+                a.resize_balloon_tail(r);
+            }
         }
     }
 }
@@ -1099,6 +1144,62 @@ mod tests {
 
     fn editor() -> Editor {
         Editor::new(RgbaImage::new(200, 100), EditorOptions::default())
+    }
+
+    fn draw(e: &mut Editor, from: Point, to: Point) {
+        e.press(from, Modifiers::default());
+        e.drag(to, Modifiers::default());
+        e.release(to, Modifiers::default());
+    }
+
+    #[test]
+    fn speech_balloon_is_drawn_then_edited_and_undoes_as_one_step() {
+        let mut e = editor();
+        e.set_tool(EditorTool::SpeechBalloon);
+        e.options.speech_balloon_fill_color = Rgba8::TRANSPARENT;
+        draw(&mut e, Point::new(10.0, 10.0), Point::new(30.0, 25.0));
+        let id = e.editing_text().expect("the new balloon is edited");
+        let a = e.document.find(id).unwrap();
+        // Too small for its text box: grown to 200 x 100, the tail under the new body.
+        assert_eq!(a.rect(), Rect::new(10.0, 10.0, 210.0, 110.0));
+        assert_eq!(a.balloon_tail(), Some(Point::new(110.0, 140.0)));
+        // A transparent fill becomes white against a dark (here transparent) border.
+        assert_eq!(a.fill_color, Rgba8::WHITE);
+        e.set_editing_text("Hi");
+        e.finish_text_edit("Hi", |_| (0.0, 0.0));
+        assert!(matches!(&e.document.find(id).unwrap().kind, Kind::SpeechBalloon { text, .. } if text == "Hi"));
+        e.undo();
+        assert!(e.document.annotations.is_empty());
+    }
+
+    #[test]
+    fn empty_speech_balloon_stays_and_auto_size_fits_the_text() {
+        let mut e = editor();
+        e.set_tool(EditorTool::SpeechBalloon);
+        e.options.speech_balloon_auto_size = true;
+        draw(&mut e, Point::new(10.0, 10.0), Point::new(30.0, 25.0));
+        let id = e.editing_text().unwrap();
+        e.set_editing_text("abcd");
+        let size = e.font_fit_for_test("abcd", id);
+        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(10.0, 10.0, 10.0 + size.0, 10.0 + size.1));
+        e.finish_text_edit("", |_| (0.0, 0.0));
+        assert_eq!(e.document.annotations.len(), 1);
+    }
+
+    #[test]
+    fn balloon_tail_handle_places_the_tail() {
+        let mut e = editor();
+        e.set_tool(EditorTool::SpeechBalloon);
+        draw(&mut e, Point::new(10.0, 10.0), Point::new(110.0, 70.0));
+        e.finish_text_edit("", |_| (0.0, 0.0));
+        let tail = e.handles().into_iter().find(|(h, _)| *h == Handle::BalloonTail).unwrap().1;
+        assert_eq!(tail, Point::new(60.0, 100.0));
+        e.press_handle(Handle::BalloonTail, tail);
+        e.drag(Point::new(150.0, 90.0), Modifiers::default());
+        e.release(Point::new(150.0, 90.0), Modifiers::default());
+        // Moving the body leaves a placed tail where it is.
+        e.nudge_selected(5.0, 0.0);
+        assert_eq!(e.selected().unwrap().balloon_tail(), Some(Point::new(150.0, 90.0)));
     }
 
     #[test]
@@ -1228,26 +1329,79 @@ impl Editor {
         self.text_edit.as_ref().map(|(id, _)| *id)
     }
 
-    /// Starts editing an existing text annotation (double click).
+    /// Starts editing an existing text annotation or speech balloon (double click).
     pub fn begin_text_edit(&mut self, id: Uuid) -> Changes {
-        if !matches!(self.document.find(id).map(|a| &a.kind), Some(Kind::Text { .. })) {
+        if !matches!(self.document.find(id).map(|a| &a.kind), Some(Kind::Text { .. } | Kind::SpeechBalloon { .. })) {
             return Changes::NONE;
         }
         self.finish_pending();
         let before = self.snapshot();
+        self.start_text_edit(id, before);
+        Changes::SELECTION
+    }
+
+    /// Opens the text box. A speech balloon too small for one (a short drag) first grows to at least 200 x 100,
+    /// unless it sizes itself to its text (`ShowSpeechBalloonTextEditor`).
+    fn start_text_edit(&mut self, id: Uuid, before: Snapshot) {
+        if let Some(a) = self.document.find_mut(id) {
+            let r = a.rect();
+            if matches!(a.kind, Kind::SpeechBalloon { auto_size: false, .. }) && (r.width() < 50.0 || r.height() < 30.0) {
+                let start = a.start;
+                a.end = Point::new(start.x + r.width().max(200.0), start.y + r.height().max(100.0));
+                a.resize_balloon_tail(r);
+                let default = crate::balloon::default_tail(a.rect());
+                if let Kind::SpeechBalloon { tail, tail_placed: false, tail_enabled: true, .. } = &mut a.kind {
+                    if tail.is_none_or(|t| (t.x - start.x).abs() < 1.0 && (t.y - start.y).abs() < 1.0) {
+                        *tail = Some(default);
+                    }
+                }
+            }
+        }
         self.selected = Some(id);
         self.text_edit = Some((id, before));
-        Changes::SELECTION
     }
 
     fn finish_pending(&mut self) {
         self.cancel_interaction();
     }
 
+    /// The body size that fits a speech balloon's text (`MeasureTextFitSize`).
+    fn balloon_fit_size(&self, a: &Annotation) -> Option<(f32, f32)> {
+        let Kind::SpeechBalloon { text, style, .. } = &a.kind else { return None };
+        let (measured, has_width) = crate::balloon::text_to_measure(text);
+        let (w, h) = self.measure.measure_styled(&measured, style);
+        Some(crate::balloon::text_fit_size(if has_width { w } else { 0.0 }, h, a.stroke_width))
+    }
+
+    #[cfg(test)]
+    fn font_fit_for_test(&self, text: &str, id: Uuid) -> (f32, f32) {
+        let mut a = self.document.find(id).unwrap().clone();
+        if let Kind::SpeechBalloon { text: t, .. } = &mut a.kind {
+            *t = text.to_string();
+        }
+        self.balloon_fit_size(&a).unwrap()
+    }
+
+    /// Sizes the selected speech balloon to its text (turning auto size on, `FitSelectedSpeechBalloonToText`).
+    pub fn fit_selected_balloon(&mut self) -> Changes {
+        let Some(size) = self.selected().and_then(|a| self.balloon_fit_size(a)) else { return Changes::NONE };
+        self.modify_selected(|a| a.fit_balloon_to_text(size))
+    }
+
     /// Commits the edited text. `natural_size` is the text box size for the text (`MeasureNaturalSize`). Empty
-    /// text removes the annotation. Returns the changes.
+    /// text removes a text annotation; a speech balloon stays without text. Returns the changes.
     pub fn finish_text_edit(&mut self, text: &str, natural_size: impl Fn(&Annotation) -> (f32, f32)) -> Changes {
         let Some((id, before)) = self.text_edit.take() else { return Changes::NONE };
+        if let Some(a) = self.document.find_mut(id) {
+            if let Kind::SpeechBalloon { text: t, .. } = &mut a.kind {
+                *t = text.to_string();
+                if before.annotations.iter().find(|b| b.id == id) != Some(&*a) {
+                    self.push_undo(before);
+                }
+                self.selected = Some(id);
+                return Changes::SELECTION;
+            }
+        }
         if text.trim().is_empty() {
             self.document.annotations.retain(|a| a.id != id);
             self.selected = None;
@@ -1279,10 +1433,29 @@ impl Editor {
     pub fn set_editing_text(&mut self, text: &str) -> Changes {
         let Some((id, _)) = &self.text_edit else { return Changes::NONE };
         let id = *id;
-        if let Some(Kind::Text { text: t, .. }) = self.document.find_mut(id).map(|a| &mut a.kind) {
-            *t = text.to_string();
-            return Changes::CONTENT;
+        let Some(a) = self.document.find_mut(id) else { return Changes::NONE };
+        match &mut a.kind {
+            Kind::Text { text: t, .. } => {
+                *t = text.to_string();
+                Changes::CONTENT
+            }
+            // An auto-sized balloon fits the text as it is typed.
+            Kind::SpeechBalloon { text: t, auto_size, .. } => {
+                if t == text {
+                    return Changes::NONE;
+                }
+                *t = text.to_string();
+                if *auto_size {
+                    let a = self.document.find(id).cloned();
+                    if let Some(size) = a.and_then(|a| self.balloon_fit_size(&a)) {
+                        if let Some(a) = self.document.find_mut(id) {
+                            a.fit_balloon_to_text(size);
+                        }
+                    }
+                }
+                Changes::CONTENT
+            }
+            _ => Changes::NONE,
         }
-        Changes::NONE
     }
 }

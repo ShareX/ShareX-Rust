@@ -49,8 +49,8 @@ compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 | Arrow: Classic, Modern, Double, Basic, Line; rounded corners; curve | Done | Not checked | Not checked |  |
 | Freehand (smoothing, Shift for straight segments, arrow head) | Done | Not checked | Not checked |  |
 | Text (outlined text, editing, fonts) | Partial | Not checked | Not checked | Click to create, type, Enter/Esc/click away to commit, double click to edit; rendered as stroked glyph outlines like `OutlinedTextControl` (pixel-compared). Missing: rotation of the edit box, the creation preview rectangle |
-| Speech balloon (tail, auto size) | Not started | Not started | Not started |  |
-| Step (number styles, tail) | Partial | Not checked | Not checked | Drawing, numbering and tail handle work; step type picker missing |
+| Speech balloon (tail, auto size) | Done | Not checked | Not checked | Rounded body joined with the tail as one outline (`SpeechBalloonControl`); tail handle, a placed tail stays put while the body moves, resizes or turns; text box opens on creation and double click (grows a short drag to 200 x 100), Enter or click away ends it, Shift+Enter adds a line; auto size fits the body to the text as it is typed; tail, auto size and corner radius in the options row. The text box is left-aligned while typing (GPUI's multi-line input has no alignment) and does not turn with a rotated balloon. Region Capture has no text box yet, so balloons there stay without text |
+| Step (number styles, tail) | Done | Not checked | Not checked | Drawing, numbering, tail handle, step type and start number pickers; the tail toggle applies to the selected step |
 | Image (insert image, insert dialog: center, expand down, expand right) | Partial | Not checked | Not checked | Insert, move, resize, rotate work; replacing the image of an existing annotation (double click) missing |
 | Clone | Done | Not checked | Not checked | Copies the image region into a movable image annotation |
 | Emoji (picker dialog) | Not started | Not started | Not started |  |

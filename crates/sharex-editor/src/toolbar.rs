@@ -226,7 +226,7 @@ pub fn apply_color<H: ToolbarHost>(host: &mut H, which: Popup, c: Rgba8, group: 
         _ => {
             e.options.set_text_color_for(tool, c);
             modify(e, &|a| {
-                if let Kind::Step { text, .. } = &mut a.kind {
+                if let Kind::Step { text, .. } | Kind::SpeechBalloon { style: text, .. } = &mut a.kind {
                     text.color = c;
                 }
             })
@@ -472,7 +472,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
     if vis.corner_radius {
         let radius = selected
             .and_then(|a| match a.kind {
-                Kind::Rectangle { corner_radius, .. } => Some(corner_radius as i32),
+                Kind::Rectangle { corner_radius, .. } | Kind::SpeechBalloon { corner_radius, .. } => Some(corner_radius as i32),
                 _ => None,
             })
             .unwrap_or(o.corner_radius);
@@ -847,15 +847,59 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                 })),
         );
     }
+    // The tail toggle is shared by steps and speech balloons, each remembering its own (`OnSpeechBalloonTailChanged`).
     if vis.speech_balloon_tail {
-        let on = o.step_tail;
+        let on = selected
+            .and_then(|a| match a.kind {
+                Kind::Step { tail_enabled, .. } | Kind::SpeechBalloon { tail_enabled, .. } => Some(tail_enabled),
+                _ => None,
+            })
+            .unwrap_or(if tool == EditorTool::SpeechBalloon { o.speech_balloon_tail } else { o.step_tail });
         row = row.child(
             metrics().icon_button(IconButton::new("tail", sharex_icons::app::MESSAGE_CHECK))
                 .active(on)
                 .tooltip(tr(s::AnnotationToolbar_Toggletail))
                 .on_click(cx.listener(move |host: &mut H, _, window, cx| {
-                    host.editor_mut().options.step_tail = !on;
-                    host.apply(Changes::SELECTION, window, cx);
+                    let e = host.editor_mut();
+                    if tool == EditorTool::SpeechBalloon {
+                        e.options.speech_balloon_tail = !on;
+                    } else {
+                        e.options.step_tail = !on;
+                    }
+                    let mut changes = e.modify_selected(|a| match &mut a.kind {
+                        Kind::Step { tail_enabled, .. } | Kind::SpeechBalloon { tail_enabled, .. } => *tail_enabled = !on,
+                        _ => {}
+                    });
+                    changes |= Changes::SELECTION;
+                    host.apply(changes, window, cx);
+                })),
+        );
+    }
+    if vis.speech_balloon_auto_size {
+        let on = selected
+            .and_then(|a| match a.kind {
+                Kind::SpeechBalloon { auto_size, .. } => Some(auto_size),
+                _ => None,
+            })
+            .unwrap_or(o.speech_balloon_auto_size);
+        row = row.child(
+            metrics().icon_button(IconButton::new("auto-size", sharex_icons::app::SHRINK))
+                .active(on)
+                .tooltip(tr(s::AnnotationToolbar_Autosizetotext))
+                .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                    let e = host.editor_mut();
+                    e.options.speech_balloon_auto_size = !on;
+                    let mut changes = e.modify_selected(|a| {
+                        if let Kind::SpeechBalloon { auto_size, .. } = &mut a.kind {
+                            *auto_size = !on;
+                        }
+                    });
+                    // Turning it on fits the balloon to its text right away.
+                    if !on {
+                        changes |= e.fit_selected_balloon();
+                    }
+                    changes |= Changes::SELECTION;
+                    host.apply(changes, window, cx);
                 })),
         );
     }
@@ -1162,7 +1206,7 @@ fn corner_radius_dropdown<H: ToolbarHost>(radius: i32, open: bool, p: &sharex_th
                         let e = host.editor_mut();
                         e.options.corner_radius = r;
                         let mut changes = e.modify_selected(|a| {
-                            if let Kind::Rectangle { corner_radius, .. } = &mut a.kind {
+                            if let Kind::Rectangle { corner_radius, .. } | Kind::SpeechBalloon { corner_radius, .. } = &mut a.kind {
                                 *corner_radius = r as f32;
                             }
                         });
