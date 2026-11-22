@@ -95,16 +95,17 @@ compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 | Keys: Enter, Space (fullscreen), ` (active monitor), arrows move the pointer (Shift: 10px), Delete, Ctrl+H, Tab | Done | Not checked | Not checked | 500ms input delay as in ShareX (Escape always works). Arrow keys move the pointer on Windows only |
 | Enter captures the selection or the monitor under the pointer; Esc cancels | Done | Not checked | Not checked |  |
 | Multi-region mode, ellipse and freehand regions | Done | Not checked | Not checked | Ellipse/freehand outlines are dashed GPUI paths; their dim is an antialiased image cut to the shapes; the capture keeps only pixels inside the regions |
-| Last region, custom region, transparent region capture | Partial | Not checked | Not checked | Capture last region action and the last region job (several regions masked) work, for the session; custom region selection has no annotation tools. Transparent region capture not ported |
+| Last region, custom region, transparent region capture | Done | Not checked | Not checked | Capture last region action and the last region job (several regions masked) work, for the session; custom region selection has no annotation tools. Transparent region capture draws over the live desktop (transparent GPUI windows) and captures after they close |
 | Screen crosshair option, dim all except selection | Done | Not checked | Not checked |  |
 | Custom info text (`$x $y $r $g $b $hex $HEX $name $c100` ...) | Done | Not checked | Not checked | `CodeMenuEntryPixelInfo` with the closest known color name |
-| Custom cursors (Crosshair.cur, open/closed hand) | Partial | Not checked | Not checked | System cursors are used |
+| Custom cursors (Crosshair.cur, open/closed hand) | Partial | Not checked | Not checked | System cursors are used: GPUI only offers its cursor styles, not cursor images |
+| Cursor in the capture (`ShowCursor`), active monitor mode | Done | Not checked | Not checked | Windows: the cursor is a movable image annotation in Region Capture and drawn into other captures; monochrome cursors that invert the screen are drawn over the captured pixels. Active monitor mode captures only the monitor under the pointer and keeps the pointer on it (`ClipCursor`). Linux and macOS have no cursor capture yet |
 
 ## Capture
 
 | Feature | Windows | Linux | macOS | Notes |
 | --- | --- | --- | --- | --- |
-| Fullscreen, monitor, active monitor, window (Capture > Window menu), active window | Partial | Not checked | Not checked | Work from menus, hotkeys and `-PrintScreen`-style arguments; shadow, transparent and client area options partly; cursor not drawn into captures yet |
+| Fullscreen, monitor, active monitor, window (Capture > Window menu), active window | Partial | Not checked | Not checked | Work from menus, hotkeys and `-PrintScreen`-style arguments; shadow, transparent and client area options partly; the cursor is drawn into captures on Windows |
 | Last region, custom region | Partial | Not checked | Not checked | Last region is remembered for the session only (ShareX keeps it in settings) |
 | Scrolling capture | Not started | Not started | Not started |  |
 | Auto capture | Not started | Not started | Not started |  |

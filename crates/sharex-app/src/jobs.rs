@@ -30,6 +30,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::ActiveWindow => capture(CaptureKind::ActiveWindow, task, cx),
         HotkeyType::ActiveMonitor => capture(CaptureKind::ActiveMonitor, task, cx),
         HotkeyType::RectangleRegion => capture(CaptureKind::Region, task, cx),
+        HotkeyType::RectangleTransparent => transparent_region(task, cx),
         HotkeyType::CustomRegion => capture(CaptureKind::CustomRegion, task, cx),
         HotkeyType::LastRegion => capture(CaptureKind::LastRegion, task, cx),
         HotkeyType::ImageEditor => match file_path {
@@ -116,7 +117,7 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
 }
 
 fn run_capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
-    let screenshot = match sharex_capture::capture_all() {
+    let mut screenshot = match sharex_capture::capture_all() {
         Ok(s) => s,
         Err(e) => {
             log::error!("capture failed: {e:#}");
@@ -124,6 +125,12 @@ fn run_capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
         }
     };
     let cursor = sharex_capture::cursor_position();
+    // `Screenshot.CaptureCursor`: the cursor is drawn into every capture but Region Capture, which shows it as an
+    // annotation instead.
+    let interactive = kind == CaptureKind::Region || (kind == CaptureKind::LastRegion && AppState::get(cx).last_region.is_none());
+    if task.capture().show_cursor && !interactive {
+        draw_cursor(&mut screenshot);
+    }
     let finish = |image: Option<image::RgbaImage>, meta: TaskMetadata, task: TaskSettings, cx: &mut App| {
         if let Some(image) = image {
             tasks::run_capture_task(image, meta, task, cx);
@@ -222,6 +229,8 @@ pub fn region_options(rc: &sharex_core::settings::task::RegionCaptureOptions) ->
         toolbar_button_size: rc.toolbar_button_size.clamp(16, 96) as u32,
         // `Point.Empty` means not saved.
         toolbar_position: (rc.toolbar_position.x != 0 || rc.toolbar_position.y != 0).then_some((rc.toolbar_position.x, rc.toolbar_position.y)),
+        active_monitor_mode: rc.active_monitor_mode,
+        cursor: None,
         last_regions: Vec::new(),
     }
 }
@@ -233,6 +242,17 @@ fn region_capture(screenshot: Screenshot, task: TaskSettings, cx: &mut App) {
     options.allow_multiple_regions = true;
     options.enable_annotations = !task.advanced().region_capture_disable_annotation;
     options.last_regions = AppState::get(cx).last_regions.clone();
+    // `ActiveMonitorMode`: only the monitor under the pointer, and the pointer stays on it.
+    let screenshot = if options.active_monitor_mode {
+        let pointer = sharex_capture::cursor_position().unwrap_or(screenshot.origin);
+        let monitor = screenshot.monitors.iter().position(|m| m.bounds.contains(pointer.0, pointer.1)).unwrap_or(0);
+        screenshot.restrict_to(monitor).unwrap_or(screenshot)
+    } else {
+        screenshot
+    };
+    if task.capture().show_cursor {
+        options.cursor = sharex_capture::cursor_image(Some(&screenshot));
+    }
     let editor_options = task.image_editor_options();
     let result = sharex_region::start(screenshot, options, editor_options, cx, move |result, options, cx| {
         save_region_options(&task, options, cx);
@@ -304,5 +324,56 @@ pub fn save_region_options(task: &TaskSettings, o: &sharex_region::RegionOptions
     if let Some(h) = state.hotkeys.hotkeys.iter_mut().find(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_capture_settings) {
         let capture = h.task_settings.capture_settings.get_or_insert_with(Default::default);
         apply(&mut capture.region_capture_options);
+    }
+}
+
+/// Draws the visible cursor into the screenshot (`CursorData.DrawCursor`).
+fn draw_cursor(screenshot: &mut Screenshot) {
+    let Some((cursor, (x, y))) = sharex_capture::cursor_image(Some(screenshot)) else { return };
+    image::imageops::overlay(&mut screenshot.image, &cursor, (x - screenshot.origin.0) as i64, (y - screenshot.origin.1) as i64);
+}
+
+/// `CaptureRegionTransparent`: a rectangle drawn over the live desktop, captured once the selection is gone.
+fn transparent_region(task: TaskSettings, cx: &mut App) {
+    let rc = task.capture().region_capture_options;
+    let monitors = sharex_capture::monitors().unwrap_or_default();
+    let all = monitors.iter().map(|m| m.bounds).reduce(|a, b| a.union(&b));
+    let screen = if rc.active_monitor_mode {
+        let pointer = sharex_capture::cursor_position().unwrap_or((0, 0));
+        monitors.iter().find(|m| m.bounds.contains(pointer.0, pointer.1)).map(|m| m.bounds).or(all)
+    } else {
+        all
+    };
+    let Some(screen) = screen else { return };
+    let result = sharex_region::select_transparent_region(screen, rc.active_monitor_mode, cx, move |rect, cx| {
+        let Some(rect) = rect else { return };
+        cx.spawn(async move |cx| {
+            // Gives the compositor a frame to remove the selection windows before the screen is captured.
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+            let _ = cx.update(|cx| {
+                let mut screenshot = match sharex_capture::capture_all() {
+                    Ok(s) => s,
+                    Err(e) => return log::error!("capture failed: {e:#}"),
+                };
+                if task.capture().show_cursor {
+                    draw_cursor(&mut screenshot);
+                }
+                let Some(image) = screenshot.crop(rect) else { return };
+                // `CreateMetadata(rect)`: the foreground window, when the selection is inside it.
+                let meta = match sharex_capture::active_window() {
+                    Some((w, _)) if w.bounds.contains_rect(&rect) && !w.app_name.eq_ignore_ascii_case("explorer") => {
+                        TaskMetadata { window_title: Some(w.title), process_name: Some(w.app_name), ..Default::default() }
+                    }
+                    _ => TaskMetadata::default(),
+                };
+                AppState::get_mut(cx).last_region = Some(rect);
+                AppState::get_mut(cx).last_regions = vec![rect];
+                tasks::run_capture_task(image, meta, task, cx);
+            });
+        })
+        .detach();
+    });
+    if let Err(e) = result {
+        log::error!("transparent region capture failed: {e:#}");
     }
 }
