@@ -1,22 +1,26 @@
 //! Region Capture (`ShareX.ScreenCaptureLib/Presentation/RegionCapture`): a frozen screenshot of every monitor,
-//! shown full screen, where the user selects a region (or a window) and can annotate it with the Image Editor's
-//! tools before it is captured.
+//! shown full screen, where the user selects regions (rectangles, ellipses, freehand shapes, or a hovered window) and
+//! can annotate them with the Image Editor's tools before they are captured.
 //!
 //! One borderless, topmost window covers each monitor. All windows render the same [`RegionCapture`] entity,
 //! which works in image pixels of the composed virtual screen; each window maps its own monitor's slice.
 
 mod magnifier;
+mod paint;
+pub mod selection;
 
 use gpui::{
-    canvas, div, fill, point, px, size, AnyWindowHandle, App, AppContext, Bounds, BoxShadow, Context,
-    Corners, CursorStyle, DispatchPhase, Edges, Entity, FocusHandle, Hitbox, HitboxBehavior, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    Render, RenderImage, ScrollDelta, ScrollEvent, Styled, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowId,
-    WindowKind, WindowOptions,
+    canvas, div, point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Corners, CursorStyle,
+    DispatchPhase, Entity, FocusHandle, HitboxBehavior, InteractiveElement, IntoElement, KeyDownEvent,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection,
+    ParentElement, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent, Styled, TitlebarOptions, Window,
+    WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions,
 };
 use image::RgbaImage;
+use paint::{Frame, Mapping, Overlay};
+use selection::{CaptureRegion, MagnifierChange, PointD, RectD, RegionShape, ResizeNode};
 use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Modifiers, PressResult, Rect, Rgba8, ToolbarItemOptions};
-use sharex_capture::{MonitorInfo, PixelRect, Screenshot};
+use sharex_capture::{MonitorInfo, PixelRect, Screenshot, WindowInfo};
 use sharex_editor::surface::{self, ImageTile, Layer};
 use sharex_editor::toolbar::{self, Popup, ToolbarHost};
 use sharex_editor::toolbar_items::{HostItem, ItemKind, ToolbarLayout};
@@ -27,14 +31,50 @@ use sharex_ui::{hsla, Theme};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// `RegionCaptureOptions`, the settings Region Capture reads.
+/// `RegionCaptureAction`: what a mouse button does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RegionAction {
+    None,
+    CancelCapture,
+    #[default]
+    RemoveShapeCancelCapture,
+    RemoveShape,
+    SwapToolType,
+    CaptureFullscreen,
+    CaptureActiveMonitor,
+    CaptureLastRegion,
+    CaptureSelection,
+}
+
+/// `RegionCaptureMagnifierScrollAction`: what the mouse wheel does to the magnifier (Ctrl does the other one).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MagnifierScrollAction {
+    #[default]
+    Resize,
+    Zoom,
+}
+
+/// `RegionCaptureOptions` and the request flags, the settings Region Capture reads.
 #[derive(Clone, Debug)]
 pub struct RegionOptions {
     pub quick_capture: bool,
+    pub multi_region_mode: bool,
+    /// `AvaloniaRegionCaptureRequest.AllowMultipleRegions`: only image captures allow multi region mode.
+    pub allow_multiple_regions: bool,
+    /// `EnableAnnotations`: false hides the annotation tools (custom region selection).
+    pub enable_annotations: bool,
     pub detect_windows: bool,
     /// `BackgroundDimStrength`, percent.
     pub background_dim_strength: u8,
+    pub dim_all_except_selection: bool,
+    pub action_right_click: RegionAction,
+    pub action_middle_click: RegionAction,
+    pub action_x1_click: RegionAction,
+    pub action_x2_click: RegionAction,
+    pub magnifier_scroll_action: MagnifierScrollAction,
     pub show_info: bool,
+    pub use_custom_info_text: bool,
+    pub custom_info_text: String,
     pub show_magnifier: bool,
     pub use_square_magnifier: bool,
     pub magnifier_size: u32,
@@ -43,6 +83,39 @@ pub struct RegionOptions {
     pub show_screen_crosshair: bool,
     /// `ToolbarItems`: Region Capture's own toolbar layout. Empty means the default layout.
     pub toolbar_items: Vec<ToolbarItemOptions>,
+    /// The last captured regions in desktop pixels (`RegionCaptureIntegration.LastRegionRectangles`), for the
+    /// capture last region action.
+    pub last_regions: Vec<PixelRect>,
+}
+
+impl Default for RegionOptions {
+    fn default() -> Self {
+        Self {
+            quick_capture: true,
+            multi_region_mode: false,
+            allow_multiple_regions: false,
+            enable_annotations: true,
+            detect_windows: true,
+            background_dim_strength: 20,
+            dim_all_except_selection: false,
+            action_right_click: RegionAction::RemoveShapeCancelCapture,
+            action_middle_click: RegionAction::SwapToolType,
+            action_x1_click: RegionAction::CaptureFullscreen,
+            action_x2_click: RegionAction::CaptureActiveMonitor,
+            magnifier_scroll_action: MagnifierScrollAction::Resize,
+            show_info: true,
+            use_custom_info_text: false,
+            custom_info_text: "X: $x, Y: $y$nR: $r, G: $g, B: $b$nHex: $hex".into(),
+            show_magnifier: true,
+            use_square_magnifier: false,
+            magnifier_size: 150,
+            magnifier_pixel_count: 15,
+            show_center_crosshair: true,
+            show_screen_crosshair: false,
+            toolbar_items: Vec::new(),
+            last_regions: Vec::new(),
+        }
+    }
 }
 
 /// `RegionCaptureToolbar.RectangleRegionItemId` and the other region shape items.
@@ -62,37 +135,37 @@ pub fn region_host_items() -> [HostItem; 3] {
 }
 
 /// `RegionCaptureToolbar.CreateItems`: the region items and the annotation tools, without Crop and Cut out.
-pub fn region_toolbar_layout(options: &[ToolbarItemOptions]) -> ToolbarLayout {
+pub fn region_toolbar_layout(options: &[ToolbarItemOptions], enable_annotations: bool) -> ToolbarLayout {
     ToolbarLayout::from_options(options, &region_host_items())
-        .retain(|i| i.is_host_item() || i.kind.tool().is_some_and(|t| !matches!(t, EditorTool::Crop | EditorTool::CutOut)))
+        .retain(|i| i.is_host_item() || (enable_annotations && i.kind.tool().is_some_and(|t| !matches!(t, EditorTool::Crop | EditorTool::CutOut))))
         .with_emoji_easter_egg()
 }
 
-impl Default for RegionOptions {
-    fn default() -> Self {
-        Self {
-            quick_capture: true,
-            detect_windows: true,
-            background_dim_strength: 20,
-            show_info: true,
-            show_magnifier: true,
-            use_square_magnifier: false,
-            magnifier_size: 150,
-            magnifier_pixel_count: 15,
-            show_center_crosshair: true,
-            show_screen_crosshair: false,
-            toolbar_items: Vec::new(),
-        }
+fn shape_item_id(shape: RegionShape) -> &'static str {
+    match shape {
+        RegionShape::Rectangle => RECTANGLE_REGION_ITEM_ID,
+        RegionShape::Ellipse => ELLIPSE_REGION_ITEM_ID,
+        RegionShape::Freehand => FREEHAND_REGION_ITEM_ID,
     }
 }
 
-/// `RegionCaptureOptions.MinimumSize`.
-const MINIMUM_SIZE: i32 = 5;
+fn item_shape(id: &str) -> Option<RegionShape> {
+    [RegionShape::Rectangle, RegionShape::Ellipse, RegionShape::Freehand].into_iter().find(|s| shape_item_id(*s).eq_ignore_ascii_case(id))
+}
 
 /// The outcome of a region capture.
 pub enum RegionResult {
-    /// The captured image and its rectangle in desktop coordinates.
-    Captured { image: RgbaImage, rect: PixelRect },
+    Captured {
+        /// The captured image; with several regions, or an ellipse or freehand region, pixels outside every region
+        /// are transparent.
+        image: RgbaImage,
+        /// The bounds of the captured regions in desktop pixels.
+        rect: PixelRect,
+        /// Each captured region's bounds in desktop pixels.
+        regions: Vec<PixelRect>,
+        /// The window that was selected or is under the selection.
+        window: Option<WindowInfo>,
+    },
     /// The color under the pointer, from [`pick_color`].
     Color(Rgba8),
     Cancelled,
@@ -109,13 +182,15 @@ enum ColorPick {
 
 type Completion = Box<dyn FnOnce(RegionResult, &mut App)>;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// `RegionInteraction`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Interaction {
     None,
-    /// Pressed, not moved far enough to start a rectangle: a release selects the hovered window.
-    PendingHover { press: (i32, i32) },
-    Creating { press: (i32, i32) },
-    Moving { last: (i32, i32) },
+    /// Pressed on a hovered window, not moved far enough to start drawing: a release selects the window.
+    PendingHover,
+    Creating,
+    Moving,
+    Resizing(ResizeNode),
 }
 
 struct Slot {
@@ -123,6 +198,8 @@ struct Slot {
     handle: AnyWindowHandle,
     layer: Option<Layer>,
     layer_dirty: bool,
+    /// The dim over ellipse and freehand regions: its key, image and bounds in image pixels.
+    dim: Option<(u64, Arc<RenderImage>, RectD)>,
     stale: Vec<Arc<RenderImage>>,
 }
 
@@ -130,16 +207,38 @@ struct Slot {
 pub struct RegionCapture {
     origin: (i32, i32),
     monitors: Vec<MonitorInfo>,
-    windows: Vec<sharex_capture::WindowInfo>,
+    windows: Vec<WindowInfo>,
     pub editor: Editor,
     options: RegionOptions,
     renderer: Renderer,
     tiles: Vec<ImageTile>,
     region_tool: bool,
-    selection: Option<PixelRect>,
-    hover: Option<PixelRect>,
+    region_shape: RegionShape,
+    /// The region being drawn or edited; an invalid one means none.
+    selection: CaptureRegion,
+    selected_window: Option<WindowInfo>,
+    /// Regions already added in multi region mode.
+    regions: Vec<CaptureRegion>,
+    hover: RectD,
+    hover_window: Option<WindowInfo>,
     interaction: Interaction,
-    cursor: Option<(f32, f32)>,
+    press_point: PointD,
+    last_pointer: PointD,
+    last_creation_point: PointD,
+    interaction_start: CaptureRegion,
+    /// Points of the freehand region being drawn, while the button is held.
+    freehand: Option<Vec<PointD>>,
+    freehand_straight: bool,
+    moving_during_creation: bool,
+    control_held_during_creation: bool,
+    suppress_right_release: bool,
+    annotation_right_pressed: bool,
+    magnifier_hidden_by_wheel: bool,
+    /// Keys are ignored for `RegionCaptureOptions.InputDelay` after opening, so the hotkey that started the capture
+    /// does not act on it.
+    keyboard_enabled: bool,
+    toolbar_hidden: bool,
+    cursor: Option<PointD>,
     /// The monitor the toolbar is on: the one under the pointer when capture started.
     toolbar_monitor: usize,
     slots: HashMap<WindowId, Slot>,
@@ -157,6 +256,11 @@ impl RegionCapture {
         (self.editor.document.width() as i32, self.editor.document.height() as i32)
     }
 
+    fn image_size_f(&self) -> (f64, f64) {
+        let (w, h) = self.image_size();
+        (w as f64, h as f64)
+    }
+
     /// The monitor's rectangle in image pixels.
     fn monitor_rect(&self, index: usize) -> PixelRect {
         self.monitors[index].bounds.offset(-self.origin.0, -self.origin.1)
@@ -166,61 +270,146 @@ impl RegionCapture {
         self.slots.get(&window.window_handle().window_id())
     }
 
-    /// Window logical point -> image pixel (floating).
-    fn to_image(&self, window: &Window, p: Point<Pixels>) -> Option<(f32, f32)> {
+    /// Window logical point -> image pixel, clamped to the image (`ClampPoint`).
+    fn to_image(&self, window: &Window, p: Point<Pixels>) -> Option<PointD> {
         let slot = self.slot(window)?;
         let m = self.monitor_rect(slot.monitor);
-        let s = window.scale_factor();
-        Some((m.x as f32 + f32::from(p.x) * s, m.y as f32 + f32::from(p.y) * s))
+        let s = window.scale_factor() as f64;
+        let (w, h) = self.image_size_f();
+        Some(((m.x as f64 + f32::from(p.x) as f64 * s).clamp(0.0, w), (m.y as f64 + f32::from(p.y) as f64 * s).clamp(0.0, h)))
     }
 
-    fn pixel(&self, p: (f32, f32)) -> (i32, i32) {
+    fn pixel(&self, p: PointD) -> (i32, i32) {
         let (w, h) = self.image_size();
         ((p.0.round() as i32).clamp(0, w - 1), (p.1.round() as i32).clamp(0, h - 1))
     }
 
-    /// `CreatePixelRectangle`: inclusive of both corner pixels.
-    fn pixel_rect(a: (i32, i32), b: (i32, i32)) -> PixelRect {
-        PixelRect { x: a.0.min(b.0), y: a.1.min(b.1), width: ((a.0 - b.0).abs() + 1) as u32, height: ((a.1 - b.1).abs() + 1) as u32 }
+    fn image_rect(&self) -> RectD {
+        let (w, h) = self.image_size_f();
+        RectD::new(0.0, 0.0, w, h)
     }
 
-    fn update_hover(&mut self, p: (i32, i32)) {
-        if !self.options.detect_windows || self.selection.is_some() {
-            self.hover = None;
+    fn is_multi_region_mode(&self) -> bool {
+        self.options.allow_multiple_regions && self.options.multi_region_mode
+    }
+
+    fn is_quick_capture(&self) -> bool {
+        self.options.quick_capture && !self.is_multi_region_mode()
+    }
+
+    fn has_valid_selection(&self) -> bool {
+        self.selection.is_valid_selection()
+    }
+
+    fn has_any_region(&self) -> bool {
+        self.has_valid_selection() || !self.regions.is_empty()
+    }
+
+    /// A freehand region can be moved but has no resize nodes.
+    fn can_resize_selection(&self) -> bool {
+        self.has_valid_selection() && self.selection.shape != RegionShape::Freehand
+    }
+
+    fn resize_nodes_visible(&self) -> bool {
+        self.region_tool && !self.is_quick_capture() && self.can_resize_selection() && self.interaction == Interaction::None
+    }
+
+    fn magnifier_shown(&self) -> bool {
+        self.options.show_magnifier && !self.magnifier_hidden_by_wheel
+    }
+
+    fn hover_shape(&self) -> RegionShape {
+        if self.region_shape == RegionShape::Ellipse {
+            RegionShape::Ellipse
+        } else {
+            RegionShape::Rectangle
+        }
+    }
+
+    /// The index of the topmost added region containing the point.
+    fn find_region_at(&self, p: PointD) -> Option<usize> {
+        self.regions.iter().rposition(|r| r.contains(p))
+    }
+
+    fn is_point_in_any_region(&self, p: PointD) -> bool {
+        (self.has_valid_selection() && self.selection.contains(p)) || self.find_region_at(p).is_some()
+    }
+
+    /// `SetSelection`: the region, clipped to the image.
+    fn set_selection(&mut self, region: CaptureRegion, window: Option<WindowInfo>) {
+        let bounds = region.bounds.intersect(&self.image_rect());
+        self.selection = region.with_bounds(bounds);
+        self.selected_window = window;
+    }
+
+    fn clear_selection(&mut self) {
+        self.interaction = Interaction::None;
+        self.reset_creation_modifiers();
+        self.selected_window = None;
+        self.freehand = None;
+        self.selection = CaptureRegion::default();
+        self.update_hover(self.last_pointer);
+    }
+
+    /// In multi region mode, keeps the current selection as an added region before another one starts.
+    fn add_selection_to_regions(&mut self) {
+        if self.is_multi_region_mode() && self.has_valid_selection() {
+            self.regions.push(self.selection.clone());
+        }
+    }
+
+    fn try_remove_region_at(&mut self, p: PointD) -> bool {
+        if self.has_valid_selection() && self.selection.contains(p) {
+            self.clear_selection();
+            return true;
+        }
+        if let Some(i) = self.find_region_at(p) {
+            self.regions.remove(i);
+            self.update_hover(self.last_pointer);
+            return true;
+        }
+        false
+    }
+
+    fn reset_creation_modifiers(&mut self) {
+        self.moving_during_creation = false;
+        self.control_held_during_creation = false;
+    }
+
+    /// `UpdateHoverRectangle`: the window under the pointer, or the monitor when there is none.
+    fn update_hover(&mut self, p: PointD) {
+        let blocked = if self.is_multi_region_mode() { self.is_point_in_any_region(p) } else { self.has_valid_selection() };
+        if !self.options.detect_windows || blocked || self.interaction != Interaction::None || self.region_shape == RegionShape::Freehand || !self.region_tool {
+            self.hover = RectD::default();
+            self.hover_window = None;
             return;
         }
-        let desktop = (p.0 + self.origin.0, p.1 + self.origin.1);
+        let desktop = (p.0.round() as i32 + self.origin.0, p.1.round() as i32 + self.origin.1);
         let screen = PixelRect { x: self.origin.0, y: self.origin.1, width: self.editor.document.width(), height: self.editor.document.height() };
-        self.hover = self
-            .windows
-            .iter()
-            .find(|w| w.bounds.contains(desktop.0, desktop.1))
-            .and_then(|w| w.bounds.intersect(&screen))
-            .map(|r| r.offset(-self.origin.0, -self.origin.1))
-            .or_else(|| {
+        let window = self.windows.iter().find(|w| w.bounds.contains(desktop.0, desktop.1)).cloned();
+        let rect = match &window {
+            Some(w) => w.bounds.intersect(&screen).map(|r| r.offset(-self.origin.0, -self.origin.1)),
+            None => {
                 // Over the desktop: the monitor itself.
-                let m = self.monitors.iter().position(|m| m.bounds.contains(desktop.0, desktop.1))?;
-                Some(self.monitor_rect(m))
-            });
-    }
-
-    /// The rectangle the overlay highlights: the selection, else the hovered window.
-    fn active_rect(&self) -> Option<PixelRect> {
-        self.selection.or(if self.interaction == Interaction::None || matches!(self.interaction, Interaction::PendingHover { .. }) {
-            self.hover
-        } else {
-            None
-        })
+                self.monitors.iter().position(|m| m.bounds.contains(desktop.0, desktop.1)).map(|m| self.monitor_rect(m))
+            }
+        };
+        match rect {
+            Some(r) => {
+                self.hover = RectD::from_pixel(r);
+                self.hover_window = window;
+            }
+            None => {
+                self.hover = RectD::default();
+                self.hover_window = None;
+            }
+        }
     }
 
     fn invalidate_layers(&mut self) {
         for slot in self.slots.values_mut() {
             slot.layer_dirty = true;
         }
-    }
-
-    fn notify_all(&mut self, cx: &mut Context<Self>) {
-        cx.notify();
     }
 
     fn finish(&mut self, result: RegionResult, cx: &mut Context<Self>) {
@@ -235,27 +424,611 @@ impl RegionCapture {
         }
     }
 
-    fn complete(&mut self, rect: PixelRect, cx: &mut Context<Self>) {
-        let editor = &self.editor;
-        let image = if editor.document.annotations.is_empty() {
-            (*editor.document.image).clone()
-        } else {
-            self.renderer.flatten(&editor.document, &|a| editor.step_radius(a))
-        };
-        let (w, h) = self.image_size();
-        let r = rect.intersect(&PixelRect { x: 0, y: 0, width: w as u32, height: h as u32 });
-        match r {
-            Some(r) => {
-                let cropped = image::imageops::crop_imm(&image, r.x as u32, r.y as u32, r.width, r.height).to_image();
-                self.finish(RegionResult::Captured { image: cropped, rect: r.offset(self.origin.0, self.origin.1) }, cx);
-            }
-            None => self.finish(RegionResult::Cancelled, cx),
-        }
-    }
-
     fn cancel(&mut self, cx: &mut Context<Self>) {
         self.finish(RegionResult::Cancelled, cx);
     }
+
+    /// `Complete`: captures the bounds of the regions. With more than one region, or an ellipse or freehand region,
+    /// pixels outside every region are transparent, matching the classic region capture.
+    fn complete(&mut self, regions: Vec<CaptureRegion>, include_window_info: bool, cx: &mut Context<Self>) {
+        if self.completion.is_none() {
+            return;
+        }
+        let size = self.image_size();
+        let shapes: Vec<CaptureRegion> = regions.into_iter().filter(|r| r.bounds.is_valid()).collect();
+        let rects: Vec<PixelRect> = shapes.iter().map(|r| r.bounds.to_pixels(size)).collect();
+        let Some(bounds) = rects.iter().copied().reduce(|a, b| a.union(&b)) else { return };
+
+        let editor = &self.editor;
+        let full = if editor.document.annotations.is_empty() { (*editor.document.image).clone() } else { self.renderer.flatten(&editor.document, &|a| editor.step_radius(a)) };
+        let mut image = image::imageops::crop_imm(&full, bounds.x as u32, bounds.y as u32, bounds.width, bounds.height).to_image();
+        let origin = (bounds.x as f64, bounds.y as f64);
+        if shapes.iter().any(|s| !s.is_rectangle()) {
+            image = paint::apply_region_mask(&image, &shapes, origin);
+        } else if rects.len() > 1 {
+            let pixel_shapes: Vec<CaptureRegion> = rects.iter().map(|r| CaptureRegion::rectangle(RectD::from_pixel(*r))).collect();
+            image = paint::apply_region_mask(&image, &pixel_shapes, origin);
+        }
+
+        let screen = bounds.offset(self.origin.0, self.origin.1);
+        let window = if include_window_info { self.find_window_info(screen) } else { None };
+        let regions = rects.iter().map(|r| r.offset(self.origin.0, self.origin.1)).collect();
+        self.finish(RegionResult::Captured { image, rect: screen, regions, window }, cx);
+    }
+
+    /// `FindTopLevelWindowInfo`: the selected window, else the window under the pointer (the clicked one), else the
+    /// one under the selection's center.
+    fn find_window_info(&self, screen: PixelRect) -> Option<WindowInfo> {
+        if let Some(w) = &self.selected_window {
+            return Some(w.clone());
+        }
+        let mut p = (self.last_pointer.0 as i32 + self.origin.0, self.last_pointer.1 as i32 + self.origin.1);
+        if !screen.contains(p.0, p.1) {
+            p = (screen.x + screen.width as i32 / 2, screen.y + screen.height as i32 / 2);
+        }
+        self.windows.iter().find(|w| w.bounds.contains(p.0, p.1)).cloned()
+    }
+
+    fn selected_regions(&self) -> Vec<CaptureRegion> {
+        let mut regions = self.regions.clone();
+        if self.has_valid_selection() {
+            regions.push(self.selection.clone());
+        }
+        regions
+    }
+
+    /// `TryCompleteSelection`: the selection and added regions, or the hovered window when nothing is selected.
+    fn try_complete_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.has_any_region() && self.region_tool && self.hover.is_valid() {
+            let region = CaptureRegion::new(self.hover_shape(), self.hover);
+            let window = self.hover_window.clone();
+            self.set_selection(region, window);
+        }
+        if !self.has_any_region() {
+            return false;
+        }
+        self.complete(self.selected_regions(), true, cx);
+        true
+    }
+
+    fn complete_fullscreen(&mut self, cx: &mut Context<Self>) {
+        let r = self.image_rect();
+        self.complete(vec![CaptureRegion::rectangle(r)], false, cx);
+    }
+
+    fn complete_active_monitor(&mut self, cx: &mut Context<Self>) {
+        let desktop = (self.last_pointer.0.round() as i32 + self.origin.0, self.last_pointer.1.round() as i32 + self.origin.1);
+        let Some(i) = self.monitors.iter().position(|m| m.bounds.contains(desktop.0, desktop.1)) else { return };
+        let r = RectD::from_pixel(self.monitor_rect(i)).intersect(&self.image_rect());
+        self.complete(vec![CaptureRegion::rectangle(r)], false, cx);
+    }
+
+    fn complete_last_region(&mut self, cx: &mut Context<Self>) {
+        let screen = PixelRect { x: self.origin.0, y: self.origin.1, width: self.editor.document.width(), height: self.editor.document.height() };
+        let regions: Vec<CaptureRegion> = self
+            .options
+            .last_regions
+            .iter()
+            .filter_map(|r| r.intersect(&screen))
+            .map(|r| CaptureRegion::rectangle(RectD::from_pixel(r.offset(-self.origin.0, -self.origin.1))))
+            .collect();
+        if !regions.is_empty() {
+            self.complete(regions, false, cx);
+        }
+    }
+
+    /// `RunCaptureAction`.
+    fn run_action(&mut self, action: RegionAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            RegionAction::None => {}
+            RegionAction::CancelCapture => self.cancel(cx),
+            RegionAction::RemoveShapeCancelCapture => {
+                if !self.try_remove_region_at(self.last_pointer) {
+                    self.cancel(cx);
+                }
+            }
+            RegionAction::RemoveShape => {
+                self.try_remove_region_at(self.last_pointer);
+            }
+            RegionAction::SwapToolType => {
+                if self.region_tool {
+                    self.activate_annotation_tool(window, cx);
+                } else {
+                    self.activate_region_tool(None, window, cx);
+                }
+            }
+            RegionAction::CaptureFullscreen => self.complete_fullscreen(cx),
+            RegionAction::CaptureActiveMonitor => self.complete_active_monitor(cx),
+            RegionAction::CaptureLastRegion => self.complete_last_region(cx),
+            RegionAction::CaptureSelection => {
+                self.try_complete_selection(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// `RunAnnotationCaptureAction`: the remove shape actions remove the annotation under the pointer.
+    fn run_annotation_action(&mut self, action: RegionAction, p: PointD, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            RegionAction::RemoveShapeCancelCapture => {
+                if !self.delete_annotation_at(p, window, cx) {
+                    self.cancel(cx);
+                }
+            }
+            RegionAction::RemoveShape => {
+                self.delete_annotation_at(p, window, cx);
+            }
+            other => self.run_action(other, window, cx),
+        }
+    }
+
+    fn delete_annotation_at(&mut self, p: PointD, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.editor.hit_test(sharex_annotate::Point::new(p.0 as f32, p.1 as f32), None) else { return false };
+        self.editor.select(Some(id));
+        let c = self.editor.delete_selected();
+        self.apply(c, window, cx);
+        true
+    }
+
+    /// `ActivateRegionTool`: switches to the region tool, selecting `shape` or else the last used shape.
+    fn activate_region_tool(&mut self, shape: Option<RegionShape>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(s) = shape {
+            if s != self.region_shape && matches!(self.interaction, Interaction::Creating | Interaction::PendingHover) {
+                self.clear_selection();
+            }
+            self.region_shape = s;
+        }
+        self.region_tool = true;
+        self.popup = None;
+        let c = self.editor.cancel_interaction() | self.editor.select(None);
+        self.apply(c, window, cx);
+        self.update_hover(self.last_pointer);
+        cx.notify();
+    }
+
+    /// `ActivateAnnotationTool`.
+    fn activate_annotation_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.options.enable_annotations {
+            return;
+        }
+        self.region_tool = false;
+        self.interaction = Interaction::None;
+        self.hover = RectD::default();
+        self.hover_window = None;
+        self.apply(Changes::SELECTION, window, cx);
+    }
+
+    // ----- input -----
+
+    fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if self.popup.take().is_some() {
+            cx.notify();
+        }
+        let Some(p) = self.to_image(window, e.position) else { return };
+        self.last_pointer = p;
+
+        if let Some(pick) = self.color_pick {
+            match e.button {
+                MouseButton::Left => {
+                    let color = self.pixel_color(self.pixel(p));
+                    self.end_color_pick(pick, Some(color), window, cx);
+                }
+                _ => self.end_color_pick(pick, None, window, cx),
+            }
+            return;
+        }
+
+        if !self.region_tool {
+            self.on_annotation_mouse_down(e, p, window, cx);
+            return;
+        }
+
+        // `TryCancelRegionCreation`: a right press while drawing cancels the region, and its release does nothing.
+        if e.button == MouseButton::Right && matches!(self.interaction, Interaction::Creating | Interaction::PendingHover) {
+            self.suppress_right_release = true;
+            self.clear_selection();
+            cx.notify();
+            return;
+        }
+
+        match e.button {
+            MouseButton::Left => {}
+            MouseButton::Middle => return self.run_action(self.options.action_middle_click, window, cx),
+            MouseButton::Navigate(NavigationDirection::Back) => return self.run_action(self.options.action_x1_click, window, cx),
+            MouseButton::Navigate(NavigationDirection::Forward) => return self.run_action(self.options.action_x2_click, window, cx),
+            MouseButton::Right => return,
+        }
+
+        if e.click_count >= 2 && self.is_point_in_any_region(p) {
+            self.complete(self.selected_regions(), true, cx);
+            return;
+        }
+
+        self.press_point = p;
+        self.interaction_start = self.selection.clone();
+        let node = self.resize_node_at(window, e.position);
+
+        if let Some(node) = node {
+            self.interaction = Interaction::Resizing(node);
+            self.resize_selection(p);
+        } else if self.has_valid_selection() && self.selection.contains(p) {
+            self.interaction = Interaction::Moving;
+        } else if let Some(i) = self.find_region_at(p) {
+            // Multi region mode: pressing an added region makes it the one being edited.
+            let region = self.regions.remove(i);
+            self.add_selection_to_regions();
+            self.set_selection(region, None);
+            self.interaction_start = self.selection.clone();
+            self.interaction = Interaction::Moving;
+        } else if self.hover.is_valid() {
+            self.add_selection_to_regions();
+            let region = CaptureRegion::new(self.hover_shape(), self.hover);
+            let w = self.hover_window.clone();
+            self.set_selection(region, w);
+            self.interaction_start = self.selection.clone();
+            self.interaction = Interaction::PendingHover;
+        } else {
+            self.add_selection_to_regions();
+            if self.region_shape == RegionShape::Freehand {
+                self.freehand = Some(vec![p]);
+                self.freehand_straight = false;
+                self.set_selection(CaptureRegion::freehand(vec![p]), None);
+            } else {
+                self.set_selection(CaptureRegion::new(self.region_shape, RectD::default()), None);
+            }
+            self.interaction = Interaction::Creating;
+        }
+
+        if matches!(self.interaction, Interaction::Creating | Interaction::PendingHover) {
+            self.last_creation_point = p;
+            self.moving_during_creation = false;
+            self.control_held_during_creation = e.modifiers.control;
+        }
+        cx.notify();
+    }
+
+    fn on_annotation_mouse_down(&mut self, e: &MouseDownEvent, p: PointD, window: &mut Window, cx: &mut Context<Self>) {
+        let ip = sharex_annotate::Point::new(p.0 as f32, p.1 as f32);
+        match e.button {
+            MouseButton::Left => {
+                if self.editor.press(ip, modifiers(&e.modifiers)) == PressResult::None {
+                    self.apply(Changes::SELECTION, window, cx);
+                }
+                self.invalidate_layers();
+                cx.notify();
+            }
+            MouseButton::Right => {
+                // Right click while drawing cancels the shape; otherwise its release runs the right click action.
+                if self.editor.is_interacting() {
+                    let c = self.editor.cancel_interaction();
+                    self.apply(c, window, cx);
+                } else {
+                    self.annotation_right_pressed = true;
+                }
+            }
+            MouseButton::Middle => self.run_annotation_action(self.options.action_middle_click, p, window, cx),
+            MouseButton::Navigate(NavigationDirection::Back) => self.run_annotation_action(self.options.action_x1_click, p, window, cx),
+            MouseButton::Navigate(NavigationDirection::Forward) => self.run_annotation_action(self.options.action_x2_click, p, window, cx),
+        }
+    }
+
+    /// The resize node under a window point, when the nodes are shown.
+    fn resize_node_at(&self, window: &Window, position: Point<Pixels>) -> Option<ResizeNode> {
+        if !self.resize_nodes_visible() {
+            return None;
+        }
+        let slot = self.slot(window)?;
+        let m = self.monitor_rect(slot.monitor);
+        let map = Mapping { origin: (m.x as f64, m.y as f64), scale: window.scale_factor() };
+        ResizeNode::ALL.into_iter().find(|n| {
+            let c = map.point(n.position(&self.selection.bounds));
+            (f32::from(position.x - c.x)).abs() <= 7.5 && (f32::from(position.y - c.y)).abs() <= 7.5
+        })
+    }
+
+    fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.to_image(window, e.position) else { return };
+        self.cursor = Some(p);
+        self.last_pointer = p;
+
+        if !self.region_tool || self.color_pick.is_some() {
+            if !self.region_tool && e.pressed_button == Some(MouseButton::Left) && self.color_pick.is_none() {
+                let changes = self.editor.drag(sharex_annotate::Point::new(p.0 as f32, p.1 as f32), modifiers(&e.modifiers));
+                self.apply(changes, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+
+        match self.interaction {
+            Interaction::None => self.update_hover(p),
+            Interaction::PendingHover => {
+                let (dx, dy) = (p.0 - self.press_point.0, p.1 - self.press_point.1);
+                if (dx * dx + dy * dy).sqrt() >= selection::PENDING_HOVER_DISTANCE {
+                    self.interaction = Interaction::Creating;
+                    self.selected_window = None;
+                    self.selection = CaptureRegion::new(self.hover_shape(), RectD::default());
+                    self.update_selection_during_creation(p, &e.modifiers);
+                }
+            }
+            Interaction::Creating if self.freehand.is_some() => self.add_freehand_point(p, e.modifiers.shift),
+            Interaction::Creating => self.update_selection_during_creation(p, &e.modifiers),
+            Interaction::Moving => {
+                let start = self.interaction_start.clone();
+                self.move_selection(p.0 - self.press_point.0, p.1 - self.press_point.1, &start);
+            }
+            Interaction::Resizing(_) => self.resize_selection(p),
+        }
+        cx.notify();
+    }
+
+    fn on_modifiers_changed(&mut self, e: &ModifiersChangedEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if !e.modifiers.control && matches!(self.interaction, Interaction::Creating | Interaction::PendingHover) {
+            self.reset_creation_modifiers();
+        }
+        // Shift pressed or released while drawing squares the region at once, without waiting for the mouse.
+        if self.region_tool && self.interaction == Interaction::Creating && self.freehand.is_none() {
+            let p = self.last_creation_point;
+            self.update_selection_during_creation(p, &e.modifiers);
+            cx.notify();
+        }
+    }
+
+    /// `MoveSelection`: moves `source` by the offset, staying on the image.
+    fn move_selection(&mut self, dx: f64, dy: f64, source: &CaptureRegion) {
+        let (w, h) = self.image_size_f();
+        let r = source.bounds;
+        let x = (r.x + dx).clamp(0.0, (w - r.width).max(0.0));
+        let y = (r.y + dy).clamp(0.0, (h - r.height).max(0.0));
+        self.set_selection(source.offset(x - r.x, y - r.y), None);
+    }
+
+    /// `AddFreehandPoint`: while Shift is held the region draws one straight edge from its last point to the pointer.
+    fn add_freehand_point(&mut self, p: PointD, straight: bool) {
+        let Some(points) = self.freehand.as_mut() else { return };
+        if points.last() == Some(&p) {
+            return;
+        }
+        if straight && self.freehand_straight {
+            *points.last_mut().unwrap() = p;
+        } else {
+            points.push(p);
+        }
+        self.freehand_straight = straight;
+        let region = CaptureRegion::freehand(points.clone());
+        self.set_selection(region, None);
+    }
+
+    /// `UpdateSelectionDuringCreation`: Ctrl moves the region being drawn, Shift makes it a square.
+    fn update_selection_during_creation(&mut self, p: PointD, m: &gpui::Modifiers) {
+        if self.freehand.is_some() {
+            return;
+        }
+        let control = m.control;
+        if !control {
+            self.moving_during_creation = false;
+        } else if self.selection.bounds.is_valid() && (self.moving_during_creation || !self.control_held_during_creation) {
+            let before = self.selection.bounds;
+            let current = self.selection.clone();
+            self.move_selection(p.0 - self.last_creation_point.0, p.1 - self.last_creation_point.1, &current);
+            let after = self.selection.bounds;
+            let (w, h) = self.image_size_f();
+            self.press_point = ((self.press_point.0 + after.x - before.x).clamp(0.0, w), (self.press_point.1 + after.y - before.y).clamp(0.0, h));
+            self.moving_during_creation = true;
+            self.last_creation_point = p;
+            self.control_held_during_creation = true;
+            return;
+        }
+        let rect = selection::selection_rect(self.press_point, p, self.image_size_f(), m.shift);
+        let region = self.selection.with_bounds(rect);
+        self.set_selection(region, None);
+        self.last_creation_point = p;
+        self.control_held_during_creation = control;
+    }
+
+    fn resize_selection(&mut self, p: PointD) {
+        let Interaction::Resizing(node) = self.interaction else { return };
+        let start = self.interaction_start.bounds;
+        let at = node.position(&start);
+        let resized = node.resize(&start, (p.0 - at.0, p.1 - at.1));
+        let region = self.selection.with_bounds(resized);
+        self.set_selection(region, None);
+    }
+
+    fn on_mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.to_image(window, e.position) else { return };
+        self.last_pointer = p;
+        if self.color_pick.is_some() {
+            return;
+        }
+
+        if !self.region_tool {
+            match e.button {
+                MouseButton::Left => {
+                    let changes = self.editor.release(sharex_annotate::Point::new(p.0 as f32, p.1 as f32), modifiers(&e.modifiers));
+                    self.apply(changes | Changes::SELECTION, window, cx);
+                }
+                MouseButton::Right if self.annotation_right_pressed => {
+                    self.annotation_right_pressed = false;
+                    self.run_annotation_action(self.options.action_right_click, p, window, cx);
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // `TryHandleRightButtonRelease`.
+        if e.button == MouseButton::Right {
+            if self.suppress_right_release {
+                self.suppress_right_release = false;
+            } else {
+                self.run_action(self.options.action_right_click, window, cx);
+            }
+            return;
+        }
+        if e.button != MouseButton::Left || self.interaction == Interaction::None {
+            return;
+        }
+
+        self.interaction = Interaction::None;
+        self.reset_creation_modifiers();
+        if let Some(points) = self.freehand.take() {
+            let region = CaptureRegion::freehand(points);
+            self.set_selection(region, None);
+        }
+        if !self.has_valid_selection() {
+            if self.hover.is_valid() {
+                let region = CaptureRegion::new(self.hover_shape(), self.hover);
+                let w = self.hover_window.clone();
+                self.set_selection(region, w);
+            } else {
+                self.clear_selection();
+            }
+        }
+        if self.has_valid_selection() && self.is_quick_capture() {
+            self.complete(vec![self.selection.clone()], true, cx);
+            return;
+        }
+        self.update_hover(p);
+        cx.notify();
+    }
+
+    fn on_scroll(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.region_tool || !self.options.show_magnifier {
+            return;
+        }
+        let dy = match e.delta {
+            ScrollDelta::Pixels(p) => f32::from(p.y),
+            ScrollDelta::Lines(l) => l.y,
+        };
+        if dy == 0.0 {
+            return;
+        }
+        let up = dy > 0.0;
+        if self.magnifier_hidden_by_wheel {
+            // A magnifier scrolled away comes back on scroll up, at the zoom and size it had.
+            if up {
+                self.magnifier_hidden_by_wheel = false;
+                cx.notify();
+            }
+            return;
+        }
+        let mut action = self.options.magnifier_scroll_action;
+        if e.modifiers.control {
+            action = if action == MagnifierScrollAction::Zoom { MagnifierScrollAction::Resize } else { MagnifierScrollAction::Zoom };
+        }
+        let scale = window.scale_factor();
+        match action {
+            MagnifierScrollAction::Resize => match selection::resize_magnifier(self.options.magnifier_size, selection::normalize_magnifier_pixel_count(self.options.magnifier_pixel_count as i32, self.options.magnifier_size, scale), up) {
+                MagnifierChange::Set { size, pixel_count } => {
+                    self.options.magnifier_size = size;
+                    self.options.magnifier_pixel_count = pixel_count;
+                }
+                MagnifierChange::Hide => self.magnifier_hidden_by_wheel = true,
+                MagnifierChange::Unchanged => {}
+            },
+            MagnifierScrollAction::Zoom => {
+                self.options.magnifier_pixel_count = selection::zoom_magnifier(self.options.magnifier_size, self.options.magnifier_pixel_count, up, scale);
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        if let Some(pick) = self.color_pick {
+            if k.key == "escape" {
+                self.end_color_pick(pick, None, window, cx);
+            } else if k.key == "enter" {
+                if let Some(c) = self.cursor {
+                    let color = self.pixel_color(self.pixel(c));
+                    self.end_color_pick(pick, Some(color), window, cx);
+                }
+            }
+            return;
+        }
+        // Escape is handled on key up in ShareX, so the input delay does not hold it back.
+        if self.completion.is_none() || (!self.keyboard_enabled && k.key != "escape") {
+            return;
+        }
+        if toolbar::is_typing_color(self, window, cx) && k.key != "escape" {
+            return;
+        }
+        let ctrl = k.modifiers.control || k.modifiers.platform;
+        let key = k.key.as_str();
+
+        if key == "escape" {
+            if self.popup.take().is_some() {
+                cx.notify();
+                return;
+            }
+            if !self.region_tool {
+                let (handled, c) = self.editor.escape();
+                self.apply(c, window, cx);
+                if handled {
+                    return;
+                }
+            }
+            self.cancel(cx);
+            return;
+        }
+        if ctrl && key == "h" {
+            self.toolbar_hidden = !self.toolbar_hidden;
+            cx.notify();
+            return;
+        }
+        if ctrl && !self.region_tool {
+            let c = match key {
+                "z" => self.editor.undo(),
+                "y" => self.editor.redo(),
+                _ => Changes::NONE,
+            };
+            self.apply(c, window, cx);
+            return;
+        }
+        if key == "enter" && self.popup.is_none() {
+            self.try_complete_selection(cx);
+            return;
+        }
+        if self.region_tool {
+            match key {
+                "space" => return self.complete_fullscreen(cx),
+                "`" => return self.complete_active_monitor(cx),
+                "left" | "right" | "up" | "down" => {
+                    let d = if k.modifiers.shift { selection::MOVE_SPEED_MAXIMUM } else { selection::MOVE_SPEED_MINIMUM };
+                    let (dx, dy) = match key {
+                        "left" => (-d, 0),
+                        "right" => (d, 0),
+                        "up" => (0, -d),
+                        _ => (0, d),
+                    };
+                    if let Some((x, y)) = sharex_capture::cursor_position() {
+                        sharex_capture::set_cursor_position(x + dx, y + dy);
+                    }
+                    return;
+                }
+                "delete" if self.has_any_region() => {
+                    if self.has_valid_selection() {
+                        self.clear_selection();
+                    } else {
+                        self.regions.pop();
+                        self.update_hover(self.last_pointer);
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        } else if key == "delete" {
+            let c = self.editor.delete_selected();
+            self.apply(c, window, cx);
+            return;
+        }
+        self.try_toolbar_hotkey(k, window, cx);
+    }
+
+    // ----- color picking -----
 
     /// The screenshot's color at an image pixel.
     fn pixel_color(&self, (x, y): (i32, i32)) -> Rgba8 {
@@ -282,269 +1055,19 @@ impl RegionCapture {
         cx.notify();
     }
 
-    /// The pointer label: `X: 10 Y: 20`, or the color under the pointer while picking a color.
-    fn pointer_info_text(&self, (x, y): (i32, i32)) -> String {
+    /// `GetPointerInfoText`: the pointer position, the custom info text, or the color under the pointer while
+    /// picking a color.
+    fn pointer_info_text(&self, p: PointD) -> String {
+        let (x, y) = self.pixel(p);
         let (sx, sy) = (x + self.origin.0, y + self.origin.1);
-        if self.color_pick.is_some() {
+        if self.options.use_custom_info_text || self.color_pick.is_some() {
             let c = self.pixel_color((x, y));
-            format!("RGB: {}, {}, {}\nHex: {:02X}{:02X}{:02X}\nX: {sx} Y: {sy}", c.r, c.g, c.b, c.r, c.g, c.b)
-        } else {
-            format!("X: {sx} Y: {sy}")
+            if !self.options.custom_info_text.is_empty() && self.color_pick.is_none() {
+                return sharex_imaging::color::pixel_info(&self.options.custom_info_text, [c.r, c.g, c.b], sx, sy);
+            }
+            return format!("RGB: {}, {}, {}\nHex: {:02X}{:02X}{:02X}\nX: {sx} Y: {sy}", c.r, c.g, c.b, c.r, c.g, c.b);
         }
-    }
-
-    // ----- input -----
-
-    fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
-        if self.popup.take().is_some() {
-            cx.notify();
-        }
-        let Some(fp) = self.to_image(window, e.position) else { return };
-        let p = self.pixel(fp);
-
-        if let Some(pick) = self.color_pick {
-            match e.button {
-                MouseButton::Left => {
-                    let color = self.pixel_color(p);
-                    self.end_color_pick(pick, Some(color), window, cx);
-                }
-                _ => self.end_color_pick(pick, None, window, cx),
-            }
-            return;
-        }
-
-        if !self.region_tool {
-            match e.button {
-                MouseButton::Left => {
-                    let ip = sharex_annotate::Point::new(fp.0, fp.1);
-                    if self.editor.press(ip, modifiers(&e.modifiers)) == PressResult::None {
-                        self.apply(Changes::SELECTION, window, cx);
-                    }
-                    self.invalidate_layers();
-                    cx.notify();
-                }
-                MouseButton::Right => {
-                    // Right click cancels drawing, removes the shape under the pointer, or cancels the capture
-                    // (`RemoveShapeCancelCapture`).
-                    if self.editor.is_interacting() {
-                        let c = self.editor.cancel_interaction();
-                        self.apply(c, window, cx);
-                    } else if let Some(id) = self.editor.hit_test(sharex_annotate::Point::new(fp.0, fp.1), None) {
-                        self.editor.select(Some(id));
-                        let c = self.editor.delete_selected();
-                        self.apply(c, window, cx);
-                    } else {
-                        self.cancel(cx);
-                    }
-                }
-                _ => {}
-            }
-            return;
-        }
-
-        match e.button {
-            MouseButton::Left => {
-                if e.click_count >= 2 {
-                    if let Some(s) = self.selection {
-                        if s.contains(p.0, p.1) {
-                            self.complete(s, cx);
-                            return;
-                        }
-                    }
-                }
-                self.interaction = match self.selection {
-                    Some(s) if s.contains(p.0, p.1) => Interaction::Moving { last: p },
-                    _ => Interaction::PendingHover { press: p },
-                };
-                cx.notify();
-            }
-            MouseButton::Right => {
-                if matches!(self.interaction, Interaction::Creating { .. } | Interaction::PendingHover { .. }) {
-                    self.interaction = Interaction::None;
-                    self.selection = None;
-                } else if self.selection.is_some() {
-                    self.selection = None;
-                } else {
-                    self.cancel(cx);
-                }
-                cx.notify();
-            }
-            MouseButton::Middle => {
-                // `SwapToolType`.
-                self.region_tool = false;
-                cx.notify();
-            }
-            _ => {}
-        }
-    }
-
-    fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(fp) = self.to_image(window, e.position) else { return };
-        self.cursor = Some(fp);
-        let p = self.pixel(fp);
-
-        if !self.region_tool {
-            if e.pressed_button == Some(MouseButton::Left) {
-                let changes = self.editor.drag(sharex_annotate::Point::new(fp.0, fp.1), modifiers(&e.modifiers));
-                self.apply(changes, window, cx);
-            }
-            cx.notify();
-            return;
-        }
-
-        match self.interaction {
-            Interaction::PendingHover { press } if e.pressed_button == Some(MouseButton::Left) => {
-                if (p.0 - press.0).abs() >= 1 || (p.1 - press.1).abs() >= 1 {
-                    self.interaction = Interaction::Creating { press };
-                    self.selection = Some(Self::constrain(press, p, e.modifiers.shift, self.image_size()));
-                    self.hover = None;
-                }
-            }
-            Interaction::Creating { press } => {
-                self.selection = Some(Self::constrain(press, p, e.modifiers.shift, self.image_size()));
-            }
-            Interaction::Moving { last } => {
-                if let Some(s) = self.selection {
-                    let (w, h) = self.image_size();
-                    let nx = (s.x + p.0 - last.0).clamp(0, w - s.width as i32);
-                    let ny = (s.y + p.1 - last.1).clamp(0, h - s.height as i32);
-                    self.selection = Some(PixelRect { x: nx, y: ny, ..s });
-                }
-                self.interaction = Interaction::Moving { last: p };
-            }
-            _ => self.update_hover(p),
-        }
-        cx.notify();
-    }
-
-    /// `CreateSelectionRectangle` with Shift: a square that stays on the screen.
-    fn constrain(first: (i32, i32), second: (i32, i32), square: bool, (w, h): (i32, i32)) -> PixelRect {
-        if !square {
-            return Self::pixel_rect(first, second);
-        }
-        let dx = second.0 - first.0;
-        let dy = second.1 - first.1;
-        let mut side = dx.abs().max(dy.abs());
-        let available_w = if dx < 0 { first.0 } else { w - 1 - first.0 };
-        let available_h = if dy < 0 { first.1 } else { h - 1 - first.1 };
-        side = side.min(available_w.min(available_h)).max(0);
-        let second = (first.0 + if dx < 0 { -side } else { side }, first.1 + if dy < 0 { -side } else { side });
-        Self::pixel_rect(first, second)
-    }
-
-    fn on_mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if e.button != MouseButton::Left {
-            return;
-        }
-        if !self.region_tool {
-            if let Some(fp) = self.to_image(window, e.position) {
-                let changes = self.editor.release(sharex_annotate::Point::new(fp.0, fp.1), modifiers(&e.modifiers));
-                self.apply(changes | Changes::SELECTION, window, cx);
-            }
-            return;
-        }
-        let interaction = std::mem::replace(&mut self.interaction, Interaction::None);
-        match interaction {
-            Interaction::PendingHover { .. } => {
-                self.selection = self.hover;
-            }
-            Interaction::Creating { .. } => {
-                if let Some(s) = self.selection {
-                    if (s.width as i32) < MINIMUM_SIZE || (s.height as i32) < MINIMUM_SIZE {
-                        self.selection = None;
-                    }
-                }
-            }
-            _ => {}
-        }
-        if let (Some(s), true) = (self.selection, self.options.quick_capture) {
-            if !matches!(interaction, Interaction::Moving { .. }) {
-                self.complete(s, cx);
-                return;
-            }
-        }
-        cx.notify();
-    }
-
-    fn on_scroll(&mut self, e: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        // The wheel resizes the magnifier (`MagnifierScrollAction.Resize`); with Ctrl it changes the pixel count.
-        let dy = match e.delta {
-            ScrollDelta::Pixels(p) => f32::from(p.y),
-            ScrollDelta::Lines(l) => l.y,
-        };
-        if dy == 0.0 {
-            return;
-        }
-        let up = dy > 0.0;
-        if e.modifiers.control {
-            let count = self.options.magnifier_pixel_count as i32 + if up { 2 } else { -2 };
-            self.options.magnifier_pixel_count = count.clamp(3, 35) as u32;
-        } else {
-            let size = self.options.magnifier_size as i32 + if up { 15 } else { -15 };
-            self.options.magnifier_size = size.clamp(50, 500) as u32;
-        }
-        cx.notify();
-    }
-
-    fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let k = &e.keystroke;
-        if let Some(pick) = self.color_pick {
-            if k.key == "escape" {
-                self.end_color_pick(pick, None, window, cx);
-            } else if k.key == "enter" {
-                if let Some(c) = self.cursor {
-                    let color = self.pixel_color(self.pixel(c));
-                    self.end_color_pick(pick, Some(color), window, cx);
-                }
-            }
-            return;
-        }
-        if toolbar::is_typing_color(self, window, cx) && k.key != "escape" {
-            return;
-        }
-        let ctrl = k.modifiers.control || k.modifiers.platform;
-        match (ctrl, k.key.as_str()) {
-            (false, "escape") => {
-                if self.popup.take().is_some() {
-                    cx.notify();
-                } else if !self.region_tool && self.editor.is_interacting() {
-                    let c = self.editor.cancel_interaction();
-                    self.apply(c, window, cx);
-                } else {
-                    self.cancel(cx);
-                }
-            }
-            (false, "enter") => {
-                if let Some(s) = self.selection {
-                    self.complete(s, cx);
-                } else if let Some(i) = self.cursor_monitor() {
-                    let r = self.monitor_rect(i);
-                    self.complete(r, cx);
-                }
-            }
-            (true, "z") => {
-                let c = self.editor.undo();
-                self.apply(c, window, cx);
-            }
-            (true, "y") => {
-                let c = self.editor.redo();
-                self.apply(c, window, cx);
-            }
-            (false, "delete") => {
-                let c = self.editor.delete_selected();
-                self.apply(c, window, cx);
-            }
-            _ => {
-                self.try_toolbar_hotkey(k, window, cx);
-            }
-        }
-    }
-
-    fn cursor_monitor(&self) -> Option<usize> {
-        let (x, y) = self.cursor?;
-        let desktop = (x as i32 + self.origin.0, y as i32 + self.origin.1);
-        self.monitors.iter().position(|m| m.bounds.contains(desktop.0, desktop.1))
+        format!("X: {sx} Y: {sy}")
     }
 
     // ----- rendering -----
@@ -556,7 +1079,6 @@ impl RegionCapture {
             return;
         }
         let monitor = self.monitor_rect(slot.monitor);
-        let mut stale = Vec::new();
         let mut new_layer = None;
         if !self.editor.document.annotations.is_empty() {
             let editor = &self.editor;
@@ -587,33 +1109,114 @@ impl RegionCapture {
                     let s = window.scale_factor();
                     new_layer = Some(Layer {
                         image: surface::pixmap_image(&pixmap),
-                        bounds: Bounds::new(
-                            point(px((r.x - monitor.x) as f32 / s), px((r.y - monitor.y) as f32 / s)),
-                            size(px(r.width as f32 / s), px(r.height as f32 / s)),
-                        ),
+                        bounds: Bounds::new(point(px((r.x - monitor.x) as f32 / s), px((r.y - monitor.y) as f32 / s)), size(px(r.width as f32 / s), px(r.height as f32 / s))),
                     });
                 }
             }
         }
         let slot = self.slots.get_mut(&id).unwrap();
         if let Some(old) = slot.layer.take() {
-            stale.push(old.image);
+            slot.stale.push(old.image);
         }
         slot.layer = new_layer;
         slot.layer_dirty = false;
-        slot.stale.extend(stale);
+    }
+
+    /// Whether the region chrome is shown: always with the region tool, and with an annotation tool only when a
+    /// region was selected without quick capture.
+    fn overlay_visible(&self) -> bool {
+        self.color_pick.is_none() && (self.region_tool || (!self.is_quick_capture() && self.has_any_region()))
+    }
+
+    /// `RegionSelectionOverlay.Render` for one monitor, in image pixels mapped to the window.
+    fn overlay(&mut self, id: WindowId, surface: RectD, map: Mapping, accent: Rgba8) -> Overlay {
+        let dim_alpha = if self.options.background_dim_strength == 0 { 0 } else { ((self.options.background_dim_strength as f64 / 100.0) * 255.0).round().clamp(0.0, 255.0) as u8 };
+        let dim_color = Rgba8::BLACK.with_alpha(dim_alpha);
+        let valid_selection = self.selection.bounds.is_valid();
+        let active = if valid_selection { self.selection.bounds } else { self.hover }.intersect(&self.image_rect());
+        let active_region = if valid_selection { self.selection.with_bounds(active) } else { CaptureRegion::new(self.hover_shape(), active) };
+        // In multi region mode a window can be hovered while another region is selected.
+        let show_hover_with_selection = self.interaction == Interaction::None && self.is_multi_region_mode();
+        let extra_hover = if show_hover_with_selection && valid_selection && self.hover != self.selection.bounds { self.hover } else { RectD::default() };
+        let pending = self.interaction == Interaction::PendingHover;
+        let dim_all = self.options.dim_all_except_selection;
+
+        let mut dim_rects = Vec::new();
+        let mut dim_image = None;
+        if dim_alpha > 0 {
+            let undimmed = if dim_all && (pending || !valid_selection) { RectD::default() } else { active };
+            let mut clear: Vec<CaptureRegion> = self.regions.clone();
+            if undimmed.is_valid() {
+                clear.push(active_region.clone());
+            }
+            if !dim_all && extra_hover.is_valid() {
+                clear.push(CaptureRegion::new(self.hover_shape(), extra_hover));
+            }
+            if clear.iter().any(|r| !r.is_rectangle()) {
+                // Rectangles stay quads; the area of the other shapes is drawn as an image with them cut out.
+                let area = clear.iter().filter(|r| !r.is_rectangle()).map(|r| r.bounds).reduce(|a, b| a.union(&b)).unwrap_or_default().intersect(&surface);
+                let mut covered: Vec<RectD> = clear.iter().filter(|r| r.is_rectangle()).map(|r| r.bounds).collect();
+                covered.push(area);
+                dim_rects = selection::uncovered_rects(surface, &covered).iter().map(|r| map.rect(r)).collect();
+                if area.is_valid() {
+                    let key = {
+                        use std::hash::{Hash, Hasher};
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        format!("{area:?}{clear:?}{dim_alpha}").hash(&mut h);
+                        h.finish()
+                    };
+                    let slot = self.slots.get_mut(&id).unwrap();
+                    let cached = slot.dim.as_ref().filter(|(k, _, _)| *k == key).map(|(_, img, _)| img.clone());
+                    let image = cached.or_else(|| {
+                        let pixmap = paint::dim_pixmap(area, &clear, dim_color)?;
+                        let image = surface::pixmap_image(&pixmap);
+                        if let Some((_, old, _)) = slot.dim.replace((key, image.clone(), area)) {
+                            slot.stale.push(old);
+                        }
+                        Some(image)
+                    });
+                    dim_image = image.map(|img| (map.rect(&area), img));
+                }
+            } else {
+                let covered: Vec<RectD> = clear.iter().map(|r| r.bounds).collect();
+                dim_rects = selection::uncovered_rects(surface, &covered).iter().map(|r| map.rect(r)).collect();
+            }
+        }
+
+        let mut outlines = Vec::new();
+        for region in &self.regions {
+            let visible = region.bounds.intersect(&surface);
+            if visible.is_valid() {
+                outlines.extend(map.outline(&region.with_bounds(if region.is_rectangle() { visible } else { region.bounds })));
+            }
+        }
+        if extra_hover.is_valid() {
+            outlines.extend(map.outline(&CaptureRegion::new(self.hover_shape(), extra_hover)));
+        }
+        if active.is_valid() {
+            outlines.extend(map.outline(&active_region));
+        }
+        let center_crosshair = (self.options.show_center_crosshair && valid_selection).then(|| map.rect(&self.selection.bounds));
+        let screen_crosshair = (self.region_tool && self.options.show_screen_crosshair).then_some(()).and(self.cursor).map(|c| map.point(c));
+        let nodes = if self.resize_nodes_visible() { ResizeNode::ALL.iter().map(|n| map.point(n.position(&self.selection.bounds))).collect() } else { Vec::new() };
+        let _ = accent;
+        Overlay { dim_color, dim_rects, dim_image, outlines, center_crosshair, screen_crosshair, nodes }
     }
 
     fn frame(&mut self, window: &mut Window, palette: &sharex_theme::Palette) -> Option<Frame> {
         self.ensure_layer(window);
         let id = window.window_handle().window_id();
+        let monitor = self.monitor_rect(self.slots.get(&id)?.monitor);
+        let s = window.scale_factor();
+        let map = Mapping { origin: (monitor.x as f64, monitor.y as f64), scale: s };
+        let surface = RectD::from_pixel(monitor);
+
+        let overlay = self.overlay_visible().then(|| self.overlay(id, surface, map, palette.accent_start));
+
         let slot = self.slots.get_mut(&id)?;
         let stale: Vec<_> = slot.stale.drain(..).collect();
         surface::drop_images(window, stale);
         let slot = self.slots.get(&id)?;
-        let monitor = self.monitor_rect(slot.monitor);
-        let s = window.scale_factor();
-        let to_window = |x: i32, y: i32| point(px((x - monitor.x) as f32 / s), px((y - monitor.y) as f32 / s));
 
         let tiles = self
             .tiles
@@ -621,148 +1224,36 @@ impl RegionCapture {
             .filter_map(|t| {
                 let tr = PixelRect { x: t.x as i32, y: t.y as i32, width: t.width, height: t.height };
                 tr.intersect(&monitor)?;
-                Some((Bounds::new(to_window(tr.x, tr.y), size(px(tr.width as f32 / s), px(tr.height as f32 / s))), t.image.clone()))
+                Some((map.rect(&RectD::from_pixel(tr)), t.image.clone()))
             })
             .collect();
 
-        let to_bounds = |r: PixelRect| Bounds::new(to_window(r.x, r.y), size(px(r.width as f32 / s), px(r.height as f32 / s)));
+        let cursor = if self.color_pick.is_some() {
+            CursorStyle::Crosshair
+        } else if self.region_tool {
+            match self.interaction {
+                Interaction::Moving | Interaction::Resizing(_) => CursorStyle::ClosedHand,
+                _ => CursorStyle::Crosshair,
+            }
+        } else {
+            CursorStyle::Crosshair
+        };
 
         Some(Frame {
             tiles,
             layer: slot.layer.clone(),
             monitor_size: size(px(monitor.width as f32 / s), px(monitor.height as f32 / s)),
-            active: self.active_rect().map(to_bounds),
-            selection: self.selection.map(to_bounds),
-            dim_alpha: ((self.options.background_dim_strength as f32 / 100.0) * 255.0).round() as u8,
-            accent: palette.accent_start,
-            show_center_crosshair: self.options.show_center_crosshair && self.selection.is_some(),
-            handles: self.editor.handles().into_iter().map(|(_, p)| to_window(p.x.round() as i32, p.y.round() as i32)).collect(),
             scale: s,
-            region_tool: self.region_tool,
+            accent: palette.accent_start,
+            overlay,
+            handles: self.editor.handles().into_iter().map(|(_, p)| map.point((p.x.round() as f64, p.y.round() as f64))).collect(),
+            cursor,
         })
     }
 }
 
 fn modifiers(m: &gpui::Modifiers) -> Modifiers {
     Modifiers { shift: m.shift, control: m.control || m.platform, alt: m.alt }
-}
-
-/// What a window paints, captured so painting does not borrow the state.
-struct Frame {
-    tiles: Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
-    layer: Option<Layer>,
-    monitor_size: gpui::Size<Pixels>,
-    active: Option<Bounds<Pixels>>,
-    selection: Option<Bounds<Pixels>>,
-    dim_alpha: u8,
-    accent: Rgba8,
-    show_center_crosshair: bool,
-    handles: Vec<Point<Pixels>>,
-    scale: f32,
-    region_tool: bool,
-}
-
-impl Frame {
-    fn paint(&self, hitbox: &Hitbox, window: &mut Window) {
-        let full = Bounds::new(point(px(0.0), px(0.0)), self.monitor_size);
-        for (b, image) in &self.tiles {
-            let _ = window.paint_image(*b, *b, Corners::default(), image.clone(), 0, false);
-        }
-        if let Some(layer) = &self.layer {
-            let _ = window.paint_image(layer.bounds, layer.bounds, Corners::default(), layer.image.clone(), 0, false);
-        }
-
-        // Dim everything outside the active rectangle.
-        let dim = hsla(Rgba8::BLACK.with_alpha(self.dim_alpha));
-        if self.dim_alpha > 0 {
-            match self.active.map(|a| a.intersect(&full)) {
-                Some(a) if a.size.width > px(0.0) && a.size.height > px(0.0) => {
-                    let (l, t, r, b) = (a.origin.x, a.origin.y, a.origin.x + a.size.width, a.origin.y + a.size.height);
-                    let (fw, fh) = (full.size.width, full.size.height);
-                    window.paint_quad(fill(Bounds::new(point(px(0.0), px(0.0)), size(fw, t)), dim));
-                    window.paint_quad(fill(Bounds::new(point(px(0.0), t), size(l, b - t)), dim));
-                    window.paint_quad(fill(Bounds::new(point(r, t), size(fw - r, b - t)), dim));
-                    window.paint_quad(fill(Bounds::new(point(px(0.0), b), size(fw, fh - b)), dim));
-                }
-                _ => window.paint_quad(fill(full, dim)),
-            }
-        }
-
-        if let Some(a) = self.active {
-            self.paint_ant_rect(a, window);
-            if self.show_center_crosshair {
-                if let Some(sel) = self.selection {
-                    self.paint_center_crosshair(sel, window);
-                }
-            }
-        }
-
-        // Selection handles of annotations.
-        for c in &self.handles {
-            let hs = 15.0;
-            let b = Bounds::new(point(c.x - px(hs / 2.0), c.y - px(hs / 2.0)), size(px(hs), px(hs)));
-            let radius = Corners::all(px(hs / 2.0));
-            window.paint_drop_shadows(b, radius, &[BoxShadow { color: hsla(Rgba8::argb(0x64000000)), offset: point(px(0.0), px(0.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }]);
-            window.paint_quad(gpui::quad(b, radius, hsla(Rgba8::WHITE), Edges::default(), gpui::transparent_black(), gpui::BorderStyle::Solid));
-        }
-
-        window.set_cursor_style(if self.region_tool { CursorStyle::Crosshair } else { CursorStyle::Crosshair }, hitbox);
-    }
-
-    /// `DrawAntRectangle`: a 1px accent outline on pixel centers with 5/5 dashes of the halo color over it.
-    fn paint_ant_rect(&self, a: Bounds<Pixels>, window: &mut Window) {
-        let one = px(1.0 / self.scale);
-        let accent = hsla(self.accent);
-        let halo = hsla(halo_color(self.accent).with_alpha(230));
-        let (l, t) = (a.origin.x, a.origin.y);
-        let (r, b) = (a.origin.x + a.size.width - one, a.origin.y + a.size.height - one);
-        let w = a.size.width;
-        let h = a.size.height;
-        // Accent outline.
-        window.paint_quad(fill(Bounds::new(point(l, t), size(w, one)), accent));
-        window.paint_quad(fill(Bounds::new(point(l, b), size(w, one)), accent));
-        window.paint_quad(fill(Bounds::new(point(l, t), size(one, h)), accent));
-        window.paint_quad(fill(Bounds::new(point(r, t), size(one, h)), accent));
-        // Dashes, each line starting its own pattern at its start point.
-        let dash: f32 = 5.0;
-        let mut paint_dashes = |horizontal: bool, start: Point<Pixels>, length: f32| {
-            let mut d = 0.0;
-            while d < length {
-                let len = dash.min(length - d);
-                let b = if horizontal {
-                    Bounds::new(point(start.x + px(d / self.scale), start.y), size(px(len / self.scale), one))
-                } else {
-                    Bounds::new(point(start.x, start.y + px(d / self.scale)), size(one, px(len / self.scale)))
-                };
-                window.paint_quad(fill(b, halo));
-                d += dash * 2.0;
-            }
-        };
-        let wd = f32::from(w) * self.scale - 1.0;
-        let hd = f32::from(h) * self.scale - 1.0;
-        paint_dashes(true, point(l, t), wd + 1.0);
-        paint_dashes(false, point(l, t), hd + 1.0);
-        paint_dashes(false, point(r, t), hd + 1.0);
-        paint_dashes(true, point(l, b), wd + 1.0);
-    }
-
-    /// `DrawCenterCrosshair`: a 21px cross in the halo color, then one in the accent offset by one pixel.
-    fn paint_center_crosshair(&self, sel: Bounds<Pixels>, window: &mut Window) {
-        let s = self.scale;
-        let cx = ((f32::from(sel.origin.x) + f32::from(sel.size.width) / 2.0) * s).floor();
-        let cy = ((f32::from(sel.origin.y) + f32::from(sel.size.height) / 2.0) * s).floor();
-        let mut cross = |x: f32, y: f32, c: Rgba8| {
-            window.paint_quad(fill(Bounds::new(point(px((x - 10.0) / s), px(y / s)), size(px(21.0 / s), px(1.0 / s))), hsla(c)));
-            window.paint_quad(fill(Bounds::new(point(px(x / s), px((y - 10.0) / s)), size(px(1.0 / s), px(21.0 / s))), hsla(c)));
-        };
-        cross(cx - 1.0, cy - 1.0, halo_color(self.accent));
-        cross(cx, cy, self.accent);
-    }
-}
-
-/// `AccentPalette.GetHaloColor`: black for light accents, white for dark ones.
-fn halo_color(accent: Rgba8) -> Rgba8 {
-    if accent.luminance() > 0.5 { Rgba8::BLACK } else { Rgba8::WHITE }
 }
 
 impl ToolbarHost for RegionCapture {
@@ -772,22 +1263,6 @@ impl ToolbarHost for RegionCapture {
 
     fn editor_mut(&mut self) -> &mut Editor {
         &mut self.editor
-    }
-
-    fn apply(&mut self, changes: Changes, _window: &mut Window, cx: &mut Context<Self>) {
-        if changes.any() {
-            self.invalidate_layers();
-            self.notify_all(cx);
-        }
-    }
-
-    fn popup(&self) -> Option<Popup> {
-        self.popup
-    }
-
-    fn set_popup(&mut self, popup: Option<Popup>, cx: &mut Context<Self>) {
-        self.popup = popup;
-        cx.notify();
     }
 
     fn color_picker(&self) -> Option<&toolbar::OpenColorPicker> {
@@ -804,6 +1279,22 @@ impl ToolbarHost for RegionCapture {
         cx.notify();
     }
 
+    fn apply(&mut self, changes: Changes, _window: &mut Window, cx: &mut Context<Self>) {
+        if changes.any() {
+            self.invalidate_layers();
+            cx.notify();
+        }
+    }
+
+    fn popup(&self) -> Option<Popup> {
+        self.popup
+    }
+
+    fn set_popup(&mut self, popup: Option<Popup>, cx: &mut Context<Self>) {
+        self.popup = popup;
+        cx.notify();
+    }
+
     fn toolbar_layout(&self) -> &ToolbarLayout {
         &self.toolbar_layout
     }
@@ -814,25 +1305,23 @@ impl ToolbarHost for RegionCapture {
 
     fn is_item_active(&self, kind: ItemKind) -> bool {
         match kind {
-            ItemKind::Host(id) => self.region_tool && id == RECTANGLE_REGION_ITEM_ID,
+            ItemKind::Host(id) => self.region_tool && id == shape_item_id(self.region_shape),
             ItemKind::Builtin(ToolbarItem::Tool(t)) => self.is_tool_active(t),
             ItemKind::Builtin(_) => false,
         }
     }
 
-    fn activate_host_item(&mut self, _id: &'static str, _window: &mut Window, cx: &mut Context<Self>) {
-        self.region_tool = true;
-        self.popup = None;
-        cx.notify();
+    fn activate_host_item(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(shape) = item_shape(id) {
+            self.activate_region_tool(Some(shape), window, cx);
+        }
     }
 
     fn activate_tool(&mut self, tool: EditorTool, window: &mut Window, cx: &mut Context<Self>) {
-        self.region_tool = false;
-        self.interaction = Interaction::None;
-        self.hover = None;
-        let changes = self.editor.set_tool(tool);
         self.popup = None;
-        self.apply(changes | Changes::SELECTION, window, cx);
+        let changes = self.editor.set_tool(tool);
+        self.apply(changes, window, cx);
+        self.activate_annotation_tool(window, cx);
     }
 }
 
@@ -848,9 +1337,8 @@ impl Render for RegionCapture {
         let paint_entity = entity.clone();
         let surface = canvas(
             move |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-            move |_, hitbox, window, cx| {
+            move |_, hitbox, window, _| {
                 frame.paint(&hitbox, window);
-                let _ = cx;
                 let v = paint_entity.clone();
                 let hb = hitbox.clone();
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
@@ -881,12 +1369,13 @@ impl Render for RegionCapture {
         .absolute()
         .inset_0();
 
-        // HUD: magnifier with the pointer position below it, near the pointer; the selection size label below
-        // (or above) the selection.
+        // HUD: magnifier with the pointer label below it, near the pointer; the selection size label below (or
+        // above) the selection. Hidden while an annotation tool is active.
         let s = window.scale_factor();
         let monitor_size = window.viewport_size();
         let mut hud = div().absolute().inset_0();
-        if let (Some(c), true) = (frame_cursor(self, window), self.options.show_magnifier || self.options.show_info) {
+        let hud_tool = self.region_tool || self.color_pick.is_some();
+        if let (Some(c), true) = (frame_cursor(self, window), hud_tool && (self.magnifier_shown() || self.options.show_info || self.color_pick.is_some())) {
             let magnifier = self.magnifier_view(window, &p);
             let (mw, mh) = magnifier.1;
             // `PositionPanelNearPointer` with offset 18, flipped when it would leave the monitor.
@@ -914,21 +1403,12 @@ impl Render for RegionCapture {
             hud = hud.child(div().absolute().left(px(x)).top(px(y)).child(info_panel(text, &p)));
         }
 
-        let show_toolbar = monitor_index == self.toolbar_monitor && self.color_pick.is_none();
+        let show_toolbar = monitor_index == self.toolbar_monitor && self.color_pick.is_none() && !self.toolbar_hidden && self.options.enable_annotations;
         let toolbar = show_toolbar.then(|| {
             let leading = self.toolbar_leading(&p, cx);
             let main = toolbar::main_toolbar(self, Some(leading), false, window, cx);
             let options = if self.region_tool { None } else { toolbar::options_toolbar(self, cx) };
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right(px(-1.0))
-                .flex()
-                .flex_col()
-                .items_center()
-                .child(main)
-                .children(options)
+            div().absolute().top_0().left_0().right(px(-1.0)).flex().flex_col().items_center().child(main).children(options)
         });
 
         div()
@@ -936,6 +1416,7 @@ impl Render for RegionCapture {
             .key_context("RegionCapture")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             .size_full()
             .relative()
             .overflow_hidden()
@@ -975,40 +1456,51 @@ fn info_panel(text: String, p: &sharex_theme::Palette) -> impl IntoElement {
         .text_size(px(12.0))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(hsla(p.text))
+        .text_center()
         .whitespace_nowrap()
-        .child(text)
+        .flex()
+        .flex_col()
+        .items_center()
+        .children(text.lines().map(|l| div().child(l.to_string())).collect::<Vec<_>>())
 }
 
 impl RegionCapture {
+    /// `UpdateSelectionInfo`: the size of the selection, or of the hovered window when nothing is selected yet.
     fn selection_label(&self, window: &Window) -> Option<(String, Point<Pixels>, Point<Pixels>)> {
-        if !self.options.show_info || self.color_pick.is_some() {
+        if !self.options.show_info || self.color_pick.is_some() || !self.region_tool {
             return None;
         }
-        let r = self.active_rect()?;
+        let r = if self.selection.bounds.is_valid() { self.selection.bounds } else { self.hover };
+        if !r.is_valid() {
+            return None;
+        }
         let slot = self.slot(window)?;
         let m = self.monitor_rect(slot.monitor);
         // The label is on the monitor containing the rectangle's bottom-left corner.
-        if !m.contains(r.x, (r.y + r.height as i32 - 1).max(r.y)) {
+        let bottom = (r.bottom() - 1.0).max(r.y);
+        if !m.contains(r.x.floor() as i32, bottom.floor() as i32) {
             return None;
         }
-        let s = window.scale_factor();
-        let to_window = |x: i32, y: i32| point(px((x - m.x) as f32 / s), px((y - m.y) as f32 / s));
+        let map = Mapping { origin: (m.x as f64, m.y as f64), scale: window.scale_factor() };
+        let width = (r.width.round() as i32).max(1);
+        let height = (r.height.round() as i32).max(1);
         Some((
-            format!("X: {} Y: {} W: {} H: {}", r.x + self.origin.0, r.y + self.origin.1, r.width, r.height),
-            to_window(r.x, r.y + r.height as i32),
-            to_window(r.x, r.y),
+            format!("X: {} Y: {} W: {width} H: {height}", self.origin.0 + r.x.round() as i32, self.origin.1 + r.y.round() as i32),
+            map.point((r.x, r.bottom())),
+            map.point((r.x, r.y)),
         ))
     }
 
-    /// The magnifier and the pointer position label (`MagnifierPanel`: spacing 10).
+    /// The magnifier and the pointer label (`MagnifierPanel`: spacing 10).
     fn magnifier_view(&mut self, window: &Window, p: &sharex_theme::Palette) -> (gpui::AnyElement, (f32, f32)) {
         let s = window.scale_factor();
-        let cursor = self.cursor.map(|(x, y)| (x as i32, y as i32));
+        let cursor = self.cursor;
         let mut col = div().flex().flex_col().items_center().gap(px(10.0));
         let mut w: f32 = 0.0;
         let mut h: f32 = 0.0;
-        if self.options.show_magnifier {
-            if let Some(c) = cursor {
+        let show_magnifier = self.magnifier_shown() || self.color_pick.is_some();
+        if show_magnifier {
+            if let Some(c) = cursor.map(|c| self.pixel(c)) {
                 if let Some((image, sz)) = self.magnifier.render(&self.editor.document.image, c, &self.options, p.accent_start, s) {
                     w = f32::from(sz.width);
                     h += f32::from(sz.height);
@@ -1022,13 +1514,13 @@ impl RegionCapture {
                 }
             }
         }
-        if self.options.show_info {
+        if self.options.show_info || self.color_pick.is_some() {
             if let Some(c) = cursor {
                 let text = self.pointer_info_text(c);
                 let lines = text.lines().count().max(1) as f32;
                 let longest = text.lines().map(str::len).max().unwrap_or(0) as f32;
                 w = w.max(7.0 * longest + 16.0);
-                h += 10.0 + 8.0 + 18.0 * lines;
+                h += if show_magnifier { 10.0 } else { 0.0 } + 8.0 + 18.0 * lines;
                 col = col.child(info_panel(text, p));
             }
         }
@@ -1062,11 +1554,14 @@ pub fn start(screenshot: Screenshot, options: RegionOptions, editor_options: Edi
 /// A screen color picker over the frozen screen (`ScreenColorPickerWindow`): the magnifier and the color under the
 /// pointer follow the mouse; a left click or Enter picks the color, right click or Escape cancels.
 pub fn pick_color(screenshot: Screenshot, cx: &mut App, done: impl FnOnce(Option<Rgba8>, &mut App) + 'static) -> anyhow::Result<()> {
-    let options = RegionOptions { detect_windows: false, background_dim_strength: 0, show_info: true, show_magnifier: true, show_center_crosshair: false, ..RegionOptions::default() };
+    let options = RegionOptions { detect_windows: false, background_dim_strength: 0, show_info: true, show_magnifier: true, show_center_crosshair: false, enable_annotations: false, ..RegionOptions::default() };
     start_with(screenshot, options, EditorOptions::default(), Some(ColorPick::Finish), cx, move |result, cx| {
         done(if let RegionResult::Color(c) = result { Some(c) } else { None }, cx)
     })
 }
+
+/// `RegionCaptureOptions.InputDelay`.
+const INPUT_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 
 fn start_with(
     screenshot: Screenshot,
@@ -1082,30 +1577,59 @@ fn start_with(
     editor.set_text_measure(Box::new(EngineMeasure));
     editor.set_tool(EditorTool::Rectangle);
 
-    let toolbar_layout = region_toolbar_layout(&options.toolbar_items);
+    let toolbar_layout = region_toolbar_layout(&options.toolbar_items, options.enable_annotations);
     let cursor_monitor = cursor_monitor_index(&monitors).unwrap_or(0);
-    let state = cx.new(|cx| RegionCapture {
-        origin,
-        monitors: monitors.clone(),
-        windows,
-        editor,
-        options,
-        renderer: Renderer::new(),
-        tiles,
-        region_tool: true,
-        selection: None,
-        hover: None,
-        interaction: Interaction::None,
-        cursor: None,
-        toolbar_monitor: cursor_monitor,
-        slots: HashMap::new(),
-        focus: cx.focus_handle(),
-        popup: None,
-        completion: Some(Box::new(done)),
-        magnifier: magnifier::Magnifier::default(),
-        toolbar_layout,
-        color_picker: None,
-        color_pick,
+    let cursor = sharex_capture::cursor_position().map(|(x, y)| ((x - origin.0) as f64, (y - origin.1) as f64));
+    let state = cx.new(|cx| {
+        let mut state = RegionCapture {
+            origin,
+            monitors: monitors.clone(),
+            windows,
+            editor,
+            options,
+            renderer: Renderer::new(),
+            tiles,
+            region_tool: true,
+            region_shape: RegionShape::Rectangle,
+            selection: CaptureRegion::default(),
+            selected_window: None,
+            regions: Vec::new(),
+            hover: RectD::default(),
+            hover_window: None,
+            interaction: Interaction::None,
+            press_point: (0.0, 0.0),
+            last_pointer: cursor.unwrap_or_default(),
+            last_creation_point: (0.0, 0.0),
+            interaction_start: CaptureRegion::default(),
+            freehand: None,
+            freehand_straight: false,
+            moving_during_creation: false,
+            control_held_during_creation: false,
+            suppress_right_release: false,
+            annotation_right_pressed: false,
+            magnifier_hidden_by_wheel: false,
+            keyboard_enabled: false,
+            toolbar_hidden: false,
+            cursor,
+            toolbar_monitor: cursor_monitor,
+            slots: HashMap::new(),
+            focus: cx.focus_handle(),
+            popup: None,
+            completion: Some(Box::new(done)),
+            magnifier: magnifier::Magnifier::default(),
+            toolbar_layout,
+            color_picker: None,
+            color_pick,
+        };
+        if let Some(c) = cursor {
+            state.update_hover(c);
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(INPUT_DELAY).await;
+            let _ = this.update(cx, |s: &mut RegionCapture, _| s.keyboard_enabled = true);
+        })
+        .detach();
+        state
     });
 
     let displays = cx.displays();
@@ -1144,7 +1668,7 @@ fn start_with(
         })?;
         let any: AnyWindowHandle = handle.into();
         state.update(cx, |s, _| {
-            s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layer: None, layer_dirty: true, stale: Vec::new() });
+            s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layer: None, layer_dirty: true, dim: None, stale: Vec::new() });
         });
     }
     Ok(())
@@ -1152,27 +1676,13 @@ fn start_with(
 
 /// The monitor under the mouse pointer.
 fn cursor_monitor_index(monitors: &[MonitorInfo]) -> Option<usize> {
-    let (x, y) = platform_cursor_position()?;
+    let (x, y) = sharex_capture::cursor_position()?;
     monitors.iter().position(|m| m.bounds.contains(x, y))
 }
 
-#[cfg(target_os = "windows")]
-fn platform_cursor_position() -> Option<(i32, i32)> {
-    #[repr(C)]
-    struct PointL {
-        x: i32,
-        y: i32,
-    }
-    unsafe extern "system" {
-        fn GetCursorPos(point: *mut PointL) -> i32;
-    }
-    let mut p = PointL { x: 0, y: 0 };
-    (unsafe { GetCursorPos(&mut p) } != 0).then_some((p.x, p.y))
-}
-
-#[cfg(not(target_os = "windows"))]
-fn platform_cursor_position() -> Option<(i32, i32)> {
-    // Without a portable query the toolbar starts on the first monitor; the pointer position is known after the
-    // first mouse move.
-    None
+/// `RegionCaptureTasks.ApplyRegionMask` for an image of `bounds` (desktop pixels): keeps only the pixels inside
+/// `regions`.
+pub fn mask_regions(image: &RgbaImage, bounds: PixelRect, regions: &[PixelRect]) -> RgbaImage {
+    let shapes: Vec<CaptureRegion> = regions.iter().map(|r| CaptureRegion::rectangle(RectD::from_pixel(*r))).collect();
+    paint::apply_region_mask(image, &shapes, (bounds.x as f64, bounds.y as f64))
 }

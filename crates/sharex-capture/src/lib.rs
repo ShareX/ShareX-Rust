@@ -260,6 +260,19 @@ pub fn cursor_position() -> Option<(i32, i32)> {
     }
 }
 
+/// Moves the pointer to a desktop pixel, where the platform allows it (Region Capture's arrow keys).
+pub fn set_cursor_position(x: i32, y: i32) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::set_cursor_position(x, y)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (x, y);
+        false
+    }
+}
+
 /// The name of a process for file name patterns (`%pn`).
 pub fn process_name(pid: u32) -> String {
     #[cfg(target_os = "windows")]
