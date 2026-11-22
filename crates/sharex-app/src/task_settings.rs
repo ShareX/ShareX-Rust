@@ -1419,7 +1419,7 @@ fn select_custom_region(t: Target, ui: &Entity<TaskSettingsUiState>, cx: &mut Ap
         }
     };
     let ui = ui.clone();
-    let result = sharex_region::start(screenshot, options, editor_options, cx, move |result, cx| {
+    let result = sharex_region::start(screenshot, options, editor_options, cx, move |result, _, cx| {
         if let sharex_region::RegionResult::Captured { rect, .. } = result {
             let region = DRect {
                 x: rect.x.clamp(-100000, 100000),

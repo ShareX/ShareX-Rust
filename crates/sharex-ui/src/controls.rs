@@ -20,6 +20,8 @@ pub struct IconButton {
     icon_size: f32,
     size: f32,
     active: bool,
+    /// The compact toolbar style: no background or border until hovered, and this corner radius.
+    flat: Option<f32>,
     disabled: bool,
     tooltip: Option<SharedString>,
     on_click: Option<ClickHandler>,
@@ -34,6 +36,7 @@ impl IconButton {
             icon_size: 20.0,
             size: 40.0,
             active: false,
+            flat: None,
             disabled: false,
             tooltip: None,
             on_click: None,
@@ -48,6 +51,12 @@ impl IconButton {
 
     pub fn size(mut self, size: f32) -> Self {
         self.size = size;
+        self
+    }
+
+    /// The compact toolbar button style (`AnnotationToolbar:compact`): transparent until hovered, `radius` corners.
+    pub fn flat(mut self, radius: Option<f32>) -> Self {
+        self.flat = radius;
         self
     }
 
@@ -88,7 +97,23 @@ impl RenderOnce for IconButton {
             p.text
         };
         let tooltip = self.tooltip.clone();
-        let mut el = button_frame(self.id, &p, self.active, self.disabled)
+        let frame = match self.flat {
+            Some(radius) if self.active => button_frame(self.id, &p, true, self.disabled).rounded(px(radius)).border_color(gpui::transparent_black()),
+            Some(radius) => {
+                // Transparent until hovered; built here because `button_frame` sets its own hover style.
+                let (hover, border) = (hsla(p.control_background_hover), hsla(p.border));
+                div()
+                    .id(self.id)
+                    .flex_none()
+                    .rounded(px(radius))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .when(self.disabled, |d| d.opacity(0.35))
+                    .when(!self.disabled, move |d| d.hover(move |s| s.bg(hover).border_color(border)))
+            }
+            None => button_frame(self.id, &p, self.active, self.disabled),
+        };
+        let mut el = frame
             .w(px(self.size))
             .h(px(self.size))
             .flex()
@@ -144,11 +169,13 @@ pub struct DropdownButton {
     on_click: Option<ClickHandler>,
     chevron_margin: (f32, f32),
     stretch: bool,
+    /// The compact toolbar style: padding 4,0 and corner radius 2.
+    compact: bool,
 }
 
 impl DropdownButton {
     pub fn new(id: impl Into<ElementId>, content: impl IntoElement) -> Self {
-        Self { id: id.into(), content: content.into_any_element(), min_width: 60.0, height: 40.0, open: false, tooltip: None, on_click: None, chevron_margin: (0.0, 0.0), stretch: false }
+        Self { id: id.into(), content: content.into_any_element(), min_width: 60.0, height: 40.0, open: false, tooltip: None, on_click: None, chevron_margin: (0.0, 0.0), stretch: false, compact: false }
     }
 
     pub fn min_width(mut self, w: f32) -> Self {
@@ -164,6 +191,12 @@ impl DropdownButton {
     /// Left and right margin of the chevron.
     pub fn chevron_margin(mut self, left: f32, right: f32) -> Self {
         self.chevron_margin = (left, right);
+        self
+    }
+
+    /// The compact toolbar style (`AnnotationToolbar:compact`): padding 4,0 and corner radius 2.
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
         self
     }
 
@@ -196,7 +229,8 @@ impl RenderOnce for DropdownButton {
         let mut el = button_frame(self.id, &p, false, false)
             .h(px(self.height))
             .min_w(px(self.min_width))
-            .px(px(10.0))
+            .px(px(if self.compact { 4.0 } else { 10.0 }))
+            .when(self.compact, |d| d.rounded(px(2.0)))
             .flex()
             .items_center()
             .map(|d| if self.stretch { d.child(div().flex_1().flex().child(self.content)) } else { d.child(self.content).child(div().flex_1()) })

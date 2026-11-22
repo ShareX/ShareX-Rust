@@ -40,6 +40,9 @@ fn main() {
         if has("crosshair") {
             options.show_screen_crosshair = true;
         }
+        if has("compact") {
+            options.compact_toolbar = true;
+        }
         if has("noquick") {
             options.quick_capture = false;
         }
@@ -49,7 +52,7 @@ fn main() {
                 .map(|id| ToolbarItemOptions { id: id.into(), hotkey: if id == "RegionRectangle" { "Tab".into() } else { String::new() }, ..Default::default() })
                 .collect();
         }
-        sharex_region::start(screenshot, options, EditorOptions::default(), cx, |result, cx| {
+        sharex_region::start(screenshot, options, EditorOptions::default(), cx, |result, _, cx| {
             match result {
                 sharex_region::RegionResult::Captured { image, rect, regions, window } => {
                     println!("captured {}x{} at {:?}, {} region(s), window {:?}", image.width(), image.height(), rect, regions.len(), window.map(|w| w.title));
