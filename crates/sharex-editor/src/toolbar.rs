@@ -58,7 +58,7 @@ pub trait ToolbarHost: 'static + Sized {
             sharex_ui::color_picker::add_recent_color(color, cx);
             let _ = handle.update(cx, |_, window, cx| {
                 entity.update(cx, |host, cx| {
-                    let changes = apply_color(host, which, color);
+                    let changes = apply_color(host, which, color, None);
                     host.apply(changes, window, cx);
                 });
             });
@@ -117,22 +117,27 @@ pub trait ToolbarHost: 'static + Sized {
     }
 }
 
-/// Sets the border, fill or text color of the tool (and of the selected annotation) for a color popup.
-pub fn apply_color<H: ToolbarHost>(host: &mut H, which: Popup, c: Rgba8) -> Changes {
+/// Sets the border, fill or text color of the tool (and of the selected annotation) for a color popup. Changes with
+/// the same `group` (one open picker) undo as one step.
+pub fn apply_color<H: ToolbarHost>(host: &mut H, which: Popup, c: Rgba8, group: Option<u64>) -> Changes {
     let tool = effective_tool(host.editor());
     let e = host.editor_mut();
+    let modify = |e: &mut Editor, f: &dyn Fn(&mut sharex_annotate::Annotation)| match group {
+        Some(g) => e.modify_selected_coalesced(g, f),
+        None => e.modify_selected(f),
+    };
     let changes = match which {
         Popup::BorderColor => {
             e.options.set_border_color_for(tool, c);
-            e.modify_selected(|a| a.stroke_color = c)
+            modify(e, &|a| a.stroke_color = c)
         }
         Popup::FillColor => {
             e.options.set_fill_color_for(tool, c);
-            e.modify_selected(|a| a.fill_color = c)
+            modify(e, &|a| a.fill_color = c)
         }
         _ => {
             e.options.set_text_color_for(tool, c);
-            e.modify_selected(|a| {
+            modify(e, &|a| {
                 if let Kind::Step { text, .. } = &mut a.kind {
                     text.color = c;
                 }
@@ -145,11 +150,11 @@ pub fn apply_color<H: ToolbarHost>(host: &mut H, which: Popup, c: Rgba8) -> Chan
 /// Opens the color popup `which` with a picker on `color`. Changes apply live and undo as one step.
 fn open_color_picker<H: ToolbarHost>(host: &mut H, which: Popup, color: Rgba8, window: &mut Window, cx: &mut Context<H>) {
     finish_color_picker(host, cx);
-    host.editor_mut().begin_edit_group();
     let picker = cx.new(|cx| ColorPicker::new(color, window, cx));
+    let group = picker.entity_id().as_u64();
     let subscription = cx.subscribe_in(&picker, window, move |host: &mut H, _, e: &ColorPickerEvent, window, cx| match *e {
         ColorPickerEvent::Changed(c) => {
-            let changes = apply_color(host, which, c);
+            let changes = apply_color(host, which, c, Some(group));
             host.apply(changes, window, cx);
         }
         ColorPickerEvent::PickFromScreen => {
@@ -173,7 +178,6 @@ fn finish_color_picker<H: ToolbarHost>(host: &mut H, cx: &mut Context<H>) {
     if color != original {
         sharex_ui::color_picker::add_recent_color(color, cx);
     }
-    host.editor_mut().end_edit_group();
 }
 
 /// Call at the start of the host's `render`: ends the color picker once its popup has closed, however it closed.

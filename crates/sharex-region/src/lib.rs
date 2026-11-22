@@ -274,7 +274,7 @@ impl RegionCapture {
             (ColorPick::Finish, None) => self.cancel(cx),
             (ColorPick::Popup(which), Some(c)) => {
                 sharex_ui::color_picker::add_recent_color(c, cx);
-                let changes = toolbar::apply_color(self, which, c);
+                let changes = toolbar::apply_color(self, which, c, None);
                 self.apply(changes, window, cx);
             }
             (ColorPick::Popup(_), None) => {}
