@@ -280,6 +280,7 @@ pub struct RegionCapture {
     magnifier: magnifier::Magnifier,
     toolbar_layout: ToolbarLayout,
     color_picker: Option<toolbar::OpenColorPicker>,
+    font_picker: Option<toolbar::OpenFontPicker>,
     color_pick: Option<ColorPick>,
 }
 
@@ -1339,6 +1340,14 @@ impl ToolbarHost for RegionCapture {
         &mut self.color_picker
     }
 
+    fn font_picker(&self) -> Option<&toolbar::OpenFontPicker> {
+        self.font_picker.as_ref()
+    }
+
+    fn font_picker_mut(&mut self) -> &mut Option<toolbar::OpenFontPicker> {
+        &mut self.font_picker
+    }
+
     /// Picks from the frozen screenshot this capture already shows.
     fn pick_screen_color(&mut self, which: Popup, _window: &mut Window, cx: &mut Context<Self>) {
         self.color_pick = Some(ColorPick::Popup(which));
@@ -1857,6 +1866,7 @@ fn start_with(
             magnifier: magnifier::Magnifier::default(),
             toolbar_layout,
             color_picker: None,
+            font_picker: None,
             color_pick,
         };
         if let Some(c) = cursor {
