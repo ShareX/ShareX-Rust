@@ -229,9 +229,28 @@ impl Renderer {
                     }
                 }
             }
-            Kind::SmartEraser => {
-                if let Some(path) = region_path(rect, false) {
-                    target.fill_path(&path, &solid(a.fill_color), FillRule::Winding, transform, None);
+            Kind::SmartEraser { fill } => {
+                let Some(path) = region_path(rect, false) else { return };
+                // `ApplyFill`: the edge pixels stretched over the rectangle without interpolation, or the solid color.
+                let edge = match fill {
+                    sharex_annotate::EraserFill::StretchHorizontally(colors) if !colors.is_empty() => Some((1, colors.len() as u32, colors)),
+                    sharex_annotate::EraserFill::StretchVertically(colors) if !colors.is_empty() => Some((colors.len() as u32, 1, colors)),
+                    _ => None,
+                };
+                match edge.and_then(|(w, h, colors)| {
+                    let raw: Vec<u8> = colors.iter().flat_map(|c| [c.r, c.g, c.b, c.a]).collect();
+                    effects::pixmap_from_rgba(w, h, &raw).map(|pm| (pm, w, h))
+                }) {
+                    Some((pm, w, h)) => {
+                        let device = transform.pre_concat(Transform::from_row(rect.width() / w as f32, 0.0, 0.0, rect.height() / h as f32, rect.left, rect.top));
+                        let paint = Paint {
+                            shader: Pattern::new(pm.as_ref(), SpreadMode::Pad, FilterQuality::Nearest, 1.0, local_shader(transform, device)),
+                            anti_alias: true,
+                            ..Default::default()
+                        };
+                        target.fill_path(&path, &paint, FillRule::Winding, transform, None);
+                    }
+                    None => target.fill_path(&path, &solid(a.fill_color), FillRule::Winding, transform, None),
                 }
             }
             Kind::Step { number, step_type, text, tail, tail_enabled } => {

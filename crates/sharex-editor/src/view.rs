@@ -11,7 +11,7 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
     Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window,
 };
-use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Handle, Modifiers, PressResult, Rgba8};
+use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Handle, Modifiers, PressResult, Rgba8, Kind};
 use sharex_l10n::{image_editor as s, tr};
 use sharex_render::{EngineMeasure, Renderer, View};
 use sharex_ui::controls::{v_separator, DropdownButton, IconButton};
@@ -66,6 +66,8 @@ pub struct EditorView {
     stale: Vec<Arc<RenderImage>>,
     popup: Option<Popup>,
     pointer_down: bool,
+    /// The pointer over the canvas, in image pixels, for the hover outline; `None` once it leaves or while dragging.
+    hover_point: Option<sharex_annotate::Point>,
     panning: Option<(Point<Pixels>, Point<f32>)>,
     pub(crate) toolbars_hidden: bool,
     pub(crate) notification: Option<Notification>,
@@ -155,6 +157,7 @@ impl EditorView {
             color_picker: None,
             font_picker: None,
             pointer_down: false,
+            hover_point: None,
             panning: None,
             toolbars_hidden: false,
             notification: None,
@@ -357,7 +360,64 @@ impl EditorView {
             let p = self.placement.to_image(e.position);
             let changes = self.editor.drag(p, modifiers(&e.modifiers));
             self.apply(changes, window, cx);
+            return;
         }
+        // `UpdateHoverState`: the shape under the pointer gets an outline.
+        let hover = self.placement.host.contains(&e.position).then(|| self.placement.to_image(e.position));
+        if hover != self.hover_point {
+            let before = self.hovered_outline_id();
+            self.hover_point = hover;
+            if self.hovered_outline_id() != before {
+                cx.notify();
+            }
+        }
+    }
+
+    /// The index of the annotation with the hover outline: the shape of the active tool under the pointer (any shape
+    /// with the Select tool); none for Crop, Cut out and Freehand, or while drawing or dragging.
+    fn hovered_outline_id(&self) -> Option<usize> {
+        let p = self.hover_point?;
+        let tool = self.editor.tool;
+        if matches!(tool, EditorTool::Crop | EditorTool::CutOut | EditorTool::Freehand) || self.editor.is_interacting() || self.pointer_down {
+            return None;
+        }
+        let id = self.editor.hit_test(p, (tool != EditorTool::Select).then_some(tool))?;
+        self.editor.document.annotations.iter().position(|a| a.id == id)
+    }
+
+    /// The hover outline in window pixels (`UpdateHoverOutline`): along the path of lines, arrows and freehand shapes,
+    /// an ellipse for ellipses, round effects and steps without a tail, else the (rotated) bounds, 2px out.
+    fn hover_outline(&self) -> Option<HoverOutline> {
+        let a = &self.editor.document.annotations[self.hovered_outline_id()?];
+        let pl = self.placement;
+        let to = |p: sharex_annotate::Point| pl.to_window(p);
+        match &a.kind {
+            Kind::Line { .. } | Kind::Arrow { .. } => return Some(HoverOutline::Polyline(a.segment_points().into_iter().map(to).collect())),
+            Kind::Freehand { points, .. } => return Some(HoverOutline::Polyline(points.iter().copied().map(to).collect())),
+            _ => {}
+        }
+        let b = self.editor.bounds_of(a);
+        if b.width() <= 0.0 || b.height() <= 0.0 {
+            return None;
+        }
+        let r = b.inflate(2.0 / pl.zoom, 2.0 / pl.zoom);
+        let ellipse = match &a.kind {
+            Kind::Ellipse { .. } => true,
+            Kind::Magnify { ellipse, .. } | Kind::Spotlight { ellipse, .. } => *ellipse,
+            Kind::Step { tail, tail_enabled, .. } => !(*tail_enabled && tail.is_some()),
+            _ => false,
+        };
+        if ellipse {
+            return Some(HoverOutline::Ellipse(Bounds::from_corners(to(r.top_left()), to(r.bottom_right()))));
+        }
+        let c = r.center();
+        let (sin, cos) = a.rotation.to_radians().sin_cos();
+        let rotate = |p: sharex_annotate::Point| {
+            let (dx, dy) = (p.x - c.x, p.y - c.y);
+            to(sharex_annotate::Point::new(c.x + dx * cos - dy * sin, c.y + dx * sin + dy * cos))
+        };
+        let corners = [r.top_left(), sharex_annotate::Point::new(r.right, r.top), r.bottom_right(), sharex_annotate::Point::new(r.left, r.bottom)];
+        Some(HoverOutline::Polygon(corners.into_iter().map(rotate).collect()))
     }
 
     fn on_mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -837,6 +897,7 @@ impl EditorView {
             crop: self.editor.crop_rect(),
             region: self.editor.region_rect(),
             handles: self.editor.handles().into_iter().map(|(_, p)| p).collect(),
+            hover: self.hover_outline(),
             cursor,
             content: self.content_size(),
             scroll: self.scroll,
@@ -853,11 +914,46 @@ struct CanvasFrame {
     crop: Option<sharex_annotate::Rect>,
     region: Option<(EditorTool, sharex_annotate::Rect)>,
     handles: Vec<sharex_annotate::Point>,
+    hover: Option<HoverOutline>,
     cursor: CursorStyle,
     content: (f32, f32),
     scroll: Point<f32>,
 }
 
+
+/// The hover outline's shape, in window pixels.
+enum HoverOutline {
+    Polyline(Vec<Point<Pixels>>),
+    Polygon(Vec<Point<Pixels>>),
+    Ellipse(Bounds<Pixels>),
+}
+
+impl HoverOutline {
+    /// A 1px line in 3px black and white dashes (a white line under black 3/3 dashes).
+    fn paint(&self, window: &mut Window) {
+        let build = |mut pb: gpui::PathBuilder| {
+            match self {
+                HoverOutline::Polyline(points) => pb.add_polygon(points, false),
+                HoverOutline::Polygon(points) => pb.add_polygon(points, true),
+                HoverOutline::Ellipse(b) => {
+                    let (rx, ry) = (b.size.width / 2.0, b.size.height / 2.0);
+                    let cy = b.origin.y + ry;
+                    pb.move_to(point(b.origin.x, cy));
+                    pb.arc_to(point(rx, ry), px(0.0), false, true, point(b.origin.x + b.size.width, cy));
+                    pb.arc_to(point(rx, ry), px(0.0), false, true, point(b.origin.x, cy));
+                    pb.close();
+                }
+            }
+            pb.build().ok()
+        };
+        if let Some(path) = build(gpui::PathBuilder::stroke(px(1.0))) {
+            window.paint_path(path, hsla(Rgba8::WHITE));
+        }
+        if let Some(path) = build(gpui::PathBuilder::stroke(px(1.0)).dash_array(&[px(3.0), px(3.0)])) {
+            window.paint_path(path, hsla(Rgba8::BLACK));
+        }
+    }
+}
 impl CanvasFrame {
     fn paint(&self, pl: Placement, hitbox: &Hitbox, window: &mut Window) {
         let p = &self.palette;
@@ -926,6 +1022,10 @@ impl CanvasFrame {
             };
             let bounds = Bounds::from_corners(pl.to_window(r.top_left()), pl.to_window(r.bottom_right()));
             window.paint_quad(gpui::quad(bounds, Corners::default(), hsla(bg), Edges::all(px(pl.zoom.max(1.0))), hsla(border), BorderStyle::Dashed));
+        }
+
+        if let Some(h) = &self.hover {
+            h.paint(window);
         }
 
         // Selection handles: white 15px circles with a soft shadow.

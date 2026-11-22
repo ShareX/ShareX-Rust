@@ -331,7 +331,8 @@ pub enum Kind {
     Pixelate { amount: f32, ellipse: bool },
     Magnify { zoom: f32, ellipse: bool, border_style: BorderStyle },
     Spotlight { darken_opacity: u8, blur: f32, ellipse: bool },
-    SmartEraser,
+    /// Hides content with a matching pair of stretched edges, or a solid color (`SmartEraserAnnotation`).
+    SmartEraser { fill: EraserFill },
     Step { number: i32, step_type: StepType, text: TextStyle, tail: Option<Point>, tail_enabled: bool },
     Text { text: String, style: TextStyle },
     /// A bitmap stretched over the annotation's rectangle: the Image, Clone, Emoji and Cursor tools
@@ -580,5 +581,63 @@ mod tests {
         let pts = a.segment_points();
         // The middle sample lies on the anchor.
         assert!(pts[12].distance(Point::new(50.0, 40.0)) < 0.01);
+    }
+}
+
+/// How a smart eraser fills its rectangle (`SmartEraserFillMode` and `EdgePixels`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum EraserFill {
+    /// The annotation's fill color: the color sampled where drawing started.
+    #[default]
+    Solid,
+    /// The matching left and right columns stretched across: one color per row, top to bottom.
+    StretchHorizontally(Vec<Rgba8>),
+    /// The matching top and bottom rows stretched down: one color per column, left to right.
+    StretchVertically(Vec<Rgba8>),
+}
+
+impl EraserFill {
+    /// `ConfigureFill`: matching left/right columns are preferred, then matching top/bottom rows, else a solid fill.
+    pub fn configure(source: &image::RgbaImage, r: crate::geometry::Rect) -> EraserFill {
+        let (w, h) = (source.width() as i32, source.height() as i32);
+        if w <= 0 || h <= 0 {
+            return EraserFill::Solid;
+        }
+        let left = (r.left.floor() as i32).clamp(0, w - 1);
+        let top = (r.top.floor() as i32).clamp(0, h - 1);
+        let right = ((r.right.ceil() as i32 - 1).max(left)).clamp(0, w - 1);
+        let bottom = ((r.bottom.ceil() as i32 - 1).max(top)).clamp(0, h - 1);
+        let px = |x: i32, y: i32| {
+            let [r, g, b, a] = source.get_pixel(x as u32, y as u32).0;
+            Rgba8 { r, g, b, a }
+        };
+        if (top..=bottom).all(|y| px(left, y) == px(right, y)) {
+            return EraserFill::StretchHorizontally((top..=bottom).map(|y| px(left, y)).collect());
+        }
+        if (left..=right).all(|x| px(x, top) == px(x, bottom)) {
+            return EraserFill::StretchVertically((left..=right).map(|x| px(x, top)).collect());
+        }
+        EraserFill::Solid
+    }
+}
+
+#[cfg(test)]
+mod eraser_tests {
+    use super::*;
+
+    #[test]
+    fn eraser_prefers_matching_columns_then_rows() {
+        // Horizontal stripes: left and right columns match, so rows are stretched across.
+        let stripes = image::RgbaImage::from_fn(10, 10, |_, y| image::Rgba([y as u8 * 20, 0, 0, 255]));
+        match EraserFill::configure(&stripes, Rect::new(2.0, 2.0, 6.0, 5.0)) {
+            EraserFill::StretchHorizontally(c) => assert_eq!(c.iter().map(|c| c.r).collect::<Vec<_>>(), vec![40, 60, 80]),
+            other => panic!("{other:?}"),
+        }
+        // Vertical stripes: columns differ, rows match.
+        let bars = image::RgbaImage::from_fn(10, 10, |x, _| image::Rgba([0, x as u8 * 20, 0, 255]));
+        assert!(matches!(EraserFill::configure(&bars, Rect::new(2.0, 2.0, 6.0, 5.0)), EraserFill::StretchVertically(c) if c.len() == 4));
+        // A diagonal gradient matches neither.
+        let diag = image::RgbaImage::from_fn(10, 10, |x, y| image::Rgba([(x + y) as u8 * 10, 0, 0, 255]));
+        assert_eq!(EraserFill::configure(&diag, Rect::new(2.0, 2.0, 6.0, 5.0)), EraserFill::Solid);
     }
 }
