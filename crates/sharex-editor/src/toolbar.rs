@@ -1,6 +1,7 @@
 //! The annotation toolbar (`AnnotationToolbar.axaml`): the main row of tools and the tool options row below
 //! it. It is generic over its host so the Image Editor and Region Capture share it.
 
+use crate::toolbar_items::{ItemKind, ToolbarLayout};
 use crate::tools::{self, ToolbarItem};
 use gpui::{
     deferred, div, prelude::FluentBuilder, px, AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement,
@@ -47,13 +48,40 @@ pub trait ToolbarHost: 'static + Sized {
     }
     /// A host-specific action for toolbar items that are not tools (canvas size, background, effects).
     fn toolbar_action(&mut self, _item: ToolbarItem, _window: &mut Window, _cx: &mut Context<Self>) {}
-    /// The toolbar items to show, in order.
-    fn toolbar_items(&self) -> Vec<&'static tools::ItemDefinition> {
-        tools::DEFAULT_ITEMS.iter().collect()
-    }
+    /// A host item (`HostToolbarItemRequested`), such as Region Capture's region shapes.
+    fn activate_host_item(&mut self, _id: &'static str, _window: &mut Window, _cx: &mut Context<Self>) {}
+    /// The toolbar's items in order, hidden ones included.
+    fn toolbar_layout(&self) -> &ToolbarLayout;
     /// Whether a tool button shows as active.
     fn is_tool_active(&self, tool: EditorTool) -> bool {
         self.editor().tool == tool
+    }
+    /// Whether a toolbar item shows as active (`UpdateToolbarActiveStates`).
+    fn is_item_active(&self, kind: ItemKind) -> bool {
+        kind.tool().is_some_and(|t| self.is_tool_active(t))
+    }
+    /// Uses a toolbar item, from its button or its hotkey (`ExecuteToolbarItem`).
+    fn execute_item(&mut self, kind: ItemKind, window: &mut Window, cx: &mut Context<Self>) {
+        match kind {
+            ItemKind::Builtin(ToolbarItem::Tool(t)) => self.activate_tool(t, window, cx),
+            ItemKind::Builtin(ToolbarItem::File) => {
+                let next = if self.popup() == Some(Popup::FileMenu) { None } else { Some(Popup::FileMenu) };
+                self.set_popup(next, cx);
+            }
+            ItemKind::Builtin(item) => self.toolbar_action(item, window, cx),
+            ItemKind::Host(id) => self.activate_host_item(id, window, cx),
+        }
+    }
+    /// Uses the toolbar item with this hotkey, if there is one (`TrySelectToolForToolbarHotkey`).
+    fn try_toolbar_hotkey(&mut self, keystroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let kind = self.toolbar_layout().item_for_key(&keystroke.key, (&keystroke.modifiers).into()).map(|i| i.kind);
+        match kind {
+            Some(kind) => {
+                self.execute_item(kind, window, cx);
+                true
+            }
+            None => false,
+        }
     }
     /// Activates a tool from its toolbar button or hotkey.
     fn activate_tool(&mut self, tool: EditorTool, window: &mut Window, cx: &mut Context<Self>) {
@@ -76,20 +104,26 @@ pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_
     let theme = Theme::get(cx).clone();
     let p = &theme.palette;
     let mut row = div().flex().flex_row().gap(px(4.0)).items_stretch();
-    let has_leading = leading.is_some();
     if let Some(l) = leading {
         row = row.child(l);
     }
 
-    for (index, item) in host.toolbar_items().into_iter().enumerate() {
-        if item.begin_group && (index > 0 || has_leading) {
-            row = row.child(v_separator(p));
+    let items: Vec<_> = host.toolbar_layout().visible().cloned().collect();
+    for (index, item) in items.into_iter().enumerate() {
+        if item.kind == ItemKind::Builtin(ToolbarItem::File) && !show_file_menu {
+            continue;
         }
-        match item.item {
-            ToolbarItem::File => {
-                if !show_file_menu {
-                    continue;
-                }
+        if item.shows_group_separator() {
+            // The group's extra spacer width is split around the line; a blank spacer keeps only the space.
+            let (left, right) = item.spacer_margin();
+            let mut line = v_separator(p);
+            if !item.show_spacer_line {
+                line = line.opacity(0.0);
+            }
+            row = row.child(div().flex().flex_none().self_stretch().ml(px(left as f32)).mr(px(right as f32)).child(line));
+        }
+        match item.kind {
+            ItemKind::Builtin(ToolbarItem::File) => {
                 let open = host.popup() == Some(Popup::FileMenu);
                 let entity = cx.entity();
                 let mut wrapper = div().relative().child(
@@ -102,7 +136,7 @@ pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_
                         .child(icon(item.icon, 24.0, p.text))
                         .child(div().flex_1())
                         .child(icon(sharex_icons::app::CHEVRON_DOWN, 10.0, p.text_secondary))
-                        .tooltip(tooltip(tr(item.name).to_string()))
+                        .tooltip(tooltip(item.tooltip()))
                         .on_click(cx.listener(toggle_popup::<H>(Popup::FileMenu))),
                 );
                 if open {
@@ -117,19 +151,13 @@ pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_
                 }
                 row = row.child(wrapper);
             }
-            other => {
-                let active = other.tool().is_some_and(|t| host.is_tool_active(t));
-                let label = tools::tooltip_with_hotkey(item);
+            kind => {
+                let active = host.is_item_active(kind);
                 row = row.child(
                     IconButton::new(SharedString::from(format!("tool-{index}")), item.icon)
                         .active(active)
-                        .tooltip(label)
-                        .on_click(cx.listener(move |host: &mut H, _, window, cx| {
-                            match other.tool() {
-                                Some(t) => host.activate_tool(t, window, cx),
-                                None => host.toolbar_action(other, window, cx),
-                            }
-                        })),
+                        .tooltip(item.tooltip())
+                        .on_click(cx.listener(move |host: &mut H, _, window, cx| host.execute_item(kind, window, cx))),
                 );
             }
         }

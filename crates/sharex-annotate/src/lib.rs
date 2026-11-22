@@ -14,5 +14,5 @@ pub mod options;
 pub use editor::{Changes, Document, Editor, Handle, Modifiers, PressResult, TextMeasure};
 pub use geometry::{IntRect, Point, Rect};
 pub use model::*;
-pub use options::{EditorOptions, ToolOptionVisibility};
+pub use options::{EditorOptions, ToolOptionVisibility, ToolbarItemOptions};
 pub use sharex_theme::Rgba8;

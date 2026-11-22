@@ -23,6 +23,28 @@ mod hex {
     }
 }
 
+/// One toolbar item in the saved toolbar layout (`ImageEditorToolbarItemOptions`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct ToolbarItemOptions {
+    pub id: String,
+    pub begin_group: Option<bool>,
+    /// Extra space in pixels around the group separator before this item. Only used when the item begins a group.
+    pub spacer_width: i32,
+    /// Leaves out the line of the group separator before this item, keeping only its space.
+    pub hide_spacer_line: bool,
+    pub is_visible: bool,
+    pub hotkey: String,
+    /// Alternate shortcut. `None` means the item's default, so older settings pick up the ShareX 21 numpad keys.
+    pub secondary_hotkey: Option<String>,
+}
+
+impl Default for ToolbarItemOptions {
+    fn default() -> Self {
+        Self { id: String::new(), begin_group: None, spacer_width: 0, hide_spacer_line: false, is_visible: true, hotkey: String::new(), secondary_hotkey: None }
+    }
+}
+
 /// Serialized with the property names of ShareX's `ImageEditorOptions`, so settings carry over.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
@@ -47,6 +69,8 @@ pub struct EditorOptions {
     pub auto_expand_canvas: bool,
     #[serde(rename = "CanvasFillColorHex", with = "hex")]
     pub canvas_fill_color: Rgba8,
+    /// The toolbar layout from the toolbar customization. Empty means the default layout.
+    pub toolbar_items: Vec<ToolbarItemOptions>,
 
     // Shared
     #[serde(rename = "BorderColorHex", with = "hex")]
@@ -178,6 +202,7 @@ impl Default for EditorOptions {
             show_notifications: true,
             auto_expand_canvas: true,
             canvas_fill_color: Rgba8::TRANSPARENT,
+            toolbar_items: Vec::new(),
             border_color: PRIMARY_COLOR,
             fill_color: Rgba8::TRANSPARENT,
             thickness: 4,

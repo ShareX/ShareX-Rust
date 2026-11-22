@@ -3,6 +3,7 @@
 
 pub mod surface;
 pub mod toolbar;
+pub mod toolbar_items;
 pub mod tools;
 pub mod view;
 mod overlays;

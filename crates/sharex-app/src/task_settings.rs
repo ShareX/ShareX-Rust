@@ -1407,19 +1407,7 @@ fn set_canvas_fill_color_hex(task: &mut TaskSettings, defaults: &TaskSettings, h
 
 fn select_custom_region(t: Target, ui: &Entity<TaskSettingsUiState>, cx: &mut App) {
     let task = t.shown(cx);
-    let rc = task.capture().region_capture_options;
-    let options = sharex_region::RegionOptions {
-        quick_capture: rc.quick_capture,
-        detect_windows: rc.detect_windows,
-        background_dim_strength: rc.background_dim_strength.clamp(0, 100) as u8,
-        show_info: rc.show_info,
-        show_magnifier: rc.show_magnifier,
-        use_square_magnifier: rc.use_square_magnifier,
-        magnifier_size: rc.magnifier_size.clamp(50, 500) as u32,
-        magnifier_pixel_count: rc.magnifier_pixel_count.clamp(3, 35) as u32,
-        show_center_crosshair: rc.show_center_crosshair,
-        show_screen_crosshair: rc.show_screen_crosshair,
-    };
+    let options = crate::jobs::region_options(&task.capture().region_capture_options);
     let editor_options = task.image_editor_options();
     let screenshot = match sharex_capture::capture_all() {
         Ok(s) => s,

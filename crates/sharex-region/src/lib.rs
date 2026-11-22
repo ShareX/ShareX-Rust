@@ -15,14 +15,14 @@ use gpui::{
     WindowKind, WindowOptions,
 };
 use image::RgbaImage;
-use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Modifiers, PressResult, Rect, Rgba8};
+use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Modifiers, PressResult, Rect, Rgba8, ToolbarItemOptions};
 use sharex_capture::{MonitorInfo, PixelRect, Screenshot};
 use sharex_editor::surface::{self, ImageTile, Layer};
 use sharex_editor::toolbar::{self, Popup, ToolbarHost};
-use sharex_editor::tools::{self, ItemDefinition, ToolbarItem};
-use sharex_l10n::{screen_capture as sc, tr};
+use sharex_editor::toolbar_items::{HostItem, ItemKind, ToolbarLayout};
+use sharex_editor::tools::ToolbarItem;
+use sharex_l10n::screen_capture as sc;
 use sharex_render::{EngineMeasure, Renderer, View};
-use sharex_ui::controls::IconButton;
 use sharex_ui::{hsla, Theme};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -41,6 +41,31 @@ pub struct RegionOptions {
     pub magnifier_pixel_count: u32,
     pub show_center_crosshair: bool,
     pub show_screen_crosshair: bool,
+    /// `ToolbarItems`: Region Capture's own toolbar layout. Empty means the default layout.
+    pub toolbar_items: Vec<ToolbarItemOptions>,
+}
+
+/// `RegionCaptureToolbar.RectangleRegionItemId` and the other region shape items.
+pub const RECTANGLE_REGION_ITEM_ID: &str = "RegionRectangle";
+pub const ELLIPSE_REGION_ITEM_ID: &str = "RegionEllipse";
+pub const FREEHAND_REGION_ITEM_ID: &str = "RegionFreehand";
+
+/// `RegionCaptureToolbar.CreateRegionItems`: the rectangle region tool has Tab and the ShareX 21 NumPad0 key, which
+/// keep working when it is hidden. The ellipse and freehand region tools are hidden until turned on in the toolbar
+/// customization.
+pub fn region_host_items() -> [HostItem; 3] {
+    [
+        HostItem { id: RECTANGLE_REGION_ITEM_ID, name: sc::RegionCaptureWindow_RectangleRegion, icon: sharex_icons::image_editor::REGION, hotkey: "Tab", secondary_hotkey: "NumPad0", visible_by_default: true, begin_group_by_default: false },
+        HostItem { id: ELLIPSE_REGION_ITEM_ID, name: sc::RegionCaptureWindow_EllipseRegion, icon: sharex_icons::image_editor::REGION_ELLIPSE, hotkey: "", secondary_hotkey: "", visible_by_default: false, begin_group_by_default: false },
+        HostItem { id: FREEHAND_REGION_ITEM_ID, name: sc::RegionCaptureWindow_FreehandRegion, icon: sharex_icons::image_editor::REGION_FREEHAND, hotkey: "", secondary_hotkey: "", visible_by_default: false, begin_group_by_default: false },
+    ]
+}
+
+/// `RegionCaptureToolbar.CreateItems`: the region items and the annotation tools, without Crop and Cut out.
+pub fn region_toolbar_layout(options: &[ToolbarItemOptions]) -> ToolbarLayout {
+    ToolbarLayout::from_options(options, &region_host_items())
+        .retain(|i| i.is_host_item() || i.kind.tool().is_some_and(|t| !matches!(t, EditorTool::Crop | EditorTool::CutOut)))
+        .with_emoji_easter_egg()
 }
 
 impl Default for RegionOptions {
@@ -56,6 +81,7 @@ impl Default for RegionOptions {
             magnifier_pixel_count: 15,
             show_center_crosshair: true,
             show_screen_crosshair: false,
+            toolbar_items: Vec::new(),
         }
     }
 }
@@ -110,6 +136,7 @@ pub struct RegionCapture {
     popup: Option<Popup>,
     completion: Option<Completion>,
     magnifier: magnifier::Magnifier,
+    toolbar_layout: ToolbarLayout,
 }
 
 impl RegionCapture {
@@ -434,15 +461,9 @@ impl RegionCapture {
                 let c = self.editor.delete_selected();
                 self.apply(c, window, cx);
             }
-            (false, key) => {
-                let name = key.to_uppercase();
-                if let Some(t) = tools::tool_for_hotkey(&name).and_then(|d| d.item.tool()) {
-                    if !matches!(t, EditorTool::Crop | EditorTool::CutOut) {
-                        self.activate_tool(t, window, cx);
-                    }
-                }
+            _ => {
+                self.try_toolbar_hotkey(k, window, cx);
             }
-            _ => {}
         }
     }
 
@@ -695,15 +716,26 @@ impl ToolbarHost for RegionCapture {
         cx.notify();
     }
 
-    fn toolbar_items(&self) -> Vec<&'static ItemDefinition> {
-        tools::DEFAULT_ITEMS
-            .iter()
-            .filter(|d| matches!(d.item, ToolbarItem::Tool(t) if !matches!(t, EditorTool::Crop | EditorTool::CutOut)))
-            .collect()
+    fn toolbar_layout(&self) -> &ToolbarLayout {
+        &self.toolbar_layout
     }
 
     fn is_tool_active(&self, tool: EditorTool) -> bool {
         !self.region_tool && self.editor.tool == tool
+    }
+
+    fn is_item_active(&self, kind: ItemKind) -> bool {
+        match kind {
+            ItemKind::Host(id) => self.region_tool && id == RECTANGLE_REGION_ITEM_ID,
+            ItemKind::Builtin(ToolbarItem::Tool(t)) => self.is_tool_active(t),
+            ItemKind::Builtin(_) => false,
+        }
+    }
+
+    fn activate_host_item(&mut self, _id: &'static str, _window: &mut Window, cx: &mut Context<Self>) {
+        self.region_tool = true;
+        self.popup = None;
+        cx.notify();
     }
 
     fn activate_tool(&mut self, tool: EditorTool, window: &mut Window, cx: &mut Context<Self>) {
@@ -912,8 +944,8 @@ impl RegionCapture {
         (col.into_any_element(), (w, h))
     }
 
-    /// The drag handle (6 dots wide, `toolbar-drag-handle`, 14px) and the rectangle region tool button.
-    fn toolbar_leading(&mut self, p: &sharex_theme::Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// The drag handle (6 dots wide, `toolbar-drag-handle`, 14px).
+    fn toolbar_leading(&mut self, p: &sharex_theme::Palette, _cx: &mut Context<Self>) -> gpui::AnyElement {
         let dots = sharex_ui::vector::vector(
             format!(
                 "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 6 14\" width=\"6\" height=\"14\"><path fill=\"{}\" d=\"M0,0h2v2h-2z M4,0h2v2h-2z M0,4h2v2h-2z M4,4h2v2h-2z M0,8h2v2h-2z M4,8h2v2h-2z M0,12h2v2h-2z M4,12h2v2h-2z\"/></svg>",
@@ -927,16 +959,6 @@ impl RegionCapture {
             .flex_row()
             .gap(px(4.0))
             .child(div().w(px(14.0)).flex().items_center().justify_center().cursor(CursorStyle::ResizeUpDown).child(dots))
-            .child(
-                IconButton::new("region-tool", sharex_icons::image_editor::REGION)
-                    .active(self.region_tool)
-                    .tooltip(format!("{} (Tab)", tr(sc::RegionCaptureWindow_RectangleRegion)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.region_tool = true;
-                        this.popup = None;
-                        cx.notify();
-                    })),
-            )
             .into_any_element()
     }
 }
@@ -949,6 +971,7 @@ pub fn start(screenshot: Screenshot, options: RegionOptions, editor_options: Edi
     editor.set_text_measure(Box::new(EngineMeasure));
     editor.set_tool(EditorTool::Rectangle);
 
+    let toolbar_layout = region_toolbar_layout(&options.toolbar_items);
     let cursor_monitor = cursor_monitor_index(&monitors).unwrap_or(0);
     let state = cx.new(|cx| RegionCapture {
         origin,
@@ -969,6 +992,7 @@ pub fn start(screenshot: Screenshot, options: RegionOptions, editor_options: Edi
         popup: None,
         completion: Some(Box::new(done)),
         magnifier: magnifier::Magnifier::default(),
+        toolbar_layout,
     });
 
     let displays = cx.displays();
