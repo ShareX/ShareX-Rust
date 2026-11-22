@@ -27,8 +27,8 @@ compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 | Thickness picker | Done | Not checked | Not checked |  |
 | Border style picker | Done | Not checked | Not checked |  |
 | Corner radius picker | Done | Not checked | Not checked |  |
-| Arrow style picker | Partial | Not checked | Not checked | Names are not localized; popup style not compared |
-| Font size, font family, text alignment pickers | Partial | Not checked | Not checked | Font size and alignment work; the font family popup (system font list) is missing |
+| Arrow style picker | Done | Not checked | Not checked | Localized names in `BuildAvailableArrowStyles` order; popup style not pixel-compared |
+| Font size, font family, text alignment pickers | Done | Not checked | Not checked | Font family popup: search (ignores case, spaces and symbols; Enter picks the first match, Escape clears then closes), the fonts the text engine can draw, each in its own font |
 | Bold / italic toggles | Done | Not checked | Not checked |  |
 | Step type and start number pickers | Done | Not checked | Not checked | `StepTypePickerDropdown` and `NumberPickerDropdown` (1 to 10) |
 | Effect strength slider | Done | Not checked | Not checked | `StrengthSlider` on a Fluent-style slider (sharex-ui `Slider`); dragging undoes as one step |

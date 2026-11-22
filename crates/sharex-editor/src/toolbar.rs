@@ -1,6 +1,7 @@
 //! The annotation toolbar (`AnnotationToolbar.axaml`): the main row of tools and the tool options row below
 //! it. It is generic over its host so the Image Editor and Region Capture share it.
 
+use crate::font_picker::{FontFamilyPicker, FontPickerEvent};
 use crate::toolbar_items::{ItemKind, ToolbarLayout};
 use crate::tools::{self, ToolbarItem};
 use gpui::{
@@ -32,6 +33,7 @@ pub enum Popup {
     StepType,
     FontSize,
     StepStart,
+    FontFamily,
     /// The shadow options with the shadow color picker open in them.
     ShadowColor,
     TextAlignment,
@@ -118,6 +120,9 @@ pub trait ToolbarHost: 'static + Sized {
     /// The open color popup's picker. Hosts store it and call [`sync_color_picker`] at the start of `render`.
     fn color_picker(&self) -> Option<&OpenColorPicker>;
     fn color_picker_mut(&mut self) -> &mut Option<OpenColorPicker>;
+    /// The open font popup's picker, kept like the color picker.
+    fn font_picker(&self) -> Option<&OpenFontPicker>;
+    fn font_picker_mut(&mut self) -> &mut Option<OpenFontPicker>;
     /// The color picker's screen color picker button: picks a color from the screen for `which`.
     fn pick_screen_color(&mut self, which: Popup, window: &mut Window, cx: &mut Context<Self>) {
         let entity = cx.entity();
@@ -262,8 +267,40 @@ fn finish_color_picker<H: ToolbarHost>(host: &mut H, cx: &mut Context<H>) {
     }
 }
 
+/// The font family picker of the open font popup, kept by the host while the popup is open.
+pub struct OpenFontPicker {
+    pub picker: Entity<FontFamilyPicker>,
+    _subscription: Subscription,
+}
+
+fn open_font_picker<H: ToolbarHost>(host: &mut H, family: String, window: &mut Window, cx: &mut Context<H>) {
+    let picker = cx.new(|cx| FontFamilyPicker::new(family, window, cx));
+    let subscription = cx.subscribe_in(&picker, window, move |host: &mut H, _, e: &FontPickerEvent, window, cx| {
+        match e {
+            FontPickerEvent::Selected(family) => {
+                let tool = effective_tool(host.editor());
+                let editor = host.editor_mut();
+                editor.options.update_text_style_for(tool, |s| s.font_family = family.clone());
+                let changes = editor.modify_selected(|a| {
+                    if let Some(style) = a.text_style_mut() {
+                        style.font_family = family.clone();
+                    }
+                });
+                host.set_popup(None, cx);
+                host.apply(changes | Changes::SELECTION, window, cx);
+            }
+            FontPickerEvent::Close => host.set_popup(None, cx),
+        }
+    });
+    *host.font_picker_mut() = Some(OpenFontPicker { picker, _subscription: subscription });
+    host.set_popup(Some(Popup::FontFamily), cx);
+}
+
 /// Call at the start of the host's `render`: ends the color picker once its popup has closed, however it closed.
 pub fn sync_color_picker<H: ToolbarHost>(host: &mut H, cx: &mut Context<H>) {
+    if host.popup() != Some(Popup::FontFamily) && host.font_picker_mut().is_some() {
+        *host.font_picker_mut() = None;
+    }
     let closed = host.color_picker().is_some_and(|o| host.popup() != Some(o.which));
     if closed {
         finish_color_picker(host, cx);
@@ -272,7 +309,7 @@ pub fn sync_color_picker<H: ToolbarHost>(host: &mut H, cx: &mut Context<H>) {
 
 /// Whether the open color picker's hex field has the keyboard focus, so keys are not hotkeys.
 pub fn is_typing_color<H: ToolbarHost>(host: &H, window: &Window, cx: &App) -> bool {
-    host.color_picker().is_some_and(|o| o.picker.read(cx).is_typing(window, cx))
+    host.color_picker().is_some_and(|o| o.picker.read(cx).is_typing(window, cx)) || host.font_picker().is_some_and(|o| o.picker.read(cx).is_typing(window, cx))
 }
 
 fn toggle_popup<H: ToolbarHost>(popup: Popup) -> impl Fn(&mut H, &gpui::ClickEvent, &mut Window, &mut Context<H>) {
@@ -443,7 +480,9 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
     if vis.font_family {
         // `FontFamilyPickerDropdown`: the family name in its own font, 12px; MinWidth 180, MaxWidth 240.
         let family = o.text_style_for(tool).font_family;
-        row = row.child(
+        let open = popup == Some(Popup::FontFamily);
+        let current = family.clone();
+        let mut wrapper = div().relative().child(
             DropdownButton::new(
                 "font-family",
                 div()
@@ -456,8 +495,20 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                     .child(family),
             )
             .height(metrics().button()).min_width(metrics().min_width(180.0)).compact(metrics().compact)
-            .tooltip(tr(s::AnnotationToolbar_Fontfamily)),
+            .open(open)
+            .tooltip(tr(s::AnnotationToolbar_Fontfamily))
+            .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                if host.popup() == Some(Popup::FontFamily) {
+                    host.set_popup(None, cx);
+                } else {
+                    open_font_picker(host, current.clone(), window, cx);
+                }
+            })),
         );
+        if let (true, Some(picker)) = (open, host.font_picker().map(|o| o.picker.clone())) {
+            wrapper = wrapper.child(popup_panel(picker, &p, cx));
+        }
+        row = row.child(wrapper);
     }
     if vis.text_alignment {
         let align = o.text_style_for(tool).alignment;
@@ -1065,13 +1116,14 @@ fn corner_radius_dropdown<H: ToolbarHost>(radius: i32, open: bool, p: &sharex_th
 }
 
 fn arrow_style_name(style: ArrowStyle) -> &'static str {
-    match style {
-        ArrowStyle::Classic => "Classic",
-        ArrowStyle::Modern => "Modern",
-        ArrowStyle::Double => "Double",
-        ArrowStyle::Basic => "Basic",
-        ArrowStyle::Line => "Line",
-    }
+    // `ArrowStyleDisplayNameConverter`.
+    tr(match style {
+        ArrowStyle::Classic => s::ArrowStyleDisplayNameConverter_Classic,
+        ArrowStyle::Modern => s::ArrowStyleDisplayNameConverter_Modern,
+        ArrowStyle::Double => s::ArrowStyleDisplayNameConverter_Double,
+        ArrowStyle::Basic => s::ArrowStyleDisplayNameConverter_Basic,
+        ArrowStyle::Line => s::ArrowStyleDisplayNameConverter_Line,
+    })
 }
 
 fn arrow_style_dropdown<H: ToolbarHost>(style: ArrowStyle, open: bool, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
@@ -1084,7 +1136,8 @@ fn arrow_style_dropdown<H: ToolbarHost>(style: ArrowStyle, open: bool, p: &share
     );
     if open {
         let mut list = div().flex().flex_col();
-        for (i, option) in ArrowStyle::ALL.into_iter().enumerate() {
+        // `BuildAvailableArrowStyles` order.
+        for (i, option) in [ArrowStyle::Classic, ArrowStyle::Double, ArrowStyle::Modern, ArrowStyle::Basic, ArrowStyle::Line].into_iter().enumerate() {
             list = list.child(
                 picker_button(("arrow-style-option", i), 132.0, 32.0, option == style, p)
                     .px(px(8.0))

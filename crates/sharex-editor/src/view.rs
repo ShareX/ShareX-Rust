@@ -49,6 +49,7 @@ pub struct EditorView {
     pub editor: Editor,
     toolbar_layout: ToolbarLayout,
     color_picker: Option<toolbar::OpenColorPicker>,
+    font_picker: Option<toolbar::OpenFontPicker>,
     pub config: EditorConfig,
     pub file_path: Option<PathBuf>,
     /// Set when the editor runs as an after capture task.
@@ -151,6 +152,7 @@ impl EditorView {
             stale: Vec::new(),
             popup: None,
             color_picker: None,
+            font_picker: None,
             pointer_down: false,
             panning: None,
             toolbars_hidden: false,
@@ -1104,6 +1106,14 @@ impl ToolbarHost for EditorView {
 
     fn color_picker_mut(&mut self) -> &mut Option<toolbar::OpenColorPicker> {
         &mut self.color_picker
+    }
+
+    fn font_picker(&self) -> Option<&toolbar::OpenFontPicker> {
+        self.font_picker.as_ref()
+    }
+
+    fn font_picker_mut(&mut self) -> &mut Option<toolbar::OpenFontPicker> {
+        &mut self.font_picker
     }
 
     fn toolbar_layout(&self) -> &ToolbarLayout {

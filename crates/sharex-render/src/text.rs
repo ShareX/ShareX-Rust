@@ -202,3 +202,19 @@ impl TextEngine {
         TextOutline { path: pb.finish(), width: text_width, height }
     }
 }
+
+/// The installed font families the text engine can draw, sorted and without duplicates
+/// (`BuildAvailableFontFamilies`). Loaded once.
+pub fn font_families() -> &'static [String] {
+    static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
+    FAMILIES.get_or_init(|| {
+        let engine = engine().lock().unwrap_or_else(|e| e.into_inner());
+        let mut names: Vec<String> = engine.fonts.db().faces().filter_map(|f| f.families.first().map(|(n, _)| n.clone())).filter(|n| !n.trim().is_empty()).collect();
+        names.sort_by_key(|n| n.to_lowercase());
+        names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        if names.is_empty() {
+            names.push("Segoe UI".into());
+        }
+        names
+    })
+}
