@@ -37,6 +37,10 @@ impl TextMeasure for EngineMeasure {
         let mut engine = text::engine().lock().unwrap();
         engine.measure(&text::TextSpec { text, family: "Segoe UI", size: font_size, bold, italic: false })
     }
+
+    fn measure_styled(&self, text: &str, style: &sharex_annotate::TextStyle) -> (f32, f32) {
+        text::engine().lock().unwrap().measure(&text_spec(text, style))
+    }
 }
 
 /// Caches derived from the source image, reused across frames.
@@ -277,6 +281,37 @@ impl Renderer {
                 let p = view.transform.apply(top_left);
                 engine.draw(target, &spec, text.color, p.0, p.1, view.scale);
             }
+            Kind::SpeechBalloon { text, style, corner_radius, tail_enabled, .. } => {
+                use sharex_annotate::balloon::{tail_from_center, MIN_BODY_SIZE, TEXT_PADDING};
+                // Drawn at least 20 x 20; the tail is the annotation's (`SpeechBalloonControl.Render`).
+                let body = Rect::from_xywh(rect.left, rect.top, rect.width().max(MIN_BODY_SIZE), rect.height().max(MIN_BODY_SIZE));
+                let tail = if *tail_enabled { a.balloon_tail().and_then(|tip| tail_from_center(rect, tip)) } else { None };
+                let Some(path) = shapes::balloon_path(body, *corner_radius, tail) else { return };
+                let draw_body = |t: &mut Pixmap, offset: Transform, c: Option<Rgba8>| {
+                    t.fill_path(&path, &solid(c.unwrap_or(a.fill_color)), FillRule::Winding, offset, None);
+                    if a.stroke_width > 0.0 {
+                        // Avalonia's default pen: miter joins up to 10, flat caps.
+                        let stroke = tiny_skia::Stroke { width: a.stroke_width, miter_limit: 10.0, ..Default::default() };
+                        t.stroke_path(&path, &solid(c.unwrap_or(a.stroke_color)), &stroke, offset, None);
+                    }
+                };
+                if let Some(shadow) = a.shadow {
+                    draw_shadow(target, view, &shadow, |t, offset| draw_body(t, offset.pre_concat(rotation), Some(Rgba8::BLACK)));
+                }
+                draw_body(target, transform, None);
+                if text.is_empty() {
+                    return;
+                }
+                // Wrapped inside the padding, centered vertically but kept inside the padding (not clipped).
+                let max_width = (body.width() - 2.0 * TEXT_PADDING).max(0.0);
+                let outline = text::engine().lock().unwrap().outline(&text_spec(text, style), (max_width > 0.0).then_some(max_width), line_align(style.alignment));
+                let Some(glyphs) = outline.path else { return };
+                let mut y = TEXT_PADDING.max((body.height() - outline.height) / 2.0);
+                y = y.min(body.height() - outline.height - TEXT_PADDING);
+                if let Some(glyphs) = glyphs.transform(Transform::from_translate(body.left + TEXT_PADDING, body.top + y)) {
+                    target.fill_path(&glyphs, &solid(style.color), FillRule::Winding, transform, None);
+                }
+            }
             Kind::Text { text, style } => {
                 if text.is_empty() {
                     return;
@@ -444,6 +479,33 @@ mod tests {
         assert_eq!(out.get_pixel(50, 50).0, [255, 255, 255, 255]);
         assert_eq!(out.get_pixel(8, 50).0, [255, 255, 255, 255]);
     }
+
+    #[test]
+    fn speech_balloon_is_one_outlined_figure() {
+        let mut image = RgbaImage::new(160, 160);
+        image.pixels_mut().for_each(|p| *p = image::Rgba([255, 255, 255, 255]));
+        let mut e = Editor::new(image, EditorOptions::default());
+        e.options.speech_balloon_border_color = Rgba8::BLACK;
+        e.options.speech_balloon_fill_color = Rgba8::rgb(0x00FF00);
+        e.options.corner_radius = 0;
+        e.options.shadow = false;
+        e.set_tool(EditorTool::SpeechBalloon);
+        e.press(Point::new(20.0, 20.0), Modifiers::default());
+        e.drag(Point::new(120.0, 80.0), Modifiers::default());
+        e.release(Point::new(120.0, 80.0), Modifiers::default());
+        e.finish_text_edit("", |_| (0.0, 0.0));
+        let mut r = Renderer::new();
+        let out = r.flatten(&e.document, &|a| e.step_radius(a));
+        let green = [0, 255, 0, 255];
+        // Body and tail are filled (the tail is narrow: its 4px border fills it 10px above the tip).
+        assert_eq!(out.get_pixel(70, 50).0, green);
+        assert_eq!(out.get_pixel(70, 88).0, green);
+        assert_eq!(out.get_pixel(70, 105).0, [0, 0, 0, 255]);
+        // No stroke where the tail joins the body, a stroke on the body edge beside it.
+        assert_eq!(out.get_pixel(70, 80).0, green);
+        assert_eq!(out.get_pixel(30, 80).0, [0, 0, 0, 255]);
+        assert_eq!(out.get_pixel(30, 95).0, [255, 255, 255, 255]);
+    }
 }
 
 /// `OutlinedTextControl.TextPadding`.
@@ -455,6 +517,14 @@ pub fn text_bounds(a: &Annotation) -> Rect {
     Rect::new(r.left, r.top, r.right.max(r.left + 10.0), r.bottom.max(r.top + 10.0))
 }
 
+fn line_align(alignment: sharex_annotate::TextAlignment) -> text::LineAlign {
+    match alignment {
+        sharex_annotate::TextAlignment::Left => text::LineAlign::Left,
+        sharex_annotate::TextAlignment::Center => text::LineAlign::Center,
+        sharex_annotate::TextAlignment::Right => text::LineAlign::Right,
+    }
+}
+
 fn text_spec<'a>(text: &'a str, style: &'a sharex_annotate::TextStyle) -> text::TextSpec<'a> {
     text::TextSpec { text, family: &style.font_family, size: style.font_size, bold: style.bold, italic: style.italic }
 }
@@ -464,12 +534,7 @@ fn text_layout(a: &Annotation, text: &str, style: &sharex_annotate::TextStyle) -
     let bounds = text_bounds(a);
     let pad = TEXT_PADDING + a.stroke_width;
     let max_width = (bounds.width() - 2.0 * pad).max(0.0);
-    let align = match style.alignment {
-        sharex_annotate::TextAlignment::Left => text::LineAlign::Left,
-        sharex_annotate::TextAlignment::Center => text::LineAlign::Center,
-        sharex_annotate::TextAlignment::Right => text::LineAlign::Right,
-    };
-    let outline = text::engine().lock().unwrap().outline(&text_spec(text, style), (max_width > 0.0).then_some(max_width), align);
+    let outline = text::engine().lock().unwrap().outline(&text_spec(text, style), (max_width > 0.0).then_some(max_width), line_align(style.alignment));
     let path = outline.path?;
     let mut y = pad.max((bounds.height() - outline.height) / 2.0);
     y = y.min(pad.max(bounds.height() - outline.height - pad));

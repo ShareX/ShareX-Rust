@@ -904,7 +904,12 @@ impl RegionCapture {
         if !self.region_tool {
             match e.button {
                 MouseButton::Left => {
-                    let changes = self.editor.release(sharex_annotate::Point::new(p.0 as f32, p.1 as f32), modifiers(&e.modifiers));
+                    let mut changes = self.editor.release(sharex_annotate::Point::new(p.0 as f32, p.1 as f32), modifiers(&e.modifiers));
+                    // Region Capture has no text box yet: a new text box is dropped and a speech balloon kept
+                    // without text, instead of leaving the editor waiting for text.
+                    if self.editor.editing_text().is_some() {
+                        changes |= self.editor.finish_text_edit("", |_| (0.0, 0.0));
+                    }
                     self.apply(changes | Changes::SELECTION, window, cx);
                 }
                 MouseButton::Right if self.annotation_right_pressed => {
