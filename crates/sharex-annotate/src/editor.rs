@@ -213,6 +213,8 @@ pub struct Editor {
     pub pending_crop: Option<Rect>,
     /// The text annotation being edited, and the document before the edit for undo.
     text_edit: Option<(Uuid, Snapshot)>,
+    /// The group of the last undo step, while further changes of that group join it.
+    coalesce: Option<(u64, Uuid)>,
 }
 
 impl Editor {
@@ -228,6 +230,7 @@ impl Editor {
             measure: Box::new(ApproximateMeasure),
             pending_crop: None,
             text_edit: None,
+            coalesce: None,
         }
     }
 
@@ -367,6 +370,7 @@ impl Editor {
     }
 
     fn push_undo(&mut self, snapshot: Snapshot) {
+        self.coalesce = None;
         self.history.undo.push(snapshot);
         if self.history.undo.len() > MAX_HISTORY {
             self.history.undo.remove(0);
@@ -374,11 +378,30 @@ impl Editor {
         self.history.redo.clear();
     }
 
+    /// Like [`Editor::modify_selected`], but consecutive changes with the same `group` (a color dragged in the
+    /// picker) undo as one step. Any other change, undo, redo or selection change ends the group.
+    pub fn modify_selected_coalesced(&mut self, group: u64, f: impl FnOnce(&mut Annotation)) -> Changes {
+        let Some(id) = self.selected else { return Changes::NONE };
+        let before = self.snapshot();
+        let Some(a) = self.document.find_mut(id) else { return Changes::NONE };
+        let old = a.clone();
+        f(a);
+        if *a == old {
+            return Changes::NONE;
+        }
+        if self.coalesce != Some((group, id)) || self.history.undo.is_empty() {
+            self.push_undo(before);
+            self.coalesce = Some((group, id));
+        }
+        Changes::CONTENT
+    }
+
     fn restore(&mut self, s: Snapshot) -> Changes {
         let image_changed = !Arc::ptr_eq(&s.image, &self.document.image);
         self.document.image = s.image;
         self.document.annotations = s.annotations;
         self.selected = s.selected.filter(|id| self.document.find(*id).is_some());
+        self.coalesce = None;
         self.interaction = Interaction::Idle;
         self.pending_crop = None;
         Changes { content: true, selection: true, image: image_changed }
@@ -1045,6 +1068,28 @@ mod tests {
         assert!(e.document.annotations.is_empty());
         e.redo();
         assert_eq!(e.document.annotations.len(), 1);
+    }
+
+    #[test]
+    fn coalesced_changes_undo_as_one_step_until_something_else_changes() {
+        let mut e = editor();
+        e.press(Point::new(10.0, 10.0), Modifiers::default());
+        e.drag(Point::new(60.0, 50.0), Modifiers::default());
+        e.release(Point::new(60.0, 50.0), Modifiers::default());
+        let original = e.document.annotations[0].stroke_color;
+        for c in [Rgba8::rgb(1), Rgba8::rgb(2), Rgba8::rgb(3)] {
+            e.modify_selected_coalesced(7, |a| a.stroke_color = c);
+        }
+        // Another change in between ends the group: the next color change is its own step.
+        e.nudge_selected(1.0, 0.0);
+        e.modify_selected_coalesced(7, |a| a.stroke_color = Rgba8::rgb(4));
+        e.undo();
+        assert_eq!(e.document.annotations[0].stroke_color, Rgba8::rgb(3));
+        e.undo();
+        e.undo();
+        assert_eq!(e.document.annotations[0].stroke_color, original);
+        e.undo();
+        assert!(e.document.annotations.is_empty());
     }
 
     #[test]

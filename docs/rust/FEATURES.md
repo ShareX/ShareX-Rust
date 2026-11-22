@@ -23,7 +23,7 @@ compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 | Main toolbar (File, tools, groups, separators, tooltips with hotkeys) | Done | Not checked | Not checked | Pixel-compared; sub-1px icon antialiasing differs from Skia. Layout read from `ToolbarItems` (order, hidden items, groups, spacer width and line, edited hotkeys) |
 | Tool hotkeys (V R E L A F T O N I D J K H W B P M S C U X, numpad) | Partial | Not checked | Not checked | Hotkeys come from `ToolbarItems` and hidden items keep them; X (canvas size) has no action yet; GPUI reports number row and number pad digits alike, so `D1` and `NumPad1` both match either |
 | Tool options row (per-tool visibility from `MainViewModel.ToolOptions`) | Done | Not checked | Not checked |  |
-| Border/fill/text color dropdowns | Partial | Not checked | Not checked | Popup is a quick palette; `ColorPickerPanel` (HSV, hex, recent colors, screen color picker) not ported |
+| Border/fill/text color dropdowns | Done | Not checked | Not checked | Own color picker design (agreed with Jaex, #198), not a copy of `ColorPickerPanel`: saturation/brightness area, hue and opacity sliders, hex field, palette, recent colors shared through `ApplicationConfig.RecentColors`, screen color picker (frozen screen; in Region Capture it picks from the capture). Changes apply live and undo as one step |
 | Thickness picker | Done | Not checked | Not checked |  |
 | Border style picker | Done | Not checked | Not checked |  |
 | Corner radius picker | Done | Not checked | Not checked |  |

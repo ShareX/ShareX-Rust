@@ -1,7 +1,7 @@
 //! `ApplicationConfig.json`.
 
 use super::task::TaskSettings;
-use crate::drawing::{DPoint, DSize};
+use crate::drawing::{DColor, DPoint, DSize};
 use crate::enums::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -55,6 +55,8 @@ pub struct ApplicationConfig {
     pub thumbnail_size: DSize,
     pub thumbnail_click_action: ThumbnailViewClickAction,
     pub hidden_tools: Vec<String>,
+    /// Recently used colors, newest first, shared by the color pickers (`HelpersOptions.RecentColors`).
+    pub recent_colors: Vec<DColor>,
 
     // Upload
     pub upload_limit: i32,
@@ -156,6 +158,7 @@ impl Default for ApplicationConfig {
             },
             thumbnail_click_action: ThumbnailViewClickAction::Default,
             hidden_tools: Vec::new(),
+            recent_colors: Vec::new(),
             upload_limit: 0,
             buffer_size_power: 5,
             max_upload_fail_retry: 1,
