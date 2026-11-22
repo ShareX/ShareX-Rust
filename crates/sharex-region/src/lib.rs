@@ -93,7 +93,18 @@ const MINIMUM_SIZE: i32 = 5;
 pub enum RegionResult {
     /// The captured image and its rectangle in desktop coordinates.
     Captured { image: RgbaImage, rect: PixelRect },
+    /// The color under the pointer, from [`pick_color`].
+    Color(Rgba8),
     Cancelled,
+}
+
+/// What a click picks a color for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ColorPick {
+    /// The whole capture is a screen color picker ([`pick_color`]).
+    Finish,
+    /// The toolbar color picker's screen color picker button, for this color popup.
+    Popup(Popup),
 }
 
 type Completion = Box<dyn FnOnce(RegionResult, &mut App)>;
@@ -137,6 +148,8 @@ pub struct RegionCapture {
     completion: Option<Completion>,
     magnifier: magnifier::Magnifier,
     toolbar_layout: ToolbarLayout,
+    color_picker: Option<toolbar::OpenColorPicker>,
+    color_pick: Option<ColorPick>,
 }
 
 impl RegionCapture {
@@ -244,6 +257,42 @@ impl RegionCapture {
         self.finish(RegionResult::Cancelled, cx);
     }
 
+    /// The screenshot's color at an image pixel.
+    fn pixel_color(&self, (x, y): (i32, i32)) -> Rgba8 {
+        let image = &self.editor.document.image;
+        let x = x.clamp(0, image.width() as i32 - 1) as u32;
+        let y = y.clamp(0, image.height() as i32 - 1) as u32;
+        let [r, g, b, a] = image.get_pixel(x, y).0;
+        Rgba8 { r, g, b, a }
+    }
+
+    /// Ends picking a color: `None` cancels.
+    fn end_color_pick(&mut self, pick: ColorPick, color: Option<Rgba8>, window: &mut Window, cx: &mut Context<Self>) {
+        self.color_pick = None;
+        match (pick, color) {
+            (ColorPick::Finish, Some(c)) => self.finish(RegionResult::Color(c), cx),
+            (ColorPick::Finish, None) => self.cancel(cx),
+            (ColorPick::Popup(which), Some(c)) => {
+                sharex_ui::color_picker::add_recent_color(c, cx);
+                let changes = toolbar::apply_color(self, which, c);
+                self.apply(changes, window, cx);
+            }
+            (ColorPick::Popup(_), None) => {}
+        }
+        cx.notify();
+    }
+
+    /// The pointer label: `X: 10 Y: 20`, or the color under the pointer while picking a color.
+    fn pointer_info_text(&self, (x, y): (i32, i32)) -> String {
+        let (sx, sy) = (x + self.origin.0, y + self.origin.1);
+        if self.color_pick.is_some() {
+            let c = self.pixel_color((x, y));
+            format!("RGB: {}, {}, {}\nHex: {:02X}{:02X}{:02X}\nX: {sx} Y: {sy}", c.r, c.g, c.b, c.r, c.g, c.b)
+        } else {
+            format!("X: {sx} Y: {sy}")
+        }
+    }
+
     // ----- input -----
 
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -253,6 +302,17 @@ impl RegionCapture {
         }
         let Some(fp) = self.to_image(window, e.position) else { return };
         let p = self.pixel(fp);
+
+        if let Some(pick) = self.color_pick {
+            match e.button {
+                MouseButton::Left => {
+                    let color = self.pixel_color(p);
+                    self.end_color_pick(pick, Some(color), window, cx);
+                }
+                _ => self.end_color_pick(pick, None, window, cx),
+            }
+            return;
+        }
 
         if !self.region_tool {
             match e.button {
@@ -429,6 +489,20 @@ impl RegionCapture {
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
+        if let Some(pick) = self.color_pick {
+            if k.key == "escape" {
+                self.end_color_pick(pick, None, window, cx);
+            } else if k.key == "enter" {
+                if let Some(c) = self.cursor {
+                    let color = self.pixel_color(self.pixel(c));
+                    self.end_color_pick(pick, Some(color), window, cx);
+                }
+            }
+            return;
+        }
+        if toolbar::is_typing_color(self, window, cx) && k.key != "escape" {
+            return;
+        }
         let ctrl = k.modifiers.control || k.modifiers.platform;
         match (ctrl, k.key.as_str()) {
             (false, "escape") => {
@@ -716,6 +790,20 @@ impl ToolbarHost for RegionCapture {
         cx.notify();
     }
 
+    fn color_picker(&self) -> Option<&toolbar::OpenColorPicker> {
+        self.color_picker.as_ref()
+    }
+
+    fn color_picker_mut(&mut self) -> &mut Option<toolbar::OpenColorPicker> {
+        &mut self.color_picker
+    }
+
+    /// Picks from the frozen screenshot this capture already shows.
+    fn pick_screen_color(&mut self, which: Popup, _window: &mut Window, cx: &mut Context<Self>) {
+        self.color_pick = Some(ColorPick::Popup(which));
+        cx.notify();
+    }
+
     fn toolbar_layout(&self) -> &ToolbarLayout {
         &self.toolbar_layout
     }
@@ -752,6 +840,7 @@ impl Render for RegionCapture {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
+        toolbar::sync_color_picker(self, cx);
         let Some(frame) = self.frame(window, &p) else { return div().into_any_element() };
         let monitor_index = self.slot(window).map(|s| s.monitor).unwrap_or(0);
         let entity: Entity<Self> = cx.entity();
@@ -825,7 +914,7 @@ impl Render for RegionCapture {
             hud = hud.child(div().absolute().left(px(x)).top(px(y)).child(info_panel(text, &p)));
         }
 
-        let show_toolbar = monitor_index == self.toolbar_monitor;
+        let show_toolbar = monitor_index == self.toolbar_monitor && self.color_pick.is_none();
         let toolbar = show_toolbar.then(|| {
             let leading = self.toolbar_leading(&p, cx);
             let main = toolbar::main_toolbar(self, Some(leading), false, window, cx);
@@ -892,7 +981,7 @@ fn info_panel(text: String, p: &sharex_theme::Palette) -> impl IntoElement {
 
 impl RegionCapture {
     fn selection_label(&self, window: &Window) -> Option<(String, Point<Pixels>, Point<Pixels>)> {
-        if !self.options.show_info {
+        if !self.options.show_info || self.color_pick.is_some() {
             return None;
         }
         let r = self.active_rect()?;
@@ -935,9 +1024,11 @@ impl RegionCapture {
         }
         if self.options.show_info {
             if let Some(c) = cursor {
-                let text = format!("X: {} Y: {}", c.0 + self.origin.0, c.1 + self.origin.1);
-                w = w.max(7.0 * text.len() as f32 + 16.0);
-                h += 10.0 + 26.0;
+                let text = self.pointer_info_text(c);
+                let lines = text.lines().count().max(1) as f32;
+                let longest = text.lines().map(str::len).max().unwrap_or(0) as f32;
+                w = w.max(7.0 * longest + 16.0);
+                h += 10.0 + 8.0 + 18.0 * lines;
                 col = col.child(info_panel(text, p));
             }
         }
@@ -965,6 +1056,26 @@ impl RegionCapture {
 
 /// Starts Region Capture on every monitor. `done` receives the result after the windows close.
 pub fn start(screenshot: Screenshot, options: RegionOptions, editor_options: EditorOptions, cx: &mut App, done: impl FnOnce(RegionResult, &mut App) + 'static) -> anyhow::Result<()> {
+    start_with(screenshot, options, editor_options, None, cx, done)
+}
+
+/// A screen color picker over the frozen screen (`ScreenColorPickerWindow`): the magnifier and the color under the
+/// pointer follow the mouse; a left click or Enter picks the color, right click or Escape cancels.
+pub fn pick_color(screenshot: Screenshot, cx: &mut App, done: impl FnOnce(Option<Rgba8>, &mut App) + 'static) -> anyhow::Result<()> {
+    let options = RegionOptions { detect_windows: false, background_dim_strength: 0, show_info: true, show_magnifier: true, show_center_crosshair: false, ..RegionOptions::default() };
+    start_with(screenshot, options, EditorOptions::default(), Some(ColorPick::Finish), cx, move |result, cx| {
+        done(if let RegionResult::Color(c) = result { Some(c) } else { None }, cx)
+    })
+}
+
+fn start_with(
+    screenshot: Screenshot,
+    options: RegionOptions,
+    editor_options: EditorOptions,
+    color_pick: Option<ColorPick>,
+    cx: &mut App,
+    done: impl FnOnce(RegionResult, &mut App) + 'static,
+) -> anyhow::Result<()> {
     let Screenshot { image, origin, monitors, windows } = screenshot;
     let tiles = surface::tiles(&image);
     let mut editor = Editor::new(image, editor_options);
@@ -993,6 +1104,8 @@ pub fn start(screenshot: Screenshot, options: RegionOptions, editor_options: Edi
         completion: Some(Box::new(done)),
         magnifier: magnifier::Magnifier::default(),
         toolbar_layout,
+        color_picker: None,
+        color_pick,
     });
 
     let displays = cx.displays();

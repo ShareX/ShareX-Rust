@@ -48,6 +48,7 @@ impl Default for EditorConfig {
 pub struct EditorView {
     pub editor: Editor,
     toolbar_layout: ToolbarLayout,
+    color_picker: Option<toolbar::OpenColorPicker>,
     pub config: EditorConfig,
     pub file_path: Option<PathBuf>,
     /// Set when the editor runs as an after capture task.
@@ -149,6 +150,7 @@ impl EditorView {
             layer_dirty: true,
             stale: Vec::new(),
             popup: None,
+            color_picker: None,
             pointer_down: false,
             panning: None,
             toolbars_hidden: false,
@@ -395,6 +397,10 @@ impl EditorView {
     }
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Keys typed into the color picker's hex field are not hotkeys; Escape still closes the popup.
+        if toolbar::is_typing_color(self, window, cx) && e.keystroke.key != "escape" {
+            return;
+        }
         // Keys typed into a text box are not editor hotkeys; Escape ends the edit.
         if self.text_input.is_some() {
             if e.keystroke.key == "escape" {
@@ -1092,6 +1098,14 @@ impl ToolbarHost for EditorView {
         cx.notify();
     }
 
+    fn color_picker(&self) -> Option<&toolbar::OpenColorPicker> {
+        self.color_picker.as_ref()
+    }
+
+    fn color_picker_mut(&mut self) -> &mut Option<toolbar::OpenColorPicker> {
+        &mut self.color_picker
+    }
+
     fn toolbar_layout(&self) -> &ToolbarLayout {
         &self.toolbar_layout
     }
@@ -1148,6 +1162,7 @@ impl Render for EditorView {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         self.sync_text_input(window, cx);
+        toolbar::sync_color_picker(self, cx);
         let pl = self.layout(window);
         self.ensure_tiles();
         self.ensure_layer(pl, window);

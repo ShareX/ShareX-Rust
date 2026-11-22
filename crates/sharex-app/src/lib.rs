@@ -490,6 +490,7 @@ pub fn run(options: StartOptions, cx: &mut App) {
     let silent = options.silent || state.config.silent_run;
     cx.set_global(state);
     apply_theme(cx);
+    init_color_pickers(cx);
     apply_language(cx);
 
     hotkeys::init(cx);
@@ -567,6 +568,30 @@ fn system_language() -> String {
     {
         std::env::var("LC_ALL").or_else(|_| std::env::var("LANG")).map(|l| l.split('.').next().unwrap_or("en").replace('_', "-")).unwrap_or_else(|_| "en".into())
     }
+}
+
+/// Shares `ApplicationConfig.RecentColors` with the color pickers, and lets their screen color picker button pick
+/// from the frozen screen.
+pub fn init_color_pickers(cx: &mut App) {
+    use sharex_ui::color_picker::{RecentColors, ScreenColorPickerHook};
+    let colors = AppState::get(cx).config.recent_colors.iter().map(|c| c.0).collect();
+    cx.set_global(RecentColors(colors));
+    cx.observe_global::<RecentColors>(|cx| {
+        let colors = cx.global::<RecentColors>().0.iter().map(|c| sharex_core::drawing::DColor(*c)).collect();
+        AppState::get_mut(cx).config.recent_colors = colors;
+    })
+    .detach();
+    cx.set_global(ScreenColorPickerHook(std::rc::Rc::new(|done, cx| match sharex_capture::capture_all() {
+        Ok(screenshot) => {
+            if let Err(e) = sharex_region::pick_color(screenshot, cx, done) {
+                log::error!("screen color picker failed: {e:#}");
+            }
+        }
+        Err(e) => {
+            log::error!("capture failed: {e:#}");
+            done(None, cx);
+        }
+    })));
 }
 
 /// Applies the language setting to the UI strings.

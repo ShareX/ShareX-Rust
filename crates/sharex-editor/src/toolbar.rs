@@ -4,13 +4,14 @@
 use crate::toolbar_items::{ItemKind, ToolbarLayout};
 use crate::tools::{self, ToolbarItem};
 use gpui::{
-    deferred, div, prelude::FluentBuilder, px, AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    deferred, div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
 use sharex_annotate::{
     ArrowStyle, BorderStyle, Changes, Editor, EditorTool, Kind, Rgba8, StepType, TextAlignment, ToolOptionVisibility,
 };
 use sharex_l10n::{image_editor as s, tr};
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::controls::{button_frame, color_swatch, v_separator, DropdownButton, IconButton};
 use sharex_ui::menu::{Menu, MenuEntry, MenuStyle};
 use sharex_ui::vector::{svg_hex, vector};
@@ -34,10 +35,35 @@ pub enum Popup {
     Zoom,
 }
 
+/// The color picker of an open color popup, kept by the host while the popup is open.
+pub struct OpenColorPicker {
+    pub which: Popup,
+    pub picker: Entity<ColorPicker>,
+    _subscription: Subscription,
+}
+
 /// What hosts the toolbar: the Image Editor view or a Region Capture window.
 pub trait ToolbarHost: 'static + Sized {
     fn editor(&self) -> &Editor;
     fn editor_mut(&mut self) -> &mut Editor;
+    /// The open color popup's picker. Hosts store it and call [`sync_color_picker`] at the start of `render`.
+    fn color_picker(&self) -> Option<&OpenColorPicker>;
+    fn color_picker_mut(&mut self) -> &mut Option<OpenColorPicker>;
+    /// The color picker's screen color picker button: picks a color from the screen for `which`.
+    fn pick_screen_color(&mut self, which: Popup, window: &mut Window, cx: &mut Context<Self>) {
+        let entity = cx.entity();
+        let handle = window.window_handle();
+        sharex_ui::color_picker::pick_screen_color(cx, move |color, cx| {
+            let Some(color) = color else { return };
+            sharex_ui::color_picker::add_recent_color(color, cx);
+            let _ = handle.update(cx, |_, window, cx| {
+                entity.update(cx, |host, cx| {
+                    let changes = apply_color(host, which, color);
+                    host.apply(changes, window, cx);
+                });
+            });
+        });
+    }
     /// Reacts to editor changes (redraw, history, ...).
     fn apply(&mut self, changes: Changes, window: &mut Window, cx: &mut Context<Self>);
     fn popup(&self) -> Option<Popup>;
@@ -89,6 +115,78 @@ pub trait ToolbarHost: 'static + Sized {
         self.set_popup(None, cx);
         self.apply(changes, window, cx);
     }
+}
+
+/// Sets the border, fill or text color of the tool (and of the selected annotation) for a color popup.
+pub fn apply_color<H: ToolbarHost>(host: &mut H, which: Popup, c: Rgba8) -> Changes {
+    let tool = effective_tool(host.editor());
+    let e = host.editor_mut();
+    let changes = match which {
+        Popup::BorderColor => {
+            e.options.set_border_color_for(tool, c);
+            e.modify_selected(|a| a.stroke_color = c)
+        }
+        Popup::FillColor => {
+            e.options.set_fill_color_for(tool, c);
+            e.modify_selected(|a| a.fill_color = c)
+        }
+        _ => {
+            e.options.set_text_color_for(tool, c);
+            e.modify_selected(|a| {
+                if let Kind::Step { text, .. } = &mut a.kind {
+                    text.color = c;
+                }
+            })
+        }
+    };
+    changes | Changes::SELECTION
+}
+
+/// Opens the color popup `which` with a picker on `color`. Changes apply live and undo as one step.
+fn open_color_picker<H: ToolbarHost>(host: &mut H, which: Popup, color: Rgba8, window: &mut Window, cx: &mut Context<H>) {
+    finish_color_picker(host, cx);
+    host.editor_mut().begin_edit_group();
+    let picker = cx.new(|cx| ColorPicker::new(color, window, cx));
+    let subscription = cx.subscribe_in(&picker, window, move |host: &mut H, _, e: &ColorPickerEvent, window, cx| match *e {
+        ColorPickerEvent::Changed(c) => {
+            let changes = apply_color(host, which, c);
+            host.apply(changes, window, cx);
+        }
+        ColorPickerEvent::PickFromScreen => {
+            host.set_popup(None, cx);
+            finish_color_picker(host, cx);
+            host.pick_screen_color(which, window, cx);
+        }
+    });
+    *host.color_picker_mut() = Some(OpenColorPicker { which, picker, _subscription: subscription });
+    host.set_popup(Some(which), cx);
+}
+
+/// Ends the picker of a color popup that was closed: the color it closed with becomes a recent color
+/// (`ColorPickerPanel.OnHostPopupClosed`).
+fn finish_color_picker<H: ToolbarHost>(host: &mut H, cx: &mut Context<H>) {
+    let Some(open) = host.color_picker_mut().take() else { return };
+    let (color, original) = {
+        let p = open.picker.read(cx);
+        (p.color(), p.original())
+    };
+    if color != original {
+        sharex_ui::color_picker::add_recent_color(color, cx);
+    }
+    host.editor_mut().end_edit_group();
+}
+
+/// Call at the start of the host's `render`: ends the color picker once its popup has closed, however it closed.
+pub fn sync_color_picker<H: ToolbarHost>(host: &mut H, cx: &mut Context<H>) {
+    let closed = host.color_picker().is_some_and(|o| host.popup() != Some(o.which));
+    if closed {
+        finish_color_picker(host, cx);
+    }
+}
+
+/// Whether the open color picker's hex field has the keyboard focus, so keys are not hotkeys.
+pub fn is_typing_color<H: ToolbarHost>(host: &H, window: &Window, cx: &App) -> bool {
+    host.color_picker().is_some_and(|o| o.picker.read(cx).is_typing(window, cx))
 }
 
 fn toggle_popup<H: ToolbarHost>(popup: Popup) -> impl Fn(&mut H, &gpui::ClickEvent, &mut Window, &mut Context<H>) {
@@ -219,15 +317,15 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
 
     if vis.border_color {
         let color = selected.map(|a| a.stroke_color).unwrap_or_else(|| o.border_color_for(tool));
-        row = row.child(color_dropdown(Popup::BorderColor, "border-color", color, true, false, popup, tr(s::AnnotationToolbar_Bordercolor), &p, cx));
+        row = row.child(color_dropdown(Popup::BorderColor, "border-color", color, true, false, popup, picker_for(host, Popup::BorderColor), tr(s::AnnotationToolbar_Bordercolor), &p, cx));
     }
     if vis.fill_color {
         let color = selected.map(|a| a.fill_color).unwrap_or_else(|| o.fill_color_for(tool));
-        row = row.child(color_dropdown(Popup::FillColor, "fill-color", color, false, false, popup, tr(s::AnnotationToolbar_Fillcolor), &p, cx));
+        row = row.child(color_dropdown(Popup::FillColor, "fill-color", color, false, false, popup, picker_for(host, Popup::FillColor), tr(s::AnnotationToolbar_Fillcolor), &p, cx));
     }
     if vis.text_color {
         let color = o.text_color_for(tool);
-        row = row.child(color_dropdown(Popup::TextColor, "text-color", color, false, true, popup, tr(s::AnnotationToolbar_Textcolor), &p, cx));
+        row = row.child(color_dropdown(Popup::TextColor, "text-color", color, false, true, popup, picker_for(host, Popup::TextColor), tr(s::AnnotationToolbar_Textcolor), &p, cx));
     }
     if vis.thickness {
         let width = selected.map(|a| a.stroke_width as i32).unwrap_or_else(|| o.thickness_for(tool));
@@ -565,13 +663,6 @@ fn popup_panel<H: ToolbarHost>(content: impl IntoElement, p: &sharex_theme::Pale
     .with_priority(1)
 }
 
-/// The colors of the quick palette (`ColorPickerPanel`'s swatches).
-const PALETTE: [u32; 24] = [
-    0xFFFFFFFF, 0xFFC0C0C0, 0xFF808080, 0xFF404040, 0xFF000000, 0x00000000, 0xFFF23C3C, 0xFFFF8C00, 0xFFFFD700, 0xFF32CD32,
-    0xFF00CED1, 0xFF1E90FF, 0xFF8A2BE2, 0xFFFF69B4, 0xFF8B4513, 0xFFFFFF00, 0xFF00FF00, 0xFF00FFFF, 0xFF0000FF, 0xFFFF00FF,
-    0xFFFF0000, 0xFF800000, 0xFF008000, 0xFF000080,
-];
-
 #[allow(clippy::too_many_arguments)]
 fn color_dropdown<H: ToolbarHost>(
     which: Popup,
@@ -580,6 +671,7 @@ fn color_dropdown<H: ToolbarHost>(
     hole: bool,
     text_label: bool,
     popup: Option<Popup>,
+    picker: Option<Entity<ColorPicker>>,
     tip: &'static str,
     p: &sharex_theme::Palette,
     cx: &mut Context<H>,
@@ -591,50 +683,22 @@ fn color_dropdown<H: ToolbarHost>(
             div().absolute().inset_0().flex().items_center().justify_center().text_size(px(14.0)).font_weight(gpui::FontWeight::BOLD).text_color(hsla(fg)).child("A"),
         );
     }
+    let open = popup == Some(which);
     let mut wrapper = div().relative().child(
         DropdownButton::new(id, div().mr(px(6.0)).child(swatch))
             .min_width(60.0)
-            .open(popup == Some(which))
+            .open(open)
             .tooltip(tip)
-            .on_click(cx.listener(toggle_popup::<H>(which))),
+            .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                if host.popup() == Some(which) {
+                    host.set_popup(None, cx);
+                } else {
+                    open_color_picker(host, which, color, window, cx);
+                }
+            })),
     );
-    if popup == Some(which) {
-        let mut grid = div().flex().flex_wrap().w(px(6.0 * 28.0)).gap(px(4.0));
-        for (i, c) in PALETTE.iter().enumerate() {
-            let c = Rgba8::argb(*c);
-            grid = grid.child(
-                div()
-                    .id(("swatch", i))
-                    .cursor_pointer()
-                    .child(color_swatch(c, 24.0, 4.0, false, p))
-                    .on_click(cx.listener(move |host: &mut H, _, window, cx| {
-                        let tool = effective_tool(host.editor());
-                        let e = host.editor_mut();
-                        let mut changes = match which {
-                            Popup::BorderColor => {
-                                e.options.set_border_color_for(tool, c);
-                                e.modify_selected(|a| a.stroke_color = c)
-                            }
-                            Popup::FillColor => {
-                                e.options.set_fill_color_for(tool, c);
-                                e.modify_selected(|a| a.fill_color = c)
-                            }
-                            _ => {
-                                e.options.set_text_color_for(tool, c);
-                                e.modify_selected(|a| {
-                                    if let Kind::Step { text, .. } = &mut a.kind {
-                                        text.color = c;
-                                    }
-                                })
-                            }
-                        };
-                        changes |= Changes::SELECTION;
-                        host.set_popup(None, cx);
-                        host.apply(changes, window, cx);
-                    })),
-            );
-        }
-        wrapper = wrapper.child(popup_panel(grid, p, cx));
+    if let (true, Some(picker)) = (open, picker) {
+        wrapper = wrapper.child(popup_panel(picker, p, cx));
     }
     wrapper
 }
@@ -894,4 +958,8 @@ fn alignment_icon(align: TextAlignment) -> &'static str {
         TextAlignment::Center => sharex_icons::app::ALIGN_CENTER,
         TextAlignment::Right => sharex_icons::app::ALIGN_RIGHT,
     }
+}
+
+fn picker_for<H: ToolbarHost>(host: &H, which: Popup) -> Option<Entity<ColorPicker>> {
+    host.color_picker().filter(|o| o.which == which).map(|o| o.picker.clone())
 }

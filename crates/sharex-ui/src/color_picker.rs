@@ -1,0 +1,486 @@
+//! The color picker popup: a saturation/brightness area, hue and opacity sliders, a hex field, a palette, a screen
+//! color picker button and the recently used colors.
+//!
+//! This is ShareX Rust's own design (agreed with Jaex), not a copy of Avalonia's `ColorView`; it keeps the behaviour
+//! of `ColorPickerPanel` that matters: changes apply live, and the color the popup closes with is added to the recent
+//! colors that the other color pickers share (`HelpersOptions.RecentColors`, at most 32).
+
+use crate::{hsla, Theme};
+use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::{
+    canvas, div, fill, linear_color_stop, linear_gradient, point, px, size, App, AppContext, Bounds, Context, Corners,
+    DispatchPhase, Edges, Entity, EventEmitter, Global, HitboxBehavior, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window,
+};
+use sharex_theme::Rgba8;
+
+/// `HelpersOptions.RecentColorsMax`.
+pub const MAX_RECENT_COLORS: usize = 32;
+/// How many recent colors the popup shows.
+const RECENT_SHOWN: usize = 10;
+
+const WIDTH: f32 = 236.0;
+const AREA_HEIGHT: f32 = 150.0;
+const BAR_HEIGHT: f32 = 12.0;
+const SWATCH: f32 = 20.0;
+
+/// The recently used colors, newest first. The app loads and saves them with `ApplicationConfig.RecentColors`.
+#[derive(Clone, Debug, Default)]
+pub struct RecentColors(pub Vec<Rgba8>);
+
+impl Global for RecentColors {}
+
+pub fn recent_colors(cx: &App) -> Vec<Rgba8> {
+    cx.try_global::<RecentColors>().map(|r| r.0.clone()).unwrap_or_default()
+}
+
+/// `EditorRecentColors.Add`: moves the color to the front, without duplicates.
+pub fn add_recent_color(color: Rgba8, cx: &mut App) {
+    let mut colors = recent_colors(cx);
+    push_recent(&mut colors, color);
+    cx.set_global(RecentColors(colors));
+}
+
+fn push_recent(colors: &mut Vec<Rgba8>, color: Rgba8) {
+    colors.retain(|c| *c != color);
+    colors.insert(0, color);
+    colors.truncate(MAX_RECENT_COLORS);
+}
+
+type ScreenColorDone = Box<dyn FnOnce(Option<Rgba8>, &mut App)>;
+
+/// How the app picks a color from the screen (`ScreenColorPickerWindow`). The app sets it at startup.
+#[derive(Clone)]
+pub struct ScreenColorPickerHook(pub std::rc::Rc<dyn Fn(ScreenColorDone, &mut App)>);
+
+impl Global for ScreenColorPickerHook {}
+
+/// Picks a color from the screen with the app's screen color picker; `None` when cancelled or when there is none.
+pub fn pick_screen_color(cx: &mut App, done: impl FnOnce(Option<Rgba8>, &mut App) + 'static) {
+    match cx.try_global::<ScreenColorPickerHook>().cloned() {
+        Some(hook) => (hook.0)(Box::new(done), cx),
+        None => done(None, cx),
+    }
+}
+
+/// A color as hue (0..360), saturation and value (0..1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hsv {
+    pub h: f32,
+    pub s: f32,
+    pub v: f32,
+}
+
+impl Hsv {
+    pub fn from_rgb(c: Rgba8) -> Hsv {
+        let (r, g, b) = (c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0);
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let d = max - min;
+        let h = if d == 0.0 {
+            0.0
+        } else if max == r {
+            60.0 * ((g - b) / d).rem_euclid(6.0)
+        } else if max == g {
+            60.0 * ((b - r) / d + 2.0)
+        } else {
+            60.0 * ((r - g) / d + 4.0)
+        };
+        Hsv { h, s: if max == 0.0 { 0.0 } else { d / max }, v: max }
+    }
+
+    pub fn to_rgb(self, alpha: u8) -> Rgba8 {
+        let h = self.h.rem_euclid(360.0) / 60.0;
+        let c = self.v * self.s;
+        let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+        let (r, g, b) = match h as u32 {
+            0 => (c, x, 0.0),
+            1 => (x, c, 0.0),
+            2 => (0.0, c, x),
+            3 => (0.0, x, c),
+            4 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+        let m = self.v - c;
+        let to = |v: f32| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+        Rgba8 { r: to(r), g: to(g), b: to(b), a: alpha }
+    }
+}
+
+/// `#RRGGBB` for an opaque color, `#AARRGGBB` otherwise, as ShareX writes colors.
+pub fn format_hex(c: Rgba8) -> String {
+    if c.a == 255 {
+        format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)
+    } else {
+        format!("#{:02X}{:02X}{:02X}{:02X}", c.a, c.r, c.g, c.b)
+    }
+}
+
+/// Parses `#RGB`, `#ARGB`, `#RRGGBB` or `#AARRGGBB`, with or without `#`.
+pub fn parse_hex(text: &str) -> Option<Rgba8> {
+    let t = text.trim();
+    let t = t.strip_prefix('#').unwrap_or(t);
+    if !matches!(t.len(), 3 | 4 | 6 | 8) || !t.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Rgba8::parse(&format!("#{t}"))
+}
+
+/// The palette: a gray row, then ten hues as vivid, light and dark colors.
+pub fn palette() -> Vec<Rgba8> {
+    let mut colors = vec![Rgba8::TRANSPARENT, Rgba8::WHITE];
+    for v in [0xE0u8, 0xBD, 0x9E, 0x75, 0x61, 0x42, 0x21] {
+        colors.push(Rgba8 { r: v, g: v, b: v, a: 255 });
+    }
+    colors.push(Rgba8::BLACK);
+    const HUES: [f32; 10] = [0.0, 25.0, 45.0, 60.0, 90.0, 140.0, 175.0, 200.0, 225.0, 280.0];
+    for (s, v) in [(0.75, 0.95), (0.3, 1.0), (0.9, 0.55)] {
+        for h in HUES {
+            colors.push(Hsv { h, s, v }.to_rgb(255));
+        }
+    }
+    // The first vivid color is ShareX's default red.
+    colors[10] = Rgba8::rgb(0xF23C3C);
+    colors
+}
+
+/// What the picker reports to its host.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ColorPickerEvent {
+    /// The color changed; hosts apply it at once.
+    Changed(Rgba8),
+    /// The screen color picker button was pressed. The host picks a color and calls [`ColorPicker::set_color`].
+    PickFromScreen,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Drag {
+    Area,
+    Hue,
+    Alpha,
+}
+
+pub struct ColorPicker {
+    hsv: Hsv,
+    alpha: u8,
+    original: Rgba8,
+    hex: Entity<InputState>,
+    drag: Option<Drag>,
+    /// True while the hex field is being written by the picker, so its change event is ignored.
+    syncing: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<ColorPickerEvent> for ColorPicker {}
+
+impl ColorPicker {
+    pub fn new(color: Rgba8, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let hex = cx.new(|cx| InputState::new(window, cx).default_value(format_hex(color)));
+        let sub = cx.subscribe_in(&hex, window, |this: &mut Self, state, e: &InputEvent, window, cx| match e {
+            InputEvent::Change if !this.syncing => {
+                if let Some(c) = parse_hex(&state.read(cx).value()) {
+                    this.apply(c, false, window, cx);
+                }
+            }
+            InputEvent::Blur | InputEvent::PressEnter { .. } => this.sync_hex(window, cx),
+            _ => {}
+        });
+        Self { hsv: Hsv::from_rgb(color), alpha: color.a, original: color, hex, drag: None, syncing: false, _subscriptions: vec![sub] }
+    }
+
+    pub fn color(&self) -> Rgba8 {
+        self.hsv.to_rgb(self.alpha)
+    }
+
+    /// The color the picker was opened with.
+    pub fn original(&self) -> Rgba8 {
+        self.original
+    }
+
+    /// Whether the hex field has the keyboard focus, so the host does not treat typed keys as hotkeys.
+    pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        use gpui::Focusable;
+        self.hex.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    /// Sets the color, for example from the screen color picker, and reports it.
+    pub fn set_color(&mut self, color: Rgba8, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply(color, true, window, cx);
+    }
+
+    fn apply(&mut self, color: Rgba8, update_hex: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let hsv = Hsv::from_rgb(color);
+        // Gray and black have no hue or saturation of their own: keep the slider positions instead of jumping.
+        self.hsv = Hsv { h: if hsv.s == 0.0 || hsv.v == 0.0 { self.hsv.h } else { hsv.h }, s: if hsv.v == 0.0 { self.hsv.s } else { hsv.s }, v: hsv.v };
+        self.alpha = color.a;
+        if update_hex {
+            self.sync_hex(window, cx);
+        }
+        cx.emit(ColorPickerEvent::Changed(self.color()));
+        cx.notify();
+    }
+
+    fn set_hsv(&mut self, hsv: Hsv, alpha: u8, window: &mut Window, cx: &mut Context<Self>) {
+        if hsv == self.hsv && alpha == self.alpha {
+            return;
+        }
+        self.hsv = hsv;
+        self.alpha = alpha;
+        self.sync_hex(window, cx);
+        cx.emit(ColorPickerEvent::Changed(self.color()));
+        cx.notify();
+    }
+
+    fn sync_hex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = format_hex(self.color());
+        if self.hex.read(cx).value() == text.as_str() {
+            return;
+        }
+        self.syncing = true;
+        self.hex.update(cx, |s, cx| s.set_value(text, window, cx));
+        self.syncing = false;
+    }
+
+    fn drag_to(&mut self, target: Drag, bounds: Bounds<Pixels>, p: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let fx = ((f32::from(p.x - bounds.origin.x)) / f32::from(bounds.size.width)).clamp(0.0, 1.0);
+        let fy = ((f32::from(p.y - bounds.origin.y)) / f32::from(bounds.size.height)).clamp(0.0, 1.0);
+        let mut hsv = self.hsv;
+        let mut alpha = self.alpha;
+        match target {
+            Drag::Area => {
+                hsv.s = fx;
+                hsv.v = 1.0 - fy;
+            }
+            Drag::Hue => hsv.h = fx * 360.0,
+            Drag::Alpha => alpha = (fx * 255.0).round() as u8,
+        }
+        self.set_hsv(hsv, alpha, window, cx);
+    }
+
+    /// A slider or area that paints itself and follows the mouse while the left button is held.
+    fn surface(&self, target: Drag, h: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = cx.entity();
+        let hue = Hsv { h: self.hsv.h, s: 1.0, v: 1.0 }.to_rgb(255);
+        let color = self.color();
+        let (hsv, alpha) = (self.hsv, self.alpha);
+        let theme = Theme::get(cx).palette.clone();
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |bounds, hitbox, window, _| {
+                let r = |v: f32| Corners::all(px(v));
+                match target {
+                    Drag::Area => {
+                        window.paint_quad(gpui::quad(bounds, r(4.0), hsla(hue), Edges::default(), gpui::transparent_black(), gpui::BorderStyle::Solid));
+                        window.paint_quad(gpui::quad(bounds, r(4.0), linear_gradient(90.0, linear_color_stop(hsla(Rgba8::WHITE), 0.0), linear_color_stop(hsla(Rgba8::WHITE.with_alpha(0)), 1.0)), Edges::default(), gpui::transparent_black(), gpui::BorderStyle::Solid));
+                        window.paint_quad(gpui::quad(bounds, r(4.0), linear_gradient(180.0, linear_color_stop(hsla(Rgba8::BLACK.with_alpha(0)), 0.0), linear_color_stop(hsla(Rgba8::BLACK), 1.0)), Edges::default(), gpui::transparent_black(), gpui::BorderStyle::Solid));
+                        let x = bounds.origin.x + bounds.size.width * hsv.s;
+                        let y = bounds.origin.y + bounds.size.height * (1.0 - hsv.v);
+                        thumb(window, point(x, y), color.with_alpha(255));
+                    }
+                    Drag::Hue => {
+                        let w = bounds.size.width / 6.0;
+                        for i in 0..6 {
+                            let a = Hsv { h: i as f32 * 60.0, s: 1.0, v: 1.0 }.to_rgb(255);
+                            let b = Hsv { h: (i + 1) as f32 * 60.0, s: 1.0, v: 1.0 }.to_rgb(255);
+                            let seg = Bounds::new(point(bounds.origin.x + w * i as f32, bounds.origin.y), size(w + px(0.5), bounds.size.height));
+                            let corners = Corners {
+                                top_left: px(if i == 0 { h / 2.0 } else { 0.0 }),
+                                bottom_left: px(if i == 0 { h / 2.0 } else { 0.0 }),
+                                top_right: px(if i == 5 { h / 2.0 } else { 0.0 }),
+                                bottom_right: px(if i == 5 { h / 2.0 } else { 0.0 }),
+                            };
+                            window.paint_quad(gpui::quad(seg, corners, linear_gradient(90.0, linear_color_stop(hsla(a), 0.0), linear_color_stop(hsla(b), 1.0)), Edges::default(), gpui::transparent_black(), gpui::BorderStyle::Solid));
+                        }
+                        let x = bounds.origin.x + bounds.size.width * (hsv.h / 360.0);
+                        thumb(window, point(x, bounds.origin.y + bounds.size.height / 2.0), hue);
+                    }
+                    Drag::Alpha => {
+                        paint_checker(window, bounds, &theme);
+                        window.paint_quad(gpui::quad(bounds, r(h / 2.0), linear_gradient(90.0, linear_color_stop(hsla(color.with_alpha(0)), 0.0), linear_color_stop(hsla(color.with_alpha(255)), 1.0)), Edges::default(), gpui::transparent_black(), gpui::BorderStyle::Solid));
+                        let x = bounds.origin.x + bounds.size.width * (alpha as f32 / 255.0);
+                        thumb(window, point(x, bounds.origin.y + bounds.size.height / 2.0), color);
+                    }
+                }
+
+                let e = entity.clone();
+                let hb = hitbox.clone();
+                window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left && hb.is_hovered(window) {
+                        e.update(cx, |this, cx| {
+                            this.drag = Some(target);
+                            this.drag_to(target, bounds, ev.position, window, cx);
+                        });
+                    }
+                });
+                let e = entity.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble && ev.pressed_button == Some(MouseButton::Left) && e.read(cx).drag == Some(target) {
+                        e.update(cx, |this, cx| this.drag_to(target, bounds, ev.position, window, cx));
+                    }
+                });
+                let e = entity.clone();
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left && e.read(cx).drag == Some(target) {
+                        e.update(cx, |this, _| this.drag = None);
+                    }
+                });
+            },
+        )
+        .w(px(WIDTH))
+        .h(px(h))
+        .cursor_pointer()
+    }
+}
+
+/// A round handle: white ring with a dark outline, filled with the color.
+fn thumb(window: &mut Window, c: gpui::Point<Pixels>, color: Rgba8) {
+    let d = 14.0;
+    let b = Bounds::new(point(c.x - px(d / 2.0), c.y - px(d / 2.0)), size(px(d), px(d)));
+    window.paint_quad(gpui::quad(b.dilate(px(1.0)), Corners::all(px(d / 2.0 + 1.0)), hsla(Rgba8::BLACK.with_alpha(110)), Edges::default(), gpui::transparent_black(), gpui::BorderStyle::Solid));
+    window.paint_quad(gpui::quad(b, Corners::all(px(d / 2.0)), hsla(color), Edges::all(px(2.0)), hsla(Rgba8::WHITE), gpui::BorderStyle::Solid));
+}
+
+fn paint_checker(window: &mut Window, bounds: Bounds<Pixels>, p: &sharex_theme::Palette) {
+    let cell = f32::from(bounds.size.height) / 2.0;
+    let cols = (f32::from(bounds.size.width) / cell).ceil() as i32;
+    let r = f32::from(bounds.size.height) / 2.0;
+    window.paint_quad(gpui::quad(bounds, Corners::all(px(r)), hsla(p.checker_base), Edges::default(), gpui::transparent_black(), gpui::BorderStyle::Solid));
+    for row in 0..2 {
+        for col in 0..cols {
+            if (row + col) % 2 == 1 {
+                // Cells under the rounded ends stay inside the bar.
+                let x0 = col as f32 * cell;
+                let x1 = (x0 + cell).min(f32::from(bounds.size.width));
+                if x0 < r * 0.5 || x1 > f32::from(bounds.size.width) - r * 0.5 {
+                    continue;
+                }
+                let b = Bounds::new(point(bounds.origin.x + px(x0), bounds.origin.y + px(row as f32 * cell)), size(px(x1 - x0), px(cell)));
+                window.paint_quad(fill(b, hsla(p.checker_alt)));
+            }
+        }
+    }
+}
+
+impl Render for ColorPicker {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Theme::get(cx).palette.clone();
+        let color = self.color();
+        let original = self.original;
+
+        let swatch = |id: SharedString, c: Rgba8, selected: bool| {
+            let tip: SharedString = format_hex(c).into();
+            div()
+                .id(id)
+                .size(px(SWATCH))
+                .flex_none()
+                .rounded(px(4.0))
+                .overflow_hidden()
+                .border_1()
+                .border_color(hsla(if selected { p.text } else { p.border }))
+                .hover(|d| d.border_color(hsla(p.text_secondary)))
+                .cursor_pointer()
+                .relative()
+                .child(crate::controls::checker(SWATCH, 5.0, p.checker_base, p.checker_alt))
+                .child(div().absolute().inset_0().bg(hsla(c)))
+                .tooltip(move |window, cx| crate::tooltip::Tooltip::view(tip.clone(), window, cx))
+        };
+
+        let mut grid = div().flex().flex_wrap().w(px(WIDTH)).gap(px(4.0));
+        for (i, c) in palette().into_iter().enumerate() {
+            grid = grid.child(swatch(format!("palette-{i}").into(), c, c == color).on_click(cx.listener(move |this, _, window, cx| this.set_color(c, window, cx))));
+        }
+
+        let recent = recent_colors(cx);
+        let mut recent_row = div().flex().flex_row().gap(px(4.0)).items_center();
+        for i in 0..RECENT_SHOWN {
+            recent_row = match recent.get(i).copied() {
+                Some(c) => recent_row.child(swatch(format!("recent-{i}").into(), c, false).on_click(cx.listener(move |this, _, window, cx| this.set_color(c, window, cx)))),
+                None => recent_row.child(div().size(px(SWATCH)).flex_none().rounded(px(4.0)).border_1().border_color(hsla(p.border)).opacity(0.6)),
+            };
+        }
+
+        // Before and after: the color the popup opened with on the left, the new one on the right.
+        let preview = div()
+            .w(px(44.0))
+            .h(px(28.0))
+            .flex_none()
+            .rounded(px(4.0))
+            .overflow_hidden()
+            .border_1()
+            .border_color(hsla(p.border))
+            .relative()
+            .child(crate::controls::checker(44.0, 7.0, p.checker_base, p.checker_alt))
+            .child(div().absolute().top_0().bottom_0().left_0().w(px(22.0)).bg(hsla(original)))
+            .child(div().absolute().top_0().bottom_0().right_0().w(px(22.0)).bg(hsla(color)));
+
+        let hex = crate::form::text_box_frame(true, &p).flex_1().h(px(28.0)).px(px(6.0)).flex().items_center().child(Input::new(&self.hex).appearance(false).px_0().font_family("Consolas"));
+
+        let tip = sharex_l10n::tr(sharex_l10n::image_editor::ColorPickerPanel_Pickcolorfromscreen);
+        let eyedropper = crate::controls::IconButton::new("pick-from-screen", sharex_icons::app::SCREEN_COLOR_PICKER)
+            .size(28.0)
+            .icon_size(16.0)
+            .tooltip(tip)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ColorPickerEvent::PickFromScreen)));
+
+        div()
+            .id("color-picker")
+            .w(px(WIDTH))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(self.surface(Drag::Area, AREA_HEIGHT, cx))
+            .child(self.surface(Drag::Hue, BAR_HEIGHT, cx))
+            .child(self.surface(Drag::Alpha, BAR_HEIGHT, cx))
+            .child(div().flex().flex_row().gap(px(6.0)).items_center().child(preview).child(hex).child(eyedropper))
+            .child(grid)
+            .child(div().h(px(1.0)).bg(hsla(p.separator)))
+            .child(recent_row)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hsv_round_trips() {
+        for c in [Rgba8::rgb(0xF23C3C), Rgba8::rgb(0x00FF00), Rgba8::rgb(0x123456), Rgba8::WHITE, Rgba8::BLACK, Rgba8::rgb(0x808080)] {
+            assert_eq!(Hsv::from_rgb(c).to_rgb(255), c);
+        }
+        let h = Hsv::from_rgb(Rgba8::rgb(0x0000FF));
+        assert!((h.h - 240.0).abs() < 0.01 && h.s == 1.0 && h.v == 1.0);
+    }
+
+    #[test]
+    fn hex_format_and_parse() {
+        assert_eq!(format_hex(Rgba8::rgb(0xF23C3C)), "#F23C3C");
+        assert_eq!(format_hex(Rgba8::rgb(0xF23C3C).with_alpha(0x80)), "#80F23C3C");
+        assert_eq!(parse_hex("f23c3c"), Some(Rgba8::rgb(0xF23C3C)));
+        assert_eq!(parse_hex("#80F23C3C"), Some(Rgba8::rgb(0xF23C3C).with_alpha(0x80)));
+        assert_eq!(parse_hex("#fff"), Some(Rgba8::WHITE));
+        assert_eq!(parse_hex("#12345"), None);
+        assert_eq!(parse_hex("#GGGGGG"), None);
+    }
+
+    #[test]
+    fn recent_colors_move_to_front_and_are_capped() {
+        let mut colors = Vec::new();
+        for i in 0..40u32 {
+            push_recent(&mut colors, Rgba8::rgb(i));
+        }
+        assert_eq!(colors.len(), MAX_RECENT_COLORS);
+        push_recent(&mut colors, Rgba8::rgb(20));
+        assert_eq!(colors[0], Rgba8::rgb(20));
+        assert_eq!(colors.iter().filter(|c| **c == Rgba8::rgb(20)).count(), 1);
+    }
+
+    #[test]
+    fn palette_has_four_rows_of_ten() {
+        let p = palette();
+        assert_eq!(p.len(), 40);
+        assert_eq!(p[0], Rgba8::TRANSPARENT);
+        assert_eq!(p[9], Rgba8::BLACK);
+        assert_eq!(p[10], Rgba8::rgb(0xF23C3C));
+    }
+}

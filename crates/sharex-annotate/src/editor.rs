@@ -213,6 +213,8 @@ pub struct Editor {
     pub pending_crop: Option<Rect>,
     /// The text annotation being edited, and the document before the edit for undo.
     text_edit: Option<(Uuid, Snapshot)>,
+    /// `Some` inside an edit group; `true` once its undo step was recorded.
+    edit_group: Option<bool>,
 }
 
 impl Editor {
@@ -228,6 +230,7 @@ impl Editor {
             measure: Box::new(ApproximateMeasure),
             pending_crop: None,
             text_edit: None,
+            edit_group: None,
         }
     }
 
@@ -367,11 +370,26 @@ impl Editor {
     }
 
     fn push_undo(&mut self, snapshot: Snapshot) {
+        // Inside an edit group (a color being dragged in the picker) only the first change is an undo step.
+        match self.edit_group {
+            Some(true) => return,
+            Some(false) => self.edit_group = Some(true),
+            None => {}
+        }
         self.history.undo.push(snapshot);
         if self.history.undo.len() > MAX_HISTORY {
             self.history.undo.remove(0);
         }
         self.history.redo.clear();
+    }
+
+    /// Starts a group of changes that undo as one step, such as live color changes while a picker is open.
+    pub fn begin_edit_group(&mut self) {
+        self.edit_group = Some(false);
+    }
+
+    pub fn end_edit_group(&mut self) {
+        self.edit_group = None;
     }
 
     fn restore(&mut self, s: Snapshot) -> Changes {
