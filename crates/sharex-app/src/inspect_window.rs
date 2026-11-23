@@ -12,7 +12,7 @@ use gpui::component::Sizable as _;
 use gpui::{
     canvas, div, fill, img, point, prelude::FluentBuilder, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, CursorStyle,
     DispatchPhase, Entity, FocusHandle, FontWeight, HitboxBehavior, ImageSource, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseUpEvent, ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, TitlebarOptions,
+    MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, TitlebarOptions,
     Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 use sharex_capture::MonitorInfo;
@@ -99,6 +99,9 @@ pub fn show(cx: &mut App) {
         log::error!("opening the Inspect window failed: {e:#}");
     }
 }
+
+/// The Select window list's key for `sharex_ui::dismiss`.
+const LIST_POPUP: &str = "InspectWindowList";
 
 /// A row of the Select window list, with its icon ready to draw.
 struct ListItem {
@@ -253,11 +256,7 @@ impl InspectWindow {
                 }
             });
         };
-        cx.defer(move |cx| {
-            if let Err(e) = pick_point(instruction, cx, done) {
-                log::error!("opening the window picker failed: {e:#}");
-            }
-        });
+        cx.defer(move |cx| pick_point(instruction, cx, done));
     }
 
     fn on_key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -272,7 +271,13 @@ impl InspectWindow {
     fn toolbar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut list = div().relative().flex_1().min_w_0().child(
             combo("inspect-window-list", None, tr(t::InspectWindowWindow_Select_window), true, p)
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_list(window, cx))),
+                .on_click(cx.listener(|this, e, window, cx| {
+                    // The press that closed the list (outside it) must not open it again.
+                    if !this.list_open && sharex_ui::dismiss::just_closed(LIST_POPUP, e) {
+                        return;
+                    }
+                    this.toggle_list(window, cx)
+                })),
         );
         if self.list_open {
             list = list.child(
@@ -335,6 +340,11 @@ impl InspectWindow {
         div()
             .id("inspect-window-list-popup")
             .occlude()
+            .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                sharex_ui::dismiss::closed_by_press(LIST_POPUP, e.position);
+                this.list_open = false;
+                cx.notify();
+            }))
             .w_full()
             // `MaxDropDownHeight`.
             .max_h(px(200.0))
@@ -694,9 +704,16 @@ impl Render for Picker {
 }
 
 /// Covers every screen with a picker and calls `done` with the clicked desktop pixel, or `None` when cancelled,
-/// once the pickers are hidden.
-fn pick_point(instruction: &'static str, cx: &mut App, done: impl FnOnce(Option<(i32, i32)>, &mut App) + 'static) -> anyhow::Result<()> {
-    let monitors = sharex_capture::monitors()?;
+/// once the pickers are hidden. When the pickers cannot be opened, `done` gets `None` right away.
+fn pick_point(instruction: &'static str, cx: &mut App, done: impl FnOnce(Option<(i32, i32)>, &mut App) + 'static) {
+    let monitors = match sharex_capture::monitors() {
+        Ok(m) if !m.is_empty() => m,
+        Ok(_) => return done(None, cx),
+        Err(e) => {
+            log::error!("opening the window picker failed: {e:#}");
+            return done(None, cx);
+        }
+    };
     let pointer = sharex_capture::cursor_position();
     let focused = pointer.and_then(|(x, y)| monitors.iter().position(|m| m.bounds.contains(x, y))).unwrap_or(0);
     let state = cx.new(|cx| Picker { monitors: monitors.clone(), slots: HashMap::new(), instruction, focus: cx.focus_handle(), done: Some(Box::new(done)) });
@@ -723,20 +740,29 @@ fn pick_point(instruction: &'static str, cx: &mut App, done: impl FnOnce(Option<
             ..Default::default()
         };
         let s = state.clone();
-        let handle: WindowHandle<Picker> = cx.open_window(options, move |window, cx| {
+        let opened: anyhow::Result<WindowHandle<Picker>> = cx.open_window(options, move |window, cx| {
             platform::make_menu_popup(window, index == focused, Some(monitor_rect(&s, index, cx)));
             if index == focused {
                 let focus = s.read(cx).focus.clone();
                 window.focus(&focus, cx);
             }
             s.clone()
-        })?;
-        let any: AnyWindowHandle = handle.into();
-        state.update(cx, |st, _| {
-            st.slots.insert(any.window_id(), (index, any));
         });
+        match opened {
+            Ok(handle) => {
+                let any: AnyWindowHandle = handle.into();
+                state.update(cx, |st, _| {
+                    st.slots.insert(any.window_id(), (index, any));
+                });
+            }
+            Err(e) => {
+                // Close the pickers already open and give the Inspect window back.
+                log::error!("opening the window picker failed: {e:#}");
+                state.update(cx, |st, cx| st.complete(None, cx));
+                return;
+            }
+        }
     }
-    Ok(())
 }
 
 /// A monitor's desktop rectangle as `make_menu_popup` takes it.

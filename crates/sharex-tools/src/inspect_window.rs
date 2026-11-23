@@ -126,37 +126,12 @@ pub fn format_rectangle(rect: Rect, format: &str) -> String {
         .replace("{3}", &rect.height.to_string())
 }
 
-/// `WindowStyles` (`ShareX.HelpersLib/Native/NativeEnums.cs`) in declaration order. ShareX formats both the style
-/// and the extended style with this one enum, so a value shared by a `WS_` and a `WS_EX_` name shows the name .NET
-/// picks for it.
+/// `WindowStyles` (`ShareX.HelpersLib/Native/NativeEnums.cs`), one name per value, sorted by value. ShareX formats
+/// both the style and the extended style with this one enum, and many values have several names (`WS_TABSTOP`,
+/// `WS_MAXIMIZEBOX` and `WS_EX_CONTROLPARENT` are all 0x10000). .NET shows one of them, neither the first nor the last
+/// declared, so these are the names .NET 11 printed for the legacy enum (measured, 23 Nov 2026).
 const WINDOW_STYLES: &[(&str, u32)] = &[
     ("WS_OVERLAPPED", 0x0000_0000),
-    ("WS_POPUP", 0x8000_0000),
-    ("WS_CHILD", 0x4000_0000),
-    ("WS_MINIMIZE", 0x2000_0000),
-    ("WS_VISIBLE", 0x1000_0000),
-    ("WS_DISABLED", 0x0800_0000),
-    ("WS_CLIPSIBLINGS", 0x0400_0000),
-    ("WS_CLIPCHILDREN", 0x0200_0000),
-    ("WS_MAXIMIZE", 0x0100_0000),
-    ("WS_BORDER", 0x0080_0000),
-    ("WS_DLGFRAME", 0x0040_0000),
-    ("WS_VSCROLL", 0x0020_0000),
-    ("WS_HSCROLL", 0x0010_0000),
-    ("WS_SYSMENU", 0x0008_0000),
-    ("WS_THICKFRAME", 0x0004_0000),
-    ("WS_GROUP", 0x0002_0000),
-    ("WS_TABSTOP", 0x0001_0000),
-    ("WS_MINIMIZEBOX", 0x0002_0000),
-    ("WS_MAXIMIZEBOX", 0x0001_0000),
-    ("WS_CAPTION", 0x00C0_0000),
-    ("WS_TILED", 0x0000_0000),
-    ("WS_ICONIC", 0x2000_0000),
-    ("WS_SIZEBOX", 0x0004_0000),
-    ("WS_TILEDWINDOW", 0x00CF_0000),
-    ("WS_OVERLAPPEDWINDOW", 0x00CF_0000),
-    ("WS_POPUPWINDOW", 0x8088_0000),
-    ("WS_CHILDWINDOW", 0x4000_0000),
     ("WS_EX_DLGMODALFRAME", 0x0000_0001),
     ("WS_EX_NOPARENTNOTIFY", 0x0000_0004),
     ("WS_EX_TOPMOST", 0x0000_0008),
@@ -165,43 +140,45 @@ const WINDOW_STYLES: &[(&str, u32)] = &[
     ("WS_EX_MDICHILD", 0x0000_0040),
     ("WS_EX_TOOLWINDOW", 0x0000_0080),
     ("WS_EX_WINDOWEDGE", 0x0000_0100),
+    ("WS_EX_PALETTEWINDOW", 0x0000_0188),
     ("WS_EX_CLIENTEDGE", 0x0000_0200),
+    ("WS_EX_OVERLAPPEDWINDOW", 0x0000_0300),
     ("WS_EX_CONTEXTHELP", 0x0000_0400),
     ("WS_EX_RIGHT", 0x0000_1000),
-    ("WS_EX_LEFT", 0x0000_0000),
     ("WS_EX_RTLREADING", 0x0000_2000),
-    ("WS_EX_LTRREADING", 0x0000_0000),
     ("WS_EX_LEFTSCROLLBAR", 0x0000_4000),
-    ("WS_EX_RIGHTSCROLLBAR", 0x0000_0000),
-    ("WS_EX_CONTROLPARENT", 0x0001_0000),
-    ("WS_EX_STATICEDGE", 0x0002_0000),
-    ("WS_EX_APPWINDOW", 0x0004_0000),
-    ("WS_EX_OVERLAPPEDWINDOW", 0x0000_0300),
-    ("WS_EX_PALETTEWINDOW", 0x0000_0188),
+    ("WS_TABSTOP", 0x0001_0000),
+    ("WS_MINIMIZEBOX", 0x0002_0000),
+    ("WS_SIZEBOX", 0x0004_0000),
     ("WS_EX_LAYERED", 0x0008_0000),
-    ("WS_EX_NOINHERITLAYOUT", 0x0010_0000),
+    ("WS_HSCROLL", 0x0010_0000),
+    ("WS_VSCROLL", 0x0020_0000),
     ("WS_EX_LAYOUTRTL", 0x0040_0000),
+    ("WS_BORDER", 0x0080_0000),
+    ("WS_CAPTION", 0x00C0_0000),
+    ("WS_TILEDWINDOW", 0x00CF_0000),
+    ("WS_MAXIMIZE", 0x0100_0000),
     ("WS_EX_COMPOSITED", 0x0200_0000),
-    ("WS_EX_NOACTIVATE", 0x0800_0000),
+    ("WS_CLIPSIBLINGS", 0x0400_0000),
+    ("WS_DISABLED", 0x0800_0000),
+    ("WS_VISIBLE", 0x1000_0000),
+    ("WS_MINIMIZE", 0x2000_0000),
+    ("WS_CHILDWINDOW", 0x4000_0000),
+    ("WS_POPUP", 0x8000_0000),
+    ("WS_POPUPWINDOW", 0x8088_0000),
 ];
 
-/// `WindowStyles.ToString().Replace(", ", NewLine)`: .NET's `[Flags]` formatting, one name per line. The names are
-/// sorted by value (a stable sort, so equal values keep their declaration order); an exact match is the last name
-/// with that value; otherwise names are taken from the largest value down until every bit is covered, and shown
-/// smallest first. Bits no name covers make it the decimal number.
+/// `WindowStyles.ToString().Replace(", ", NewLine)`: .NET's `[Flags]` formatting, one name per line. An exact match
+/// is that value's name; otherwise names are taken from the largest value down until every bit is covered, and
+/// shown smallest first. Bits no name covers make it the decimal number.
 pub fn format_window_styles(value: u32) -> String {
-    let mut sorted = WINDOW_STYLES.to_vec();
-    sorted.sort_by_key(|(_, v)| *v);
-    if value == 0 {
-        return sorted.first().filter(|(_, v)| *v == 0).map_or("0", |(n, _)| n).to_string();
-    }
-    if let Some((name, _)) = sorted.iter().rev().find(|(_, v)| *v == value) {
+    if let Some((name, _)) = WINDOW_STYLES.iter().find(|(_, v)| *v == value) {
         return name.to_string();
     }
     let mut rest = value;
     let mut found = Vec::new();
-    for (name, v) in sorted.iter().rev() {
-        if *v != 0 && *v <= value && rest & v == *v {
+    for (name, v) in WINDOW_STYLES.iter().rev() {
+        if *v != 0 && rest & v == *v {
             rest &= !v;
             found.push(*name);
             if rest == 0 {
@@ -222,17 +199,26 @@ mod tests {
 
     #[test]
     fn style_names_follow_dotnet_flags_formatting() {
-        assert_eq!(format_window_styles(0), "WS_OVERLAPPED");
-        // A normal top-level window: the composite name covers caption, frame and boxes, and WS_CLIPCHILDREN shows
-        // as WS_EX_COMPOSITED, which has the same value and is declared later.
-        assert_eq!(format_window_styles(0x16CF_0000), "WS_OVERLAPPEDWINDOW\nWS_EX_COMPOSITED\nWS_CLIPSIBLINGS\nWS_VISIBLE");
-        // Equal values: the last declared name wins.
-        assert_eq!(format_window_styles(0x4000_0000), "WS_CHILDWINDOW");
-        assert_eq!(format_window_styles(0x0001_0000), "WS_EX_CONTROLPARENT");
-        assert_eq!(format_window_styles(0x0000_0100 | 0x0004_0000 | 0x0000_0008), "WS_EX_TOPMOST\nWS_EX_WINDOWEDGE\nWS_EX_APPWINDOW");
-        assert_eq!(format_window_styles(0x0000_0300), "WS_EX_OVERLAPPEDWINDOW");
-        // A bit without a name (0x2) gives the number.
-        assert_eq!(format_window_styles(0x1000_0002), "268435458");
+        // Expected values printed by .NET 11 for `ShareX.HelpersLib.WindowStyles`.
+        let cases: [(u32, &str); 14] = [
+            (0, "WS_OVERLAPPED"),
+            (0x16CF_0000, "WS_TILEDWINDOW, WS_EX_COMPOSITED, WS_CLIPSIBLINGS, WS_VISIBLE"),
+            (0x0001_0000, "WS_TABSTOP"),
+            (0x0004_0108, "WS_EX_TOPMOST, WS_EX_WINDOWEDGE, WS_SIZEBOX"),
+            (0x0000_0300, "WS_EX_OVERLAPPEDWINDOW"),
+            (0x1000_0002, "268435458"),
+            (0x9400_0000, "WS_CLIPSIBLINGS, WS_VISIBLE, WS_POPUP"),
+            (0x5601_0000, "WS_TABSTOP, WS_EX_COMPOSITED, WS_CLIPSIBLINGS, WS_VISIBLE, WS_CHILDWINDOW"),
+            (0x1840_0000, "WS_EX_LAYOUTRTL, WS_DISABLED, WS_VISIBLE"),
+            (0x1050_0000, "WS_HSCROLL, WS_EX_LAYOUTRTL, WS_VISIBLE"),
+            (0x8088_0000, "WS_POPUPWINDOW"),
+            (0x0002_000C, "WS_EX_NOPARENTNOTIFY, WS_EX_TOPMOST, WS_MINIMIZEBOX"),
+            (0x0007_0000, "WS_TABSTOP, WS_MINIMIZEBOX, WS_SIZEBOX"),
+            (0x200A_0000, "WS_MINIMIZEBOX, WS_EX_LAYERED, WS_MINIMIZE"),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(format_window_styles(value), expected.replace(", ", "\n"), "0x{value:08X}");
+        }
     }
 
     #[test]

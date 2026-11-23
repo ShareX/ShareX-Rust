@@ -14,7 +14,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetClassLongPtrW, GetClassNameW, GetClientRect, GetIconInfo, GetLayeredWindowAttributes, GetWindowLongPtrW,
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SendMessageTimeoutW, SetLayeredWindowAttributes,
     SetWindowLongPtrW, SetWindowPos, WindowFromPoint, GA_ROOT, GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, GWL_STYLE, HICON, HWND_NOTOPMOST,
-    HWND_TOPMOST, ICONINFO, ICON_BIG, ICON_SMALL2, LWA_ALPHA, SMTO_ABORTIFHUNG, SWP_NOMOVE, SWP_NOSIZE, WM_GETICON,
+    HWND_TOPMOST, ICONINFO, ICON_BIG, ICON_SMALL, ICON_SMALL2, LWA_ALPHA, SMTO_ABORTIFHUNG, SWP_NOMOVE, SWP_NOSIZE, WM_GETICON,
     WM_QUERYDRAGICON, WS_EX_LAYERED, WS_EX_TOPMOST,
 };
 
@@ -207,8 +207,9 @@ fn send_icon_message(h: HWND, message: u32, wparam: u32) -> HICON {
 fn application_icon(h: HWND) -> HICON {
     let class_icon = |index| unsafe { GetClassLongPtrW(h, index) as HICON };
     // Tried in order until one gives an icon.
-    let sources: [&dyn Fn() -> HICON; 5] = [
+    let sources: [&dyn Fn() -> HICON; 6] = [
         &|| send_icon_message(h, WM_GETICON, ICON_SMALL2),
+        &|| send_icon_message(h, WM_GETICON, ICON_SMALL),
         &|| class_icon(GCLP_HICONSM),
         &|| send_icon_message(h, WM_QUERYDRAGICON, 0),
         &|| send_icon_message(h, WM_GETICON, ICON_BIG),
