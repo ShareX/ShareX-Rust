@@ -159,6 +159,11 @@ impl AppPaths {
         self.personal_folder.join("Logs")
     }
 
+    /// `AppPaths.LogsFilePath`: `Logs/ShareX-Log-yyyy-MM.txt`, or none in the sandbox, which writes nothing.
+    pub fn log_file(&self) -> Option<PathBuf> {
+        (!self.sandbox).then(|| self.logs_folder().join(crate::debug_log::file_name(chrono::Local::now())))
+    }
+
     pub fn history_file(&self) -> PathBuf {
         self.personal_folder.join("History.db")
     }
