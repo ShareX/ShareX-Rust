@@ -441,7 +441,7 @@ pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_
                     let entries = host.file_menu(cx);
                     wrapper = wrapper.child(deferred(
                         div().absolute().top(px(44.0)).left_0().occlude().child(
-                            Menu::new("file-menu-popup", entries, MenuStyle::Flyout).dismiss_key(format!("{:?}", Popup::FileMenu)).on_dismiss(move |_, cx| {
+                            Menu::new("file-menu-popup", entries, MenuStyle::Flyout).on_dismiss(move |_, cx| {
                                 entity.update(cx, |h, cx| h.set_popup(None, cx));
                             }),
                         ),
