@@ -33,8 +33,8 @@ compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 | Step type and start number pickers | Done | Not checked | Not checked | `StepTypePickerDropdown` and `NumberPickerDropdown` (1 to 10) |
 | Effect strength slider | Done | Not checked | Not checked | `StrengthSlider` on a Fluent-style slider (sharex-ui `Slider`); dragging undoes as one step |
 | Shadow toggle and shadow options popup (right click) | Done | Not checked | Not checked | Color (with the color picker), blur, opacity and offsets; applied to the selected shape when it has a shadow. Compared with ShareX (13px semibold labels) |
-| Bottom toolbar (zoom, copy, save, save as, pin, print, upload) | Partial | Not checked | Not checked | Pin/print/upload need the main app (disabled in the standalone editor, as in ShareX) |
-| File menu (New, Open, Open recent, New from screenshot, Save, Save as, Exit) | Partial | Not checked | Not checked | New (Ctrl+N, the New image dialog), Open, Open recent (a submenu of the last `MaxRecentImageFiles` opened files; a missing file is dropped with a notification), Save, Save as, Exit work. Missing: New from screenshot (needs the capture host) |
+| Bottom toolbar (zoom, copy, save, save as, pin, print, upload) | Partial | Not checked | Not checked | Pin, print and upload are host services (`ImageEditorCallbacks`), disabled in the standalone editor as in ShareX. Upload (Ctrl+U) works in the app; pin (Ctrl+P) and print (Ctrl+Shift+P) wait for the app's pin to screen and printing |
+| File menu (New, Open, Open recent, New from screenshot, Save, Save as, Exit) | Done | Not checked | Not checked | New (Ctrl+N, the New image dialog), Open, Open recent (a submenu of the last `MaxRecentImageFiles` opened files; a missing file is dropped with a notification), Save, Save as, Exit work. New from screenshot (region, full screen) when the app hosts the editor, also on the start screen: the editor leaves the screen for 250 ms and comes back with the screenshot; a cancelled capture keeps the image |
 | Context menu (undo, redo, delete, flatten, cut, copy, paste, duplicate, z-order, toggle toolbars) | Done | Not checked | Not checked | All entries work, enabled states follow `CanExecute`. Compared with ShareX, as is the File menu: 14px headers, 13px gestures (semibold in the context menu), 13px icons, disabled items dim their header and gesture |
 | Undo / redo (Ctrl+Z, Ctrl+Y) | Done | Not checked | Not checked | Snapshot history, 100 steps |
 | Delete, delete all (Delete, Shift+Delete) | Done | Not checked | Not checked |  |
@@ -71,7 +71,7 @@ compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 | Notifications (toast with icon, hover keeps it open, click dismisses) | Partial | Not checked | Not checked | Copy, save, insert, crop, cut out; open/rotate/flip ones come with those features; not pixel-compared |
 | Exit confirmation | Done | Not checked | Not checked | `ConfirmationDialogView` when closing with unsaved changes (Escape, File > Exit, the window close button) and `ShowExitConfirmation` is on: Yes saves (asking where when there is no file) and closes, No closes, Cancel or a click outside keeps editing; changes are counted from the last open or save |
 | Annotation shadows (`DropShadowEffect`) | Done | Not checked | Not checked | Blur sigma from Skia's radius conversion |
-| Print, pin to screen, upload from editor | Not started | Not started | Not started |  |
+| Print, pin to screen, upload from editor | Partial | Not checked | Not checked | Upload goes through the task's image upload. Pin to screen and print are wired as services; they need the app's pin to screen tool and printing, which are not ported yet |
 | Save formats (PNG, JPEG, BMP, GIF, WebP, TIFF, ICO) | Done | Not checked | Not checked | JPEG/BMP flattened onto white |
 | Easter eggs (shader overlay) | Not planned | Not planned | Not planned | Dropped by Jaex (23 Nov 2026) |
 

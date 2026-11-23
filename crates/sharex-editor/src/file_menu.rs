@@ -286,3 +286,51 @@ mod tests {
         assert_eq!(parse_size("abc"), None);
     }
 }
+
+impl EditorView {
+    /// Hands the edited image to a host service (pin, print, upload); nothing without one, as the disabled buttons.
+    pub(crate) fn hand_to_host(&mut self, service: impl Fn(&crate::view::HostServices) -> Option<crate::view::ImageAction>, cx: &mut Context<Self>) {
+        if let Some(action) = service(&self.config.services) {
+            let image = self.exported();
+            action(image, cx);
+        }
+    }
+
+    /// New from screenshot (`OnNewFromScreenshotRequested`): the editor leaves the screen for 250 ms, the host captures
+    /// (a region or the full screen), and the editor comes back with the screenshot as its image. A cancelled capture
+    /// keeps the current image.
+    pub(crate) fn new_from_screenshot(&mut self, region: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let services = &self.config.services;
+        let Some(capture) = (if region { services.capture_region.clone() } else { services.capture_fullscreen.clone() }) else { return };
+        if self.capturing {
+            return;
+        }
+        self.capturing = true;
+        self.popup = None;
+        let handle = window.window_handle();
+        let view = cx.entity().downgrade();
+        window.minimize_window();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+            let _ = cx.update(|cx| {
+                capture(
+                    Box::new(move |image, cx| {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            window.activate_window();
+                            let _ = view.update(cx, |v, cx| {
+                                v.capturing = false;
+                                if let Some(image) = image {
+                                    v.modal = None;
+                                    v.load(image, None, window, cx);
+                                }
+                                cx.notify();
+                            });
+                        });
+                    }),
+                    cx,
+                )
+            });
+        })
+        .detach();
+    }
+}
