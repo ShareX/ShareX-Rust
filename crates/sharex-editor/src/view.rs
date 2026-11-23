@@ -1454,9 +1454,11 @@ impl EditorView {
             })),
         );
         if zoom_open {
-            // `ZoomPickerDropdown`'s popup: transparent 32px buttons with centered 12px SemiBold text, a separator
-            // (margin 4,4) and Zoom to Fit (margin bottom 6), above the button.
+            // `ZoomPickerDropdown`'s popup: 32px buttons with centered 12px SemiBold text, a separator (margin 4,4) and Zoom
+            // to Fit (margin bottom 6), above the button. Rows show the hover of the other pickers (`picker-button`),
+            // where ShareX's `transparent-button` shows none.
             let entity = cx.entity();
+            let hover = hsla(p.control_background_disabled);
             let item = |id: gpui::ElementId, text: String| {
                 div()
                     .id(id)
@@ -1469,6 +1471,8 @@ impl EditorView {
                     .text_size(px(12.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(hsla(p.text_secondary))
+                    .rounded(px(4.0))
+                    .hover(move |s| s.bg(hover))
                     .child(text)
             };
             let mut list = div().flex().flex_col();
