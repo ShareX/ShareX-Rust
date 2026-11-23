@@ -80,7 +80,8 @@ pub mod fonts {
     /// Inter's line spacing relative to its size: (ascender 1984 + descender 494) / 2048.
     pub const INTER_LINE_HEIGHT: f32 = 2478.0 / 2048.0;
 
-    static FILES: [&[u8]; 2] = [include_bytes!("../assets/fonts/Inter-Regular.ttf"), include_bytes!("../assets/fonts/Inter-Bold.ttf")];
+    /// The font files of [`INTER`] (Regular and Bold), for text drawn outside GPUI (the Stats window's snapshot).
+    pub static FILES: [&[u8]; 2] =[include_bytes!("../assets/fonts/Inter-Regular.ttf"), include_bytes!("../assets/fonts/Inter-Bold.ttf")];
 
     struct Loaded;
     impl gpui::Global for Loaded {}

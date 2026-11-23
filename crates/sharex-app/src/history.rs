@@ -45,10 +45,15 @@ pub fn open_image_history(cx: &mut App) {
     }
 }
 
-/// `TaskHelpers.OpenStats`.
+/// `TaskHelpers.OpenStats`: the Share button runs the default task's after capture tasks on the picture of the page.
 pub fn open_stats(cx: &mut App) {
     let db = AppState::get(cx).paths.history_file();
-    sharex_history_ui::open_stats_window(db, cx);
+    let share: sharex_history_ui::ShareImage = Rc::new(|image, cx| {
+        let task = AppState::get(cx).default_task_settings();
+        let metadata = sharex_core::task_helpers::TaskMetadata { process_name: Some("ShareX".into()), ..Default::default() };
+        crate::tasks::run_capture_task(image, metadata, task, cx);
+    });
+    sharex_history_ui::open_stats_window(db, Some(share), cx);
 }
 
 #[cfg(test)]
