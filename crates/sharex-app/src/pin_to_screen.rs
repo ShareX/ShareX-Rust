@@ -16,7 +16,9 @@ use sharex_icons::app as i;
 use sharex_l10n::{main as m, tools as t, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_ui::{hsla, icon, Theme};
+use crate::state::AppState;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// `ShadowMargin`: room around the image for its shadow, in DIPs.
@@ -91,9 +93,31 @@ pub fn toolbar_visible(pointer_inside: bool, width: f32, height: f32) -> bool {
 struct PinnedWindows(Vec<WindowHandle<PinnedImage>>);
 impl Global for PinnedWindows {}
 
-/// `PinToScreenManager.Pin`: pins `image`; `location` puts the image's top left corner there (a region from the
-/// screen), otherwise it goes to `Placement` on the monitor under the pointer.
-pub fn pin(image: RgbaImage, location: Option<(i32, i32)>, options: PinToScreenOptions, cx: &mut App) {
+/// Keeps options saved in the options window in the settings they came from (C# shares `PinToScreenOptions` with the
+/// task settings): the default task settings, or the hotkey's own tools settings.
+pub type OptionsSaver = Rc<dyn Fn(&PinToScreenOptions, &mut App)>;
+
+fn options_saver(task: &TaskSettings) -> OptionsSaver {
+    let task = task.clone();
+    Rc::new(move |o: &PinToScreenOptions, cx: &mut App| {
+        let state = AppState::get_mut(cx);
+        if !task.is_using_default_settings() && !task.use_default_tools_settings
+            && let Some(h) = state.hotkeys.hotkeys.iter_mut().find(|h| {
+                h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_tools_settings
+            })
+        {
+            h.task_settings.set_pin_to_screen_options(o);
+            return;
+        }
+        state.config.default_task_settings.set_pin_to_screen_options(o);
+    })
+}
+
+/// `PinToScreenManager.Pin` with the task's options: pins `image`; `location` puts the image's top left corner there
+/// (a region from the screen), otherwise it goes to `Placement` on the monitor under the pointer.
+pub fn pin(image: RgbaImage, location: Option<(i32, i32)>, task: &TaskSettings, cx: &mut App) {
+    let options = options_of(task);
+    let save_options = options_saver(task);
     if image.width() == 0 || image.height() == 0 {
         return;
     }
@@ -108,7 +132,7 @@ pub fn pin(image: RgbaImage, location: Option<(i32, i32)>, options: PinToScreenO
         .ok()
         .and_then(|ms| ms.into_iter().find(|m| m.bounds.contains(anchor.0, anchor.1)))
         .map_or(1.0, |m| m.scale_factor);
-    let view = PinnedImage::new(image, options, scaling);
+    let view = PinnedImage::new(image, options, save_options, scaling);
     let (w, h) = view.window_size(scaling);
     let (x, y) = match (location, work_area) {
         (Some((x, y)), _) => {
@@ -166,6 +190,7 @@ pub fn close_all(cx: &mut App) {
 pub struct PinnedImage {
     original: RgbaImage,
     options: PinToScreenOptions,
+    save_options: OptionsSaver,
     scale: i32,
     opacity: i32,
     minimized: bool,
@@ -180,12 +205,13 @@ pub struct PinnedImage {
 }
 
 impl PinnedImage {
-    fn new(original: RgbaImage, options: PinToScreenOptions, scaling: f32) -> Self {
+    fn new(original: RgbaImage, options: PinToScreenOptions, save_options: OptionsSaver, scaling: f32) -> Self {
         let scale = clamp_scale(options.initial_scale);
         let opacity = clamp_opacity(options.initial_opacity);
         let mut view = Self {
             original,
             options,
+            save_options,
             scale,
             opacity,
             minimized: false,
@@ -282,6 +308,40 @@ impl PinnedImage {
     fn toggle_minimized(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.minimized = !self.minimized;
         self.resize(self.options.keep_center_location, window, cx);
+    }
+
+    /// `OnOptionsClick`: hides the toolbar and opens the options; Save applies them here and keeps them in the task.
+    fn open_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hovered = false;
+        cx.notify();
+        let this = cx.entity().downgrade();
+        let handle = window.window_handle();
+        let options = self.options.clone();
+        let owner = crate::platform::owner(window);
+        cx.defer(move |cx| {
+            crate::pin_to_screen_options::show(
+                options,
+                owner,
+                move |options, cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let _ = this.update(cx, |view, cx| view.apply_options(options, window, cx));
+                    });
+                },
+                cx,
+            )
+        });
+    }
+
+    /// `ApplyOptions`: always on top, colors, shadow, scaling quality and the size, keeping the center with
+    /// `KeepCenterLocation`.
+    fn apply_options(&mut self, options: PinToScreenOptions, window: &mut Window, cx: &mut Context<Self>) {
+        self.options = options;
+        (self.save_options)(&self.options, cx);
+        crate::platform::set_topmost(window, self.options.top_most);
+        // Scaled again: the quality may have changed.
+        self.shown_size = (0, 0);
+        self.resize(self.options.keep_center_location, window, cx);
+        window.refresh();
     }
 
     fn copy(&self) {
@@ -397,9 +457,7 @@ impl PinnedImage {
                             .tooltip(|window, cx| sharex_ui::tooltip::Tooltip::view(tr(t::PinToScreenWindow_Reset_scale_and_opacity).into(), window, cx))
                             .on_click(cx.listener(|this, _, window, cx| this.reset(window, cx))),
                     )
-                    .child(icon_button("pin-options", i::SETTINGS, tr(t::PinToScreenWindow_Options), p).on_click(|_, _, cx| {
-                        crate::main_window::show_message(&format!("{}: not available yet in this version.", tr(t::PinToScreenWindow_Options)), cx)
-                    }))
+                    .child(icon_button("pin-options", i::SETTINGS, tr(t::PinToScreenWindow_Options), p).on_click(cx.listener(|this, _, window, cx| this.open_options(window, cx))))
                     .child(icon_button("pin-close", i::CLOSE, tr(t::PinToScreenWindow_Close), p).on_click(|_, window, _| window.remove_window())),
             )
     }
@@ -491,7 +549,7 @@ fn options_of(task: &TaskSettings) -> PinToScreenOptions {
 
 /// `TaskHelpers.PinToScreen(Image)`.
 pub fn pin_image(image: RgbaImage, task: &TaskSettings, cx: &mut App) {
-    pin(image, None, options_of(task), cx);
+    pin(image, None, task, cx);
 }
 
 /// `TaskHelpers.PinToScreen(string filePath)`.
@@ -504,12 +562,12 @@ pub fn pin_file(path: &Path, task: &TaskSettings, cx: &mut App) {
 
 /// `TaskHelpers.PinToScreenFromScreen`: the selected region, pinned where it was.
 pub fn pin_from_screen(task: TaskSettings, cx: &mut App) {
-    let options = options_of(&task);
+    let region_task = task.clone();
     crate::jobs::select_region(
-        &task,
+        &region_task,
         Box::new(move |selection, cx| {
             if let Some((image, location)) = selection {
-                pin(image, Some(location), options, cx);
+                pin(image, Some(location), &task, cx);
             }
         }),
         cx,
@@ -582,7 +640,7 @@ struct StartupWindow {
 impl StartupWindow {
     /// `SourceSelected`: pins the image and closes the window.
     fn pin(&mut self, image: RgbaImage, location: Option<(i32, i32)>, window: &mut Window, cx: &mut Context<Self>) {
-        pin(image, location, options_of(&self.task), cx);
+        pin(image, location, &self.task, cx);
         window.remove_window();
     }
 

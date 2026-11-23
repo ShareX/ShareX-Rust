@@ -17,6 +17,7 @@ pub mod menus;
 pub mod notification;
 pub mod network_monitor_window;
 pub mod pin_to_screen;
+pub mod pin_to_screen_options;
 pub(crate) mod platform;
 pub mod response_window;
 pub mod ruler;

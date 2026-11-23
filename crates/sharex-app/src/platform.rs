@@ -204,6 +204,44 @@ pub fn begin_move_drag(window: &mut Window) {
     let _ = window;
 }
 
+/// A window that another window can belong to (`ShowDialog(owner)`).
+#[derive(Clone, Copy)]
+pub struct Owner(#[cfg(target_os = "windows")] windows_sys::Win32::Foundation::HWND);
+
+pub fn owner(window: &Window) -> Option<Owner> {
+    #[cfg(target_os = "windows")]
+    {
+        hwnd(window).map(Owner)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        None
+    }
+}
+
+/// Makes `window` belong to `owner`, so Windows keeps it above its owner. An owner that is always on top is in the
+/// layer above all other windows, so the window joins that layer too.
+pub fn set_owner(window: &mut Window, owner: Owner) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWLP_HWNDPARENT, GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, WS_EX_TOPMOST,
+        };
+        if let Some(h) = hwnd(window) {
+            unsafe {
+                SetWindowLongPtrW(h, GWLP_HWNDPARENT, owner.0 as isize);
+                if GetWindowLongPtrW(owner.0, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 {
+                    SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (window, owner);
+}
+
 /// A window's position and size in desktop pixels (x, y, width, height).
 pub fn window_rect(window: &Window) -> Option<(i32, i32, i32, i32)> {
     #[cfg(target_os = "windows")]
