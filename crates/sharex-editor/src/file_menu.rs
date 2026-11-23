@@ -64,6 +64,8 @@ impl EditorView {
         let fill = if n.transparent { Rgba8::TRANSPARENT } else { n.color };
         let image = image::RgbaImage::from_pixel(w, h, image::Rgba([fill.r, fill.g, fill.b, fill.a]));
         self.load(image, None, window, cx);
+        // "New image created." and the size (`ShowNewImageNotification`).
+        self.notify_size(sharex_icons::app::FILE_ADD, tr(s::MainViewModel_NewImageCreated), cx);
         window.focus(&self.focus, cx);
     }
 
@@ -76,7 +78,10 @@ impl EditorView {
             return;
         }
         match sharex_imaging::load_image(&path) {
-            Ok(image) => self.load(image, Some(path), window, cx),
+            Ok(image) => {
+                self.load(image, Some(path.clone()), window, cx);
+                self.notify_opened(&path, cx);
+            }
             Err(e) => {
                 log::warn!("cannot open {}: {e:#}", path.display());
                 self.notify(None, &tr(s::EditorView_FailedToLoadImageFileFormat).replace("{0}", &path.display().to_string()), cx);

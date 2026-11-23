@@ -833,7 +833,14 @@ impl EditorView {
         .detach();
     }
 
-    fn notify_size(&mut self, icon: &'static str, headline: &str, cx: &mut Context<Self>) {
+    /// "Image opened." and the file path (`ShowOpenImageNotification`), after Open and Open recent.
+    pub(crate) fn notify_opened(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let line = tr(s::MainViewModel_FilePathFormat).replace("{0}", &path.display().to_string());
+        self.notify(Some(sharex_icons::app::FOLDER_OPEN), &format!("{}
+{line}", tr(s::MainViewModel_ImageOpened)), cx);
+    }
+
+    pub(crate) fn notify_size(&mut self, icon: &'static str, headline: &str, cx: &mut Context<Self>) {
         let (w, h) = (self.editor.document.width(), self.editor.document.height());
         let size = tr(s::MainViewModel_SizeFormat).replace("{0}", &w.to_string()).replace("{1}", &h.to_string());
         self.notify(Some(icon), &format!("{headline}\n{size}"), cx);
@@ -1141,7 +1148,8 @@ impl EditorView {
                 if let Some(path) = paths.into_iter().next() {
                     if let Ok(image) = sharex_imaging::load_image(&path) {
                         let _ = this.update_in(cx, |v, window, cx| {
-                            v.load(image, Some(path), window, cx);
+                            v.load(image, Some(path.clone()), window, cx);
+                            v.notify_opened(&path, cx);
                         });
                     }
                 }
