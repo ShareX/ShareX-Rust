@@ -249,8 +249,11 @@ impl ToolbarLayout {
 
     /// One editor in ten shows sunglasses for the emoji tool (`_emojiToolIcon`).
     pub fn with_emoji_easter_egg(mut self) -> Self {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-        if nanos % 10 == 0 {
+        // `Random.Shared.Next(10) == 0`. The clock is no source here: on Windows it ticks in 100 ns steps, so its
+        // nanoseconds are always a multiple of ten. The standard hasher's keys are random per process.
+        use std::hash::{BuildHasher, Hasher};
+        let roll = std::collections::hash_map::RandomState::new().build_hasher().finish();
+        if sunglasses(roll) {
             for item in &mut self.items {
                 if item.kind == ItemKind::Builtin(ToolbarItem::Tool(EditorTool::Emoji)) {
                     item.icon = sharex_icons::image_editor::EMOJI_SUNGLASSES;
@@ -612,5 +615,23 @@ mod tests {
         let layout = ToolbarLayout::editor(&[blur]);
         assert_eq!(layout.item_for_key("b", NONE).and_then(|i| i.kind.tool()), Some(EditorTool::Blur));
         assert_eq!(layout.item_for_key("8", NONE).and_then(|i| i.kind.tool()), Some(EditorTool::Blur));
+    }
+}
+
+/// Whether a random `roll` picks the sunglasses emoji icon: one in ten.
+fn sunglasses(roll: u64) -> bool {
+    roll % 10 == 0
+}
+
+#[cfg(test)]
+mod emoji_icon_tests {
+    use super::*;
+
+    #[test]
+    fn sunglasses_are_one_in_ten() {
+        assert_eq!((0..1000u64).filter(|&r| sunglasses(r)).count(), 100);
+        // Over many editors, about one in ten.
+        let shown = (0..2000).filter(|_| ToolbarLayout::editor(&[]).with_emoji_easter_egg().items.iter().any(|i| i.icon == sharex_icons::image_editor::EMOJI_SUNGLASSES)).count();
+        assert!((100..=300).contains(&shown), "{shown} of 2000");
     }
 }
