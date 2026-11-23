@@ -15,7 +15,7 @@ pub mod canvas_size;
 pub mod emoji;
 pub mod emoji_picker;
 
-pub use view::{EditorConfig, EditorView};
+pub use view::{EditorConfig, EditorView, OptionsCallback};
 
 use gpui::{px, size, App, AppContext, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowOptions};
 use sharex_annotate::EditorOptions;

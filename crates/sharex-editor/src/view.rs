@@ -29,21 +29,33 @@ const HANDLE_SIZE: f32 = 15.0;
 const ZOOM_LEVELS: [f32; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
 
 /// How the editor is hosted.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct EditorConfig {
     pub show_file_menu: bool,
     pub show_bottom_toolbar: bool,
     /// Whether pin, print and upload are available (they need the main application).
     pub has_app_services: bool,
+    /// Receives the options when the editor closes, so the host can keep what changed (recent files, background,
+    /// tool settings). C# shares the options object with the task settings.
+    pub on_options: Option<OptionsCallback>,
 }
 
 /// Called once when an editor opened for a task (`ShowTaskButtons`) finishes: the edited image, or `None` when
 /// cancelled.
 pub type TaskCallback = Box<dyn FnOnce(Option<image::RgbaImage>, &mut App)>;
 
+/// Receives the editor options when the editor closes.
+pub type OptionsCallback = std::rc::Rc<dyn Fn(&EditorOptions, &mut App)>;
+
+impl std::fmt::Debug for EditorConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EditorConfig").field("show_file_menu", &self.show_file_menu).field("show_bottom_toolbar", &self.show_bottom_toolbar).field("has_app_services", &self.has_app_services).finish()
+    }
+}
+
 impl Default for EditorConfig {
     fn default() -> Self {
-        Self { show_file_menu: true, show_bottom_toolbar: true, has_app_services: false }
+        Self { show_file_menu: true, show_bottom_toolbar: true, has_app_services: false, on_options: None }
     }
 }
 
@@ -1028,6 +1040,7 @@ impl EditorView {
     /// Whether the window may close now (its close button); otherwise the exit confirmation opens.
     pub fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.close_confirmed || !self.editor.options.show_exit_confirmation || !self.is_dirty() {
+            self.hand_back_options(cx);
             return true;
         }
         if self.modal.is_none() {
@@ -1042,6 +1055,7 @@ impl EditorView {
     /// Closes the window without asking; a task editor cancels its task.
     pub(crate) fn close_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_confirmed = true;
+        self.hand_back_options(cx);
         self.modal = None;
         if self.task.is_some() {
             self.finish_task(false, window, cx);
@@ -2034,6 +2048,7 @@ fn balloon_editor_colors(text: Rgba8, fill: Rgba8) -> (Rgba8, Rgba8) {
 impl EditorView {
     /// Ends a task-mode session: Continue runs the remaining tasks with the edited image, Cancel stops them.
     pub fn finish_task(&mut self, continue_task: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.hand_back_options(cx);
         if let Some(done) = self.task.take() {
             let image = continue_task.then(|| self.exported());
             window.remove_window();
@@ -2199,5 +2214,14 @@ fn crop_cursor(h: CropHandle) -> CursorStyle {
         CropHandle::Top | CropHandle::Bottom => CursorStyle::ResizeUpDown,
         CropHandle::Left | CropHandle::Right => CursorStyle::ResizeLeftRight,
         CropHandle::Move => CursorStyle::ClosedHand,
+    }
+}
+
+impl EditorView {
+    /// Gives the options to the host (`EditorConfig::on_options`), once, when the editor closes.
+    pub(crate) fn hand_back_options(&mut self, cx: &mut App) {
+        if let Some(f) = self.config.on_options.take() {
+            f(&self.editor.options, cx);
+        }
     }
 }

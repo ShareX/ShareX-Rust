@@ -56,7 +56,7 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
         let options = task.image_editor_options();
         let mut rest = task.clone();
         rest.after_capture_job.set(AfterCaptureTasks::AnnotateImage, false);
-        let config = sharex_editor::EditorConfig { show_file_menu: false, ..Default::default() };
+        let config = sharex_editor::EditorConfig { show_file_menu: false, on_options: Some(crate::jobs::editor_options_saver(Some(task.clone()))), ..Default::default() };
         let result = sharex_editor::open_editor_task(image, options, config, cx, move |edited, cx| {
             if let Some(edited) = edited {
                 run_capture_task(edited, metadata, rest, cx);
