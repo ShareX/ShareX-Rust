@@ -58,10 +58,10 @@ fn main() {
                         Ok(image) => image,
                         Err(e) => {
                             log::error!("{e:#}");
-                            blank()
+                            sharex_editor::blank_image()
                         }
                     },
-                    None => blank(),
+                    None => sharex_editor::blank_image(),
                 };
                 // Without a file the start screen opens (`ShowStartScreen`), which can download an image by URL.
                 let fetch: sharex_editor::start_screen::FetchUrl = std::sync::Arc::new(|url: &str| sharex_uploaders::http::download_bytes(&sharex_uploaders::Job::default(), url, 100 * 1024 * 1024));
@@ -125,7 +125,3 @@ fn attach_parent_console() {
 #[cfg(not(target_os = "windows"))]
 fn attach_parent_console() {}
 
-/// The editor's debug image: 800x600 filled with #232323.
-fn blank() -> image::RgbaImage {
-    image::RgbaImage::from_pixel(800, 600, image::Rgba([35, 35, 35, 255]))
-}

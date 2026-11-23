@@ -276,17 +276,16 @@ fn region_capture(screenshot: Screenshot, task: TaskSettings, cx: &mut App) {
     }
 }
 
-/// `TaskHelpers.OpenImageEditor`: picks an image and opens it in the editor.
+/// `TaskHelpers.OpenImageEditor`: opens the editor without an image, on its start screen (`ShowStartScreen = !taskMode`),
+/// which creates, opens, pastes or downloads one.
 pub fn open_image_editor(cx: &mut App) {
-    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
-    cx.spawn(async move |cx| {
-        if let Ok(Ok(Some(paths))) = receiver.await {
-            if let Some(path) = paths.into_iter().next() {
-                let _ = cx.update(|cx| annotate_image_from_file(&path, cx));
-            }
-        }
-    })
-    .detach();
+    let options = AppState::get(cx).config.default_task_settings.image_editor_options();
+    let fetch: sharex_editor::start_screen::FetchUrl =
+        std::sync::Arc::new(|url: &str| sharex_uploaders::http::download_bytes(&sharex_uploaders::Job::default(), url, 100 * 1024 * 1024));
+    let config = sharex_editor::EditorConfig { on_options: Some(editor_options_saver(None)), show_start_screen: true, fetch_url: Some(fetch), ..Default::default() };
+    if let Err(e) = sharex_editor::open_editor_window(sharex_editor::blank_image(), None, options, config, cx) {
+        log::error!("{e:#}");
+    }
 }
 
 /// `TaskHelpers.AnnotateImageFromFile`: opens an image file in the editor.
