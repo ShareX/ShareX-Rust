@@ -1180,24 +1180,7 @@ impl RegionCapture {
         let mut new_layer = None;
         if !self.editor.document.annotations.is_empty() {
             let editor = &self.editor;
-            // Only the area the annotations cover on this monitor.
-            let bounds = editor
-                .document
-                .annotations
-                .iter()
-                .map(|a| {
-                    let b = editor.bounds_of(a);
-                    let pad = a.stroke_width * 3.0 + a.shadow.map_or(0.0, |s| s.blur_radius * 3.0 + s.offset_x.abs().max(s.offset_y.abs())) + 4.0;
-                    let r = b.inflate(pad, pad);
-                    if a.rotation != 0.0 {
-                        let d = (r.width().powi(2) + r.height().powi(2)).sqrt() / 2.0;
-                        let c = r.center();
-                        Rect::new(c.x - d, c.y - d, c.x + d, c.y + d)
-                    } else {
-                        r
-                    }
-                })
-                .reduce(|a, b| a.union(&b));
+            let bounds = layer_area(editor);
             let monitor_rect = Rect::from_xywh(monitor.x as f32, monitor.y as f32, monitor.width as f32, monitor.height as f32);
             if let Some(area) = bounds.and_then(|b| b.intersect(&monitor_rect)) {
                 let r = area.round_out();
@@ -2061,5 +2044,55 @@ impl RegionCapture {
             })
             .into_any_element(),
         )
+    }
+}
+
+/// The image area the annotation layer has to cover: what the annotations draw on, with room for their strokes and
+/// shadows. A spotlight darkens the whole image outside it, so with one the layer covers the whole image.
+fn layer_area(editor: &Editor) -> Option<Rect> {
+    let image_rect = editor.document.image_rect();
+    editor
+        .document
+        .annotations
+        .iter()
+        .map(|a| {
+            if matches!(a.kind, sharex_annotate::Kind::Spotlight { .. }) {
+                return image_rect;
+            }
+            let b = editor.bounds_of(a);
+            let pad = a.stroke_width * 3.0 + a.shadow.map_or(0.0, |s| s.blur_radius * 3.0 + s.offset_x.abs().max(s.offset_y.abs())) + 4.0;
+            let r = b.inflate(pad, pad);
+            if a.rotation != 0.0 {
+                let d = (r.width().powi(2) + r.height().powi(2)).sqrt() / 2.0;
+                let c = r.center();
+                Rect::new(c.x - d, c.y - d, c.x + d, c.y + d)
+            } else {
+                r
+            }
+        })
+        .reduce(|a, b| a.union(&b))
+}
+
+#[cfg(test)]
+mod layer_area_tests {
+    use super::*;
+    use sharex_annotate::{Annotation, Kind, Point};
+
+    fn editor_with(kind: Kind, tool: EditorTool) -> Editor {
+        let mut editor = Editor::new(image::RgbaImage::new(1000, 800), EditorOptions::default());
+        let mut a = Annotation::new(tool, kind, Point::new(100.0, 100.0));
+        a.end = Point::new(200.0, 150.0);
+        editor.document.annotations.push(a);
+        editor
+    }
+
+    #[test]
+    fn a_spotlight_covers_the_whole_image() {
+        let e = editor_with(Kind::Spotlight { darken_opacity: 100, blur: 0.0, ellipse: false }, EditorTool::Spotlight);
+        assert_eq!(layer_area(&e), Some(e.document.image_rect()));
+        // Other annotations cover only their own area.
+        let e = editor_with(Kind::Rectangle { corner_radius: 0.0, border_style: sharex_annotate::BorderStyle::Solid }, EditorTool::Rectangle);
+        let area = layer_area(&e).unwrap();
+        assert!(area.width() < 200.0 && area.left > 50.0);
     }
 }
