@@ -286,6 +286,8 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     image_resizer.action = Rc::new(job(HotkeyType::ImageResizer));
     let mut classic_ruler = t!(MainMenuBuilder_ClassicRuler, i::RULER);
     classic_ruler.action = Rc::new(job(HotkeyType::ClassicRuler));
+    let mut network_monitor = t!(MainMenuBuilder_NetworkMonitor, i::ACTIVITY);
+    network_monitor.action = Rc::new(job(HotkeyType::NetworkMonitor));
     vec![
         ToolCategory::new(
             tr(m::MainMenuBuilder_ToolCategoryScreen),
@@ -348,7 +350,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 t!(MainMenuBuilder_ClipboardViewer, i::CLIPBOARD_VIEWER),
                 t!(MainMenuBuilder_InspectWindow, i::INSPECT_WINDOW),
                 t!(MainMenuBuilder_MonitorTest, i::MONITOR_TEST),
-                t!(MainMenuBuilder_NetworkMonitor, i::ACTIVITY),
+                network_monitor,
             ],
         ),
     ]
