@@ -87,6 +87,10 @@ pub struct EditorView {
     pub(crate) background: crate::background_panel::BackgroundState,
     /// The frame layout from the last layout, while the Background panel is open.
     bg_layout: Option<sharex_render::background::Layout>,
+    /// The edit count when the image was opened or last saved, for the exit confirmation.
+    saved_edits: u64,
+    /// The window may close without asking again.
+    close_confirmed: bool,
     /// The text box over a text annotation being edited.
     text_input: Option<TextInput>,
 }
@@ -102,6 +106,8 @@ pub(crate) struct Notification {
 pub(crate) enum Modal {
     /// Where to put an inserted image (`InsertImageDialogView`).
     InsertImage { image: image::RgbaImage, path: Option<String> },
+    /// Unsaved changes: save before closing? (`ConfirmationDialogView`)
+    ConfirmExit,
     /// The emoji picker, inserting a new emoji or replacing the emoji of `replace` (`EmojiPickerDialogView`).
     Emoji { picker: Entity<crate::emoji_picker::EmojiPicker>, replace: Option<uuid::Uuid>, _subscription: gpui::Subscription },
 }
@@ -185,6 +191,8 @@ impl EditorView {
             room: (0.0, 0.0),
             background: Default::default(),
             bg_layout: None,
+            saved_edits: 0,
+            close_confirmed: false,
         }
     }
 
@@ -652,7 +660,9 @@ impl EditorView {
             (false, false, "escape") => {
                 let (handled, changes) = self.editor.escape();
                 if !handled && self.popup.is_none() {
-                    window.remove_window();
+                    self.popup = None;
+                    self.request_close(window, cx);
+                    return;
                 }
                 self.popup = None;
                 changes
@@ -919,19 +929,37 @@ impl EditorView {
     }
 
     pub fn save(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_then(save_as, false, window, cx);
+    }
+
+    /// Saves, asking where first when there is no file, and closes the editor after a successful save when `close`
+    /// is set (the exit confirmation's Yes, `SaveAndCloseAfterConfirmationAsync`).
+    pub(crate) fn save_then_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_then(false, true, window, cx);
+    }
+
+    fn save_then(&mut self, save_as: bool, close: bool, window: &mut Window, cx: &mut Context<Self>) {
         let target = if save_as { None } else { self.file_path.clone() };
         match target {
-            Some(path) => self.write_to(path, cx),
+            Some(path) => {
+                if self.write_to(path, cx) && close {
+                    self.close_now(window, cx);
+                }
+            }
             None => {
                 let dir = self.file_path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(|| std::env::temp_dir());
                 let name = self.file_path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "image.png".into());
                 let receiver = cx.prompt_for_new_path(&dir, Some(&name));
                 cx.spawn_in(window, async move |this, cx| {
                     if let Ok(Ok(Some(path))) = receiver.await {
-                        let _ = this.update(cx, |v, cx| {
-                            v.write_to(path.clone(), cx);
+                        let _ = this.update_in(cx, |v, window, cx| {
+                            let saved = v.write_to(path.clone(), cx);
                             v.file_path = Some(path);
+                            window.set_window_title(&v.title());
                             cx.notify();
+                            if saved && close {
+                                v.close_now(window, cx);
+                            }
                         });
                     }
                 })
@@ -940,18 +968,67 @@ impl EditorView {
         }
     }
 
-    fn write_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn write_to(&mut self, path: PathBuf, cx: &mut Context<Self>) -> bool {
         let image = self.exported();
         let result = sharex_imaging::save_image(&image, &path);
         match result {
             Ok(()) => {
+                self.saved_edits = self.editor.edit_count();
                 if !self.editor.options.auto_close_editor_on_task {
                     let line = tr(s::MainViewModel_FilePathFormat).replace("{0}", &path.display().to_string());
                     self.notify(Some(sharex_icons::app::SAVE), &format!("{}
 {line}", tr(s::MainViewModel_ImageSavedToFile)), cx);
                 }
+                true
             }
-            Err(e) => log::error!("save failed: {e:#}"),
+            Err(e) => {
+                log::error!("save failed: {e:#}");
+                false
+            }
+        }
+    }
+
+    /// Whether there are changes since the image was opened or saved (`IsDirty`).
+    pub fn is_dirty(&self) -> bool {
+        self.editor.edit_count() != self.saved_edits
+    }
+
+    /// Closes the editor, asking first about unsaved changes when `ShowExitConfirmation` is on (`RequestClose`).
+    pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal.is_some() {
+            return;
+        }
+        if self.editor.options.show_exit_confirmation && self.is_dirty() {
+            self.popup = None;
+            self.modal = Some(Modal::ConfirmExit);
+            cx.notify();
+        } else {
+            self.close_now(window, cx);
+        }
+    }
+
+    /// Whether the window may close now (its close button); otherwise the exit confirmation opens.
+    pub fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.close_confirmed || !self.editor.options.show_exit_confirmation || !self.is_dirty() {
+            return true;
+        }
+        if self.modal.is_none() {
+            self.popup = None;
+            self.modal = Some(Modal::ConfirmExit);
+            let _ = window;
+            cx.notify();
+        }
+        false
+    }
+
+    /// Closes the window without asking; a task editor cancels its task.
+    pub(crate) fn close_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_confirmed = true;
+        self.modal = None;
+        if self.task.is_some() {
+            self.finish_task(false, window, cx);
+        } else {
+            window.remove_window();
         }
     }
 
@@ -975,6 +1052,7 @@ impl EditorView {
         let options = self.editor.options.clone();
         let tool = self.editor.tool;
         self.editor = Editor::new(image, options);
+        self.saved_edits = self.editor.edit_count();
         self.editor.set_text_measure(Box::new(EngineMeasure));
         self.editor.set_cursor_images(Box::new(crate::cursors::cursor_image));
         self.editor.set_tool(tool);
@@ -1505,7 +1583,7 @@ impl ToolbarHost for EditorView {
                 v3.update(cx, |v, cx| v.save(true, w, cx))
             }),
             MenuEntry::Separator,
-            MenuEntry::item(Some(sharex_icons::app::EXIT), tr(s::AnnotationToolbar_Exit), Some("Escape"), move |w, _| w.remove_window()),
+            MenuEntry::item(Some(sharex_icons::app::EXIT), tr(s::AnnotationToolbar_Exit), Some("Escape"), move |w, cx| view.update(cx, |v, cx| v.request_close(w, cx))),
         ]
     }
 }

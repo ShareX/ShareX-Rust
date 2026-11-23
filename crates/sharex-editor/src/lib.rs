@@ -38,6 +38,9 @@ pub fn open_editor_window(image: image::RgbaImage, path: Option<PathBuf>, option
         window.set_window_title(&view.read(cx).title());
         let handle = view.focus_handle(cx);
         window.focus(&handle, cx);
+        // Closing with unsaved changes asks first (`RequestClose`).
+        let v = view.clone();
+        window.on_window_should_close(cx, move |window, cx| v.update(cx, |v, cx| v.should_close(window, cx)));
         view
     })?;
     Ok(())
@@ -69,7 +72,10 @@ pub fn open_editor_task(
         let handle = view.focus_handle(cx);
         window.focus(&handle, cx);
         let v = view.clone();
-        window.on_window_should_close(cx, move |_, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
+            if !v.update(cx, |v, cx| v.should_close(window, cx)) {
+                return false;
+            }
             if let Some(done) = v.update(cx, |v, _| v.task.take()) {
                 cx.defer(move |cx| done(None, cx));
             }
