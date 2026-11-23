@@ -99,6 +99,8 @@ impl RenderOnce for Menu {
         let gesture_fg = if p.is_dark() { Rgba8::argb(0x99FFFFFF) } else { Rgba8::argb(0x99000000) };
         let mut panel = div()
             .id(self.id)
+            // The menu takes the pointer: what is under it (the editor canvas) is not hovered and gets no presses.
+            .occlude()
             .font_family(theme.font_family)
             .text_size(px(14.0))
             .line_height(px(18.0))
@@ -227,6 +229,7 @@ impl RenderOnce for Menu {
                             d.child(
                                 div()
                                     .id("submenu")
+                                    .occlude()
                                     .absolute()
                                     .top(px(-4.0))
                                     .left_full()
