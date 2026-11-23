@@ -12,13 +12,11 @@ use sharex_theme::Rgba8;
 
 impl EditorView {
     /// The toast (`Border.app-toast`): `Background.Popup`, 1px border, radius 8, padding 14,10, shadow
-    /// `0 14 28 -16 #70000000`; an 18px accent icon 10px from the wrapped text, whose first line is in
-    /// `Accent.Text`; 68px above the bottom.
+    /// `0 14 28 -16 #70000000`; an 18px accent icon 10px from the wrapped text, a TextBlock in `Text` (13px semibold,
+    /// the global TextBlock style); 68px above the bottom.
     pub(crate) fn notification_element(&self, p: &sharex_theme::Palette, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let n = self.notification.as_ref()?;
-        let mut lines = n.text.split('\n');
-        let first = lines.next().unwrap_or_default().to_string();
-        let rest: Vec<String> = lines.map(str::to_string).collect();
+        let lines: Vec<String> = n.text.split('\n').map(str::to_string).collect();
         Some(
             div()
                 .absolute()
@@ -62,8 +60,9 @@ impl EditorView {
                                 .flex()
                                 .flex_col()
                                 .text_color(hsla(p.text))
-                                .child(div().text_color(hsla(p.accent_text)).child(first))
-                                .children(rest.into_iter().map(|l| div().child(l))),
+                                .text_size(px(13.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .children(lines.into_iter().map(|l| div().child(l))),
                         ),
                 )
                 .into_any_element(),
