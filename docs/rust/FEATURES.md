@@ -145,7 +145,7 @@ The window you see first (`legacy/ShareX/Presentation/MainWindow`).
 | TR-01 | Windows tray icon, click actions and ShareX menu at the pointer | Done | n/a | n/a |  |  |  | Presentation/MainWindow | Verified on screen |
 | TR-02 | Linux tray icon and menu (`ksni`) | n/a | Partial | n/a | S |  | [#9](https://github.com/ShareX/ShareX-Rust/issues/9) |  | Registers with the host and the whole menu reads over D-Bus (checked on Hyprland); not checked on GNOME, KDE or in a real right click |
 | TR-03 | macOS tray icon and menu (`tray-icon`) | n/a | n/a | Partial | S |  | [#10](https://github.com/ShareX/ShareX-Rust/issues/10) |  | Builds in CI, never run |
-| TR-04 | Tray progress icon (percentage while uploading) | Not started | Not started | Not started | M |  | [#11](https://github.com/ShareX/ShareX-Rust/issues/11) | Infrastructure |  |
+| TR-04 | Tray progress icon (percentage while uploading) | Partial | Partial | Partial | M |  | [#11](https://github.com/ShareX/ShareX-Rust/issues/11) | Infrastructure | Average percentage of the working tasks drawn as in `GetProgressIconBytes` (`ShowProgressInTrayIcon`); icon drawing unit tested, not yet seen in a tray during a real upload |
 | TR-05 | Balloon tips and toast notification window | Not started | Not started | Not started | M |  | [#12](https://github.com/ShareX/ShareX-Rust/issues/12) | Presentation/Notification | Linux uses `org.freedesktop.Notifications` (session plan: Notifications) |
 | TR-06 | Actions toolbar | Not started | Not started | Not started | M | HK-02 | [#13](https://github.com/ShareX/ShareX-Rust/issues/13) | Presentation/ActionsToolbar |  |
 
