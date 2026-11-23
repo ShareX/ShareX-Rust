@@ -152,7 +152,7 @@ unsafe extern "system" fn no_activate_proc(
     if previous == 0 {
         return unsafe { DefWindowProcW(h, msg, wparam, lparam) };
     }
-    // SAFETY: `previous` is the window procedure `SetWindowLongPtrW` returned for a GPUI window.
+    // SAFETY: `previous` is GPUI's window procedure, read with `GetWindowLongPtrW` from a GPUI window.
     let proc: WNDPROC = unsafe { std::mem::transmute::<isize, WNDPROC>(previous) };
     unsafe { CallWindowProcW(proc, h, msg, wparam, lparam) }
 }

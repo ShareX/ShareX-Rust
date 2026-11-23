@@ -93,7 +93,7 @@ pub enum CaptureKind {
 /// delay, captures and runs the after capture tasks.
 pub fn capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
     let capture_settings = task.capture();
-    let mut delay = capture_settings.screenshot_delay.max(0.0);
+    let delay = capture_settings.screenshot_delay.max(0.0);
     {
         let state = AppState::get_mut(cx);
         if state.config.screenshot_delay_just_once && delay > 0.0 {
@@ -102,19 +102,19 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
     }
     let auto_hide_notification = task.general().toast_window_auto_hide;
     let hide = crate::main_window::hide_for_capture(cx);
-    if hide {
-        // Let the window disappear from the screen before capturing (`CaptureBase` waits 250 ms).
-        delay = delay.max(0.25);
-    }
     cx.spawn(async move |cx| {
         if delay > 0.0 {
             cx.background_executor().timer(Duration::from_secs_f64(delay)).await;
         }
+        // `CaptureInternalAsync`: after the delay the notification closes, so one shown meanwhile is not captured,
+        // then, with the main window hidden, 250 ms let both disappear from the screen.
+        if auto_hide_notification {
+            cx.update(crate::notification::close_active);
+        }
+        if hide {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+        }
         let _ = cx.update(|cx| {
-            // `CaptureInternalAsync` closes the notification after the delay, so one shown meanwhile is not captured.
-            if auto_hide_notification {
-                crate::notification::close_active(cx);
-            }
             run_capture(kind, task, cx);
             if hide {
                 crate::main_window::restore_after_capture(cx);
@@ -363,7 +363,8 @@ fn draw_cursor(screenshot: &mut Screenshot) {
 
 /// `CaptureRegionTransparent`: a rectangle drawn over the live desktop, captured once the selection is gone.
 fn transparent_region(task: TaskSettings, cx: &mut App) {
-    if task.general().toast_window_auto_hide {
+    let auto_hide_notification = task.general().toast_window_auto_hide;
+    if auto_hide_notification {
         crate::notification::close_active(cx);
     }
     let rc = task.capture().region_capture_options;
@@ -378,6 +379,10 @@ fn transparent_region(task: TaskSettings, cx: &mut App) {
     let Some(screen) = screen else { return };
     let result = sharex_region::select_transparent_region(screen, rc.active_monitor_mode, cx, move |rect, cx| {
         let Some(rect) = rect else { return };
+        // A notification shown while selecting is closed too, before the frame below.
+        if auto_hide_notification {
+            crate::notification::close_active(cx);
+        }
         cx.spawn(async move |cx| {
             // Gives the compositor a frame to remove the selection windows before the screen is captured.
             cx.background_executor().timer(Duration::from_millis(50)).await;

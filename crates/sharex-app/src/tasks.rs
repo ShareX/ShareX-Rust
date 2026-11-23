@@ -239,6 +239,8 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
                             crate::main_window::refresh(cx);
                         });
                     }
+                    // With an upload the task's status is the upload's, so a failed save is only logged.
+                    Err(e) if !upload_data_was_none => log::error!("saving failed: {e:#}"),
                     Err(e) => {
                         log::error!("saving failed: {e:#}");
                         cx.update(|cx| {
