@@ -4,6 +4,7 @@
 //! (the whole image at 1:1), so what the user sees is what gets saved.
 
 pub mod emoji;
+pub mod background;
 pub mod effects;
 pub mod shapes;
 pub mod text;
