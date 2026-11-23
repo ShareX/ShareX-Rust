@@ -10,6 +10,7 @@ mod overlays;
 pub mod cursors;
 pub mod font_picker;
 pub mod background_panel;
+pub mod file_menu;
 pub mod canvas_size;
 pub mod emoji;
 pub mod emoji_picker;
@@ -32,6 +33,9 @@ pub fn open_editor_window(image: image::RgbaImage, path: Option<PathBuf>, option
     gpui::open_window(window_options, cx, |window, cx| {
         let view = cx.new(|cx| {
             let mut v = EditorView::new(image, options, config, cx);
+            if let Some(p) = &path {
+                v.remember_recent(p);
+            }
             v.file_path = path;
             v
         });

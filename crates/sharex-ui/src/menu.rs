@@ -14,6 +14,8 @@ type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 #[derive(Clone)]
 pub enum MenuEntry {
     Item { icon: Option<&'static str>, label: SharedString, gesture: Option<SharedString>, enabled: bool, action: Handler },
+    /// An item that opens a nested menu on the right while it is hovered (`MenuItem` with items).
+    Submenu { icon: Option<&'static str>, label: SharedString, entries: Vec<MenuEntry> },
     Separator,
 }
 
@@ -148,6 +150,42 @@ impl RenderOnce for Menu {
                         )
                         .child(div().flex_1().child(label))
                         .children(gesture.map(|g| div().ml(px(24.0)).opacity(0.7).child(g)))
+                        .into_any_element()
+                }
+                MenuEntry::Submenu { icon: icon_key, label, entries } => {
+                    let hover_bg = accent_gradient(&p);
+                    let text = p.text;
+                    let fg_hover = hsla(p.accent_foreground);
+                    let group = SharedString::from(format!("menu-sub-{i}"));
+                    let mut nested = Menu::new(SharedString::from(format!("menu-sub-panel-{i}")), entries, self.style);
+                    nested.on_dismiss = self.on_dismiss.clone();
+                    div()
+                        .id(i)
+                        .group(group.clone())
+                        .relative()
+                        .mx(px(item_margin_x + 6.0))
+                        .my(px(2.0))
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(4.0))
+                        .flex()
+                        .items_center()
+                        .text_color(hsla(text))
+                        .hover(move |s| s.bg(hover_bg).text_color(fg_hover))
+                        .child(div().w(px(16.0)).mr(px(12.0)).flex().items_center().justify_center().children(icon_key.map(|k| icon(k, 16.0, text))))
+                        .child(div().flex_1().child(label))
+                        .child(div().ml(px(24.0)).child(icon(sharex_icons::app::CHEVRON_RIGHT, 12.0, text)))
+                        // The nested menu is part of the item, so moving onto it keeps it open.
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(-4.0))
+                                .left_full()
+                                .pl(px(4.0))
+                                .invisible()
+                                .group_hover(group, |s| s.visible())
+                                .child(nested),
+                        )
                         .into_any_element()
                 }
             };

@@ -66,7 +66,7 @@ pub struct EditorView {
     layer: Option<Layer>,
     pub(crate) layer_dirty: bool,
     stale: Vec<Arc<RenderImage>>,
-    popup: Option<Popup>,
+    pub(crate) popup: Option<Popup>,
     pointer_down: bool,
     /// The pointer over the canvas, in image pixels, for the hover outline; `None` once it leaves or while dragging.
     hover_point: Option<sharex_annotate::Point>,
@@ -108,6 +108,8 @@ pub(crate) enum Modal {
     InsertImage { image: image::RgbaImage, path: Option<String> },
     /// Unsaved changes: save before closing? (`ConfirmationDialogView`)
     ConfirmExit,
+    /// File > New (`NewImageDialogView`).
+    NewImage(crate::file_menu::NewImage),
     /// The emoji picker, inserting a new emoji or replacing the emoji of `replace` (`EmojiPickerDialogView`).
     Emoji { picker: Entity<crate::emoji_picker::EmojiPicker>, replace: Option<uuid::Uuid>, _subscription: gpui::Subscription },
 }
@@ -564,6 +566,18 @@ impl EditorView {
         if toolbar::is_typing_color(self, window, cx) && e.keystroke.key != "escape" {
             return;
         }
+        // The New image dialog: keys go to its fields; Enter creates the image, Escape closes it.
+        if matches!(self.modal, Some(Modal::NewImage(_))) {
+            match e.keystroke.key.as_str() {
+                "enter" => self.create_new_image(window, cx),
+                "escape" => {
+                    self.modal = None;
+                    cx.notify();
+                }
+                _ => {}
+            }
+            return;
+        }
         // The emoji picker takes the keys while it is open; Escape closes it.
         if matches!(self.modal, Some(Modal::Emoji { .. })) && e.keystroke.key != "escape" {
             return;
@@ -612,6 +626,10 @@ impl EditorView {
             }
             (true, true, "s") => {
                 self.save(true, window, cx);
+                Changes::NONE
+            }
+            (true, false, "n") => {
+                self.open_new_image_dialog(window, cx);
                 Changes::NONE
             }
             (true, false, "o") => {
@@ -707,7 +725,7 @@ impl EditorView {
     }
 
     /// Shows a toast for 2.4 seconds, kept open while hovered (`MainViewModel.ShowNotification`).
-    fn notify(&mut self, icon: Option<&'static str>, text: &str, cx: &mut Context<Self>) {
+    pub(crate) fn notify(&mut self, icon: Option<&'static str>, text: &str, cx: &mut Context<Self>) {
         if !self.editor.options.show_notifications || text.trim().is_empty() {
             return;
         }
@@ -1053,6 +1071,9 @@ impl EditorView {
         let tool = self.editor.tool;
         self.editor = Editor::new(image, options);
         self.saved_edits = self.editor.edit_count();
+        if let Some(p) = &path {
+            self.remember_recent(p);
+        }
         self.editor.set_text_measure(Box::new(EngineMeasure));
         self.editor.set_cursor_images(Box::new(crate::cursors::cursor_image));
         self.editor.set_tool(tool);
@@ -1571,10 +1592,30 @@ impl ToolbarHost for EditorView {
         let v1 = view.clone();
         let v2 = view.clone();
         let v3 = view.clone();
-        vec![
+        let v4 = view.clone();
+        let mut entries = vec![
+            MenuEntry::item(Some(sharex_icons::app::FILE_ADD), tr(s::AnnotationToolbar_NewEllipsis), Some("Ctrl+N"), move |w, cx| {
+                v4.update(cx, |v, cx| v.open_new_image_dialog(w, cx))
+            }),
             MenuEntry::item(Some(sharex_icons::app::FOLDER_OPEN), tr(s::AnnotationToolbar_OpenEllipsis), Some("Ctrl+O"), move |w, cx| {
                 v1.update(cx, |v, cx| v.open(w, cx))
             }),
+        ];
+        // Open recent, when there are recent files (`HasRecentImageFiles`).
+        let recent: Vec<MenuEntry> = self
+            .editor
+            .options
+            .recent_image_files
+            .iter()
+            .map(|p| {
+                let (view, path) = (view.clone(), PathBuf::from(p));
+                MenuEntry::item(None, p.clone(), None, move |w, cx| view.update(cx, |v, cx| v.open_recent(path.clone(), w, cx)))
+            })
+            .collect();
+        if !recent.is_empty() {
+            entries.push(MenuEntry::Submenu { icon: Some(sharex_icons::app::HISTORY), label: tr(s::AnnotationToolbar_Openrecent).into(), entries: recent });
+        }
+        entries.extend([
             MenuEntry::Separator,
             MenuEntry::item(Some(sharex_icons::app::SAVE), tr(s::AnnotationToolbar_Save), Some("Ctrl+S"), move |w, cx| {
                 v2.update(cx, |v, cx| v.save(false, w, cx))
@@ -1584,7 +1625,8 @@ impl ToolbarHost for EditorView {
             }),
             MenuEntry::Separator,
             MenuEntry::item(Some(sharex_icons::app::EXIT), tr(s::AnnotationToolbar_Exit), Some("Escape"), move |w, cx| view.update(cx, |v, cx| v.request_close(w, cx))),
-        ]
+        ]);
+        entries
     }
 }
 
