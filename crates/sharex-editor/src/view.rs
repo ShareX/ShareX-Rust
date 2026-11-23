@@ -475,6 +475,10 @@ impl EditorView {
                     _ => {}
                 }
             }
+            // A shape drawn, moved or resized past the image edge grows the canvas (`ScheduleAutoExpandCanvas`).
+            if changes.content && !changes.image && self.editor.editing_text().is_none() {
+                self.auto_expand_selected(window, cx);
+            }
         }
     }
 
@@ -610,7 +614,10 @@ impl EditorView {
                     "left" => (-step, 0.0),
                     _ => (step, 0.0),
                 };
-                self.editor.nudge_selected(dx, dy)
+                let changes = self.editor.nudge_selected(dx, dy);
+                self.apply(changes, window, cx);
+                self.auto_expand_selected(window, cx);
+                Changes::NONE
             }
             _ => {
                 if self.modal.is_none() {
@@ -1529,6 +1536,21 @@ impl EditorView {
         self.text_input = Some(TextInput { id, state, creating, _subscription: subscription });
     }
 
+
+    /// Grows the canvas around the selected annotation when it crosses the image edge and auto expand is on, keeping
+    /// the view in place when the canvas grows left or up (`ExpandCanvasToFit`).
+    fn auto_expand_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editor.options.auto_expand_canvas {
+            return;
+        }
+        let Some(id) = self.editor.selected().map(|a| a.id) else { return };
+        let (changes, left, top) = self.editor.auto_expand_to_fit(&[id]);
+        if changes.image {
+            self.scroll.x += left as f32 * self.zoom;
+            self.scroll.y += top as f32 * self.zoom;
+            self.apply(changes, window, cx);
+        }
+    }
     /// Ends text editing with the text box's text (`TextAnnotation.SetCreatedText`).
     fn commit_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(input) = self.text_input.take() else { return };
@@ -1538,6 +1560,7 @@ impl EditorView {
             _ => (0.0, 0.0),
         });
         self.apply(changes, window, cx);
+        self.auto_expand_selected(window, cx);
         window.focus(&self.focus, cx);
     }
 
