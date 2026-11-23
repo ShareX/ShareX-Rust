@@ -6,7 +6,7 @@
 
 use crate::state::AppState;
 use gpui::{App, Global};
-use sharex_core::HotkeyType;
+use sharex_core::{HotkeyType, TaskStatus};
 use std::time::{Duration, Instant};
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -14,9 +14,11 @@ use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIc
 
 struct Tray {
     #[cfg(any(windows, target_os = "macos"))]
-    _icon: TrayIcon,
+    icon: TrayIcon,
     #[cfg(all(unix, not(target_os = "macos")))]
-    _handle: ksni::blocking::Handle<linux::ShareXTray>,
+    handle: ksni::blocking::Handle<linux::ShareXTray>,
+    /// The upload percentage the icon shows, or -1 for the ShareX icon (`lastIconStatus`).
+    progress: i32,
     /// A left click waiting for a possible second click.
     pending_click: Option<Instant>,
     /// The button-up of a double click's second click arrives as one more click; it is ignored until then.
@@ -30,6 +32,123 @@ fn icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
     let image = crate::main_window::app_icon_rgba(32)?;
     let (w, h) = image.dimensions();
     Some((image.into_raw(), w, h))
+}
+
+/// The average upload percentage of the working tasks, or `None` when no task works (`UpdateProgressUI`).
+/// Working tasks without progress yet are not averaged; with none reporting progress it is 0.
+fn average_progress(tasks: impl IntoIterator<Item = (TaskStatus, Option<f64>)>) -> Option<i32> {
+    let mut working = false;
+    let (mut sum, mut count) = (0.0, 0);
+    for (status, percentage) in tasks {
+        if status == TaskStatus::Working {
+            working = true;
+            if let Some(p) = percentage {
+                sum += p;
+                count += 1;
+            }
+        }
+    }
+    working.then(|| if count == 0 { 0 } else { (sum / count as f64) as i32 })
+}
+
+/// The tray icon showing an upload percentage (`Helpers.GetProgressIconBytes` with ShareX's blue).
+fn progress_icon(percentage: i32, (w, h): (u32, u32)) -> Option<(Vec<u8>, u32, u32)> {
+    use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, PremultipliedColorU8, Rect, Stroke, Transform};
+    let percentage = percentage.clamp(0, 100);
+    let mut pixmap = Pixmap::new(w, h)?;
+    pixmap.fill(Color::from_rgba8(39, 39, 39, 255));
+    let (r, g, b) = (16u8, 116u8, 193u8);
+    let height = (h as f32 * (percentage as f32 / 100.0)) as u32;
+    let mut paint = Paint::default();
+    paint.anti_alias = true;
+    if let Some(rect) = Rect::from_xywh(0.0, (h - height) as f32, w as f32, height as f32) {
+        paint.set_color_rgba8(r, g, b, 255);
+        pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+    }
+    if height > 0 && height < h {
+        // `ColorHelpers.LighterColor(color, 0.3f)`.
+        let lighter = |c: u8| (c as f32 + (255.0 - c as f32) * 0.3) as u8;
+        paint.set_color_rgba8(lighter(r), lighter(g), lighter(b), 255);
+        let top = (h - height) as f32;
+        let mut pb = PathBuilder::new();
+        pb.move_to(0.0, top);
+        pb.line_to((w - 1) as f32, top);
+        if let Some(line) = pb.finish() {
+            pixmap.stroke_path(&line, &paint, &Stroke { width: 1.0, ..Stroke::default() }, Transform::identity(), None);
+        }
+    }
+    // Arial 10pt, its ink centered, at most 99 so it fits.
+    let label = percentage.min(99).to_string();
+    let spec = sharex_render::text::TextSpec { text: &label, family: "Arial", size: 10.0 * 96.0 / 72.0, bold: false, italic: false };
+    let outline = sharex_render::text::engine().lock().unwrap_or_else(|e| e.into_inner()).outline(&spec, None, sharex_render::text::LineAlign::Left);
+    if let Some(path) = outline.path {
+        let bounds = path.bounds();
+        let x = ((w as f32 - bounds.width()) / 2.0 - bounds.left()).round();
+        let y = ((h as f32 - bounds.height()) / 2.0 - bounds.top()).round();
+        paint.set_color_rgba8(255, 255, 255, 255);
+        pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::from_translate(x, y), None);
+    }
+    let pixels = pixmap.pixels_mut();
+    for i in [0, w - 1, (h - 1) * w, h * w - 1] {
+        pixels[i as usize] = PremultipliedColorU8::TRANSPARENT;
+    }
+    let rgba = pixmap.pixels().iter().flat_map(|p| {
+        let c = p.demultiply();
+        [c.red(), c.green(), c.blue(), c.alpha()]
+    });
+    Some((rgba.collect(), w, h))
+}
+
+/// Shows the average upload percentage on the tray icon while tasks work, and the ShareX icon again after
+/// (`TaskManager.UpdateTrayIcon`), when `TrayIconProgressEnabled` is on. Called whenever the task list changes.
+pub fn update_progress(cx: &mut App) {
+    if !cx.has_global::<Tray>() {
+        return;
+    }
+    let state = AppState::get(cx);
+    let progress = if state.config.tray_icon_progress_enabled {
+        average_progress(state.tasks.iter().map(|t| (t.status, t.progress.map(|p| p.percentage())))).unwrap_or(-1)
+    } else {
+        -1
+    };
+    let tray = cx.global_mut::<Tray>();
+    if tray.progress == progress {
+        return;
+    }
+    tray.progress = progress;
+    if progress < 0 {
+        set_icon(icon_rgba(), cx);
+        return;
+    }
+    // Drawn off the main thread: the first text loads the system fonts.
+    let size = crate::platform::small_icon_size();
+    let icon = cx.background_executor().spawn(async move { progress_icon(progress, size) });
+    cx.spawn(async move |cx| {
+        let icon = icon.await;
+        let _ = cx.update(|cx| {
+            // A newer percentage may have taken over meanwhile.
+            if cx.try_global::<Tray>().is_some_and(|t| t.progress == progress) {
+                set_icon(icon, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+fn set_icon(rgba: Option<(Vec<u8>, u32, u32)>, cx: &mut App) {
+    let Some((rgba, w, h)) = rgba else { return };
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let result = tray_icon::Icon::from_rgba(rgba, w, h).map_err(|e| e.to_string());
+        if let Err(e) = result.and_then(|icon| cx.global::<Tray>().icon.set_icon(Some(icon)).map_err(|e| e.to_string())) {
+            log::error!("tray icon: {e}");
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let icon = linux::ksni_icon(&rgba, w, h);
+        let _ = cx.global::<Tray>().handle.update(move |t: &mut linux::ShareXTray| t.icon = Some(icon));
+    }
 }
 
 /// Whether the tray icon is shown (closing the main window then hides it instead of exiting).
@@ -55,7 +174,7 @@ pub fn init(cx: &mut App) {
         };
         let tray = TrayIconBuilder::new().with_icon(icon).with_tooltip(&title).with_menu_on_left_click(false).build();
         match tray {
-            Ok(tray) => cx.set_global(Tray { _icon: tray, pending_click: None, ignore_clicks_until: None }),
+            Ok(tray) => cx.set_global(Tray { icon: tray, progress: -1, pending_click: None, ignore_clicks_until: None }),
             Err(e) => {
                 log::error!("creating the tray icon failed: {e}");
                 return;
@@ -175,7 +294,7 @@ mod linux {
 
     pub struct ShareXTray {
         title: String,
-        icon: Option<ksni::Icon>,
+        pub(super) icon: Option<ksni::Icon>,
         menu: Vec<Node>,
         events: mpsc::Sender<TrayMessage>,
     }
@@ -286,13 +405,15 @@ mod linux {
         nodes
     }
 
+    /// An RGBA image as a StatusNotifierItem pixmap: ARGB32 in network byte order.
+    pub fn ksni_icon(rgba: &[u8], w: u32, h: u32) -> ksni::Icon {
+        let data = rgba.chunks(4).flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
+        ksni::Icon { width: w as i32, height: h as i32, data }
+    }
+
     pub fn init(title: String, cx: &mut App) {
         use ksni::blocking::TrayMethods;
-        let icon = icon_rgba().map(|(rgba, w, h)| {
-            // ARGB32 in network byte order.
-            let data = rgba.chunks(4).flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
-            ksni::Icon { width: w as i32, height: h as i32, data }
-        });
+        let icon = icon_rgba().map(|(rgba, w, h)| ksni_icon(&rgba, w, h));
         let (tx, rx) = mpsc::channel();
         let menu = build_menu(cx);
         let tray = ShareXTray { title, icon, menu, events: tx };
@@ -303,7 +424,7 @@ mod linux {
                 return;
             }
         };
-        cx.set_global(Tray { _handle: handle.clone(), pending_click: None, ignore_clicks_until: None });
+        cx.set_global(Tray { handle: handle.clone(), progress: -1, pending_click: None, ignore_clicks_until: None });
         cx.spawn(async move |cx| loop {
             cx.background_executor().timer(Duration::from_millis(30)).await;
             while let Ok(message) = rx.try_recv() {
@@ -328,5 +449,46 @@ mod linux {
             }
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn average_progress_follows_update_progress_ui() {
+        use TaskStatus::*;
+        // No working task: the ShareX icon.
+        assert_eq!(average_progress([]), None);
+        assert_eq!(average_progress([(Completed, None), (Failed, Some(40.0))]), None);
+        // Working without progress yet: 0%.
+        assert_eq!(average_progress([(Working, None)]), Some(0));
+        // Only working tasks with progress are averaged, truncated like `(int)averageProgress`.
+        assert_eq!(average_progress([(Working, Some(10.0)), (Working, Some(25.0)), (Working, None), (Completed, Some(100.0))]), Some(17));
+    }
+
+    #[test]
+    fn progress_icon_fills_from_the_bottom() {
+        let (rgba, w, h) = progress_icon(50, (16, 16)).unwrap();
+        assert_eq!((w, h, rgba.len()), (16, 16, 16 * 16 * 4));
+        let px = |x: u32, y: u32| {
+            let i = ((y * w + x) * 4) as usize;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        // Rounded corners.
+        for (x, y) in [(0, 0), (15, 0), (0, 15), (15, 15)] {
+            assert_eq!(px(x, y)[3], 0);
+        }
+        // Background above, ShareX blue below the 8px bar's top edge.
+        assert_eq!(px(1, 1), [39, 39, 39, 255]);
+        assert_eq!(px(1, 14), [16, 116, 193, 255]);
+        // The label, where fonts are installed.
+        if !sharex_render::text::font_families().is_empty() {
+            assert!((0..h).any(|y| (0..w).any(|x| px(x, y)[..3].iter().all(|&c| c > 200))));
+        }
+        // 0% and 100% have no edge line and do not panic.
+        assert_eq!(progress_icon(0, (16, 16)).unwrap().0[(16 + 1) * 4 * 14..][..4], [39, 39, 39, 255]);
+        assert!(progress_icon(100, (24, 24)).is_some());
     }
 }
