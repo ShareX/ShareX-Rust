@@ -119,7 +119,11 @@ const LOGO_SIZE: u32 = 160;
 fn logo(size: u32) -> Option<Arc<RenderImage>> {
     static PNG: &[u8] = include_bytes!("../../../legacy/ShareX.HelpersLib/Resources/ShareX_Logo.png");
     let image = image::load_from_memory_with_format(PNG, image::ImageFormat::Png).ok()?.into_rgba8();
-    let resized = image::imageops::resize(&image, size, size, image::imageops::FilterType::Lanczos3);
+    let resized = if image.dimensions() == (size, size) {
+        image
+    } else {
+        image::imageops::resize(&image, size, size, image::imageops::FilterType::Lanczos3)
+    };
     Some(sharex_editor::surface::render_image(&resized, 0, 0, size, size))
 }
 
@@ -133,9 +137,13 @@ pub struct AboutWindow {
 impl AboutWindow {
     /// The logo at 160px for the window's scale; Avalonia scales the 256px source straight to the screen, so it is
     /// sharp at any scaling and never enlarged past the source.
-    fn logo(&mut self, window: &Window) -> Option<Arc<RenderImage>> {
-        let size = ((LOGO_SIZE as f32 * window.scale_factor()).round() as u32).min(256);
+    fn logo(&mut self, window: &mut Window) -> Option<Arc<RenderImage>> {
+        let size = ((LOGO_SIZE as f32 * window.scale_factor()).round() as u32).clamp(1, 256);
         if self.logo.as_ref().is_none_or(|(s, _)| *s != size) {
+            // Free the old size's texture when the window moves to a screen with another scale.
+            if let Some((_, old)) = self.logo.take() {
+                let _ = window.drop_image(old);
+            }
             self.logo = logo(size).map(|image| (size, image));
         }
         self.logo.as_ref().map(|(_, image)| image.clone())
@@ -319,7 +327,9 @@ mod tests {
 
     #[test]
     fn logo_is_decoded_at_the_requested_size() {
-        let image = logo(240).unwrap();
-        assert_eq!(image.size(0), gpui::size(gpui::DevicePixels(240), gpui::DevicePixels(240)));
+        for size in [160, 240, 256] {
+            let image = logo(size).unwrap();
+            assert_eq!(image.size(0), gpui::size(gpui::DevicePixels(size as i32), gpui::DevicePixels(size as i32)));
+        }
     }
 }
