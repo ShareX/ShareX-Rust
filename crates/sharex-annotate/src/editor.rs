@@ -334,7 +334,8 @@ impl Editor {
     /// The handles of the selected annotation, in image pixels.
     pub fn handles(&self) -> Vec<(Handle, Point)> {
         let Some(a) = self.selected() else { return Vec::new() };
-        if self.drawing_id() == Some(a.id) {
+        // A text being created is not selected until it is committed.
+        if self.drawing_id() == Some(a.id) || self.creating_text() == Some(a.id) {
             return Vec::new();
         }
         let mut out = Vec::new();
@@ -1173,6 +1174,25 @@ mod tests {
         assert!(e.document.annotations.is_empty());
     }
 
+
+    #[test]
+    fn a_text_being_created_has_no_handles_until_committed() {
+        let mut e = editor();
+        e.set_tool(EditorTool::Text);
+        draw(&mut e, Point::new(10.0, 10.0), Point::new(10.0, 10.0));
+        let id = e.creating_text().expect("a new text is being created");
+        assert!(e.handles().is_empty());
+        e.set_editing_text("Hi\nthere");
+        e.finish_text_edit("Hi\nthere", |_| (60.0, 50.0));
+        assert!(e.creating_text().is_none());
+        assert!(matches!(&e.document.find(id).unwrap().kind, Kind::Text { text, .. } if text == "Hi\nthere"));
+        assert!(!e.handles().is_empty());
+        // Editing it again is not creating.
+        e.begin_text_edit(id);
+        assert_eq!(e.editing_text(), Some(id));
+        assert!(e.creating_text().is_none());
+        assert!(!e.handles().is_empty());
+    }
     #[test]
     fn empty_speech_balloon_stays_and_auto_size_fits_the_text() {
         let mut e = editor();
@@ -1328,6 +1348,12 @@ impl Editor {
     /// The text annotation being edited.
     pub fn editing_text(&self) -> Option<Uuid> {
         self.text_edit.as_ref().map(|(id, _)| *id)
+    }
+
+    /// The text annotation whose text box is open and that did not exist before the edit (a new text).
+    pub fn creating_text(&self) -> Option<Uuid> {
+        let (id, before) = self.text_edit.as_ref()?;
+        (!before.annotations.iter().any(|a| a.id == *id)).then_some(*id)
     }
 
     /// Starts editing an existing text annotation or speech balloon (double click).

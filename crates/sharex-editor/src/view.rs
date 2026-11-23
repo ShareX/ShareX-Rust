@@ -107,7 +107,10 @@ pub(crate) enum InsertPlacement {
 
 struct TextInput {
     id: uuid::Uuid,
-    state: TextBoxState,
+    state: Entity<gpui::component::input::TextareaState>,
+    /// A new text annotation (`CreateCreationTextEditor`: white border, grows with the text) rather than an edit of an
+    /// existing one (`CreateTextEditor`: gray border, wraps at the annotation width).
+    creating: bool,
     _subscription: gpui::Subscription,
 }
 
@@ -1469,61 +1472,50 @@ impl Render for EditorView {
 }
 
 impl EditorView {
-    /// Opens or closes the text box to match the editor's text editing state: one line for a text annotation, a
-    /// wrapping box for a speech balloon (Enter ends it, Shift+Enter starts a new line).
+    /// Opens or closes the text box to match the editor's text editing state. Enter ends the edit; Shift+Enter and
+    /// Ctrl+Enter start a new line (`AnnotationTextEditorHelper.AttachKeyHandlers`).
     fn sync_text_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use gpui::component::input::{InputEvent, InputState, TextareaState};
+        use gpui::component::input::{InputEvent, TextareaState};
         let editing = self.editor.editing_text();
         if self.text_input.as_ref().map(|t| t.id) == editing {
             return;
         }
         self.text_input = None;
         let Some(id) = editing else { return };
-        fn on_event(this: &mut EditorView, value: String, event: &InputEvent, window: &mut Window, cx: &mut Context<EditorView>) {
-            match event {
-                InputEvent::Change => {
-                    let changes = this.editor.set_editing_text(&value);
-                    this.apply(changes, window, cx);
-                }
-                InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_text(window, cx),
-                _ => {}
-            }
-        }
-        let (state, subscription) = match self.editor.document.find(id).map(|a| &a.kind) {
-            Some(sharex_annotate::Kind::SpeechBalloon { text, .. }) => {
-                let text = text.clone();
-                let state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true).submit_on_enter(true).auto_grow(1, 1000).default_value(text));
-                let subscription = cx.subscribe_in(&state, window, |this: &mut Self, state, event: &InputEvent, window, cx| {
-                    let value = state.read(cx).value().to_string();
-                    on_event(this, value, event, window, cx);
-                });
-                state.update(cx, |s, cx| s.focus(window, cx));
-                (TextBoxState::Balloon(state), subscription)
-            }
-            kind => {
-                let text = match kind {
-                    Some(sharex_annotate::Kind::Text { text, .. }) => text.clone(),
-                    _ => String::new(),
-                };
-                let state = cx.new(|cx| InputState::new(window, cx).default_value(text));
-                let subscription = cx.subscribe_in(&state, window, |this: &mut Self, state, event: &InputEvent, window, cx| {
-                    let value = state.read(cx).value().to_string();
-                    on_event(this, value, event, window, cx);
-                });
-                state.update(cx, |s, cx| s.focus(window, cx));
-                (TextBoxState::Line(state), subscription)
-            }
+        let (text, balloon) = match self.editor.document.find(id).map(|a| &a.kind) {
+            Some(sharex_annotate::Kind::SpeechBalloon { text, .. }) => (text.clone(), true),
+            Some(sharex_annotate::Kind::Text { text, .. }) => (text.clone(), false),
+            _ => (String::new(), false),
         };
-        self.text_input = Some(TextInput { id, state, _subscription: subscription });
+        // A new text annotation has no text yet: its box grows with the text instead of wrapping.
+        let creating = !balloon && self.editor.creating_text() == Some(id);
+        let state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(!creating).submit_on_enter(true).auto_grow(1, 1000).default_value(text));
+        // The box fits its text, so it never shows scroll bars.
+        state.update(cx, |s, _| s.set_scrollbar_renderer(Some(std::rc::Rc::new(|_, _, _| gpui::Empty.into_any_element()))));
+        let subscription = cx.subscribe_in(&state, window, |this: &mut Self, state, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => {
+                let value = state.read(cx).value().to_string();
+                let changes = this.editor.set_editing_text(&value);
+                this.apply(changes, window, cx);
+            }
+            // Ctrl+Enter submits in the text area; here it adds a line like Shift+Enter.
+            InputEvent::PressEnter { secondary: true, .. } => {
+                state.update(cx, |s, cx| s.replace("\n", window, cx));
+                let value = state.read(cx).value().to_string();
+                let changes = this.editor.set_editing_text(&value);
+                this.apply(changes, window, cx);
+            }
+            InputEvent::PressEnter { shift: false, .. } | InputEvent::Blur => this.commit_text(window, cx),
+            _ => {}
+        });
+        state.update(cx, |s, cx| s.focus(window, cx));
+        self.text_input = Some(TextInput { id, state, creating, _subscription: subscription });
     }
 
     /// Ends text editing with the text box's text (`TextAnnotation.SetCreatedText`).
     fn commit_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(input) = self.text_input.take() else { return };
-        let value = match &input.state {
-            TextBoxState::Line(s) => s.read(cx).value().to_string(),
-            TextBoxState::Balloon(s) => s.read(cx).value().to_string(),
-        };
+        let value = input.state.read(cx).value().to_string();
         let changes = self.editor.finish_text_edit(&value, |a| match &a.kind {
             sharex_annotate::Kind::Text { text, style } => sharex_render::text_natural_size(text, style, a.stroke_width),
             _ => (0.0, 0.0),
@@ -1536,36 +1528,69 @@ impl EditorView {
     fn text_input_element(&self) -> Option<gpui::AnyElement> {
         let input = self.text_input.as_ref()?;
         let a = self.editor.document.find(input.id)?;
-        match (&a.kind, &input.state) {
-            (sharex_annotate::Kind::Text { style, .. }, TextBoxState::Line(state)) => Some(self.text_box(a, style, state)),
-            (sharex_annotate::Kind::SpeechBalloon { style, .. }, TextBoxState::Balloon(state)) => Some(self.balloon_text_box(a, style, state)),
+        match &a.kind {
+            sharex_annotate::Kind::Text { style, text } => Some(self.text_box(a, text, style, &input.state, input.creating)),
+            sharex_annotate::Kind::SpeechBalloon { style, .. } => Some(self.balloon_text_box(a, style, &input.state)),
             _ => None,
         }
     }
 
-    /// A text annotation's box: transparent, 1px white border, padding 4, in the annotation's font and text color
-    /// (`CreateCreationTextEditor`).
-    fn text_box(&self, a: &sharex_annotate::Annotation, style: &sharex_annotate::TextStyle, state: &Entity<gpui::component::input::InputState>) -> gpui::AnyElement {
+    /// A text annotation's box: transparent, 1px border, padding 4, in the annotation's font and text color. A new
+    /// text has a white border and grows with its text (`CreateCreationTextEditor`); an existing one has a gray border
+    /// and wraps at the annotation's width (`CreateTextEditor`, at least 20 x 20).
+    fn text_box(
+        &self,
+        a: &sharex_annotate::Annotation,
+        text: &str,
+        style: &sharex_annotate::TextStyle,
+        state: &Entity<gpui::component::input::TextareaState>,
+        creating: bool,
+    ) -> gpui::AnyElement {
         let pl = self.placement;
         let bounds = sharex_render::text_bounds(a);
         let origin = pl.to_window(bounds.top_left());
         let zoom = pl.zoom;
         let font_size = style.font_size * zoom;
-        let line = font_size * 1.33;
-        let width = (bounds.width() * zoom).max(line * 2.0);
-        let height = (bounds.height() * zoom).max(line + 8.0 * zoom + 2.0);
+        let line = font_size * sharex_render::text::LINE_HEIGHT;
+        let pad = 4.0 * zoom;
+        // The text area pads its text 4px a side and keeps 10px for the caret on the right.
+        let extra = 2.0 * TEXTAREA_PADDING + 10.0;
+        let (inner, min_height) = if creating {
+            let (w, _) = sharex_render::text_natural_size(text, style, 0.0);
+            let w = (w - 2.0 * sharex_render::TEXT_PADDING).max(0.0) * zoom;
+            // Room for the text system measuring the text a little wider than the drawn outlines.
+            ((w + font_size * 0.25).max(line), line)
+        } else {
+            let w = bounds.width().max(20.0) * zoom - 2.0 * pad - 2.0;
+            (w.max(1.0), bounds.height().max(20.0) * zoom - 2.0 * pad - 2.0)
+        };
+        let border = if creating { Rgba8::WHITE } else { Rgba8::argb(0xFF808080) };
         let text = div()
+            .id("text-box")
+            .occlude()
             .absolute()
             .left(origin.x)
             .top(origin.y)
-            .w(px(width))
-            .h(px(height))
             .border_1()
-            .border_color(hsla(Rgba8::WHITE))
-            .p(px(4.0 * zoom))
+            .border_color(hsla(border))
+            .p(px(pad))
+            .min_h(px(min_height + 2.0 * pad + 2.0))
             .flex()
-            .items_center()
-            .child(gpui::component::input::Input::new(state).appearance(false).text_size(px(font_size)));
+            .flex_col()
+            .justify_center()
+            .child(text_font(
+                gpui::component::input::Textarea::new(state)
+                    .appearance(false)
+                    .with_size(gpui::component::Size::XSmall)
+                    .ml(px(-TEXTAREA_PADDING))
+                    .mr(px(-TEXTAREA_PADDING - 10.0))
+                    .w(px(inner + extra))
+                    .flex_none()
+                    .line_height(px(line)),
+                style,
+                font_size,
+                style.color,
+            ));
         text_font(text, style, font_size, style.color).into_any_element()
     }
 
@@ -1612,11 +1637,6 @@ impl EditorView {
     }
 }
 
-/// The text box's state: one line for a text annotation, wrapping lines for a speech balloon.
-enum TextBoxState {
-    Line(Entity<gpui::component::input::InputState>),
-    Balloon(Entity<gpui::component::input::TextareaState>),
-}
 
 /// The font of a text box.
 fn text_font<E: Styled>(e: E, style: &sharex_annotate::TextStyle, font_size: f32, color: Rgba8) -> E {
