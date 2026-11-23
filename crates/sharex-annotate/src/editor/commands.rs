@@ -192,6 +192,62 @@ impl Editor {
         Changes::ALL
     }
 
+
+    // ----- auto expand canvas -----
+
+    /// Free space left between an annotation and the new canvas edge (`AutoExpandMargin`).
+    pub const AUTO_EXPAND_MARGIN: f32 = 16.0;
+
+    /// The bounds of `a` as drawn, for auto expand (`GetAutoExpandBounds`): rotated, with a speech balloon's tail,
+    /// grown by half the stroke. `None` for annotations that never expand the canvas (`CanAutoExpandFor`: effects,
+    /// spotlight and smart eraser).
+    pub fn auto_expand_bounds(&self, a: &Annotation) -> Option<Rect> {
+        if a.is_effect() || matches!(a.kind, Kind::SmartEraser { .. }) {
+            return None;
+        }
+        let b = self.bounds_of(a);
+        let mut b = Rect::new(b.left.min(b.right), b.top.min(b.bottom), b.left.max(b.right), b.top.max(b.bottom));
+        if a.rotation % 360.0 != 0.0 {
+            let c = b.center();
+            b = Rect::bounding([b.top_left(), Point::new(b.right, b.top), b.bottom_right(), Point::new(b.left, b.bottom)].into_iter().map(|p| p.rotate_around(c, a.rotation)))
+                .unwrap_or(b);
+        }
+        if let Kind::SpeechBalloon { tail_enabled: true, .. } = a.kind {
+            let t = a.balloon_world_tail();
+            b = Rect::new(b.left.min(t.x), b.top.min(t.y), b.right.max(t.x), b.bottom.max(t.y));
+        }
+        let s = a.stroke_width.max(0.0) / 2.0;
+        Some(b.inflate(s, s))
+    }
+
+    /// Grows the canvas so the annotations `ids` fit in it, on the sides they cross only, with
+    /// [`Self::AUTO_EXPAND_MARGIN`] to spare, filled with the canvas fill color (`AutoExpandCanvasToFit`). One undo step;
+    /// growing left or up moves everything right or down. Returns the changes and the pixels added on the left and top.
+    pub fn auto_expand_to_fit(&mut self, ids: &[Uuid]) -> (Changes, i64, i64) {
+        const MAX_PER_SIDE: i64 = 20000;
+        const TOLERANCE: f32 = 0.5;
+        let union = ids
+            .iter()
+            .filter_map(|id| self.document.find(*id))
+            .filter_map(|a| self.auto_expand_bounds(a))
+            .filter(|b| b.left.is_finite() && b.top.is_finite() && b.right.is_finite() && b.bottom.is_finite())
+            .reduce(|u, b| Rect::new(u.left.min(b.left), u.top.min(b.top), u.right.max(b.right), u.bottom.max(b.bottom)));
+        let Some(u) = union else { return (Changes::NONE, 0, 0) };
+        let (w, h) = (self.document.width() as f32, self.document.height() as f32);
+        let m = Self::AUTO_EXPAND_MARGIN;
+        let side = |cross: bool, amount: f32| if cross { (amount.ceil() as i64).clamp(0, MAX_PER_SIDE) } else { 0 };
+        let left = side(u.left < -TOLERANCE, m - u.left);
+        let top = side(u.top < -TOLERANCE, m - u.top);
+        let right = side(u.right > w + TOLERANCE, u.right + m - w);
+        let bottom = side(u.bottom > h + TOLERANCE, u.bottom + m - h);
+        if (left, top, right, bottom) == (0, 0, 0, 0) {
+            return (Changes::NONE, 0, 0);
+        }
+        let selected = self.selected;
+        let changes = self.resize_canvas(left, top, right, bottom, self.options.canvas_fill_color);
+        self.selected = selected;
+        (changes, left, top)
+    }
     /// Removes the columns (`vertical`) or rows from `start` to `end` and joins the remaining parts;
     /// annotations inside the strip are removed and the ones after it move back (`EditorCore.CutOut`).
     pub fn cut_out(&mut self, start: i64, end: i64, vertical: bool) -> Changes {
@@ -346,6 +402,43 @@ mod tests {
         assert_eq!(e.document.width(), 100);
     }
 
+
+    #[test]
+    fn auto_expand_grows_only_the_crossed_sides_with_a_margin() {
+        let mut e = editor(100, 80);
+        e.options.canvas_fill_color = Rgba8::WHITE;
+        let mut a = Annotation::new(EditorTool::Rectangle, Kind::Rectangle { corner_radius: 0.0, border_style: BorderStyle::Solid }, Point::new(-10.0, 20.0));
+        a.end = Point::new(90.0, 100.0);
+        a.stroke_width = 4.0;
+        let id = a.id;
+        e.add_annotation(a);
+        let (changes, left, top) = e.auto_expand_to_fit(&[id]);
+        assert!(changes.image);
+        // Left: 10 + 2 (half stroke) + 16; bottom: 100 + 2 + 16 - 80. Right and top are not crossed.
+        assert_eq!((left, top), (28, 0));
+        assert_eq!((e.document.width(), e.document.height()), (128, 118));
+        assert_eq!(e.document.image.get_pixel(0, 0).0, [255, 255, 255, 255]);
+        assert_eq!(e.document.find(id).unwrap().start, Point::new(18.0, 20.0));
+        assert_eq!(e.selected().map(|a| a.id), Some(id));
+        // Its own undo step.
+        e.undo();
+        assert_eq!((e.document.width(), e.document.height()), (100, 80));
+        assert_eq!(e.document.annotations.len(), 1);
+    }
+
+    #[test]
+    fn auto_expand_ignores_effects_and_shapes_inside() {
+        let mut e = editor(100, 80);
+        let mut blur = Annotation::new(EditorTool::Blur, Kind::Blur { amount: 5.0, ellipse: false }, Point::new(50.0, 50.0));
+        blur.end = Point::new(500.0, 500.0);
+        let mut inside = Annotation::new(EditorTool::Rectangle, Kind::Rectangle { corner_radius: 0.0, border_style: BorderStyle::Solid }, Point::new(10.0, 10.0));
+        inside.end = Point::new(90.0, 70.0);
+        let ids = [blur.id, inside.id];
+        e.document.annotations.push(blur);
+        e.document.annotations.push(inside);
+        assert_eq!(e.auto_expand_to_fit(&ids), (Changes::NONE, 0, 0));
+        assert_eq!(e.document.width(), 100);
+    }
     #[test]
     fn resize_canvas_translates() {
         let mut e = editor(10, 10);
