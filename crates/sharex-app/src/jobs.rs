@@ -34,7 +34,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::CustomRegion => capture(CaptureKind::CustomRegion, task, cx),
         HotkeyType::LastRegion => capture(CaptureKind::LastRegion, task, cx),
         HotkeyType::ImageEditor => match file_path {
-            Some(ref path) => annotate_image_from_file_with_options(path, task.image_editor_options(), cx),
+            Some(ref path) => annotate_image_from_file_with_options(path, Some(task.clone()), task.image_editor_options(), cx),
             None => open_image_editor(cx),
         },
         HotkeyType::OpenHistory => crate::history::open_history(cx),
@@ -232,6 +232,7 @@ pub fn region_options(rc: &sharex_core::settings::task::RegionCaptureOptions) ->
         active_monitor_mode: rc.active_monitor_mode,
         cursor: None,
         last_regions: Vec::new(),
+        editor_options: None,
     }
 }
 
@@ -256,6 +257,9 @@ fn region_capture(screenshot: Screenshot, task: TaskSettings, cx: &mut App) {
     let editor_options = task.image_editor_options();
     let result = sharex_region::start(screenshot, options, editor_options, cx, move |result, options, cx| {
         save_region_options(&task, options, cx);
+        if let Some(eo) = &options.editor_options {
+            editor_options_saver(Some(task.clone()))(eo, cx);
+        }
         if let sharex_region::RegionResult::Captured { image, rect, regions, window } = result {
             let state = AppState::get_mut(cx);
             state.last_region = Some(rect);
@@ -288,13 +292,13 @@ pub fn open_image_editor(cx: &mut App) {
 /// `TaskHelpers.AnnotateImageFromFile`: opens an image file in the editor.
 pub fn annotate_image_from_file(path: &std::path::Path, cx: &mut App) {
     let options = AppState::get(cx).config.default_task_settings.image_editor_options();
-    annotate_image_from_file_with_options(path, options, cx);
+    annotate_image_from_file_with_options(path, None, options, cx);
 }
 
-fn annotate_image_from_file_with_options(path: &std::path::Path, options: sharex_annotate::EditorOptions, cx: &mut App) {
+fn annotate_image_from_file_with_options(path: &std::path::Path, task: Option<TaskSettings>, options: sharex_annotate::EditorOptions, cx: &mut App) {
     match sharex_imaging::load_image(path) {
         Ok(image) => {
-            let config = sharex_editor::EditorConfig::default();
+            let config = sharex_editor::EditorConfig { on_options: Some(editor_options_saver(task)), ..Default::default() };
             if let Err(e) = sharex_editor::open_editor_window(image, Some(path.to_path_buf()), options, config, cx) {
                 log::error!("{e:#}");
             }
@@ -376,4 +380,19 @@ fn transparent_region(task: TaskSettings, cx: &mut App) {
     if let Err(e) = result {
         log::error!("transparent region capture failed: {e:#}");
     }
+}
+
+/// Keeps the options an editor closed with in the settings it came from (C# shares `ImageEditorOptions` with the
+/// task settings): the default task settings, or the hotkey's own tools settings.
+pub fn editor_options_saver(task: Option<TaskSettings>) -> sharex_editor::OptionsCallback {
+    std::rc::Rc::new(move |o: &sharex_annotate::EditorOptions, cx: &mut App| {
+        let state = AppState::get_mut(cx);
+        if let Some(task) = task.as_ref().filter(|t| !t.is_using_default_settings() && !t.use_default_tools_settings) {
+            if let Some(h) = state.hotkeys.hotkeys.iter_mut().find(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_tools_settings) {
+                h.task_settings.set_image_editor_options(o);
+                return;
+            }
+        }
+        state.config.default_task_settings.set_image_editor_options(o);
+    })
 }

@@ -103,6 +103,9 @@ pub struct RegionOptions {
     /// The last captured regions in desktop pixels (`RegionCaptureIntegration.LastRegionRectangles`), for the
     /// capture last region action.
     pub last_regions: Vec<PixelRect>,
+    /// The annotation options Region Capture finished with (tool colors, sizes, toolbar), for the host to keep;
+    /// set when it finishes.
+    pub editor_options: Option<EditorOptions>,
 }
 
 impl Default for RegionOptions {
@@ -137,6 +140,7 @@ impl Default for RegionOptions {
             active_monitor_mode: false,
             cursor: None,
             last_regions: Vec::new(),
+            editor_options: None,
         }
     }
 }
@@ -450,7 +454,8 @@ impl RegionCapture {
         if self.options.active_monitor_mode {
             sharex_capture::clip_cursor(None);
         }
-        let options = self.options.clone();
+        let mut options = self.options.clone();
+        options.editor_options = Some(self.editor.options.clone());
         if let Some(done) = self.completion.take() {
             cx.defer(move |cx| {
                 for h in handles {
