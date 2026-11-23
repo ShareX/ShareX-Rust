@@ -124,6 +124,8 @@ pub fn activate(cx: &mut App) {
 
 /// Redraws the main window after the tasks or settings changed.
 pub fn refresh(cx: &mut App) {
+    // The task list may have changed (`UpdateProgressUI`).
+    crate::tray::update_progress(cx);
     if let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) {
         let _ = handle.update(cx, |_, _, cx| cx.notify());
     }

@@ -6982,11 +6982,13 @@ dependencies = [
  "sharex-imaging",
  "sharex-l10n",
  "sharex-region",
+ "sharex-render",
  "sharex-session",
  "sharex-theme",
  "sharex-tools",
  "sharex-ui",
  "sharex-uploaders",
+ "tiny-skia",
  "tray-icon",
  "windows-sys 0.61.2",
 ]
