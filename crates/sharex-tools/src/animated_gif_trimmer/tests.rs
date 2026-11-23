@@ -1210,7 +1210,7 @@ fn canvases_over_the_memory_limit_are_refused_before_allocating() {
 
 #[test]
 fn a_crop_without_scaling_is_still_sampled_like_legacy() {
-    // `CropAndResize` draws through Skia with Mitchell sampling even at the same size, so the white pixel
+    // `CropAndResize` draws through Skia with Mitchell sampling even at the same size, so the red pixel
     // between two black ones takes a little of them.
     let folder = temp_folder("crop-sample");
     let mut strip = TestFrame::solid(3, 1, BLACK, 10);
@@ -1272,4 +1272,75 @@ fn cancelling_at_the_last_moment_keeps_the_existing_output() {
     assert_eq!(outcome, GifExportOutcome::Cancelled);
     assert_eq!(fs::read(&output).unwrap(), b"keep");
     assert!(leftover_temporary_files(&folder).is_empty());
+}
+
+#[test]
+fn a_render_cancelled_before_drawing_does_not_leave_a_blank_frame() {
+    let document = four_colours().document(); // Every frame is full and opaque: each starts afresh.
+    // Polls: render_frame's entry, compose_to's entry, then before drawing frame 2. Cancel on the third.
+    let polls = Cell::new(0);
+    let cancel_third = || {
+        polls.set(polls.get() + 1);
+        polls.get() == 3
+    };
+    assert!(
+        document
+            .render_frame(2, u32::MAX, &cancel_third)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        pixels(&render(&document, 1))
+            .iter()
+            .all(|pixel| *pixel == rgba(RED))
+    );
+    assert!(
+        pixels(&render(&document, 2))
+            .iter()
+            .all(|pixel| *pixel == rgba(GREEN))
+    );
+}
+
+#[test]
+fn a_frame_that_fails_to_decode_does_not_leave_a_blank_frame() {
+    let mut bytes = four_colours().bytes();
+    let document = GifTrimmerDocument::from_bytes(PathBuf::from("x.gif"), bytes.clone()).unwrap();
+    // Break frame 2's LZW minimum code size, keeping the block structure intact.
+    let image = document.gif.blocks[document.gif.frames[2].image_block];
+    bytes[image.offset + 10] = 0;
+    let document = GifTrimmerDocument::from_bytes(PathBuf::from("x.gif"), bytes).unwrap();
+    assert!(document.render_frame(2, u32::MAX, &never).is_err());
+    assert!(
+        pixels(&render(&document, 1))
+            .iter()
+            .all(|pixel| *pixel == rgba(RED))
+    );
+}
+
+#[test]
+fn independent_starts_are_found_once_for_every_frame() {
+    let gif = restore_after_full_frame();
+    let document = gif.document();
+    assert_eq!(document.gif.independent, vec![0, 0, 0, 0, 0, 0]);
+    let document = disposals().document();
+    assert_eq!(document.gif.independent, vec![0, 0, 0, 0, 0]);
+    let mut frames = four_colours().frames;
+    frames[2] = TestFrame::patch(0, 0, 1, 1, RED, 10);
+    let document = TestGif::new(4, 3, frames).document();
+    assert_eq!(document.gif.independent, vec![0, 1, 1, 3]);
+}
+
+#[test]
+fn a_relative_output_is_resolved_once() {
+    let folder = temp_folder("relative");
+    let document = document_in(&folder, &four_colours());
+    assert!(document.file_path().is_absolute());
+    // A relative output resolves against the working folder, so it is not the source.
+    let output = PathBuf::from(format!(
+        "sharex-gif-trimmer-relative-{}.gif",
+        std::process::id()
+    ));
+    let saved = export(&document, &output, full_request(&document, 0, 2));
+    let _ = fs::remove_file(&output);
+    assert_eq!(saved.unwrap(), GifExportOutcome::Saved);
 }

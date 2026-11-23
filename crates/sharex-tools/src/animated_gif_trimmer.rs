@@ -61,12 +61,16 @@ pub const MAX_OUTPUT_DIMENSION: u32 = 65_535;
 
 /// The most memory one canvas may take, in bytes: 512 MiB, the allocation limit the `image` crate's
 /// decoder works within by default. Every frame is composed on a canvas of the GIF's size and every output
-/// frame on one of the output size, so a bigger one is refused rather than allocated.
+/// frame on one of the output size, so a bigger one is refused rather than allocated. The limit is per
+/// canvas: composing, restoring (disposal 3) and exporting at once hold a few such buffers together.
 pub const MAX_CANVAS_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Whether a `width` x `height` RGBA canvas fits in [`MAX_CANVAS_BYTES`].
 fn canvas_fits(width: u32, height: u32) -> bool {
-    u64::from(width) * u64::from(height) * 4 <= MAX_CANVAS_BYTES
+    u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|pixels| pixels.checked_mul(4))
+        .is_some_and(|bytes| bytes <= MAX_CANVAS_BYTES)
 }
 
 /// The delay of a frame without a graphic control extension, in centiseconds (`pendingDelay = 10`).
@@ -224,6 +228,8 @@ struct GifStructure {
     frames: Vec<Frame>,
     /// The NETSCAPE2.0 or ANIMEXTS1.0 loop extension's repeat count (0 loops forever), when there is one.
     repeat_count: Option<u16>,
+    /// For each frame, the nearest frame at or before it that composes on a blank canvas.
+    independent: Vec<usize>,
 }
 
 /// A reader over the file's bytes that turns running out of data into [`GifTrimmerError::InvalidGif`].
@@ -394,14 +400,17 @@ impl GifStructure {
                     if pending_control.is_some() || frames.len() < minimum_frames {
                         return Err(InvalidGif);
                     }
-                    return Ok(Self {
+                    let mut gif = Self {
                         width,
                         height,
                         header_len,
                         blocks,
                         frames,
                         repeat_count,
-                    });
+                        independent: Vec::new(),
+                    };
+                    gif.independent = gif.find_independent_starts();
+                    return Ok(gif);
                 }
                 _ => return Err(InvalidGif),
             }
@@ -426,15 +435,28 @@ impl GifStructure {
     /// whole screen. Not a frame that restores the canvas from before itself (disposal 3): the frames after
     /// it need that canvas, so composing must start earlier.
     fn independent_start(&self, index: usize) -> usize {
-        (1..=index)
-            .rev()
-            .find(|&i| {
-                let frame = &self.frames[i];
+        self.independent[index]
+    }
+
+    /// [`GifStructure::independent_start`] for every frame, found once in a forward pass.
+    fn find_independent_starts(&self) -> Vec<usize> {
+        let mut starts: Vec<usize> = Vec::with_capacity(self.frames.len());
+        for (i, frame) in self.frames.iter().enumerate() {
+            let start = if i == 0 {
+                0
+            } else {
                 let previous = &self.frames[i - 1];
-                (frame.covers_screen && !frame.may_contain_transparency && frame.disposal != 3)
+                if (frame.covers_screen && !frame.may_contain_transparency && frame.disposal != 3)
                     || (previous.disposal == 2 && previous.covers_screen)
-            })
-            .unwrap_or(0)
+                {
+                    i
+                } else {
+                    starts[i - 1]
+                }
+            };
+            starts.push(start);
+        }
+        starts
     }
 }
 
@@ -562,9 +584,11 @@ fn compose_to(
         return Ok(false);
     }
     let start = gif.independent_start(index);
-    let reusable = compositor
-        .as_ref()
-        .is_some_and(|current| current.next > start && current.next <= index + 1);
+    let reusable = compositor.as_ref().is_some_and(|current| {
+        // A compositor that has drawn nothing yet (cancelled or failed on its first frame) holds a
+        // blank canvas, not frame `next - 1`.
+        current.dispose_previous && current.next > start && current.next <= index + 1
+    });
     if !reusable {
         *compositor = Some(Compositor::starting_at(gif, start));
     }
@@ -653,7 +677,9 @@ impl GifTrimmerDocument {
             return Err(GifTrimmerError::InvalidGif.into());
         }
         let data = fs::read(file_path).with_context(|| file_path.display().to_string())?;
-        Self::from_bytes(file_path.to_path_buf(), data)
+        // Resolved now, so a later change of working folder cannot change which file is the source.
+        let file_path = std::path::absolute(file_path).unwrap_or_else(|_| file_path.to_path_buf());
+        Self::from_bytes(file_path, data)
     }
 
     fn from_bytes(file_path: PathBuf, data: Vec<u8>) -> Result<Self> {
@@ -890,6 +916,8 @@ impl GifTrimmerDocument {
         if transform {
             reencode = true;
         }
+        // Resolved once: the overwrite check, the temporary file and the final move all use this path.
+        let output = &std::path::absolute(output).with_context(|| output.display().to_string())?;
         if same_path(&self.file_path, output) {
             return Err(GifTrimmerError::SourceOverwrite.into());
         }
@@ -1116,10 +1144,6 @@ struct TemporaryFile {
 impl TemporaryFile {
     fn create(output: &Path) -> Result<Self> {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let folder = full_path(output)
-            .parent()
-            .map(Path::to_path_buf)
-            .context("the output has no folder")?;
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |time| time.as_nanos());
@@ -1130,7 +1154,8 @@ impl TemporaryFile {
                 nanos,
                 COUNTER.fetch_add(1, Ordering::Relaxed)
             );
-            let path = folder.join(format!(".sharex-gif-trim-{unique}.gif"));
+            // Beside the output as the system resolves it, so the move never crosses file systems.
+            let path = output.with_file_name(format!(".sharex-gif-trim-{unique}.gif"));
             match OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(file) => {
                     return Ok(Self {
