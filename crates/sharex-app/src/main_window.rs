@@ -677,7 +677,7 @@ impl Render for MainWindow {
                 MouseButton::Left,
                 cx.listener(|v, _, window, cx| {
                     if let Some(paths) = v.dragged_files.take() {
-                        if cx.stop_active_drag(window) {
+                        if cx.stop_active_drag(window) && !window.has_active_prompt() {
                             upload_dropped(&paths, cx);
                             cx.stop_propagation();
                         }
