@@ -4,6 +4,7 @@
 use crate::surface::{self, ImageTile, Layer};
 use crate::toolbar::{self, Popup, ToolbarHost};
 use crate::toolbar_items::ToolbarLayout;
+use gpui::AnimationExt as _;
 use gpui::AppContext as _;
 
 use gpui::{
@@ -1483,7 +1484,14 @@ impl EditorView {
                 v.zoom_to_fit(window, cx);
             })));
             zoom = zoom.child(gpui::deferred(
-                div().absolute().bottom(px(44.0)).left_0().right_0().flex().justify_center().child(
+                div()
+                    .absolute()
+                    .bottom(px(44.0))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
                     div()
                         .id("zoom-popup")
                         .occlude()
@@ -1492,13 +1500,17 @@ impl EditorView {
                         .border_color(hsla(p.border))
                         .rounded(px(4.0))
                         .p(px(8.0))
-                        .shadow(vec![BoxShadow { color: hsla(Rgba8::argb(0x40000000)), offset: point(px(0.0), px(4.0)), blur_radius: px(16.0), spread_radius: px(0.0), inset: false }])
+                        .shadow(toolbar::popup_shadow())
                         .on_mouse_down_out(move |_, _, cx| entity.update(cx, |v, cx| {
                             v.popup = None;
                             cx.notify();
                         }))
                         .child(list),
-                ),
+                    )
+                    // `popup-surface zoom-upward`: fades in while it rises 8px over 0.18 s.
+                    .with_animation("zoom-popup-open", gpui::Animation::new(std::time::Duration::from_millis(180)).with_easing(gpui::ease_out_quint()), |d, t| {
+                        d.bottom(px(36.0 + 8.0 * t)).opacity(t)
+                    }),
             ));
         }
 
