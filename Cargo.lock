@@ -7063,6 +7063,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "cosmic-text 0.14.2",
  "gpui-kit",
  "image",
  "log",
@@ -7072,6 +7073,7 @@ dependencies = [
  "sharex-l10n",
  "sharex-theme",
  "sharex-ui",
+ "tiny-skia",
 ]
 
 [[package]]
