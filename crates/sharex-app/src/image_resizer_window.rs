@@ -1,0 +1,1010 @@
+//! The Image resizer window (`ShareX.Tools/Tools/ImageResizer/ImageResizerWindow.axaml` and `ImageResizerViewModel`):
+//! a list of images on the left, the size, resize mode and output options in the middle, a live preview of the
+//! selected image on the right, and Resize image below. The resizing itself is `sharex_tools::image_resizer`.
+//!
+//! Not ported: clicking the preview opens it in the image viewer (`OnPreviewPointerPressed`), which is TL-28.
+
+use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::{
+    canvas, div, fill, point, prelude::FluentBuilder, px, relative, size, Animation, AnimationExt, App, AppContext,
+    Bounds, ClickEvent, Context, Corners, Entity, ExternalPaths, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions,
+};
+use sharex_icons::app as i;
+use sharex_l10n::{tools as s, tr};
+use sharex_theme::{Palette, Rgba8};
+use sharex_tools::image_resizer::{self as resizer, ImageResizeMode, ImageResizeOutputFormat};
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::controls::disabled_foreground;
+use sharex_ui::{dialog, fields, flyout::dismiss_layer, form::combo_list, hsla, icon, slider::Slider, Theme};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// `ToolsIntegration.ShowImageResizerWindow`: opens a new window, with `files` already added (`AddFiles`).
+pub fn show(files: Vec<PathBuf>, cx: &mut App) {
+    // Width 1180, Height 650, MinWidth 960, MinHeight 560, CenterScreen.
+    let bounds = Bounds::centered(None, size(px(1180.0), px(650.0)), cx);
+    let title = SharedString::from(tr(s::ImageResizerWindow_Image_resizer));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
+        window_min_size: Some(size(px(960.0), px(560.0))),
+        is_resizable: true,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let opened = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title);
+        cx.new(|cx| {
+            let mut view = ImageResizerWindow::new(window, cx);
+            view.add_files(files, window, cx);
+            view
+        })
+    });
+    if let Err(e) = opened {
+        log::error!("opening the Image resizer window failed: {e:#}");
+    }
+}
+
+/// The image list and its selection (`Images`, `SelectedImage` and the ListBox's multiple selection).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImageList {
+    pub images: Vec<PathBuf>,
+    /// The selected rows (`SetSelectedImages`).
+    pub selected: BTreeSet<usize>,
+    /// `SelectedImage`: the row the preview shows.
+    pub primary: Option<usize>,
+    /// Where a Shift click's range starts.
+    anchor: Option<usize>,
+}
+
+impl ImageList {
+    /// `AddFiles`: adds the files that exist, and selects the first image when none is selected. Returns the added
+    /// files.
+    pub fn add(&mut self, files: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+        let added: Vec<PathBuf> = files.into_iter().filter(|f| f.is_file()).collect();
+        self.images.extend(added.iter().cloned());
+        if self.primary.is_none() && !self.images.is_empty() {
+            self.select_only(0);
+        }
+        added
+    }
+
+    fn select_only(&mut self, index: usize) {
+        self.selected = BTreeSet::from([index]);
+        self.primary = Some(index);
+        self.anchor = Some(index);
+    }
+
+    /// A click on a row: alone it selects only that row, with Ctrl (Cmd on macOS) it toggles the row, with Shift it
+    /// selects the range from the last clicked row (`SelectionMode="Multiple"`).
+    pub fn click(&mut self, index: usize, toggle: bool, range: bool) {
+        if index >= self.images.len() {
+            return;
+        }
+        if range && let Some(anchor) = self.anchor {
+            let (from, to) = if anchor <= index { (anchor, index) } else { (index, anchor) };
+            self.selected = (from..=to).collect();
+            if self.primary.is_none_or(|p| !self.selected.contains(&p)) {
+                self.primary = Some(anchor);
+            }
+        } else if toggle {
+            if !self.selected.remove(&index) {
+                self.selected.insert(index);
+            }
+            self.anchor = Some(index);
+            if self.primary.is_none_or(|p| !self.selected.contains(&p)) {
+                self.primary = self.selected.first().copied();
+            }
+        } else {
+            self.select_only(index);
+        }
+    }
+
+    /// `CanRemove`.
+    pub fn can_remove(&self) -> bool {
+        !self.selected.is_empty() || self.primary.is_some()
+    }
+
+    /// `Remove`: removes the selected rows (or the selected image), then selects the first image.
+    pub fn remove_selected(&mut self) {
+        let mut rows = self.selected.clone();
+        if rows.is_empty() {
+            rows.extend(self.primary);
+        }
+        let mut index = 0;
+        self.images.retain(|_| {
+            let keep = !rows.contains(&index);
+            index += 1;
+            keep
+        });
+        self.selected.clear();
+        self.primary = None;
+        self.anchor = None;
+        if !self.images.is_empty() {
+            self.select_only(0);
+        }
+    }
+
+    /// `PreviewFilePath`: the selected image, or the first one.
+    pub fn preview_file(&self) -> Option<&Path> {
+        self.primary.and_then(|i| self.images.get(i)).or(self.images.first()).map(PathBuf::as_path)
+    }
+}
+
+/// `ImageThumbnailerViewModel_One_image` / `_Image_count` (`ImageCountText`).
+pub fn image_count_text(count: usize) -> String {
+    let format = if count == 1 { tr(s::ImageThumbnailerViewModel_One_image) } else { tr(s::ImageThumbnailerViewModel_Image_count) };
+    format.replace("{0}", &count.to_string())
+}
+
+/// A number typed in the Width or Height box: whole pixels from 1 to `MAX_DIMENSION`
+/// (`NumericUpDown Minimum="1" Maximum="10000" FormatString="0"`); text that is not a number keeps the last value.
+pub fn parse_dimension(text: &str) -> Option<u32> {
+    let value = text.trim().parse::<f64>().ok().filter(|v| v.is_finite())?;
+    Some(value.round().clamp(1.0, f64::from(resizer::MAX_DIMENSION)) as u32)
+}
+
+/// `ImageComparisonSlider.GetImageBounds` with `StretchDirection="DownOnly"`: the image centred in `bounds`, scaled
+/// down to fit and never up, with its edges rounded to whole pixels. Sizes are in pixels; an image pixel is one
+/// logical pixel, as for a 96 DPI bitmap in Avalonia.
+pub fn image_bounds(x: f32, y: f32, width: f32, height: f32, image_width: f32, image_height: f32) -> (f32, f32, f32, f32) {
+    if image_width <= 0.0 || image_height <= 0.0 || width <= 0.0 || height <= 0.0 {
+        return (x, y, width, height);
+    }
+    let scale = (width / image_width).min(height / image_height).min(1.0);
+    let (w, h) = (image_width * scale, image_height * scale);
+    let left = (x + (width - w) / 2.0).round();
+    let top = (y + (height - h) / 2.0).round();
+    let right = (x + (width + w) / 2.0).round();
+    let bottom = (y + (height + h) / 2.0).round();
+    (left, top, (right - left).max(1.0), (bottom - top).max(1.0))
+}
+
+/// The preview: the image and its size in pixels.
+type Preview = (Arc<RenderImage>, u32, u32);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Combo {
+    Mode,
+    Format,
+}
+
+pub struct ImageResizerWindow {
+    list: ImageList,
+    width: u32,
+    height: u32,
+    width_input: Entity<InputState>,
+    height_input: Entity<InputState>,
+    mode: ImageResizeMode,
+    format: ImageResizeOutputFormat,
+    quality: u8,
+    background: Rgba8,
+    output_folder: String,
+    file_name_input: Entity<InputState>,
+    open_combo: Option<Combo>,
+    picker: Option<(Entity<ColorPicker>, Subscription)>,
+    preview: Option<Preview>,
+    preview_loading: bool,
+    preview_version: u64,
+    preview_task: Option<Task<()>>,
+    busy: bool,
+    message: String,
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ImageResizerWindow {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let width_input = cx.new(|cx| InputState::new(window, cx).default_value(resizer::DEFAULT_WIDTH.to_string()));
+        let height_input = cx.new(|cx| InputState::new(window, cx).default_value(resizer::DEFAULT_HEIGHT.to_string()));
+        let file_name_input = cx.new(|cx| InputState::new(window, cx).default_value(resizer::DEFAULT_OUTPUT_FILE_NAME));
+        let subscriptions = vec![
+            cx.subscribe_in(&width_input, window, |this: &mut Self, state, e: &InputEvent, window, cx| {
+                if let InputEvent::Change = e {
+                    if let Some(v) = parse_dimension(&state.read(cx).value())
+                        && v != this.width
+                    {
+                        this.width = v;
+                        this.options_changed(window, cx);
+                    }
+                    cx.notify();
+                }
+            }),
+            cx.subscribe_in(&height_input, window, |this: &mut Self, state, e: &InputEvent, window, cx| {
+                if let InputEvent::Change = e {
+                    if let Some(v) = parse_dimension(&state.read(cx).value())
+                        && v != this.height
+                    {
+                        this.height = v;
+                        this.options_changed(window, cx);
+                    }
+                    cx.notify();
+                }
+            }),
+            // `OnOutputFileNameChanged`: `NotifyStateChanged`.
+            cx.subscribe(&file_name_input, |this: &mut Self, _, e: &InputEvent, cx| {
+                if let InputEvent::Change = e {
+                    this.message.clear();
+                    cx.notify();
+                }
+            }),
+        ];
+        Self {
+            list: ImageList::default(),
+            width: resizer::DEFAULT_WIDTH,
+            height: resizer::DEFAULT_HEIGHT,
+            width_input,
+            height_input,
+            mode: ImageResizeMode::default(),
+            format: ImageResizeOutputFormat::default(),
+            quality: resizer::DEFAULT_JPEG_QUALITY,
+            background: Rgba8::WHITE,
+            output_folder: String::new(),
+            file_name_input,
+            open_combo: None,
+            picker: None,
+            preview: None,
+            preview_loading: false,
+            preview_version: 0,
+            preview_task: None,
+            busy: false,
+            message: String::new(),
+            focus: cx.focus_handle(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn file_name(&self, cx: &App) -> String {
+        self.file_name_input.read(cx).value().to_string()
+    }
+
+    /// `CanResize`.
+    fn can_resize(&self, cx: &App) -> bool {
+        !self.busy && resizer::can_resize(!self.list.images.is_empty(), self.width, self.height, Path::new(&self.output_folder), &self.file_name(cx))
+    }
+
+    /// `AddFiles`: the output folder starts as the folder of the first image added.
+    fn add_files(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let added = self.list.add(files);
+        if self.output_folder.is_empty()
+            && let Some(first) = added.first()
+        {
+            self.output_folder = resizer::default_output_folder(first).to_string_lossy().into_owned();
+        }
+        self.collection_changed(window, cx);
+    }
+
+    /// `NotifyCollectionChanged`.
+    fn collection_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.message.clear();
+        self.refresh_preview(window, cx);
+        cx.notify();
+    }
+
+    /// `NotifyOptionsChanged`.
+    fn options_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.message.clear();
+        self.refresh_preview(window, cx);
+        cx.notify();
+    }
+
+    fn set_preview(&mut self, preview: Option<Preview>, window: &mut Window) {
+        if let Some((old, _, _)) = std::mem::replace(&mut self.preview, preview) {
+            let _ = window.drop_image(old);
+        }
+    }
+
+    /// `QueuePreviewRefresh`: after 100ms without another change, resizes the selected image to a preview of at most
+    /// 1600 pixels in the chosen format, off the UI thread. A newer refresh replaces the pending one.
+    fn refresh_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.preview_version += 1;
+        let version = self.preview_version;
+        let Some(file) = self.list.preview_file().filter(|f| f.is_file()).map(Path::to_path_buf) else {
+            self.preview_task = None;
+            self.set_preview(None, window);
+            self.preview_loading = false;
+            return;
+        };
+        self.preview_loading = true;
+        let (width, height, mode, format, quality) = (self.width, self.height, self.mode, self.format, self.quality);
+        let background = image::Rgba([self.background.r, self.background.g, self.background.b, 255]);
+        self.preview_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(100)).await;
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let bytes = resizer::create_preview(&file, width, height, mode, format, quality, background)?;
+                    if bytes.is_empty() {
+                        return Ok(None);
+                    }
+                    let image = image::load_from_memory(&bytes)?.into_rgba8();
+                    let (w, h) = image.dimensions();
+                    anyhow::Ok(Some((sharex_editor::surface::render_image(&image, 0, 0, w, h), w, h)))
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.preview_version != version {
+                    return;
+                }
+                match result {
+                    Ok(preview) => this.set_preview(preview, window),
+                    Err(e) => {
+                        this.set_preview(None, window);
+                        log::warn!("failed to create the resize preview: {e:#}");
+                    }
+                }
+                this.preview_loading = false;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(tr(s::ImageThumbnailerWindow_Add_images_dialog).into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await {
+                let _ = this.update_in(cx, |this, window, cx| this.add_files(paths, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.list.remove_selected();
+        self.collection_changed(window, cx);
+    }
+
+    fn browse_output_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(tr(s::ImageThumbnailerWindow_Choose_output_folder_dialog).into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await
+                && let Some(folder) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    this.output_folder = folder.to_string_lossy().into_owned();
+                    this.message.clear();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// `ResizeAsync`: resizes every image off the UI thread, then opens the folder of the first output file. A
+    /// failure shows its message under the options.
+    fn resize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_resize(cx) {
+            return;
+        }
+        let images = self.list.images.clone();
+        let (width, height, mode, format, quality) = (self.width, self.height, self.mode, self.format, self.quality);
+        let background = image::Rgba([self.background.r, self.background.g, self.background.b, 255]);
+        let folder = PathBuf::from(&self.output_folder);
+        let file_name = self.file_name(cx);
+        self.busy = true;
+        self.message.clear();
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { resizer::resize_images(&images, width, height, mode, format, quality, background, &folder, &file_name) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(files) => {
+                        if let Some(first) = files.first() {
+                            sharex_core::shell::show_in_explorer(first);
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("failed to resize images: {e:#}");
+                        this.message = format!("{e:#}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_combo(&mut self, combo: Combo, e: &ClickEvent, cx: &mut Context<Self>) {
+        let key = if combo == Combo::Mode { "resize-mode" } else { "resize-format" };
+        if sharex_ui::dismiss::just_closed(key, e) {
+            return;
+        }
+        self.picker = None;
+        self.open_combo = if self.open_combo == Some(combo) { None } else { Some(combo) };
+        cx.notify();
+    }
+
+    fn toggle_picker(&mut self, e: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if sharex_ui::dismiss::just_closed("resize-background", e) {
+            return;
+        }
+        self.open_combo = None;
+        if self.picker.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let picker = cx.new(|cx| ColorPicker::new(self.background, window, cx));
+        let subscription = cx.subscribe_in(&picker, window, |this: &mut Self, _, e: &ColorPickerEvent, window, cx| {
+            if let ColorPickerEvent::Changed(c) = *e {
+                // `IsAlphaEnabled="False"`: the color is always opaque.
+                let c = Rgba8 { a: 255, ..c };
+                if c != this.background {
+                    this.background = c;
+                    this.options_changed(window, cx);
+                }
+            }
+        });
+        self.picker = Some((picker, subscription));
+        cx.notify();
+    }
+
+    /// A `NumericUpDown`: the number box with the two spinner buttons side by side on the right.
+    fn numeric(&self, id: &'static str, state: &Entity<InputState>, value: u32, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // `TextAlignment="Center"`: the input is as wide as its text (and the caret), centred in the box.
+        let text = SharedString::from(state.read(cx).value().to_string());
+        let font = gpui::font(sharex_ui::fonts::INTER);
+        let run = gpui::TextRun { len: text.len(), font, color: hsla(p.text), background_color: None, underline: None, strikethrough: None };
+        let text_width = f32::from(window.text_system().shape_line(text, px(13.0), &[run], None).width).ceil() + 2.0;
+        let step = |delta: i64| {
+            let state = state.clone();
+            cx.listener(move |_, _: &ClickEvent, window, cx| {
+                let v = (i64::from(value) + delta).clamp(1, i64::from(resizer::MAX_DIMENSION));
+                state.update(cx, |s, cx| s.set_value(v.to_string(), window, cx));
+            })
+        };
+        let hover = hsla(p.control_background_hover);
+        let spin = |suffix: &'static str, key: &'static str, last: bool| {
+            div()
+                .id(SharedString::from(format!("{id}-{suffix}")))
+                .w(px(34.0))
+                .h_full()
+                .border_l_1()
+                .border_color(hsla(p.border))
+                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(move |s| s.bg(hover))
+                .child(icon(key, 24.0, p.text))
+        };
+        fields::text_box(p)
+            .flex_1()
+            .h(px(40.0))
+            .pr(px(0.0))
+            .child(
+                // `Padding="8,0"` on both sides of the text; the 2px for the caret are taken from the right side, as
+                // measured against the reference.
+                div().flex_1().min_w_0().mr(px(6.0)).flex().justify_center().child(div().w(px(text_width)).child(Input::new(state).appearance(false).px_0())),
+            )
+            .child(
+                div()
+                    .h_full()
+                    .flex()
+                    .child(spin("up", i::CHEVRON_UP, false).on_click(step(1)))
+                    .child(spin("down", i::CHEVRON_DOWN, true).on_click(step(-1))),
+            )
+    }
+
+    fn combo(&self, combo: Combo, items: Vec<SharedString>, selected: usize, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let (id, list_id) = if combo == Combo::Mode { ("resize-mode", "resize-mode-list") } else { ("resize-format", "resize-format-list") };
+        let open = self.open_combo == Some(combo);
+        let text = items.get(selected).cloned();
+        // `ComboBox` (padding 8,6, min height 40) keeps its content's width, the selected item in SemiBold.
+        let mut el = div().relative().child(
+            fields::combo(id, text, "", true, p).font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |this, e, _, cx| this.toggle_combo(combo, e, cx))),
+        );
+        if open {
+            let list = combo_list(
+                list_id,
+                items,
+                selected,
+                180.0,
+                p,
+                fields::by_value(cx, move |this: &mut Self, index: usize, window, cx| {
+                    this.open_combo = None;
+                    match combo {
+                        Combo::Mode => this.mode = ImageResizeMode::from_index(index as i64),
+                        Combo::Format => this.format = ImageResizeOutputFormat::from_index(index as i64),
+                    }
+                    this.options_changed(window, cx);
+                }),
+            );
+            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
+        }
+        el
+    }
+
+    fn image_list(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let hover = hsla(p.control_background_hover);
+        let mut rows = div().id("resize-images").size_full().overflow_y_scroll().flex().flex_col();
+        for (index, path) in self.list.images.iter().enumerate() {
+            let selected = self.list.selected.contains(&index);
+            let fg = if selected { p.accent_foreground } else { p.text };
+            let name = path.to_string_lossy().into_owned();
+            rows = rows.child(
+                // `ListBoxItem` (padding 12,9,12,12) with the template's `Margin="4,3"`: the image icon and the path.
+                div()
+                    .id(("resize-image", index))
+                    .flex_none()
+                    .pl(px(16.0))
+                    .pr(px(16.0))
+                    .pt(px(12.0))
+                    .pb(px(16.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    // The template's `ColumnSpacing="10"` measures 12px from the 12px icon to the text on the reference.
+                    .gap(px(12.0))
+                    .when(selected, |d| d.bg(sharex_ui::accent_gradient(p)))
+                    .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                    .child(icon(i::IMAGE, 12.0, if selected { p.accent_foreground } else { p.text_secondary }))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(hsla(fg)).child(name))
+                    .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                        let m = e.modifiers();
+                        let before = this.list.preview_file().map(Path::to_path_buf);
+                        this.list.click(index, m.secondary(cx), m.shift);
+                        if this.list.preview_file().map(Path::to_path_buf) != before {
+                            this.refresh_preview(window, cx);
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        let can_remove = self.list.can_remove();
+        div()
+            .w(px(360.0))
+            .flex_none()
+            .min_h_0()
+            .child(tool_panel(p).size_full().flex().flex_col().gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            dialog::button("resize-add", p)
+                                .gap(px(8.0))
+                                .child(icon(i::PLUS, 12.0, p.text))
+                                .child(text_block(tr(s::ImageThumbnailerWindow_Add), cx))
+                                .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
+                        )
+                        .child(
+                            sharex_ui::controls::button_frame("resize-remove", p, false, !can_remove)
+                                .min_h(px(40.0))
+                                .px(px(10.0))
+                                .flex()
+                                .items_center()
+                                .child(icon(i::TRASH, 12.0, if can_remove { p.text } else { disabled_foreground(p) }))
+                                .when(can_remove, |d| d.on_click(cx.listener(|this, _, window, cx| this.remove(window, cx)))),
+                        )
+                        .child(div().flex_1().flex().justify_end().text_color(hsla(p.text_secondary)).child(image_count_text(self.list.images.len()))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        // Fluent's `ListBox` background, `SystemChromeMediumLowColor` (measured on the reference).
+                        .bg(hsla(if p.is_dark() { Rgba8::rgb(0x2B2B2B) } else { Rgba8::rgb(0xF2F2F2) }))
+                        .child(rows)
+                        .when(self.list.images.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(8.0))
+                                    .child(icon(i::DRAG_DROP_UPLOAD, 42.0, p.text_secondary))
+                                    .child(div().text_color(hsla(p.text_secondary)).child(tr(s::ImageThumbnailerWindow_Drop_images_here_or_use_the_Add_button))),
+                            )
+                        }),
+                ))
+    }
+
+    fn preview_panel(&self, p: &Palette) -> impl IntoElement {
+        let path = self.list.preview_file().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut body = div().flex_1().min_h_0().relative();
+        if self.preview_loading {
+            // `ProgressBar IsIndeterminate="True" Height="4"` over the top of the preview.
+            body = body.child(
+                div().absolute().top_0().left_0().right_0().h(px(4.0)).overflow_hidden().child(
+                    div().absolute().top_0().h_full().w(relative(0.4)).bg(sharex_ui::accent_gradient(p)).with_animation(
+                        "resize-preview-loading",
+                        Animation::new(Duration::from_millis(1500)).repeat(),
+                        |d, t| d.left(relative(-0.4 + 1.4 * t)),
+                    ),
+                ),
+            );
+        }
+        if let Some((image, w, h)) = self.preview.clone() {
+            let (w, h) = (w as f32, h as f32);
+            body = body.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+                        let (x, y, bw, bh) = image_bounds(f32::from(bounds.origin.x), f32::from(bounds.origin.y), f32::from(bounds.size.width), f32::from(bounds.size.height), w, h);
+                        let target = Bounds::new(point(px(x), px(y)), size(px(bw), px(bh)));
+                        paint_checkerboard(target, bounds.origin, window);
+                        let _ = window.paint_image(target, target, Corners::default(), image.clone(), 0, false);
+                    },
+                )
+                .absolute()
+                .top(px(12.0))
+                .left(px(12.0))
+                .right(px(12.0))
+                .bottom(px(12.0)),
+            );
+        }
+        if self.list.images.is_empty() {
+            body = body.child(div().absolute().inset_0().flex().items_center().justify_center().child(icon(i::IMAGE, 54.0, p.text_secondary)));
+        }
+        div().flex_1().min_w_0().min_h_0().child(
+            tool_panel(p)
+                .p_0()
+                .size_full()
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .bg(hsla(p.background_toolbar))
+                        .border_b_1()
+                        .border_color(hsla(p.border))
+                        .px(px(12.0))
+                        // Padding 12,10 around a TextBlock line that Avalonia's layout rounding takes up to 18px.
+                        .h(px(39.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(path_text(path, p).flex_1())
+                        .child(div().text_color(hsla(p.text_secondary)).child(format!("{} × {}", self.width, self.height))),
+                )
+                .child(body),
+        )
+    }
+
+    fn options(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let row = |label_width: f32, label: &'static str, control: gpui::AnyElement| {
+            div().flex().items_center().gap(px(10.0)).child(row_label(label, p).w(px(label_width)).flex_none()).child(control)
+        };
+        let modes: Vec<SharedString> = [s::ImageResizerWindow_Fill, s::ImageResizerWindow_Fit, s::ImageResizerWindow_Stretch].iter().map(|k| SharedString::from(tr(*k))).collect();
+        let formats: Vec<SharedString> = vec!["PNG".into(), "JPEG".into()];
+        let resize = tool_panel(p)
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(section_heading(tr(s::ImageResizerWindow_Resize_image), p))
+            .child(row(90.0, tr(s::ImageThumbnailerWindow_Width), self.numeric("resize-width", &self.width_input, self.width, p, window, cx).into_any_element()))
+            .child(row(90.0, tr(s::ImageThumbnailerWindow_Height), self.numeric("resize-height", &self.height_input, self.height, p, window, cx).into_any_element()))
+            .child(row(90.0, tr(s::ImageResizerWindow_Resize_mode), self.combo(Combo::Mode, modes, self.mode.index() as usize, p, cx).into_any_element()));
+
+        let is_jpeg = self.format == ImageResizeOutputFormat::Jpeg;
+        let mut output = tool_panel(p)
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(section_heading(tr(s::ImageThumbnailerWindow_Output), p))
+            .child(row(110.0, tr(s::DirectoryIndexerWindow_Output_format), self.combo(Combo::Format, formats, self.format.index() as usize, p, cx).into_any_element()));
+        if is_jpeg {
+            let quality = Slider::new("resize-quality", f32::from(self.quality), 0.0, 100.0)
+                // The `*` column (136px) and Fluent's horizontal slider height, measured on the reference.
+                .width(136.0)
+                .height(50.0)
+                .on_change(fields::by_value(cx, |this: &mut Self, v: f32, window, cx| {
+                    let v = v.round().clamp(0.0, 100.0) as u8;
+                    if v != this.quality {
+                        this.quality = v;
+                        this.options_changed(window, cx);
+                    }
+                }));
+            output = output.child(row(
+                110.0,
+                tr(s::ImageThumbnailerWindow_JPEG_quality),
+                div().flex_1().flex().items_center().gap(px(10.0)).child(div().flex_1().child(quality)).child(div().min_w(px(40.0)).child(format!("{}%", self.quality))).into_any_element(),
+            ));
+            // Avalonia's `ColorPicker` button: 64x32 in Fluent's `SystemControlBackgroundBaseLowBrush`, the color in a
+            // 2px inset on the left and a chevron on the right (measured on the reference).
+            let base_low = if p.is_dark() { Rgba8::argb(0x33FFFFFF) } else { Rgba8::argb(0x33000000) };
+            let mut color = div().relative().child(
+                div()
+                    .id("resize-background")
+                    .w(px(64.0))
+                    .h(px(32.0))
+                    .p(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(hsla(base_low))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .child(div().w(px(29.0)).h_full().rounded_l(px(2.0)).bg(hsla(self.background)))
+                    .child(div().flex_1().flex().justify_center().child(icon(i::CHEVRON_DOWN, 12.0, p.text)))
+                    .on_click(cx.listener(|this, e, window, cx| this.toggle_picker(e, window, cx))),
+            );
+            if let Some((picker, _)) = &self.picker {
+                color = color.child(
+                    gpui::deferred(
+                        div().absolute().top(px(36.0)).left_0().child(
+                            div().id("resize-background-popup").occlude().bg(hsla(p.control_background)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
+                        ),
+                    )
+                    .with_priority(3),
+                );
+            }
+            output = output.child(row(110.0, tr(s::PinToScreenOptionsWindow_Background_color), color.into_any_element()));
+        }
+        output = output
+            // Hidden rows keep the Grid's `RowSpacing`: two more 10px gaps without the JPEG rows.
+            .when(!is_jpeg, |d| d.child(div().h(px(10.0))))
+            .child(row_label(tr(s::ImageThumbnailerWindow_File_name_template), p))
+            .child(fields::text_box(p).child(fields::input(&self.file_name_input)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(path_text(self.output_folder.clone(), p).flex_1())
+                    .child(dialog::button("resize-browse", p).child(tr(s::ImageThumbnailerWindow_Browse)).on_click(cx.listener(|this, _, window, cx| this.browse_output_folder(window, cx)))),
+            );
+
+        div()
+            .w(px(340.0))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(resize)
+            .child(output)
+            .when(!self.message.trim().is_empty(), |d| {
+                d.child(tool_panel(p).child(div().font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text_secondary)).child(self.message.clone())))
+            })
+    }
+}
+
+/// A `TextBlock` inside a button's `StackPanel`: the TextBlock font in SemiBold, not the Inter of a button's own text.
+fn text_block(text: &'static str, cx: &App) -> gpui::Div {
+    let theme = Theme::get(cx);
+    div().font_family(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::SEMIBOLD).child(text)
+}
+
+/// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
+fn tool_panel(p: &Palette) -> gpui::Div {
+    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+}
+
+/// `TextBlock.section-heading`: 15px in the text color.
+fn section_heading(text: &'static str, p: &Palette) -> gpui::Div {
+    div().text_size(px(15.0)).text_color(hsla(p.text)).child(text)
+}
+
+/// `TextBlock.row-label`: normal weight in the secondary text color.
+fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
+    div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
+}
+
+/// `TextBlock.path-text`: normal weight, the secondary text color, trimmed with an ellipsis.
+fn path_text(text: String, p: &Palette) -> gpui::Div {
+    div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
+}
+
+/// `ImageComparisonSlider.CreateCheckerBrush`: 12px cells of #EBEBEB and #CDCDCD behind the preview, tiled from the
+/// control's top-left corner (`origin`), not the image's.
+fn paint_checkerboard(bounds: Bounds<Pixels>, origin: gpui::Point<Pixels>, window: &mut Window) {
+    const CELL: f32 = 12.0;
+    window.paint_quad(fill(bounds, hsla(Rgba8::rgb(0xEBEBEB))));
+    let dark = hsla(Rgba8::rgb(0xCDCDCD));
+    let (ox, oy) = (f32::from(origin.x), f32::from(origin.y));
+    let first_col = ((f32::from(bounds.origin.x) - ox) / CELL).floor() as i32;
+    let first_row = ((f32::from(bounds.origin.y) - oy) / CELL).floor() as i32;
+    let last_col = ((f32::from(bounds.right()) - ox) / CELL).ceil() as i32;
+    let last_row = ((f32::from(bounds.bottom()) - oy) / CELL).ceil() as i32;
+    for y in first_row..last_row {
+        for x in first_col..last_col {
+            if (x + y).rem_euclid(2) == 1 {
+                let cell = Bounds::new(point(px(ox + x as f32 * CELL), px(oy + y as f32 * CELL)), size(px(CELL), px(CELL))).intersect(&bounds);
+                window.paint_quad(fill(cell, dark));
+            }
+        }
+    }
+}
+
+impl Render for ImageResizerWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        let can_resize = self.can_resize(cx);
+        let fg = if can_resize { p.text } else { disabled_foreground(&p) };
+        if !self.focus.contains_focused(window, cx) && window.focused(cx).is_none() {
+            window.focus(&self.focus, cx);
+        }
+        div()
+            .id("image-resizer")
+            .track_focus(&self.focus)
+            .size_full()
+            .relative()
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .line_height(relative(theme.line_height))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(p.text))
+            .bg(hsla(p.background_main))
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .gap(px(12.0))
+                    .child(self.image_list(&p, cx))
+                    .child(self.options(&p, window, cx))
+                    .child(self.preview_panel(&p)),
+            )
+            .child(
+                div().flex().justify_end().child(
+                    sharex_ui::controls::button_frame("resize-run", &p, false, !can_resize)
+                        .min_h(px(40.0))
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(hsla(fg))
+                        .child(icon(i::RESIZE, 12.0, fg))
+                        .child(text_block(tr(s::ImageResizerWindow_Resize_image), cx))
+                        .when(can_resize, |d| d.on_click(cx.listener(|this, _, window, cx| this.resize(window, cx)))),
+                ),
+            )
+            .when(self.open_combo.is_some() || self.picker.is_some(), |d| {
+                let e = cx.entity().downgrade();
+                d.child(dismiss_layer(move |w, cx| {
+                    let _ = e.update(cx, |v, cx| {
+                        let key = match (v.open_combo, v.picker.is_some()) {
+                            (Some(Combo::Mode), _) => "resize-mode",
+                            (Some(Combo::Format), _) => "resize-format",
+                            (None, _) => "resize-background",
+                        };
+                        sharex_ui::dismiss::closed_by_press(key, w.mouse_position());
+                        v.open_combo = None;
+                        v.picker = None;
+                        cx.notify();
+                    });
+                }))
+            })
+            // `DragDrop.AllowDrop`: dropped files are added.
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.add_files(paths.paths().to_vec(), window, cx);
+            }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_files(names: &[&str]) -> (PathBuf, Vec<PathBuf>) {
+        let dir = std::env::temp_dir().join(format!("sharex-image-resizer-{}-{}", std::process::id(), names.join("-")));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = names
+            .iter()
+            .map(|n| {
+                let f = dir.join(n);
+                std::fs::write(&f, b"x").unwrap();
+                f
+            })
+            .collect();
+        (dir, files)
+    }
+
+    #[test]
+    fn adding_keeps_existing_files_and_selects_the_first() {
+        let (dir, files) = temp_files(&["a.png", "b.png"]);
+        let mut list = ImageList::default();
+        let added = list.add(vec![files[0].clone(), dir.join("missing.png"), files[1].clone()]);
+        assert_eq!(added, files);
+        assert_eq!(list.images, files);
+        assert_eq!(list.primary, Some(0));
+        assert_eq!(list.selected, BTreeSet::from([0]));
+        assert_eq!(list.preview_file(), Some(files[0].as_path()));
+        // Adding more keeps the selection.
+        list.click(1, false, false);
+        list.add(vec![files[0].clone()]);
+        assert_eq!(list.primary, Some(1));
+        assert_eq!(list.images.len(), 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn clicks_select_toggle_and_extend() {
+        let (dir, files) = temp_files(&["c.png", "d.png", "e.png", "f.png"]);
+        let mut list = ImageList::default();
+        list.add(files.clone());
+        list.click(2, false, false);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([2]), Some(2)));
+        list.click(0, true, false);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([0, 2]), Some(2)));
+        list.click(2, true, false);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([0]), Some(0)));
+        // Shift extends from the last clicked row (2); the preview moves to it when its row left the selection.
+        list.click(3, false, true);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([2, 3]), Some(2)));
+        list.click(0, false, true);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([0, 1, 2]), Some(2)));
+        // A row past the end is ignored.
+        list.click(9, false, false);
+        assert_eq!(list.selected.len(), 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn removing_drops_the_selected_rows_and_selects_the_first() {
+        let (dir, files) = temp_files(&["g.png", "h.png", "i.png"]);
+        let mut list = ImageList::default();
+        assert!(!list.can_remove());
+        list.add(files.clone());
+        assert!(list.can_remove());
+        list.click(0, false, false);
+        list.click(2, true, false);
+        list.remove_selected();
+        assert_eq!(list.images, vec![files[1].clone()]);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([0]), Some(0)));
+        list.remove_selected();
+        assert!(list.images.is_empty());
+        assert_eq!(list.primary, None);
+        assert!(!list.can_remove());
+        assert_eq!(list.preview_file(), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dimensions_are_whole_pixels_in_range() {
+        assert_eq!(parse_dimension(" 1920 "), Some(1920));
+        assert_eq!(parse_dimension("0"), Some(1));
+        assert_eq!(parse_dimension("99999"), Some(10_000));
+        assert_eq!(parse_dimension("12.4"), Some(12));
+        assert_eq!(parse_dimension(""), None);
+        assert_eq!(parse_dimension("abc"), None);
+    }
+
+    #[test]
+    fn preview_is_centred_and_only_scaled_down() {
+        // Smaller than the area: drawn at its own size, centred.
+        assert_eq!(image_bounds(0.0, 0.0, 400.0, 300.0, 200.0, 100.0), (100.0, 100.0, 200.0, 100.0));
+        // Larger: scaled down to fit the narrower side.
+        assert_eq!(image_bounds(10.0, 20.0, 400.0, 300.0, 1600.0, 900.0), (10.0, 58.0, 400.0, 225.0));
+        // No image: the whole area.
+        assert_eq!(image_bounds(0.0, 0.0, 50.0, 40.0, 0.0, 10.0), (0.0, 0.0, 50.0, 40.0));
+    }
+
+    #[test]
+    fn image_count_text_uses_singular_for_one() {
+        assert_eq!(image_count_text(1), "1 image");
+        assert_eq!(image_count_text(3), "3 images");
+        assert_eq!(image_count_text(0), "0 images");
+    }
+}
