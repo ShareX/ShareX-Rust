@@ -27,6 +27,12 @@ use sharex_annotate::EditorOptions;
 use std::path::PathBuf;
 
 /// Opens an Image Editor window, maximized like `EditorWindow` (`WindowState="Maximized"`).
+/// The image the editor holds when it opens without one, under the start screen: 800 x 600 in the editor's background
+/// color (`Background.Main`), so it does not show, as ShareX shows no image there.
+pub fn blank_image() -> image::RgbaImage {
+    image::RgbaImage::from_pixel(800, 600, image::Rgba([0x27, 0x27, 0x27, 255]))
+}
+
 pub fn open_editor_window(image: image::RgbaImage, path: Option<PathBuf>, options: EditorOptions, config: EditorConfig, cx: &mut App) -> anyhow::Result<()> {
     let bounds = Bounds::centered(None, size(px(1280.0), px(720.0)), cx);
     let window_options = WindowOptions {

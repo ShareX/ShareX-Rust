@@ -4,7 +4,6 @@
 use crate::view::{EditorView, Modal};
 use gpui::component::input::{Input, InputState};
 use gpui::{div, prelude::FluentBuilder, px, AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window};
-use sharex_annotate::Rgba8;
 use sharex_l10n::{image_editor as s, tr};
 use sharex_theme::Palette;
 use sharex_ui::{hsla, icon};
@@ -29,13 +28,22 @@ pub fn is_web_url(text: &str) -> bool {
 }
 
 /// `path` shortened from the start so its end (the file name) stays readable (`TextTrimming.LeadingCharacterEllipsis`).
-fn leading_ellipsis(path: &str, max_chars: usize) -> String {
-    let count = path.chars().count();
-    if count <= max_chars {
+/// `TextTrimming="LeadingCharacterEllipsis"`: the path as it is when it fits `max_width`, else "…" and as much of its
+/// end as fits. `width` measures a character.
+fn leading_ellipsis(path: &str, max_width: f32, width: impl Fn(char) -> f32) -> String {
+    if path.chars().map(&width).sum::<f32>() <= max_width {
         return path.to_string();
     }
-    let tail: String = path.chars().skip(count - (max_chars - 1)).collect();
-    format!("…{tail}")
+    let mut used = width('…');
+    let mut tail = Vec::new();
+    for c in path.chars().rev() {
+        used += width(c);
+        if used > max_width {
+            break;
+        }
+        tail.push(c);
+    }
+    std::iter::once('…').chain(tail.into_iter().rev()).collect()
 }
 
 impl EditorView {
@@ -214,6 +222,10 @@ impl EditorView {
         })));
 
         let recent = self.editor.options.recent_image_files.clone();
+        // The 12px UI font's advances, to trim the paths.
+        let font_id = cx.text_system().resolve_font(&gpui::font(sharex_ui::Theme::get(cx).font_family));
+        let text_system = cx.text_system().clone();
+        let char_width = move |c: char| text_system.advance(font_id, px(12.0), c).map(|a| f32::from(a.width)).unwrap_or(0.0);
         let mut list = div().flex().flex_col().gap(px(4.0));
         if recent.is_empty() {
             list = list.child(
@@ -222,7 +234,8 @@ impl EditorView {
         }
         for (i, path) in recent.into_iter().enumerate() {
             let tip: gpui::SharedString = path.clone().into();
-            let shown = leading_ellipsis(&path, 48);
+            // The row is 750 - 350 wide, less the border, its 14px margins and the button's padding and border.
+            let shown = leading_ellipsis(&path, 343.0, &char_width);
             let target = PathBuf::from(&path);
             list = list.child(
                 div()
@@ -273,7 +286,8 @@ impl EditorView {
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .overflow_hidden()
-            .shadow(vec![gpui::BoxShadow { color: hsla(Rgba8::argb(0x50000000)), offset: gpui::point(px(0.0), px(8.0)), blur_radius: px(24.0), spread_radius: px(0.0), inset: false }])
+            // ShareX declares `BoxShadow="0 8 24 0 #50000000"`, but it does not show around the dialog in the modal host, so
+            // there is none here either.
             .flex()
             .flex_col()
             .child(
@@ -285,16 +299,15 @@ impl EditorView {
                     .py(px(8.0))
                     .flex()
                     .items_center()
-                    .child(div().flex_1().text_size(px(15.0)).child(tr(s::StartScreenDialogView_Title)))
+                    // The title is a TextBlock, so the global style makes it semibold.
+                    .child(div().flex_1().text_size(px(15.0)).font_weight(gpui::FontWeight::SEMIBOLD).child(tr(s::StartScreenDialogView_Title)))
                     .child(
-                        div()
-                            .id("start-close")
+                        // `Button.toolbar-button`, 32 x 32: the standard button frame.
+                        sharex_ui::controls::button_frame("start-close", p, false, false)
                             .size(px(32.0))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(4.0))
-                            .hover(move |s| s.bg(hover))
                             .cursor_pointer()
                             .child(icon(sharex_icons::app::CLOSE, 16.0, p.text))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -323,9 +336,11 @@ mod tests {
 
     #[test]
     fn long_paths_keep_their_end() {
-        assert_eq!(leading_ellipsis("C:\\a.png", 48), "C:\\a.png");
+        // Every character 6px wide: 120px hold "…" and 19 characters.
+        let w = |_: char| 6.0;
+        assert_eq!(leading_ellipsis("C:\\a.png", 343.0, w), "C:\\a.png");
         let long = format!("C:\\{}\\image.png", "x".repeat(60));
-        let short = leading_ellipsis(&long, 20);
+        let short = leading_ellipsis(&long, 120.0, w);
         assert_eq!(short.chars().count(), 20);
         assert!(short.starts_with('…') && short.ends_with("image.png"));
     }
