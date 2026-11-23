@@ -1,0 +1,341 @@
+//! The start screen (`StartScreenDialogView`), shown when the editor opens without an image: create a new image, open
+//! a file, load from the clipboard or a URL, exit, or open a recent file.
+
+use crate::view::{EditorView, Modal};
+use gpui::component::input::{Input, InputState};
+use gpui::{div, prelude::FluentBuilder, px, AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window};
+use sharex_annotate::Rgba8;
+use sharex_l10n::{image_editor as s, tr};
+use sharex_theme::Palette;
+use sharex_ui::{hsla, icon};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Downloads a URL for "Load image from URL". The host provides it, so the editor itself has no HTTP client (Region
+/// Capture, which uses this crate, must not depend on one).
+pub type FetchUrl = Arc<dyn Fn(&str) -> anyhow::Result<Vec<u8>> + Send + Sync>;
+
+#[derive(Default)]
+pub(crate) struct StartScreen {
+    url: Option<Entity<InputState>>,
+    loading: bool,
+    status: Option<String>,
+}
+
+/// Whether `text` is an http or https URL (`StartScreenDialogViewModel.SubmitUrl`).
+pub fn is_web_url(text: &str) -> bool {
+    let t = text.trim().to_ascii_lowercase();
+    (t.starts_with("http://") || t.starts_with("https://")) && t.len() > "https://".len()
+}
+
+/// `path` shortened from the start so its end (the file name) stays readable (`TextTrimming.LeadingCharacterEllipsis`).
+fn leading_ellipsis(path: &str, max_chars: usize) -> String {
+    let count = path.chars().count();
+    if count <= max_chars {
+        return path.to_string();
+    }
+    let tail: String = path.chars().skip(count - (max_chars - 1)).collect();
+    format!("…{tail}")
+}
+
+impl EditorView {
+    /// Shows the start screen (`OnStartScreenRequested`).
+    pub(crate) fn open_start_screen(&mut self, cx: &mut Context<Self>) {
+        self.modal = Some(Modal::StartScreen(StartScreen::default()));
+        cx.notify();
+    }
+
+    fn start_screen_mut(&mut self) -> Option<&mut StartScreen> {
+        match &mut self.modal {
+            Some(Modal::StartScreen(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn start_status(&mut self, text: String, cx: &mut Context<Self>) {
+        if let Some(s) = self.start_screen_mut() {
+            s.status = Some(text);
+            s.loading = false;
+        }
+        cx.notify();
+    }
+
+    /// Load image from clipboard (`OnLoadFromClipboardRequested`).
+    fn start_from_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let image = arboard::Clipboard::new().and_then(|mut c| c.get_image()).ok().and_then(|i| image::RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned()));
+        match image {
+            Some(image) => {
+                self.modal = None;
+                self.load(image, None, window, cx);
+            }
+            None => self.start_status(tr(s::EditorView_ClipboardDoesNotContainImage).to_string(), cx),
+        }
+    }
+
+    /// Load image from URL: shows the URL box, filled with a URL from the clipboard (`PrepareStartScreenUrlInputAsync`).
+    fn start_show_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let clip = arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok().filter(|t| is_web_url(t)).map(|t| t.trim().to_string()).unwrap_or_default();
+        let state = cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/image.png").default_value(clip));
+        state.update(cx, |st, cx| st.focus(window, cx));
+        if let Some(s) = self.start_screen_mut() {
+            s.url = Some(state);
+            s.status = None;
+        }
+        cx.notify();
+    }
+
+    /// Load: downloads the image on a background thread (`OnLoadFromUrlRequested`).
+    fn start_submit_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(url) = self.start_screen_mut().and_then(|s| s.url.clone()).map(|u| u.read(cx).value().trim().to_string()) else { return };
+        if !is_web_url(&url) {
+            self.start_status(tr(s::StartScreenDialogView_InvalidURL).to_string(), cx);
+            return;
+        }
+        let Some(fetch) = self.config.fetch_url.clone() else {
+            self.start_status(tr(s::EditorView_FailedToDownloadImageFormat).replace("{0}", "no downloader"), cx);
+            return;
+        };
+        if let Some(s) = self.start_screen_mut() {
+            s.loading = true;
+            s.status = None;
+        }
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_spawn(async move { fetch(&url) }).await;
+            let _ = this.update_in(cx, |v, window, cx| match result {
+                Ok(bytes) => match image::load_from_memory(&bytes) {
+                    Ok(img) => {
+                        v.modal = None;
+                        v.load(img.to_rgba8(), None, window, cx);
+                    }
+                    Err(_) => v.start_status(tr(s::EditorView_UrlDoesNotPointToValidImage).to_string(), cx),
+                },
+                Err(e) => v.start_status(tr(s::EditorView_FailedToDownloadImageFormat).replace("{0}", &e.to_string()), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// A recent file: opens it, or says it is gone and drops it (`OnLoadRecentFileRequested`).
+    fn start_open_recent(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if !path.exists() {
+            let text = path.to_string_lossy().into_owned();
+            self.editor.options.recent_image_files.retain(|p| *p != text);
+            self.start_status(tr(s::EditorView_FileNoLongerExistsFormat).replace("{0}", &text), cx);
+            return;
+        }
+        self.modal = None;
+        self.open_recent(path, window, cx);
+    }
+
+    /// `StartScreenDialogView`: 750px; actions on the left (350px), recent files on the right.
+    pub(crate) fn start_screen_dialog(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Some(Modal::StartScreen(st)) = &self.modal else { return None };
+        let hover = hsla(p.control_background_hover);
+        let action = |id: &'static str, icon_key: &'static str, label: sharex_l10n::Key| {
+            div()
+                .id(id)
+                .h(px(42.0))
+                .px(px(12.0))
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(hsla(p.border))
+                .bg(hsla(p.control_background))
+                .hover(move |s| s.bg(hover))
+                .cursor_pointer()
+                .child(icon(icon_key, 18.0, p.text))
+                .child(tr(label))
+        };
+        let small_button = |id: &'static str, label: sharex_l10n::Key| {
+            div().id(id).h(px(32.0)).px(px(18.0)).flex().items_center().rounded(px(4.0)).border_1().border_color(hsla(p.border)).bg(hsla(p.control_background)).hover(move |s| s.bg(hover)).cursor_pointer().child(tr(label))
+        };
+
+        let mut left = div().w(px(350.0)).p(px(14.0)).flex().flex_col().gap(px(6.0));
+        if let Some(status) = &st.status {
+            left = left.child(
+                div()
+                    .mb(px(4.0))
+                    .p(px(12.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(hsla(p.task_cancel_border))
+                    .bg(hsla(p.task_cancel_background))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(icon(sharex_icons::app::CIRCLE_X, 18.0, p.text))
+                    .child(div().flex_1().min_w_0().child(status.clone())),
+            );
+        }
+        left = left
+            .child(action("start-new", sharex_icons::app::IMAGE_ADD, s::StartScreenDialogView_CreateNewImage).on_click(cx.listener(|this, _, window, cx| {
+                this.modal = None;
+                this.open_new_image_dialog(window, cx);
+            })))
+            .child(action("start-open", sharex_icons::app::FOLDER_OPEN, s::StartScreenDialogView_OpenImageFile).on_click(cx.listener(|this, _, window, cx| {
+                this.modal = None;
+                cx.notify();
+                this.open(window, cx);
+            })))
+            .child(action("start-clipboard", sharex_icons::app::CLIPBOARD_PASTE, s::StartScreenDialogView_LoadImageFromClipboard).on_click(cx.listener(|this, _, window, cx| this.start_from_clipboard(window, cx))))
+            .child(action("start-url", sharex_icons::app::LINK, s::StartScreenDialogView_LoadImageFromURL).on_click(cx.listener(|this, _, window, cx| this.start_show_url(window, cx))));
+        if let Some(url) = &st.url {
+            let loading = st.loading;
+            left = left.child(
+                div()
+                    .my(px(8.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(sharex_ui::form::text_box_frame(!loading, p).child(Input::new(url).appearance(false).px_0()))
+                    .when(loading, |d| d.child(div().h(px(4.0)).rounded(px(2.0)).bg(sharex_ui::accent_gradient(p))))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(6.0))
+                            .child(small_button("start-url-load", s::StartScreenDialogView_Load).on_click(cx.listener(|this, _, window, cx| this.start_submit_url(window, cx))))
+                            .child(small_button("start-url-cancel", s::StartScreenDialogView_Cancel).on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(s) = this.start_screen_mut() {
+                                    s.url = None;
+                                    s.loading = false;
+                                }
+                                cx.notify();
+                            }))),
+                    ),
+            );
+        }
+        left = left.child(action("start-exit", sharex_icons::app::EXIT, s::StartScreenDialogView_Exit).on_click(cx.listener(|this, _, window, cx| {
+            this.modal = None;
+            this.request_close(window, cx);
+        })));
+
+        let recent = self.editor.options.recent_image_files.clone();
+        let mut list = div().flex().flex_col().gap(px(4.0));
+        if recent.is_empty() {
+            list = list.child(
+                div().p(px(12.0)).rounded(px(4.0)).border_1().border_color(hsla(p.border)).bg(hsla(p.background_popup)).text_color(hsla(p.text_secondary)).child(tr(s::StartScreenDialogView_NoRecentImageFiles)),
+            );
+        }
+        for (i, path) in recent.into_iter().enumerate() {
+            let tip: gpui::SharedString = path.clone().into();
+            let shown = leading_ellipsis(&path, 48);
+            let target = PathBuf::from(&path);
+            list = list.child(
+                div()
+                    .id(("start-recent", i))
+                    .h(px(36.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(hsla(p.border))
+                    .bg(hsla(p.control_background))
+                    .hover(move |s| s.bg(hover))
+                    .cursor_pointer()
+                    .text_size(px(12.0))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .tooltip(move |w, cx| sharex_ui::tooltip::Tooltip::view(tip.clone(), w, cx))
+                    .child(shown)
+                    .on_click(cx.listener(move |this, _, window, cx| this.start_open_recent(target.clone(), window, cx))),
+            );
+        }
+        let right = div()
+            .flex_1()
+            .min_w_0()
+            .border_l_1()
+            .border_color(hsla(p.border))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .mx(px(14.0))
+                    .mt(px(14.0))
+                    .mb(px(10.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon(sharex_icons::app::HISTORY, 14.0, p.text_secondary))
+                    .child(div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(tr(s::StartScreenDialogView_RecentFiles))),
+            )
+            .child(div().id("start-recent-list").mx(px(14.0)).mb(px(14.0)).overflow_y_scroll().child(list));
+
+        let dialog = div()
+            .id("start-screen")
+            .w(px(750.0))
+            .bg(hsla(p.background_panel))
+            .border_1()
+            .border_color(hsla(p.border))
+            .rounded(px(4.0))
+            .overflow_hidden()
+            .shadow(vec![gpui::BoxShadow { color: hsla(Rgba8::argb(0x50000000)), offset: gpui::point(px(0.0), px(8.0)), blur_radius: px(24.0), spread_radius: px(0.0), inset: false }])
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .bg(hsla(p.background_toolbar))
+                    .border_b_1()
+                    .border_color(hsla(p.border))
+                    .px(px(14.0))
+                    .py(px(8.0))
+                    .flex()
+                    .items_center()
+                    .child(div().flex_1().text_size(px(15.0)).child(tr(s::StartScreenDialogView_Title)))
+                    .child(
+                        div()
+                            .id("start-close")
+                            .size(px(32.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .hover(move |s| s.bg(hover))
+                            .cursor_pointer()
+                            .child(icon(sharex_icons::app::CLOSE, 16.0, p.text))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.modal = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(div().flex().child(left).child(right));
+        Some(sharex_ui::dialog::modal(dialog, p, |_, _| {}).into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn web_urls() {
+        assert!(is_web_url("https://example.com/a.png"));
+        assert!(is_web_url(" HTTP://x.y "));
+        assert!(!is_web_url("ftp://x.y/a.png"));
+        assert!(!is_web_url("https://"));
+        assert!(!is_web_url("C:\\a.png"));
+    }
+
+    #[test]
+    fn long_paths_keep_their_end() {
+        assert_eq!(leading_ellipsis("C:\\a.png", 48), "C:\\a.png");
+        let long = format!("C:\\{}\\image.png", "x".repeat(60));
+        let short = leading_ellipsis(&long, 20);
+        assert_eq!(short.chars().count(), 20);
+        assert!(short.starts_with('…') && short.ends_with("image.png"));
+    }
+}
+
+impl EditorView {
+    /// Enter on the start screen loads the URL when its box is open.
+    pub(crate) fn start_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.start_screen_mut().is_some_and(|s| s.url.is_some() && !s.loading) {
+            self.start_submit_url(window, cx);
+        }
+    }
+}

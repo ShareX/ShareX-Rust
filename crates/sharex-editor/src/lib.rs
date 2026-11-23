@@ -11,6 +11,7 @@ pub mod cursors;
 pub mod font_picker;
 pub mod background_panel;
 pub mod file_menu;
+pub mod start_screen;
 pub mod text_box;
 pub mod toolbar_customize;
 pub mod toolbar_customize_dialog;
@@ -40,6 +41,9 @@ pub fn open_editor_window(image: image::RgbaImage, path: Option<PathBuf>, option
                 v.remember_recent(p);
             }
             v.file_path = path;
+            if v.config.show_start_screen {
+                v.open_start_screen(cx);
+            }
             v
         });
         window.set_window_title(&view.read(cx).title());

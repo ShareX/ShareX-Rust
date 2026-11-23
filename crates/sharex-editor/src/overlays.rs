@@ -178,6 +178,7 @@ impl EditorView {
             }
             Some(Modal::ConfirmExit) => return Some(self.confirm_exit_dialog(&p, cx)),
             Some(Modal::NewImage(_)) => return self.new_image_dialog(&p, cx),
+            Some(Modal::StartScreen(_)) => return self.start_screen_dialog(&p, cx),
             None => return None,
         }
         fn choose(placement: InsertPlacement, cx: &mut Context<EditorView>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
