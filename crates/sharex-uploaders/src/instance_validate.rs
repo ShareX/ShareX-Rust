@@ -2,7 +2,7 @@
 //! invalid must stop before any bytes are sent, name the instance, and offer a picker.
 
 use crate::config::{AccountType, UploadersConfig};
-use crate::instances::apply_instance_to_config_with_secrets;
+use crate::instance_secrets::try_apply_instance_to_config_with_secrets;
 use crate::oauth::secrets::SecretStore;
 use crate::routes::{FileTypeRouteTable, RouteTarget};
 
@@ -98,7 +98,7 @@ pub fn validate_target_config(
         RouteTarget::CustomUploader { name, index, .. } => validate_custom_index(config, *index, name),
         RouteTarget::Instance { id, name, uploader } => {
             let inst = routes.instance_by_id(id).ok_or_else(|| format!("Destination instance '{name}' ({id}) was removed."))?;
-            let (applied, custom_idx) = apply_instance_to_config_with_secrets(config, inst, secret_store);
+            let (applied, custom_idx) = try_apply_instance_to_config_with_secrets(config, inst, secret_store)?;
             match custom_idx {
                 Some(idx) => validate_custom_index(&applied, idx, name),
                 None => validate_uploader_config(uploader, &applied).map_err(|e| format!("Destination instance '{name}': {e}")),

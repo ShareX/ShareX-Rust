@@ -539,21 +539,37 @@ impl FileTypeRouteTable {
         secrets: Option<&dyn SecretStore>,
     ) -> Result<DestinationInstance, String> {
         let (settings, extra) = crate::instance_secrets::snapshot_with_secrets_from_config(uploader, config);
-        let had_secrets = !extra.is_empty() || crate::instance_secrets::has_inline_secrets(&crate::instances::snapshot_settings_from_config(uploader, config));
-        if had_secrets && secrets.is_none() {
-            return Err("There is no secure store for this instance's credentials, so it was not added.".into());
-        }
-        let mut inst = self.add_instance(name, uploader, settings, accepts)?;
-        if let Some(store) = secrets
-            && let Err(e) = crate::instance_secrets::seal_instance(store, &mut inst, Some(&extra))
-        {
+        let had_secrets = !extra.is_empty() || crate::instance_secrets::has_inline_secrets(&settings);
+        let Some(store) = secrets else {
+            if had_secrets {
+                return Err("There is no secure store for this instance's credentials, so it was not added.".into());
+            }
+            return self.add_instance(name, uploader, settings, accepts);
+        };
+        let mut sealed = settings.clone();
+        let mut inst = self.add_instance(name, uploader, std::mem::take(&mut sealed), accepts)?;
+        if let Err(e) = crate::instance_secrets::seal_instance(store, &mut inst, Some(&extra)) {
             self.instances.retain(|i| i.id != inst.id);
             return Err(format!("The credentials could not be stored securely: {e}"));
         }
         if let Some(slot) = self.instances.iter_mut().find(|i| i.id == inst.id) {
-            slot.secret_ref = inst.secret_ref.clone();
+            *slot = inst.clone();
         }
         Ok(inst)
+    }
+
+    /// Moves credentials found inline in any instance (written by an earlier build) into `secrets`. Returns how many
+    /// instances were sealed. Instances that already have a `secret_ref` and no inline credentials are left alone.
+    pub fn seal_inline_secrets(&mut self, secrets: &dyn SecretStore) -> Result<usize, String> {
+        let mut sealed = 0;
+        for inst in &mut self.instances {
+            if !crate::instance_secrets::has_inline_secrets(&inst.settings) {
+                continue;
+            }
+            crate::instance_secrets::seal_instance(secrets, inst, None).map_err(|e| format!("Credentials of '{}' could not be stored securely: {e}", inst.name))?;
+            sealed += 1;
+        }
+        Ok(sealed)
     }
 
     /// Deep-clones an instance with a new UUID and optional secret copy in `secret_store` (R008 §3.1).

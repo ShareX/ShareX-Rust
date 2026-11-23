@@ -193,17 +193,19 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
     let advanced = task.advanced();
     let general = task.general();
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(crate::upload_dialogs::AppInteraction::new(cx));
+    let secrets = AppState::get(cx).secrets.clone();
     let work = cx.background_executor().spawn(async move {
         let started = std::time::Instant::now();
         // A downloaded image, for the task thumbnail.
         let mut downloaded_image = None;
         let mut result = match payload {
             Payload::Data(kind, data) => {
-                sharex_uploaders::upload_with_routes_for_task(
+                sharex_uploaders::upload_with_routes_for_task_with_secrets(
                     &job,
                     &config,
                     &destinations,
                     &routes,
+                    Some(secrets.as_ref()),
                     &task_route_overrides,
                     &upload_settings.uploader_filters,
                     None,
@@ -222,11 +224,12 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
                         if kind == DataKind::Image {
                             downloaded_image = image::load_from_memory(&data).ok().map(|i| Arc::new(i.to_rgba8()));
                         }
-                        sharex_uploaders::upload_with_routes_for_task(
+                        sharex_uploaders::upload_with_routes_for_task_with_secrets(
                             &job,
                             &config,
                             &destinations,
                             &routes,
+                            Some(secrets.as_ref()),
                             &task_route_overrides,
                             &upload_settings.uploader_filters,
                             None,

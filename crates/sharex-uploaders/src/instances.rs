@@ -17,6 +17,7 @@ use crate::routes::{FileTypeRouteTable, TEXT_FILE_EXTENSIONS, normalize_extensio
 pub use crate::instance_secrets::{
     apply_instance_to_config_with_secrets, extract_instance_secrets, instance_secret_key, load_instance_secrets,
     oauth_keys_for, save_instance_secrets, snapshot_with_secrets_from_config, store_settings_secrets,
+    try_apply_instance_to_config_with_secrets, has_inline_secrets,
 };
 pub use crate::instance_validate::{validate_target_config, validate_uploader_config};
 use crate::UploaderService;
@@ -735,10 +736,15 @@ pub fn migrate_from_legacy_with_secrets(
             accepts,
             secret_ref: None,
         };
-        if let Some(store) = secrets
-            && let Err(e) = crate::instance_secrets::seal_instance(store, &mut inst, Some(&extra))
-        {
-            report.unmapped.push(format!("Credentials of '{name}' could not be stored securely: {e}"));
+        match secrets {
+            Some(store) => {
+                if let Err(e) = crate::instance_secrets::seal_instance(store, &mut inst, Some(&extra)) {
+                    // Never leave a credential in the instance when it could not be stored.
+                    crate::instance_secrets::strip_secrets(&mut inst.settings);
+                    report.unmapped.push(format!("Credentials of '{name}' could not be stored securely: {e}"));
+                }
+            }
+            None => crate::instance_secrets::strip_secrets(&mut inst.settings),
         }
         let id = inst.id.clone();
         table.instances.push(inst);

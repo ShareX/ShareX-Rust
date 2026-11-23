@@ -48,6 +48,8 @@ pub const SECRET_KEYS: &[&str] = &[
     "PolrAPIKey",
     "ZeroWidthShortenerToken",
     "Client_Secret",
+    "AuthToken",
+    "UserToken",
 ];
 
 const OAUTH2_KEYS: &[&str] = &[
@@ -168,14 +170,24 @@ fn is_custom_map(name: &str) -> bool {
 }
 
 /// Removes every credential from `settings` and returns them by path (non-empty ones only). The keys are removed, not
-/// blanked: a settings merge over the legacy config then keeps the legacy value instead of overwriting it with "".
+/// blanked: a settings merge over the legacy config then keeps the legacy value. Use this for an instance that has no
+/// secret store (it falls back to the legacy account); a sealed instance uses [`extract_instance_secrets_blanking`].
 pub fn extract_instance_secrets(settings: &mut Value) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    walk(settings, "", false, &mut out);
+    walk(settings, "", false, false, &mut out);
     out
 }
 
-fn walk(value: &mut Value, prefix: &str, custom_map: bool, out: &mut BTreeMap<String, String>) {
+/// Like [`extract_instance_secrets`], but leaves each credential's key with an empty value. A sealed instance
+/// overwrites the legacy account with blanks and then gets its own values from the store, so a credential it does not
+/// have can never be filled in from another account.
+pub fn extract_instance_secrets_blanking(settings: &mut Value) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    walk(settings, "", false, true, &mut out);
+    out
+}
+
+fn walk(value: &mut Value, prefix: &str, custom_map: bool, blank: bool, out: &mut BTreeMap<String, String>) {
     let Value::Object(map) = value else { return };
     let keys: Vec<String> = map.keys().cloned().collect();
     for k in keys {
@@ -189,10 +201,14 @@ fn walk(value: &mut Value, prefix: &str, custom_map: bool, out: &mut BTreeMap<St
                 if !text.is_empty() {
                     out.insert(path, text);
                 }
-                map.remove(&k);
+                if blank {
+                    map.insert(k.clone(), Value::String(String::new()));
+                } else {
+                    map.remove(&k);
+                }
             }
         } else if v.is_object() {
-            walk(v, &path, is_custom_map(&k), out);
+            walk(v, &path, is_custom_map(&k), blank, out);
         }
     }
 }
@@ -213,12 +229,15 @@ fn set_path(settings: &mut Value, path: &str, value: String) {
     }
 }
 
-/// A settings snapshot with every credential moved out, and those credentials.
+/// The current settings of `uploader` with its credentials still inline, and the OAuth credentials that never
+/// serialize with them. The caller seals both into a store ([`seal_instance`]) or strips them ([`strip_secrets`]).
 pub fn snapshot_with_secrets_from_config(uploader: &str, config: &UploadersConfig) -> (Value, BTreeMap<String, String>) {
-    let mut settings = crate::instances::snapshot_settings_from_config(uploader, config);
-    let mut secrets = extract_instance_secrets(&mut settings);
-    secrets.extend(config_oauth_secrets(uploader, config));
-    (settings, secrets)
+    (crate::instances::snapshot_settings_from_config(uploader, config), config_oauth_secrets(uploader, config))
+}
+
+/// Drops every credential from `settings` (an instance with no secret store uses the legacy account instead).
+pub fn strip_secrets(settings: &mut Value) {
+    extract_instance_secrets(settings);
 }
 
 /// The secret-store key of an instance.
@@ -268,21 +287,21 @@ pub fn store_settings_secrets(
 ) -> Result<Option<String>, SecretError> {
     let mut all = load_instance_secrets(store, existing_ref)?;
     // Blank setting names are kept: a new value replaces the stored one only when it is not empty.
-    all.extend(extract_instance_secrets(settings));
+    all.extend(extract_instance_secrets_blanking(settings));
     if let Some(extra) = extra {
         all.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
     }
     save_instance_secrets(store, uploader, instance_id, &all)
 }
 
-fn apply_oauth_slot(cfg: &mut UploadersConfig, base: &UploadersConfig, key: &str, obj: &Value, secrets: &BTreeMap<String, String>) {
+fn apply_oauth_slot(cfg: &mut UploadersConfig, base: &UploadersConfig, key: &str, obj: &Value, secrets: &BTreeMap<String, String>, sealed: bool) {
     let get = |field: &str| secrets.get(&format!("{key}.{field}")).cloned();
     if oauth2_slot(cfg, key).is_some() {
         let mut info: OAuth2Info = serde_json::from_value(obj.clone()).unwrap_or_default();
-        let base_info = oauth2_ref(base, key).and_then(|b| b.as_ref()).filter(|b| b.client_id == info.client_id);
-        match get("client_secret").or_else(|| base_info.map(|b| b.client_secret.clone()).filter(|s| !s.is_empty())) {
-            Some(s) => info.client_secret = s,
-            None => {}
+        // A sealed instance never takes anything from the legacy account, even with the same client ID.
+        let base_info = oauth2_ref(base, key).and_then(|b| b.as_ref()).filter(|b| !sealed && b.client_id == info.client_id);
+        if let Some(s) = get("client_secret").or_else(|| base_info.map(|b| b.client_secret.clone()).filter(|s| !s.is_empty())) {
+            info.client_secret = s;
         }
         let access = get("access_token").or_else(|| base_info.and_then(|b| b.token.as_ref().map(|t| t.access_token.clone())).filter(|s| !s.is_empty()));
         let refresh = get("refresh_token").or_else(|| base_info.and_then(|b| b.token.as_ref().map(|t| t.refresh_token.clone())).filter(|s| !s.is_empty()));
@@ -300,8 +319,8 @@ fn apply_oauth_slot(cfg: &mut UploadersConfig, base: &UploadersConfig, key: &str
         }
     } else if oauth1_slot(cfg, key).is_some() {
         let mut info: OAuthInfo = serde_json::from_value(obj.clone()).unwrap_or_default();
-        let base_info = oauth1_ref(base, key).and_then(|b| b.as_ref()).filter(|b| b.consumer_key == info.consumer_key);
-        let mut set = |field: &str, target: &mut String, from_base: Option<&String>| {
+        let base_info = oauth1_ref(base, key).and_then(|b| b.as_ref()).filter(|b| !sealed && b.consumer_key == info.consumer_key);
+        let set = |field: &str, target: &mut String, from_base: Option<&String>| {
             if let Some(v) = get(field).or_else(|| from_base.cloned().filter(|s| !s.is_empty())) {
                 *target = v;
             }
@@ -311,6 +330,16 @@ fn apply_oauth_slot(cfg: &mut UploadersConfig, base: &UploadersConfig, key: &str
         set("auth_secret", &mut info.auth_secret, base_info.map(|b| &b.auth_secret));
         set("auth_verifier", &mut info.auth_verifier, base_info.map(|b| &b.auth_verifier));
         set("user_secret", &mut info.user_secret, base_info.map(|b| &b.user_secret));
+        if let Some(v) = secrets.get(&format!("{key}.AuthToken")) {
+            info.auth_token = v.clone();
+        } else if let Some(b) = base_info.filter(|b| !b.auth_token.is_empty()) {
+            info.auth_token = b.auth_token.clone();
+        }
+        if let Some(v) = secrets.get(&format!("{key}.UserToken")) {
+            info.user_token = v.clone();
+        } else if let Some(b) = base_info.filter(|b| !b.user_token.is_empty()) {
+            info.user_token = b.user_token.clone();
+        }
         if let Some(slot) = oauth1_slot(cfg, key) {
             *slot = Some(info);
         }
@@ -319,14 +348,27 @@ fn apply_oauth_slot(cfg: &mut UploadersConfig, base: &UploadersConfig, key: &str
 
 /// Applies a destination instance on top of `base`, hydrating its secrets from `store` in memory only so each
 /// instance (including two accounts of the same OAuth service) uploads with its own credentials.
-pub fn apply_instance_to_config_with_secrets(
+///
+/// Fails closed: an instance with a `secret_ref` whose credentials cannot be read gives an error. It never falls back to
+/// the legacy account, which would upload to the wrong account without saying so. An instance with no `secret_ref`
+/// (migrated without a store) uses the legacy account on purpose.
+pub fn try_apply_instance_to_config_with_secrets(
     base: &UploadersConfig,
     instance: &DestinationInstance,
     store: Option<&dyn SecretStore>,
-) -> (UploadersConfig, Option<usize>) {
-    let secrets = store
-        .and_then(|s| load_instance_secrets(s, instance.secret_ref.as_deref()).ok())
-        .unwrap_or_default();
+) -> Result<(UploadersConfig, Option<usize>), String> {
+    let sealed = instance.secret_ref.is_some();
+    let secrets = match (instance.secret_ref.as_deref(), store) {
+        (None, _) => BTreeMap::new(),
+        (Some(_), None) => {
+            return Err(format!("The credentials of '{}' are in a secure store that is not available.", instance.name));
+        }
+        (Some(key), Some(store)) => match store.get(key) {
+            Ok(Some(_)) => load_instance_secrets(store, Some(key)).map_err(|e| format!("The credentials of '{}' could not be read: {e}", instance.name))?,
+            Ok(None) => return Err(format!("The credentials of '{}' are missing from the secure store.", instance.name)),
+            Err(e) => return Err(format!("The credentials of '{}' could not be read: {e}", instance.name)),
+        },
+    };
     let mut inst = instance.clone();
     let mut oauth_secrets = BTreeMap::new();
     for (path, value) in secrets {
@@ -351,15 +393,42 @@ pub fn apply_instance_to_config_with_secrets(
     }
     for key in oauth_keys_for(&inst.uploader) {
         if let Some(obj) = inst.settings.get(*key).filter(|v| v.is_object()) {
-            apply_oauth_slot(&mut cfg, base, key, obj, &oauth_secrets);
+            apply_oauth_slot(&mut cfg, base, key, obj, &oauth_secrets, sealed);
         }
     }
-    (cfg, idx)
+    Ok((cfg, idx))
+}
+
+/// [`try_apply_instance_to_config_with_secrets`] for callers that cannot report an error: an instance whose credentials
+/// cannot be read gets a copy of `base` with that uploader's accounts cleared, so the upload is refused as
+/// unconfigured instead of using another account.
+pub fn apply_instance_to_config_with_secrets(
+    base: &UploadersConfig,
+    instance: &DestinationInstance,
+    store: Option<&dyn SecretStore>,
+) -> (UploadersConfig, Option<usize>) {
+    match try_apply_instance_to_config_with_secrets(base, instance, store) {
+        Ok(applied) => applied,
+        Err(e) => {
+            log::warn!("{e}");
+            let mut cfg = base.clone();
+            for key in oauth_keys_for(&instance.uploader) {
+                if let Some(slot) = oauth2_slot(&mut cfg, key) {
+                    *slot = None;
+                }
+                if let Some(slot) = oauth1_slot(&mut cfg, key) {
+                    *slot = None;
+                }
+            }
+            (cfg, None)
+        }
+    }
 }
 
 /// Moves an instance's credentials out of its settings into `store` and points `secret_ref` at them (R008 §3.9).
 /// `extra` are credentials that never serialize with the settings (OAuth accounts). Credentials already stored for the
-/// instance are kept unless a new non-empty value replaces them.
+/// instance are kept unless a new non-empty value replaces them. The settings keep an empty value at each credential's
+/// place, so the instance can never be filled in from another account.
 pub fn seal_instance(
     store: &dyn SecretStore,
     instance: &mut DestinationInstance,
@@ -371,7 +440,7 @@ pub fn seal_instance(
     Ok(())
 }
 
-/// Whether any credential is still inline in `settings` (used to pin R008 §3.9 in tests and on save).
+/// Whether any credential is still inline (non-empty) in `settings`: used on load and save and to pin R008 §3.9 in tests.
 pub fn has_inline_secrets(settings: &Value) -> bool {
     let mut copy = settings.clone();
     !extract_instance_secrets(&mut copy).is_empty()
