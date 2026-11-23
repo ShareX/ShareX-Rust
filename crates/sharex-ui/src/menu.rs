@@ -99,8 +99,10 @@ impl RenderOnce for Menu {
         let gesture_fg = if p.is_dark() { Rgba8::argb(0x99FFFFFF) } else { Rgba8::argb(0x99000000) };
         let mut panel = div()
             .id(self.id)
-            // The menu takes the pointer: what is under it (the editor canvas) is not hovered and gets no presses.
-            .occlude()
+            // The menu takes the pointer: what is under it (the editor canvas) is not hovered and gets no presses. Only the
+            // top panel does it: a submenu's wrapper occludes already, and an occluding panel inside it would hide the
+            // wrapper from hover, so `inside` stayed false and a press on a submenu item closed the menu before it clicked.
+            .when(!self.nested, |d| d.occlude())
             .font_family(theme.font_family)
             .text_size(px(14.0))
             .line_height(px(18.0))
