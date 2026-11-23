@@ -4,7 +4,7 @@
 use crate::menus::{self, NavAction};
 use crate::state::AppState;
 use gpui::{
-    div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, Entity, FontWeight, Global,
+    div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, Entity, ExternalPaths, FontWeight, Global,
     ImageSource, InteractiveElement, IntoElement, ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement,
     Styled, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowHandle, WindowOptions,
 };
@@ -535,6 +535,69 @@ impl MainWindow {
         }
         div().id("thumbnails").size_full().overflow_y_scroll().child(grid)
     }
+
+    /// `Border.DropOverlay`: covers the navigation panel and the tasks while files are dragged over the window. It is
+    /// always laid out but hidden, and only drawn while GPUI has an `ExternalPaths` drag over the window, so it goes
+    /// away by itself when the drag leaves or drops. It takes no clicks (`IsHitTestVisible="False"`).
+    fn drop_overlay(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Theme::get(cx).palette.clone();
+        div()
+            .id("drop-overlay")
+            .absolute()
+            .inset_0()
+            .invisible()
+            .group_drag_over::<ExternalPaths>(DROP_GROUP, |s| s.visible())
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.visible())
+            .bg(hsla(p.overlay_modal))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(440.0))
+                    .p(px(32.0))
+                    .bg(hsla(p.background_panel))
+                    .border_2()
+                    .border_color(hsla(p.accent_border))
+                    .rounded(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(icon(i::UPLOAD, 48.0, p.accent_icon))
+                    // TextBlocks are SemiBold by default in the ShareX theme; the description sets Normal.
+                    .child(
+                        div()
+                            .text_size(px(22.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hsla(p.text))
+                            .text_center()
+                            .child(tr(m::MainWindow_ReleaseToUploadFiles)),
+                    )
+                    // The reference lays this line out 2px taller than the theme's line height; matched by measurement.
+                    .child(
+                        div()
+                            .line_height(px(19.0))
+                            .text_color(hsla(p.text_secondary))
+                            .text_center()
+                            .child(tr(m::MainWindow_FilesDroppedUploadDescription)),
+                    ),
+            )
+    }
+}
+
+/// The group the whole main window belongs to, so the drop overlay shows over the title bar too (`DragDrop.AllowDrop`
+/// is on the window).
+const DROP_GROUP: &str = "main-window-drop";
+
+/// `UploadManager.DragDropUpload` for files and folders dropped on the main window, with the default task settings.
+fn upload_dropped(paths: &ExternalPaths, cx: &mut App) {
+    let files = paths.paths().to_vec();
+    if files.is_empty() {
+        return;
+    }
+    let task = AppState::get(cx).default_task_settings();
+    crate::upload_jobs::upload_files(files, task, cx);
 }
 
 impl Render for MainWindow {
@@ -564,7 +627,18 @@ impl Render for MainWindow {
             .border_color(hsla(p.border))
             .child(div().h(px(1.0)).flex_none().bg(hsla(p.border)))
             .child(title_bar)
-            .child(div().flex_1().flex().min_h_0().child(navigation).child(div().flex_1().min_w_0().relative().child(content)))
+            .group(DROP_GROUP)
+            .on_drop(|paths: &ExternalPaths, _, cx| upload_dropped(paths, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .min_h_0()
+                    .relative()
+                    .child(navigation)
+                    .child(div().flex_1().min_w_0().relative().child(content))
+                    .child(Self::drop_overlay(cx)),
+            )
             .when(self.flyout.is_some(), |d| {
                 d.child(dismiss_layer(move |_, cx| {
                     entity.update(cx, |v, cx| {
