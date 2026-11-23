@@ -307,7 +307,8 @@ impl Ruler {
 
     /// `ColorTolerance`: the percentage as a channel difference sum.
     pub fn color_tolerance(&self) -> i32 {
-        (self.tolerance_percentage as f64 * MAXIMUM_COLOR_TOLERANCE as f64 / 100.0).round() as i32
+        // `Math.Round` rounds halves to even: 30% is 76, not 77.
+        (self.tolerance_percentage as f64 * MAXIMUM_COLOR_TOLERANCE as f64 / 100.0).round_ties_even() as i32
     }
 
     fn line_at(&self, p: Point, axis: Axis) -> Option<Measurement> {
@@ -713,6 +714,10 @@ mod tests {
             r.wheel(Point::new(0, 20), 1);
         }
         assert_eq!((r.tolerance_percentage(), r.color_tolerance()), (3, 8));
+        for _ in 0..27 {
+            r.wheel(Point::new(0, 20), 1);
+        }
+        assert_eq!((r.tolerance_percentage(), r.color_tolerance()), (30, 76), "76.5 rounds to even");
         for _ in 0..200 {
             r.wheel(Point::new(0, 20), 5);
         }

@@ -77,6 +77,12 @@ fn contrast_ratio(a: Rgba8, b: Rgba8) -> f64 {
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
+/// Captured pixels per window point on a monitor. This is the monitor's scale, except on macOS, where every monitor
+/// is captured at the highest scale of all of them.
+fn pixels_per_point(m: &MonitorInfo) -> f32 {
+    if m.logical.2 > 0.0 { m.bounds.width as f32 / m.logical.2 } else { m.scale_factor }
+}
+
 /// A label's text, shaped, and its capsule size in device independent pixels (`MeasureLabel`).
 struct Label {
     line: gpui::ShapedLine,
@@ -112,7 +118,7 @@ struct Geometry {
 
 impl Geometry {
     fn new(screen: Rect, monitors: &[MonitorInfo]) -> Self {
-        Self { screen: RectF::from(screen), monitors: monitors.iter().map(|m| (m.bounds, m.scale_factor as f64)).collect() }
+        Self { screen: RectF::from(screen), monitors: monitors.iter().map(|m| (m.bounds, pixels_per_point(m) as f64)).collect() }
     }
 
     /// The scale of the monitor a desktop point is on, for the sizes of what is drawn around it.
@@ -140,7 +146,7 @@ impl RulerOverlay {
     fn to_screen(&self, window: &Window, p: gpui::Point<Pixels>) -> Option<Point> {
         let (monitor, _) = self.slots.get(&window.window_handle().window_id())?;
         let m = self.monitors[*monitor].bounds;
-        let s = window.scale_factor();
+        let s = pixels_per_point(&self.monitors[*monitor]);
         Some(Point::new(m.x + (f32::from(p.x) * s + 0.001).floor() as i32, m.y + (f32::from(p.y) * s + 0.001).floor() as i32))
     }
 
@@ -197,6 +203,10 @@ impl RulerOverlay {
     }
 
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A press the system took away (`OnPointerCaptureLost`) ends without a release.
+        if e.pressed_button != Some(MouseButton::Left) {
+            self.ruler.cancel_press();
+        }
         if let Some(p) = self.to_screen(window, e.position) {
             if self.ruler.pointer_moved(p) || self.status.is_some() {
                 cx.notify();
@@ -406,7 +416,7 @@ impl Render for RulerOverlay {
             drag: self.ruler.drag_selection(),
             status: self.status.clone().zip(self.ruler.pointer()),
             monitor: self.monitors[*monitor].bounds,
-            scale: window.scale_factor(),
+            scale: pixels_per_point(&self.monitors[*monitor]),
             colors: Colors::new(Theme::get(cx).palette.accent_start),
             geometry: self.geometry.clone(),
         });
@@ -533,5 +543,19 @@ mod tests {
         // A dark accent: white halo and white text.
         let c = Colors::new(Rgba8 { r: 0x20, g: 0x10, b: 0x40, a: 255 });
         assert_eq!((c.shadow, c.text), (Rgba8 { a: 125, ..Rgba8::WHITE }, white));
+    }
+
+    #[test]
+    fn pixels_per_point_follows_the_capture() {
+        let monitor = |width: u32, logical_width: f32, scale_factor: f32| MonitorInfo {
+            name: String::new(),
+            primary: false,
+            bounds: sharex_capture::PixelRect { x: 0, y: 0, width, height: 100 },
+            scale_factor,
+            logical: (0.0, 0.0, logical_width, 100.0),
+        };
+        assert_eq!(pixels_per_point(&monitor(3000, 2000.0, 1.5)), 1.5);
+        // macOS captures a 1x display next to a Retina one at 2x.
+        assert_eq!(pixels_per_point(&monitor(3840, 1920.0, 1.0)), 2.0);
     }
 }
