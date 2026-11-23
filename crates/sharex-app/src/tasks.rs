@@ -239,7 +239,16 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
                             crate::main_window::refresh(cx);
                         });
                     }
-                    Err(e) => log::error!("saving failed: {e:#}"),
+                    Err(e) => {
+                        log::error!("saving failed: {e:#}");
+                        cx.update(|cx| {
+                            if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == id) {
+                                t.error = Some(format!("{e:#}"));
+                                t.status = TaskStatus::Failed;
+                            }
+                            crate::main_window::refresh(cx);
+                        });
+                    }
                 }
             }
             if let Some(task) = notify {

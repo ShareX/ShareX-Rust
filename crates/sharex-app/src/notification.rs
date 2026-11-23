@@ -352,22 +352,26 @@ pub fn init(cx: &mut App) {
 }
 
 /// `NotificationWindow.Show`: shows a notification, replacing the one on screen.
-pub fn show(config: NotificationConfig, cx: &mut App) {
-    if !config.is_valid() {
+pub fn show(mut config: NotificationConfig, cx: &mut App) {
+    // Nothing to show: no time, or no text and no image (in memory or from an image file).
+    let image_file = config.file_path.as_deref().is_some_and(sharex_core::files::is_image_file);
+    if !config.is_valid() || (config.image.is_none() && !image_file && config.text.trim().is_empty()) {
         return;
     }
     let global = cx.default_global::<NotificationGlobal>();
     global.generation += 1;
     let generation = global.generation;
     if uses_system_notifications() {
-        // The desktop shows no preview, so the image is not loaded.
-        if config.image.is_some() || !config.text.trim().is_empty() {
-            show_system(config, generation, cx);
+        // The desktop shows no preview, so the image is not loaded, nor kept when the actions use the file.
+        if config.has_file() {
+            config.image = None;
         }
+        show_system(config, generation, cx);
         return;
     }
-    // The preview is loaded and scaled off the UI thread; a newer notification shown meanwhile wins.
-    let place = placement(&config, cx);
+    // The preview is loaded and scaled off the UI thread; a newer notification shown meanwhile wins. The scale for the
+    // preview's resolution is the target monitor's now; the window's place is decided when it opens.
+    let scale = placement(&config, cx).scale;
     let work = cx.background_executor().spawn(async move {
         let mut config = config;
         // A file's preview comes from the file when there is no image in memory.
@@ -378,9 +382,13 @@ pub fn show(config: NotificationConfig, cx: &mut App) {
         }
         let preview = config.image.as_ref().map(|image| {
             let (w, h) = preview_size((image.width(), image.height()), config.size);
-            let (pw, ph) = (((w * place.scale).round() as u32).max(1), ((h * place.scale).round() as u32).max(1));
-            let resized = if (pw, ph) == image.dimensions() { (**image).clone() } else { image::imageops::resize(&**image, pw, ph, image::imageops::FilterType::Triangle) };
-            sharex_editor::surface::render_image(&resized, 0, 0, pw, ph)
+            let (pw, ph) = (((w * scale).round() as u32).max(1), ((h * scale).round() as u32).max(1));
+            if (pw, ph) == image.dimensions() {
+                sharex_editor::surface::render_image(image, 0, 0, pw, ph)
+            } else {
+                let resized = image::imageops::resize(&**image, pw, ph, image::imageops::FilterType::Triangle);
+                sharex_editor::surface::render_image(&resized, 0, 0, pw, ph)
+            }
         });
         (config, preview)
     });
@@ -393,6 +401,7 @@ pub fn show(config: NotificationConfig, cx: &mut App) {
             if config.image.is_none() && config.text.trim().is_empty() {
                 return;
             }
+            let place = placement(&config, cx);
             show_window(config, preview, place, cx);
         });
     })
@@ -457,7 +466,9 @@ pub fn show_task_error(general: &TaskSettingsGeneral, error: &str, cx: &mut App)
 /// `CloseActiveWindowAsync`: closes the notification on screen, before a capture (`ToastWindowAutoHide`).
 pub fn close_active(cx: &mut App) {
     let global = cx.default_global::<NotificationGlobal>();
-    // A notification still preparing its preview is not shown either.
+    // A notification still preparing its preview is not shown either, so it cannot appear in the capture. ShareX
+    // would still show one posted just before (it has no preparing step); keeping it out of the screenshot is the
+    // point of the setting.
     global.generation += 1;
     let handle = global.window.take();
     if let Some(handle) = handle {
@@ -851,7 +862,7 @@ impl NotificationWindow {
                         div()
                             .relative()
                             .size(px(icon_size))
-                            .child(div().absolute().inset_0().child(icon(key, icon_size, Rgba8::argb(0xF2FFFFFF))))
+                            .child(div().absolute().inset_0().group_hover("notification-action", |s| s.invisible()).child(icon(key, icon_size, Rgba8::argb(0xF2FFFFFF))))
                             .child(div().absolute().inset_0().invisible().group_hover("notification-action", |s| s.visible()).child(icon(key, icon_size, accent_fg))),
                     )
                     .into_any_element()
@@ -880,9 +891,6 @@ impl NotificationWindow {
         let has_buttons = !c.visible_buttons().is_empty();
         let bottom = if has_buttons { c.button_size() + 20.0 } else { TEXT_MARGIN_TOP };
         let row = div()
-            // `TextContent.MaxHeight`.
-            .max_h(px((c.size.1 as f32).max(96.0)))
-            .overflow_hidden()
             .flex()
             .flex_row()
             .items_center()
@@ -927,7 +935,9 @@ impl NotificationWindow {
                         )
                     }),
             );
-        div().pt(px(TEXT_MARGIN_TOP)).pb(px(bottom)).px(px(TEXT_MARGIN_X)).child(row).into_any_element()
+        // `TextContent.MaxHeight`: what does not fit is cut off at the bottom.
+        let clip = div().max_h(px((c.size.1 as f32).max(96.0))).overflow_hidden().child(row);
+        div().pt(px(TEXT_MARGIN_TOP)).pb(px(bottom)).px(px(TEXT_MARGIN_X)).child(clip).into_any_element()
     }
 
     fn image_caption(&self) -> Option<AnyElement> {

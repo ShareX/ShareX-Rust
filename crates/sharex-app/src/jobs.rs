@@ -100,9 +100,7 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
             state.config.default_task_settings.capture_settings.get_or_insert_with(Default::default).screenshot_delay = 0.0;
         }
     }
-    if task.general().toast_window_auto_hide {
-        crate::notification::close_active(cx);
-    }
+    let auto_hide_notification = task.general().toast_window_auto_hide;
     let hide = crate::main_window::hide_for_capture(cx);
     if hide {
         // Let the window disappear from the screen before capturing (`CaptureBase` waits 250 ms).
@@ -113,6 +111,10 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
             cx.background_executor().timer(Duration::from_secs_f64(delay)).await;
         }
         let _ = cx.update(|cx| {
+            // `CaptureInternalAsync` closes the notification after the delay, so one shown meanwhile is not captured.
+            if auto_hide_notification {
+                crate::notification::close_active(cx);
+            }
             run_capture(kind, task, cx);
             if hide {
                 crate::main_window::restore_after_capture(cx);

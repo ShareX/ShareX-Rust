@@ -119,9 +119,11 @@ pub fn make_notification_window(window: &mut Window, rect: (i32, i32, i32, i32))
                 SetWindowLongPtrW(h, GWL_EXSTYLE, (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize);
                 // GPUI answers WM_MOUSEACTIVATE with MA_ACTIVATE, which activates a window even with
                 // WS_EX_NOACTIVATE; a click on the notification must leave the focus where it is.
-                let previous = SetWindowLongPtrW(h, GWLP_WNDPROC, no_activate_proc as *const () as isize);
-                if previous != 0 && previous != no_activate_proc as *const () as isize {
+                let ours = no_activate_proc as *const () as isize;
+                let previous = GetWindowLongPtrW(h, GWLP_WNDPROC);
+                if previous != 0 && previous != ours {
                     GPUI_WNDPROC.store(previous, std::sync::atomic::Ordering::Relaxed);
+                    SetWindowLongPtrW(h, GWLP_WNDPROC, ours);
                 }
             }
         }
