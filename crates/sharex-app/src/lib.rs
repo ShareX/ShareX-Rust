@@ -3,6 +3,7 @@
 
 pub mod app_settings;
 pub mod custom_uploader_settings;
+pub mod debug_log_window;
 pub mod destination_settings;
 pub mod drag_drop_upload;
 pub mod history;
@@ -484,6 +485,12 @@ fn use_command_line_args(options: &StartOptions, cx: &mut App) {
 /// window.
 pub fn run(options: StartOptions, cx: &mut App) {
     let paths = AppPaths::detect(&options.args);
+    if let Some(file) = paths.log_file() {
+        let result = sharex_core::debug_log::get().set_file(&file);
+        if let Err(e) = result {
+            log::warn!("cannot write the log file {}: {e}", file.display());
+        }
+    }
     log::info!("personal folder: {}{}", paths.personal_folder.display(), if paths.sandbox { " (sandbox)" } else { "" });
     let state = AppState::load(paths);
     state.paths.create_folders(&state.screenshots_folder());

@@ -45,7 +45,7 @@ fn main() {
     if let Some(code) = cli_routes::try_run(&raw_args) {
         std::process::exit(code);
     }
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    init_logger();
     let command = parse_args();
 
     gpui::application().run(move |cx| {
@@ -74,6 +74,31 @@ fn main() {
             Command::App(options) => sharex_app::run(options, cx),
         }
     });
+}
+
+/// Logs to the console (`RUST_LOG`, information and up by default) and to the debug log (`DebugHelper`), which the
+/// Debug log window shows and the app writes to its log file.
+fn init_logger() {
+    struct Logger(env_logger::Logger);
+    impl log::Log for Logger {
+        fn enabled(&self, metadata: &log::Metadata) -> bool {
+            self.0.enabled(metadata)
+        }
+        fn log(&self, record: &log::Record) {
+            if self.0.matches(record) {
+                self.0.log(record);
+                sharex_core::debug_log::write_line(&sharex_core::debug_log::record_message(record));
+            }
+        }
+        fn flush(&self) {
+            self.0.flush();
+        }
+    }
+    let console = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).build();
+    log::set_max_level(console.filter());
+    if let Err(e) = log::set_boxed_logger(Box::new(Logger(console))) {
+        eprintln!("cannot start logging: {e}");
+    }
 }
 
 /// `sharex --diagnose` prints the session profile and the backend plan; `--export-profile` prints a profile file (the recorded
