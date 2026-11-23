@@ -315,7 +315,7 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 | TL-29 | Network monitor | Not started | Not started | Not started | S |  | [#114](https://github.com/ShareX/ShareX-Rust/issues/114) | Tools/NetworkMonitor |  |
 | TL-30 | Remote storage browser | Not started | Not started | Not started | M | UP-09 and others | [#115](https://github.com/ShareX/ShareX-Rust/issues/115) | Tools/RemoteStorageBrowser |  |
 | TL-31 | Animated GIF maker | Not started | Not started | Not started | M | FFmpeg | [#116](https://github.com/ShareX/ShareX-Rust/issues/116) | Tools/AnimatedGifMaker |  |
-| TL-32 | Animated GIF trimmer | Not started | Not started | Not started | M | FFmpeg | [#117](https://github.com/ShareX/ShareX-Rust/issues/117) | Tools/AnimatedGifTrimmer |  |
+| TL-32 | Animated GIF trimmer | Not started | Not started | Not started | M |  | [#117](https://github.com/ShareX/ShareX-Rust/issues/117) | Tools/AnimatedGifTrimmer | Logic done in `sharex-tools::animated_gif_trimmer` (block parser, lossless cut, re-encode with crop and scale, frame composition, selection state); the window is next. Needs no FFmpeg: legacy reads and writes GIF itself |
 | TL-33 | Video converter | Not started | Not started | Not started | L | FFmpeg | [#118](https://github.com/ShareX/ShareX-Rust/issues/118) | Tools/VideoConverter |  |
 | TL-34 | Video player | Not started | Not started | Not started | L | FFmpeg | [#119](https://github.com/ShareX/ShareX-Rust/issues/119) | Tools/VideoPlayer |  |
 | TL-35 | Video thumbnailer and video trimmer | Not started | Not started | Not started | M | FFmpeg | [#120](https://github.com/ShareX/ShareX-Rust/issues/120) | Tools/VideoThumbnailer, VideoTrimmer |  |
