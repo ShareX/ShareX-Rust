@@ -73,7 +73,7 @@ pub fn navigation(cx: &App) -> Vec<NavSection> {
     v.push(command(tr(m::MainMenuBuilder_Donate), i::HEART, |_| open_url("https://getsharex.com/donate")));
     v.push(command(tr(m::MainMenuBuilder_FollowShareX), i::FOLLOW, |_| open_url("https://x.com/ShareX")));
     v.push(command(tr(m::MainMenuBuilder_Discord), i::DISCORD, |_| open_url("https://discord.gg/ShareX")));
-    v.push(command(tr(m::MainMenuBuilder_About), i::INFO, |cx: &mut App| crate::about_window::show(cx)));
+    v.push(command(tr(m::MainMenuBuilder_About), i::INFO, crate::about_window::show));
     v
 }
 

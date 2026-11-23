@@ -83,6 +83,7 @@ pub fn show(cx: &mut App) {
     {
         return;
     }
+    cx.global_mut::<OpenAboutWindow>().0 = None;
 
     let bounds = Bounds::centered(None, size(px(920.0), px(540.0)), cx);
     let title = SharedString::from(tr(m::AboutWindow_Title));
@@ -103,7 +104,7 @@ pub fn show(cx: &mut App) {
         });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        cx.new(|_| AboutWindow { product_name, sections: sections(), logo: logo(LOGO_SIZE), focus })
+        cx.new(|_| AboutWindow { product_name, logo: None, focus })
     });
     match opened {
         Ok(handle) => cx.global_mut::<OpenAboutWindow>().0 = Some(handle),
@@ -114,7 +115,7 @@ pub fn show(cx: &mut App) {
 /// `LogoImage`: 160x160.
 const LOGO_SIZE: u32 = 160;
 
-/// `ShareXResources.Logo` (`ShareX.HelpersLib/Resources/ShareX_Logo.png`, 256x256) scaled to `size` pixels.
+/// `ShareXResources.Logo` (`ShareX.HelpersLib/Resources/ShareX_Logo.png`, 256x256) scaled to `size` device pixels.
 fn logo(size: u32) -> Option<Arc<RenderImage>> {
     static PNG: &[u8] = include_bytes!("../../../legacy/ShareX.HelpersLib/Resources/ShareX_Logo.png");
     let image = image::load_from_memory_with_format(PNG, image::ImageFormat::Png).ok()?.into_rgba8();
@@ -124,14 +125,24 @@ fn logo(size: u32) -> Option<Arc<RenderImage>> {
 
 pub struct AboutWindow {
     product_name: String,
-    sections: Vec<AboutSection>,
-    logo: Option<Arc<RenderImage>>,
+    /// The logo and its size in device pixels, decoded again when the window's scale changes.
+    logo: Option<(u32, Arc<RenderImage>)>,
     focus: FocusHandle,
 }
 
 impl AboutWindow {
+    /// The logo at 160px for the window's scale; Avalonia scales the 256px source straight to the screen, so it is
+    /// sharp at any scaling and never enlarged past the source.
+    fn logo(&mut self, window: &Window) -> Option<Arc<RenderImage>> {
+        let size = ((LOGO_SIZE as f32 * window.scale_factor()).round() as u32).min(256);
+        if self.logo.as_ref().is_none_or(|(s, _)| *s != size) {
+            self.logo = logo(size).map(|image| (size, image));
+        }
+        self.logo.as_ref().map(|(_, image)| image.clone())
+    }
+
     /// The left column (`AboutPanel`): 300px wide, 24px padding.
-    fn side_panel(&self, theme: &Theme) -> impl IntoElement + use<> {
+    fn side_panel(&self, theme: &Theme, logo: Option<Arc<RenderImage>>) -> impl IntoElement + use<> {
         let p = &theme.palette;
         div()
             .w(px(300.0))
@@ -150,7 +161,7 @@ impl AboutWindow {
                     .flex_none()
                     .w(px(240.0))
                     .h(px(330.0))
-                    .children(self.logo.clone().map(|logo| {
+                    .children(logo.map(|logo| {
                         div()
                             .absolute()
                             .top(px(50.0))
@@ -198,14 +209,15 @@ impl AboutWindow {
         let p = &theme.palette;
         // `HyperlinkButton` foreground: `ShareX.Brush.Link`.
         let link_color = hsla(p.link);
-        let sections = self.sections.iter().enumerate().map(|(si, section)| {
+        // Built on each render so a language change applies at once.
+        let sections = self::sections().into_iter().enumerate().map(|(si, section)| {
             div()
                 .flex()
                 .flex_col()
                 .mr(px(8.0))
                 .mb(px(14.0))
                 .child(div().mt(px(8.0)).mb(px(4.0)).text_size(px(17.0)).child(section.title))
-                .children(section.items.iter().enumerate().map(|(ii, item)| {
+                .children(section.items.into_iter().enumerate().map(|(ii, item)| {
                     let url = item.url;
                     div()
                         .flex()
@@ -215,6 +227,10 @@ impl AboutWindow {
                         .child(
                             div()
                                 .id(("about-link", si * 100 + ii))
+                                // `ColumnDefinitions="180,*"`: in a narrow window the URL is cut off on the right.
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
                                 .font_family(theme.content_font_family)
                                 .line_height(gpui::relative(theme.content_line_height))
                                 .text_size(px(LINK_FONT_SIZE))
@@ -235,8 +251,18 @@ impl AboutWindow {
             div()
                 .id("about-sections")
                 .size_full()
+                .overflow_x_hidden()
                 .overflow_y_scroll()
-                .child(div().min_h_full().flex().flex_col().justify_center().items_center().child(div().flex().flex_col().children(sections))),
+                // Centred while the sections fit; when the window is narrower they keep to the left edge and no wider
+                // than the view (horizontal scrolling is disabled), as the `ScrollViewer` does.
+                .child(
+                    div()
+                        .min_h_full()
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .child(div().mx_auto().max_w_full().flex().flex_col().children(sections)),
+                ),
         )
     }
 }
@@ -245,7 +271,8 @@ impl AboutWindow {
 const LINK_FONT_SIZE: f32 = 14.0;
 
 impl Render for AboutWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let logo = self.logo(window);
         let theme = Theme::get(cx).clone();
         let p = &theme.palette;
         div()
@@ -261,11 +288,12 @@ impl Render for AboutWindow {
             .bg(hsla(p.background_main))
             .on_key_down(cx.listener(|_, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" {
+                    cx.stop_propagation();
                     cx.global_mut::<OpenAboutWindow>().0 = None;
                     window.remove_window();
                 }
             }))
-            .child(self.side_panel(&theme))
+            .child(self.side_panel(&theme, logo))
             .child(self.sections_view(&theme))
     }
 }
@@ -291,6 +319,7 @@ mod tests {
 
     #[test]
     fn logo_is_decoded_at_the_requested_size() {
-        assert!(logo(LOGO_SIZE).is_some());
+        let image = logo(240).unwrap();
+        assert_eq!(image.size(0), gpui::size(gpui::DevicePixels(240), gpui::DevicePixels(240)));
     }
 }
