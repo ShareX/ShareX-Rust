@@ -9,6 +9,7 @@ pub mod view;
 mod overlays;
 pub mod cursors;
 pub mod font_picker;
+pub mod canvas_size;
 pub mod emoji;
 pub mod emoji_picker;
 
