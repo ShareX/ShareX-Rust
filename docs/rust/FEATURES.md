@@ -73,7 +73,7 @@ compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 | Annotation shadows (`DropShadowEffect`) | Done | Not checked | Not checked | Blur sigma from Skia's radius conversion |
 | Print, pin to screen, upload from editor | Not started | Not started | Not started |  |
 | Save formats (PNG, JPEG, BMP, GIF, WebP, TIFF, ICO) | Done | Not checked | Not checked | JPEG/BMP flattened onto white |
-| Easter eggs (shader overlay) | Not started | Not started | Not started |  |
+| Easter eggs (shader overlay) | Not planned | Not planned | Not planned | Dropped by Jaex (23 Nov 2026) |
 
 ## Region Capture (`ShareX.ScreenCaptureLib/Presentation/RegionCapture`)
 
