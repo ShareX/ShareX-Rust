@@ -53,6 +53,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::OpenHistory => crate::history::open_history(cx),
         HotkeyType::Ruler => crate::ruler::open(cx),
         HotkeyType::ImageResizer => crate::image_resizer_window::show(Vec::new(), cx),
+        HotkeyType::NetworkMonitor => crate::network_monitor_window::show(cx),
         HotkeyType::FileUpload => match file_path {
             Some(path) => crate::upload_jobs::upload_file(path, task, cx),
             None => crate::upload_jobs::upload_file_dialog(task, cx),
