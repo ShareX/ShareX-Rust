@@ -296,6 +296,14 @@ impl Editor {
         !matches!(self.interaction, Interaction::Idle)
     }
 
+    /// The annotation being drawn, moved or resized right now.
+    pub fn interacting_id(&self) -> Option<Uuid> {
+        match self.interaction {
+            Interaction::Drawing { id, .. } | Interaction::Moving { id, .. } | Interaction::Handle { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
     /// The annotation being drawn right now.
     pub fn drawing_id(&self) -> Option<Uuid> {
         match self.interaction {

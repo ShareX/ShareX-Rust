@@ -26,7 +26,8 @@ use selection::{CaptureRegion, MagnifierChange, PointD, RectD, RegionShape, Resi
 use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Modifiers, PressResult, Rgba8, ToolbarItemOptions};
 use sharex_capture::{MonitorInfo, PixelRect, Screenshot, WindowInfo};
 use sharex_editor::annotation_canvas::{self, DoubleClick, HoverOutline};
-use sharex_editor::surface::{self, ImageTile, Layer};
+use sharex_editor::annotation_layers::{AnnotationLayers, EffectTextures, LayerTarget};
+use sharex_editor::surface::{self, ImageTile};
 use sharex_editor::toolbar::{self, Popup, ToolbarHost, ToolbarMetrics};
 use sharex_editor::toolbar_items::{HostItem, ItemKind, ToolbarLayout};
 use sharex_editor::tools::ToolbarItem;
@@ -226,7 +227,7 @@ enum Interaction {
 struct Slot {
     monitor: usize,
     handle: AnyWindowHandle,
-    layer: Option<Layer>,
+    layers: AnnotationLayers,
     layer_dirty: bool,
     /// The dim over ellipse and freehand regions: its key, image and bounds in image pixels.
     dim: Option<(u64, Arc<RenderImage>, RectD)>,
@@ -243,6 +244,8 @@ pub struct RegionCapture {
     pub editor: Editor,
     options: RegionOptions,
     renderer: Renderer,
+    /// Whole-image effect textures for dragging effects, shared by all windows.
+    effect_textures: EffectTextures,
     tiles: Vec<ImageTile>,
     region_tool: bool,
     region_shape: RegionShape,
@@ -1214,29 +1217,27 @@ impl RegionCapture {
     fn ensure_layer(&mut self, window: &Window) {
         let id = window.window_handle().window_id();
         let Some(slot) = self.slots.get(&id) else { return };
-        if !slot.layer_dirty && slot.layer.is_some() {
+        if !slot.layer_dirty {
             return;
         }
         let monitor = self.monitor_rect(slot.monitor);
-        let mut new_layer = None;
-        if !self.editor.document.annotations.is_empty() {
-            // The layer covers this monitor at one device pixel per image pixel, trimmed to what was drawn, as in the
-            // Image Editor.
+        let slot = self.slots.get_mut(&id).unwrap();
+        slot.layer_dirty = false;
+        if self.editor.document.annotations.is_empty() {
+            slot.layers.clear(&mut slot.stale);
+        } else {
+            // The layers cover this monitor at one device pixel per image pixel, as in the Image Editor.
             let view = View::new(1.0, monitor.x as f32, monitor.y as f32);
-            if let Some((image, r)) = annotation_canvas::render_layer(&mut self.renderer, &self.editor, monitor.width, monitor.height, view) {
-                let s = window.scale_factor();
-                new_layer = Some(Layer {
-                    image,
-                    bounds: Bounds::new(point(px(r.x as f32 / s), px(r.y as f32 / s)), size(px(r.width as f32 / s), px(r.height as f32 / s))),
-                });
+            let target = LayerTarget { width: monitor.width, height: monitor.height, view, origin: point(px(0.0), px(0.0)), scale: window.scale_factor() };
+            slot.layers.update(&mut self.renderer, &self.editor, &mut self.effect_textures, &target, &mut slot.stale);
+        }
+        // Every window may have painted a texture that is no longer used.
+        let evicted = self.effect_textures.take_evicted();
+        if !evicted.is_empty() {
+            for slot in self.slots.values_mut() {
+                slot.stale.extend(evicted.iter().cloned());
             }
         }
-        let slot = self.slots.get_mut(&id).unwrap();
-        if let Some(old) = slot.layer.take() {
-            slot.stale.push(old.image);
-        }
-        slot.layer = new_layer;
-        slot.layer_dirty = false;
     }
 
     /// Whether the region chrome is shown: always with the region tool, and with an annotation tool only when a
@@ -1367,7 +1368,8 @@ impl RegionCapture {
             hover,
             tool_region,
             tiles,
-            layer: slot.layer.clone(),
+            layers: slot.layers.frame(),
+            map,
             monitor_size: size(px(monitor.width as f32 / s), px(monitor.height as f32 / s)),
             scale: s,
             accent: palette.accent_start,
@@ -1902,6 +1904,7 @@ fn start_with(
             editor,
             options,
             renderer: Renderer::new(),
+            effect_textures: EffectTextures::default(),
             tiles,
             region_tool: true,
             region_shape: RegionShape::Rectangle,
@@ -1992,7 +1995,7 @@ fn start_with(
         })?;
         let any: AnyWindowHandle = handle.into();
         state.update(cx, |s, _| {
-            s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layer: None, layer_dirty: true, dim: None, stale: Vec::new(), toolbar_bounds: Default::default() });
+            s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layers: AnnotationLayers::default(), layer_dirty: true, dim: None, stale: Vec::new(), toolbar_bounds: Default::default() });
         });
     }
     Ok(())

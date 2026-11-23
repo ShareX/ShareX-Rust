@@ -4,7 +4,7 @@
 
 use crate::selection::{CaptureRegion, RectD, RegionShape};
 use gpui::{fill, point, px, size, Bounds, Corners, CursorStyle, Hitbox, PathBuilder, Pixels, Point, RenderImage, Window};
-use sharex_editor::surface::Layer;
+
 use sharex_theme::Rgba8;
 use sharex_ui::hsla;
 use std::sync::Arc;
@@ -52,7 +52,9 @@ impl Mapping {
 /// What a window paints.
 pub struct Frame {
     pub tiles: Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
-    pub layer: Option<Layer>,
+    pub layers: sharex_editor::annotation_layers::LayersFrame,
+    /// Image pixels to this window's pixels.
+    pub map: Mapping,
     pub monitor_size: gpui::Size<Pixels>,
     pub scale: f32,
     pub accent: Rgba8,
@@ -84,9 +86,8 @@ impl Frame {
         for (b, image) in &self.tiles {
             let _ = window.paint_image(*b, *b, Corners::default(), image.clone(), 0, false);
         }
-        if let Some(layer) = &self.layer {
-            let _ = window.paint_image(layer.bounds, layer.bounds, Corners::default(), layer.image.clone(), 0, false);
-        }
+        let map = self.map;
+        self.layers.paint(window, |p| map.point((p.x as f64, p.y as f64)), &self.tiles);
 
         if let Some(o) = &self.overlay {
             let dim = hsla(o.dim_color);

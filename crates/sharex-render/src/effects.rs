@@ -13,19 +13,44 @@ pub fn gaussian_blur(src: &Pixmap, sigma: f32) -> Pixmap {
     }
     let boxes = box_sizes(sigma, 3);
     let (w, h) = (src.width() as usize, src.height() as usize);
-    let mut buf: Vec<[u32; 4]> = out.pixels().iter().map(|p| [p.red() as u32, p.green() as u32, p.blue() as u32, p.alpha() as u32]).collect();
+    let pixels = src.pixels();
+    let mut buf = vec![[0u32; 4]; w * h];
+    par_rows(&mut buf, w, h, |y0, rows| {
+        for (d, p) in rows.iter_mut().zip(&pixels[y0 * w..]) {
+            *d = [p.red() as u32, p.green() as u32, p.blue() as u32, p.alpha() as u32];
+        }
+    });
     let mut tmp = buf.clone();
     for r in boxes {
         let r = (r - 1) / 2;
         box_blur_h(&buf, &mut tmp, w, h, r);
         box_blur_v(&tmp, &mut buf, w, h, r);
     }
-    for (dst, p) in out.pixels_mut().iter_mut().zip(buf) {
-        let a = p[3].min(255) as u8;
-        *dst = PremultipliedColorU8::from_rgba(p[0].min(a as u32) as u8, p[1].min(a as u32) as u8, p[2].min(a as u32) as u8, a)
-            .unwrap_or(PremultipliedColorU8::TRANSPARENT);
-    }
+    par_rows(out.pixels_mut(), w, h, |y0, rows| {
+        for (dst, p) in rows.iter_mut().zip(&buf[y0 * w..]) {
+            let a = p[3].min(255) as u8;
+            *dst = PremultipliedColorU8::from_rgba(p[0].min(a as u32) as u8, p[1].min(a as u32) as u8, p[2].min(a as u32) as u8, a)
+                .unwrap_or(PremultipliedColorU8::TRANSPARENT);
+        }
+    });
     out
+}
+
+/// Runs `f(first_row, rows)` over bands of whole rows of a `w` x `h` buffer, on all cores for large buffers. The
+/// bands are disjoint, so each thread writes only its own rows.
+fn par_rows<T: Send>(data: &mut [T], w: usize, h: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(h.max(1));
+    if threads <= 1 || w * h < 256 * 1024 {
+        f(0, data);
+        return;
+    }
+    let band = h.div_ceil(threads);
+    std::thread::scope(|s| {
+        for (i, rows) in data.chunks_mut(band * w).enumerate() {
+            let f = &f;
+            s.spawn(move || f(i * band, rows));
+        }
+    });
 }
 
 /// How far, in pixels, [`gaussian_blur`] reaches: the sum of its box radii.
@@ -55,26 +80,28 @@ fn box_blur_h(src: &[[u32; 4]], dst: &mut [[u32; 4]], w: usize, h: usize, r: usi
         return;
     }
     let div = (2 * r + 1) as u32;
-    for y in 0..h {
-        let row = &src[y * w..(y + 1) * w];
-        let out = &mut dst[y * w..(y + 1) * w];
-        let mut acc = [0u32; 4];
-        let at = |i: isize| row[i.clamp(0, w as isize - 1) as usize];
-        for i in -(r as isize)..=(r as isize) {
-            let p = at(i);
-            for c in 0..4 {
-                acc[c] += p[c];
+    par_rows(dst, w, h, |y0, rows| {
+        for (k, out) in rows.chunks_exact_mut(w).enumerate() {
+            let y = y0 + k;
+            let row = &src[y * w..(y + 1) * w];
+            let mut acc = [0u32; 4];
+            let at = |i: isize| row[i.clamp(0, w as isize - 1) as usize];
+            for i in -(r as isize)..=(r as isize) {
+                let p = at(i);
+                for c in 0..4 {
+                    acc[c] += p[c];
+                }
+            }
+            for (x, o) in out.iter_mut().enumerate() {
+                *o = [(acc[0] + div / 2) / div, (acc[1] + div / 2) / div, (acc[2] + div / 2) / div, (acc[3] + div / 2) / div];
+                let add = at(x as isize + r as isize + 1);
+                let sub = at(x as isize - r as isize);
+                for c in 0..4 {
+                    acc[c] = acc[c] + add[c] - sub[c];
+                }
             }
         }
-        for x in 0..w {
-            out[x] = [(acc[0] + div / 2) / div, (acc[1] + div / 2) / div, (acc[2] + div / 2) / div, (acc[3] + div / 2) / div];
-            let add = at(x as isize + r as isize + 1);
-            let sub = at(x as isize - r as isize);
-            for c in 0..4 {
-                acc[c] = acc[c] + add[c] - sub[c];
-            }
-        }
-    }
+    });
 }
 
 fn box_blur_v(src: &[[u32; 4]], dst: &mut [[u32; 4]], w: usize, h: usize, r: usize) {
@@ -83,24 +110,30 @@ fn box_blur_v(src: &[[u32; 4]], dst: &mut [[u32; 4]], w: usize, h: usize, r: usi
         return;
     }
     let div = (2 * r + 1) as u32;
-    for x in 0..w {
-        let at = |i: isize| src[i.clamp(0, h as isize - 1) as usize * w + x];
-        let mut acc = [0u32; 4];
-        for i in -(r as isize)..=(r as isize) {
-            let p = at(i);
-            for c in 0..4 {
-                acc[c] += p[c];
+    // Each band of rows keeps one running sum per column and slides it down, reading whole rows.
+    par_rows(dst, w, h, |y0, rows| {
+        let row = |i: isize| &src[i.clamp(0, h as isize - 1) as usize * w..][..w];
+        let mut acc = vec![[0u32; 4]; w];
+        for i in y0 as isize - r as isize..=y0 as isize + r as isize {
+            for (a, p) in acc.iter_mut().zip(row(i)) {
+                for c in 0..4 {
+                    a[c] += p[c];
+                }
             }
         }
-        for y in 0..h {
-            dst[y * w + x] = [(acc[0] + div / 2) / div, (acc[1] + div / 2) / div, (acc[2] + div / 2) / div, (acc[3] + div / 2) / div];
-            let add = at(y as isize + r as isize + 1);
-            let sub = at(y as isize - r as isize);
-            for c in 0..4 {
-                acc[c] = acc[c] + add[c] - sub[c];
+        for (k, out) in rows.chunks_exact_mut(w).enumerate() {
+            let y = (y0 + k) as isize;
+            for (o, a) in out.iter_mut().zip(&acc) {
+                *o = [(a[0] + div / 2) / div, (a[1] + div / 2) / div, (a[2] + div / 2) / div, (a[3] + div / 2) / div];
+            }
+            let (add, sub) = (row(y + r as isize + 1), row(y - r as isize));
+            for ((a, p), q) in acc.iter_mut().zip(add).zip(sub) {
+                for c in 0..4 {
+                    a[c] = a[c] + p[c] - q[c];
+                }
             }
         }
-    }
+    });
 }
 
 /// Copies `rect` (clamped to the pixmap) out of `src`.
@@ -277,6 +310,63 @@ mod reach_tests {
                 let b = part.pixel((x - at.x) as u32, (y - at.y) as u32).unwrap();
                 assert_eq!(a, b, "pixel {x},{y}");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod parallel_blur_tests {
+    use super::*;
+
+    /// The blur one row and one column at a time, as it was before it ran in bands.
+    fn serial_blur(src: &Pixmap, sigma: f32) -> Vec<[u32; 4]> {
+        let (w, h) = (src.width() as usize, src.height() as usize);
+        let mut buf: Vec<[u32; 4]> = src.pixels().iter().map(|p| [p.red() as u32, p.green() as u32, p.blue() as u32, p.alpha() as u32]).collect();
+        let mut tmp = buf.clone();
+        for b in box_sizes(sigma, 3) {
+            let r = (b - 1) / 2;
+            let div = (2 * r + 1) as u32;
+            for y in 0..h {
+                let at = |i: isize| buf[y * w + i.clamp(0, w as isize - 1) as usize];
+                for x in 0..w {
+                    let mut acc = [0u32; 4];
+                    for i in x as isize - r as isize..=x as isize + r as isize {
+                        for c in 0..4 {
+                            acc[c] += at(i)[c];
+                        }
+                    }
+                    tmp[y * w + x] = acc.map(|v| (v + div / 2) / div);
+                }
+            }
+            for x in 0..w {
+                let at = |i: isize| tmp[i.clamp(0, h as isize - 1) as usize * w + x];
+                for y in 0..h {
+                    let mut acc = [0u32; 4];
+                    for i in y as isize - r as isize..=y as isize + r as isize {
+                        for c in 0..4 {
+                            acc[c] += at(i)[c];
+                        }
+                    }
+                    buf[y * w + x] = acc.map(|v| (v + div / 2) / div);
+                }
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn banded_blur_matches_the_serial_blur() {
+        // Large enough to run in bands on several threads.
+        let (w, h) = (700u32, 500u32);
+        let raw: Vec<u8> = (0..w * h).flat_map(|i| {
+            let (x, y) = (i % w, i / w);
+            [(x * 7 % 256) as u8, (y * 13 % 256) as u8, ((x ^ y) % 256) as u8, 255]
+        }).collect();
+        let src = pixmap_from_rgba(w, h, &raw).unwrap();
+        let expected = serial_blur(&src, 6.0);
+        let got = gaussian_blur(&src, 6.0);
+        for (g, e) in got.pixels().iter().zip(&expected) {
+            assert_eq!([g.red() as u32, g.green() as u32, g.blue() as u32, g.alpha() as u32], *e);
         }
     }
 }

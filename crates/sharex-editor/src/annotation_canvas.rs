@@ -4,7 +4,7 @@
 //! only maps between its window pixels and image pixels.
 
 use gpui::{point, px, size, BorderStyle, BoxShadow, Bounds, Corners, CursorStyle, Edges, Pixels, Point, Window};
-use sharex_annotate::{Editor, EditorTool, Handle, Kind, Modifiers, PressResult, Rect, Rgba8};
+use sharex_annotate::{Annotation, Editor, EditorTool, Handle, Kind, Modifiers, PressResult, Rect, Rgba8};
 use crate::surface::{self, PixelRect};
 use crate::toolbar::ToolbarHost;
 use sharex_render::{Renderer, View};
@@ -64,11 +64,9 @@ pub fn double_click_target(editor: &Editor, p: sharex_annotate::Point) -> Option
 /// The image area the annotations can paint: each shape with its step or balloon tail, room for strokes and
 /// shadows, and the circle around a rotated shape. A spotlight darkens the whole image outside it, so with one the
 /// area is the whole image.
-pub fn layer_area(editor: &Editor) -> Option<Rect> {
+pub fn layer_area(editor: &Editor, annotations: &[&Annotation]) -> Option<Rect> {
     let image_rect = editor.document.image_rect();
-    editor
-        .document
-        .annotations
+    annotations
         .iter()
         .map(|a| {
             if matches!(a.kind, Kind::Spotlight { .. }) {
@@ -98,12 +96,12 @@ pub fn layer_area(editor: &Editor) -> Option<Rect> {
         .reduce(|a, b| a.union(&b))
 }
 
-/// Draws the annotations for a `width` x `height` device pixel target, where `view` maps image pixels to target
-/// pixels, and returns the part with something drawn as an image, with its rectangle in target pixels. Only the
-/// part of the target the annotations can paint (`layer_area`) is drawn, and only what was drawn is uploaded. A
+/// Draws `annotations` (in order) for a `width` x `height` device pixel target, where `view` maps image pixels to
+/// target pixels, and returns the part with something drawn as an image, with its rectangle in target pixels. Only
+/// the part of the target the annotations can paint (`layer_area`) is drawn, and only what was drawn is uploaded. A
 /// text annotation being edited is the text box, so it is left out; a speech balloon keeps its body under the box.
-pub fn render_layer(renderer: &mut Renderer, editor: &Editor, width: u32, height: u32, view: View) -> Option<(Arc<gpui::RenderImage>, PixelRect)> {
-    let area = layer_area(editor)?;
+pub fn render_annotations(renderer: &mut Renderer, editor: &Editor, annotations: &[&Annotation], width: u32, height: u32, view: View) -> Option<(Arc<gpui::RenderImage>, PixelRect)> {
+    let area = layer_area(editor, annotations)?;
     let t = view.transform;
     let (x0, y0) = ((area.left * t.sx + t.tx).floor().max(0.0), (area.top * t.sy + t.ty).floor().max(0.0));
     let (x1, y1) = ((area.right * t.sx + t.tx).ceil().min(width as f32), (area.bottom * t.sy + t.ty).ceil().min(height as f32));
@@ -123,7 +121,7 @@ pub fn render_layer(renderer: &mut Renderer, editor: &Editor, width: u32, height
         }
         _ => None,
     });
-    let annotations = editor.document.annotations.iter().filter_map(|a| if Some(a.id) == editing { blank_balloon.as_ref() } else { Some(a) });
+    let annotations = annotations.iter().filter_map(|a| if Some(a.id) == editing { blank_balloon.as_ref() } else { Some(*a) });
     renderer.draw(&mut pixmap, &editor.document, annotations, view, &|a| editor.step_radius(a));
     let r = surface::content_rect(&pixmap)?;
     Some((surface::pixmap_region_image(&pixmap, r), PixelRect { x: r.x + x0 as u32, y: r.y + y0 as u32, ..r }))
@@ -271,6 +269,14 @@ mod tests {
     use super::*;
     use sharex_annotate::{EditorOptions, Modifiers, Point as P};
 
+    fn render_layer(renderer: &mut Renderer, e: &Editor, width: u32, height: u32, view: View) -> Option<(Arc<gpui::RenderImage>, PixelRect)> {
+        render_annotations(renderer, e, &e.document.annotations.iter().collect::<Vec<_>>(), width, height, view)
+    }
+
+    fn area_of(e: &Editor) -> Option<Rect> {
+        layer_area(e, &e.document.annotations.iter().collect::<Vec<_>>())
+    }
+
     fn editor_with_rectangle() -> Editor {
         let mut e = Editor::new(image::RgbaImage::new(200, 100), EditorOptions::default());
         e.set_tool(EditorTool::Rectangle);
@@ -328,13 +334,13 @@ mod tests {
     #[test]
     fn layer_area_is_the_whole_image_with_a_spotlight() {
         let mut e = editor_with_rectangle();
-        let area = layer_area(&e).unwrap();
+        let area = area_of(&e).unwrap();
         assert_ne!(Some(area), Some(e.document.image_rect()));
         e.set_tool(EditorTool::Spotlight);
         e.press(P::new(150.0, 20.0), Modifiers::default());
         e.drag(P::new(190.0, 40.0), Modifiers::default());
         e.release(P::new(190.0, 40.0), Modifiers::default());
-        let (area, image) = (layer_area(&e).unwrap(), e.document.image_rect());
+        let (area, image) = (area_of(&e).unwrap(), e.document.image_rect());
         assert_eq!(area.union(&image), area);
     }
 

@@ -10,6 +10,7 @@ mod overlays;
 pub mod cursors;
 pub mod font_picker;
 pub mod annotation_canvas;
+pub mod annotation_layers;
 pub mod background_panel;
 pub mod file_menu;
 pub mod start_screen;
