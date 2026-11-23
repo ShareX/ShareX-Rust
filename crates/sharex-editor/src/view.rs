@@ -12,6 +12,7 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
     Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window,
 };
+use sharex_annotate::crop::CropHandle;
 use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Handle, Modifiers, PressResult, Rgba8, Kind};
 use sharex_l10n::{image_editor as s, tr};
 use sharex_render::{EngineMeasure, Renderer, View};
@@ -350,6 +351,14 @@ impl EditorView {
                         }
                     }
                 }
+                // A handle of the pending crop resizes it.
+                if let Some(h) = crop_handle_at(&self.editor.crop_handles(), e.position, self.placement) {
+                    self.pointer_down = true;
+                    self.editor.press_crop_handle(h, p);
+                    self.layer_dirty = true;
+                    cx.notify();
+                    return;
+                }
                 let handle = self.handle_at(e.position);
                 // Presses outside the image only deselect: the annotation canvas covers the image (`AnnotationCanvas`).
                 if handle.is_none() && !self.editor.document.image_rect().contains(p) {
@@ -390,8 +399,12 @@ impl EditorView {
         let hover = self.placement.host.contains(&e.position).then(|| self.placement.to_image(e.position));
         if hover != self.hover_point {
             let before = self.hovered_outline_id();
+            let handles = self.editor.crop_handles();
+            let crop_before = crop_handle_at(&handles, e.position, self.placement);
+            let crop_was = self.hover_point.and_then(|ip| crop_handle_at(&handles, self.placement.to_window(ip), self.placement));
             self.hover_point = hover;
-            if self.hovered_outline_id() != before {
+            // The cursor changes over the crop handles.
+            if self.hovered_outline_id() != before || crop_before != crop_was {
                 cx.notify();
             }
         }
@@ -982,8 +995,13 @@ impl EditorView {
     }
 
     fn canvas_frame(&self, p: sharex_theme::Palette) -> CanvasFrame {
+        let over_crop_handle = self
+            .hover_point
+            .and_then(|ip| crop_handle_at(&self.editor.crop_handles(), self.placement.to_window(ip), self.placement));
         let cursor = if self.panning.is_some() || (self.editor.is_interacting() && self.editor.drawing_id().is_none()) {
             CursorStyle::ClosedHand
+        } else if let Some(h) = over_crop_handle {
+            crop_cursor(h)
         } else if self.editor.tool == EditorTool::Select {
             CursorStyle::Arrow
         } else {
@@ -995,6 +1013,7 @@ impl EditorView {
             tiles: self.tiles.iter().map(|t| (t.x, t.y, t.width, t.height, t.image.clone())).collect(),
             layer: self.layer.clone(),
             crop: self.editor.crop_rect(),
+            crop_handles: self.editor.crop_handles(),
             region: self.editor.region_rect(),
             handles: self.editor.handles().into_iter().map(|(_, p)| p).collect(),
             hover: self.hover_outline(),
@@ -1012,6 +1031,7 @@ struct CanvasFrame {
     tiles: Vec<(u32, u32, u32, u32, Arc<RenderImage>)>,
     layer: Option<Layer>,
     crop: Option<sharex_annotate::Rect>,
+    crop_handles: Vec<(CropHandle, sharex_annotate::Point)>,
     region: Option<(EditorTool, sharex_annotate::Rect)>,
     handles: Vec<sharex_annotate::Point>,
     hover: Option<HoverOutline>,
@@ -1105,12 +1125,8 @@ impl CanvasFrame {
 
         self.paint_scroll_bars(pl, window);
 
-        // Crop overlay: `Rectangle CropOverlay`, #80000000 with a white 2px dashed outline.
         if let Some(r) = self.crop {
-            let a = pl.to_window(r.top_left());
-            let b = pl.to_window(r.bottom_right());
-            let bounds = Bounds::from_corners(a, b);
-            window.paint_quad(gpui::quad(bounds, Corners::default(), hsla(Rgba8::argb(0x80000000)), Edges::all(px(2.0)), hsla(Rgba8::WHITE), BorderStyle::Dashed));
+            paint_crop(r, &self.crop_handles, (iw, ih), pl, window);
         }
 
         // Clone overlay: #280078D7 with a 1px DodgerBlue dashed outline; Cut out overlay: #96000000 with a 1px
@@ -1447,6 +1463,7 @@ impl Render for EditorView {
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
             .child(canvas_el)
+            .children(self.crop_chrome(&p, cx))
             .children(self.text_input_element())
             .when(show_toolbars, |d| {
                 d.child(
@@ -1522,6 +1539,91 @@ impl EditorView {
         });
         self.apply(changes, window, cx);
         window.focus(&self.focus, cx);
+    }
+
+    /// The crop's size label (`CropAdorner.UpdateCropInfo`) and, for a pending crop, the Crop button
+    /// (`ShowCropConfirmButton`). The label sits above the crop's top-left corner, or just inside it near the image
+    /// top; the button is centered 10px below the crop, or above it (and the label) when it would leave the image.
+    fn crop_chrome(&self, p: &sharex_theme::Palette, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        const LABEL_HEIGHT: f32 = 26.0;
+        const MARGIN: f32 = 6.0;
+        const BUTTON: (f32, f32) = (80.0, 40.0);
+        let mut out = Vec::new();
+        let Some(r) = self.editor.crop_rect() else { return out };
+        let pl = self.placement;
+        let z = pl.zoom;
+        let (iw, ih) = (self.editor.document.width() as f32, self.editor.document.height() as f32);
+        let (left, top) = (r.left.clamp(0.0, iw), r.top.clamp(0.0, ih));
+        let (w, h) = ((r.right.clamp(0.0, iw) - left).round(), (r.bottom.clamp(0.0, ih) - top).round());
+        let origin = pl.to_window(sharex_annotate::Point::new(left, top));
+        let mut label_above = 0.0;
+        if w > 0.0 && h > 0.0 {
+            let above = top * z >= LABEL_HEIGHT + MARGIN;
+            let (x, y) = if above { (origin.x, origin.y - px(LABEL_HEIGHT + MARGIN)) } else { (origin.x + px(MARGIN), origin.y + px(MARGIN)) };
+            if above {
+                label_above = LABEL_HEIGHT + MARGIN;
+            }
+            out.push(
+                div()
+                    .absolute()
+                    .left(x)
+                    .top(y)
+                    .h(px(LABEL_HEIGHT))
+                    .px(px(7.0))
+                    .flex()
+                    .items_center()
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_color(hsla(p.border))
+                    .bg(hsla(p.background_main))
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .whitespace_nowrap()
+                    .child(format!("X: {} Y: {} W: {} H: {}", left.round(), top.round(), w, h))
+                    .into_any_element(),
+            );
+        }
+        if self.editor.crop_handles().is_empty() {
+            return out;
+        }
+        let center = pl.to_window(sharex_annotate::Point::new((r.left + r.right) / 2.0, r.bottom));
+        let below = r.bottom * z + 10.0 * z + BUTTON.1 <= ih * z;
+        let y = if below {
+            center.y + px(10.0 * z)
+        } else {
+            pl.to_window(sharex_annotate::Point::new(0.0, r.top)).y - px(10.0 * z + BUTTON.1 + label_above)
+        };
+        let hover = hsla(p.control_background_hover);
+        out.push(
+            // `Button.crop-confirm-button`: the standard button on the popup background.
+            div()
+                .id("crop-confirm")
+                .occlude()
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(hsla(p.border))
+                .absolute()
+                .left(center.x - px(BUTTON.0 / 2.0))
+                .top(y)
+                .w(px(BUTTON.0))
+                .h(px(BUTTON.1))
+                .bg(hsla(p.background_popup))
+                .hover(move |s| s.bg(hover))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(tr(s::EditorView_Crop))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let changes = this.editor.confirm_crop();
+                    if changes.image {
+                        this.apply(changes, window, cx);
+                        this.notify_size(sharex_icons::image_editor::CROP, tr(s::MainViewModel_ImageCropped), cx);
+                    }
+                }))
+                .into_any_element(),
+        );
+        out
     }
 
     /// The text box over the annotation being edited, scaled with the zoom.
@@ -1736,3 +1838,103 @@ fn task_buttons(p: &sharex_theme::Palette, cx: &mut Context<EditorView>) -> impl
 
 /// The horizontal padding of an extra small text area (`Size::XSmall.input_px()`).
 const TEXTAREA_PADDING: f32 = 4.0;
+
+/// The crop adorner (`CropAdorner`, `CropAnnotation.CreateResizeHandle`), in overlay units that scale with the zoom:
+/// #8C000000 shade outside the crop, a white 2px dashed outline, rule-of-thirds guides (1px dashed #D2FFFFFF) once the
+/// crop is at least 24 x 24, and for a pending crop white handles: 24px L brackets at the corners and 30 x 5 bars at
+/// the edges, 5px thick.
+fn paint_crop(r: sharex_annotate::Rect, handles: &[(CropHandle, sharex_annotate::Point)], image: (f32, f32), pl: Placement, window: &mut Window) {
+    let (iw, ih) = image;
+    let z = pl.zoom;
+    let clamped = sharex_annotate::Rect::new(r.left.clamp(0.0, iw), r.top.clamp(0.0, ih), r.right.clamp(0.0, iw), r.bottom.clamp(0.0, ih));
+    let to = |x: f32, y: f32| pl.to_window(sharex_annotate::Point::new(x, y));
+    let shade = hsla(Rgba8::argb(0x8C000000));
+    let c = clamped;
+    for (l, t, rr, b) in [(0.0, 0.0, iw, c.top), (0.0, c.top, c.left, c.bottom), (c.right, c.top, iw, c.bottom), (0.0, c.bottom, iw, ih)] {
+        if rr > l && b > t {
+            window.paint_quad(fill(Bounds::from_corners(to(l, t), to(rr, b)), shade));
+        }
+    }
+    let outline = Bounds::from_corners(to(c.left, c.top), to(c.right, c.bottom));
+    window.paint_quad(gpui::quad(outline, Corners::default(), gpui::transparent_black(), Edges::all(px(2.0 * z)), hsla(Rgba8::WHITE), BorderStyle::Dashed));
+    if c.width() >= 24.0 && c.height() >= 24.0 {
+        let guide = hsla(Rgba8::argb(0xD2FFFFFF));
+        let t = z.max(0.5);
+        // Dashes of 3 on, 3 off, in overlay units.
+        let dash = 3.0 * z;
+        let dashed = |window: &mut Window, start: Point<Pixels>, len: f32, vertical: bool| {
+            let mut d = 0.0;
+            while d < len {
+                let l = dash.min(len - d);
+                let (x, y) = if vertical { (f32::from(start.x) - t / 2.0, f32::from(start.y) + d) } else { (f32::from(start.x) + d, f32::from(start.y) - t / 2.0) };
+                let s = if vertical { size(px(t), px(l)) } else { size(px(l), px(t)) };
+                window.paint_quad(fill(Bounds::new(point(px(x), px(y)), s), guide));
+                d += dash * 2.0;
+            }
+        };
+        for i in [1.0, 2.0] {
+            let x = c.left + c.width() * i / 3.0;
+            dashed(window, to(x, c.top), c.height() * z, true);
+            let y = c.top + c.height() * i / 3.0;
+            dashed(window, to(c.left, y), c.width() * z, false);
+        }
+    }
+    let white = hsla(Rgba8::WHITE);
+    let thick = CROP_HANDLE_THICKNESS * z;
+    let bar = |window: &mut Window, x0: f32, y0: f32, x1: f32, y1: f32| {
+        let b = Bounds::from_corners(point(px(x0.min(x1)), px(y0.min(y1))), point(px(x0.max(x1)), px(y0.max(y1))));
+        window.paint_quad(gpui::quad(b, Corners::all(px(thick / 2.0)), white, Edges::default(), gpui::transparent_black(), BorderStyle::Solid));
+    };
+    for &(h, ip) in handles {
+        let wp = pl.to_window(ip);
+        let (x, y) = (f32::from(wp.x), f32::from(wp.y));
+        let half = thick / 2.0;
+        if h.is_corner() {
+            // Arms point into the crop from the corner.
+            let arm = 24.0 * z;
+            let dx = if matches!(h, CropHandle::TopRight | CropHandle::BottomRight) { -arm } else { arm };
+            let dy = if matches!(h, CropHandle::BottomLeft | CropHandle::BottomRight) { -arm } else { arm };
+            bar(window, x - half.copysign(dx), y - half, x + dx + half.copysign(dx), y + half);
+            bar(window, x - half, y - half.copysign(dy), x + half, y + dy + half.copysign(dy));
+        } else {
+            let len = 30.0 * z;
+            if matches!(h, CropHandle::Top | CropHandle::Bottom) {
+                bar(window, x - len / 2.0, y - half, x + len / 2.0, y + half);
+            } else {
+                bar(window, x - half, y - len / 2.0, x + half, y + len / 2.0);
+            }
+        }
+    }
+}
+
+/// Crop handle thickness (`CropHandleThickness`).
+const CROP_HANDLE_THICKNESS: f32 = 5.0;
+
+/// The crop handle under `p` (window pixels): 40 x 40 around a corner, 40 x 28 around an edge's middle, scaled with the
+/// zoom; the last handle wins, like the topmost control in C#.
+fn crop_handle_at(handles: &[(CropHandle, sharex_annotate::Point)], p: Point<Pixels>, pl: Placement) -> Option<CropHandle> {
+    let z = pl.zoom;
+    handles.iter().rev().find_map(|&(h, ip)| {
+        let c = pl.to_window(ip);
+        let (w, hgt) = if h.is_corner() {
+            (40.0, 40.0)
+        } else if matches!(h, CropHandle::Top | CropHandle::Bottom) {
+            (40.0, 28.0)
+        } else {
+            (28.0, 40.0)
+        };
+        let (dx, dy) = (f32::from(p.x - c.x).abs(), f32::from(p.y - c.y).abs());
+        (dx <= w * z / 2.0 && dy <= hgt * z / 2.0).then_some(h)
+    })
+}
+
+/// The cursor over a crop handle (`CreateResizeHandle`).
+fn crop_cursor(h: CropHandle) -> CursorStyle {
+    match h {
+        CropHandle::TopLeft | CropHandle::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+        CropHandle::TopRight | CropHandle::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+        CropHandle::Top | CropHandle::Bottom => CursorStyle::ResizeUpDown,
+        CropHandle::Left | CropHandle::Right => CursorStyle::ResizeLeftRight,
+        CropHandle::Move => CursorStyle::ClosedHand,
+    }
+}

@@ -2,6 +2,7 @@
 //! annotations. It has no UI dependency, so the Image Editor and Region Capture share it; views translate
 //! pointer positions into image pixels and draw what [`Editor`] describes.
 
+use crate::crop::CropHandle;
 use crate::geometry::{Point, Rect};
 use crate::model::*;
 use crate::options::EditorOptions;
@@ -164,6 +165,8 @@ enum Interaction {
     /// A rectangle dragged for the Crop, Clone or Cut out tool.
     /// For Cut out, `vertical` is the cut direction once the drag passed the direction threshold.
     Region { tool: EditorTool, origin: Point, rect: Rect, vertical: Option<bool> },
+    /// A handle of the pending crop, or its inside, dragged from `start`; `original` is the crop before the drag.
+    CropDrag { handle: CropHandle, start: Point, original: Rect },
 }
 
 /// Something views must react to after an editor call.
@@ -604,6 +607,27 @@ impl Editor {
         Changes::ALL
     }
 
+    /// The resize handles of the pending crop (non-quick crop), shown while it waits for confirmation.
+    pub fn crop_handles(&self) -> Vec<(CropHandle, Point)> {
+        match self.pending_crop {
+            Some(r) if self.tool == EditorTool::Crop => CropHandle::RESIZE.iter().map(|&h| (h, h.position(r))).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Starts dragging a handle of the pending crop at `p` (image pixels).
+    pub fn press_crop_handle(&mut self, handle: CropHandle, p: Point) {
+        if let Some(original) = self.pending_crop {
+            self.cancel_interaction();
+            self.interaction = Interaction::CropDrag { handle, start: p, original };
+        }
+    }
+
+    /// Whether a crop handle or the crop rectangle is being dragged.
+    pub fn is_dragging_crop(&self) -> bool {
+        matches!(self.interaction, Interaction::CropDrag { .. })
+    }
+
     pub fn confirm_crop(&mut self) -> Changes {
         match self.pending_crop.take() {
             Some(r) => self.crop(r),
@@ -621,7 +645,9 @@ impl Editor {
         if self.tool == EditorTool::Crop {
             if let Some(r) = self.pending_crop {
                 if r.contains(p) {
-                    return PressResult::None;
+                    // Inside the pending crop: moves it (`Crop_Move`).
+                    self.interaction = Interaction::CropDrag { handle: CropHandle::Move, start: p, original: r };
+                    return PressResult::Cropping;
                 }
             }
             self.pending_crop = None;
@@ -699,6 +725,10 @@ impl Editor {
         let image_rect = self.document.image_rect();
         match self.interaction.clone() {
             Interaction::Idle => Changes::NONE,
+            Interaction::CropDrag { handle, start, original } => {
+                self.pending_crop = Some(crate::crop::resize_bounds(handle, start, p, original, image_rect.width(), image_rect.height()));
+                Changes::CONTENT
+            }
             Interaction::Region { tool, origin, vertical, .. } => {
                 let p = clamp_to(p, image_rect);
                 let (rect, vertical) = match tool {
@@ -780,6 +810,7 @@ impl Editor {
     pub fn release(&mut self, p: Point, _mods: Modifiers) -> Changes {
         match std::mem::replace(&mut self.interaction, Interaction::Idle) {
             Interaction::Idle => Changes::NONE,
+            Interaction::CropDrag { .. } => Changes::CONTENT,
             Interaction::Region { tool: EditorTool::Crop, rect, .. } => {
                 if rect.width() >= MIN_SHAPE_SIZE && rect.height() >= MIN_SHAPE_SIZE {
                     if self.options.quick_crop {
@@ -868,6 +899,10 @@ impl Editor {
                 Changes::CONTENT
             }
             Interaction::Region { .. } => Changes::CONTENT,
+            Interaction::CropDrag { original, .. } => {
+                self.pending_crop = Some(original);
+                Changes::CONTENT
+            }
         }
     }
 
@@ -1154,6 +1189,30 @@ mod tests {
         e.release(to, Modifiers::default());
     }
 
+
+    #[test]
+    fn pending_crop_handles_resize_and_move_it() {
+        let mut e = editor();
+        e.options.quick_crop = false;
+        e.set_tool(EditorTool::Crop);
+        draw(&mut e, Point::new(20.0, 20.0), Point::new(120.0, 80.0));
+        assert_eq!(e.pending_crop, Some(Rect::new(20.0, 20.0, 120.0, 80.0)));
+        assert_eq!(e.crop_handles().len(), 8);
+        // The right handle widens it, clamped to the image.
+        e.press_crop_handle(CropHandle::Right, Point::new(120.0, 50.0));
+        e.drag(Point::new(500.0, 50.0), Modifiers::default());
+        e.release(Point::new(500.0, 50.0), Modifiers::default());
+        assert_eq!(e.pending_crop, Some(Rect::new(20.0, 20.0, 200.0, 80.0)));
+        // Dragging inside moves it.
+        assert_eq!(e.press(Point::new(50.0, 50.0), Modifiers::default()), PressResult::Cropping);
+        e.drag(Point::new(40.0, 40.0), Modifiers::default());
+        assert_eq!(e.pending_crop, Some(Rect::new(10.0, 10.0, 190.0, 70.0)));
+        // Escape during a drag puts it back.
+        e.escape();
+        assert_eq!(e.pending_crop, Some(Rect::new(20.0, 20.0, 200.0, 80.0)));
+        e.confirm_crop();
+        assert_eq!((e.document.width(), e.document.height()), (180, 60));
+    }
     #[test]
     fn speech_balloon_is_drawn_then_edited_and_undoes_as_one_step() {
         let mut e = editor();

@@ -61,7 +61,7 @@ compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 | Pixelate | Done | Not checked | Not checked | Linear downscale + nearest upscale, as Skia |
 | Magnify | Done | Not checked | Not checked |  |
 | Spotlight (darken, blur, ellipse) | Done | Not checked | Not checked | Strength and blur sliders |
-| Crop (quick crop on release, or drag, Shift square, Enter/double-click confirm, right-click cancel) | Partial | Not checked | Not checked | Crop adorner handles for the non-quick mode missing |
+| Crop (quick crop on release, or drag, Shift square, Enter/double-click confirm, right-click cancel) | Done | Not checked | Not checked | The adorner of `CropAdorner`: #8C000000 shade outside the crop, white dashed outline, rule-of-thirds guides from 24 x 24 and the "X: Y: W: H:" label above the corner (inside it near the image top). Without quick crop the pending crop gets the C# handles (L brackets at the corners, bars at the edges, resize cursors), dragging inside moves it, and a Crop button sits under it (above when it would leave the image); handles keep it inside the image and at least 16 x 16, Escape during a drag restores it. The Crop button stays at its own size at any zoom; C# scales it with the canvas |
 | Cut out | Done | Not checked | Not checked | Direction picked after 15px, strip overlay, annotations shifted or removed |
 | Canvas size, auto expand canvas | Partial | Not checked | Not checked | `resize_canvas` exists (used by image insertion); the canvas size panel and auto expand are missing |
 | Background panel (margin, padding, smart padding, corners, shadow, gradients, image) | Not started | Not started | Not started |  |
