@@ -6,9 +6,10 @@
 //! (`org.freedesktop.Notifications`) when the session plan picks it, as the plan says
 //! (`sharex-session`, `Feature::Notifications`): a Wayland client cannot place its own window in a screen corner.
 //!
-//! Not ported yet: dragging the file out of the notification (GPUI cannot start a drag to other apps), the Pin to
-//! screen and Delete file actions (their features are not ported, so their buttons and clicks do nothing, as for any
-//! action with nothing to act on), and `DisableNotificationsOnFullscreen` (the full screen check is not ported).
+//! Not ported yet: dragging the file out of the notification (GPUI's Windows backend cannot start a drag to other
+//! apps), the Pin to screen and Delete file actions (their features are not ported, so their buttons and clicks do
+//! nothing, as for any action with nothing to act on), and `DisableNotificationsOnFullscreen` (the full screen check is
+//! not ported). The desktop's notifications on Linux keep their own timeout and show no preview.
 
 use crate::state::AppState;
 use gpui::{
@@ -42,7 +43,7 @@ const BODY_MAX_LINES: usize = 6;
 /// How often the hover state is checked (`_hoverTimer`) and the fade advances (`_fadeTimer`).
 const HOVER_TICK: Duration = Duration::from_millis(40);
 const FADE_TICK: Duration = Duration::from_millis(16);
-/// The tag of ShareX's system notification: a new one replaces the last, as the window is replaced.
+/// The prefix of the tags of ShareX's system notifications.
 const SYSTEM_TAG: &str = "sharex-notification";
 
 /// What a notification shows and does (`NotificationWindowConfig`).
@@ -243,10 +244,10 @@ pub fn text_card_height(has_title: bool, body_lines: usize, buttons: Option<f32>
     2.0 + TEXT_MARGIN_TOP + content + bottom
 }
 
-/// Where the window goes in a work area (`GetHorizontalPosition`, `GetVerticalPosition`). The shadow margin lies
-/// outside the card, so it is taken off the offset.
-pub fn window_origin(placement: ContentAlignment, area: Bounds<Pixels>, window: (f32, f32), offset: i32) -> (f32, f32) {
-    let offset = offset.max(0) as f32 - SHADOW_MARGIN;
+/// Where the window goes in a work area (`GetHorizontalPosition`, `GetVerticalPosition`). `inset` is the card's
+/// distance from the edge; the shadow margin lies outside the card, so it is taken off.
+pub fn window_origin(placement: ContentAlignment, area: Bounds<Pixels>, window: (f32, f32), inset: f32) -> (f32, f32) {
+    let offset = inset.max(0.0) - SHADOW_MARGIN;
     let (ax, ay) = (f32::from(area.origin.x), f32::from(area.origin.y));
     let (aw, ah) = (f32::from(area.size.width), f32::from(area.size.height));
     use ContentAlignment::*;
@@ -261,6 +262,11 @@ pub fn window_origin(placement: ContentAlignment, area: Bounds<Pixels>, window: 
         BottomLeft | BottomCenter | BottomRight => ay + ah - window.1 - offset,
     };
     (x, y)
+}
+
+/// Whether a desktop pixel lies in a rectangle (x, y, width, height).
+pub fn point_in_rect(p: (i32, i32), r: (i32, i32, i32, i32)) -> bool {
+    p.0 >= r.0 && p.0 < r.0 + r.2 && p.1 >= r.1 && p.1 < r.1 + r.3
 }
 
 /// The fade's opacity after `elapsed` of `fade`, or `None` once it has faded out (`OnFadeTick`).
@@ -292,37 +298,105 @@ pub fn target_monitor(monitors: &[MonitorChoice], monitor: ToastWindowMonitor, d
     chosen.or(primary)
 }
 
+/// The GPUI display of a monitor (`logical`: x, y, width, height), by its bounds. macOS reports every display at
+/// origin 0, so there a display of the same size is taken when it is the only one.
+pub fn match_display(logical: (f32, f32, f32, f32), displays: &[Bounds<Pixels>]) -> Option<usize> {
+    let (x, y, w, h) = logical;
+    let near = |a: Pixels, b: f32| (f32::from(a) - b).abs() < 2.0;
+    let same_size = |b: &Bounds<Pixels>| near(b.size.width, w) && near(b.size.height, h);
+    if let Some(i) = displays.iter().position(|b| same_size(b) && near(b.origin.x, x) && near(b.origin.y, y)) {
+        return Some(i);
+    }
+    let mut local = displays.iter().enumerate().filter(|(_, b)| same_size(b) && near(b.origin.x, 0.0) && near(b.origin.y, 0.0));
+    match (local.next(), local.next()) {
+        (Some((i, _)), None) => Some(i),
+        _ => None,
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Showing
 
 #[derive(Default)]
 struct NotificationGlobal {
     window: Option<WindowHandle<NotificationWindow>>,
-    /// The notification posted to the system, for its response.
-    system: Option<Arc<NotificationConfig>>,
-    system_handler: bool,
+    /// Counts the notifications shown, so a notification still preparing its preview never replaces a newer one, and
+    /// each system notification gets its own tag.
+    generation: u64,
+    /// The latest system notifications, by tag, for their responses. The desktop keeps each one until it is closed,
+    /// so a click on an older one acts on that one.
+    system: std::collections::VecDeque<(SharedString, Arc<NotificationConfig>)>,
 }
 impl Global for NotificationGlobal {}
 
+/// How many system notifications are remembered for their responses.
+const SYSTEM_REMEMBERED: usize = 16;
+
+/// Sets up the system notifications where the session plan uses them: the app's name and the response handler,
+/// once, at startup (GPUI wants the identity before any window opens).
+pub fn init(cx: &mut App) {
+    if !uses_system_notifications() {
+        return;
+    }
+    cx.set_app_identity("ShareX", "ShareX");
+    cx.on_system_notification_response(|response, cx| {
+        let global = cx.default_global::<NotificationGlobal>();
+        let Some(config) = global.system.iter().find(|(tag, _)| *tag == response.tag).map(|(_, c)| c.clone()) else { return };
+        let action = match &response.action_id {
+            Some(id) => ToastClickAction::from_name(id).unwrap_or(ToastClickAction::CloseNotification),
+            // The body was clicked.
+            None => config.left_click_action,
+        };
+        run_action(action, &config, cx);
+    });
+}
+
 /// `NotificationWindow.Show`: shows a notification, replacing the one on screen.
-pub fn show(mut config: NotificationConfig, cx: &mut App) {
+pub fn show(config: NotificationConfig, cx: &mut App) {
     if !config.is_valid() {
         return;
     }
-    // A file's preview comes from the file when there is no image in memory.
-    if config.image.is_none()
-        && let Some(path) = config.file_path.as_deref().filter(|p| sharex_core::files::is_image_file(p) && p.is_file())
-    {
-        config.image = sharex_imaging::load_image(path).ok().map(Arc::new);
-    }
-    if config.image.is_none() && config.text.trim().is_empty() {
+    let global = cx.default_global::<NotificationGlobal>();
+    global.generation += 1;
+    let generation = global.generation;
+    if uses_system_notifications() {
+        // The desktop shows no preview, so the image is not loaded.
+        if config.image.is_some() || !config.text.trim().is_empty() {
+            show_system(config, generation, cx);
+        }
         return;
     }
-    if uses_system_notifications() {
-        show_system(config, cx);
-    } else {
-        show_window(config, cx);
-    }
+    // The preview is loaded and scaled off the UI thread; a newer notification shown meanwhile wins.
+    let place = placement(&config, cx);
+    let work = cx.background_executor().spawn(async move {
+        let mut config = config;
+        // A file's preview comes from the file when there is no image in memory.
+        if config.image.is_none()
+            && let Some(path) = config.file_path.as_deref().filter(|p| sharex_core::files::is_image_file(p) && p.is_file())
+        {
+            config.image = sharex_imaging::load_image(path).ok().map(Arc::new);
+        }
+        let preview = config.image.as_ref().map(|image| {
+            let (w, h) = preview_size((image.width(), image.height()), config.size);
+            let (pw, ph) = (((w * place.scale).round() as u32).max(1), ((h * place.scale).round() as u32).max(1));
+            let resized = if (pw, ph) == image.dimensions() { (**image).clone() } else { image::imageops::resize(&**image, pw, ph, image::imageops::FilterType::Triangle) };
+            sharex_editor::surface::render_image(&resized, 0, 0, pw, ph)
+        });
+        (config, preview)
+    });
+    cx.spawn(async move |cx| {
+        let (config, preview) = work.await;
+        cx.update(|cx| {
+            if cx.default_global::<NotificationGlobal>().generation != generation {
+                return;
+            }
+            if config.image.is_none() && config.text.trim().is_empty() {
+                return;
+            }
+            show_window(config, preview, place, cx);
+        });
+    })
+    .detach();
 }
 
 /// `TaskHelpers.ShowNotificationTip`: a text notification with the default task's settings. `duration` (ms) replaces
@@ -367,7 +441,7 @@ pub fn show_task_completed(general: &TaskSettingsGeneral, result: TaskResult, cx
     let mut config = NotificationConfig::from_general(general).with_click_actions(general);
     config.title = sharex_title(tr(m::TaskManager_task_UploadCompleted_ShareX___Task_completed));
     config.text = result.text;
-    config.url = result.url.filter(|u| !u.is_empty());
+    config.url = result.url.filter(|u| !u.trim().is_empty());
     config.file_path = result.file_path;
     config.image = result.image;
     show(config, cx);
@@ -382,9 +456,17 @@ pub fn show_task_error(general: &TaskSettingsGeneral, error: &str, cx: &mut App)
 
 /// `CloseActiveWindowAsync`: closes the notification on screen, before a capture (`ToastWindowAutoHide`).
 pub fn close_active(cx: &mut App) {
-    let handle = cx.default_global::<NotificationGlobal>().window.take();
+    let global = cx.default_global::<NotificationGlobal>();
+    // A notification still preparing its preview is not shown either.
+    global.generation += 1;
+    let handle = global.window.take();
     if let Some(handle) = handle {
-        let _ = handle.update(cx, |_, window, _| window.remove_window());
+        let _ = handle.update(cx, |view, window, _| {
+            view.closed = true;
+            // Hidden now, so a capture that starts right away does not see it; GPUI destroys the window later.
+            crate::platform::hide_window_now(window);
+            window.remove_window();
+        });
     }
 }
 
@@ -404,33 +486,20 @@ fn uses_system_notifications() -> bool {
     })
 }
 
-fn show_system(config: NotificationConfig, cx: &mut App) {
+fn show_system(config: NotificationConfig, generation: u64, cx: &mut App) {
     let actions = config
         .visible_buttons()
         .into_iter()
         .map(|b| gpui::SystemNotificationAction { id: b.action.name().into(), label: button_label(b).into() })
         .collect();
     let title = if config.title.is_empty() { "ShareX".to_string() } else { config.title.clone() };
-    let notification = gpui::SystemNotification { tag: SYSTEM_TAG.into(), title: title.into(), body: config.text.clone().into(), actions };
-    let first = !cx.default_global::<NotificationGlobal>().system_handler;
-    if first {
-        cx.set_app_identity("ShareX", "ShareX");
-        cx.on_system_notification_response(|response, cx| {
-            if response.tag.as_ref() != SYSTEM_TAG {
-                return;
-            }
-            let Some(config) = cx.default_global::<NotificationGlobal>().system.clone() else { return };
-            let action = match &response.action_id {
-                Some(id) => ToastClickAction::from_name(id).unwrap_or(ToastClickAction::CloseNotification),
-                // The body was clicked.
-                None => config.left_click_action,
-            };
-            run_action(action, &config, cx);
-        });
-    }
+    let tag = SharedString::from(format!("{SYSTEM_TAG}-{generation}"));
+    let notification = gpui::SystemNotification { tag: tag.clone(), title: title.into(), body: config.text.clone().into(), actions };
     let global = cx.default_global::<NotificationGlobal>();
-    global.system_handler = true;
-    global.system = Some(Arc::new(config));
+    global.system.push_back((tag, Arc::new(config)));
+    while global.system.len() > SYSTEM_REMEMBERED {
+        global.system.pop_front();
+    }
     cx.show_system_notification(notification);
 }
 
@@ -471,7 +540,7 @@ pub fn run_action(action: ToastClickAction, config: &NotificationConfig, cx: &mu
             }
         }
         ToastClickAction::CopyUrl => {
-            let text = config.url.clone().filter(|u| !u.is_empty()).or_else(|| file.map(|p| p.to_string_lossy().into_owned()));
+            let text = config.url.clone().filter(|u| !u.trim().is_empty()).or_else(|| file.map(|p| p.to_string_lossy().into_owned()));
             if let Some(text) = text {
                 log_err(sharex_core::clipboard::copy_text(&text));
             }
@@ -486,7 +555,7 @@ pub fn run_action(action: ToastClickAction, config: &NotificationConfig, cx: &mu
                 sharex_core::shell::show_in_explorer(&path);
             }
         }
-        ToastClickAction::OpenUrl => match (config.url.as_deref().filter(|u| !u.is_empty()), file) {
+        ToastClickAction::OpenUrl => match (config.url.as_deref().filter(|u| !u.trim().is_empty()), file) {
             (Some(url), _) => sharex_core::shell::open_url(url),
             (None, Some(path)) => sharex_core::shell::open_path(&path),
             _ => {}
@@ -542,6 +611,7 @@ fn count_body_lines(text: &str, width: f32, cx: &App) -> usize {
 }
 
 /// A monitor's work area in GPUI's logical coordinates, with its display and scale.
+#[derive(Clone, Copy)]
 struct Placement {
     area: Bounds<Pixels>,
     display: Option<gpui::DisplayId>,
@@ -558,10 +628,8 @@ fn placement(config: &NotificationConfig, cx: &App) -> Placement {
     let displays = cx.displays();
     if let Some(monitor) = target_monitor(&choices, config.monitor, &config.monitor_device_name).and_then(|i| monitors.get(i)) {
         let (x, y, w, h) = monitor.logical;
-        let display = displays.iter().find(|d| {
-            let b = d.bounds();
-            (f32::from(b.origin.x) - x).abs() < 2.0 && (f32::from(b.origin.y) - y).abs() < 2.0 && (f32::from(b.size.width) - w).abs() < 2.0 && (f32::from(b.size.height) - h).abs() < 2.0
-        });
+        let bounds: Vec<_> = displays.iter().map(|d| d.bounds()).collect();
+        let display = match_display(monitor.logical, &bounds).map(|i| &displays[i]);
         let area = display.map(|d| d.visible_bounds()).unwrap_or_else(|| Bounds::new(point(px(x), px(y)), size(px(w), px(h))));
         return Placement { area, display: display.map(|d| d.id()), scale: monitor.scale_factor.max(0.1) };
     }
@@ -570,29 +638,14 @@ fn placement(config: &NotificationConfig, cx: &App) -> Placement {
     Placement { area, display: display.map(|d| d.id()), scale: 1.0 }
 }
 
-fn show_window(config: NotificationConfig, cx: &mut App) {
+fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, place: Placement, cx: &mut App) {
     close_active(cx);
     let layout = card_layout(&config, |width| count_body_lines(&config.text, width, cx));
-    let place = placement(&config, cx);
     let window_size = (layout.width + 2.0 * SHADOW_MARGIN, layout.height + 2.0 * SHADOW_MARGIN);
-    let (x, y) = window_origin(config.placement, place.area, window_size, config.offset);
+    // `Offset` is in device pixels, as in ShareX, while the shadow margin scales with the monitor.
+    let inset = config.offset.max(0) as f32 / place.scale;
+    let (x, y) = window_origin(config.placement, place.area, window_size, inset);
     let bounds = Bounds::new(point(px(x), px(y)), size(px(window_size.0), px(window_size.1)));
-    // The preview is drawn at the monitor's pixel size, so it stays sharp.
-    let preview = match (&config.image, layout.preview) {
-        (Some(image), Some((w, h))) => {
-            let (pw, ph) = (((w * place.scale).round() as u32).max(1), ((h * place.scale).round() as u32).max(1));
-            let resized = if (pw, ph) == image.dimensions() { (**image).clone() } else { image::imageops::resize(&**image, pw, ph, image::imageops::FilterType::Triangle) };
-            Some(sharex_editor::surface::render_image(&resized, 0, 0, pw, ph))
-        }
-        _ => None,
-    };
-    // Desktop pixels for Windows, where GPUI's popup is turned into a plain popup at an exact place.
-    let rect = (
-        (x * place.scale).round() as i32,
-        (y * place.scale).round() as i32,
-        (window_size.0 * place.scale).round() as i32,
-        (window_size.1 * place.scale).round() as i32,
-    );
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
@@ -609,9 +662,16 @@ fn show_window(config: NotificationConfig, cx: &mut App) {
     };
     let config = Arc::new(config);
     let opened = cx.open_window(options, move |window, cx| {
+        // Desktop pixels: on Windows GPUI's popup is turned into a plain popup at this exact place, and the pointer
+        // is checked against the card's part of it.
+        let scale = window.scale_factor();
+        let device = |v: f32| (v * scale).round() as i32;
+        let rect = (device(x), device(y), device(window_size.0), device(window_size.1));
+        let margin = device(SHADOW_MARGIN);
+        let card_rect = (rect.0 + margin, rect.1 + margin, rect.2 - 2 * margin, rect.3 - 2 * margin);
         crate::platform::make_notification_window(window, rect);
         cx.new(|cx| {
-            let view = NotificationWindow::new(config, layout, preview);
+            let view = NotificationWindow::new(config, layout, preview, card_rect);
             cx.spawn_in(window, async move |this, cx| {
                 loop {
                     let tick = this.update_in(cx, |view: &mut NotificationWindow, window, cx| view.tick(window, cx)).unwrap_or(None);
@@ -637,8 +697,12 @@ pub struct NotificationWindow {
     duration_ended: bool,
     fade_started: Option<Instant>,
     opacity: f32,
-    /// Whether the pointer is over the card, from the card's hover events.
+    /// Whether the pointer is over the card, from the card's hover events, for where the pointer position is unknown.
     card_hovered: bool,
+    /// The card in desktop pixels (x, y, width, height), to check the pointer against.
+    card_rect: (i32, i32, i32, i32),
+    /// A hover button was pressed, so the card's own click does not run.
+    button_pressed: bool,
     /// The hover state the window shows: the caption and the buttons.
     hovered: bool,
     /// The mouse button pressed on the card, for a click when it is released there.
@@ -647,7 +711,7 @@ pub struct NotificationWindow {
 }
 
 impl NotificationWindow {
-    fn new(config: Arc<NotificationConfig>, layout: CardLayout, preview: Option<Arc<RenderImage>>) -> Self {
+    fn new(config: Arc<NotificationConfig>, layout: CardLayout, preview: Option<Arc<RenderImage>>, card_rect: (i32, i32, i32, i32)) -> Self {
         Self {
             config,
             layout,
@@ -657,6 +721,8 @@ impl NotificationWindow {
             fade_started: None,
             opacity: 1.0,
             card_hovered: false,
+            card_rect,
+            button_pressed: false,
             hovered: false,
             pressed: None,
             closed: false,
@@ -668,7 +734,12 @@ impl NotificationWindow {
         if self.closed {
             return None;
         }
-        let hovered = self.card_hovered && window.is_window_hovered();
+        // `UpdatePointerInside`: the pointer position itself, so a notification that opens under a still pointer
+        // stays; where it is unknown, the card's hover events.
+        let hovered = match sharex_capture::cursor_position() {
+            Some(pointer) => point_in_rect(pointer, self.card_rect),
+            None => self.card_hovered,
+        };
         if hovered != self.hovered {
             self.hovered = hovered;
             if hovered {
@@ -713,6 +784,9 @@ impl NotificationWindow {
 
     /// Runs an action after the window closes, as the window's own handlers may not run once it is gone.
     fn run_and_close(&mut self, action: ToastClickAction, dismiss: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closed {
+            return;
+        }
         let config = self.config.clone();
         if dismiss {
             self.close(window, cx);
@@ -721,7 +795,9 @@ impl NotificationWindow {
     }
 
     fn on_card_down(&mut self, button: MouseButton) {
-        self.pressed = Some(button);
+        // A press on a hover button reaches the card after the button, and is not a click on the card
+        // (`OnActionButtonPointerPressed`).
+        self.pressed = (!std::mem::take(&mut self.button_pressed)).then_some(button);
     }
 
     fn on_card_up(&mut self, button: MouseButton, window: &mut Window, cx: &mut Context<Self>) {
@@ -764,8 +840,9 @@ impl NotificationWindow {
                     .justify_center()
                     .hover(move |s| s.bg(accent).border_color(accent_border))
                     .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(label.clone(), window, cx))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.button_pressed = true))
+                    .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, _| this.button_pressed = true))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(|this, _, _, _| this.button_pressed = true))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.run_and_close(action, dismiss, window, cx);
@@ -802,10 +879,10 @@ impl NotificationWindow {
         let has_text = !c.text.trim().is_empty();
         let has_buttons = !c.visible_buttons().is_empty();
         let bottom = if has_buttons { c.button_size() + 20.0 } else { TEXT_MARGIN_TOP };
-        div()
-            .pt(px(TEXT_MARGIN_TOP))
-            .pb(px(bottom))
-            .px(px(TEXT_MARGIN_X))
+        let row = div()
+            // `TextContent.MaxHeight`.
+            .max_h(px((c.size.1 as f32).max(96.0)))
+            .overflow_hidden()
             .flex()
             .flex_row()
             .items_center()
@@ -849,8 +926,8 @@ impl NotificationWindow {
                                 .child(SharedString::from(c.text.clone())),
                         )
                     }),
-            )
-            .into_any_element()
+            );
+        div().pt(px(TEXT_MARGIN_TOP)).pb(px(bottom)).px(px(TEXT_MARGIN_X)).child(row).into_any_element()
     }
 
     fn image_caption(&self) -> Option<AnyElement> {
@@ -1102,10 +1179,35 @@ mod tests {
     fn windows_go_in_the_corner_of_the_work_area() {
         // The window is the card plus 14 px of shadow; the card sits `offset` px from the edge.
         let w = (428.0, 128.0);
-        assert_eq!(window_origin(ContentAlignment::BottomRight, area(), w, 5), (100.0 + 1000.0 - 428.0 + 9.0, 50.0 + 600.0 - 128.0 + 9.0));
-        assert_eq!(window_origin(ContentAlignment::TopLeft, area(), w, 5), (100.0 - 9.0, 50.0 - 9.0));
-        assert_eq!(window_origin(ContentAlignment::MiddleCenter, area(), w, 5), (100.0 + 286.0, 50.0 + 236.0));
-        assert_eq!(window_origin(ContentAlignment::TopCenter, area(), w, -20), (386.0, 50.0 - 14.0));
+        assert_eq!(window_origin(ContentAlignment::BottomRight, area(), w, 5.0), (100.0 + 1000.0 - 428.0 + 9.0, 50.0 + 600.0 - 128.0 + 9.0));
+        assert_eq!(window_origin(ContentAlignment::TopLeft, area(), w, 5.0), (100.0 - 9.0, 50.0 - 9.0));
+        assert_eq!(window_origin(ContentAlignment::MiddleCenter, area(), w, 5.0), (100.0 + 286.0, 50.0 + 236.0));
+        assert_eq!(window_origin(ContentAlignment::TopCenter, area(), w, -20.0), (386.0, 50.0 - 14.0));
+        // At 200% the 5 device pixels are 2.5 logical pixels: ShareX keeps the card 5 device pixels from the edge.
+        assert_eq!(window_origin(ContentAlignment::TopLeft, area(), w, 2.5), (100.0 - 11.5, 50.0 - 11.5));
+    }
+
+    #[test]
+    fn displays_match_by_bounds_or_by_size_at_origin_zero() {
+        let b = |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        let windows = [b(0.0, 0.0, 2560.0, 1440.0), b(2560.0, 0.0, 1920.0, 1080.0)];
+        assert_eq!(match_display((2560.0, 0.0, 1920.0, 1080.0), &windows), Some(1));
+        assert_eq!(match_display((0.0, 0.0, 2560.0, 1440.0), &windows), Some(0));
+        // macOS: every display at origin 0; a unique size still finds it, two of the same size do not guess.
+        let mac = [b(0.0, 0.0, 1512.0, 982.0), b(0.0, 0.0, 1920.0, 1080.0)];
+        assert_eq!(match_display((1512.0, 0.0, 1920.0, 1080.0), &mac), Some(1));
+        let twins = [b(0.0, 0.0, 1920.0, 1080.0), b(0.0, 0.0, 1920.0, 1080.0)];
+        assert_eq!(match_display((1920.0, 0.0, 1920.0, 1080.0), &twins), None);
+        assert_eq!(match_display((0.0, 0.0, 800.0, 600.0), &windows), None);
+    }
+
+    #[test]
+    fn the_pointer_is_checked_against_the_card() {
+        let card = (100, 50, 400, 300);
+        assert!(point_in_rect((100, 50), card));
+        assert!(point_in_rect((499, 349), card));
+        assert!(!point_in_rect((500, 200), card));
+        assert!(!point_in_rect((99, 200), card));
     }
 
     #[test]

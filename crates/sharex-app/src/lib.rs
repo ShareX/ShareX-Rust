@@ -501,6 +501,7 @@ pub fn run(options: StartOptions, cx: &mut App) {
     apply_theme(cx);
     init_color_pickers(cx);
     apply_language(cx);
+    notification::init(cx);
 
     hotkeys::init(cx);
     tray::init(cx);

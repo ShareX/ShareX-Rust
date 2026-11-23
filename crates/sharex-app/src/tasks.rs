@@ -192,6 +192,7 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
     let upload_data: Option<Arc<[u8]>> = (uploads && item.error.is_none()).then(|| encoded.as_ref().map(|e| Arc::from(e.bytes.clone()))).flatten();
     let save_dialog = jobs.contains(AfterCaptureTasks::SaveImageToFileWithDialog).then(|| encoded.map(|e| e.bytes)).flatten();
     AppState::get_mut(cx).tasks.push(item.clone());
+    let upload_data_was_none = upload_data.is_none();
     match upload_data {
         Some(data) => crate::upload::start(
             id,
@@ -215,11 +216,15 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
             }
             add_to_history(&item, "Image", "", &metadata, cx);
             crate::main_window::refresh(cx);
-            notify_capture_done(&item, &task, cx);
+            // With Save with dialog the task completes once the file is saved, or the dialog is cancelled.
+            if save_dialog.is_none() {
+                notify_capture_done(&item, &task, cx);
+            }
         }
     }
 
     if let Some(bytes) = save_dialog {
+        let notify = upload_data_was_none.then(|| task.clone());
         let dir = item.file_path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| AppState::get(cx).screenshots_folder());
         let _ = std::fs::create_dir_all(&dir);
         let receiver = cx.prompt_for_new_path(&dir, Some(&item.file_name));
@@ -236,6 +241,13 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
                     }
                     Err(e) => log::error!("saving failed: {e:#}"),
                 }
+            }
+            if let Some(task) = notify {
+                cx.update(|cx| {
+                    if let Some(item) = AppState::get(cx).tasks.iter().find(|t| t.id == id).cloned() {
+                        notify_capture_done(&item, &task, cx);
+                    }
+                });
             }
         })
         .detach();
