@@ -7,6 +7,7 @@
 //! Everything is in image pixel coordinates and has no UI or rendering dependency.
 
 pub mod balloon;
+pub mod crop;
 pub mod editor;
 pub mod geometry;
 pub mod model;
