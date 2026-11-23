@@ -48,11 +48,20 @@ pub struct Menu {
     entries: Vec<MenuEntry>,
     style: MenuStyle,
     on_dismiss: Option<Handler>,
+    /// A submenu: its parent menu handles clicks outside both.
+    nested: bool,
+}
+
+/// Which submenu is open, and whether the pointer is over it.
+#[derive(Default)]
+struct SubmenuState {
+    open: Option<usize>,
+    inside: bool,
 }
 
 impl Menu {
     pub fn new(id: impl Into<ElementId>, entries: Vec<MenuEntry>, style: MenuStyle) -> Self {
-        Self { id: id.into(), entries, style, on_dismiss: None }
+        Self { id: id.into(), entries, style, on_dismiss: None, nested: false }
     }
 
     pub fn on_dismiss(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -62,7 +71,10 @@ impl Menu {
 }
 
 impl RenderOnce for Menu {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // A submenu opens when its item is hovered and stays open until another item is hovered, so the pointer can
+        // cross to it.
+        let sub = window.use_keyed_state(SharedString::from(format!("{:?}-submenu", self.id)), cx, |_, _| SubmenuState::default());
         let theme = Theme::get(cx);
         let p = theme.palette.clone();
         // Flyout menus (`MenuFlyoutPresenter`): radius 8, padding 0,2, items with 6,2 margins and separators 6,4.
@@ -93,14 +105,34 @@ impl RenderOnce for Menu {
             .flex_col()
             .min_w(px(160.0))
             .shadow_md()
-            .on_mouse_down_out({
+            .when(!self.nested, |d| {
                 let dismiss = self.on_dismiss.clone();
-                move |_, w, cx| {
+                let sub = sub.clone();
+                d.on_mouse_down_out(move |_, w, cx| {
+                    // A press in an open submenu is inside the menu.
+                    if sub.read(cx).inside {
+                        return;
+                    }
                     if let Some(d) = &dismiss {
                         d(w, cx)
                     }
-                }
+                })
             });
+        let open_sub = sub.read(cx).open;
+        let set_open = |sub: &gpui::Entity<SubmenuState>, i: Option<usize>| {
+            let sub = sub.clone();
+            move |hovered: &bool, _: &mut Window, cx: &mut App| {
+                if *hovered {
+                    sub.update(cx, |s, cx| {
+                        if s.open != i {
+                            s.open = i;
+                            s.inside = false;
+                            cx.notify();
+                        }
+                    });
+                }
+            }
+        };
 
         // The icon column: a 13px icon (the `IconPresenter` takes the item's font size) in a 16px column, then 12px.
         let icon_column = |key: Option<&'static str>, color: Rgba8, hover: Option<(SharedString, Rgba8)>| {
@@ -130,6 +162,7 @@ impl RenderOnce for Menu {
                         .flex()
                         .items_center()
                         .text_color(hsla(p.text))
+                        .on_hover(set_open(&sub, None))
                         .when(enabled, |d| {
                             d.hover(move |s| s.bg(hover_bg).text_color(fg_hover)).on_click(move |_, w, cx| {
                                 if let Some(dm) = &dismiss {
@@ -158,6 +191,9 @@ impl RenderOnce for Menu {
                     let group = SharedString::from(format!("menu-sub-{i}"));
                     let mut nested = Menu::new(SharedString::from(format!("menu-sub-panel-{i}")), entries, self.style);
                     nested.on_dismiss = self.on_dismiss.clone();
+                    nested.nested = true;
+                    let is_open = open_sub == Some(i);
+                    let inside = sub.clone();
                     div()
                         .id(i)
                         .group(group.clone())
@@ -170,21 +206,24 @@ impl RenderOnce for Menu {
                         .flex()
                         .items_center()
                         .text_color(hsla(text))
+                        .when(is_open, |d| d.bg(accent_gradient(&p)).text_color(fg_hover))
                         .hover(move |s| s.bg(hover_bg).text_color(fg_hover))
+                        .on_hover(set_open(&sub, Some(i)))
                         .child(icon_column(icon_key, text, Some((group.clone(), p.accent_foreground))))
                         .child(div().flex_1().child(label))
                         .child(div().ml(px(24.0)).child(icon(sharex_icons::app::CHEVRON_RIGHT, 12.0, text)))
-                        // The nested menu is part of the item, so moving onto it keeps it open.
-                        .child(
-                            div()
-                                .absolute()
-                                .top(px(-4.0))
-                                .left_full()
-                                .pl(px(4.0))
-                                .invisible()
-                                .group_hover(group, |s| s.visible())
-                                .child(nested),
-                        )
+                        .when(is_open, |d| {
+                            d.child(
+                                div()
+                                    .id("submenu")
+                                    .absolute()
+                                    .top(px(-4.0))
+                                    .left_full()
+                                    .pl(px(4.0))
+                                    .on_hover(move |h, _, cx| inside.update(cx, |s, _| s.inside = *h))
+                                    .child(nested),
+                            )
+                        })
                         .into_any_element()
                 }
             };
