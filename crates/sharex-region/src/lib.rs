@@ -279,6 +279,10 @@ pub struct RegionCapture {
     toolbar_drag: Option<(f64, f64)>,
     slots: HashMap<WindowId, Slot>,
     focus: FocusHandle,
+    /// The text box over a text annotation or speech balloon being typed.
+    text_box: Option<sharex_editor::text_box::TextBox>,
+    /// The emoji picker and the window it is open in.
+    emoji_picker: Option<(Entity<sharex_editor::emoji_picker::EmojiPicker>, gpui::Subscription, gpui::WindowId)>,
     popup: Option<Popup>,
     completion: Option<Completion>,
     magnifier: magnifier::Magnifier,
@@ -647,6 +651,10 @@ impl RegionCapture {
         if self.popup.take().is_some() {
             cx.notify();
         }
+        // A press outside the text box ends the edit first.
+        if self.text_box.is_some() {
+            sharex_editor::text_box::commit_text_box(self, window, cx);
+        }
         let Some(p) = self.to_image(window, e.position) else { return };
         self.last_pointer = p;
 
@@ -909,13 +917,10 @@ impl RegionCapture {
         if !self.region_tool {
             match e.button {
                 MouseButton::Left => {
-                    let mut changes = self.editor.release(sharex_annotate::Point::new(p.0 as f32, p.1 as f32), modifiers(&e.modifiers));
-                    // Region Capture has no text box yet: a new text box is dropped and a speech balloon kept
-                    // without text, instead of leaving the editor waiting for text.
-                    if self.editor.editing_text().is_some() {
-                        changes |= self.editor.finish_text_edit("", |_| (0.0, 0.0));
-                    }
+                    let changes = self.editor.release(sharex_annotate::Point::new(p.0 as f32, p.1 as f32), modifiers(&e.modifiers));
                     self.apply(changes | Changes::SELECTION, window, cx);
+                    // A new text or speech balloon opens its text box in this window.
+                    sharex_editor::text_box::sync_text_box(self, window, cx);
                 }
                 MouseButton::Right if self.annotation_right_pressed => {
                     self.annotation_right_pressed = false;
@@ -1009,6 +1014,22 @@ impl RegionCapture {
     }
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The emoji picker takes the keys while it is open.
+        if self.emoji_picker.is_some() {
+            if e.keystroke.key == "escape" {
+                self.emoji_picker = None;
+                window.focus(&self.focus, cx);
+                cx.notify();
+            }
+            return;
+        }
+        // Keys typed into the text box are not Region Capture keys; Escape ends the edit.
+        if self.text_box.is_some() {
+            if e.keystroke.key == "escape" {
+                sharex_editor::text_box::commit_text_box(self, window, cx);
+            }
+            return;
+        }
         let k = &e.keystroke;
         // Modifier keys alone are not an interaction, e.g. holding Shift while moving to another monitor.
         if self.keyboard_enabled && !matches!(k.key.as_str(), "shift" | "control" | "alt" | "platform" | "function") {
@@ -1406,8 +1427,15 @@ impl ToolbarHost for RegionCapture {
         }
     }
 
+    /// The Emoji tool opens the emoji picker in this window and inserts the chosen emoji (`MainViewModel.SelectTool`).
     fn activate_tool(&mut self, tool: EditorTool, window: &mut Window, cx: &mut Context<Self>) {
         self.popup = None;
+        if tool == EditorTool::Emoji {
+            let changes = self.editor.select(None);
+            self.apply(changes, window, cx);
+            self.open_emoji_picker(window, cx);
+            return;
+        }
         let changes = self.editor.set_tool(tool);
         self.apply(changes, window, cx);
         self.activate_annotation_tool(window, cx);
@@ -1540,6 +1568,8 @@ impl Render for RegionCapture {
             .child(surface)
             .child(hud)
             .children(toolbar)
+            .children(self.text_box_in(window))
+            .children(self.emoji_picker_in(window, &p, cx))
             .into_any_element()
     }
 }
@@ -1872,6 +1902,8 @@ fn start_with(
             toolbar_drag: None,
             slots: HashMap::new(),
             focus: cx.focus_handle(),
+            text_box: None,
+            emoji_picker: None,
             popup: None,
             completion: Some(Box::new(done)),
             magnifier: magnifier::Magnifier::default(),
@@ -1953,4 +1985,81 @@ pub fn mask_regions(image: &RgbaImage, bounds: PixelRect, regions: &[PixelRect])
 
 fn monitor_has_toolbar(this: &RegionCapture, window: &Window) -> bool {
     this.slot(window).is_some_and(|s| s.monitor == this.toolbar_monitor()) && this.color_pick.is_none() && !this.toolbar_hidden && this.options.enable_annotations
+}
+
+impl RegionCapture {
+    /// The text box, in the window of the monitor its annotation starts on.
+    fn text_box_in(&self, window: &Window) -> Option<gpui::AnyElement> {
+        let id = self.text_box.as_ref()?.id;
+        let a = self.editor.document.find(id)?;
+        let slot = self.slot(window)?;
+        let m = self.monitor_rect(slot.monitor);
+        let start = (a.rect().left as f64, a.rect().top as f64);
+        let inside = start.0 >= m.x as f64 && start.1 >= m.y as f64 && start.0 < (m.x + m.width as i32) as f64 && start.1 < (m.y + m.height as i32) as f64;
+        if !inside {
+            return None;
+        }
+        let s = window.scale_factor();
+        let (mx, my) = (m.x as f32, m.y as f32);
+        sharex_editor::text_box::text_box_element(self, move |p| gpui::point(px((p.x - mx) / s), px((p.y - my) / s)), 1.0 / s)
+    }
+}
+
+impl sharex_editor::text_box::TextBoxHost for RegionCapture {
+    fn text_box(&self) -> Option<&sharex_editor::text_box::TextBox> {
+        self.text_box.as_ref()
+    }
+
+    fn text_box_mut(&mut self) -> &mut Option<sharex_editor::text_box::TextBox> {
+        &mut self.text_box
+    }
+
+    fn text_committed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+    }
+}
+
+impl RegionCapture {
+    /// Opens the emoji picker over this window (`ShowEmojiPickerDialog`); the chosen emoji goes to the middle of this
+    /// window's monitor.
+    fn open_emoji_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use sharex_editor::emoji_picker::{EmojiPicker, EmojiPickerEvent};
+        if self.emoji_picker.is_some() {
+            return;
+        }
+        let Some(monitor) = self.slot(window).map(|s| s.monitor) else { return };
+        let picker = cx.new(|cx| EmojiPicker::new(window, cx));
+        let sub = cx.subscribe_in(&picker, window, move |this: &mut Self, _, e: &EmojiPickerEvent, window, cx| {
+            this.emoji_picker = None;
+            if let EmojiPickerEvent::Selected { unicode, name } = e {
+                let m = this.monitor_rect(monitor);
+                let center = sharex_annotate::Point::new(m.x as f32 + m.width as f32 / 2.0, m.y as f32 + m.height as f32 / 2.0);
+                let changes = this.editor.insert_emoji(unicode, name, center);
+                this.apply(changes, window, cx);
+            }
+            window.focus(&this.focus, cx);
+            cx.notify();
+        });
+        self.emoji_picker = Some((picker, sub, window.window_handle().window_id()));
+        cx.notify();
+    }
+
+    /// The emoji picker over the window it was opened in.
+    fn emoji_picker_in(&self, window: &Window, p: &sharex_theme::Palette, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (picker, _, id) = self.emoji_picker.as_ref()?;
+        if *id != window.window_handle().window_id() {
+            return None;
+        }
+        let view = cx.entity();
+        Some(
+            sharex_ui::dialog::modal(picker.clone(), p, move |window, cx| {
+                view.update(cx, |this, cx| {
+                    this.emoji_picker = None;
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                })
+            })
+            .into_any_element(),
+        )
+    }
 }

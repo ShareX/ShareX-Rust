@@ -5,7 +5,7 @@ use crate::surface::{self, ImageTile, Layer};
 use crate::toolbar::{self, Popup, ToolbarHost};
 use crate::toolbar_items::ToolbarLayout;
 use gpui::AppContext as _;
-use gpui::component::Sizable as _;
+
 use gpui::{
     canvas, div, fill, point, prelude::FluentBuilder, px, size, App, BorderStyle, Bounds, BoxShadow, Context, Corners,
     CursorStyle, DispatchPhase, Edges, Entity, FocusHandle, Focusable, Hitbox, HitboxBehavior, InteractiveElement,
@@ -104,7 +104,7 @@ pub struct EditorView {
     /// The window may close without asking again.
     close_confirmed: bool,
     /// The text box over a text annotation being edited.
-    text_input: Option<TextInput>,
+    pub(crate) text_box: Option<crate::text_box::TextBox>,
 }
 
 /// A toast above the bottom toolbar (`EditorNotificationHost`).
@@ -134,14 +134,6 @@ pub(crate) enum InsertPlacement {
     CanvasExpandRight,
 }
 
-struct TextInput {
-    id: uuid::Uuid,
-    state: Entity<gpui::component::input::TextareaState>,
-    /// A new text annotation (`CreateCreationTextEditor`: white border, grows with the text) rather than an edit of an
-    /// existing one (`CreateTextEditor`: gray border, wraps at the annotation width).
-    creating: bool,
-    _subscription: gpui::Subscription,
-}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Placement {
@@ -200,7 +192,7 @@ impl EditorView {
             context_menu: None,
             modal: None,
             placement: Placement::default(),
-            text_input: None,
+            text_box: None,
             canvas_resize: None,
             room: (0.0, 0.0),
             background: Default::default(),
@@ -366,7 +358,7 @@ impl EditorView {
             }
             MouseButton::Left => {
                 let p = self.placement.to_image(e.position);
-                if self.text_input.is_some() {
+                if self.text_box.is_some() {
                     self.commit_text(window, cx);
                 }
                 // Double click on a text annotation or speech balloon edits its text; on an emoji it picks another
@@ -595,7 +587,7 @@ impl EditorView {
             return;
         }
         // Keys typed into a text box are not editor hotkeys; Escape ends the edit.
-        if self.text_input.is_some() {
+        if self.text_box.is_some() {
             if e.keystroke.key == "escape" {
                 self.commit_text(window, cx);
             }
@@ -1654,7 +1646,7 @@ impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
-        self.sync_text_input(window, cx);
+        crate::text_box::sync_text_box(self, window, cx);
         toolbar::sync_color_picker(self, cx);
         let pl = self.layout(window);
         self.ensure_tiles();
@@ -1725,7 +1717,10 @@ impl Render for EditorView {
             .children(self.crop_chrome(&p, cx))
             .children(self.canvas_size_panel(&p, cx))
             .children(self.background_panel(&p, window, cx))
-            .children(self.text_input_element())
+            .children({
+                let pl = self.placement;
+                crate::text_box::text_box_element(self, |p| pl.to_window(p), pl.zoom)
+            })
             .when(show_toolbars, |d| {
                 d.child(
                     // One pixel wider than the window: GPUI rounds a centered half-pixel position down where
@@ -1750,45 +1745,6 @@ impl Render for EditorView {
 }
 
 impl EditorView {
-    /// Opens or closes the text box to match the editor's text editing state. Enter ends the edit; Shift+Enter and
-    /// Ctrl+Enter start a new line (`AnnotationTextEditorHelper.AttachKeyHandlers`).
-    fn sync_text_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use gpui::component::input::{InputEvent, TextareaState};
-        let editing = self.editor.editing_text();
-        if self.text_input.as_ref().map(|t| t.id) == editing {
-            return;
-        }
-        self.text_input = None;
-        let Some(id) = editing else { return };
-        let (text, balloon) = match self.editor.document.find(id).map(|a| &a.kind) {
-            Some(sharex_annotate::Kind::SpeechBalloon { text, .. }) => (text.clone(), true),
-            Some(sharex_annotate::Kind::Text { text, .. }) => (text.clone(), false),
-            _ => (String::new(), false),
-        };
-        // A new text annotation has no text yet: its box grows with the text instead of wrapping.
-        let creating = !balloon && self.editor.creating_text() == Some(id);
-        let state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(!creating).submit_on_enter(true).auto_grow(1, 1000).default_value(text));
-        // The box fits its text, so it never shows scroll bars.
-        state.update(cx, |s, _| s.set_scrollbar_renderer(Some(std::rc::Rc::new(|_, _, _| gpui::Empty.into_any_element()))));
-        let subscription = cx.subscribe_in(&state, window, |this: &mut Self, state, event: &InputEvent, window, cx| match event {
-            InputEvent::Change => {
-                let value = state.read(cx).value().to_string();
-                let changes = this.editor.set_editing_text(&value);
-                this.apply(changes, window, cx);
-            }
-            // Ctrl+Enter submits in the text area; here it adds a line like Shift+Enter.
-            InputEvent::PressEnter { secondary: true, .. } => {
-                state.update(cx, |s, cx| s.replace("\n", window, cx));
-                let value = state.read(cx).value().to_string();
-                let changes = this.editor.set_editing_text(&value);
-                this.apply(changes, window, cx);
-            }
-            InputEvent::PressEnter { shift: false, .. } | InputEvent::Blur => this.commit_text(window, cx),
-            _ => {}
-        });
-        state.update(cx, |s, cx| s.focus(window, cx));
-        self.text_input = Some(TextInput { id, state, creating, _subscription: subscription });
-    }
 
 
     /// Grows the canvas around the selected annotation when it crosses the image edge and auto expand is on, keeping
@@ -1807,15 +1763,7 @@ impl EditorView {
     }
     /// Ends text editing with the text box's text (`TextAnnotation.SetCreatedText`).
     pub(crate) fn commit_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(input) = self.text_input.take() else { return };
-        let value = input.state.read(cx).value().to_string();
-        let changes = self.editor.finish_text_edit(&value, |a| match &a.kind {
-            sharex_annotate::Kind::Text { text, style } => sharex_render::text_natural_size(text, style, a.stroke_width),
-            _ => (0.0, 0.0),
-        });
-        self.apply(changes, window, cx);
-        self.auto_expand_selected(window, cx);
-        window.focus(&self.focus, cx);
+        crate::text_box::commit_text_box(self, window, cx);
     }
 
     /// The crop's size label (`CropAdorner.UpdateCropInfo`) and, for a pending crop, the Crop button
@@ -1903,147 +1851,9 @@ impl EditorView {
         out
     }
 
-    /// The text box over the annotation being edited, scaled with the zoom.
-    fn text_input_element(&self) -> Option<gpui::AnyElement> {
-        let input = self.text_input.as_ref()?;
-        let a = self.editor.document.find(input.id)?;
-        match &a.kind {
-            sharex_annotate::Kind::Text { style, text } => Some(self.text_box(a, text, style, &input.state, input.creating)),
-            sharex_annotate::Kind::SpeechBalloon { style, .. } => Some(self.balloon_text_box(a, style, &input.state)),
-            _ => None,
-        }
-    }
-
-    /// A text annotation's box: transparent, 1px border, padding 4, in the annotation's font and text color. A new
-    /// text has a white border and grows with its text (`CreateCreationTextEditor`); an existing one has a gray border
-    /// and wraps at the annotation's width (`CreateTextEditor`, at least 20 x 20).
-    fn text_box(
-        &self,
-        a: &sharex_annotate::Annotation,
-        text: &str,
-        style: &sharex_annotate::TextStyle,
-        state: &Entity<gpui::component::input::TextareaState>,
-        creating: bool,
-    ) -> gpui::AnyElement {
-        let pl = self.placement;
-        let bounds = sharex_render::text_bounds(a);
-        let origin = pl.to_window(bounds.top_left());
-        let zoom = pl.zoom;
-        let font_size = style.font_size * zoom;
-        let line = font_size * sharex_render::text::LINE_HEIGHT;
-        let pad = 4.0 * zoom;
-        // The text area pads its text 4px a side and keeps 10px for the caret on the right.
-        let extra = 2.0 * TEXTAREA_PADDING + 10.0;
-        let (inner, min_height) = if creating {
-            let (w, _) = sharex_render::text_natural_size(text, style, 0.0);
-            let w = (w - 2.0 * sharex_render::TEXT_PADDING).max(0.0) * zoom;
-            // Room for the text system measuring the text a little wider than the drawn outlines.
-            ((w + font_size * 0.25).max(line), line)
-        } else {
-            let w = bounds.width().max(20.0) * zoom - 2.0 * pad - 2.0;
-            (w.max(1.0), bounds.height().max(20.0) * zoom - 2.0 * pad - 2.0)
-        };
-        let border = if creating { Rgba8::WHITE } else { Rgba8::argb(0xFF808080) };
-        let text = div()
-            .id("text-box")
-            .occlude()
-            .absolute()
-            .left(origin.x)
-            .top(origin.y)
-            .border_1()
-            .border_color(hsla(border))
-            .p(px(pad))
-            .min_h(px(min_height + 2.0 * pad + 2.0))
-            .flex()
-            .flex_col()
-            .justify_center()
-            .child(text_font(
-                gpui::component::input::Textarea::new(state)
-                    .appearance(false)
-                    .with_size(gpui::component::Size::XSmall)
-                    .ml(px(-TEXTAREA_PADDING))
-                    .mr(px(-TEXTAREA_PADDING - 10.0))
-                    .w(px(inner + extra))
-                    .flex_none()
-                    .line_height(px(line)),
-                style,
-                font_size,
-                style.color,
-            ));
-        text_font(text, style, font_size, style.color).into_any_element()
-    }
-
-    /// A speech balloon's box: over the body, padding 12, the text centered vertically, on the fill color
-    /// (`SpeechBalloonAnnotation.CreateTextEditor`, `ApplySpeechBalloonTextEditorLayout`).
-    fn balloon_text_box(&self, a: &sharex_annotate::Annotation, style: &sharex_annotate::TextStyle, state: &Entity<gpui::component::input::TextareaState>) -> gpui::AnyElement {
-        let pl = self.placement;
-        let body = a.rect();
-        let origin = pl.to_window(body.top_left());
-        let zoom = pl.zoom;
-        let (foreground, background) = balloon_editor_colors(style.color, a.fill_color);
-        let font_size = style.font_size * zoom;
-        let text = div()
-            .id("balloon-text")
-            .occlude()
-            .absolute()
-            .left(origin.x)
-            .top(origin.y)
-            .w(px(body.width() * zoom))
-            .h(px(body.height() * zoom))
-            .bg(hsla(background))
-            .p(px(sharex_annotate::balloon::TEXT_PADDING * zoom))
-            .flex()
-            .flex_col()
-            .justify_center()
-            .overflow_hidden()
-            // The text area pads its text (4px a side at the smallest size) and wraps 10px before its right edge
-            // (room for the caret), so it reaches out by those amounts: text starts at the balloon's padding and
-            // text that fits the balloon (auto size) stays on one line. Its own line height is a fixed 1.25rem, so it
-            // is set to follow the font size like the drawn text.
-            .child(text_font(
-                gpui::component::input::Textarea::new(state)
-                    .appearance(false)
-                    .with_size(gpui::component::Size::XSmall)
-                    .ml(px(-TEXTAREA_PADDING))
-                    .w(px((body.width() - 2.0 * sharex_annotate::balloon::TEXT_PADDING).max(0.0) * zoom + 2.0 * TEXTAREA_PADDING + 10.0))
-                    .flex_none()
-                    .line_height(px(font_size * sharex_render::text::LINE_HEIGHT)),
-                style,
-                font_size,
-                foreground,
-            ));
-        text_font(text, style, font_size, foreground).into_any_element()
-    }
 }
 
 
-/// The font of a text box.
-fn text_font<E: Styled>(e: E, style: &sharex_annotate::TextStyle, font_size: f32, color: Rgba8) -> E {
-    let mut e = e.font_family(SharedString::from(style.font_family.clone())).text_size(px(font_size)).text_color(hsla(color));
-    if style.bold {
-        e = e.font_weight(gpui::FontWeight::BOLD);
-    }
-    if style.italic {
-        e = e.italic();
-    }
-    e
-}
-
-/// The speech balloon text box's text and background colors (`GetTextEditorColors`): text too close in brightness to
-/// the fill turns black or white, and a (nearly) transparent fill gets a translucent backdrop behind the text.
-fn balloon_editor_colors(text: Rgba8, fill: Rgba8) -> (Rgba8, Rgba8) {
-    let lum = |c: Rgba8| (0.299 * c.r as f32 + 0.587 * c.g as f32 + 0.114 * c.b as f32) / 255.0;
-    let mut foreground = text;
-    if fill.a as f32 / 255.0 > 0.1 && (lum(text) - lum(fill)).abs() < 0.3 {
-        foreground = if lum(fill) > 0.5 { Rgba8::BLACK } else { Rgba8::WHITE };
-    }
-    let background = if fill.a < 20 {
-        if foreground.r > 127 { Rgba8::argb(0xAA000000) } else { Rgba8::argb(0xAAFFFFFF) }
-    } else {
-        fill
-    };
-    (foreground, background)
-}
 
 impl EditorView {
     /// Ends a task-mode session: Continue runs the remaining tasks with the edited image, Cancel stops them.
@@ -2114,8 +1924,6 @@ fn task_buttons(p: &sharex_theme::Palette, cx: &mut Context<EditorView>) -> impl
         )
 }
 
-/// The horizontal padding of an extra small text area (`Size::XSmall.input_px()`).
-const TEXTAREA_PADDING: f32 = 4.0;
 
 /// The crop adorner (`CropAdorner`, `CropAnnotation.CreateResizeHandle`), in overlay units that scale with the zoom:
 /// #8C000000 shade outside the crop, a white 2px dashed outline, rule-of-thirds guides (1px dashed #D2FFFFFF) once the
@@ -2223,5 +2031,21 @@ impl EditorView {
         if let Some(f) = self.config.on_options.take() {
             f(&self.editor.options, cx);
         }
+    }
+}
+
+impl crate::text_box::TextBoxHost for EditorView {
+    fn text_box(&self) -> Option<&crate::text_box::TextBox> {
+        self.text_box.as_ref()
+    }
+
+    fn text_box_mut(&mut self) -> &mut Option<crate::text_box::TextBox> {
+        &mut self.text_box
+    }
+
+    /// A committed text past the image edge grows the canvas, and the canvas takes the keys again.
+    fn text_committed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.auto_expand_selected(window, cx);
+        window.focus(&self.focus, cx);
     }
 }
