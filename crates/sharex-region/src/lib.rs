@@ -1457,9 +1457,20 @@ impl ToolbarHost for RegionCapture {
         }
     }
 
-    /// The Emoji tool opens the emoji picker in this window and inserts the chosen emoji (`MainViewModel.SelectTool`).
+    /// The Image tool picks an image file and inserts it; the Emoji tool opens the emoji picker in this window and
+    /// inserts the chosen emoji (`MainViewModel.SelectTool`). Neither becomes the active tool.
     fn activate_tool(&mut self, tool: EditorTool, window: &mut Window, cx: &mut Context<Self>) {
         self.popup = None;
+        if tool == EditorTool::Image {
+            let changes = self.editor.select(None);
+            self.apply(changes, window, cx);
+            if self.emoji_picker.is_none() {
+                annotation_canvas::pick_image_file(window, cx, |this: &mut Self, image, path, window, cx| {
+                    this.insert_image_at_cursor_monitor(image, path, window, cx);
+                });
+            }
+            return;
+        }
         if tool == EditorTool::Emoji {
             let changes = self.editor.select(None);
             self.apply(changes, window, cx);
@@ -2072,11 +2083,35 @@ impl RegionCapture {
                     }
                 };
                 this.apply(changes, window, cx);
+                // Inserting switches the editor to the Select tool; leave the region tool for it.
+                if replace.is_none() {
+                    this.activate_annotation_tool(window, cx);
+                }
             }
             window.focus(&this.focus, cx);
             cx.notify();
         });
         self.emoji_picker = Some((picker, sub, window.window_handle().window_id()));
+        cx.notify();
+    }
+
+    /// Inserts a picked image centered on the monitor under the pointer, with no placement dialog
+    /// (`InsertExternalImageAsync` in workspace host mode, `GetCursorScreenCenter`).
+    fn insert_image_at_cursor_monitor(&mut self, image: RgbaImage, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let monitor = sharex_capture::cursor_position()
+            .and_then(|p| self.monitor_at(p))
+            .or_else(|| self.slot(window).map(|s| s.monitor))
+            .unwrap_or(0);
+        let Some(m) = self.monitors.get(monitor).map(|_| self.monitor_rect(monitor)) else { return };
+        let top_left = sharex_annotate::Point::new(
+            m.x as f32 + (m.width as f32 - image.width() as f32) / 2.0,
+            m.y as f32 + (m.height as f32 - image.height() as f32) / 2.0,
+        );
+        let changes = self.editor.insert_image(image, top_left, EditorTool::Image, Some(path));
+        self.apply(changes, window, cx);
+        // The editor switched to the Select tool; leave the region tool for it.
+        self.activate_annotation_tool(window, cx);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 

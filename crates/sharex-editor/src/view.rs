@@ -981,27 +981,9 @@ impl EditorView {
 
     /// The Image tool: picks an image file and inserts it (`OnImageInsertionRequested`).
     pub fn insert_image_from_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(SharedString::from(tr(s::EditorView_SelectImage).to_string())),
+        annotation_canvas::pick_image_file(window, cx, |v: &mut Self, image, path, window, cx| {
+            v.insert_external_image(image, Some(path), window, cx)
         });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = receiver.await {
-                if let Some(path) = paths.into_iter().next() {
-                    match sharex_imaging::load_image(&path) {
-                        Ok(image) => {
-                            let _ = this.update_in(cx, |v, window, cx| {
-                                v.insert_external_image(image, Some(path.to_string_lossy().into_owned()), window, cx)
-                            });
-                        }
-                        Err(e) => log::warn!("cannot open {}: {e:#}", path.display()),
-                    }
-                }
-            }
-        })
-        .detach();
     }
 
     /// Inserts an image from outside (file, clipboard, drop), asking where to put it when
