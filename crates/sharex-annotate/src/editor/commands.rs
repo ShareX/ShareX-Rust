@@ -135,6 +135,26 @@ impl Editor {
         self.add_annotation(a)
     }
 
+    /// Replaces the image of the image annotation `id` with `image` at its own size, centered where the old one was
+    /// (`ReplaceImageAnnotationFromFilePickerAsync`). One undo step.
+    pub fn replace_annotation_image(&mut self, id: Uuid, image: RgbaImage, path: Option<String>) -> Changes {
+        let Some(a) = self.document.find(id) else { return Changes::NONE };
+        if !matches!(a.kind, Kind::Image { .. }) || a.tool == EditorTool::Cursor {
+            return Changes::NONE;
+        }
+        let c = a.rect().center();
+        let (w, h) = (image.width() as f32, image.height() as f32);
+        let before = self.snapshot();
+        if let Some(a) = self.document.find_mut(id) {
+            a.start = Point::new(c.x - w / 2.0, c.y - h / 2.0);
+            a.end = Point::new(c.x + w / 2.0, c.y + h / 2.0);
+            a.kind = Kind::Image { image: SharedImage::new(image), path };
+        }
+        self.selected = Some(id);
+        self.push_undo(before);
+        Changes::SELECTION
+    }
+
     /// Copies `rect` of the image (not the annotations) into a Clone annotation at the same place
     /// (`CloneRegion`).
     pub fn clone_region(&mut self, rect: Rect) -> Changes {
@@ -264,6 +284,20 @@ mod tests {
         Editor::new(img, EditorOptions::default())
     }
 
+
+
+    #[test]
+    fn replace_annotation_image_recenters_at_the_new_size() {
+        let mut e = editor(400, 300);
+        e.insert_image(RgbaImage::new(100, 50), Point::new(10.0, 20.0), EditorTool::Image, None);
+        let id = e.selected().unwrap().id;
+        e.replace_annotation_image(id, RgbaImage::new(40, 80), Some("b.png".into()));
+        let a = e.document.find(id).unwrap();
+        assert_eq!((a.start, a.end), (Point::new(40.0, 5.0), Point::new(80.0, 85.0)));
+        assert!(matches!(&a.kind, Kind::Image { image, path } if image.width() == 40 && path.as_deref() == Some("b.png")));
+        e.undo();
+        assert_eq!(e.document.find(id).unwrap().end, Point::new(110.0, 70.0));
+    }
 
     #[test]
     fn insert_emoji_centers_a_160px_sticker_and_selects_it() {
