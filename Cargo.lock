@@ -6984,6 +6984,7 @@ dependencies = [
  "sharex-region",
  "sharex-session",
  "sharex-theme",
+ "sharex-tools",
  "sharex-ui",
  "sharex-uploaders",
  "tray-icon",

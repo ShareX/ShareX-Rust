@@ -16,6 +16,7 @@ pub mod menus;
 pub mod notification;
 pub(crate) mod platform;
 pub mod response_window;
+pub mod ruler;
 pub mod state;
 pub mod task_settings;
 pub mod tasks;

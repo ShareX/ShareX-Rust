@@ -205,3 +205,13 @@ pub fn any_mouse_button_down() -> bool {
         false
     }
 }
+
+/// The bounds of a full screen overlay over one display. Windows: a fullscreen popup covers the monitor exactly.
+/// Elsewhere: a borderless window over the display (a macOS fullscreen window would open a new Space).
+pub fn overlay_window_bounds(bounds: gpui::Bounds<gpui::Pixels>) -> gpui::WindowBounds {
+    if cfg!(target_os = "windows") {
+        gpui::WindowBounds::Fullscreen(bounds)
+    } else {
+        gpui::WindowBounds::Windowed(bounds)
+    }
+}
