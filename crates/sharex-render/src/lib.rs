@@ -9,14 +9,14 @@ pub mod effects;
 pub mod shapes;
 pub mod text;
 
-use effects::{blur_reach, crop, gaussian_blur, highlight, pixelate, pixmap_from_rgba, radius_to_sigma};
+use effects::{blur_alpha, blur_reach, crop, gaussian_blur, highlight, pixelate, pixmap_from_rgba, radius_to_sigma};
 use image::RgbaImage;
 use sharex_annotate::{Annotation, Document, IntRect, Kind, Point, Rect, Rgba8, TextMeasure};
 use shapes::{outline, region_path, step_path, Figure};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tiny_skia::{
-    BlendMode, Color, FillRule, FilterQuality, Mask, Paint, Path, Pattern, Pixmap, PixmapPaint, Shader, SpreadMode, Transform,
+    Color, FillRule, FilterQuality, Mask, Paint, Path, Pattern, Pixmap, Shader, SpreadMode, Transform,
 };
 use uuid::Uuid;
 
@@ -366,7 +366,9 @@ impl Renderer {
                     }
                 };
                 if let Some(shadow) = a.shadow {
-                    draw_shadow(target, view, &shadow, |mask, t| draw_body(mask, t, Some(Rgba8::BLACK)));
+                    let stroke = tiny_skia::Stroke { width: a.stroke_width, ..Default::default() };
+                    let bounds = outset(path.bounds(), stroke_reach(&stroke));
+                    draw_shadow(target, view, &shadow, bounds, Transform::identity(), |mask, t| draw_body(mask, t, Some(Rgba8::BLACK)));
                 }
                 draw_body(target, view.transform, None);
                 let label = step_type.format(*number);
@@ -392,7 +394,9 @@ impl Renderer {
                     }
                 };
                 if let Some(shadow) = a.shadow {
-                    draw_shadow(target, view, &shadow, |t, offset| draw_body(t, offset.pre_concat(rotation), Some(Rgba8::BLACK)));
+                    let stroke = tiny_skia::Stroke { width: a.stroke_width, miter_limit: 10.0, ..Default::default() };
+                    let bounds = outset(path.bounds(), stroke_reach(&stroke));
+                    draw_shadow(target, view, &shadow, bounds, rotation, |t, offset| draw_body(t, offset.pre_concat(rotation), Some(Rgba8::BLACK)));
                 }
                 draw_body(target, transform, None);
                 if text.is_empty() {
@@ -425,7 +429,9 @@ impl Renderer {
                     }
                 };
                 if let Some(shadow) = a.shadow {
-                    draw_shadow(target, view, &shadow, |t, offset| draw_text(t, offset.pre_concat(rotation), Rgba8::BLACK, Rgba8::BLACK));
+                    let stroke = tiny_skia::Stroke { width: a.stroke_width, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
+                    let bounds = outset(path.bounds(), stroke_reach(&stroke));
+                    draw_shadow(target, view, &shadow, bounds, rotation, |t, offset| draw_text(t, offset.pre_concat(rotation), Rgba8::BLACK, Rgba8::BLACK));
                 }
                 draw_text(target, transform, a.stroke_color, style.color);
             }
@@ -457,8 +463,9 @@ impl Renderer {
             Kind::Spotlight { .. } => {}
             _ => {
                 let Some((figures, pen)) = outline(a) else { return };
-                if let Some(shadow) = a.shadow {
-                    draw_shadow(target, view, &shadow, |t, offset| {
+                if let (Some(shadow), Some(bounds)) = (a.shadow, figures_bounds(&figures)) {
+                    let bounds = outset(bounds, stroke_reach(&pen.to_stroke()));
+                    draw_shadow(target, view, &shadow, bounds, rotation, |t, offset| {
                         let offset = offset.pre_concat(rotation);
                         paint_figures(t, &figures, &pen, Rgba8::BLACK, filled_color(a).map(|_| Rgba8::BLACK), offset)
                     });
@@ -551,22 +558,69 @@ fn fill_pattern(target: &mut Pixmap, path: &Path, pixmap: &Pixmap, pattern_trans
     target.fill_path(path, &paint, FillRule::Winding, path_transform, None);
 }
 
-/// Draws a blurred, tinted, offset copy of what `paint` draws, like Avalonia's `DropShadowEffect`.
-fn draw_shadow(target: &mut Pixmap, view: View, shadow: &sharex_annotate::Shadow, paint: impl FnOnce(&mut Pixmap, Transform)) {
-    let (w, h) = (target.width(), target.height());
-    let Some(mut layer) = Pixmap::new(w, h) else { return };
+/// Draws a blurred, tinted, offset copy of what `paint` draws, like Avalonia's `DropShadowEffect`. `bounds` holds what
+/// `paint` draws (its stroke included) before `local` (the rotation) and the view. Only that area, moved by the shadow
+/// offset and grown by the blur's reach, is drawn and blurred, and only its coverage: past the reach the layer is
+/// empty, so the result is the same as blurring the whole target, and at the target's edges the blur clamps as before.
+fn draw_shadow(target: &mut Pixmap, view: View, shadow: &sharex_annotate::Shadow, bounds: tiny_skia::Rect, local: Transform, paint: impl FnOnce(&mut Pixmap, Transform)) {
     let offset = Transform::from_translate(shadow.offset_x * view.scale, shadow.offset_y * view.scale).pre_concat(view.transform);
-    paint(&mut layer, offset);
     let sigma = radius_to_sigma(shadow.blur_radius * view.scale);
-    let mut layer = if sigma > 0.0 { gaussian_blur(&layer, sigma) } else { layer };
-    // Tint: keep the coverage, take the shadow color.
+    let Some(area) = bounds.transform(offset.pre_concat(local)) else { return };
+    // Antialiasing reaches a pixel further.
+    let grow = blur_reach(sigma) as f32 + 2.0;
+    let x0 = (area.left() - grow).floor().max(0.0);
+    let y0 = (area.top() - grow).floor().max(0.0);
+    let x1 = (area.right() + grow).ceil().min(target.width() as f32);
+    let y1 = (area.bottom() + grow).ceil().min(target.height() as f32);
+    if !(x1 > x0 && y1 > y0) {
+        return;
+    }
+    let Some(mut layer) = Pixmap::new((x1 - x0) as u32, (y1 - y0) as u32) else { return };
+    paint(&mut layer, offset.post_translate(-x0, -y0));
+    let coverage = blur_alpha(&layer, sigma);
+    // Tint: keep the coverage, take the shadow color, one premultiplied color per coverage value.
     let c = shadow.color;
     let opacity = (shadow.opacity.clamp(0.0, 1.0) * c.a as f32 / 255.0).clamp(0.0, 1.0);
-    for p in layer.pixels_mut() {
-        let a = (p.alpha() as f32 * opacity).round() as u8;
-        *p = tiny_skia::ColorU8::from_rgba(c.r, c.g, c.b, a).premultiply();
+    let tint: Vec<[u16; 4]> = (0..=255u8)
+        .map(|a| {
+            let p = tiny_skia::ColorU8::from_rgba(c.r, c.g, c.b, (a as f32 * opacity).round() as u8).premultiply();
+            [p.red(), p.green(), p.blue(), p.alpha()].map(u16::from)
+        })
+        .collect();
+    // Source over, as tiny-skia blends (`s + div255(d * (255 - sa))`), only where the shadow covers something.
+    let (tw, lw) = (target.width() as usize, layer.width() as usize);
+    let pixels = target.pixels_mut();
+    for (y, row) in coverage.chunks_exact(lw).enumerate() {
+        let start = (y0 as usize + y) * tw + x0 as usize;
+        for (d, &a) in pixels[start..start + lw].iter_mut().zip(row) {
+            let s = tint[a as usize];
+            if s[3] == 0 {
+                continue;
+            }
+            let inv = 255 - s[3];
+            let over = |s: u16, d: u8| (s + ((d as u16 * inv + 255) >> 8)) as u8;
+            *d = tiny_skia::PremultipliedColorU8::from_rgba(over(s[0], d.red()), over(s[1], d.green()), over(s[2], d.blue()), over(s[3], d.alpha())).unwrap_or(*d);
+        }
     }
-    target.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint { blend_mode: BlendMode::SourceOver, ..Default::default() }, Transform::identity(), None);
+}
+
+/// How far a stroke reaches outside its path: half its width, more at miter joins and square caps.
+fn stroke_reach(stroke: &tiny_skia::Stroke) -> f32 {
+    let joins = match stroke.line_join {
+        tiny_skia::LineJoin::Miter | tiny_skia::LineJoin::MiterClip => stroke.miter_limit.max(1.0),
+        tiny_skia::LineJoin::Round | tiny_skia::LineJoin::Bevel => 1.0,
+    };
+    stroke.width.max(0.0) / 2.0 * joins.max(std::f32::consts::SQRT_2)
+}
+
+fn outset(r: tiny_skia::Rect, d: f32) -> tiny_skia::Rect {
+    tiny_skia::Rect::from_ltrb(r.left() - d, r.top() - d, r.right() + d, r.bottom() + d).unwrap_or(r)
+}
+
+fn figures_bounds(figures: &[Figure]) -> Option<tiny_skia::Rect> {
+    figures.iter().map(|f| f.path.bounds()).reduce(|a, b| {
+        tiny_skia::Rect::from_ltrb(a.left().min(b.left()), a.top().min(b.top()), a.right().max(b.right()), a.bottom().max(b.bottom())).unwrap_or(a)
+    })
 }
 
 #[allow(dead_code)]
@@ -576,6 +630,7 @@ fn unused(_: Mask, _: Shader, _: Rect) {}
 mod tests {
     use super::*;
     use sharex_annotate::{Editor, EditorOptions, EditorTool, Modifiers};
+    use tiny_skia::PixmapPaint;
 
     #[test]
     fn flatten_draws_rectangle_border() {
@@ -592,6 +647,68 @@ mod tests {
         assert_eq!(out.get_pixel(11, 50).0, [0xF2, 0x3C, 0x3C, 255]);
         assert_eq!(out.get_pixel(50, 50).0, [255, 255, 255, 255]);
         assert_eq!(out.get_pixel(8, 50).0, [255, 255, 255, 255]);
+    }
+
+    /// The shadow as it was drawn before it was limited to the shape's area: the black body drawn over the whole
+    /// target, all four channels blurred, tinted and composited, then the annotation on top.
+    fn whole_target_shadow(r: &mut Renderer, target: &mut Pixmap, e: &Editor, a: &Annotation, view: View) {
+        let shadow = a.shadow.unwrap();
+        let mut body = a.clone();
+        body.shadow = None;
+        body.stroke_color = Rgba8::BLACK;
+        if filled_color(a).is_some() {
+            body.fill_color = Rgba8::BLACK;
+        }
+        let mut layer = Pixmap::new(target.width(), target.height()).unwrap();
+        let offset = View { transform: Transform::from_translate(shadow.offset_x * view.scale, shadow.offset_y * view.scale).pre_concat(view.transform), scale: view.scale };
+        r.draw(&mut layer, &e.document, [&body], offset, &|a| e.step_radius(a));
+        let mut layer = gaussian_blur(&layer, radius_to_sigma(shadow.blur_radius * view.scale));
+        let c = shadow.color;
+        let opacity = (shadow.opacity.clamp(0.0, 1.0) * c.a as f32 / 255.0).clamp(0.0, 1.0);
+        for p in layer.pixels_mut() {
+            *p = tiny_skia::ColorU8::from_rgba(c.r, c.g, c.b, (p.alpha() as f32 * opacity).round() as u8).premultiply();
+        }
+        target.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        let mut plain = a.clone();
+        plain.shadow = None;
+        r.draw(target, &e.document, [&plain], view, &|a| e.step_radius(a));
+    }
+
+    #[test]
+    fn shadows_match_blurring_the_whole_target() {
+        let mut e = Editor::new(RgbaImage::new(300, 200), EditorOptions::default());
+        e.options.shadow = true;
+        let draw = |e: &mut Editor, tool, a: Point, b: Point| {
+            e.set_tool(tool);
+            e.press(a, Modifiers::default());
+            e.drag(b, Modifiers::default());
+            e.release(b, Modifiers::default());
+        };
+        draw(&mut e, EditorTool::Rectangle, Point::new(20.0, 20.0), Point::new(120.0, 90.0));
+        draw(&mut e, EditorTool::Ellipse, Point::new(150.0, 30.0), Point::new(260.0, 120.0));
+        draw(&mut e, EditorTool::Arrow, Point::new(30.0, 180.0), Point::new(200.0, 130.0));
+        // Past the right and bottom edges of the target.
+        draw(&mut e, EditorTool::Rectangle, Point::new(240.0, 150.0), Point::new(330.0, 230.0));
+        e.document.annotations[1].rotation = 30.0;
+        e.document.annotations[0].fill_color = Rgba8::rgb(0x2080FF);
+        if let Some(s) = e.document.annotations[2].shadow.as_mut() {
+            s.blur_radius = 15.0;
+            s.offset_x = -6.0;
+        }
+        let views = [View::identity(), View { transform: Transform::from_row(1.5, 0.0, 0.0, 1.5, -7.3, -4.6), scale: 1.5 }];
+        for view in views {
+            for a in e.document.annotations.clone() {
+                assert!(a.shadow.is_some(), "{:?} has no shadow", a.tool);
+                let mut r = Renderer::new();
+                let mut expected = Pixmap::new(300, 200).unwrap();
+                expected.fill(Color::WHITE);
+                let mut actual = expected.clone();
+                whole_target_shadow(&mut r, &mut expected, &e, &a, view);
+                r.draw(&mut actual, &e.document, [&a], view, &|a| e.step_radius(a));
+                let differ = expected.pixels().iter().zip(actual.pixels()).filter(|(x, y)| x != y).count();
+                assert_eq!(differ, 0, "{:?} at scale {}: {differ} pixels differ", a.tool, view.scale);
+            }
+        }
     }
 
     #[test]
