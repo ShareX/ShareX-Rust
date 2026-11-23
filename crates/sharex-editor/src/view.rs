@@ -83,6 +83,10 @@ pub struct EditorView {
     pub(crate) canvas_resize: Option<crate::canvas_size::CanvasResize>,
     /// Room around the image in window pixels per side, so the canvas size frame can be dragged past it.
     pub(crate) room: (f32, f32),
+    /// The Background panel and its frame around the image.
+    pub(crate) background: crate::background_panel::BackgroundState,
+    /// The frame layout from the last layout, while the Background panel is open.
+    bg_layout: Option<sharex_render::background::Layout>,
     /// The text box over a text annotation being edited.
     text_input: Option<TextInput>,
 }
@@ -179,6 +183,8 @@ impl EditorView {
             text_input: None,
             canvas_resize: None,
             room: (0.0, 0.0),
+            background: Default::default(),
+            bg_layout: None,
         }
     }
 
@@ -197,16 +203,32 @@ impl EditorView {
         self.renderer.flatten(&editor.document, &|a| editor.step_radius(a))
     }
 
+    /// The image as copied, saved and handed back: in its background frame while the Background panel is open
+    /// (`GetSnapshot`).
+    pub fn exported(&mut self) -> image::RgbaImage {
+        let flat = self.flattened();
+        self.framed(flat)
+    }
+
     fn content_size(&self) -> (f32, f32) {
-        (self.editor.document.width() as f32 * self.zoom + 2.0 * self.room.0, self.editor.document.height() as f32 * self.zoom + 2.0 * self.room.1)
+        // With the Background panel open the content is the whole frame.
+        let (w, h) = match &self.bg_layout {
+            Some(l) => (l.width as f32, l.height as f32),
+            None => (self.editor.document.width() as f32, self.editor.document.height() as f32),
+        };
+        (w * self.zoom + 2.0 * self.room.0, h * self.zoom + 2.0 * self.room.1)
     }
 
     fn layout(&mut self, window: &Window) -> Placement {
         let viewport = window.viewport_size();
+        // The Background panel takes the left side.
+        let left = if self.background.open { crate::background_panel::PANEL_WIDTH } else { 0.0 };
         let host = Bounds::new(
-            point(px(CANVAS_MARGIN), px(CANVAS_MARGIN)),
-            size(viewport.width - px(2.0 * CANVAS_MARGIN), viewport.height - px(2.0 * CANVAS_MARGIN)),
+            point(px(CANVAS_MARGIN + left), px(CANVAS_MARGIN)),
+            size(viewport.width - px(2.0 * CANVAS_MARGIN + left), viewport.height - px(2.0 * CANVAS_MARGIN)),
         );
+        self.bg_layout = self.background_layout();
+        let image_origin = self.bg_layout.map_or((0.0, 0.0), |l| (l.image_origin.0 * self.zoom, l.image_origin.1 * self.zoom));
         let (cw, ch) = self.content_size();
         let (hw, hh) = (f32::from(host.size.width), f32::from(host.size.height));
         let scale = window.scale_factor();
@@ -222,7 +244,7 @@ impl EditorView {
         };
         let x = place(cw, hw, &mut self.scroll.x);
         let y = place(ch, hh, &mut self.scroll.y);
-        let placement = Placement { host, origin: point(host.origin.x + px(x + self.room.0), host.origin.y + px(y + self.room.1)), zoom: self.zoom };
+        let placement = Placement { host, origin: point(host.origin.x + px(x + self.room.0 + image_origin.0), host.origin.y + px(y + self.room.1 + image_origin.1)), zoom: self.zoom };
         self.placement = placement;
         placement
     }
@@ -239,7 +261,8 @@ impl EditorView {
         // Keep the image point under the anchor.
         let ax = f32::from(anchor.x - pl.host.origin.x);
         let ay = f32::from(anchor.y - pl.host.origin.y);
-        self.scroll = Point { x: image_point.x * zoom + self.room.0 - ax, y: image_point.y * zoom + self.room.1 - ay };
+        let io = self.bg_layout.map_or((0.0, 0.0), |l| l.image_origin);
+        self.scroll = Point { x: (image_point.x + io.0) * zoom + self.room.0 - ax, y: (image_point.y + io.1) * zoom + self.room.1 - ay };
         self.layer_dirty = true;
         cx.notify();
     }
@@ -660,7 +683,7 @@ impl EditorView {
     // ----- commands -----
 
     pub fn copy_to_clipboard(&mut self, cx: &mut Context<Self>) {
-        let image = self.flattened();
+        let image = self.exported();
         match arboard::Clipboard::new().and_then(|mut c| {
             c.set_image(arboard::ImageData { width: image.width() as usize, height: image.height() as usize, bytes: image.into_raw().into() })
         }) {
@@ -918,7 +941,7 @@ impl EditorView {
     }
 
     fn write_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let image = self.flattened();
+        let image = self.exported();
         let result = sharex_imaging::save_image(&image, &path);
         match result {
             Ok(()) => {
@@ -1046,6 +1069,7 @@ impl EditorView {
         };
         CanvasFrame {
             canvas_resize: self.canvas_size_paint(&p),
+            background: self.background.layers.as_ref().map(|l| (l.under.clone(), l.over.clone(), l.layout)),
             palette: p,
             image_size: (self.editor.document.width() as f32, self.editor.document.height() as f32),
             tiles: self.tiles.iter().map(|t| (t.x, t.y, t.width, t.height, t.image.clone())).collect(),
@@ -1071,6 +1095,8 @@ struct CanvasFrame {
     crop: Option<sharex_annotate::Rect>,
     crop_handles: Vec<(CropHandle, sharex_annotate::Point)>,
     canvas_resize: Option<crate::canvas_size::CanvasResizePaint>,
+    /// The Background panel's frame layers and layout.
+    background: Option<(Arc<RenderImage>, Arc<RenderImage>, sharex_render::background::Layout)>,
     region: Option<(EditorTool, sharex_annotate::Rect)>,
     handles: Vec<sharex_annotate::Point>,
     hover: Option<HoverOutline>,
@@ -1120,7 +1146,25 @@ impl CanvasFrame {
         let image_bounds = Bounds::new(pl.origin, size(px(iw * pl.zoom), px(ih * pl.zoom)));
         let clip = pl.host;
 
+        // The Background panel's frame: under the image, the image clipped to its viewport, and the frame again on top.
+        let frame = self.background.as_ref().map(|(under, over, l)| {
+            let z = pl.zoom;
+            let origin = point(pl.origin.x - px(l.image_origin.0 * z), pl.origin.y - px(l.image_origin.1 * z));
+            let bounds = Bounds::new(origin, size(px(l.width as f32 * z), px(l.height as f32 * z)));
+            let vp = Bounds::from_corners(
+                point(origin.x + px(l.viewport.left * z), origin.y + px(l.viewport.top * z)),
+                point(origin.x + px(l.viewport.right * z), origin.y + px(l.viewport.bottom * z)),
+            );
+            (under.clone(), over.clone(), bounds, vp)
+        });
         window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+            if let Some((under, _, bounds, _)) = &frame {
+                let _ = window.paint_image(*bounds, *bounds, Corners::default(), under.clone(), 0, false);
+            }
+        });
+        let image_clip = frame.as_ref().map_or(clip, |(.., vp)| vp.intersect(&clip));
+        window.with_content_mask(Some(gpui::ContentMask { bounds: image_clip }), |window| {
+            if frame.is_none() {
             // Checkered background (30px tiles of 15px squares, scaled with the zoom) and its 1px border.
             let visible = image_bounds.intersect(&clip);
             window.paint_quad(fill(image_bounds, hsla(p.checker_base)));
@@ -1144,6 +1188,7 @@ impl CanvasFrame {
                 }
             }
             window.paint_quad(gpui::quad(image_bounds, Corners::default(), gpui::transparent_black(), Edges::all(px(1.0)), hsla(p.border), BorderStyle::Solid));
+            }
 
             // The image.
             for (tx, ty, tw, th, image) in &self.tiles {
@@ -1161,6 +1206,11 @@ impl CanvasFrame {
                 let _ = window.paint_image(layer.bounds, layer.bounds, Corners::default(), layer.image.clone(), 0, false);
             }
         });
+        if let Some((_, over, bounds, _)) = &frame {
+            window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+                let _ = window.paint_image(*bounds, *bounds, Corners::default(), over.clone(), 0, false);
+            });
+        }
 
         self.paint_scroll_bars(pl, window);
 
@@ -1389,15 +1439,23 @@ impl ToolbarHost for EditorView {
 
     /// The Canvas size item opens or applies the canvas size tool (`OnCanvasSizeModeRequested`).
     fn toolbar_action(&mut self, item: crate::tools::ToolbarItem, window: &mut Window, cx: &mut Context<Self>) {
-        if item == crate::tools::ToolbarItem::CanvasSize {
-            self.popup = None;
-            self.toggle_canvas_size(window, cx);
+        match item {
+            crate::tools::ToolbarItem::CanvasSize => {
+                self.popup = None;
+                self.toggle_canvas_size(window, cx);
+            }
+            crate::tools::ToolbarItem::Background => {
+                self.popup = None;
+                self.toggle_background_panel(cx);
+            }
+            _ => {}
         }
     }
 
     fn is_item_active(&self, kind: crate::toolbar_items::ItemKind) -> bool {
         match kind {
             crate::toolbar_items::ItemKind::Builtin(crate::tools::ToolbarItem::CanvasSize) => self.canvas_size_active(),
+            crate::toolbar_items::ItemKind::Builtin(crate::tools::ToolbarItem::Background) => self.background.open,
             k => k.tool().is_some_and(|t| self.is_tool_active(t)),
         }
     }
@@ -1471,6 +1529,7 @@ impl Render for EditorView {
 
         let entity: Entity<Self> = cx.entity();
         let paint_entity = entity.clone();
+        self.update_background_layers(&p);
         let frame = self.canvas_frame(p.clone());
         let canvas_el = canvas(
             move |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -1531,6 +1590,7 @@ impl Render for EditorView {
             .child(canvas_el)
             .children(self.crop_chrome(&p, cx))
             .children(self.canvas_size_panel(&p, cx))
+            .children(self.background_panel(&p, window, cx))
             .children(self.text_input_element())
             .when(show_toolbars, |d| {
                 d.child(
@@ -1855,7 +1915,7 @@ impl EditorView {
     /// Ends a task-mode session: Continue runs the remaining tasks with the edited image, Cancel stops them.
     pub fn finish_task(&mut self, continue_task: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(done) = self.task.take() {
-            let image = continue_task.then(|| self.flattened());
+            let image = continue_task.then(|| self.exported());
             window.remove_window();
             cx.defer(move |cx| done(image, cx));
         }
