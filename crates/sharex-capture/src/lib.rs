@@ -342,3 +342,21 @@ pub fn system_cursor_image(id: u32) -> Option<RgbaImage> {
         None
     }
 }
+
+/// The desktop wallpaper's image file (`IDesktopWallpaperService.TryGetDesktopWallpaper`), where the platform lets
+/// it be read; Windows only for now.
+pub fn desktop_wallpaper() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::desktop_wallpaper()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+/// Whether [`desktop_wallpaper`] can work on this platform (`IsSupported`), so the wallpaper background is offered.
+pub fn desktop_wallpaper_supported() -> bool {
+    cfg!(target_os = "windows")
+}
