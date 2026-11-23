@@ -6,7 +6,7 @@ use gpui::{fill, point, px, size, Bounds, Corners, Hsla, Pixels, Point, Window};
 /// The track is inset this far at both ends; the expanded bar shows its arrow buttons there.
 pub(crate) const INSET: f32 = 17.0;
 /// The thickness of the bar the pointer can press.
-pub(crate) const THICKNESS: f32 = 12.0;
+pub(crate) const THICKNESS: f32 = 16.0;
 /// One arrow button step, the wheel's line step.
 pub(crate) const LINE: f32 = 48.0;
 /// The shortest thumb.
@@ -138,11 +138,11 @@ impl Bar {
         part != Part::Thumb && self.contains(pointer) && self.part_at(pointer) == part
     }
 
-    /// Collapsed: a 2px thumb 2px from the edge. Expanded: a track, a 6px round thumb and the arrow buttons.
+    /// Collapsed: a 4px round thumb 2px from the edge. Expanded: a track, an 8px round thumb and the arrow buttons.
     pub(crate) fn paint(&self, expanded: bool, track: Hsla, thumb: Hsla, window: &mut Window) {
         let b = self.bounds();
         let start = self.start();
-        let thick = if expanded { 6.0 } else { 2.0 };
+        let thick = if expanded { 8.0 } else { 4.0 };
         // The thumb is 2px from the edge.
         let cross = THICKNESS - 2.0 - thick;
         let along = start + INSET + self.thumb_pos;
@@ -154,9 +154,7 @@ impl Bar {
             window.paint_quad(fill(b, track));
         }
         let mut q = fill(rect(along, cross, self.thumb_len, thick), thumb);
-        if expanded {
-            q.corner_radii = Corners::all(px(thick / 2.0));
-        }
+        q.corner_radii = Corners::all(px(thick / 2.0));
         window.paint_quad(q);
         if expanded {
             // Filled triangles centered in the end insets, pointing outward.
@@ -165,7 +163,7 @@ impl Bar {
                 Axis::Horizontal => b.origin.y,
             }) + cross + thick / 2.0;
             for (center, back) in [(start + INSET / 2.0, true), (start + self.viewport - INSET / 2.0, false)] {
-                let (tip, base, half) = if back { (center - 2.5, center + 2.5, 3.5) } else { (center + 2.5, center - 2.5, 3.5) };
+                let (tip, base, half) = if back { (center - 3.0, center + 3.0, 4.0) } else { (center + 3.0, center - 3.0, 4.0) };
                 let pts = match self.axis {
                     Axis::Vertical => [point(px(c), px(tip)), point(px(c + half), px(base)), point(px(c - half), px(base))],
                     Axis::Horizontal => [point(px(tip), px(c)), point(px(base), px(c + half)), point(px(base), px(c - half))],
@@ -225,7 +223,7 @@ mod tests {
         assert_eq!(at(17.0 + 66.5 + 140.0), Part::PageForward);
         assert_eq!(at(295.0), Part::LineForward);
         assert!(v.contains(point(x, px(100.0))));
-        assert!(!v.contains(point(px(8.0 + 400.0 - 13.0), px(100.0))));
+        assert!(!v.contains(point(px(8.0 + 400.0 - 17.0), px(100.0))));
     }
 
     #[test]
