@@ -3,6 +3,7 @@
 
 use crate::state::AppState;
 use gpui::component::input::{RopeExt, Textarea, TextareaState};
+use gpui::component::Sizable as _;
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, Global,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseUpEvent, ParentElement, Render, SharedString,
@@ -246,12 +247,13 @@ impl Drop for DebugLogWindow {
     }
 }
 
-/// `Button.compact` (height 34, padding 10,4) with an icon and its label 7 apart.
+/// `Button.compact` (height 34, padding 10,4) with an icon and its label 7 apart; the icon takes the button's 13px
+/// font size.
 fn compact_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     let fg = if enabled { p.text } else { disabled_foreground(p) };
     button_frame(id, p, false, !enabled)
         .h(px(34.0))
-        .px(px(9.0))
+        .px(px(10.0))
         .py(px(4.0))
         .flex()
         .items_center()
@@ -259,8 +261,17 @@ fn compact_button(id: &'static str, icon_key: &'static str, label: &'static str,
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(fg))
         .when(enabled, |d| d.cursor_pointer())
-        .child(icon(icon_key, 14.0, fg))
+        .child(icon(icon_key, 13.0, fg))
         .child(label)
+}
+
+/// `AppDomain.BaseDirectory` as ShareX shows it: with a separator at the end.
+fn display_folder(path: &std::path::Path) -> String {
+    let mut text = path.to_string_lossy().into_owned();
+    if !text.ends_with(std::path::MAIN_SEPARATOR) {
+        text.push(std::path::MAIN_SEPARATOR);
+    }
+    text
 }
 
 /// `GetUrlAtCaret`: the word around `offset` (between white space, without quotes, brackets, commas and semicolons
@@ -322,16 +333,27 @@ impl Render for DebugLogWindow {
                             .rounded(px(4.0))
                             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_log_mouse_up))
                             .child(
+                                // The extra-small textarea pads its text 4 left and right, so 5 more makes ShareX's 9.
                                 div()
                                     .size_full()
-                                    .p(px(9.0))
+                                    .px(px(5.0))
+                                    .py(px(9.0))
                                     .bg(hsla(p.control_background))
                                     .rounded(px(3.0))
                                     .font_family("Cascadia Mono")
                                     .text_size(px(12.0))
                                     .font_weight(FontWeight::NORMAL)
                                     .text_color(hsla(p.text))
-                                    .child(Textarea::new(&self.log).appearance(false).readonly(true).h_full()),
+                                    .child(
+                                        // Cascadia Mono 12 lines are 14 apart in ShareX.
+                                        Textarea::new(&self.log)
+                                            .appearance(false)
+                                            .readonly(true)
+                                            .with_size(gpui::component::Size::XSmall)
+                                            .text_size(px(12.0))
+                                            .line_height(px(14.0))
+                                            .h_full(),
+                                    ),
                             ),
                     )
                     .child(
@@ -341,15 +363,19 @@ impl Render for DebugLogWindow {
                             .gap(px(7.0))
                             .child(div().font_weight(FontWeight::NORMAL).child(tr(m::DebugLogWindow_StartupPath)))
                             .child(
-                                // `HyperlinkButton`, padding 0.
+                                // `HyperlinkButton`, padding 0: Fluent's 14px normal text, underlined.
                                 div()
                                     .id("startup-path")
                                     .min_w_0()
                                     .truncate()
                                     .cursor_pointer()
+                                    .text_size(px(14.0))
+                                    // Avalonia rounds the 18.6px line of 14px Segoe UI to 19.
+                                    .line_height(px(19.0))
+                                    .font_weight(FontWeight::NORMAL)
                                     .text_color(hsla(p.link))
-                                    .hover(|s| s.underline())
-                                    .child(SharedString::from(startup_path.to_string_lossy().into_owned()))
+                                    .underline()
+                                    .child(SharedString::from(display_folder(&startup_path)))
                                     .on_click(move |_, _, _| sharex_core::shell::open_path(&startup_path)),
                             ),
                     ),
