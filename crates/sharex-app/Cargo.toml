@@ -18,6 +18,7 @@ sharex-history-ui.workspace = true
 sharex-uploaders.workspace = true
 sharex-l10n.workspace = true
 sharex-region.workspace = true
+sharex-session.workspace = true
 sharex-theme.workspace = true
 sharex-tools.workspace = true
 sharex-ui.workspace = true

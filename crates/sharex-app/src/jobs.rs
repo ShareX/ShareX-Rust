@@ -7,7 +7,19 @@ use sharex_capture::{PixelRect, Screenshot};
 use sharex_core::settings::TaskSettings;
 use sharex_core::task_helpers::TaskMetadata;
 use sharex_core::HotkeyType;
+use sharex_l10n::{main as m, tr};
 use std::time::Duration;
+
+/// How long a closed notification is given to leave the screen before a capture reads it (one or two frames; GPUI
+/// closes windows asynchronously outside Windows).
+const NOTIFICATION_GONE: Duration = Duration::from_millis(50);
+
+/// Closes the notification on screen and holds new ones until the capture has read the screen; returns whether one
+/// was closed.
+fn hold_notifications(cx: &mut App) -> bool {
+    crate::notification::hold(cx);
+    crate::notification::close_active(cx)
+}
 
 /// Runs `job` with `task` (resolved against the defaults), or with the default task settings.
 pub fn execute_job(job: HotkeyType, task: Option<TaskSettings>, cx: &mut App) {
@@ -37,6 +49,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
             Some(ref path) => annotate_image_from_file_with_options(path, Some(task.clone()), task.image_editor_options(), cx),
             None => open_image_editor(cx),
         },
+        HotkeyType::ClassicRuler => classic_ruler(&task, cx),
         HotkeyType::OpenHistory => crate::history::open_history(cx),
         HotkeyType::ImageResizer => crate::image_resizer_window::show(Vec::new(), cx),
         HotkeyType::FileUpload => match file_path {
@@ -61,6 +74,8 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::DisableHotkeys => {
             let state = AppState::get_mut(cx);
             state.config.disable_hotkeys = !state.config.disable_hotkeys;
+            let text = if state.config.disable_hotkeys { m::TaskHelpers_ToggleHotkeys_Hotkeys_disabled_ } else { m::TaskHelpers_ToggleHotkeys_Hotkeys_enabled_ };
+            crate::notification::show_task_tip(&task.general(), tr(text), "ShareX", None, cx);
         }
         HotkeyType::ExitShareX => crate::exit(cx),
         HotkeyType::ToggleTrayMenu => {
@@ -91,24 +106,37 @@ pub enum CaptureKind {
 /// delay, captures and runs the after capture tasks.
 pub fn capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
     let capture_settings = task.capture();
-    let mut delay = capture_settings.screenshot_delay.max(0.0);
+    let delay = capture_settings.screenshot_delay.max(0.0);
     {
         let state = AppState::get_mut(cx);
         if state.config.screenshot_delay_just_once && delay > 0.0 {
             state.config.default_task_settings.capture_settings.get_or_insert_with(Default::default).screenshot_delay = 0.0;
         }
     }
+    let auto_hide_notification = task.general().toast_window_auto_hide;
     let hide = crate::main_window::hide_for_capture(cx);
-    if hide {
-        // Let the window disappear from the screen before capturing (`CaptureBase` waits 250 ms).
-        delay = delay.max(0.25);
-    }
     cx.spawn(async move |cx| {
         if delay > 0.0 {
             cx.background_executor().timer(Duration::from_secs_f64(delay)).await;
         }
+        // `CaptureInternalAsync`: after the delay the notification closes, so one shown meanwhile is not captured,
+        // then, with the main window hidden, 250 ms let both disappear from the screen.
+        if auto_hide_notification && cx.update(crate::notification::close_active) && !hide {
+            cx.background_executor().timer(NOTIFICATION_GONE).await;
+        }
+        if hide {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+        }
+        // One that opened during the wait (an upload finishing) is closed too, and new ones wait until the screen
+        // has been read.
+        if auto_hide_notification && cx.update(hold_notifications) {
+            cx.background_executor().timer(NOTIFICATION_GONE).await;
+        }
         let _ = cx.update(|cx| {
             run_capture(kind, task, cx);
+            if auto_hide_notification {
+                crate::notification::release(cx);
+            }
             if hide {
                 crate::main_window::restore_after_capture(cx);
             }
@@ -237,6 +265,17 @@ pub fn region_options(rc: &sharex_core::settings::task::RegionCaptureOptions) ->
     }
 }
 
+/// `TaskHelpers.OpenClassicRuler`: the classic ruler over a frozen screenshot, with the task's Region Capture options.
+fn classic_ruler(task: &TaskSettings, cx: &mut App) {
+    let screenshot = match sharex_capture::capture_all() {
+        Ok(s) => s,
+        Err(e) => return log::error!("capture failed: {e:#}"),
+    };
+    if let Err(e) = sharex_region::classic_ruler(screenshot, region_options(&task.capture().region_capture_options), cx) {
+        log::error!("classic ruler failed: {e:#}");
+    }
+}
+
 /// Region Capture with the task's options (`CaptureRegion.ExecuteRegionCaptureAvaloniaAsync`); the selected regions
 /// become the last region.
 fn region_capture(screenshot: Screenshot, task: TaskSettings, cx: &mut App) {
@@ -296,6 +335,15 @@ pub fn open_image_editor(cx: &mut App) {
     }
 }
 
+/// `TaskHelpers.AnnotateImageAsync` with the default task settings: opens an image that has no file in the editor.
+pub fn annotate_image(image: image::RgbaImage, cx: &mut App) {
+    let task = AppState::get(cx).config.default_task_settings.clone();
+    let config = sharex_editor::EditorConfig { on_options: Some(editor_options_saver(None)), services: editor_services(&task), ..Default::default() };
+    if let Err(e) = sharex_editor::open_editor_window(image, None, task.image_editor_options(), config, cx) {
+        log::error!("{e:#}");
+    }
+}
+
 /// `TaskHelpers.AnnotateImageFromFile`: opens an image file in the editor.
 pub fn annotate_image_from_file(path: &std::path::Path, cx: &mut App) {
     let options = AppState::get(cx).config.default_task_settings.image_editor_options();
@@ -347,6 +395,10 @@ fn draw_cursor(screenshot: &mut Screenshot) {
 
 /// `CaptureRegionTransparent`: a rectangle drawn over the live desktop, captured once the selection is gone.
 fn transparent_region(task: TaskSettings, cx: &mut App) {
+    let auto_hide_notification = task.general().toast_window_auto_hide;
+    if auto_hide_notification {
+        crate::notification::close_active(cx);
+    }
     let rc = task.capture().region_capture_options;
     let monitors = sharex_capture::monitors().unwrap_or_default();
     let all = monitors.iter().map(|m| m.bounds).reduce(|a, b| a.union(&b));
@@ -359,11 +411,22 @@ fn transparent_region(task: TaskSettings, cx: &mut App) {
     let Some(screen) = screen else { return };
     let result = sharex_region::select_transparent_region(screen, rc.active_monitor_mode, cx, move |rect, cx| {
         let Some(rect) = rect else { return };
+        // A notification shown while selecting is closed too, before the frame below.
+        if auto_hide_notification {
+            crate::notification::close_active(cx);
+        }
         cx.spawn(async move |cx| {
             // Gives the compositor a frame to remove the selection windows before the screen is captured.
             cx.background_executor().timer(Duration::from_millis(50)).await;
+            if auto_hide_notification && cx.update(hold_notifications) {
+                cx.background_executor().timer(NOTIFICATION_GONE).await;
+            }
             let _ = cx.update(|cx| {
-                let mut screenshot = match sharex_capture::capture_all() {
+                let screenshot = sharex_capture::capture_all();
+                if auto_hide_notification {
+                    crate::notification::release(cx);
+                }
+                let mut screenshot = match screenshot {
                     Ok(s) => s,
                     Err(e) => return log::error!("capture failed: {e:#}"),
                 };

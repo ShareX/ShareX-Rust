@@ -1,0 +1,1281 @@
+//! The toast notification (`ShareX/Presentation/Notification/NotificationWindow`): the window that shows a task's
+//! result or a short tip in a corner of the screen, fades out after its duration, stays while the pointer is over it,
+//! and runs the configured action on a click or on one of its hover buttons.
+//!
+//! Windows and macOS get ShareX's own window. Linux posts to the desktop's notification service
+//! (`org.freedesktop.Notifications`) when the session plan picks it, as the plan says
+//! (`sharex-session`, `Feature::Notifications`): a Wayland client cannot place its own window in a screen corner.
+//!
+//! Not ported yet: dragging the file out of the notification (GPUI's Windows backend cannot start a drag to other
+//! apps), the Pin to screen and Delete file actions (their features are not ported, so their buttons and clicks do
+//! nothing, as for any action with nothing to act on), and `DisableNotificationsOnFullscreen` (the full screen check is
+//! not ported). The desktop's notifications on Linux keep their own timeout and show no preview.
+
+use crate::state::AppState;
+use gpui::{
+    div, img, point, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, FontWeight, Global,
+    ImageSource, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, RenderImage, SharedString,
+    StatefulInteractiveElement, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions,
+};
+use sharex_core::settings::task::{NotificationActionButton, TaskSettingsGeneral};
+use sharex_core::{ContentAlignment, ToastClickAction, ToastWindowMonitor};
+use sharex_icons::app as i;
+use sharex_l10n::{main as m, tr};
+use sharex_theme::{Palette, Rgba8};
+use sharex_ui::{hsla, icon};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// The transparent margin around the card that holds its shadow (`ShadowMargin`).
+const SHADOW_MARGIN: f32 = 14.0;
+const MIN_TEXT_WIDTH: f32 = 240.0;
+const MAX_TEXT_WIDTH: f32 = 520.0;
+const ICON_BOX: f32 = 34.0;
+const ICON_GAP: f32 = 12.0;
+const TEXT_MARGIN_X: f32 = 18.0;
+const TEXT_MARGIN_TOP: f32 = 16.0;
+const TITLE_LINE_HEIGHT: f32 = 19.0;
+const BODY_LINE_HEIGHT: f32 = 19.0;
+const TITLE_BODY_GAP: f32 = 3.0;
+const BODY_MAX_LINES: usize = 6;
+/// How often the hover state is checked (`_hoverTimer`) and the fade advances (`_fadeTimer`).
+const HOVER_TICK: Duration = Duration::from_millis(40);
+const FADE_TICK: Duration = Duration::from_millis(16);
+/// The prefix of the tags of ShareX's system notifications.
+const SYSTEM_TAG: &str = "sharex-notification";
+
+/// What a notification shows and does (`NotificationWindowConfig`).
+#[derive(Clone)]
+pub struct NotificationConfig {
+    /// Milliseconds before the fade starts.
+    pub duration: u32,
+    /// Milliseconds the fade takes.
+    pub fade_duration: u32,
+    pub placement: ContentAlignment,
+    pub monitor: ToastWindowMonitor,
+    pub monitor_device_name: String,
+    /// Space between the card and the edge of the work area.
+    pub offset: i32,
+    /// `ToastWindowSize`: the most room the preview may take, and the width of a text notification.
+    pub size: (i32, i32),
+    pub image: Option<Arc<image::RgbaImage>>,
+    pub title: String,
+    pub text: String,
+    pub file_path: Option<PathBuf>,
+    pub url: Option<String>,
+    pub left_click_action: ToastClickAction,
+    pub right_click_action: ToastClickAction,
+    pub middle_click_action: ToastClickAction,
+    pub action_button_size: i32,
+    pub action_buttons: Vec<NotificationActionButton>,
+    pub background_color: Rgba8,
+    pub text_color: Rgba8,
+    pub title_color: Rgba8,
+}
+
+impl NotificationConfig {
+    /// The display settings of a task (`TaskManager` and `ShowNotificationTip`). The click actions stay
+    /// `CloseNotification` here, as in a tip; a task's notification sets them with [`Self::with_click_actions`].
+    pub fn from_general(g: &TaskSettingsGeneral) -> Self {
+        Self {
+            duration: seconds_to_ms(g.toast_window_duration),
+            fade_duration: seconds_to_ms(g.toast_window_fade_duration),
+            placement: g.toast_window_placement,
+            monitor: g.toast_window_monitor,
+            monitor_device_name: g.toast_window_monitor_device_name.clone(),
+            offset: 5,
+            size: (g.toast_window_size.width, g.toast_window_size.height),
+            image: None,
+            title: String::new(),
+            text: String::new(),
+            file_path: None,
+            url: None,
+            left_click_action: ToastClickAction::CloseNotification,
+            right_click_action: ToastClickAction::CloseNotification,
+            middle_click_action: ToastClickAction::CloseNotification,
+            action_button_size: g.toast_window_button_size,
+            action_buttons: g.toast_window_buttons.clone(),
+            background_color: Rgba8::rgb(0x323232),
+            text_color: Rgba8::rgb(0xD2D2D2),
+            title_color: Rgba8::rgb(0xF0F0F0),
+        }
+    }
+
+    pub fn with_click_actions(mut self, g: &TaskSettingsGeneral) -> Self {
+        self.left_click_action = g.toast_window_left_click_action;
+        self.right_click_action = g.toast_window_right_click_action;
+        self.middle_click_action = g.toast_window_middle_click_action;
+        self
+    }
+
+    /// `IsValid`: something to show, for some time.
+    pub fn is_valid(&self) -> bool {
+        (self.duration > 0 || self.fade_duration > 0) && self.size.0 > 0 && self.size.1 > 0
+    }
+
+    fn has_file(&self) -> bool {
+        self.file_path.as_ref().is_some_and(|p| !p.as_os_str().is_empty())
+    }
+
+    /// An image that exists only in memory, such as one only copied to the clipboard.
+    fn has_image_in_memory(&self) -> bool {
+        !self.has_file() && self.image.is_some()
+    }
+
+    /// The action a mouse button runs on the card.
+    pub fn click_action(&self, button: MouseButton) -> ToastClickAction {
+        match button {
+            MouseButton::Left => self.left_click_action,
+            MouseButton::Right => self.right_click_action,
+            MouseButton::Middle => self.middle_click_action,
+            _ => ToastClickAction::CloseNotification,
+        }
+    }
+
+    /// The hover buttons that have something to act on, in their order.
+    pub fn visible_buttons(&self) -> Vec<&NotificationActionButton> {
+        self.action_buttons.iter().filter(|b| can_execute(b.action, self)).collect()
+    }
+
+    pub fn button_size(&self) -> f32 {
+        self.action_button_size.clamp(16, 128) as f32
+    }
+}
+
+fn seconds_to_ms(seconds: f32) -> u32 {
+    (seconds.max(0.0) * 1000.0) as u32
+}
+
+/// `CanExecute`: whether an action has something to act on. Pin to screen and Delete file are not ported, so they
+/// never can.
+pub fn can_execute(action: ToastClickAction, config: &NotificationConfig) -> bool {
+    let has_file = config.has_file();
+    let has_image_file = has_file && config.file_path.as_deref().is_some_and(sharex_core::files::is_image_file);
+    let has_target = has_file || config.url.as_ref().is_some_and(|u| !u.trim().is_empty());
+    let in_memory = config.has_image_in_memory();
+    match action {
+        ToastClickAction::AnnotateImage | ToastClickAction::CopyImageToClipboard => has_image_file || in_memory,
+        ToastClickAction::Upload => has_file || in_memory,
+        ToastClickAction::CopyFile | ToastClickAction::CopyFilePath | ToastClickAction::OpenFile | ToastClickAction::OpenFolder => {
+            has_file
+        }
+        ToastClickAction::CopyUrl | ToastClickAction::OpenUrl => has_target,
+        ToastClickAction::CloseNotification => true,
+        ToastClickAction::PinToScreen | ToastClickAction::DeleteFile => false,
+    }
+}
+
+/// `NotificationActionButton.GetDefaultIcon`.
+pub fn default_icon(action: ToastClickAction) -> &'static str {
+    match action {
+        ToastClickAction::AnnotateImage => i::ANNOTATE,
+        ToastClickAction::CopyImageToClipboard => i::COPY,
+        ToastClickAction::CopyFile => i::FILES,
+        ToastClickAction::CopyFilePath => i::CLIPBOARD,
+        ToastClickAction::CopyUrl => i::LINK,
+        ToastClickAction::OpenFile | ToastClickAction::OpenUrl => i::EXTERNAL_LINK,
+        ToastClickAction::OpenFolder => i::FOLDER_OPEN,
+        ToastClickAction::Upload => i::UPLOAD,
+        ToastClickAction::PinToScreen => i::PIN,
+        ToastClickAction::DeleteFile => i::TRASH,
+        ToastClickAction::CloseNotification => i::CLOSE,
+    }
+}
+
+/// A button's icon: a saved icon that is not an icon key, such as one from an older version, falls back to the default.
+fn button_icon(b: &NotificationActionButton) -> &'static str {
+    match b.icon.as_deref().filter(|key| sharex_icons::exists(key)) {
+        Some(key) => intern_icon_key(key),
+        None => default_icon(b.action),
+    }
+}
+
+/// Icon keys are `'static`; a saved key is kept once for the life of the app (there are only so many icons).
+fn intern_icon_key(key: &str) -> &'static str {
+    static KEYS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut keys = KEYS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = keys.iter().find(|k| **k == key) {
+        return k;
+    }
+    let k: &'static str = Box::leak(key.to_string().into_boxed_str());
+    keys.push(k);
+    k
+}
+
+fn button_label(b: &NotificationActionButton) -> String {
+    match b.label.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+        Some(label) => label.to_string(),
+        None => action_description(b.action).to_string(),
+    }
+}
+
+fn action_description(action: ToastClickAction) -> &'static str {
+    sharex_core::text::enum_description("ToastClickAction", action.name())
+}
+
+/// The preview size: the image scaled down, never up, to fit `max` (`LoadPreview`).
+pub fn preview_size(image: (u32, u32), max: (i32, i32)) -> (f32, f32) {
+    let (w, h) = (image.0.max(1) as f32, image.1.max(1) as f32);
+    let (mw, mh) = (max.0.max(1) as f32, max.1.max(1) as f32);
+    let scale = (mw / w).min(mh / h).min(1.0);
+    ((w * scale).round().max(1.0), (h * scale).round().max(1.0))
+}
+
+/// The card of a text notification: its width (`MinimumTextWidth` to `MaximumTextWidth`) and the width the body
+/// wraps at.
+pub fn text_card_width(size_width: i32) -> f32 {
+    (size_width as f32).clamp(MIN_TEXT_WIDTH, MAX_TEXT_WIDTH)
+}
+
+fn body_wrap_width(card_width: f32) -> f32 {
+    card_width - 2.0 - 2.0 * TEXT_MARGIN_X - ICON_BOX - ICON_GAP
+}
+
+/// The height of a text notification's card, from what it shows. The text sits 16 px below the top and above the
+/// action buttons, or 16 px above the bottom without them, and never takes more than `max(96, ToastWindowSize.Height)`.
+pub fn text_card_height(has_title: bool, body_lines: usize, buttons: Option<f32>, size_height: i32) -> f32 {
+    let body = body_lines.min(BODY_MAX_LINES) as f32 * BODY_LINE_HEIGHT;
+    let title = if has_title { TITLE_LINE_HEIGHT } else { 0.0 };
+    let gap = if has_title && body_lines > 0 { TITLE_BODY_GAP } else { 0.0 };
+    let content = (title + gap + body).max(ICON_BOX).min((size_height as f32).max(96.0));
+    let bottom = buttons.map(|b| b + 20.0).unwrap_or(TEXT_MARGIN_TOP);
+    2.0 + TEXT_MARGIN_TOP + content + bottom
+}
+
+/// Where the window goes in a work area (`GetHorizontalPosition`, `GetVerticalPosition`). `inset` is the card's
+/// distance from the edge; the shadow margin lies outside the card, so it is taken off.
+pub fn window_origin(placement: ContentAlignment, area: Bounds<Pixels>, window: (f32, f32), inset: f32) -> (f32, f32) {
+    let offset = inset.max(0.0) - SHADOW_MARGIN;
+    let (ax, ay) = (f32::from(area.origin.x), f32::from(area.origin.y));
+    let (aw, ah) = (f32::from(area.size.width), f32::from(area.size.height));
+    use ContentAlignment::*;
+    let x = match placement {
+        TopLeft | MiddleLeft | BottomLeft => ax + offset,
+        TopCenter | MiddleCenter | BottomCenter => ax + ((aw - window.0) / 2.0).floor(),
+        TopRight | MiddleRight | BottomRight => ax + aw - window.0 - offset,
+    };
+    let y = match placement {
+        TopLeft | TopCenter | TopRight => ay + offset,
+        MiddleLeft | MiddleCenter | MiddleRight => ay + ((ah - window.1) / 2.0).floor(),
+        BottomLeft | BottomCenter | BottomRight => ay + ah - window.1 - offset,
+    };
+    (x, y)
+}
+
+/// Whether a desktop pixel lies in a rectangle (x, y, width, height).
+pub fn point_in_rect(p: (i32, i32), r: (i32, i32, i32, i32)) -> bool {
+    p.0 >= r.0 && p.0 < r.0 + r.2 && p.1 >= r.1 && p.1 < r.1 + r.3
+}
+
+/// The fade's opacity after `elapsed` of `fade`, or `None` once it has faded out (`OnFadeTick`).
+pub fn fade_opacity(elapsed: Duration, fade_ms: u32) -> Option<f32> {
+    if fade_ms == 0 {
+        return None;
+    }
+    let progress = elapsed.as_secs_f32() * 1000.0 / fade_ms as f32;
+    (progress < 1.0).then_some(1.0 - progress)
+}
+
+/// A monitor a notification can go on: its name, whether it is the primary one, whether the pointer is on it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MonitorChoice {
+    pub name: String,
+    pub primary: bool,
+    pub has_cursor: bool,
+}
+
+/// `GetTargetScreen`: the monitor under the pointer, the primary one, or one by name. A specific monitor that is no
+/// longer connected falls back to the primary monitor.
+pub fn target_monitor(monitors: &[MonitorChoice], monitor: ToastWindowMonitor, device_name: &str) -> Option<usize> {
+    let primary = monitors.iter().position(|m| m.primary).or((!monitors.is_empty()).then_some(0));
+    let chosen = match monitor {
+        ToastWindowMonitor::SpecificMonitor if !device_name.is_empty() => monitors.iter().position(|m| m.name.eq_ignore_ascii_case(device_name)),
+        ToastWindowMonitor::ActiveMonitor => monitors.iter().position(|m| m.has_cursor),
+        _ => None,
+    };
+    chosen.or(primary)
+}
+
+/// The GPUI display of a monitor (`logical`: x, y, width, height), by its bounds. macOS reports every display at
+/// origin 0, so there a display of the same size is taken when it is the only one.
+pub fn match_display(logical: (f32, f32, f32, f32), displays: &[Bounds<Pixels>]) -> Option<usize> {
+    let (x, y, w, h) = logical;
+    let near = |a: Pixels, b: f32| (f32::from(a) - b).abs() < 2.0;
+    let same_size = |b: &Bounds<Pixels>| near(b.size.width, w) && near(b.size.height, h);
+    if let Some(i) = displays.iter().position(|b| same_size(b) && near(b.origin.x, x) && near(b.origin.y, y)) {
+        return Some(i);
+    }
+    let mut local = displays.iter().enumerate().filter(|(_, b)| same_size(b) && near(b.origin.x, 0.0) && near(b.origin.y, 0.0));
+    match (local.next(), local.next()) {
+        (Some((i, _)), None) => Some(i),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Showing
+
+#[derive(Default)]
+struct NotificationGlobal {
+    window: Option<WindowHandle<NotificationWindow>>,
+    /// Counts the notifications shown, so a notification still preparing its preview never replaces a newer one, and
+    /// each system notification gets its own tag.
+    generation: u64,
+    /// The latest system notifications, by tag, for their responses. The desktop keeps each one until it is closed,
+    /// so a click on an older one acts on that one.
+    system: std::collections::VecDeque<(SharedString, Arc<NotificationConfig>)>,
+    /// While a capture is about to read the screen, a notification waits here (the newest one) instead of opening.
+    held: u32,
+    pending: Option<(u64, NotificationConfig, Option<Arc<RenderImage>>)>,
+}
+impl Global for NotificationGlobal {}
+
+/// Keeps notification windows from opening until [`release`], while a capture reads the screen.
+pub fn hold(cx: &mut App) {
+    cx.default_global::<NotificationGlobal>().held += 1;
+}
+
+/// Ends a [`hold`], and opens the notification that waited, if any.
+pub fn release(cx: &mut App) {
+    let global = cx.default_global::<NotificationGlobal>();
+    global.held = global.held.saturating_sub(1);
+    if global.held > 0 {
+        return;
+    }
+    // Only when it is still the newest: a newer one still preparing its preview wins.
+    if let Some((_, config, preview)) = global.pending.take().filter(|(g, ..)| *g == global.generation) {
+        let place = placement(&config, cx);
+        show_window(config, preview, place, cx);
+    }
+}
+
+/// How many system notifications are remembered for their responses.
+const SYSTEM_REMEMBERED: usize = 16;
+
+/// Sets up the system notifications where the session plan uses them: the app's name and the response handler,
+/// once, at startup (GPUI wants the identity before any window opens).
+pub fn init(cx: &mut App) {
+    if !uses_system_notifications() {
+        return;
+    }
+    cx.set_app_identity("ShareX", "ShareX");
+    cx.on_system_notification_response(|response, cx| {
+        let global = cx.default_global::<NotificationGlobal>();
+        let Some(config) = global.system.iter().find(|(tag, _)| *tag == response.tag).map(|(_, c)| c.clone()) else { return };
+        let action = match &response.action_id {
+            Some(id) => ToastClickAction::from_name(id).unwrap_or(ToastClickAction::CloseNotification),
+            // The body was clicked.
+            None => config.left_click_action,
+        };
+        run_action(action, &config, cx);
+    });
+}
+
+/// `NotificationWindow.Show`: shows a notification, replacing the one on screen.
+pub fn show(mut config: NotificationConfig, cx: &mut App) {
+    // Nothing to show: no time, or no text and no image (in memory or from an image file).
+    let image_file = config.file_path.as_deref().is_some_and(sharex_core::files::is_image_file);
+    if !config.is_valid() || (config.image.is_none() && !image_file && config.text.trim().is_empty()) {
+        return;
+    }
+    let global = cx.default_global::<NotificationGlobal>();
+    global.generation += 1;
+    let generation = global.generation;
+    if uses_system_notifications() {
+        // The desktop shows no preview, so the image is not loaded, nor kept when the actions use the file.
+        if config.has_file() {
+            config.image = None;
+        }
+        show_system(config, generation, cx);
+        return;
+    }
+    // The preview is loaded and scaled off the UI thread; a newer notification shown meanwhile wins. The scale for the
+    // preview's resolution is the target monitor's now; the window's place is decided when it opens.
+    let scale = placement(&config, cx).scale;
+    let work = cx.background_executor().spawn(async move {
+        let mut config = config;
+        // A file's preview comes from the file when there is no image in memory.
+        if config.image.is_none()
+            && let Some(path) = config.file_path.as_deref().filter(|p| sharex_core::files::is_image_file(p) && p.is_file())
+        {
+            config.image = sharex_imaging::load_image(path).ok().map(Arc::new);
+        }
+        let preview = config.image.as_ref().map(|image| {
+            let (w, h) = preview_size((image.width(), image.height()), config.size);
+            let (pw, ph) = (((w * scale).round() as u32).max(1), ((h * scale).round() as u32).max(1));
+            if (pw, ph) == image.dimensions() {
+                sharex_editor::surface::render_image(image, 0, 0, pw, ph)
+            } else {
+                let resized = image::imageops::resize(&**image, pw, ph, image::imageops::FilterType::Triangle);
+                sharex_editor::surface::render_image(&resized, 0, 0, pw, ph)
+            }
+        });
+        (config, preview)
+    });
+    cx.spawn(async move |cx| {
+        let (config, preview) = work.await;
+        cx.update(|cx| {
+            if cx.default_global::<NotificationGlobal>().generation != generation {
+                return;
+            }
+            if config.image.is_none() && config.text.trim().is_empty() {
+                return;
+            }
+            let global = cx.default_global::<NotificationGlobal>();
+            if global.held > 0 {
+                global.pending = Some((generation, config, preview));
+                return;
+            }
+            let place = placement(&config, cx);
+            show_window(config, preview, place, cx);
+        });
+    })
+    .detach();
+}
+
+/// `TaskHelpers.ShowNotificationTip`: a text notification with the default task's settings. `duration` (ms) replaces
+/// the settings' duration.
+pub fn show_tip(text: &str, title: &str, duration: Option<u32>, cx: &mut App) {
+    let general = AppState::get(cx).config.default_task_settings.general();
+    let mut config = NotificationConfig::from_general(&general);
+    if let Some(d) = duration {
+        config.duration = d;
+    }
+    config.title = title.to_string();
+    config.text = text.to_string();
+    show(config, cx);
+}
+
+/// A task's tip, when the task shows notifications (`ShowToastNotificationAfterTaskCompleted`).
+pub fn show_task_tip(general: &TaskSettingsGeneral, text: &str, title: &str, duration: Option<u32>, cx: &mut App) {
+    if general.show_toast_notification_after_task_completed {
+        show_tip(text, title, duration, cx);
+    }
+}
+
+/// "ShareX - " and a title, as ShareX titles its notifications.
+pub fn sharex_title(title: &str) -> String {
+    format!("ShareX - {title}")
+}
+
+/// What a finished task shows (`TaskManager.Task_TaskCompleted`).
+pub struct TaskResult {
+    /// The result text: the URL, or the file path when nothing was uploaded, after `BalloonTipContentFormat`.
+    pub text: String,
+    pub url: Option<String>,
+    pub file_path: Option<PathBuf>,
+    pub image: Option<Arc<image::RgbaImage>>,
+}
+
+/// The notification of a task that completed: the result and the image, with the task's click actions.
+pub fn show_task_completed(general: &TaskSettingsGeneral, result: TaskResult, cx: &mut App) {
+    if !general.show_toast_notification_after_task_completed || (result.text.is_empty() && result.image.is_none()) {
+        return;
+    }
+    let mut config = NotificationConfig::from_general(general).with_click_actions(general);
+    config.title = sharex_title(tr(m::TaskManager_task_UploadCompleted_ShareX___Task_completed));
+    config.text = result.text;
+    config.url = result.url.filter(|u| !u.trim().is_empty());
+    config.file_path = result.file_path;
+    config.image = result.image;
+    show(config, cx);
+}
+
+/// The notification of a task that failed: its first error, for five seconds.
+pub fn show_task_error(general: &TaskSettingsGeneral, error: &str, cx: &mut App) {
+    if !error.is_empty() {
+        show_task_tip(general, error, &sharex_title(tr(m::TaskManager_task_UploadCompleted_Error)), Some(5000), cx);
+    }
+}
+
+/// `CloseActiveWindowAsync`: closes the notification on screen, before a capture (`ToastWindowAutoHide`). Returns
+/// whether one was open, so a capture can give the screen a frame to drop it.
+pub fn close_active(cx: &mut App) -> bool {
+    let global = cx.default_global::<NotificationGlobal>();
+    // A notification still preparing its preview is not shown either, so it cannot appear in the capture. ShareX
+    // would still show one posted just before (it has no preparing step); keeping it out of the screenshot is the
+    // point of the setting.
+    global.generation += 1;
+    global.pending = None;
+    let Some(handle) = global.window.take() else { return false };
+    handle
+        .update(cx, |view, window, _| {
+            view.closed = true;
+            // Hidden now on Windows; GPUI destroys the window later.
+            crate::platform::hide_window_now(window);
+            window.remove_window();
+        })
+        .is_ok()
+}
+
+/// Whether the session plan sends notifications to the desktop's notification service (Linux).
+fn uses_system_notifications() -> bool {
+    use sharex_session::{Backend, Feature};
+    static SYSTEM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SYSTEM.get_or_init(|| {
+        let profile = sharex_session::SessionProfile::detect();
+        if profile.os != sharex_session::Os::Linux {
+            return false;
+        }
+        let plan = sharex_session::plan(&profile, &sharex_session::Overrides::from_process());
+        let first = plan.get(Feature::Notifications).first().copied();
+        log::info!("notifications: {}", first.map(Backend::name).unwrap_or("none"));
+        first == Some(Backend::FreedesktopNotifications)
+    })
+}
+
+fn show_system(config: NotificationConfig, generation: u64, cx: &mut App) {
+    let actions = config
+        .visible_buttons()
+        .into_iter()
+        .map(|b| gpui::SystemNotificationAction { id: b.action.name().into(), label: button_label(b).into() })
+        .collect();
+    let title = if config.title.is_empty() { "ShareX".to_string() } else { config.title.clone() };
+    let tag = SharedString::from(format!("{SYSTEM_TAG}-{generation}"));
+    let notification = gpui::SystemNotification { tag: tag.clone(), title: title.into(), body: config.text.clone().into(), actions };
+    let global = cx.default_global::<NotificationGlobal>();
+    global.system.push_back((tag, Arc::new(config)));
+    while global.system.len() > SYSTEM_REMEMBERED {
+        global.system.pop_front();
+    }
+    cx.show_system_notification(notification);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Running actions
+
+/// `ExecuteAction`: runs a click or button action. An action with nothing to act on does nothing.
+pub fn run_action(action: ToastClickAction, config: &NotificationConfig, cx: &mut App) {
+    if action == ToastClickAction::CloseNotification || !can_execute(action, config) {
+        return;
+    }
+    let file = config.file_path.clone().filter(|p| !p.as_os_str().is_empty());
+    let in_memory = config.has_image_in_memory().then(|| config.image.clone()).flatten();
+    let log_err = |r: anyhow::Result<()>| {
+        if let Err(e) = r {
+            log::error!("notification action {} failed: {e:#}", action.name());
+        }
+    };
+    match action {
+        ToastClickAction::AnnotateImage => match (in_memory, file) {
+            (Some(image), _) => crate::jobs::annotate_image((*image).clone(), cx),
+            (None, Some(path)) => crate::jobs::annotate_image_from_file(&path, cx),
+            _ => {}
+        },
+        ToastClickAction::CopyImageToClipboard => match (in_memory, file) {
+            (Some(image), _) => log_err(sharex_core::clipboard::copy_image(&image)),
+            (None, Some(path)) => log_err(sharex_core::clipboard::copy_image_from_file(&path)),
+            _ => {}
+        },
+        ToastClickAction::CopyFile => {
+            if let Some(path) = file {
+                log_err(sharex_core::clipboard::copy_file(&path));
+            }
+        }
+        ToastClickAction::CopyFilePath => {
+            if let Some(path) = file {
+                log_err(sharex_core::clipboard::copy_text(&path.to_string_lossy()));
+            }
+        }
+        ToastClickAction::CopyUrl => {
+            let text = config.url.clone().filter(|u| !u.trim().is_empty()).or_else(|| file.map(|p| p.to_string_lossy().into_owned()));
+            if let Some(text) = text {
+                log_err(sharex_core::clipboard::copy_text(&text));
+            }
+        }
+        ToastClickAction::OpenFile => {
+            if let Some(path) = file {
+                sharex_core::shell::open_path(&path);
+            }
+        }
+        ToastClickAction::OpenFolder => {
+            if let Some(path) = file {
+                sharex_core::shell::show_in_explorer(&path);
+            }
+        }
+        ToastClickAction::OpenUrl => match (config.url.as_deref().filter(|u| !u.trim().is_empty()), file) {
+            (Some(url), _) => sharex_core::shell::open_url(url),
+            (None, Some(path)) => sharex_core::shell::open_path(&path),
+            _ => {}
+        },
+        ToastClickAction::Upload => {
+            let task = AppState::get(cx).default_task_settings();
+            match (in_memory, file) {
+                (Some(image), _) => {
+                    // `UploadManager.UploadImage`: always an upload, whatever the clipboard upload settings say.
+                    let mut task = task;
+                    task.after_capture_job = sharex_core::AfterCaptureTasks::UploadImageToHost;
+                    crate::tasks::run_capture_task((*image).clone(), Default::default(), task, cx);
+                }
+                (None, Some(path)) => crate::upload_jobs::upload_file(path, task, cx),
+                _ => {}
+            }
+        }
+        ToastClickAction::CloseNotification | ToastClickAction::PinToScreen | ToastClickAction::DeleteFile => {}
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The window
+
+/// The card's size and what decides it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CardLayout {
+    width: f32,
+    height: f32,
+    /// The preview's size, for an image notification.
+    preview: Option<(f32, f32)>,
+}
+
+fn card_layout(config: &NotificationConfig, body_lines: impl FnOnce(f32) -> usize) -> CardLayout {
+    if let Some(image) = &config.image {
+        let (w, h) = preview_size((image.width(), image.height()), config.size);
+        return CardLayout { width: w + 2.0, height: h + 2.0, preview: Some((w, h)) };
+    }
+    let width = text_card_width(config.size.0);
+    let lines = if config.text.trim().is_empty() { 0 } else { body_lines(body_wrap_width(width)) };
+    let buttons = (!config.visible_buttons().is_empty()).then(|| config.button_size());
+    let height = text_card_height(!config.title.trim().is_empty(), lines, buttons, config.size.1);
+    CardLayout { width, height, preview: None }
+}
+
+/// The body's line count when wrapped at `width`, as the window will lay it out.
+fn count_body_lines(text: &str, width: f32, cx: &App) -> usize {
+    let theme = sharex_ui::Theme::get(cx);
+    let font = gpui::font(theme.font_family);
+    let mut wrapper = cx.text_system().line_wrapper(font, px(13.0));
+    text.lines()
+        .map(|line| {
+            let fragments = [gpui::LineFragment::text(line)];
+            1 + wrapper.wrap_line(&fragments, px(width), gpui::IndentAdjustment::NoIndent).count()
+        })
+        .sum::<usize>()
+        .max(1)
+}
+
+/// A monitor's work area in GPUI's logical coordinates, with its display and scale.
+#[derive(Clone, Copy)]
+struct Placement {
+    area: Bounds<Pixels>,
+    display: Option<gpui::DisplayId>,
+    scale: f32,
+}
+
+fn placement(config: &NotificationConfig, cx: &App) -> Placement {
+    let monitors = sharex_capture::monitors().unwrap_or_default();
+    let cursor = sharex_capture::cursor_position();
+    let choices: Vec<MonitorChoice> = monitors
+        .iter()
+        .map(|m| MonitorChoice { name: m.name.clone(), primary: m.primary, has_cursor: cursor.is_some_and(|(x, y)| m.bounds.contains(x, y)) })
+        .collect();
+    let displays = cx.displays();
+    if let Some(monitor) = target_monitor(&choices, config.monitor, &config.monitor_device_name).and_then(|i| monitors.get(i)) {
+        let (x, y, w, h) = monitor.logical;
+        let bounds: Vec<_> = displays.iter().map(|d| d.bounds()).collect();
+        let display = match_display(monitor.logical, &bounds).map(|i| &displays[i]);
+        let area = display.map(|d| d.visible_bounds()).unwrap_or_else(|| Bounds::new(point(px(x), px(y)), size(px(w), px(h))));
+        return Placement { area, display: display.map(|d| d.id()), scale: monitor.scale_factor.max(0.1) };
+    }
+    let display = cx.primary_display();
+    let area = display.as_ref().map(|d| d.visible_bounds()).unwrap_or_else(|| Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(720.0))));
+    Placement { area, display: display.map(|d| d.id()), scale: 1.0 }
+}
+
+fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, place: Placement, cx: &mut App) {
+    close_active(cx);
+    let layout = card_layout(&config, |width| count_body_lines(&config.text, width, cx));
+    let window_size = (layout.width + 2.0 * SHADOW_MARGIN, layout.height + 2.0 * SHADOW_MARGIN);
+    // `Offset` is in device pixels, as in ShareX, while the shadow margin scales with the monitor.
+    let inset = config.offset.max(0) as f32 / place.scale;
+    let (x, y) = window_origin(config.placement, place.area, window_size, inset);
+    let bounds = Bounds::new(point(px(x), px(y)), size(px(window_size.0), px(window_size.1)));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        focus: false,
+        show: true,
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        display_id: place.display,
+        window_background: WindowBackgroundAppearance::Transparent,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let config = Arc::new(config);
+    let opened = cx.open_window(options, move |window, cx| {
+        // Desktop pixels: on Windows GPUI's popup is turned into a plain popup at this exact place, and the pointer
+        // is checked against the card's part of it.
+        let scale = window.scale_factor();
+        let device = |v: f32| (v * scale).round() as i32;
+        let rect = (device(x), device(y), device(window_size.0), device(window_size.1));
+        let margin = device(SHADOW_MARGIN);
+        let card_rect = (rect.0 + margin, rect.1 + margin, rect.2 - 2 * margin, rect.3 - 2 * margin);
+        crate::platform::make_notification_window(window, rect);
+        cx.new(|cx| {
+            let view = NotificationWindow::new(config, layout, preview, card_rect);
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    let tick = this.update_in(cx, |view: &mut NotificationWindow, window, cx| view.tick(window, cx)).unwrap_or(None);
+                    let Some(tick) = tick else { break };
+                    cx.background_executor().timer(tick).await;
+                }
+            })
+            .detach();
+            view
+        })
+    });
+    match opened {
+        Ok(handle) => cx.default_global::<NotificationGlobal>().window = Some(handle),
+        Err(e) => log::error!("opening the notification failed: {e:#}"),
+    }
+}
+
+pub struct NotificationWindow {
+    config: Arc<NotificationConfig>,
+    layout: CardLayout,
+    preview: Option<Arc<RenderImage>>,
+    shown: Instant,
+    duration_ended: bool,
+    fade_started: Option<Instant>,
+    opacity: f32,
+    /// Whether the pointer is over the card, from the card's hover events, for where the pointer position is unknown.
+    card_hovered: bool,
+    /// The card in desktop pixels (x, y, width, height), to check the pointer against.
+    card_rect: (i32, i32, i32, i32),
+    /// A hover button was pressed, so the card's own click does not run.
+    button_pressed: bool,
+    /// The hover state the window shows: the caption and the buttons.
+    hovered: bool,
+    /// The mouse button pressed on the card, for a click when it is released there.
+    pressed: Option<MouseButton>,
+    closed: bool,
+}
+
+impl NotificationWindow {
+    fn new(config: Arc<NotificationConfig>, layout: CardLayout, preview: Option<Arc<RenderImage>>, card_rect: (i32, i32, i32, i32)) -> Self {
+        Self {
+            config,
+            layout,
+            preview,
+            shown: Instant::now(),
+            duration_ended: false,
+            fade_started: None,
+            opacity: 1.0,
+            card_hovered: false,
+            card_rect,
+            button_pressed: false,
+            hovered: false,
+            pressed: None,
+            closed: false,
+        }
+    }
+
+    /// Advances the hover state, the duration and the fade. Returns when to check again, or `None` once closed.
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Duration> {
+        if self.closed {
+            return None;
+        }
+        // `UpdatePointerInside`: the pointer position itself, so a notification that opens under a still pointer
+        // stays; where it is unknown, the card's hover events.
+        let hovered = match sharex_capture::cursor_position() {
+            Some(pointer) => point_in_rect(pointer, self.card_rect),
+            None => self.card_hovered,
+        };
+        if hovered != self.hovered {
+            self.hovered = hovered;
+            if hovered {
+                self.fade_started = None;
+                self.opacity = 1.0;
+            } else {
+                self.pressed = None;
+            }
+            cx.notify();
+        }
+        if !self.duration_ended && self.shown.elapsed() >= Duration::from_millis(self.config.duration as u64) {
+            self.duration_ended = true;
+        }
+        if !self.duration_ended || self.hovered {
+            return Some(HOVER_TICK);
+        }
+        let started = *self.fade_started.get_or_insert_with(Instant::now);
+        match fade_opacity(started.elapsed(), self.config.fade_duration) {
+            Some(opacity) => {
+                self.opacity = opacity;
+                cx.notify();
+                Some(FADE_TICK)
+            }
+            None => {
+                self.close(window, cx);
+                None
+            }
+        }
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut App) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        let global = cx.default_global::<NotificationGlobal>();
+        if global.window.is_some_and(|h| h.window_id() == window.window_handle().window_id()) {
+            global.window = None;
+        }
+        window.remove_window();
+    }
+
+    /// Runs an action after the window closes, as the window's own handlers may not run once it is gone.
+    fn run_and_close(&mut self, action: ToastClickAction, dismiss: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closed {
+            return;
+        }
+        let config = self.config.clone();
+        if dismiss {
+            self.close(window, cx);
+        }
+        cx.defer(move |cx| run_action(action, &config, cx));
+    }
+
+    fn on_card_down(&mut self, button: MouseButton) {
+        // A press on a hover button reaches the card after the button, and is not a click on the card
+        // (`OnActionButtonPointerPressed`).
+        self.pressed = (!std::mem::take(&mut self.button_pressed)).then_some(button);
+    }
+
+    fn on_card_up(&mut self, button: MouseButton, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pressed.take() != Some(button) {
+            return;
+        }
+        let action = self.config.click_action(button);
+        self.run_and_close(action, true, window, cx);
+    }
+
+    fn action_buttons(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let size = self.config.button_size();
+        let icon_size = size / 2.0;
+        let radius = (size / 4.0).clamp(4.0, 16.0);
+        let buttons: Vec<AnyElement> = self
+            .config
+            .visible_buttons()
+            .into_iter()
+            .enumerate()
+            .map(|(index, b)| {
+                let action = b.action;
+                let dismiss = b.dismiss_notification;
+                let key = button_icon(b);
+                let label = SharedString::from(button_label(b));
+                let accent = sharex_ui::accent_gradient(p);
+                let accent_border = hsla(p.accent_border);
+                let accent_fg = p.accent_foreground;
+                let id = SharedString::from(format!("notification-action-{index}"));
+                div()
+                    .id(id)
+                    .group("notification-action")
+                    .size(px(size))
+                    .m(px(3.0))
+                    .rounded(px(radius))
+                    .bg(hsla(Rgba8::argb(0xCC383838)))
+                    .border_1()
+                    .border_color(hsla(Rgba8::argb(0x33FFFFFF)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(move |s| s.bg(accent).border_color(accent_border))
+                    .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(label.clone(), window, cx))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.button_pressed = true))
+                    .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, _| this.button_pressed = true))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(|this, _, _, _| this.button_pressed = true))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.run_and_close(action, dismiss, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .relative()
+                            .size(px(icon_size))
+                            .child(div().absolute().inset_0().group_hover("notification-action", |s| s.invisible()).child(icon(key, icon_size, Rgba8::argb(0xF2FFFFFF))))
+                            .child(div().absolute().inset_0().invisible().group_hover("notification-action", |s| s.visible()).child(icon(key, icon_size, accent_fg))),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .p(px(6.0))
+            .rounded_b(px(3.0))
+            .bg(hsla(Rgba8::argb(0xC01B1B1B)))
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .items_center()
+            .children(buttons)
+            .into_any_element()
+    }
+
+    fn text_content(&self, p: &Palette) -> AnyElement {
+        let c = &self.config;
+        let has_title = !c.title.trim().is_empty();
+        let has_text = !c.text.trim().is_empty();
+        let has_buttons = !c.visible_buttons().is_empty();
+        let bottom = if has_buttons { c.button_size() + 20.0 } else { TEXT_MARGIN_TOP };
+        let row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(ICON_GAP))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(ICON_BOX))
+                    .rounded(px(9.0))
+                    .bg(sharex_ui::accent_gradient(p))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(i::IMAGE, 17.0, p.accent_foreground)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(TITLE_BODY_GAP))
+                    .when(has_title, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(14.0))
+                                .line_height(px(TITLE_LINE_HEIGHT))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(hsla(c.title_color))
+                                .truncate()
+                                .child(SharedString::from(c.title.clone())),
+                        )
+                    })
+                    .when(has_text, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(13.0))
+                                .line_height(px(BODY_LINE_HEIGHT))
+                                .text_color(hsla(c.text_color))
+                                .line_clamp(BODY_MAX_LINES)
+                                .child(SharedString::from(c.text.clone())),
+                        )
+                    }),
+            );
+        // `TextContent.MaxHeight`: what does not fit is cut off at the bottom.
+        let clip = div().max_h(px((c.size.1 as f32).max(96.0))).overflow_hidden().child(row);
+        div().pt(px(TEXT_MARGIN_TOP)).pb(px(bottom)).px(px(TEXT_MARGIN_X)).child(clip).into_any_element()
+    }
+
+    fn image_caption(&self) -> Option<AnyElement> {
+        let c = &self.config;
+        let has_title = !c.title.trim().is_empty();
+        let has_text = !c.text.trim().is_empty();
+        if !has_title && !has_text {
+            return None;
+        }
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded_t(px(3.0))
+                .bg(hsla(Rgba8::argb(0xC01B1B1B)))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .when(has_title, |d| {
+                    d.child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hsla(Rgba8::WHITE))
+                            .line_clamp(2)
+                            .child(SharedString::from(c.title.clone())),
+                    )
+                })
+                .when(has_text, |d| {
+                    d.child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(hsla(Rgba8::argb(0xD9FFFFFF)))
+                            .line_clamp(2)
+                            .child(SharedString::from(c.text.clone())),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+}
+
+impl Render for NotificationWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The card is dark whatever the app theme (`RequestedThemeVariant = ShareXDark`).
+        let p = Palette::dark();
+        let font = sharex_ui::Theme::get(cx).font_family;
+        let layout = self.layout;
+        let has_image = self.preview.is_some();
+        let show_buttons = self.hovered && !self.config.visible_buttons().is_empty();
+        let mut card = div()
+            .id("notification-card")
+            .relative()
+            .w(px(layout.width))
+            .h(px(layout.height))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(hsla(p.accent_border))
+            .overflow_hidden()
+            .when(!has_image, |d| d.bg(hsla(self.config.background_color)))
+            .shadow(vec![gpui::BoxShadow {
+                color: hsla(Rgba8::argb(0x80000000)),
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(15.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.card_hovered = *hovered;
+                cx.notify();
+            }));
+        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+            card = card
+                .on_mouse_down(button, cx.listener(move |this, _, _, _| this.on_card_down(button)))
+                .on_mouse_up(button, cx.listener(move |this, _, window, cx| this.on_card_up(button, window, cx)));
+        }
+        let card = match (&self.preview, layout.preview) {
+            (Some(preview), Some((w, h))) => card
+                .child(img(ImageSource::Render(preview.clone())).w(px(w)).h(px(h)).rounded(px(3.0)))
+                .when(self.hovered, |d| d.children(self.image_caption())),
+            _ => card.child(self.text_content(&p)),
+        };
+        let card = card.when(show_buttons, |d| d.child(self.action_buttons(&p, cx)));
+        div()
+            .size_full()
+            .p(px(SHADOW_MARGIN))
+            .font_family(font)
+            .opacity(self.opacity)
+            .child(card)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn general() -> TaskSettingsGeneral {
+        TaskSettingsGeneral::default()
+    }
+
+    fn config() -> NotificationConfig {
+        NotificationConfig::from_general(&general())
+    }
+
+    fn area() -> Bounds<Pixels> {
+        Bounds::new(point(px(100.0), px(50.0)), size(px(1000.0), px(600.0)))
+    }
+
+    #[test]
+    fn config_from_task_settings_matches_the_defaults() {
+        let c = config();
+        assert_eq!(c.duration, 3000);
+        assert_eq!(c.fade_duration, 1000);
+        assert_eq!(c.placement, ContentAlignment::BottomRight);
+        assert_eq!(c.monitor, ToastWindowMonitor::ActiveMonitor);
+        assert_eq!(c.size, (400, 300));
+        assert_eq!(c.offset, 5);
+        // A tip closes on any click; a task's notification uses the task's click actions.
+        assert_eq!(c.left_click_action, ToastClickAction::CloseNotification);
+        let task = config().with_click_actions(&general());
+        assert_eq!(task.left_click_action, ToastClickAction::OpenUrl);
+        assert_eq!(task.right_click_action, ToastClickAction::CloseNotification);
+        assert_eq!(task.middle_click_action, ToastClickAction::AnnotateImage);
+        assert_eq!(task.click_action(MouseButton::Middle), ToastClickAction::AnnotateImage);
+        assert_eq!(task.click_action(MouseButton::Navigate(gpui::NavigationDirection::Back)), ToastClickAction::CloseNotification);
+        assert!(c.is_valid());
+    }
+
+    #[test]
+    fn a_notification_needs_time_and_size() {
+        let mut c = config();
+        c.duration = 0;
+        assert!(c.is_valid(), "a fade alone is enough");
+        c.fade_duration = 0;
+        assert!(!c.is_valid());
+        let mut c = config();
+        c.size = (0, 300);
+        assert!(!c.is_valid());
+    }
+
+    #[test]
+    fn actions_need_something_to_act_on() {
+        let image = Arc::new(image::RgbaImage::new(4, 4));
+        // A tip: only closing works, so it has no buttons.
+        let tip = config();
+        assert!(can_execute(ToastClickAction::CloseNotification, &tip));
+        assert!(!can_execute(ToastClickAction::OpenUrl, &tip));
+        assert!(tip.visible_buttons().is_empty());
+
+        // An image only copied to the clipboard: the image actions, but no file or URL actions.
+        let mut memory = config();
+        memory.image = Some(image.clone());
+        for a in [ToastClickAction::AnnotateImage, ToastClickAction::CopyImageToClipboard, ToastClickAction::Upload] {
+            assert!(can_execute(a, &memory), "{a:?}");
+        }
+        for a in [ToastClickAction::CopyFile, ToastClickAction::OpenFolder, ToastClickAction::OpenUrl, ToastClickAction::CopyUrl] {
+            assert!(!can_execute(a, &memory), "{a:?}");
+        }
+        // The default buttons less Pin to screen, which is not ported.
+        let actions: Vec<_> = memory.visible_buttons().iter().map(|b| b.action).collect();
+        assert_eq!(actions, vec![ToastClickAction::CopyImageToClipboard, ToastClickAction::AnnotateImage, ToastClickAction::Upload]);
+
+        // A saved image: its image is the file's, not one in memory.
+        let mut saved = config();
+        saved.image = Some(image);
+        saved.file_path = Some(PathBuf::from("shot.png"));
+        for a in [ToastClickAction::AnnotateImage, ToastClickAction::CopyFile, ToastClickAction::OpenFile, ToastClickAction::OpenUrl, ToastClickAction::CopyUrl] {
+            assert!(can_execute(a, &saved), "{a:?}");
+        }
+        assert!(!saved.has_image_in_memory());
+
+        // A text file: no image actions.
+        let mut text = config();
+        text.file_path = Some(PathBuf::from("notes.txt"));
+        assert!(!can_execute(ToastClickAction::AnnotateImage, &text));
+        assert!(can_execute(ToastClickAction::Upload, &text));
+
+        // A URL only.
+        let mut url = config();
+        url.url = Some("https://example.com/a.png".into());
+        assert!(can_execute(ToastClickAction::OpenUrl, &url));
+        assert!(!can_execute(ToastClickAction::OpenFile, &url));
+
+        // Not ported: never offered.
+        assert!(!can_execute(ToastClickAction::PinToScreen, &saved));
+        assert!(!can_execute(ToastClickAction::DeleteFile, &saved));
+    }
+
+    #[test]
+    fn buttons_fall_back_to_the_default_icon_and_label() {
+        let b = NotificationActionButton { action: ToastClickAction::OpenFolder, label: Some("  ".into()), icon: Some("Folder24".into()), dismiss_notification: true };
+        assert_eq!(button_icon(&b), i::FOLDER_OPEN);
+        assert_eq!(button_label(&b), action_description(ToastClickAction::OpenFolder));
+        let b = NotificationActionButton { action: ToastClickAction::OpenFolder, label: Some("Folder".into()), icon: Some(i::PIN.into()), dismiss_notification: true };
+        assert_eq!(button_icon(&b), i::PIN);
+        assert_eq!(button_label(&b), "Folder");
+        let mut c = config();
+        c.action_button_size = 500;
+        assert_eq!(c.button_size(), 128.0);
+        c.action_button_size = 0;
+        assert_eq!(c.button_size(), 16.0);
+    }
+
+    #[test]
+    fn previews_shrink_to_fit_and_never_grow() {
+        assert_eq!(preview_size((1920, 1080), (400, 300)), (400.0, 225.0));
+        assert_eq!(preview_size((300, 1200), (400, 300)), (75.0, 300.0));
+        assert_eq!(preview_size((200, 100), (400, 300)), (200.0, 100.0));
+        assert_eq!(preview_size((0, 0), (400, 300)), (1.0, 1.0));
+        let mut c = config();
+        c.image = Some(Arc::new(image::RgbaImage::new(1920, 1080)));
+        let layout = card_layout(&c, |_| unreachable!("an image notification has no text layout"));
+        assert_eq!(layout, CardLayout { width: 402.0, height: 227.0, preview: Some((400.0, 225.0)) });
+    }
+
+    #[test]
+    fn text_cards_size_to_their_text() {
+        assert_eq!(text_card_width(400), 400.0);
+        assert_eq!(text_card_width(100), 240.0);
+        assert_eq!(text_card_width(2000), 520.0);
+        // Title and one line: the icon box is taller (34 px).
+        assert_eq!(text_card_height(true, 1, None, 300), 2.0 + 16.0 + 41.0 + 16.0);
+        // Title and three lines.
+        assert_eq!(text_card_height(true, 3, None, 300), 2.0 + 16.0 + 19.0 + 3.0 + 57.0 + 16.0);
+        // Six lines at most.
+        assert_eq!(text_card_height(false, 10, None, 300), 2.0 + 16.0 + 114.0 + 16.0);
+        // Room for 40 px buttons below.
+        assert_eq!(text_card_height(false, 1, Some(40.0), 300), 2.0 + 16.0 + 34.0 + 60.0);
+        // A small height setting still allows 96 px of text.
+        assert_eq!(text_card_height(true, 6, None, 50), 2.0 + 16.0 + 96.0 + 16.0);
+
+        let mut c = config();
+        c.title = "ShareX".into();
+        c.text = "Hotkeys disabled.".into();
+        let mut wrap = 0.0;
+        let layout = card_layout(&c, |w| {
+            wrap = w;
+            1
+        });
+        assert_eq!(wrap, 400.0 - 84.0);
+        assert_eq!(layout, CardLayout { width: 400.0, height: 75.0, preview: None });
+    }
+
+    #[test]
+    fn windows_go_in_the_corner_of_the_work_area() {
+        // The window is the card plus 14 px of shadow; the card sits `offset` px from the edge.
+        let w = (428.0, 128.0);
+        assert_eq!(window_origin(ContentAlignment::BottomRight, area(), w, 5.0), (100.0 + 1000.0 - 428.0 + 9.0, 50.0 + 600.0 - 128.0 + 9.0));
+        assert_eq!(window_origin(ContentAlignment::TopLeft, area(), w, 5.0), (100.0 - 9.0, 50.0 - 9.0));
+        assert_eq!(window_origin(ContentAlignment::MiddleCenter, area(), w, 5.0), (100.0 + 286.0, 50.0 + 236.0));
+        assert_eq!(window_origin(ContentAlignment::TopCenter, area(), w, -20.0), (386.0, 50.0 - 14.0));
+        // At 200% the 5 device pixels are 2.5 logical pixels: ShareX keeps the card 5 device pixels from the edge.
+        assert_eq!(window_origin(ContentAlignment::TopLeft, area(), w, 2.5), (100.0 - 11.5, 50.0 - 11.5));
+    }
+
+    #[test]
+    fn displays_match_by_bounds_or_by_size_at_origin_zero() {
+        let b = |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        let windows = [b(0.0, 0.0, 2560.0, 1440.0), b(2560.0, 0.0, 1920.0, 1080.0)];
+        assert_eq!(match_display((2560.0, 0.0, 1920.0, 1080.0), &windows), Some(1));
+        assert_eq!(match_display((0.0, 0.0, 2560.0, 1440.0), &windows), Some(0));
+        // macOS: every display at origin 0; a unique size still finds it, two of the same size do not guess.
+        let mac = [b(0.0, 0.0, 1512.0, 982.0), b(0.0, 0.0, 1920.0, 1080.0)];
+        assert_eq!(match_display((1512.0, 0.0, 1920.0, 1080.0), &mac), Some(1));
+        let twins = [b(0.0, 0.0, 1920.0, 1080.0), b(0.0, 0.0, 1920.0, 1080.0)];
+        assert_eq!(match_display((1920.0, 0.0, 1920.0, 1080.0), &twins), None);
+        assert_eq!(match_display((0.0, 0.0, 800.0, 600.0), &windows), None);
+    }
+
+    #[test]
+    fn the_pointer_is_checked_against_the_card() {
+        let card = (100, 50, 400, 300);
+        assert!(point_in_rect((100, 50), card));
+        assert!(point_in_rect((499, 349), card));
+        assert!(!point_in_rect((500, 200), card));
+        assert!(!point_in_rect((99, 200), card));
+    }
+
+    #[test]
+    fn the_fade_runs_from_opaque_to_closed() {
+        assert_eq!(fade_opacity(Duration::ZERO, 1000), Some(1.0));
+        assert_eq!(fade_opacity(Duration::from_millis(250), 1000), Some(0.75));
+        assert_eq!(fade_opacity(Duration::from_millis(1000), 1000), None);
+        assert_eq!(fade_opacity(Duration::ZERO, 0), None, "no fade closes at once");
+    }
+
+    #[test]
+    fn the_target_monitor_falls_back_to_the_primary() {
+        let monitors = vec![
+            MonitorChoice { name: r"\\.\DISPLAY1".into(), primary: false, has_cursor: false },
+            MonitorChoice { name: r"\\.\DISPLAY2".into(), primary: true, has_cursor: false },
+            MonitorChoice { name: r"\\.\DISPLAY3".into(), primary: false, has_cursor: true },
+        ];
+        assert_eq!(target_monitor(&monitors, ToastWindowMonitor::ActiveMonitor, ""), Some(2));
+        assert_eq!(target_monitor(&monitors, ToastWindowMonitor::PrimaryMonitor, ""), Some(1));
+        assert_eq!(target_monitor(&monitors, ToastWindowMonitor::SpecificMonitor, r"\\.\display1"), Some(0));
+        assert_eq!(target_monitor(&monitors, ToastWindowMonitor::SpecificMonitor, r"\\.\DISPLAY9"), Some(1));
+        assert_eq!(target_monitor(&monitors, ToastWindowMonitor::SpecificMonitor, ""), Some(1));
+        let no_primary = vec![MonitorChoice { name: "a".into(), primary: false, has_cursor: false }];
+        assert_eq!(target_monitor(&no_primary, ToastWindowMonitor::ActiveMonitor, ""), Some(0));
+        assert_eq!(target_monitor(&[], ToastWindowMonitor::ActiveMonitor, ""), None);
+    }
+}

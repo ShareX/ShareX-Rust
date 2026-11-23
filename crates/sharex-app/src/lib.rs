@@ -14,6 +14,7 @@ pub mod image_resizer_window;
 pub mod jobs;
 pub mod main_window;
 pub mod menus;
+pub mod notification;
 pub(crate) mod platform;
 pub mod response_window;
 pub mod state;
@@ -501,6 +502,7 @@ pub fn run(options: StartOptions, cx: &mut App) {
     apply_theme(cx);
     init_color_pickers(cx);
     apply_language(cx);
+    notification::init(cx);
 
     hotkeys::init(cx);
     tray::init(cx);

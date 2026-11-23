@@ -104,6 +104,75 @@ pub fn make_menu_popup(window: &mut Window, activate: bool, rect: Option<(i32, i
     let _ = (window, activate, rect);
 }
 
+/// Makes a window a notification: a plain topmost popup at `rect` (desktop pixels: x, y, width, height) that never
+/// takes the focus and stays out of the taskbar and Alt+Tab (`WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`). Elsewhere GPUI's
+/// popup window already is one.
+pub fn make_notification_window(window: &mut Window, rect: (i32, i32, i32, i32)) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetWindowLongPtrW, GWLP_WNDPROC, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        };
+        if let Some(h) = hwnd(window) {
+            unsafe {
+                let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+                SetWindowLongPtrW(h, GWL_EXSTYLE, (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize);
+                // GPUI answers WM_MOUSEACTIVATE with MA_ACTIVATE, which activates a window even with
+                // WS_EX_NOACTIVATE; a click on the notification must leave the focus where it is.
+                let ours = no_activate_proc as *const () as isize;
+                let previous = GetWindowLongPtrW(h, GWLP_WNDPROC);
+                if previous != 0 && previous != ours {
+                    GPUI_WNDPROC.store(previous, std::sync::atomic::Ordering::Relaxed);
+                    SetWindowLongPtrW(h, GWLP_WNDPROC, ours);
+                }
+            }
+        }
+        make_menu_popup(window, false, Some(rect));
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (window, rect);
+}
+
+/// GPUI's window procedure, which every GPUI window shares, called by [`no_activate_proc`] for everything else.
+#[cfg(target_os = "windows")]
+static GPUI_WNDPROC: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn no_activate_proc(
+    h: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CallWindowProcW, DefWindowProcW, MA_NOACTIVATE, WM_MOUSEACTIVATE, WNDPROC};
+    if msg == WM_MOUSEACTIVATE {
+        return MA_NOACTIVATE as _;
+    }
+    let previous = GPUI_WNDPROC.load(std::sync::atomic::Ordering::Relaxed);
+    if previous == 0 {
+        return unsafe { DefWindowProcW(h, msg, wparam, lparam) };
+    }
+    // SAFETY: `previous` is GPUI's window procedure, read with `GetWindowLongPtrW` from a GPUI window.
+    let proc: WNDPROC = unsafe { std::mem::transmute::<isize, WNDPROC>(previous) };
+    unsafe { CallWindowProcW(proc, h, msg, wparam, lparam) }
+}
+
+/// Hides a window at once (Windows), before GPUI destroys it later, so a capture that starts right away does not see
+/// it. Elsewhere closing the window is enough.
+pub fn hide_window_now(window: &mut Window) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+        if let Some(h) = hwnd(window) {
+            unsafe {
+                ShowWindow(h, SW_HIDE);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = window;
+}
+
 /// Moves a hidden popup over `rect` (desktop pixels: x, y, width, height), shows it in front of everything and
 /// activates it.
 pub fn show_popup(window: &mut Window, rect: (i32, i32, i32, i32)) {

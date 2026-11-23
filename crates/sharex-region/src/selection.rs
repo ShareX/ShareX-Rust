@@ -383,9 +383,148 @@ pub fn zoom_magnifier(size: u32, pixel_count: u32, zoom_in: bool, scale: f32) ->
     normalize_magnifier_pixel_count(current + if zoom_in { -2 } else { 2 }, size, scale)
 }
 
+/// `ClassicRulerOverlayControl.DrawTicks`: 1px ruler ticks along every edge of the selection, 5px long every 10px
+/// and 15px long every 100px. A tick size is skipped when the selection is smaller than it.
+pub fn ruler_ticks(r: RectD) -> Vec<RectD> {
+    let mut ticks = Vec::new();
+    for (size, step) in [(5.0, 10.0), (15.0, 100.0)] {
+        if r.width < size || r.height < size {
+            continue;
+        }
+        let mut i = 1.0;
+        while i * step < r.width {
+            let x = r.x + i * step;
+            ticks.push(RectD::new(x, r.y, 1.0, size));
+            ticks.push(RectD::new(x, r.bottom() - size, 1.0, size));
+            i += 1.0;
+        }
+        let mut i = 1.0;
+        while i * step < r.height {
+            let y = r.y + i * step;
+            ticks.push(RectD::new(r.x, y, size, 1.0));
+            ticks.push(RectD::new(r.right() - size, y, size, 1.0));
+            i += 1.0;
+        }
+    }
+    ticks
+}
+
+/// `ClassicRulerOverlayControl.HandleKeyDown` with a selection: the arrow keys move it, with Ctrl they resize it
+/// from the bottom-right corner and with Alt from the top-left corner. It stays on the image and at least 1px.
+pub fn ruler_key_rect(r: RectD, (dx, dy): PointD, control: bool, alt: bool, (w, h): (f64, f64)) -> RectD {
+    let clamp = |l: f64, t: f64, right: f64, bottom: f64| {
+        let l = l.clamp(0.0, (w - 1.0).max(0.0));
+        let t = t.clamp(0.0, (h - 1.0).max(0.0));
+        let right = right.clamp(l + 1.0, w.max(l + 1.0));
+        let bottom = bottom.clamp(t + 1.0, h.max(t + 1.0));
+        RectD::new(l, t, right - l, bottom - t)
+    };
+    if control {
+        clamp(r.x, r.y, r.x + (r.width + dx).max(1.0), r.y + (r.height + dy).max(1.0))
+    } else if alt {
+        clamp((r.x + dx).min(r.right() - 1.0), (r.y + dy).min(r.bottom() - 1.0), r.right(), r.bottom())
+    } else {
+        let (rw, rh) = (r.width.min(w), r.height.min(h));
+        RectD::new((r.x + dx).clamp(0.0, w - rw), (r.y + dy).clamp(0.0, h - rh), rw, rh)
+    }
+}
+
+/// `ClassicRulerOverlayControl.GetSelectionText` for a rectangle in desktop pixels: its corners, size, area,
+/// perimeter, and the length and angle of its diagonal.
+pub fn ruler_text(r: PixelRect) -> String {
+    use sharex_l10n::{tools as t, tr};
+    let (x, y) = (r.x as i64, r.y as i64);
+    let (width, height) = (r.width as i64, r.height as i64);
+    let (right, bottom) = (x + width - 1, y + height - 1);
+    let (dx, dy) = ((right - x) as f64, (bottom - y) as f64);
+    let distance = (dx * dx + dy * dy).sqrt();
+    let angle = dy.atan2(dx).to_degrees();
+    let line = |key, args: &[String]| net_format(tr(key), args);
+    [
+        line(t::ClassicRulerOverlayControl_Position, &[x.to_string(), y.to_string(), right.to_string(), bottom.to_string()]),
+        line(t::ClassicRulerOverlayControl_Size, &[width.to_string(), height.to_string(), (width * height).to_string(), (2 * (width + height)).to_string()]),
+        line(t::ClassicRulerOverlayControl_Distance, &[format!("{distance:.2}"), format!("{angle:.2}")]),
+    ]
+    .join("\n")
+}
+
+/// `string.Format` for the ruler's strings: `{n}` and `{n:format}` become `args[n]`, already formatted.
+fn net_format(template: &str, args: &[String]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let index = after.find('}').and_then(|end| {
+            let spec = &after[..end];
+            let digits = spec.split(':').next().unwrap_or("");
+            digits.parse::<usize>().ok().filter(|i| *i < args.len()).map(|i| (i, end))
+        });
+        match index {
+            Some((i, end)) => {
+                out.push_str(&args[i]);
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ruler_ticks_every_10_and_100_pixels() {
+        let ticks = ruler_ticks(RectD::new(10.0, 20.0, 205.0, 30.0));
+        let short: Vec<_> = ticks.iter().filter(|t| t.width == 1.0 && t.height == 5.0).collect();
+        // x = 20, 30, ..., 210 on the top and bottom edges.
+        assert_eq!(short.len(), 20 * 2);
+        assert_eq!(*short[0], RectD::new(20.0, 20.0, 1.0, 5.0));
+        assert_eq!(*short[1], RectD::new(20.0, 45.0, 1.0, 5.0));
+        let long: Vec<_> = ticks.iter().filter(|t| t.width == 1.0 && t.height == 15.0).collect();
+        assert_eq!(long.iter().map(|t| t.x).collect::<Vec<_>>(), vec![110.0, 110.0, 210.0, 210.0]);
+        // The left and right edges: y = 30, 40 (50 is the bottom edge), no long ones.
+        assert_eq!(ticks.iter().filter(|t| t.height == 1.0).count(), 2 * 2);
+        // Smaller than a tick: no ticks of that size.
+        assert!(ruler_ticks(RectD::new(0.0, 0.0, 200.0, 4.0)).is_empty());
+        assert!(ruler_ticks(RectD::new(0.0, 0.0, 200.0, 10.0)).iter().all(|t| t.width == 1.0 && t.height == 5.0 || t.height == 1.0));
+    }
+
+    #[test]
+    fn ruler_keys_move_and_resize_on_the_image() {
+        let r = RectD::new(10.0, 10.0, 50.0, 40.0);
+        let size = (100.0, 100.0);
+        assert_eq!(ruler_key_rect(r, (10.0, -1.0), false, false, size), RectD::new(20.0, 9.0, 50.0, 40.0));
+        assert_eq!(ruler_key_rect(r, (100.0, 100.0), false, false, size), RectD::new(50.0, 60.0, 50.0, 40.0));
+        // Ctrl: the bottom-right corner, never below 1px or past the image.
+        assert_eq!(ruler_key_rect(r, (1.0, -10.0), true, false, size), RectD::new(10.0, 10.0, 51.0, 30.0));
+        assert_eq!(ruler_key_rect(r, (-100.0, 100.0), true, false, size), RectD::new(10.0, 10.0, 1.0, 90.0));
+        // Alt: the top-left corner, stopping 1px before the right and bottom edges.
+        assert_eq!(ruler_key_rect(r, (-1.0, 10.0), false, true, size), RectD::new(9.0, 20.0, 51.0, 30.0));
+        assert_eq!(ruler_key_rect(r, (100.0, -100.0), false, true, size), RectD::new(59.0, 0.0, 1.0, 50.0));
+    }
+
+    #[test]
+    fn ruler_text_measures_the_rectangle() {
+        let text = ruler_text(PixelRect { x: -10, y: 20, width: 4, height: 5 });
+        assert_eq!(
+            text,
+            "X: -10 | Y: 20 | Right: -7 | Bottom: 24\nWidth: 4 px | Height: 5 px | Area: 20 px | Perimeter: 18 px\nDistance: 5.00 px | Angle: 53.13°"
+        );
+    }
+
+    #[test]
+    fn net_format_fills_indexed_placeholders() {
+        let args = ["a".to_string(), "b".to_string()];
+        assert_eq!(net_format("{1} {0:0.00} {0}", &args), "b a a");
+        assert_eq!(net_format("{2} {x} {", &args), "{2} {x} {");
+    }
 
     #[test]
     fn pixel_rectangles_include_both_corners_and_clamp() {
