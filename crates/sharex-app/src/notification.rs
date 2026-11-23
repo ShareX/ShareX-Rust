@@ -328,7 +328,7 @@ struct NotificationGlobal {
     system: std::collections::VecDeque<(SharedString, Arc<NotificationConfig>)>,
     /// While a capture is about to read the screen, a notification waits here (the newest one) instead of opening.
     held: u32,
-    pending: Option<(NotificationConfig, Option<Arc<RenderImage>>)>,
+    pending: Option<(u64, NotificationConfig, Option<Arc<RenderImage>>)>,
 }
 impl Global for NotificationGlobal {}
 
@@ -344,7 +344,8 @@ pub fn release(cx: &mut App) {
     if global.held > 0 {
         return;
     }
-    if let Some((config, preview)) = global.pending.take() {
+    // Only when it is still the newest: a newer one still preparing its preview wins.
+    if let Some((_, config, preview)) = global.pending.take().filter(|(g, ..)| *g == global.generation) {
         let place = placement(&config, cx);
         show_window(config, preview, place, cx);
     }
@@ -424,7 +425,7 @@ pub fn show(mut config: NotificationConfig, cx: &mut App) {
             }
             let global = cx.default_global::<NotificationGlobal>();
             if global.held > 0 {
-                global.pending = Some((config, preview));
+                global.pending = Some((generation, config, preview));
                 return;
             }
             let place = placement(&config, cx);
