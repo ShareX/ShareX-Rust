@@ -280,6 +280,8 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     };
     let mut image_editor = t!(MainMenuBuilder_ImageEditor, i::IMAGE_EDITOR);
     image_editor.action = Rc::new(job(HotkeyType::ImageEditor));
+    let mut classic_ruler = t!(MainMenuBuilder_ClassicRuler, i::RULER);
+    classic_ruler.action = Rc::new(job(HotkeyType::ClassicRuler));
     vec![
         ToolCategory::new(
             tr(m::MainMenuBuilder_ToolCategoryScreen),
@@ -288,7 +290,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 t!(MainMenuBuilder_Ruler, i::MEASURE),
                 t!(MainMenuBuilder_MouseHighlighter, i::MOUSE_HIGHLIGHTER),
                 t!(MainMenuBuilder_PinToScreenDialog, i::PIN),
-                t!(MainMenuBuilder_ClassicRuler, i::RULER),
+                classic_ruler,
                 t!(MainMenuBuilder_ScreenColorPicker, i::SCREEN_COLOR_PICKER),
             ],
         ),
