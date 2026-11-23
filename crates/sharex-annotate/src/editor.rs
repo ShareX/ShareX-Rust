@@ -296,6 +296,14 @@ impl Editor {
         !matches!(self.interaction, Interaction::Idle)
     }
 
+    /// The annotation being drawn, moved or resized right now.
+    pub fn interacting_id(&self) -> Option<Uuid> {
+        match self.interaction {
+            Interaction::Drawing { id, .. } | Interaction::Moving { id, .. } | Interaction::Handle { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
     /// The annotation being drawn right now.
     pub fn drawing_id(&self) -> Option<Uuid> {
         match self.interaction {
@@ -675,7 +683,7 @@ impl Editor {
 
         // Selecting: the Select tool picks any annotation, a drawing tool only its own kind (not freehand).
         let pick = match self.tool {
-            EditorTool::Select | EditorTool::Spotlight => self.hit_test(p, None),
+            EditorTool::Select => self.hit_test(p, None),
             EditorTool::Freehand | EditorTool::CutOut => None,
             t => self.hit_test(p, Some(t)),
         };
@@ -1203,7 +1211,24 @@ mod tests {
         e.release(to, Modifiers::default());
     }
 
-
+    #[test]
+    fn spotlight_tool_moves_only_spotlights() {
+        let mut e = editor();
+        e.set_tool(EditorTool::Rectangle);
+        draw(&mut e, Point::new(10.0, 10.0), Point::new(50.0, 40.0));
+        let rect = e.document.annotations[0].id;
+        e.set_tool(EditorTool::Spotlight);
+        // Pressing on the rectangle draws a new spotlight instead of moving the rectangle.
+        draw(&mut e, Point::new(30.0, 20.0), Point::new(80.0, 60.0));
+        let r = e.document.find(rect).unwrap();
+        assert_eq!((r.start, r.end), (Point::new(10.0, 10.0), Point::new(50.0, 40.0)));
+        assert_eq!(e.document.annotations.len(), 2);
+        let spot = e.document.annotations[1].id;
+        // Pressing on the spotlight moves it.
+        draw(&mut e, Point::new(70.0, 50.0), Point::new(75.0, 55.0));
+        assert_eq!(e.document.annotations.len(), 2);
+        assert_eq!(e.document.find(spot).unwrap().start, Point::new(35.0, 25.0));
+    }
 
     #[test]
     fn edit_count_changes_with_every_edit_undo_and_redo() {
