@@ -3,6 +3,7 @@
 //! The same code renders the live editor view (a viewport of the image at the current zoom) and exports
 //! (the whole image at 1:1), so what the user sees is what gets saved.
 
+pub mod emoji;
 pub mod effects;
 pub mod shapes;
 pub mod text;
@@ -51,6 +52,8 @@ pub struct Renderer {
     regions: HashMap<(Uuid, u64), Arc<(Pixmap, IntRect)>>,
     /// Pixmaps of image annotations, by image identity.
     images: HashMap<usize, Arc<Pixmap>>,
+    /// Emoji stickers, by code points and drawn size in device pixels.
+    emoji: HashMap<(String, u32), Arc<Pixmap>>,
 }
 
 /// Where and how to draw.
@@ -342,17 +345,21 @@ impl Renderer {
                         Arc::new(pixmap_from_rgba(image.width().max(1), image.height().max(1), image.0.as_raw()).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()))
                     })
                     .clone();
-                // Stretched over the annotation rectangle (`Image` with `Stretch.Fill`).
-                let (sx, sy) = (rect.width() / pixmap.width() as f32, rect.height() / pixmap.height() as f32);
-                if let Some(path) = region_path(rect, false) {
-                    let pattern = transform.pre_concat(Transform::from_row(sx, 0.0, 0.0, sy, rect.left, rect.top));
-                    let paint = Paint {
-                        shader: Pattern::new(pixmap.as_ref().as_ref(), SpreadMode::Pad, image_filter(&pattern), 1.0, local_shader(transform, pattern)),
-                        anti_alias: true,
-                        ..Default::default()
-                    };
-                    target.fill_path(&path, &paint, FillRule::Winding, transform, None);
+                draw_stretched(target, &pixmap, rect, transform);
+            }
+            // Drawn at the size it is shown, then stretched over the rectangle like an image.
+            Kind::Emoji { unicode, .. } => {
+                let size = (rect.width().max(rect.height()) * view.scale).ceil().max(1.0) as u32;
+                let key = (unicode.clone(), size);
+                if !self.emoji.contains_key(&key) {
+                    if self.emoji.len() >= 256 {
+                        self.emoji.clear();
+                    }
+                    let Some(p) = emoji::render(unicode, size, emoji::STICKER_PADDING * view.scale) else { return };
+                    self.emoji.insert(key.clone(), Arc::new(p));
                 }
+                let pixmap = self.emoji[&key].clone();
+                draw_stretched(target, &pixmap, rect, transform);
             }
             Kind::Spotlight { .. } => {}
             _ => {
@@ -392,6 +399,20 @@ impl Renderer {
     }
 }
 
+
+/// Draws `pixmap` stretched over `rect` (`Image` with `Stretch.Fill`).
+fn draw_stretched(target: &mut Pixmap, pixmap: &Pixmap, rect: Rect, transform: Transform) {
+    let (sx, sy) = (rect.width() / pixmap.width() as f32, rect.height() / pixmap.height() as f32);
+    if let Some(path) = region_path(rect, false) {
+        let pattern = transform.pre_concat(Transform::from_row(sx, 0.0, 0.0, sy, rect.left, rect.top));
+        let paint = Paint {
+            shader: Pattern::new(pixmap.as_ref(), SpreadMode::Pad, image_filter(&pattern), 1.0, local_shader(transform, pattern)),
+            anti_alias: true,
+            ..Default::default()
+        };
+        target.fill_path(&path, &paint, FillRule::Winding, transform, None);
+    }
+}
 trait ApplyPoint {
     fn apply(&self, p: Point) -> (f32, f32);
 }

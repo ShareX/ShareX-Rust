@@ -7028,6 +7028,8 @@ dependencies = [
  "gpui-kit",
  "image",
  "log",
+ "serde",
+ "serde_json",
  "sharex-annotate",
  "sharex-capture",
  "sharex-icons",

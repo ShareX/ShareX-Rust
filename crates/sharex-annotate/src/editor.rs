@@ -996,6 +996,7 @@ fn supports_rotation(a: &Annotation) -> bool {
             | Kind::Text { .. }
             | Kind::SpeechBalloon { .. }
             | Kind::SmartEraser { .. }
+            | Kind::Emoji { .. }
     ) || (matches!(a.kind, Kind::Image { .. }) && a.tool != EditorTool::Cursor)
 }
 

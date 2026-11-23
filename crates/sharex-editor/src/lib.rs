@@ -9,6 +9,8 @@ pub mod view;
 mod overlays;
 pub mod cursors;
 pub mod font_picker;
+pub mod emoji;
+pub mod emoji_picker;
 
 pub use view::{EditorConfig, EditorView};
 

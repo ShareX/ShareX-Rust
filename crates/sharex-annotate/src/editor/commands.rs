@@ -84,6 +84,41 @@ impl Editor {
 
     // ----- images -----
 
+    /// The size of an inserted emoji (`InsertEmojiAnnotation`: `defaultSize`).
+    pub const EMOJI_SIZE: f32 = 160.0;
+
+    /// Inserts an emoji sticker of [`Self::EMOJI_SIZE`] centered on `center` (clamped to the canvas), switches to the
+    /// Select tool and selects it (`InsertEmojiAnnotation`).
+    pub fn insert_emoji(&mut self, unicode: &str, name: &str, center: Point) -> Changes {
+        let (w, h) = (self.document.width() as f32, self.document.height() as f32);
+        let c = Point::new(center.x.clamp(0.0, w), center.y.clamp(0.0, h));
+        let half = Self::EMOJI_SIZE / 2.0;
+        let mut a = Annotation::new(EditorTool::Emoji, Kind::Emoji { unicode: unicode.to_string(), name: name.to_string() }, Point::new(c.x - half, c.y - half));
+        a.end = Point::new(c.x + half, c.y + half);
+        a.stroke_width = 0.0;
+        a.stroke_color = Rgba8::TRANSPARENT;
+        a.fill_color = Rgba8::TRANSPARENT;
+        a.shadow = None;
+        self.cancel_interaction();
+        self.tool = EditorTool::Select;
+        self.add_annotation(a)
+    }
+
+    /// Replaces the emoji of the emoji annotation `id`, keeping its place and size (`ShowEmojiPickerForReplacement`).
+    pub fn replace_emoji(&mut self, id: Uuid, unicode: &str, name: &str) -> Changes {
+        let Some(Kind::Emoji { unicode: current, .. }) = self.document.find(id).map(|a| &a.kind) else { return Changes::NONE };
+        if current == unicode {
+            return self.select(Some(id));
+        }
+        let before = self.snapshot();
+        if let Some(a) = self.document.find_mut(id) {
+            a.kind = Kind::Emoji { unicode: unicode.to_string(), name: name.to_string() };
+        }
+        self.selected = Some(id);
+        self.push_undo(before);
+        Changes::SELECTION
+    }
+
     /// Inserts `image` as an annotation of `tool` (Image, Clone, Emoji, Cursor) with its top-left at
     /// `top_left`, at its own size, and selects it (`InsertImageAnnotationCore`). Inserting an image switches
     /// to the Select tool, cloning keeps the Clone tool.
@@ -229,6 +264,40 @@ mod tests {
         Editor::new(img, EditorOptions::default())
     }
 
+
+    #[test]
+    fn insert_emoji_centers_a_160px_sticker_and_selects_it() {
+        let mut e = editor(400, 300);
+        e.set_tool(EditorTool::Rectangle);
+        e.insert_emoji("1f600", "grinning face", Point::new(500.0, 100.0));
+        let a = e.selected().expect("selected");
+        assert_eq!(a.tool, EditorTool::Emoji);
+        // The center is clamped to the canvas.
+        assert_eq!((a.start, a.end), (Point::new(320.0, 20.0), Point::new(480.0, 180.0)));
+        assert_eq!(e.tool, EditorTool::Select);
+        assert!(matches!(&a.kind, Kind::Emoji { unicode, name } if unicode == "1f600" && name == "grinning face"));
+        e.undo();
+        assert!(e.document.annotations.is_empty());
+    }
+
+    #[test]
+    fn replace_emoji_keeps_the_place_and_undoes() {
+        let mut e = editor(400, 300);
+        e.insert_emoji("1f600", "grinning face", Point::new(200.0, 150.0));
+        let id = e.selected().unwrap().id;
+        e.document.find_mut(id).unwrap().end = Point::new(400.0, 300.0);
+        e.select(None);
+        e.replace_emoji(id, "2764 fe0f", "red heart");
+        let a = e.selected().expect("the replaced emoji is selected");
+        assert!(matches!(&a.kind, Kind::Emoji { unicode, .. } if unicode == "2764 fe0f"));
+        assert_eq!(a.end, Point::new(400.0, 300.0));
+        e.undo();
+        assert!(matches!(&e.document.find(id).unwrap().kind, Kind::Emoji { unicode, .. } if unicode == "1f600"));
+        // The same emoji is no change, and other annotations are left alone.
+        let before = e.document.annotations.clone();
+        e.replace_emoji(id, "1f600", "grinning face");
+        assert_eq!(e.document.annotations, before);
+    }
     #[test]
     fn cut_out_joins_columns_and_moves_annotations() {
         let mut e = editor(100, 50);
