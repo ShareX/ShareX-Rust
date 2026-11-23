@@ -55,7 +55,36 @@ pub struct Renderer {
     images: HashMap<usize, Arc<Pixmap>>,
     /// Emoji stickers, by code points and drawn size in device pixels.
     emoji: HashMap<(String, u32), Arc<Pixmap>>,
+    /// The annotation being drawn, moved or resized: its effect is drawn from a whole-image copy.
+    interacting: Option<Uuid>,
+    /// Whole-image effect copies for dragging (`CreateInteractionCacheBitmap`), newest last.
+    interaction: Vec<(EffectKey, Arc<Pixmap>)>,
 }
+
+/// The settings that make an effect's whole-image copy (`GetInteractionCacheKey`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EffectKey {
+    Blur(u32),
+    Pixelate(u32),
+    Highlight(Rgba8),
+    /// Everything outside the spotlights: the image blurred by `blur` (x100) and darkened by `darken`.
+    SpotlightOutside { blur: u32, darken: u8 },
+}
+
+impl EffectKey {
+    /// The key of an effect annotation that can be drawn from a whole-image copy.
+    pub fn of(a: &Annotation) -> Option<Self> {
+        match a.kind {
+            Kind::Blur { amount, .. } => Some(Self::Blur((amount.max(0.0) * 100.0) as u32)),
+            Kind::Pixelate { amount, .. } => Some(Self::Pixelate((amount.max(1.0) * 100.0) as u32)),
+            Kind::Highlight => Some(Self::Highlight(a.fill_color)),
+            _ => None,
+        }
+    }
+}
+
+/// How many whole-image effect copies are kept: each is as large as the image.
+const INTERACTION_COPIES: usize = 3;
 
 /// Where and how to draw.
 #[derive(Clone, Copy, Debug)]
@@ -97,7 +126,45 @@ impl Renderer {
         self.source = Some((key, pixmap.clone()));
         self.blurred.clear();
         self.regions.clear();
+        self.interaction.clear();
         pixmap
+    }
+
+    /// Draws the effect of annotation `id` from a whole-image copy while it is dragged, as ShareX does: the copy is made
+    /// once per effect setting, so moving and resizing only fill the shape from it. `None` draws effects exactly.
+    pub fn set_interacting(&mut self, id: Option<Uuid>) {
+        self.interacting = id;
+    }
+
+    /// The whole image with an effect applied, cached by its settings (`CreateInteractionCacheBitmap`).
+    pub fn effect_copy(&mut self, document: &Document, key: EffectKey) -> Arc<Pixmap> {
+        let source = self.source(&document.image);
+        self.effect_copy_of(&source, key)
+    }
+
+    fn effect_copy_of(&mut self, source: &Arc<Pixmap>, key: EffectKey) -> Arc<Pixmap> {
+        let source = source.clone();
+        if let Some(i) = self.interaction.iter().position(|(k, _)| *k == key) {
+            let entry = self.interaction.remove(i);
+            let copy = entry.1.clone();
+            self.interaction.push(entry);
+            return copy;
+        }
+        let copy = Arc::new(match key {
+            EffectKey::Blur(sigma) => gaussian_blur(&source, sigma as f32 / 100.0),
+            EffectKey::Pixelate(amount) => pixelate(&source, amount as f32 / 100.0),
+            EffectKey::Highlight(color) => highlight(&source, color),
+            EffectKey::SpotlightOutside { blur, darken } => {
+                let mut p = if blur > 0 { self.blurred(&source, blur as f32 / 100.0).as_ref().clone() } else { source.as_ref().clone() };
+                p.fill_rect(tiny_skia::Rect::from_xywh(0.0, 0.0, p.width() as f32, p.height() as f32).unwrap(), &solid(Rgba8::BLACK.with_alpha(darken)), Transform::identity(), None);
+                p
+            }
+        });
+        if self.interaction.len() >= INTERACTION_COPIES {
+            self.interaction.remove(0);
+        }
+        self.interaction.push((key, copy.clone()));
+        copy
     }
 
     /// The whole image blurred (the spotlight's surroundings). Only the latest strength is kept: each copy is as large as
@@ -194,6 +261,18 @@ impl Renderer {
         };
         let transform = view.transform.pre_concat(rotation);
 
+        // While dragged, an effect fills its shape from a whole-image copy (`UpdateEffectFromInteractionCache`).
+        if self.interacting == Some(a.id) {
+            if let Some(key) = EffectKey::of(a) {
+                let ellipse = matches!(a.kind, Kind::Blur { ellipse: true, .. } | Kind::Pixelate { ellipse: true, .. });
+                let copy = self.effect_copy_of(source, key);
+                if let Some(path) = region_path(rect, ellipse) {
+                    fill_pattern(target, &path, &copy, view.transform, transform);
+                }
+                return;
+            }
+        }
+
         match &a.kind {
             Kind::Blur { amount, ellipse } => {
                 // Only the area under the annotation is blurred, with the pixels the blur reaches into around it, so the
@@ -233,7 +312,8 @@ impl Renderer {
                 let pattern_transform = view.transform.pre_concat(Transform::from_row(zoom, 0.0, 0.0, zoom, c.x - c.x * zoom, c.y - c.y * zoom));
                 if let Some(path) = region_path(rect, *ellipse) {
                     let paint = Paint {
-                        shader: Pattern::new(source.as_ref().as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, 1.0, local_shader(transform, pattern_transform)),
+                        // Bilinear while dragged: bicubic costs about twice as much per pixel.
+                        shader: Pattern::new(source.as_ref().as_ref(), SpreadMode::Pad, if self.interacting == Some(a.id) { FilterQuality::Bilinear } else { FilterQuality::Bicubic }, 1.0, local_shader(transform, pattern_transform)),
                         anti_alias: true,
                         ..Default::default()
                     };

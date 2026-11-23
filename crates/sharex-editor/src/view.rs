@@ -1,7 +1,7 @@
 //! `EditorView`: the image canvas with zoom and scrolling, pointer input for the annotation tools, and the
 //! built-in toolbars of the Image Editor window.
 
-use crate::surface::{self, ImageTile, Layer};
+use crate::surface::{self, ImageTile};
 use crate::toolbar::{self, Popup, ToolbarHost};
 use crate::toolbar_items::ToolbarLayout;
 use gpui::AnimationExt as _;
@@ -27,6 +27,7 @@ use std::sync::Arc;
 const CANVAS_MARGIN: f32 = 8.0;
 /// Selection handle diameter (`SelectionResizeNode`).
 use crate::annotation_canvas::{self, DoubleClick, HoverOutline};
+use crate::annotation_layers::{AnnotationLayers, EffectTextures, LayerTarget, LayersFrame};
 const ZOOM_LEVELS: [f32; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
 
 /// How the editor is hosted.
@@ -112,7 +113,8 @@ pub struct EditorView {
     pub(crate) scroll: Point<f32>,
     tiles: Vec<ImageTile>,
     tiles_key: usize,
-    layer: Option<Layer>,
+    layers: AnnotationLayers,
+    effect_textures: EffectTextures,
     pub(crate) layer_dirty: bool,
     stale: Vec<Arc<RenderImage>>,
     pub(crate) popup: Option<Popup>,
@@ -217,7 +219,8 @@ impl EditorView {
             scroll: Point::default(),
             tiles: Vec::new(),
             tiles_key: 0,
-            layer: None,
+            layers: AnnotationLayers::default(),
+            effect_textures: EffectTextures::default(),
             layer_dirty: true,
             stale: Vec::new(),
             popup: None,
@@ -1121,14 +1124,12 @@ impl EditorView {
 
     /// Renders the annotations of the visible image area at device resolution.
     fn ensure_layer(&mut self, pl: Placement, window: &Window) {
-        if !self.layer_dirty && self.layer.is_some() {
+        if !self.layer_dirty {
             return;
         }
         self.layer_dirty = false;
-        if let Some(old) = self.layer.take() {
-            self.stale.push(old.image);
-        }
-        if self.editor.document.annotations.is_empty() && self.editor.crop_rect().is_none() {
+        if self.editor.document.annotations.is_empty() {
+            self.layers.clear(&mut self.stale);
             return;
         }
         let scale = window.scale_factor();
@@ -1136,6 +1137,7 @@ impl EditorView {
         let image_bounds = Bounds::new(pl.origin, size(px(iw * pl.zoom), px(ih * pl.zoom)));
         let visible = image_bounds.intersect(&pl.host);
         if visible.size.width <= px(0.0) || visible.size.height <= px(0.0) {
+            self.layers.clear(&mut self.stale);
             return;
         }
         // Device-pixel aligned layer rectangle.
@@ -1150,15 +1152,10 @@ impl EditorView {
         let ox = f32::from(pl.origin.x) * scale - dx0;
         let oy = f32::from(pl.origin.y) * scale - dy0;
         let view = View { transform: tiny_skia::Transform::from_row(s, 0.0, 0.0, s, ox, oy), scale: s };
-        // The layer covers the visible image; only the part with something drawn is uploaded.
-        let Some((image, r)) = annotation_canvas::render_layer(&mut self.renderer, &self.editor, w, h, view) else { return };
-        self.layer = Some(Layer {
-            image,
-            bounds: Bounds::new(
-                point(px((dx0 + r.x as f32) / scale), px((dy0 + r.y as f32) / scale)),
-                size(px(r.width as f32 / scale), px(r.height as f32 / scale)),
-            ),
-        });
+        // The layers cover the visible image; only the part with something drawn is uploaded.
+        let target = LayerTarget { width: w, height: h, view, origin: point(px(dx0 / scale), px(dy0 / scale)), scale };
+        self.layers.update(&mut self.renderer, &self.editor, &mut self.effect_textures, &target, &mut self.stale);
+        self.stale.extend(self.effect_textures.take_evicted());
     }
 
     fn canvas_frame(&self, p: sharex_theme::Palette) -> CanvasFrame {
@@ -1180,7 +1177,7 @@ impl EditorView {
             palette: p,
             image_size: (self.editor.document.width() as f32, self.editor.document.height() as f32),
             tiles: self.tiles.iter().map(|t| (t.x, t.y, t.width, t.height, t.image.clone())).collect(),
-            layer: self.layer.clone(),
+            layers: self.layers.frame(),
             crop: self.editor.crop_rect(),
             crop_handles: self.editor.crop_handles(),
             region: self.editor.region_rect(),
@@ -1198,7 +1195,7 @@ struct CanvasFrame {
     palette: sharex_theme::Palette,
     image_size: (f32, f32),
     tiles: Vec<(u32, u32, u32, u32, Arc<RenderImage>)>,
-    layer: Option<Layer>,
+    layers: LayersFrame,
     crop: Option<sharex_annotate::Rect>,
     crop_handles: Vec<(CropHandle, sharex_annotate::Point)>,
     canvas_resize: Option<crate::canvas_size::CanvasResizePaint>,
@@ -1275,9 +1272,18 @@ impl CanvasFrame {
             }
 
             // Annotations.
-            if let Some(layer) = &self.layer {
-                let _ = window.paint_image(layer.bounds, layer.bounds, Corners::default(), layer.image.clone(), 0, false);
-            }
+            let image_tiles: Vec<_> = self
+                .tiles
+                .iter()
+                .map(|(tx, ty, tw, th, image)| {
+                    let b = Bounds::new(
+                        point(pl.origin.x + px(*tx as f32 * pl.zoom), pl.origin.y + px(*ty as f32 * pl.zoom)),
+                        size(px(*tw as f32 * pl.zoom), px(*th as f32 * pl.zoom)),
+                    );
+                    (b, image.clone())
+                })
+                .collect();
+            self.layers.paint(window, |p| pl.to_window(p), &image_tiles);
         });
         if let Some((_, over, bounds, _)) = &frame {
             window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
