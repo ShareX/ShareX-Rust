@@ -51,6 +51,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         },
         HotkeyType::ClassicRuler => classic_ruler(&task, cx),
         HotkeyType::OpenHistory => crate::history::open_history(cx),
+        HotkeyType::Ruler => crate::ruler::open(cx),
         HotkeyType::ImageResizer => crate::image_resizer_window::show(Vec::new(), cx),
         HotkeyType::PinToScreen => match file_path {
             Some(ref path) => crate::pin_to_screen::pin_file(path, &task, cx),
@@ -63,6 +64,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
             None => crate::pin_to_screen::pin_from_file(task, cx),
         },
         HotkeyType::PinToScreenCloseAll => crate::pin_to_screen::close_all(cx),
+        HotkeyType::NetworkMonitor => crate::network_monitor_window::show(cx),
         HotkeyType::FileUpload => match file_path {
             Some(path) => crate::upload_jobs::upload_file(path, task, cx),
             None => crate::upload_jobs::upload_file_dialog(task, cx),

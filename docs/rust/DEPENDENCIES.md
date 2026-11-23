@@ -11,7 +11,8 @@ workspace `Cargo.toml`.
 | `cosmic-text` | Text in annotations (steps, text, speech balloons) and in the Stats window's Share picture. | Shaping (rustybuzz), font fallback and system font loading on all platforms, with swash rasterization into our own pixmaps for exports. |
 | `image` | Decoding/encoding PNG, JPEG, GIF, BMP, WebP, TIFF, ICO; pixel buffers. | The standard; GPUI and xcap use the same version, so buffers move between them without conversion. |
 | `xcap` | Monitor and window capture. | One API over Windows (DXGI/GDI), macOS (CoreGraphics) and Linux (X11, Wayland portal). |
-| `windows-sys` | Window detection on Windows (client areas, child controls, DWM frame bounds, cloaked windows). | xcap does not expose client areas or controls, which ShareX's window selection uses. |
+| `windows-sys` | Window detection on Windows (client areas, child controls, DWM frame bounds, cloaked windows); the Network monitor's pings (`IcmpSendEcho`). | xcap does not expose client areas or controls, which ShareX's window selection uses. `IcmpSendEcho` is what .NET's `Ping` calls and needs no administrator rights. |
+| `socket2` (macOS, Linux) | The Network monitor's pings: an ICMP datagram socket. | The standard library has no ICMP sockets. Already in the build through the HTTP stack, so it adds no new code; no privileges needed on macOS, nor on Linux where `net.ipv4.ping_group_range` allows it (else the `ping` command is used). |
 | `arboard` | Copying images to the clipboard. | Writes the native image formats (DIB on Windows) other applications read. |
 | `serde`, `serde_json` | Settings, compatible with ShareX's JSON files. | |
 | `uuid` | Annotation identities. | |

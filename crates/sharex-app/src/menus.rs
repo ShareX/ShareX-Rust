@@ -280,18 +280,22 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     };
     let mut image_editor = t!(MainMenuBuilder_ImageEditor, i::IMAGE_EDITOR);
     image_editor.action = Rc::new(job(HotkeyType::ImageEditor));
+    let mut ruler = t!(MainMenuBuilder_Ruler, i::MEASURE);
+    ruler.action = Rc::new(job(HotkeyType::Ruler));
     let mut image_resizer = t!(MainMenuBuilder_ImageResizer, i::RESIZE);
     image_resizer.action = Rc::new(job(HotkeyType::ImageResizer));
     let mut classic_ruler = t!(MainMenuBuilder_ClassicRuler, i::RULER);
     classic_ruler.action = Rc::new(job(HotkeyType::ClassicRuler));
     let mut pin_to_screen = t!(MainMenuBuilder_PinToScreenDialog, i::PIN);
     pin_to_screen.action = Rc::new(job(HotkeyType::PinToScreen));
+    let mut network_monitor = t!(MainMenuBuilder_NetworkMonitor, i::ACTIVITY);
+    network_monitor.action = Rc::new(job(HotkeyType::NetworkMonitor));
     vec![
         ToolCategory::new(
             tr(m::MainMenuBuilder_ToolCategoryScreen),
             vec![
                 t!(MainMenuBuilder_ColorPicker, i::PALETTE),
-                t!(MainMenuBuilder_Ruler, i::MEASURE),
+                ruler,
                 t!(MainMenuBuilder_MouseHighlighter, i::MOUSE_HIGHLIGHTER),
                 pin_to_screen,
                 classic_ruler,
@@ -348,7 +352,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 t!(MainMenuBuilder_ClipboardViewer, i::CLIPBOARD_VIEWER),
                 t!(MainMenuBuilder_InspectWindow, i::INSPECT_WINDOW),
                 t!(MainMenuBuilder_MonitorTest, i::MONITOR_TEST),
-                t!(MainMenuBuilder_NetworkMonitor, i::ACTIVITY),
+                network_monitor,
             ],
         ),
     ]

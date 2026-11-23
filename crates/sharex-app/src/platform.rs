@@ -284,3 +284,26 @@ pub fn any_mouse_button_down() -> bool {
         false
     }
 }
+
+/// The bounds of a full screen overlay over one display. Windows: a fullscreen popup covers the monitor exactly.
+/// Elsewhere: a borderless window over the display (a macOS fullscreen window would open a new Space).
+pub fn overlay_window_bounds(bounds: gpui::Bounds<gpui::Pixels>) -> gpui::WindowBounds {
+    if cfg!(target_os = "windows") {
+        gpui::WindowBounds::Fullscreen(bounds)
+    } else {
+        gpui::WindowBounds::Windowed(bounds)
+    }
+}
+
+/// The size of a small icon, as the tray draws it (`SM_CXSMICON`, `SM_CYSMICON` on Windows, 16 elsewhere).
+pub fn small_icon_size() -> (u32, u32) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON, SM_CYSMICON};
+        let (w, h) = unsafe { (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON)) };
+        if w > 0 && h > 0 {
+            return (w as u32, h as u32);
+        }
+    }
+    (16, 16)
+}
