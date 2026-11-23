@@ -14,7 +14,7 @@ use gpui::{
     Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use sharex_annotate::crop::CropHandle;
-use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Handle, Modifiers, PressResult, Rgba8, Kind};
+use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Handle, Modifiers, PressResult, Rgba8};
 use sharex_l10n::{image_editor as s, tr};
 use sharex_render::{EngineMeasure, Renderer, View};
 use sharex_ui::controls::{v_separator, DropdownButton, IconButton};
@@ -1144,34 +1144,16 @@ impl EditorView {
         let dx1 = (f32::from(visible.origin.x + visible.size.width) * scale).ceil();
         let dy1 = (f32::from(visible.origin.y + visible.size.height) * scale).ceil();
         let (w, h) = ((dx1 - dx0) as u32, (dy1 - dy0) as u32);
-        let Some(mut pixmap) = tiny_skia::Pixmap::new(w.max(1), h.max(1)) else { return };
 
         // Image pixel -> layer device pixel.
         let s = pl.zoom * scale;
         let ox = f32::from(pl.origin.x) * scale - dx0;
         let oy = f32::from(pl.origin.y) * scale - dy0;
         let view = View { transform: tiny_skia::Transform::from_row(s, 0.0, 0.0, s, ox, oy), scale: s };
-        let editor = &self.editor;
-        // A text annotation being edited is the text box; a speech balloon keeps its body under the box.
-        let editing = editor.editing_text();
-        let blank_balloon = editing.and_then(|id| editor.document.find(id)).and_then(|a| match &a.kind {
-            Kind::SpeechBalloon { .. } => {
-                let mut a = a.clone();
-                if let Kind::SpeechBalloon { text, .. } = &mut a.kind {
-                    text.clear();
-                }
-                Some(a)
-            }
-            _ => None,
-        });
-        let annotations = editor.document.annotations.iter().filter_map(|a| if Some(a.id) == editing { blank_balloon.as_ref() } else { Some(a) });
-        self.renderer.draw(&mut pixmap, &editor.document, annotations, view, &|a| editor.step_radius(a));
-
-        // Only the part with something drawn is converted and uploaded: the layer covers the visible image, but the
-        // annotations usually cover a small part of it.
-        let Some(r) = surface::content_rect(&pixmap) else { return };
+        // The layer covers the visible image; only the part with something drawn is uploaded.
+        let Some((image, r)) = annotation_canvas::render_layer(&mut self.renderer, &self.editor, w, h, view) else { return };
         self.layer = Some(Layer {
-            image: surface::pixmap_region_image(&pixmap, r),
+            image,
             bounds: Bounds::new(
                 point(px((dx0 + r.x as f32) / scale), px((dy0 + r.y as f32) / scale)),
                 size(px(r.width as f32 / scale), px(r.height as f32 / scale)),

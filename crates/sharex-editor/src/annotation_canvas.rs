@@ -4,8 +4,11 @@
 //! only maps between its window pixels and image pixels.
 
 use gpui::{point, px, size, BorderStyle, BoxShadow, Bounds, Corners, CursorStyle, Edges, Pixels, Point, Window};
-use sharex_annotate::{Editor, EditorTool, Handle, Kind, Modifiers, PressResult, Rgba8};
+use sharex_annotate::{Editor, EditorTool, Handle, Kind, Modifiers, PressResult, Rect, Rgba8};
+use crate::surface::{self, PixelRect};
 use crate::toolbar::ToolbarHost;
+use sharex_render::{Renderer, View};
+use std::sync::Arc;
 use gpui::{Context, SharedString};
 use sharex_l10n::{image_editor as s, tr};
 use sharex_ui::hsla;
@@ -56,6 +59,74 @@ pub fn double_click_target(editor: &Editor, p: sharex_annotate::Point) -> Option
         Kind::Image { .. } if a.tool != EditorTool::Cursor => Some(DoubleClick::ReplaceImage(id)),
         _ => None,
     }
+}
+
+/// The image area the annotations can paint: each shape with its step or balloon tail, room for strokes and
+/// shadows, and the circle around a rotated shape. A spotlight darkens the whole image outside it, so with one the
+/// area is the whole image.
+pub fn layer_area(editor: &Editor) -> Option<Rect> {
+    let image_rect = editor.document.image_rect();
+    editor
+        .document
+        .annotations
+        .iter()
+        .map(|a| {
+            if matches!(a.kind, Kind::Spotlight { .. }) {
+                return image_rect;
+            }
+            let b = editor.bounds_of(a);
+            let pad = a.stroke_width * 3.0 + a.shadow.map_or(0.0, |s| s.blur_radius * 3.0 + s.offset_x.abs().max(s.offset_y.abs())) + 4.0;
+            let r = b.inflate(pad, pad);
+            let mut r = if a.rotation != 0.0 {
+                let d = (r.width().powi(2) + r.height().powi(2)).sqrt() / 2.0;
+                let c = r.center();
+                Rect::new(c.x - d, c.y - d, c.x + d, c.y + d)
+            } else {
+                r
+            };
+            // Tails reach outside the shape.
+            let tail = match &a.kind {
+                Kind::Step { tail: Some(t), tail_enabled: true, .. } => Some(*t),
+                Kind::SpeechBalloon { tail_enabled: true, .. } => Some(a.balloon_world_tail()),
+                _ => None,
+            };
+            if let Some(t) = tail {
+                r = r.union(&Rect::from_points(t, t).inflate(pad, pad));
+            }
+            r
+        })
+        .reduce(|a, b| a.union(&b))
+}
+
+/// Draws the annotations for a `width` x `height` device pixel target, where `view` maps image pixels to target
+/// pixels, and returns the part with something drawn as an image, with its rectangle in target pixels. Only the
+/// part of the target the annotations can paint (`layer_area`) is drawn, and only what was drawn is uploaded. A
+/// text annotation being edited is the text box, so it is left out; a speech balloon keeps its body under the box.
+pub fn render_layer(renderer: &mut Renderer, editor: &Editor, width: u32, height: u32, view: View) -> Option<(Arc<gpui::RenderImage>, PixelRect)> {
+    let area = layer_area(editor)?;
+    let t = view.transform;
+    let (x0, y0) = ((area.left * t.sx + t.tx).floor().max(0.0), (area.top * t.sy + t.ty).floor().max(0.0));
+    let (x1, y1) = ((area.right * t.sx + t.tx).ceil().min(width as f32), (area.bottom * t.sy + t.ty).ceil().min(height as f32));
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let mut pixmap = tiny_skia::Pixmap::new((x1 - x0) as u32, (y1 - y0) as u32)?;
+    let view = View { transform: t.post_translate(-x0, -y0), scale: view.scale };
+    let editing = editor.editing_text();
+    let blank_balloon = editing.and_then(|id| editor.document.find(id)).and_then(|a| match &a.kind {
+        Kind::SpeechBalloon { .. } => {
+            let mut a = a.clone();
+            if let Kind::SpeechBalloon { text, .. } = &mut a.kind {
+                text.clear();
+            }
+            Some(a)
+        }
+        _ => None,
+    });
+    let annotations = editor.document.annotations.iter().filter_map(|a| if Some(a.id) == editing { blank_balloon.as_ref() } else { Some(a) });
+    renderer.draw(&mut pixmap, &editor.document, annotations, view, &|a| editor.step_radius(a));
+    let r = surface::content_rect(&pixmap)?;
+    Some((surface::pixmap_region_image(&pixmap, r), PixelRect { x: r.x + x0 as u32, y: r.y + y0 as u32, ..r }))
 }
 
 /// Picks an image file for the image annotation `id` and puts it in place of its image
@@ -236,6 +307,45 @@ mod tests {
     fn double_click_has_no_action_on_a_rectangle() {
         let e = editor_with_rectangle();
         assert_eq!(double_click_target(&e, P::new(10.0, 50.0)), None);
+    }
+
+    #[test]
+    fn layer_keeps_a_step_tail_outside_the_step() {
+        let mut e = Editor::new(image::RgbaImage::new(400, 300), EditorOptions::default());
+        e.set_tool(EditorTool::Step);
+        e.press(P::new(50.0, 50.0), Modifiers::default());
+        e.release(P::new(50.0, 50.0), Modifiers::default());
+        if let Kind::Step { tail, tail_enabled, .. } = &mut e.document.annotations[0].kind {
+            *tail_enabled = true;
+            *tail = Some(P::new(300.0, 250.0));
+        }
+        let step = e.bounds_of(&e.document.annotations[0]);
+        let (_, r) = render_layer(&mut Renderer::new(), &e, 400, 300, View::identity()).unwrap();
+        assert!(r.x as f32 <= step.left);
+        assert!((r.x + r.width) as f32 > step.right + 100.0 && (r.y + r.height) as f32 > step.bottom + 100.0);
+    }
+
+    #[test]
+    fn layer_area_is_the_whole_image_with_a_spotlight() {
+        let mut e = editor_with_rectangle();
+        let area = layer_area(&e).unwrap();
+        assert_ne!(Some(area), Some(e.document.image_rect()));
+        e.set_tool(EditorTool::Spotlight);
+        e.press(P::new(150.0, 20.0), Modifiers::default());
+        e.drag(P::new(190.0, 40.0), Modifiers::default());
+        e.release(P::new(190.0, 40.0), Modifiers::default());
+        let (area, image) = (layer_area(&e).unwrap(), e.document.image_rect());
+        assert_eq!(area.union(&image), area);
+    }
+
+    #[test]
+    fn layer_is_placed_in_target_pixels() {
+        let e = editor_with_rectangle();
+        // The rectangle from (10, 10) to (110, 90) at half size, 5 target pixels in.
+        let view = View { transform: tiny_skia::Transform::from_row(0.5, 0.0, 0.0, 0.5, 5.0, 5.0), scale: 0.5 };
+        let (_, r) = render_layer(&mut Renderer::new(), &e, 200, 200, view).unwrap();
+        assert!((8..=10).contains(&r.x) && (8..=10).contains(&r.y), "{r:?}");
+        assert!((58..=62).contains(&(r.x + r.width)) && (48..=52).contains(&(r.y + r.height)), "{r:?}");
     }
 
     #[test]

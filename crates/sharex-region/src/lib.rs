@@ -23,7 +23,7 @@ use gpui::{
 use image::RgbaImage;
 use paint::{Frame, Mapping, Overlay};
 use selection::{CaptureRegion, MagnifierChange, PointD, RectD, RegionShape, ResizeNode};
-use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Modifiers, PressResult, Rect, Rgba8, ToolbarItemOptions};
+use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Modifiers, PressResult, Rgba8, ToolbarItemOptions};
 use sharex_capture::{MonitorInfo, PixelRect, Screenshot, WindowInfo};
 use sharex_editor::annotation_canvas::{self, DoubleClick, HoverOutline};
 use sharex_editor::surface::{self, ImageTile, Layer};
@@ -1220,20 +1220,15 @@ impl RegionCapture {
         let monitor = self.monitor_rect(slot.monitor);
         let mut new_layer = None;
         if !self.editor.document.annotations.is_empty() {
-            let editor = &self.editor;
-            let bounds = layer_area(editor);
-            let monitor_rect = Rect::from_xywh(monitor.x as f32, monitor.y as f32, monitor.width as f32, monitor.height as f32);
-            if let Some(area) = bounds.and_then(|b| b.intersect(&monitor_rect)) {
-                let r = area.round_out();
-                if let Some(mut pixmap) = tiny_skia::Pixmap::new(r.width.max(1), r.height.max(1)) {
-                    let view = View::new(1.0, r.x as f32, r.y as f32);
-                    self.renderer.draw(&mut pixmap, &editor.document, &editor.document.annotations, view, &|a| editor.step_radius(a));
-                    let s = window.scale_factor();
-                    new_layer = Some(Layer {
-                        image: surface::pixmap_image(&pixmap),
-                        bounds: Bounds::new(point(px((r.x - monitor.x) as f32 / s), px((r.y - monitor.y) as f32 / s)), size(px(r.width as f32 / s), px(r.height as f32 / s))),
-                    });
-                }
+            // The layer covers this monitor at one device pixel per image pixel, trimmed to what was drawn, as in the
+            // Image Editor.
+            let view = View::new(1.0, monitor.x as f32, monitor.y as f32);
+            if let Some((image, r)) = annotation_canvas::render_layer(&mut self.renderer, &self.editor, monitor.width, monitor.height, view) {
+                let s = window.scale_factor();
+                new_layer = Some(Layer {
+                    image,
+                    bounds: Bounds::new(point(px(r.x as f32 / s), px(r.y as f32 / s)), size(px(r.width as f32 / s), px(r.height as f32 / s))),
+                });
             }
         }
         let slot = self.slots.get_mut(&id).unwrap();
@@ -2102,52 +2097,3 @@ impl RegionCapture {
     }
 }
 
-/// The image area the annotation layer has to cover: what the annotations draw on, with room for their strokes and
-/// shadows. A spotlight darkens the whole image outside it, so with one the layer covers the whole image.
-fn layer_area(editor: &Editor) -> Option<Rect> {
-    let image_rect = editor.document.image_rect();
-    editor
-        .document
-        .annotations
-        .iter()
-        .map(|a| {
-            if matches!(a.kind, sharex_annotate::Kind::Spotlight { .. }) {
-                return image_rect;
-            }
-            let b = editor.bounds_of(a);
-            let pad = a.stroke_width * 3.0 + a.shadow.map_or(0.0, |s| s.blur_radius * 3.0 + s.offset_x.abs().max(s.offset_y.abs())) + 4.0;
-            let r = b.inflate(pad, pad);
-            if a.rotation != 0.0 {
-                let d = (r.width().powi(2) + r.height().powi(2)).sqrt() / 2.0;
-                let c = r.center();
-                Rect::new(c.x - d, c.y - d, c.x + d, c.y + d)
-            } else {
-                r
-            }
-        })
-        .reduce(|a, b| a.union(&b))
-}
-
-#[cfg(test)]
-mod layer_area_tests {
-    use super::*;
-    use sharex_annotate::{Annotation, Kind, Point};
-
-    fn editor_with(kind: Kind, tool: EditorTool) -> Editor {
-        let mut editor = Editor::new(image::RgbaImage::new(1000, 800), EditorOptions::default());
-        let mut a = Annotation::new(tool, kind, Point::new(100.0, 100.0));
-        a.end = Point::new(200.0, 150.0);
-        editor.document.annotations.push(a);
-        editor
-    }
-
-    #[test]
-    fn a_spotlight_covers_the_whole_image() {
-        let e = editor_with(Kind::Spotlight { darken_opacity: 100, blur: 0.0, ellipse: false }, EditorTool::Spotlight);
-        assert_eq!(layer_area(&e), Some(e.document.image_rect()));
-        // Other annotations cover only their own area.
-        let e = editor_with(Kind::Rectangle { corner_radius: 0.0, border_style: sharex_annotate::BorderStyle::Solid }, EditorTool::Rectangle);
-        let area = layer_area(&e).unwrap();
-        assert!(area.width() < 200.0 && area.left > 50.0);
-    }
-}
