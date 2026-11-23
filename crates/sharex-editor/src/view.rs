@@ -2053,6 +2053,10 @@ impl EditorView {
 }
 
 impl crate::text_box::TextBoxHost for EditorView {
+    fn text_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.live_text_expand(window, cx);
+    }
+
     fn text_box(&self) -> Option<&crate::text_box::TextBox> {
         self.text_box.as_ref()
     }
@@ -2061,9 +2065,28 @@ impl crate::text_box::TextBoxHost for EditorView {
         &mut self.text_box
     }
 
-    /// A committed text past the image edge grows the canvas, and the canvas takes the keys again.
+    /// A committed text past the image edge grows the canvas (replacing the growth while typing, `FinishLiveTextExpansion`),
+    /// and the canvas takes the keys again.
     fn text_committed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let changes = self.editor.end_live_expansion();
+        self.apply(changes, window, cx);
         self.auto_expand_selected(window, cx);
         window.focus(&self.focus, cx);
+    }
+}
+
+impl EditorView {
+    /// While a new text is typed, the canvas grows right and down so the text stays on it (`OnLiveTextEditorBoundsChanged`).
+    pub(crate) fn live_text_expand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editor.options.auto_expand_canvas {
+            return;
+        }
+        let Some(id) = self.editor.creating_text() else { return };
+        let Some(a) = self.editor.document.find(id) else { return };
+        let sharex_annotate::Kind::Text { text, style } = &a.kind else { return };
+        let (w, h) = sharex_render::text_natural_size(text, style, a.stroke_width);
+        let (right, bottom) = (a.start.x + w, a.start.y + h);
+        let changes = self.editor.expand_canvas_live(right, bottom);
+        self.apply(changes, window, cx);
     }
 }
