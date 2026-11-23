@@ -6983,6 +6983,7 @@ dependencies = [
  "sharex-l10n",
  "sharex-region",
  "sharex-render",
+ "sharex-session",
  "sharex-theme",
  "sharex-ui",
  "sharex-uploaders",

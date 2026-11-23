@@ -75,6 +75,8 @@ pub struct Overlay {
     pub dim_rects: Vec<Bounds<Pixels>>,
     pub dim_image: Option<(Bounds<Pixels>, Arc<RenderImage>)>,
     pub outlines: Vec<Outline>,
+    /// The classic ruler's ticks along the selection's edges.
+    pub ticks: Vec<Bounds<Pixels>>,
     pub center_crosshair: Option<Bounds<Pixels>>,
     /// The pointer for the screen crosshair, and the surface it spans.
     pub screen_crosshair: Option<Point<Pixels>>,
@@ -99,6 +101,9 @@ impl Frame {
             }
             for outline in &o.outlines {
                 self.paint_outline(outline, window);
+            }
+            for b in &o.ticks {
+                window.paint_quad(fill(*b, hsla(self.accent)));
             }
             if let Some(sel) = o.center_crosshair {
                 self.paint_center_crosshair(sel, window);

@@ -294,6 +294,8 @@ pub struct RegionCapture {
     color_picker: Option<toolbar::OpenColorPicker>,
     font_picker: Option<toolbar::OpenFontPicker>,
     color_pick: Option<ColorPick>,
+    /// The classic ruler ([`classic_ruler`]): the selection is measured and never captured.
+    ruler: bool,
 }
 
 impl RegionCapture {
@@ -343,7 +345,8 @@ impl RegionCapture {
     }
 
     fn has_valid_selection(&self) -> bool {
-        self.selection.is_valid_selection()
+        // The classic ruler measures any rectangle, down to a 1px line (`ClassicRulerOverlayControl`).
+        if self.ruler { self.selection.bounds.is_valid() } else { self.selection.is_valid_selection() }
     }
 
     fn has_any_region(&self) -> bool {
@@ -694,7 +697,7 @@ impl RegionCapture {
             MouseButton::Right => return,
         }
 
-        if e.click_count >= 2 && self.is_point_in_any_region(p) {
+        if e.click_count >= 2 && !self.ruler && self.is_point_in_any_region(p) {
             self.complete(self.selected_regions(), true, cx);
             return;
         }
@@ -1017,7 +1020,8 @@ impl RegionCapture {
             self.on_toolbar_scroll(e, window, cx);
             return;
         }
-        if !self.region_tool || !self.options.show_magnifier {
+        // The classic ruler does not use the wheel.
+        if !self.region_tool || !self.options.show_magnifier || self.ruler {
             return;
         }
         let dy = match e.delta {
@@ -1115,6 +1119,12 @@ impl RegionCapture {
             self.cancel(cx);
             return;
         }
+        if self.ruler && ctrl && key == "c" {
+            if let Some(text) = self.ruler_measurement_text() {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            }
+            return;
+        }
         if ctrl && key == "h" {
             self.toolbar_hidden = !self.toolbar_hidden;
             cx.notify();
@@ -1129,14 +1139,14 @@ impl RegionCapture {
             self.apply(c, window, cx);
             return;
         }
-        if key == "enter" && self.popup.is_none() {
+        if key == "enter" && self.popup.is_none() && !self.ruler {
             self.try_complete_selection(cx);
             return;
         }
         if self.region_tool {
             match key {
-                "space" => return self.complete_fullscreen(cx),
-                "`" => return self.complete_active_monitor(cx),
+                "space" if !self.ruler => return self.complete_fullscreen(cx),
+                "`" if !self.ruler => return self.complete_active_monitor(cx),
                 "left" | "right" | "up" | "down" => {
                     let d = if k.modifiers.shift { selection::MOVE_SPEED_MAXIMUM } else { selection::MOVE_SPEED_MINIMUM };
                     let (dx, dy) = match key {
@@ -1145,6 +1155,14 @@ impl RegionCapture {
                         "up" => (0, -d),
                         _ => (0, d),
                     };
+                    // The classic ruler moves or resizes its rectangle; without one the keys move the pointer.
+                    if self.ruler && self.has_valid_selection() && self.interaction == Interaction::None {
+                        let r = selection::ruler_key_rect(self.selection.bounds, (dx as f64, dy as f64), ctrl, k.modifiers.alt, self.image_size_f());
+                        let region = self.selection.with_bounds(r);
+                        self.set_selection(region, None);
+                        cx.notify();
+                        return;
+                    }
                     if let Some((x, y)) = sharex_capture::cursor_position() {
                         sharex_capture::set_cursor_position(x + dx, y + dy);
                     }
@@ -1167,7 +1185,10 @@ impl RegionCapture {
             self.apply(c, window, cx);
             return;
         }
-        self.try_toolbar_hotkey(k, window, cx);
+        // The classic ruler has no toolbar, so its shortcuts (other region shapes) do nothing.
+        if !self.ruler {
+            self.try_toolbar_hotkey(k, window, cx);
+        }
     }
 
     // ----- color picking -----
@@ -1210,6 +1231,16 @@ impl RegionCapture {
             return format!("RGB: {}, {}, {}\nHex: {:02X}{:02X}{:02X}\nX: {sx} Y: {sy}", c.r, c.g, c.b, c.r, c.g, c.b);
         }
         format!("X: {sx} Y: {sy}")
+    }
+
+    /// `ClassicRulerOverlayControl.GetMeasurementText`: the selection's or hovered window's measurement, else the
+    /// pointer's info text.
+    fn ruler_measurement_text(&self) -> Option<String> {
+        let r = if self.has_valid_selection() { self.selection.bounds } else { self.hover };
+        if r.is_valid() {
+            return Some(selection::ruler_text(r.to_pixels(self.image_size()).offset(self.origin.0, self.origin.1)));
+        }
+        self.cursor.map(|c| self.pointer_info_text(c))
     }
 
     // ----- rendering -----
@@ -1317,8 +1348,9 @@ impl RegionCapture {
         let center_crosshair = (self.options.show_center_crosshair && valid_selection).then(|| map.rect(&self.selection.bounds));
         let screen_crosshair = (self.region_tool && self.options.show_screen_crosshair).then_some(()).and(self.cursor).map(|c| map.point(c));
         let nodes = if self.resize_nodes_visible() { ResizeNode::ALL.iter().map(|n| map.point(n.position(&self.selection.bounds))).collect() } else { Vec::new() };
+        let ticks = if self.ruler && valid_selection { selection::ruler_ticks(self.selection.bounds).iter().map(|r| map.rect(r)).collect() } else { Vec::new() };
         let _ = accent;
-        Overlay { dim_color, dim_rects, dim_image, outlines, center_crosshair, screen_crosshair, nodes }
+        Overlay { dim_color, dim_rects, dim_image, outlines, ticks, center_crosshair, screen_crosshair, nodes }
     }
 
     fn frame(&mut self, window: &mut Window, palette: &sharex_theme::Palette) -> Option<Frame> {
@@ -1550,8 +1582,8 @@ impl Render for RegionCapture {
             hud = hud.child(div().absolute().left(px(x)).top(px(y)).child(magnifier.0));
         }
         if let Some((text, below, above)) = self.selection_label(window) {
-            let w_est = 7.0 * text.len() as f32 + 16.0;
-            let h = 26.0;
+            let w_est = 7.0 * text.lines().map(str::len).max().unwrap_or(0) as f32 + 16.0;
+            let h = 8.0 + 18.0 * text.lines().count().max(1) as f32;
             let mut y = f32::from(below.y) + 8.0;
             if y + h > f32::from(monitor_size.height) {
                 y = f32::from(above.y) - h;
@@ -1667,8 +1699,13 @@ impl RegionCapture {
         let map = Mapping { origin: (m.x as f64, m.y as f64), scale: window.scale_factor() };
         let width = (r.width.round() as i32).max(1);
         let height = (r.height.round() as i32).max(1);
+        let text = if self.ruler {
+            selection::ruler_text(r.to_pixels(self.image_size()).offset(self.origin.0, self.origin.1))
+        } else {
+            format!("X: {} Y: {} W: {width} H: {height}", self.origin.0 + r.x.round() as i32, self.origin.1 + r.y.round() as i32)
+        };
         Some((
-            format!("X: {} Y: {} W: {width} H: {height}", self.origin.0 + r.x.round() as i32, self.origin.1 + r.y.round() as i32),
+            text,
             map.point((r.x, r.bottom())),
             map.point((r.x, r.y)),
         ))
@@ -1863,16 +1900,37 @@ const TOOLBAR_BUTTON_SIZE_MAX: u32 = 96;
 
 /// Starts Region Capture on every monitor. `done` receives the result after the windows close.
 pub fn start(screenshot: Screenshot, options: RegionOptions, editor_options: EditorOptions, cx: &mut App, done: impl FnOnce(RegionResult, &RegionOptions, &mut App) + 'static) -> anyhow::Result<()> {
-    start_with(screenshot, options, editor_options, None, cx, done)
+    start_with(screenshot, options, editor_options, None, false, cx, done)
 }
 
 /// A screen color picker over the frozen screen (`ScreenColorPickerWindow`): the magnifier and the color under the
 /// pointer follow the mouse; a left click or Enter picks the color, right click or Escape cancels.
 pub fn pick_color(screenshot: Screenshot, cx: &mut App, done: impl FnOnce(Option<Rgba8>, &mut App) + 'static) -> anyhow::Result<()> {
     let options = RegionOptions { detect_windows: false, background_dim_strength: 0, show_info: true, show_magnifier: true, show_center_crosshair: false, enable_annotations: false, ..RegionOptions::default() };
-    start_with(screenshot, options, EditorOptions::default(), Some(ColorPick::Finish), cx, move |result, _, cx| {
+    start_with(screenshot, options, EditorOptions::default(), Some(ColorPick::Finish), false, cx, move |result, _, cx| {
         done(if let RegionResult::Color(c) = result { Some(c) } else { None }, cx)
     })
+}
+
+/// The classic ruler over the frozen screen (`ClassicRulerWindow`, the ShareX 21 ruler), with Region Capture's
+/// options: draw, move or resize a rectangle, or click a window, to measure it. Ctrl+C copies the measurement, a right
+/// click on the rectangle removes it, and a right click elsewhere or Escape closes the ruler.
+pub fn classic_ruler(screenshot: Screenshot, options: RegionOptions, cx: &mut App) -> anyhow::Result<()> {
+    let options = RegionOptions {
+        quick_capture: false,
+        multi_region_mode: false,
+        allow_multiple_regions: false,
+        enable_annotations: false,
+        action_right_click: RegionAction::RemoveShapeCancelCapture,
+        action_middle_click: RegionAction::None,
+        action_x1_click: RegionAction::None,
+        action_x2_click: RegionAction::None,
+        active_monitor_mode: false,
+        cursor: None,
+        last_regions: Vec::new(),
+        ..options
+    };
+    start_with(screenshot, options, EditorOptions::default(), None, true, cx, |_, _, _| {})
 }
 
 /// `RegionCaptureOptions.InputDelay`.
@@ -1883,6 +1941,7 @@ fn start_with(
     options: RegionOptions,
     editor_options: EditorOptions,
     color_pick: Option<ColorPick>,
+    ruler: bool,
     cx: &mut App,
     done: impl FnOnce(RegionResult, &RegionOptions, &mut App) + 'static,
 ) -> anyhow::Result<()> {
@@ -1953,6 +2012,7 @@ fn start_with(
             color_picker: None,
             font_picker: None,
             color_pick,
+            ruler,
         };
         if let Some(c) = cursor {
             state.update_hover(c);
