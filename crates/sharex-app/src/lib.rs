@@ -1,6 +1,7 @@
 //! The ShareX application (`ShareX` project): settings, the main window, global hotkeys, jobs and the capture
 //! tasks.
 
+pub mod about_window;
 pub mod app_settings;
 pub mod custom_uploader_settings;
 pub mod debug_log_window;
