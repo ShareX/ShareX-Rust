@@ -162,9 +162,22 @@ impl EditorView {
     /// The open dialog over the editor.
     pub(crate) fn modal_element(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         use sharex_ui::dialog::{dialog_frame, modal, option_button};
-        let Some(Modal::InsertImage { .. }) = &self.modal else { return None };
         let p = Theme::get(cx).palette.clone();
         let view = cx.entity();
+        match &self.modal {
+            Some(Modal::InsertImage { .. }) => {}
+            Some(Modal::Emoji { picker, .. }) => {
+                let close = move |window: &mut Window, cx: &mut App| {
+                    view.update(cx, |v, cx| {
+                        v.modal = None;
+                        window.focus(&v.focus, cx);
+                        cx.notify();
+                    })
+                };
+                return Some(modal(picker.clone(), &p, close).into_any_element());
+            }
+            None => return None,
+        }
         fn choose(placement: InsertPlacement, cx: &mut Context<EditorView>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
             cx.listener(move |this: &mut EditorView, _: &gpui::ClickEvent, window, cx| {
                 if let Some(Modal::InsertImage { image, path }) = this.modal.take() {

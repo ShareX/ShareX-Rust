@@ -351,6 +351,9 @@ pub enum Kind {
     /// A bitmap stretched over the annotation's rectangle: the Image, Clone, Emoji and Cursor tools
     /// (`ImageAnnotation` and its subclasses); `path` is the source file, if any.
     Image { image: SharedImage, path: Option<String> },
+    /// An emoji sticker (`EmojiAnnotation`): the emoji's code points as hex (`1f600`, sequences joined by spaces or
+    /// dashes) and its catalog name. The renderer draws the glyph at the annotation's size, so it stays sharp.
+    Emoji { unicode: String, name: String },
 }
 
 /// One annotation drawn on the image. Coordinates are image pixels.

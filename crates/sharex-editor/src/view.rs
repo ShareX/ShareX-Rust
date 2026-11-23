@@ -56,7 +56,7 @@ pub struct EditorView {
     /// Set when the editor runs as an after capture task.
     pub task: Option<TaskCallback>,
     renderer: Renderer,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     zoom: f32,
     /// Scroll offset into the zoomed content, in logical pixels.
     scroll: Point<f32>,
@@ -93,6 +93,8 @@ pub(crate) struct Notification {
 pub(crate) enum Modal {
     /// Where to put an inserted image (`InsertImageDialogView`).
     InsertImage { image: image::RgbaImage, path: Option<String> },
+    /// The emoji picker, inserting a new emoji or replacing the emoji of `replace` (`EmojiPickerDialogView`).
+    Emoji { picker: Entity<crate::emoji_picker::EmojiPicker>, replace: Option<uuid::Uuid>, _subscription: gpui::Subscription },
 }
 
 /// Where an inserted image goes (`InsertImagePlacement`).
@@ -307,13 +309,24 @@ impl EditorView {
                 if self.text_input.is_some() {
                     self.commit_text(window, cx);
                 }
-                // Double click on a text annotation or speech balloon edits its text.
+                // Double click on a text annotation or speech balloon edits its text; on an emoji it picks another
+                // (`TryHandleDoubleClickEdit`).
                 if e.click_count == 2 {
                     if let Some(id) = self.editor.hit_test(p, None) {
-                        if matches!(self.editor.document.find(id).map(|a| &a.kind), Some(Kind::Text { .. } | Kind::SpeechBalloon { .. })) {
-                            let changes = self.editor.begin_text_edit(id);
-                            self.apply(changes, window, cx);
-                            return;
+                        match self.editor.document.find(id).map(|a| &a.kind) {
+                            Some(Kind::Text { .. } | Kind::SpeechBalloon { .. }) => {
+                                let changes = self.editor.begin_text_edit(id);
+                                self.apply(changes, window, cx);
+                                return;
+                            }
+                            Some(Kind::Emoji { .. }) => {
+                                self.editor.cancel_interaction();
+                                let changes = self.editor.select(Some(id));
+                                self.apply(changes, window, cx);
+                                self.open_emoji_picker(Some(id), window, cx);
+                                return;
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -463,6 +476,10 @@ impl EditorView {
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Keys typed into the color picker's hex field are not hotkeys; Escape still closes the popup.
         if toolbar::is_typing_color(self, window, cx) && e.keystroke.key != "escape" {
+            return;
+        }
+        // The emoji picker takes the keys while it is open; Escape closes it.
+        if matches!(self.modal, Some(Modal::Emoji { .. })) && e.keystroke.key != "escape" {
             return;
         }
         // Keys typed into a text box are not editor hotkeys; Escape ends the edit.
@@ -748,6 +765,41 @@ impl EditorView {
         let changes = self.editor.insert_image(image, top_left, EditorTool::Image, path);
         self.apply(changes, window, cx);
         self.notify(Some(sharex_icons::image_editor::IMAGE), tr(s::MainViewModel_ImageInserted), cx);
+    }
+
+    /// Opens the emoji picker (`ShowEmojiPickerDialog`): the chosen emoji replaces the emoji of `replace`, or is
+    /// inserted. Nothing happens while another dialog is open.
+    pub fn open_emoji_picker(&mut self, replace: Option<uuid::Uuid>, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::emoji_picker::{EmojiPicker, EmojiPickerEvent};
+        if self.modal.is_some() {
+            return;
+        }
+        self.popup = None;
+        let picker = cx.new(|cx| EmojiPicker::new(window, cx));
+        let subscription = cx.subscribe_in(&picker, window, |this: &mut Self, _, e: &EmojiPickerEvent, window, cx| {
+            let Some(Modal::Emoji { replace, .. }) = this.modal.take() else { return };
+            if let EmojiPickerEvent::Selected { unicode, name } = e {
+                match replace {
+                    Some(id) => {
+                        let changes = this.editor.replace_emoji(id, unicode, name);
+                        this.apply(changes, window, cx);
+                    }
+                    None => this.insert_emoji(unicode, name, window, cx),
+                }
+            }
+            window.focus(&this.focus, cx);
+            cx.notify();
+        });
+        self.modal = Some(Modal::Emoji { picker, replace, _subscription: subscription });
+        cx.notify();
+    }
+
+    /// Inserts an emoji at the center of the visible canvas and selects it (`InsertEmojiAnnotation`).
+    fn insert_emoji(&mut self, unicode: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let pl = self.placement;
+        let center = pl.to_image(point(pl.host.origin.x + pl.host.size.width / 2.0, pl.host.origin.y + pl.host.size.height / 2.0));
+        let changes = self.editor.insert_emoji(unicode, name, center);
+        self.apply(changes, window, cx);
     }
 
     /// Files dropped on the editor: the first image is inserted.
@@ -1244,6 +1296,13 @@ impl ToolbarHost for EditorView {
             if self.modal.is_none() {
                 self.insert_image_from_file(window, cx);
             }
+            return;
+        }
+        // The Emoji tool opens the emoji picker and inserts the chosen emoji.
+        if tool == EditorTool::Emoji {
+            let changes = self.editor.select(None);
+            self.apply(changes, window, cx);
+            self.open_emoji_picker(None, window, cx);
             return;
         }
         // Choosing the active crop or cut out tool again keeps the operation in progress.

@@ -53,7 +53,7 @@ compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 | Step (number styles, tail) | Done | Not checked | Not checked | Drawing, numbering, tail handle, step type and start number pickers; the tail toggle applies to the selected step |
 | Image (insert image, insert dialog: center, expand down, expand right) | Partial | Not checked | Not checked | Insert, move, resize, rotate work; replacing the image of an existing annotation (double click) missing |
 | Clone | Done | Not checked | Not checked | Copies the image region into a movable image annotation |
-| Emoji (picker dialog) | Not started | Not started | Not started |  |
+| Emoji (picker dialog) | Done | Not checked | Not checked | Picker with search and groups over the C# emoji catalog (`EmojiPickerDialogView`), previews drawn in the background; the chosen emoji is a 160px sticker at the center of the visible canvas; double click picks a replacement. Drawn with the system color emoji font (Segoe UI Emoji, Apple Color Emoji or Noto Color Emoji) at the size it is shown, so it stays sharp when resized or zoomed. Region Capture does not open the picker yet |
 | Cursor | Done | Not checked | Not checked | The bundled split, no-move and pan cursors decode on every platform; the other types are the system cursors on Windows only. Cursor type picker with previews; changing the type updates the selected cursor |
 | Highlight | Done | Not checked | Not checked | `HighlightAnnotation` per-pixel math |
 | Smart eraser | Done | Not checked | Not checked | `ConfigureFill`: stretches matching left/right columns, else top/bottom rows, else the color sampled where drawing started |
