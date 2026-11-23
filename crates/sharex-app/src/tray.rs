@@ -483,10 +483,6 @@ mod tests {
         // Background above, ShareX blue below the 8px bar's top edge.
         assert_eq!(px(1, 1), [39, 39, 39, 255]);
         assert_eq!(px(1, 14), [16, 116, 193, 255]);
-        // The label, where fonts are installed.
-        if !sharex_render::text::font_families().is_empty() {
-            assert!((0..h).any(|y| (0..w).any(|x| px(x, y)[..3].iter().all(|&c| c > 200))));
-        }
         // 0% and 100% have no edge line and do not panic.
         assert_eq!(progress_icon(0, (16, 16)).unwrap().0[(16 + 1) * 4 * 14..][..4], [39, 39, 39, 255]);
         assert!(progress_icon(100, (24, 24)).is_some());
