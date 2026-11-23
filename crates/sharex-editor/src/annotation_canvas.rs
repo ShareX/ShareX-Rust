@@ -1,9 +1,15 @@
-//! The hover outline, the handle hit test and the Clone / Cut out drag rectangle, shared by the Image Editor and
-//! Region Capture so shapes behave the same in both (`UpdateHoverState`, `UpdateHoverOutline`).
+//! The annotation canvas input and overlays (`AnnotationCanvas`, `EditorInputController`), shared by the Image Editor
+//! and Region Capture so shapes behave and look the same in both: the handle hit test and press, double click
+//! editing, the hover outline, the cursor, the selection handles and the Clone / Cut out drag rectangle. Each view
+//! only maps between its window pixels and image pixels.
 
-use gpui::{point, px, BorderStyle, Bounds, Corners, Edges, Pixels, Point, Window};
-use sharex_annotate::{Editor, EditorTool, Handle, Kind, Rgba8};
+use gpui::{point, px, size, BorderStyle, BoxShadow, Bounds, Corners, CursorStyle, Edges, Pixels, Point, Window};
+use sharex_annotate::{Editor, EditorTool, Handle, Kind, Modifiers, PressResult, Rgba8};
+use crate::toolbar::ToolbarHost;
+use gpui::{Context, SharedString};
+use sharex_l10n::{image_editor as s, tr};
 use sharex_ui::hsla;
+pub use uuid::Uuid;
 
 /// The drawn size of a selection handle, in window pixels.
 pub const HANDLE_SIZE: f32 = 15.0;
@@ -15,6 +21,88 @@ pub fn handle_at(editor: &Editor, p: Point<Pixels>, to_window: impl Fn(sharex_an
         let d = ((f32::from(wp.x - p.x)).powi(2) + (f32::from(wp.y - p.y)).powi(2)).sqrt();
         (d <= HANDLE_SIZE / 2.0 + 2.0).then_some(h)
     })
+}
+
+/// A left press at window point `window_pos` (image point `p`): a handle of the selected annotation resizes, rotates
+/// or bends it, else the editor draws, selects or moves. `None` when a handle was pressed.
+pub fn press(editor: &mut Editor, window_pos: Point<Pixels>, p: sharex_annotate::Point, mods: Modifiers, to_window: impl Fn(sharex_annotate::Point) -> Point<Pixels>) -> Option<PressResult> {
+    match handle_at(editor, window_pos, to_window) {
+        Some(h) => {
+            editor.press_handle(h, p);
+            None
+        }
+        None => Some(editor.press(p, mods)),
+    }
+}
+
+/// What a double click on an annotation does (`TryHandleDoubleClickEdit`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DoubleClick {
+    /// Edit the text of a text annotation or speech balloon.
+    EditText(Uuid),
+    /// Pick another emoji for an emoji annotation.
+    PickEmoji(Uuid),
+    /// Pick another image file for an image annotation (not the captured cursor).
+    ReplaceImage(Uuid),
+}
+
+/// The double click action for the annotation under image point `p`.
+pub fn double_click_target(editor: &Editor, p: sharex_annotate::Point) -> Option<DoubleClick> {
+    let id = editor.hit_test(p, None)?;
+    let a = editor.document.find(id)?;
+    match &a.kind {
+        Kind::Text { .. } | Kind::SpeechBalloon { .. } => Some(DoubleClick::EditText(id)),
+        Kind::Emoji { .. } => Some(DoubleClick::PickEmoji(id)),
+        Kind::Image { .. } if a.tool != EditorTool::Cursor => Some(DoubleClick::ReplaceImage(id)),
+        _ => None,
+    }
+}
+
+/// Picks an image file for the image annotation `id` and puts it in place of its image
+/// (`ShowImagePickerForReplacement`).
+pub fn replace_image_from_file<H: ToolbarHost + 'static>(id: Uuid, window: &mut Window, cx: &mut Context<H>) {
+    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some(SharedString::from(tr(s::EditorView_SelectImage).to_string())),
+    });
+    cx.spawn_in(window, async move |this, cx| {
+        let Ok(Ok(Some(paths))) = receiver.await else { return };
+        let Some(path) = paths.into_iter().next() else { return };
+        match sharex_imaging::load_image(&path) {
+            Ok(image) => {
+                let _ = this.update_in(cx, |host, window, cx| {
+                    let changes = host.editor_mut().replace_annotation_image(id, image, Some(path.to_string_lossy().into_owned()));
+                    host.apply(changes, window, cx);
+                });
+            }
+            Err(e) => log::warn!("cannot open {}: {e:#}", path.display()),
+        }
+    })
+    .detach();
+}
+
+/// Whether an annotation is being moved, resized or rotated (not drawn): the closed hand cursor.
+pub fn dragging_shape(editor: &Editor) -> bool {
+    editor.is_interacting() && editor.drawing_id().is_none()
+}
+
+/// The canvas cursor for the active tool: an arrow for Select, else a crosshair.
+pub fn tool_cursor(tool: EditorTool) -> CursorStyle {
+    if tool == EditorTool::Select {
+        CursorStyle::Arrow
+    } else {
+        CursorStyle::Crosshair
+    }
+}
+
+/// A selection handle centred on window point `c`: a white 15px circle with a soft shadow.
+pub fn paint_handle(c: Point<Pixels>, window: &mut Window) {
+    let b = Bounds::new(point(c.x - px(HANDLE_SIZE / 2.0), c.y - px(HANDLE_SIZE / 2.0)), size(px(HANDLE_SIZE), px(HANDLE_SIZE)));
+    let radius = Corners::all(px(HANDLE_SIZE / 2.0));
+    window.paint_drop_shadows(b, radius, &[BoxShadow { color: hsla(Rgba8::argb(0x64000000)), offset: point(px(0.0), px(0.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }]);
+    window.paint_quad(gpui::quad(b, radius, hsla(Rgba8::WHITE), Edges::default(), gpui::transparent_black(), BorderStyle::Solid));
 }
 
 /// The index of the annotation that gets the hover outline at image point `p`: the shape of the active tool under
@@ -132,6 +220,22 @@ mod tests {
         assert_eq!(handle_at(&e, point(px(5.0), px(5.0)), to_window), Some(Handle::TopLeft));
         assert_eq!(handle_at(&e, point(px(55.0), px(45.0)), to_window), Some(Handle::BottomRight));
         assert_eq!(handle_at(&e, point(px(30.0), px(25.0)), to_window), None);
+    }
+
+    #[test]
+    fn press_on_a_handle_resizes_the_selected_shape() {
+        let mut e = editor_with_rectangle();
+        assert_eq!(press(&mut e, point(px(55.0), px(45.0)), P::new(110.0, 90.0), Modifiers::default(), to_window), None);
+        e.drag(P::new(150.0, 95.0), Modifiers::default());
+        e.release(P::new(150.0, 95.0), Modifiers::default());
+        let b = e.bounds_of(&e.document.annotations[0]);
+        assert_eq!((b.right, b.bottom), (150.0, 95.0));
+    }
+
+    #[test]
+    fn double_click_has_no_action_on_a_rectangle() {
+        let e = editor_with_rectangle();
+        assert_eq!(double_click_target(&e, P::new(10.0, 50.0)), None);
     }
 
     #[test]

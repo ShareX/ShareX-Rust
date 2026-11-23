@@ -9,6 +9,7 @@ pub mod view;
 mod overlays;
 pub mod cursors;
 pub mod font_picker;
+pub mod annotation_canvas;
 pub mod background_panel;
 pub mod file_menu;
 pub mod start_screen;
@@ -17,7 +18,6 @@ pub mod toolbar_customize;
 pub mod toolbar_customize_dialog;
 pub mod canvas_size;
 pub mod emoji;
-pub mod hover;
 pub mod emoji_picker;
 pub mod top_toolbar;
 
