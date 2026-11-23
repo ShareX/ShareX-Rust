@@ -112,10 +112,13 @@ fn migration_without_a_store_still_keeps_built_in_credentials_out() {
         assert!(!has_inline_secrets(&inst.settings), "{} holds a credential", inst.name);
         assert!(inst.secret_ref.is_none());
     }
-    // Such an instance uses the legacy account on purpose; the legacy file is the fallback.
+    // Without a store the instance has no credentials at all (the settings merge replaces whole objects, so nothing
+    // falls back to the legacy account): it is refused as unconfigured, never filled in from another account.
     let s3 = migrated.table.instances.iter().find(|i| i.uploader == "AmazonS3").unwrap();
     let (applied, _) = try_apply_instance_to_config_with_secrets(&cfg, s3, None).unwrap();
-    assert_eq!(applied.amazon_s3_settings.secret_access_key.as_deref(), Some("S3-SECRET-VALUE"));
+    assert_eq!(applied.amazon_s3_settings.secret_access_key, None);
+    let target = RouteTarget::Instance { id: s3.id.clone(), name: s3.name.clone(), uploader: s3.uploader.clone() };
+    assert!(validate_target_config(&cfg, &migrated.table, None, &target).is_err());
 }
 
 #[test]

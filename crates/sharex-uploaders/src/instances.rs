@@ -701,9 +701,9 @@ pub fn migrate_from_legacy(
     migrate_from_legacy_with_secrets(app, hotkeys, uploaders, None)
 }
 
-/// [`migrate_from_legacy`], moving every credential into `secrets` (R008 §3.9). The instances never hold a credential:
-/// with no store they are dropped from the instance, and the legacy `UploadersConfig` still has them as the fallback.
-/// `UploadersConfig.json` itself is never modified.
+/// [`migrate_from_legacy`], moving every credential into `secrets` (R008 §3.9). The instances never hold a credential
+/// inline. With no store (a preview) they are dropped, so such an instance is unconfigured, never filled in from another
+/// account. `UploadersConfig.json` itself is never modified.
 pub fn migrate_from_legacy_with_secrets(
     app: &ApplicationConfig,
     hotkeys: &HotkeysConfig,
