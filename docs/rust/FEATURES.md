@@ -347,7 +347,7 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 
 | ID | Task | Windows | Linux | macOS | Size | Needs | Issue | Legacy | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| SW-01 | About window | Not started | Not started | Not started | S |  | [#129](https://github.com/ShareX/ShareX-Rust/issues/129) | Presentation/About |  |
+| SW-01 | About window | Done | Not checked | Not checked | S |  | [#129](https://github.com/ShareX/ShareX-Rust/issues/129) | Presentation/About | Pixel-compared on Windows at 100%: layout within 1px, text antialiasing differs. Single window, Esc closes, links open in the browser. The update status shows once AS-11 adds the update check (hidden until then, as in ShareX with update checks off); the Clicker is dropped with SW-05 |
 | SW-02 | Debug log window | Not started | Not started | Not started | S |  | [#130](https://github.com/ShareX/ShareX-Rust/issues/130) | Presentation/DebugLog |  |
 | SW-03 | Display diagnostics | Not started | Not started | Not started | S | sharex-session | [#131](https://github.com/ShareX/ShareX-Rust/issues/131) | Presentation/DisplayDiagnostics | Can show `sharex --diagnose` output on Linux |
 | SW-04 | Start screen and icon pack prompt (first run) | Not started | Not started | Not started | S |  | [#132](https://github.com/ShareX/ShareX-Rust/issues/132) | Presentation/StartScreen, IconPackPrompt |  |
