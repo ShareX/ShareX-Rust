@@ -65,12 +65,10 @@ pub struct WindowDetails {
     pub opacity: u8,
 }
 
-/// The visible top-level windows with a title, sorted by title, without `ignored` (the Inspect window itself)
-/// (`InspectWindowService.GetVisibleWindows`).
+/// The visible top-level windows with a title, sorted by title as the user's language sorts text, ignoring case
+/// (`CurrentCultureIgnoreCase`), without `ignored` (the Inspect window itself) (`InspectWindowService.GetVisibleWindows`).
 pub fn visible_windows(ignored: Handle) -> Vec<ListedWindow> {
-    let mut windows = crate::sys::inspect_window::visible_windows(ignored);
-    windows.sort_by_cached_key(|w| w.title.to_lowercase());
-    windows
+    crate::sys::inspect_window::visible_windows(ignored)
 }
 
 /// The window or control under a desktop pixel; with `top_level` its top-level window (`GetWindowAtPoint`).

@@ -4,6 +4,7 @@ use crate::inspect_window::{Handle, ListedWindow, Rect, WindowDetails};
 use image::RgbaImage;
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Globalization::{CompareStringEx, CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, NORM_IGNORECASE};
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
@@ -146,7 +147,33 @@ unsafe extern "system" fn enum_window(h: HWND, lparam: LPARAM) -> BOOL {
 pub fn visible_windows(ignored: Handle) -> Vec<ListedWindow> {
     let mut state = ListState { ignored, out: Vec::new() };
     unsafe { EnumWindows(Some(enum_window), &mut state as *mut ListState as LPARAM) };
-    state.out
+    let mut windows = state.out;
+    windows.sort_by(|a, b| compare_text(&a.title, &b.title));
+    windows
+}
+
+/// `StringComparer.CurrentCultureIgnoreCase`: compares in the user's locale, ignoring case.
+fn compare_text(a: &str, b: &str) -> std::cmp::Ordering {
+    let (a16, b16): (Vec<u16>, Vec<u16>) = (a.encode_utf16().collect(), b.encode_utf16().collect());
+    let result = unsafe {
+        CompareStringEx(
+            std::ptr::null(),
+            NORM_IGNORECASE,
+            a16.as_ptr(),
+            a16.len() as i32,
+            b16.as_ptr(),
+            b16.len() as i32,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        )
+    };
+    match result {
+        CSTR_LESS_THAN => std::cmp::Ordering::Less,
+        CSTR_GREATER_THAN => std::cmp::Ordering::Greater,
+        CSTR_EQUAL => std::cmp::Ordering::Equal,
+        _ => a.to_lowercase().cmp(&b.to_lowercase()),
+    }
 }
 
 pub fn window_at_point(x: i32, y: i32, top_level: bool) -> Handle {

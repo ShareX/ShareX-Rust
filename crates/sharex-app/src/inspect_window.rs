@@ -12,7 +12,7 @@ use gpui::component::Sizable as _;
 use gpui::{
     canvas, div, fill, img, point, prelude::FluentBuilder, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, CursorStyle,
     DispatchPhase, Entity, FocusHandle, FontWeight, HitboxBehavior, ImageSource, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, TitlebarOptions,
+    MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, Task, TitlebarOptions,
     Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 use sharex_capture::MonitorInfo;
@@ -90,6 +90,7 @@ pub fn show(cx: &mut App) {
         cx.new(|_| InspectWindow {
             own_handle: platform::native_handle(window),
             windows: Vec::new(),
+            list_load: None,
             list_open: false,
             target: None,
             focus,
@@ -132,6 +133,8 @@ pub struct InspectWindow {
     /// This window, left out of the list and never inspected (`_ignoredWindowHandle`).
     own_handle: Handle,
     windows: Vec<ListItem>,
+    /// Reads the list in the background; dropped (cancelled) when a new read starts.
+    list_load: Option<Task<()>>,
     list_open: bool,
     target: Option<Target>,
     focus: FocusHandle,
@@ -142,26 +145,40 @@ fn render_image(image: &image::RgbaImage) -> Arc<RenderImage> {
 }
 
 impl InspectWindow {
-    /// `ReloadWindowList`, when the list opens.
-    fn reload_window_list(&mut self, window: &mut Window) {
+    /// `ReloadWindowList`, when the list opens. The windows and their icons are read in the background, because asking
+    /// a busy window for its icon can wait up to a second.
+    fn reload_window_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_window_list(window);
+        let own_handle = self.own_handle;
+        let listed = cx.background_executor().spawn(async move { iw::visible_windows(own_handle) });
+        self.list_load = Some(cx.spawn_in(window, async move |this, cx| {
+            let listed = listed.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.clear_window_list(window);
+                this.windows = listed
+                    .into_iter()
+                    .map(|w| {
+                        let icon = w.icon.as_ref().map(render_image);
+                        ListItem { window: w, icon }
+                    })
+                    .collect();
+                cx.notify();
+            });
+        }));
+    }
+
+    fn clear_window_list(&mut self, window: &mut Window) {
         for item in self.windows.drain(..) {
             if let Some(icon) = item.icon {
                 let _ = window.drop_image(icon);
             }
         }
-        self.windows = iw::visible_windows(self.own_handle)
-            .into_iter()
-            .map(|w| {
-                let icon = w.icon.as_ref().map(render_image);
-                ListItem { window: w, icon }
-            })
-            .collect();
     }
 
     fn toggle_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.list_open = !self.list_open;
         if self.list_open {
-            self.reload_window_list(window);
+            self.reload_window_list(window, cx);
         }
         cx.notify();
     }
@@ -212,12 +229,11 @@ impl InspectWindow {
     /// `OnIsTopMostChanged`.
     fn set_top_most(&mut self, value: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.target.as_mut().filter(|t| t.is_top_level) else { return };
-        t.is_top_most = value;
-        match iw::set_top_most(t.handle, value) {
-            Ok(()) => self.refresh(window, cx),
-            Err(e) => log::warn!("Failed to change window topmost state: {e:#}"),
+        if let Err(e) = iw::set_top_most(t.handle, value) {
+            log::warn!("Failed to change window topmost state: {e:#}");
         }
-        cx.notify();
+        // ShareX ignores what `SetWindowPos` returns and shows the window's state either way.
+        self.refresh(window, cx);
     }
 
     /// `OnOpacityChanged`.
@@ -341,7 +357,10 @@ impl InspectWindow {
             .id("inspect-window-list-popup")
             .occlude()
             .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                sharex_ui::dismiss::closed_by_press(LIST_POPUP, e.position);
+                // Only a left press can reach the combo's click, which must then leave the list closed.
+                if e.button == MouseButton::Left {
+                    sharex_ui::dismiss::closed_by_press(LIST_POPUP, e.position);
+                }
                 this.list_open = false;
                 cx.notify();
             }))
