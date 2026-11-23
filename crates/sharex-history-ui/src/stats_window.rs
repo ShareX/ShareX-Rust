@@ -19,6 +19,12 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+mod snapshot;
+
+/// What the Share button does with the picture of the page (`StatsWindow`'s `shareImage`): ShareX runs the after
+/// capture tasks on it.
+pub type ShareImage = Rc<dyn Fn(image::RgbaImage, &mut App)>;
+
 const PAST_YEAR: i32 = 0;
 const ALL_YEARS: i32 = -1;
 
@@ -362,14 +368,19 @@ pub struct StatsView {
     /// Where the charts were painted, for finding what the pointer is over.
     calendar_bounds: Rc<Cell<Bounds<Pixels>>>,
     hour_plot: Rc<Cell<(Bounds<Pixels>, f32)>>,
+    /// The Share button's action; without one the button is hidden.
+    share: Option<ShareImage>,
+    /// A picture is being drawn.
+    sharing: bool,
 }
 
 #[derive(Default)]
 struct OpenStats(Option<WindowHandle<StatsView>>);
 impl Global for OpenStats {}
 
-/// Opens the Stats window, or activates it when it is open (`HistoryIntegration.ShowStatsWindow`).
-pub fn open_stats_window(db_path: PathBuf, cx: &mut App) {
+/// Opens the Stats window, or activates it when it is open (`HistoryIntegration.ShowStatsWindow`). `share` is what the
+/// Share button does with the picture of the page; without it the button is hidden.
+pub fn open_stats_window(db_path: PathBuf, share: Option<ShareImage>, cx: &mut App) {
     cx.default_global::<OpenStats>();
     if let Some(handle) = cx.global::<OpenStats>().0 {
         if handle.update(cx, |_, w, _| w.activate_window()).is_ok() {
@@ -388,7 +399,7 @@ pub fn open_stats_window(db_path: PathBuf, cx: &mut App) {
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         cx.new(|cx| {
-            let mut view = StatsView { db_path, stats: None, error: None, loading: false, span: PAST_YEAR, span_open: false, filter: StatsFilter::All, hover: None, calendar_bounds: Rc::default(), hour_plot: Rc::default() };
+            let mut view = StatsView { db_path, stats: None, error: None, loading: false, span: PAST_YEAR, span_open: false, filter: StatsFilter::All, hover: None, calendar_bounds: Rc::default(), hour_plot: Rc::default(), share, sharing: false };
             view.refresh(cx);
             view
         })
@@ -525,7 +536,20 @@ impl StatsView {
             .as_ref()
             .and_then(|st| st.first_day.map(|f| tr(s::StatsWindow_CountingSince).replace("{0}", &date(f)).replace("{1}", &days(st.days_counted()))))
             .unwrap_or_default();
-        let fg = if self.loading { sharex_ui::controls::disabled_foreground(&p) } else { p.text };
+        let action = |id: &'static str, icon_key: &'static str, label: &'static str, disabled: bool| {
+            let fg = if disabled { sharex_ui::controls::disabled_foreground(&p) } else { p.text };
+            button_frame(id, &p, false, disabled)
+                .h(px(40.0))
+                .px(px(10.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(hsla(fg))
+                .child(icon(icon_key, 14.0, fg))
+                .child(label)
+        };
+        let share_disabled = !self.can_share();
         div()
             .mb(px(14.0))
             .flex()
@@ -535,18 +559,65 @@ impl StatsView {
             .child(div().text_size(px(24.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.accent_text)).child(tr(s::StatsWindow_Stats)))
             .child(div().flex_1().ml(px(6.0)).mt(px(4.0)).child(hint(subtitle, &p)))
             .child(
-                button_frame("stats-refresh", &p, false, self.loading)
-                    .h(px(40.0))
-                    .px(px(10.0))
+                div()
                     .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(hsla(fg))
-                    .child(icon(i::REFRESH, 14.0, fg))
-                    .child(tr(s::StatsWindow_Refresh))
-                    .when(!self.loading, |d| d.on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))),
+                    .gap(px(6.0))
+                    .child(action("stats-refresh", i::REFRESH, tr(s::StatsWindow_Refresh), self.loading).when(!self.loading, |d| d.on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))))
+                    .when(self.share.is_some(), |d| {
+                        let tip = SharedString::from(tr(s::StatsWindow_ShareToolTip));
+                        d.child(
+                            action("stats-share", i::SHARE, tr(s::StatsWindow_Share), share_disabled)
+                                .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.clone(), window, cx))
+                                .when(!share_disabled, |d| d.on_click(cx.listener(|this, _, window, cx| this.share_page(window, cx)))),
+                        )
+                    }),
             )
+    }
+
+    /// Whether the page shows stats to take a picture of (`ShareButton.IsEnabled`).
+    fn can_share(&self) -> bool {
+        !self.sharing && self.error.is_none() && self.stats.as_ref().is_some_and(|st| st.total.total() > 0 && st.first_day.is_some())
+    }
+
+    /// `OnShareClick`: draws the whole page, without the buttons in the title, and hands the picture to the Share
+    /// action. Drawing takes a moment (the fonts load on first use), so it runs in the background.
+    fn share_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(share), Some(stats)) = (self.share.clone(), self.stats.clone()) else { return };
+        if !self.can_share() {
+            return;
+        }
+        let theme = Theme::get(cx);
+        let actions = vec![tr(s::StatsWindow_Refresh).to_string(), tr(s::StatsWindow_Share).to_string()];
+        let request = snapshot::Snapshot {
+            stats,
+            span: self.span,
+            filter: self.filter,
+            width: f32::from(window.viewport_size().width),
+            scale: window.scale_factor(),
+            palette: theme.palette.clone(),
+            font_family: theme.font_family,
+            line_height: theme.line_height,
+            icon_pack: theme.icon_pack,
+            actions,
+        };
+        self.sharing = true;
+        cx.notify();
+        let task = cx.background_executor().spawn(async move { snapshot::render(&request) });
+        cx.spawn(async move |this, cx| {
+            let image = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.sharing = false;
+                cx.notify();
+            });
+            // Shared even when the window was closed meanwhile: the click was accepted.
+            match image {
+                Some(image) => {
+                    let _ = cx.update(|cx| share(image, cx));
+                }
+                None => log::error!("drawing the Stats page for sharing failed"),
+            }
+        })
+        .detach();
     }
 
     fn total_card(&self, stats: &HistoryStats, colors: &StatsColors, p: &Palette) -> impl IntoElement {

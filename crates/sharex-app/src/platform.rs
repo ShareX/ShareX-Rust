@@ -104,6 +104,75 @@ pub fn make_menu_popup(window: &mut Window, activate: bool, rect: Option<(i32, i
     let _ = (window, activate, rect);
 }
 
+/// Makes a window a notification: a plain topmost popup at `rect` (desktop pixels: x, y, width, height) that never
+/// takes the focus and stays out of the taskbar and Alt+Tab (`WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`). Elsewhere GPUI's
+/// popup window already is one.
+pub fn make_notification_window(window: &mut Window, rect: (i32, i32, i32, i32)) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetWindowLongPtrW, GWLP_WNDPROC, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        };
+        if let Some(h) = hwnd(window) {
+            unsafe {
+                let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+                SetWindowLongPtrW(h, GWL_EXSTYLE, (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize);
+                // GPUI answers WM_MOUSEACTIVATE with MA_ACTIVATE, which activates a window even with
+                // WS_EX_NOACTIVATE; a click on the notification must leave the focus where it is.
+                let ours = no_activate_proc as *const () as isize;
+                let previous = GetWindowLongPtrW(h, GWLP_WNDPROC);
+                if previous != 0 && previous != ours {
+                    GPUI_WNDPROC.store(previous, std::sync::atomic::Ordering::Relaxed);
+                    SetWindowLongPtrW(h, GWLP_WNDPROC, ours);
+                }
+            }
+        }
+        make_menu_popup(window, false, Some(rect));
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (window, rect);
+}
+
+/// GPUI's window procedure, which every GPUI window shares, called by [`no_activate_proc`] for everything else.
+#[cfg(target_os = "windows")]
+static GPUI_WNDPROC: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn no_activate_proc(
+    h: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CallWindowProcW, DefWindowProcW, MA_NOACTIVATE, WM_MOUSEACTIVATE, WNDPROC};
+    if msg == WM_MOUSEACTIVATE {
+        return MA_NOACTIVATE as _;
+    }
+    let previous = GPUI_WNDPROC.load(std::sync::atomic::Ordering::Relaxed);
+    if previous == 0 {
+        return unsafe { DefWindowProcW(h, msg, wparam, lparam) };
+    }
+    // SAFETY: `previous` is GPUI's window procedure, read with `GetWindowLongPtrW` from a GPUI window.
+    let proc: WNDPROC = unsafe { std::mem::transmute::<isize, WNDPROC>(previous) };
+    unsafe { CallWindowProcW(proc, h, msg, wparam, lparam) }
+}
+
+/// Hides a window at once (Windows), before GPUI destroys it later, so a capture that starts right away does not see
+/// it. Elsewhere closing the window is enough.
+pub fn hide_window_now(window: &mut Window) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+        if let Some(h) = hwnd(window) {
+            unsafe {
+                ShowWindow(h, SW_HIDE);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = window;
+}
+
 /// Moves a hidden popup over `rect` (desktop pixels: x, y, width, height), shows it in front of everything and
 /// activates it.
 pub fn show_popup(window: &mut Window, rect: (i32, i32, i32, i32)) {
@@ -124,6 +193,85 @@ pub fn show_popup(window: &mut Window, rect: (i32, i32, i32, i32)) {
     }
 }
 
+/// Lets the user move a window by dragging it with the left button held (`BeginMoveDrag`), for a left button press on
+/// an element marked as `WindowControlArea::Drag`. On Windows that mark alone moves the window: Windows runs its move
+/// loop when the press is left unhandled (GPUI's `start_window_move` does nothing there). Elsewhere the move starts
+/// here.
+pub fn begin_move_drag(window: &mut Window) {
+    #[cfg(not(target_os = "windows"))]
+    window.start_window_move();
+    #[cfg(target_os = "windows")]
+    let _ = window;
+}
+
+/// A window's position and size in desktop pixels (x, y, width, height).
+pub fn window_rect(window: &Window) -> Option<(i32, i32, i32, i32)> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        let h = hwnd(window)?;
+        let mut r = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        (unsafe { GetWindowRect(h, &mut r) } != 0).then(|| (r.left, r.top, r.right - r.left, r.bottom - r.top))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        None
+    }
+}
+
+/// Moves and sizes a window in desktop pixels (x, y, width, height), keeping its place in the z-order. On Windows it
+/// happens right after the current event: moving the window inside it makes Windows report the new size while GPUI is
+/// still busy with the event, so GPUI would drop that report and keep drawing the old size.
+pub fn set_window_rect(window: &mut Window, rect: (i32, i32, i32, i32), cx: &mut gpui::App) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+        let _ = &window;
+        if let Some(h) = hwnd(window) {
+            cx.foreground_executor()
+                .spawn(async move {
+                    unsafe {
+                        SetWindowPos(h, std::ptr::null_mut(), rect.0, rect.1, rect.2, rect.3, SWP_NOZORDER | SWP_NOACTIVATE);
+                    }
+                })
+                .detach();
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // Without desktop coordinates, only the size follows, in the window's own scale.
+        let _ = cx;
+        let scale = window.scale_factor();
+        window.resize(gpui::size(gpui::px(rect.2 as f32 / scale), gpui::px(rect.3 as f32 / scale)));
+    }
+}
+
+/// The usable area (without the taskbar) of the monitor under the pointer, in desktop pixels (x, y, width, height)
+/// (`CaptureHelpers.GetActiveScreenWorkingArea`).
+pub fn active_work_area() -> Option<(i32, i32, i32, i32)> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        unsafe {
+            let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+            GetCursorPos(&mut pt);
+            let monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            (GetMonitorInfoW(monitor, &mut info) != 0).then(|| {
+                let r = info.rcWork;
+                (r.left, r.top, r.right - r.left, r.bottom - r.top)
+            })
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
 /// Whether a mouse button is down right now (Windows), for closing menus on a click anywhere.
 pub fn any_mouse_button_down() -> bool {
     #[cfg(target_os = "windows")]
@@ -135,4 +283,27 @@ pub fn any_mouse_button_down() -> bool {
     {
         false
     }
+}
+
+/// The bounds of a full screen overlay over one display. Windows: a fullscreen popup covers the monitor exactly.
+/// Elsewhere: a borderless window over the display (a macOS fullscreen window would open a new Space).
+pub fn overlay_window_bounds(bounds: gpui::Bounds<gpui::Pixels>) -> gpui::WindowBounds {
+    if cfg!(target_os = "windows") {
+        gpui::WindowBounds::Fullscreen(bounds)
+    } else {
+        gpui::WindowBounds::Windowed(bounds)
+    }
+}
+
+/// The size of a small icon, as the tray draws it (`SM_CXSMICON`, `SM_CYSMICON` on Windows, 16 elsewhere).
+pub fn small_icon_size() -> (u32, u32) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON, SM_CYSMICON};
+        let (w, h) = unsafe { (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON)) };
+        if w > 0 && h > 0 {
+            return (w as u32, h as u32);
+        }
+    }
+    (16, 16)
 }

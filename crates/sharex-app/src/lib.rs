@@ -10,11 +10,16 @@ pub mod drag_drop_upload;
 pub mod history;
 pub mod hotkey_settings;
 pub mod hotkeys;
+pub mod image_resizer_window;
 pub mod jobs;
 pub mod main_window;
 pub mod menus;
+pub mod notification;
+pub mod network_monitor_window;
+pub mod pin_to_screen;
 pub(crate) mod platform;
 pub mod response_window;
+pub mod ruler;
 pub mod state;
 pub mod task_settings;
 pub mod tasks;
@@ -500,6 +505,7 @@ pub fn run(options: StartOptions, cx: &mut App) {
     apply_theme(cx);
     init_color_pickers(cx);
     apply_language(cx);
+    notification::init(cx);
 
     hotkeys::init(cx);
     tray::init(cx);

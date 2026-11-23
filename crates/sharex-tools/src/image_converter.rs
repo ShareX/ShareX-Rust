@@ -949,8 +949,9 @@ fn round_to_even(value: f64) -> i64 {
 }
 
 /// Legacy's GIF pipeline: the quantizers behind `SkiaImageHelpers.Quantize` and the GIF89a writer of
-/// `IndexedImage.SaveGif`, ported from `ShareX.HelpersLib/GIF` byte for byte.
-mod gif {
+/// `IndexedImage.SaveGif`, ported from `ShareX.HelpersLib/GIF` byte for byte. The Animated GIF trimmer
+/// writes its re-encoded frames through the same writer, a header and then one frame at a time.
+pub(crate) mod gif {
     use super::*;
     use std::cmp::Ordering;
     use std::collections::{BTreeSet, BinaryHeap, HashMap};
@@ -959,7 +960,7 @@ mod gif {
     /// indices. The view model's combo box values map exactly: Adaptive is the default path, Bit4 is
     /// the 15-colour octree, and Default and Bit8 both take the 255-colour octree, as the legacy
     /// switch's default case does.
-    pub(super) fn quantize(source: &RgbaImage, quality: GifQuality) -> Result<IndexedGifImage> {
+    pub(crate) fn quantize(source: &RgbaImage, quality: GifQuality) -> Result<IndexedGifImage> {
         match quality {
             GifQuality::Adaptive => adaptive::quantize(source),
             GifQuality::Bit4 => octree::quantize(source, 15, 4),
@@ -969,7 +970,7 @@ mod gif {
     }
 
     /// `IndexedImage`: palette pixels ready for the GIF writer.
-    pub(super) struct IndexedGifImage {
+    pub(crate) struct IndexedGifImage {
         width: u32,
         height: u32,
         pixels: Vec<u8>,
@@ -1003,20 +1004,33 @@ mod gif {
         /// `IndexedImage.SaveGif`: the GIF89a header, the one frame with its local palette and
         /// graphic control extension, and the trailer.
         pub(super) fn write_gif<W: Write>(&self, mut writer: W) -> Result<()> {
-            // `ValidateGifSize`: GIF dimensions are 16-bit.
-            if self.width > u16::MAX as u32 || self.height > u16::MAX as u32 {
-                bail!("GIF dimensions cannot exceed 65535 pixels.");
-            }
+            self.write_header(&mut writer)?;
+            self.write_frame(&mut writer, 0)?;
+            writer.write_all(&[0x3B])?;
+            Ok(())
+        }
 
-            // WriteHeader, without a global palette: the frame carries a local one.
+        /// `IndexedImage.WriteHeader` without a global palette: the GIF89a signature and the
+        /// logical screen of this image's size. Every frame then carries a local palette.
+        pub(crate) fn write_header<W: Write>(&self, writer: &mut W) -> Result<()> {
+            self.validate_size()?;
             writer.write_all(b"GIF89a")?;
             writer.write_all(&(self.width as u16).to_le_bytes())?;
             writer.write_all(&(self.height as u16).to_le_bytes())?;
             writer.write_all(&[0x70, 0, 0])?;
+            Ok(())
+        }
 
-            // WriteFrame's graphic control extension: keep the composed canvas, transparency on
-            // when the palette has a transparent colour, no delay. The transparent index is the
-            // first palette entry that is not opaque, as `Array.FindIndex` finds it.
+        /// `IndexedImage.WriteFrame` at the origin with its own palette, restoring the background
+        /// afterwards: the graphic control extension, the image descriptor, the local colour table
+        /// and the LZW data. `delay` is in milliseconds; GIF stores hundredths of a second, so it is
+        /// divided by 10, as `delay / 10` truncates it.
+        pub(crate) fn write_frame<W: Write>(&self, writer: &mut W, delay: u32) -> Result<()> {
+            self.validate_size()?;
+
+            // Transparency is on when the palette has a transparent colour: the first palette entry
+            // that is not opaque, as `Array.FindIndex` finds it. Flag 8 disposes the frame to the
+            // background.
             let transparent: i32 = self
                 .palette
                 .iter()
@@ -1024,8 +1038,10 @@ mod gif {
                 .map(|index| index as i32)
                 .unwrap_or(-1);
             let bits = self.palette_bits();
+            let delay = (delay / 10).min(u32::from(u16::MAX)) as u16;
             writer.write_all(&[0x21, 0xF9, 0x04])?;
-            writer.write_all(&[8 | u8::from(transparent >= 0), 0, 0])?;
+            writer.write_all(&[8 | u8::from(transparent >= 0)])?;
+            writer.write_all(&delay.to_le_bytes())?;
             writer.write_all(&[transparent.max(0) as u8, 0])?;
 
             // The image descriptor with its local colour table.
@@ -1041,7 +1057,7 @@ mod gif {
                 writer.write_all(&color.0[..3])?;
             }
 
-            // The LZW data in 255-byte sub-blocks, then the block terminator and the trailer.
+            // The LZW data in 255-byte sub-blocks, then the block terminator.
             writer.write_all(&[self.minimum_code_size(bits) as u8])?;
             let data = compress(&self.pixels, self.minimum_code_size(bits));
             for chunk in data.chunks(255) {
@@ -1049,7 +1065,14 @@ mod gif {
                 writer.write_all(chunk)?;
             }
             writer.write_all(&[0])?;
-            writer.write_all(&[0x3B])?;
+            Ok(())
+        }
+
+        /// `ValidateGifSize`: GIF dimensions are 16-bit.
+        fn validate_size(&self) -> Result<()> {
+            if self.width > u16::MAX as u32 || self.height > u16::MAX as u32 {
+                bail!("GIF dimensions cannot exceed 65535 pixels.");
+            }
             Ok(())
         }
 
@@ -1071,7 +1094,7 @@ mod gif {
     /// `IndexedImage.Compress`: GIF LZW with little-endian bit packing and 12-bit dictionary codes at
     /// most. A direct-lookup dictionary holds `(prefix << 8) | pixel`, and generation tags reset it
     /// without clearing four megabytes.
-    fn compress(pixels: &[u8], minimum_code_size: u32) -> Vec<u8> {
+    pub(crate) fn compress(pixels: &[u8], minimum_code_size: u32) -> Vec<u8> {
         let clear = 1 << minimum_code_size;
         let end = clear + 1;
         let mut next = end + 1;
@@ -3185,6 +3208,10 @@ mod tests {
         // Legacy builds it with `new SKColor(r, g, b)`: a half transparent white must flatten like opaque white.
         let source = RgbaImage::from_pixel(2, 2, Rgba([0, 0, 0, 0]));
         let flattened = flatten_background(&source, Rgba([255, 255, 255, 128]));
-        assert!(flattened.pixels().all(|pixel| pixel == &Rgba([255, 255, 255, 255])));
+        assert!(
+            flattened
+                .pixels()
+                .all(|pixel| pixel == &Rgba([255, 255, 255, 255]))
+        );
     }
 }

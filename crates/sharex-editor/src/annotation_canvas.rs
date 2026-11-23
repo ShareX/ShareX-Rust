@@ -96,18 +96,25 @@ pub fn layer_area(editor: &Editor, annotations: &[&Annotation]) -> Option<Rect> 
         .reduce(|a, b| a.union(&b))
 }
 
+/// The whole-pixel target rectangle `[left, top, right, bottom]` that `annotations` can paint through `view`
+/// ([`layer_area`]), before it is cut to the target.
+pub fn layer_device_area(editor: &Editor, annotations: &[&Annotation], view: View) -> Option<[f32; 4]> {
+    let area = layer_area(editor, annotations)?;
+    let t = view.transform;
+    Some([(area.left * t.sx + t.tx).floor(), (area.top * t.sy + t.ty).floor(), (area.right * t.sx + t.tx).ceil(), (area.bottom * t.sy + t.ty).ceil()])
+}
+
 /// Draws `annotations` (in order) for a `width` x `height` device pixel target, where `view` maps image pixels to
 /// target pixels, and returns the part with something drawn as an image, with its rectangle in target pixels. Only
 /// the part of the target the annotations can paint (`layer_area`) is drawn, and only what was drawn is uploaded. A
 /// text annotation being edited is the text box, so it is left out; a speech balloon keeps its body under the box.
 pub fn render_annotations(renderer: &mut Renderer, editor: &Editor, annotations: &[&Annotation], width: u32, height: u32, view: View) -> Option<(Arc<gpui::RenderImage>, PixelRect)> {
-    let area = layer_area(editor, annotations)?;
-    let t = view.transform;
-    let (x0, y0) = ((area.left * t.sx + t.tx).floor().max(0.0), (area.top * t.sy + t.ty).floor().max(0.0));
-    let (x1, y1) = ((area.right * t.sx + t.tx).ceil().min(width as f32), (area.bottom * t.sy + t.ty).ceil().min(height as f32));
+    let [x0, y0, x1, y1] = layer_device_area(editor, annotations, view)?;
+    let (x0, y0, x1, y1) = (x0.max(0.0), y0.max(0.0), x1.min(width as f32), y1.min(height as f32));
     if x1 <= x0 || y1 <= y0 {
         return None;
     }
+    let t = view.transform;
     let mut pixmap = tiny_skia::Pixmap::new((x1 - x0) as u32, (y1 - y0) as u32)?;
     let view = View { transform: t.post_translate(-x0, -y0), scale: view.scale };
     let editing = editor.editing_text();
@@ -127,9 +134,13 @@ pub fn render_annotations(renderer: &mut Renderer, editor: &Editor, annotations:
     Some((surface::pixmap_region_image(&pixmap, r), PixelRect { x: r.x + x0 as u32, y: r.y + y0 as u32, ..r }))
 }
 
-/// Picks an image file for the image annotation `id` and puts it in place of its image
-/// (`ShowImagePickerForReplacement`).
-pub fn replace_image_from_file<H: ToolbarHost + 'static>(id: Uuid, window: &mut Window, cx: &mut Context<H>) {
+/// Asks for an image file (`PickImageBitmapAsync`) and hands the loaded image and its path to `picked`. Nothing happens
+/// when the dialog is cancelled or the file cannot be read.
+pub fn pick_image_file<H: 'static>(
+    window: &mut Window,
+    cx: &mut Context<H>,
+    picked: impl FnOnce(&mut H, image::RgbaImage, String, &mut Window, &mut Context<H>) + 'static,
+) {
     let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
         files: true,
         directories: false,
@@ -141,15 +152,21 @@ pub fn replace_image_from_file<H: ToolbarHost + 'static>(id: Uuid, window: &mut 
         let Some(path) = paths.into_iter().next() else { return };
         match sharex_imaging::load_image(&path) {
             Ok(image) => {
-                let _ = this.update_in(cx, |host, window, cx| {
-                    let changes = host.editor_mut().replace_annotation_image(id, image, Some(path.to_string_lossy().into_owned()));
-                    host.apply(changes, window, cx);
-                });
+                let _ = this.update_in(cx, |host, window, cx| picked(host, image, path.to_string_lossy().into_owned(), window, cx));
             }
             Err(e) => log::warn!("cannot open {}: {e:#}", path.display()),
         }
     })
     .detach();
+}
+
+/// Picks an image file for the image annotation `id` and puts it in place of its image
+/// (`ShowImagePickerForReplacement`).
+pub fn replace_image_from_file<H: ToolbarHost + 'static>(id: Uuid, window: &mut Window, cx: &mut Context<H>) {
+    pick_image_file(window, cx, move |host: &mut H, image, path, window, cx| {
+        let changes = host.editor_mut().replace_annotation_image(id, image, Some(path));
+        host.apply(changes, window, cx);
+    });
 }
 
 /// Whether an annotation is being moved, resized or rotated (not drawn): the closed hand cursor.

@@ -97,6 +97,12 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
             // With the tray icon the window hides (`FirstTimeMinimizeToTray`); without it ShareX exits.
             if crate::tray::is_active(cx) {
                 crate::platform::set_window_visible(window, false);
+                let state = AppState::get_mut(cx);
+                if state.config.first_time_minimize_to_tray {
+                    state.config.first_time_minimize_to_tray = false;
+                    state.save();
+                    cx.defer(|cx| crate::notification::show_tip(tr(m::ShareXIsMinimizedToTheSystemTray), "ShareX", Some(8000), cx));
+                }
                 false
             } else {
                 crate::exit(cx);
@@ -118,6 +124,8 @@ pub fn activate(cx: &mut App) {
 
 /// Redraws the main window after the tasks or settings changed.
 pub fn refresh(cx: &mut App) {
+    // The task list may have changed (`UpdateProgressUI`).
+    crate::tray::update_progress(cx);
     if let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) {
         let _ = handle.update(cx, |_, _, cx| cx.notify());
     }
@@ -729,10 +737,60 @@ fn monospace_font() -> &'static str {
     }
 }
 
-/// The ShareX icon (`ShareX.HelpersLib/Resources/ShareX_Icon.ico`) at `size` pixels.
+/// The icon of the Rust build (`assets/ShareX.ico`, 16 to 256 pixels): the window, title bar and tray icon. The
+/// executable embeds the same file (`crates/sharex/build.rs`).
+static APP_ICON_ICO: &[u8] = include_bytes!("../assets/ShareX.ico");
+
+/// The ShareX icon at `size` pixels, for the title bar.
 pub fn app_icon(size: u32) -> Option<Arc<RenderImage>> {
-    static ICO: &[u8] = include_bytes!("../../../legacy/ShareX.HelpersLib/Resources/ShareX_Icon.ico");
-    let image = image::load_from_memory_with_format(ICO, image::ImageFormat::Ico).ok()?.into_rgba8();
-    let resized = image::imageops::resize(&image, size, size, image::imageops::FilterType::Lanczos3);
-    Some(sharex_editor::surface::render_image(&resized, 0, 0, size, size))
+    let image = app_icon_rgba(size)?;
+    Some(sharex_editor::surface::render_image(&image, 0, 0, size, size))
+}
+
+/// The ShareX icon at `size` pixels: the icon's smallest frame at least that big (its largest when none is), scaled to
+/// `size` only when no frame has that size.
+pub fn app_icon_rgba(size: u32) -> Option<image::RgbaImage> {
+    let frame = ico_frame(APP_ICON_ICO, size)?;
+    let image = image::load_from_memory_with_format(&frame, image::ImageFormat::Ico).ok()?.into_rgba8();
+    if image.dimensions() == (size, size) {
+        return Some(image);
+    }
+    Some(image::imageops::resize(&image, size, size, image::imageops::FilterType::Lanczos3))
+}
+
+/// The frame of `ico` for `size` pixels, as an ICO of that one frame (the `image` decoder takes the largest frame).
+fn ico_frame(ico: &[u8], size: u32) -> Option<Vec<u8>> {
+    let count = u16::from_le_bytes([*ico.get(4)?, *ico.get(5)?]) as usize;
+    let entries: Vec<&[u8]> = (0..count).filter_map(|i| ico.get(6 + 16 * i..22 + 16 * i)).collect();
+    // A width byte of 0 means 256.
+    let dim = |e: &[u8]| if e[0] == 0 { 256 } else { e[0] as u32 };
+    let larger = entries.iter().copied().filter(|e| dim(e) >= size).min_by_key(|e| dim(e));
+    let best = larger.or_else(|| entries.iter().copied().max_by_key(|e| dim(e)))?;
+    let len = u32::from_le_bytes(best[8..12].try_into().ok()?) as usize;
+    let offset = u32::from_le_bytes(best[12..16].try_into().ok()?) as usize;
+    let data = ico.get(offset..offset.checked_add(len)?)?;
+    let mut out = Vec::with_capacity(22 + len);
+    out.extend_from_slice(&ico[..4]);
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&best[..12]);
+    out.extend_from_slice(&22u32.to_le_bytes());
+    out.extend_from_slice(data);
+    Some(out)
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+
+    #[test]
+    fn icon_frames_match_the_size() {
+        for size in [16, 32, 48, 64, 128, 256] {
+            let frame = ico_frame(APP_ICON_ICO, size).unwrap();
+            let image = image::load_from_memory_with_format(&frame, image::ImageFormat::Ico).unwrap();
+            assert_eq!((image.width(), image.height()), (size, size));
+        }
+        // Between frames the next larger one is scaled down; past the largest it is scaled up.
+        assert_eq!(app_icon_rgba(20).unwrap().dimensions(), (20, 20));
+        assert_eq!(app_icon_rgba(300).unwrap().dimensions(), (300, 300));
+    }
 }

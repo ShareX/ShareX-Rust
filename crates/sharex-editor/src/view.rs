@@ -28,6 +28,7 @@ const CANVAS_MARGIN: f32 = 8.0;
 /// Selection handle diameter (`SelectionResizeNode`).
 use crate::annotation_canvas::{self, DoubleClick, HoverOutline};
 use crate::annotation_layers::{AnnotationLayers, EffectTextures, LayerTarget, LayersFrame};
+use crate::scroll_bars::{Axis, Bar, Part, ScrollPress};
 const ZOOM_LEVELS: [f32; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
 
 /// How the editor is hosted.
@@ -144,6 +145,11 @@ pub struct EditorView {
     close_confirmed: bool,
     /// The text box over a text annotation being edited.
     pub(crate) text_box: Option<crate::text_box::TextBox>,
+    /// The scroll bar under the pointer, which shows expanded.
+    scroll_hover: Option<Axis>,
+    /// A held press on a scroll bar.
+    scroll_press: Option<ScrollPress>,
+    scroll_press_id: u64,
 }
 
 /// A toast above the bottom toolbar (`EditorNotificationHost`).
@@ -244,6 +250,9 @@ impl EditorView {
             bg_layout: None,
             saved_edits: 0,
             close_confirmed: false,
+            scroll_hover: None,
+            scroll_press: None,
+            scroll_press_id: 0,
         }
     }
 
@@ -358,6 +367,9 @@ impl EditorView {
             self.popup = None;
             cx.notify();
         }
+        if e.button == MouseButton::Left && self.scroll_bar_mouse_down(e, cx) {
+            return;
+        }
         // The canvas size tool takes the presses; the middle button still pans.
         if self.canvas_resize.is_some() && e.button != MouseButton::Middle {
             self.canvas_size_mouse_down(e, window, cx);
@@ -470,6 +482,9 @@ impl EditorView {
             cx.notify();
             return;
         }
+        if self.scroll_bar_mouse_move(e, cx) {
+            return;
+        }
         if self.panning.is_none() && self.canvas_size_mouse_move(e, cx) {
             return;
         }
@@ -521,6 +536,10 @@ impl EditorView {
             cx.notify();
             return;
         }
+        if e.button == MouseButton::Left && self.scroll_press.take().is_some() {
+            cx.notify();
+            return;
+        }
         if e.button != MouseButton::Middle && self.canvas_size_mouse_up(cx) {
             return;
         }
@@ -546,6 +565,107 @@ impl EditorView {
                 self.auto_expand_selected(window, cx);
             }
         }
+    }
+
+    /// The scroll bar of `axis`, when the content overflows along it.
+    fn scroll_bar(&self, axis: Axis) -> Option<Bar> {
+        Bar::new(axis, self.placement.host, self.content_size(), self.scroll)
+    }
+
+    fn scroll_bar_at(&self, p: Point<Pixels>) -> Option<Bar> {
+        Bar::both(self.placement.host, self.content_size(), self.scroll).into_iter().flatten().find(|b| b.contains(p))
+    }
+
+    fn axis_scroll(&self, axis: Axis) -> f32 {
+        match axis {
+            Axis::Horizontal => self.scroll.x,
+            Axis::Vertical => self.scroll.y,
+        }
+    }
+
+    fn set_axis_scroll(&mut self, axis: Axis, value: f32, cx: &mut Context<Self>) {
+        let v = match axis {
+            Axis::Horizontal => &mut self.scroll.x,
+            Axis::Vertical => &mut self.scroll.y,
+        };
+        if *v != value {
+            *v = value;
+            self.layer_dirty = true;
+            cx.notify();
+        }
+    }
+
+    /// A left press on a scroll bar: the thumb drags, the track pages and the end buttons step, repeating while held.
+    fn scroll_bar_mouse_down(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some(bar) = self.scroll_bar_at(e.position) else {
+            return false;
+        };
+        let part = bar.part_at(e.position);
+        self.scroll_press_id += 1;
+        let id = self.scroll_press_id;
+        let scroll = self.axis_scroll(bar.axis);
+        self.scroll_press = Some(ScrollPress { axis: bar.axis, part, origin: e.position, scroll, pointer: e.position, id });
+        self.scroll_hover = Some(bar.axis);
+        self.hover_point = None;
+        if part != Part::Thumb {
+            self.set_axis_scroll(bar.axis, bar.step(part, scroll), cx);
+            // `RepeatButton`: a 400ms delay, then a step every 50ms while held.
+            cx.spawn(async move |this, cx| {
+                let mut delay = 400;
+                loop {
+                    cx.background_executor().timer(std::time::Duration::from_millis(delay)).await;
+                    delay = 50;
+                    let held = this.update(cx, |v, cx| {
+                        let Some(press) = v.scroll_press.filter(|p| p.id == id) else {
+                            return false;
+                        };
+                        if let Some(bar) = v.scroll_bar(press.axis)
+                            && bar.repeats(press.part, press.pointer)
+                        {
+                            let next = bar.step(press.part, v.axis_scroll(press.axis));
+                            v.set_axis_scroll(press.axis, next, cx);
+                        }
+                        true
+                    });
+                    if !matches!(held, Ok(true)) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+        true
+    }
+
+    /// Drags the pressed thumb, and expands the bar under the pointer.
+    fn scroll_bar_mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
+        // A release the canvas did not see (outside the window) ends the press.
+        if self.scroll_press.is_some() && e.pressed_button != Some(MouseButton::Left) {
+            self.scroll_press = None;
+            cx.notify();
+        }
+        if let Some(press) = &mut self.scroll_press {
+            press.pointer = e.position;
+            let press = *press;
+            if press.part == Part::Thumb
+                && let Some(bar) = self.scroll_bar(press.axis)
+            {
+                let value = bar.drag(press.scroll, press.origin, e.position);
+                self.set_axis_scroll(press.axis, value, cx);
+            }
+            return true;
+        }
+        let idle = e.pressed_button.is_none() && self.panning.is_none();
+        let over = if idle { self.scroll_bar_at(e.position).map(|b| b.axis) } else { None };
+        if over != self.scroll_hover {
+            self.scroll_hover = over;
+            cx.notify();
+        }
+        if over.is_some() && self.hover_point.take().is_some() {
+            cx.notify();
+        }
+        over.is_some()
     }
 
     fn on_scroll(&mut self, e: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -861,27 +981,9 @@ impl EditorView {
 
     /// The Image tool: picks an image file and inserts it (`OnImageInsertionRequested`).
     pub fn insert_image_from_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(SharedString::from(tr(s::EditorView_SelectImage).to_string())),
+        annotation_canvas::pick_image_file(window, cx, |v: &mut Self, image, path, window, cx| {
+            v.insert_external_image(image, Some(path), window, cx)
         });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = receiver.await {
-                if let Some(path) = paths.into_iter().next() {
-                    match sharex_imaging::load_image(&path) {
-                        Ok(image) => {
-                            let _ = this.update_in(cx, |v, window, cx| {
-                                v.insert_external_image(image, Some(path.to_string_lossy().into_owned()), window, cx)
-                            });
-                        }
-                        Err(e) => log::warn!("cannot open {}: {e:#}", path.display()),
-                    }
-                }
-            }
-        })
-        .detach();
     }
 
     /// Inserts an image from outside (file, clipboard, drop), asking where to put it when
@@ -1162,7 +1264,9 @@ impl EditorView {
         let over_crop_handle = self
             .hover_point
             .and_then(|ip| crop_handle_at(&self.editor.crop_handles(), self.placement.to_window(ip), self.placement));
-        let cursor = if self.panning.is_some() || annotation_canvas::dragging_shape(&self.editor) {
+        let cursor = if self.scroll_hover.is_some() || self.scroll_press.is_some() {
+            CursorStyle::Arrow
+        } else if self.panning.is_some() || annotation_canvas::dragging_shape(&self.editor) {
             CursorStyle::ClosedHand
         } else if let Some(c) = self.canvas_size_cursor() {
             c
@@ -1186,6 +1290,8 @@ impl EditorView {
             cursor,
             content: self.content_size(),
             scroll: self.scroll,
+            scroll_expanded: self.scroll_press.map(|p| p.axis).or(self.scroll_hover),
+            scroll_pressed: self.scroll_press.filter(|p| p.part == Part::Thumb).map(|p| p.axis),
         }
     }
 }
@@ -1207,6 +1313,9 @@ struct CanvasFrame {
     cursor: CursorStyle,
     content: (f32, f32),
     scroll: Point<f32>,
+    /// The scroll bar shown expanded (hovered or pressed), and the one whose thumb is dragged.
+    scroll_expanded: Option<Axis>,
+    scroll_pressed: Option<Axis>,
 }
 
 impl CanvasFrame {
@@ -1317,26 +1426,14 @@ impl CanvasFrame {
         window.set_cursor_style(self.cursor, hitbox);
     }
 
-    /// Fluent's collapsed scroll bars: a 2px `#858585` thumb, 2px from the edge, on a track inset 17px at both ends.
+    /// Fluent's overlay scroll bars, thicker to be easier to press: a 6px `#858585` thumb, 2px from the edge, on a track
+    /// inset 17px at both ends; the bar under the pointer expands to a 10px thumb with arrow buttons.
     fn paint_scroll_bars(&self, pl: Placement, window: &mut Window) {
-        let thumb = hsla(Rgba8::rgb(0x858585));
-        let host = pl.host;
-        let (hw, hh) = (f32::from(host.size.width), f32::from(host.size.height));
-        let (cw, ch) = self.content;
-        const INSET: f32 = 17.0;
-        if ch > hh {
-            let track = hh - 2.0 * INSET;
-            let len = (track * hh / ch).max(16.0);
-            let pos = (track - len) * (self.scroll.y / (ch - hh));
-            let x = host.origin.x + host.size.width - px(4.0);
-            window.paint_quad(fill(Bounds::new(point(x, host.origin.y + px(INSET + pos)), size(px(2.0), px(len))), thumb));
-        }
-        if cw > hw {
-            let track = hw - 2.0 * INSET;
-            let len = (track * hw / cw).max(16.0);
-            let pos = (track - len) * (self.scroll.x / (cw - hw));
-            let y = host.origin.y + host.size.height - px(4.0);
-            window.paint_quad(fill(Bounds::new(point(host.origin.x + px(INSET + pos), y), size(px(len), px(2.0))), thumb));
+        let p = &self.palette;
+        for bar in Bar::both(pl.host, self.content, self.scroll).into_iter().flatten() {
+            let expanded = self.scroll_expanded == Some(bar.axis);
+            let thumb = if self.scroll_pressed == Some(bar.axis) { hsla(p.text_secondary) } else { hsla(Rgba8::rgb(0x858585)) };
+            bar.paint(expanded, hsla(p.background_panel), thumb, window);
         }
     }
 }
