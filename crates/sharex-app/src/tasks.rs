@@ -192,6 +192,7 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
     let upload_data: Option<Arc<[u8]>> = (uploads && item.error.is_none()).then(|| encoded.as_ref().map(|e| Arc::from(e.bytes.clone()))).flatten();
     let save_dialog = jobs.contains(AfterCaptureTasks::SaveImageToFileWithDialog).then(|| encoded.map(|e| e.bytes)).flatten();
     AppState::get_mut(cx).tasks.push(item.clone());
+    let upload_data_was_none = upload_data.is_none();
     match upload_data {
         Some(data) => crate::upload::start(
             id,
@@ -215,10 +216,15 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
             }
             add_to_history(&item, "Image", "", &metadata, cx);
             crate::main_window::refresh(cx);
+            // With Save with dialog the task completes once the file is saved, or the dialog is cancelled.
+            if save_dialog.is_none() {
+                notify_capture_done(&item, &task, cx);
+            }
         }
     }
 
     if let Some(bytes) = save_dialog {
+        let notify = upload_data_was_none.then(|| task.clone());
         let dir = item.file_path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| AppState::get(cx).screenshots_folder());
         let _ = std::fs::create_dir_all(&dir);
         let receiver = cx.prompt_for_new_path(&dir, Some(&item.file_name));
@@ -233,12 +239,50 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
                             crate::main_window::refresh(cx);
                         });
                     }
-                    Err(e) => log::error!("saving failed: {e:#}"),
+                    // With an upload the task's status is the upload's, so a failed save is only logged.
+                    Err(e) if !upload_data_was_none => log::error!("saving failed: {e:#}"),
+                    Err(e) => {
+                        log::error!("saving failed: {e:#}");
+                        cx.update(|cx| {
+                            if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == id) {
+                                t.error = Some(format!("{e:#}"));
+                                t.status = TaskStatus::Failed;
+                            }
+                            crate::main_window::refresh(cx);
+                        });
+                    }
                 }
+            }
+            if let Some(task) = notify {
+                cx.update(|cx| {
+                    if let Some(item) = AppState::get(cx).tasks.iter().find(|t| t.id == id).cloned() {
+                        notify_capture_done(&item, &task, cx);
+                    }
+                });
             }
         })
         .detach();
     }
+}
+
+/// The notification of a capture task that uploaded nothing (`TaskManager.Task_TaskCompleted`): the saved file and
+/// the image, or the error. An image that was neither saved nor uploaded, such as one only copied to the
+/// clipboard, still gets a notification showing the image.
+fn notify_capture_done(item: &TaskItem, task: &TaskSettings, cx: &mut App) {
+    let general = task.general();
+    if let Some(error) = &item.error {
+        crate::notification::show_task_error(&general, error, cx);
+        return;
+    }
+    let file = item.file_path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let format = task.advanced().balloon_tip_content_format;
+    let text = if file.is_empty() || format.is_empty() {
+        file
+    } else {
+        crate::upload::parse_upload_info(&format, item, &sharex_uploaders::UploadResult::default(), 0)
+    };
+    let result = crate::notification::TaskResult { text, url: None, file_path: item.file_path.clone(), image: item.image.clone() };
+    crate::notification::show_task_completed(&general, result, cx);
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {

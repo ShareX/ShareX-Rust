@@ -139,6 +139,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
     // The file to delete after the upload, captured now with its fingerprint: the one the data came from, never
     // a path a Save with dialog writes into the task later, and only removed at the end if the file is still
     // this unchanged one.
+    let task_job = job;
     let delete_file = if deletes_file_after_upload(job, &task) { file_path.and_then(CapturedFile::capture) } else { None };
     let state = AppState::get(cx);
     let destinations = destinations(&task);
@@ -190,6 +191,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
 
     let after = task.after_upload_job;
     let advanced = task.advanced();
+    let general = task.general();
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(crate::upload_dialogs::AppInteraction::new(cx));
     let work = cx.background_executor().spawn(async move {
         let started = std::time::Instant::now();
@@ -308,7 +310,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
                     t.image.get_or_insert(image);
                 }
             }
-            finish(item_id, result, elapsed, cancelled, after, advanced, delete_file, host, route_tags, metadata, cx)
+            finish(item_id, result, elapsed, cancelled, after, advanced, general, task_job, delete_file, host, route_tags, metadata, cx)
         });
     })
     .detach();
@@ -404,6 +406,8 @@ fn finish(
     cancelled: bool,
     after: AfterUploadTasks,
     advanced: sharex_core::settings::TaskSettingsAdvanced,
+    general: sharex_core::settings::task::TaskSettingsGeneral,
+    job: TaskJob,
     delete_file: Option<CapturedFile>,
     host: String,
     route_tags: Vec<(String, String)>,
@@ -459,9 +463,35 @@ fn finish(
     };
     crate::tasks::add_to_history_with_tags(&item, kind, &host, &metadata, &route_tags, cx);
     if result.is_error() {
-        crate::main_window::show_message(&result.errors.first().cloned().unwrap_or_default(), cx);
+        let error = result.errors.first().cloned().unwrap_or_default();
+        crate::main_window::show_message(&error, cx);
+        crate::notification::show_task_error(&general, &error, cx);
+    } else if job != TaskJob::ShareURL {
+        notify_upload_done(&item, &result, elapsed, &advanced, &general, cx);
     }
     crate::main_window::refresh(cx);
+}
+
+/// The notification of a finished upload (`TaskManager.Task_TaskCompleted`): the URL, or the file path when there is
+/// none, after `BalloonTipContentFormat`, with the image when one was captured or downloaded.
+fn notify_upload_done(
+    item: &TaskItem,
+    result: &UploadResult,
+    elapsed: u128,
+    advanced: &sharex_core::settings::TaskSettingsAdvanced,
+    general: &sharex_core::settings::task::TaskSettingsGeneral,
+    cx: &mut App,
+) {
+    let mut text = result.best_url().to_string();
+    if text.is_empty() {
+        text = item.file_path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    }
+    if !text.is_empty() && !advanced.balloon_tip_content_format.is_empty() {
+        text = parse_upload_info(&advanced.balloon_tip_content_format, item, result, elapsed);
+    }
+    let image = (item.data_kind == DataKind::Image).then(|| item.image.clone()).flatten();
+    let notification = crate::notification::TaskResult { text, url: Some(result.best_url().to_string()), file_path: item.file_path.clone(), image };
+    crate::notification::show_task_completed(general, notification, cx);
 }
 
 /// `TaskManager.StopAllTasks`: stops the running uploads.
