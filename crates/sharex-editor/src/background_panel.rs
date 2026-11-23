@@ -271,7 +271,7 @@ impl EditorView {
                 .flex()
                 .flex_col()
                 .child(div().flex().items_center().child(div().flex_1().child(tr(label))).child(capsule(format!("{:.0} px", value))))
-                .child(sharex_ui::slider::Slider::new(id, value as f32, 0.0, max).step(1.0).width(250.0).track(p.control_background_disabled).on_change(move |v, _, cx| {
+                .child(sharex_ui::slider::Slider::new(id, value as f32, 0.0, max).step(1.0).width(250.0).height(52.0).track(p.control_background_disabled).on_change(move |v, _, cx| {
                     entity.update(cx, |this, cx| {
                         set(&mut this.editor.options, v.round() as f64);
                         this.background_changed(cx);
@@ -325,6 +325,8 @@ impl EditorView {
                     .border_color(hsla(p.border))
                     .when(active, |d| d.bg(sharex_ui::accent_gradient(p)).text_color(hsla(p.accent_foreground)))
                     .when(!active, move |d| d.bg(hsla(p.control_background)).hover(move |s| s.bg(hover)))
+                    // Button text is not semibold (`Button TextBlock`).
+                    .font_weight(gpui::FontWeight::NORMAL)
                     .cursor_pointer()
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -340,7 +342,7 @@ impl EditorView {
         let mut mode_combo = div().relative().mb(px(12.0)).child(
             sharex_ui::form::combo_box("bg-mode", tr(modes[mode].1), 250.0, true, self.background.mode_open, p)
                 .w_full()
-                .font_weight(gpui::FontWeight::NORMAL)
+                .h(px(40.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.background.mode_open = !this.background.mode_open;
                     cx.notify();
@@ -490,6 +492,9 @@ impl EditorView {
                     div()
                         .w(px(250.0))
                         .m(px(16.0))
+                        // The panel's TextBlocks take the global style: 13px semibold.
+                        .text_size(px(13.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .flex()
                         .flex_col()
                         .child(
@@ -498,8 +503,8 @@ impl EditorView {
                                 .items_center()
                                 .gap(px(8.0))
                                 .mb(px(8.0))
-                                .pb(px(16.0))
-                                .child(sharex_ui::icon(sharex_icons::app::WALLPAPER, 20.0, p.accent_text))
+                                .pb(px(13.0))
+                                .child(sharex_ui::icon(sharex_icons::app::WALLPAPER, 14.0, p.text))
                                 .child(div().text_size(px(20.0)).text_color(hsla(p.accent_text)).child(tr(s::EditorView_Background))),
                         )
                         .child(slider("bg-margin", s::EditorView_Margin, o.background_margin, 200.0, |o, v| o.background_margin = v, cx))
