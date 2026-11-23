@@ -214,8 +214,13 @@ impl NetworkMonitorWindow {
 
     /// A `ComboBox` (MinHeight 40, padding 8,6, which puts the text 8 from the outer edge) at `width`, its item a
     /// normal weight `TextBlock`, Fluent's 12x6 chevron 10 from the right edge, and its list below when open.
-    fn combo(&self, combo: Combo, id: &'static str, width: f32, items: Vec<SharedString>, selected: usize, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn combo(&self, combo: Combo, width: f32, items: Vec<SharedString>, selected: usize, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let open = self.open_combo == Some(combo);
+        let id = match combo {
+            Combo::Target => "nm-target",
+            Combo::Interval => "nm-interval",
+            Combo::Range => "nm-range",
+        };
         let text = items.get(selected).cloned().unwrap_or_default();
         let hover = hsla(p.control_background_hover);
         div()
@@ -304,8 +309,8 @@ impl NetworkMonitorWindow {
                     .child(div().ml(px(8.0)).mr(px(6.0)).size(px(11.0)).rounded(px(6.0)).bg(hsla(dot_color)).opacity(opacity))
                     .child(div().text_size(px(18.0)).line_height(line(18.0, cx)).font_weight(FontWeight::SEMIBOLD).child(status)),
             )
-            .child(labelled(tr(t::NetworkMonitorWindow_Target), self.combo(Combo::Target, "nm-target", 235.0, targets, self.target, p, cx), p))
-            .child(labelled(tr(t::NetworkMonitorWindow_Check_every), self.combo(Combo::Interval, "nm-interval", 78.0, intervals, self.interval, p, cx), p))
+            .child(labelled(tr(t::NetworkMonitorWindow_Target), self.combo(Combo::Target, 235.0, targets, self.target, p, cx), p))
+            .child(labelled(tr(t::NetworkMonitorWindow_Check_every), self.combo(Combo::Interval, 78.0, intervals, self.interval, p, cx), p))
             .child(icon_button("nm-start-pause", button_icon, button_label, true, p).on_click(cx.listener(move |this, _, window, cx| {
                 if running {
                     this.pause(cx);
@@ -318,7 +323,7 @@ impl NetworkMonitorWindow {
     /// The four `metric-card`s.
     fn cards(&self, p: &Palette, cx: &App) -> impl IntoElement + use<> {
         let summary = self.monitor.summary(self.range, self.summary_time);
-        let ms = |v: Option<f64>| v.map_or_else(|| "—".to_string(), |v| milliseconds(v));
+        let ms = |v: Option<f64>| v.map_or_else(|| "—".to_string(), milliseconds);
         let value_line = line(21.0, cx);
         div()
             .flex()
@@ -365,7 +370,7 @@ impl NetworkMonitorWindow {
                     .gap(px(8.0))
                     .child(section_heading(i::LINE_CHART, tr(t::NetworkMonitorWindow_Latency_history), line(15.0, cx), p))
                     .child(metric_label(tr(t::NetworkMonitorWindow_Range), p))
-                    .child(self.combo(Combo::Range, "nm-range", 150.0, ranges, selected, p, cx)),
+                    .child(self.combo(Combo::Range, 150.0, ranges, selected, p, cx)),
             )
             .child(
                 canvas(|_, _, _| (), move |bounds, _, window, cx| paint_chart(chart.as_ref(), bounds, family, window, cx))
