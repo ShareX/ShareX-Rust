@@ -6984,6 +6984,7 @@ dependencies = [
  "sharex-region",
  "sharex-session",
  "sharex-theme",
+ "sharex-tools",
  "sharex-ui",
  "sharex-uploaders",
  "tray-icon",
@@ -7149,6 +7150,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2 0.10.9",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

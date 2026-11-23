@@ -282,6 +282,8 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     image_editor.action = Rc::new(job(HotkeyType::ImageEditor));
     let mut classic_ruler = t!(MainMenuBuilder_ClassicRuler, i::RULER);
     classic_ruler.action = Rc::new(job(HotkeyType::ClassicRuler));
+    let mut inspect_window = t!(MainMenuBuilder_InspectWindow, i::INSPECT_WINDOW);
+    inspect_window.action = Rc::new(job(HotkeyType::InspectWindow));
     vec![
         ToolCategory::new(
             tr(m::MainMenuBuilder_ToolCategoryScreen),
@@ -342,7 +344,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
             vec![
                 t!(MainMenuBuilder_BorderlessWindow, i::BORDERLESS_WINDOW),
                 t!(MainMenuBuilder_ClipboardViewer, i::CLIPBOARD_VIEWER),
-                t!(MainMenuBuilder_InspectWindow, i::INSPECT_WINDOW),
+                inspect_window,
                 t!(MainMenuBuilder_MonitorTest, i::MONITOR_TEST),
                 t!(MainMenuBuilder_NetworkMonitor, i::ACTIVITY),
             ],

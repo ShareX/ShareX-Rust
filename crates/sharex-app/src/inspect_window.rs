@@ -1,0 +1,819 @@
+//! The Inspect window (`ShareX.Tools/Tools/InspectWindow/InspectWindowWindow.axaml`): pick a window or a control on
+//! screen, or choose a window from the list, to see its handle, title, class, process, rectangles and styles; a
+//! top-level window's always-on-top and opacity can be changed. Every call opens a new window
+//! (`ToolsIntegration.ShowInspectWindowWindow`).
+//!
+//! Reading other applications' windows is Windows only (see `sharex_tools::inspect_window`); elsewhere the window
+//! opens with an empty list and picking finds nothing.
+
+use crate::platform;
+use gpui::component::input::{Textarea, TextareaState};
+use gpui::component::Sizable as _;
+use gpui::{
+    canvas, div, fill, img, point, prelude::FluentBuilder, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, CursorStyle,
+    DispatchPhase, Entity, FocusHandle, FontWeight, HitboxBehavior, ImageSource, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseUpEvent, ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, TitlebarOptions,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
+};
+use sharex_capture::MonitorInfo;
+use sharex_icons::app as i;
+use sharex_l10n::{tools as t, tr};
+use sharex_theme::{Palette, Rgba8};
+use sharex_tools::inspect_window::{self as iw, Handle, ListedWindow, WindowDetails};
+use sharex_ui::fields::{combo, toolbar_button};
+use sharex_ui::{hsla, icon, Theme};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// `InspectWindowProperty`: a label and its read-only value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Property {
+    pub name: &'static str,
+    pub value: String,
+    pub multiline: bool,
+}
+
+/// The ten properties `UpdateWindowInfo` lists, in order.
+pub fn properties(d: &WindowDetails) -> Vec<Property> {
+    let rectangle_format = tr(t::InspectWindowViewModel_Rectangle_format);
+    let p = |name, value: String| Property { name: tr(name), value, multiline: false };
+    vec![
+        p(t::InspectWindowViewModel_Window_handle, iw::format_handle(d.handle)),
+        p(t::InspectWindowViewModel_Window_title, d.title.clone()),
+        p(t::InspectWindowViewModel_Class_name, d.class_name.clone()),
+        p(t::InspectWindowViewModel_Process_name, d.process_name.clone()),
+        p(t::InspectWindowViewModel_Process_file_name, d.process_file_name.clone()),
+        p(t::InspectWindowViewModel_Process_identifier, d.process_id.map(|id| id.to_string()).unwrap_or_default()),
+        p(t::InspectWindowViewModel_Window_rectangle, iw::format_rectangle(d.rectangle, rectangle_format)),
+        p(t::InspectWindowViewModel_Client_rectangle, iw::format_rectangle(d.client_rectangle, rectangle_format)),
+        Property { name: tr(t::InspectWindowViewModel_Window_styles), value: iw::format_window_styles(d.style), multiline: true },
+        Property { name: tr(t::InspectWindowViewModel_Extended_window_styles), value: iw::format_window_styles(d.ex_style), multiline: true },
+    ]
+}
+
+/// `ClipboardText`: each property's name and value on two lines, a blank line between properties.
+pub fn clipboard_text(properties: &[Property]) -> String {
+    properties.iter().map(|p| format!("{}\n{}", p.name, p.value)).collect::<Vec<_>>().join("\n\n")
+}
+
+/// `SelectedTitle`.
+pub fn selected_title(d: &WindowDetails) -> String {
+    if d.title.trim().is_empty() { tr(t::InspectWindowViewModel_Untitled_window).to_string() } else { d.title.clone() }
+}
+
+/// `SelectedSubtitle`: the process and class names, or whichever of them is known.
+pub fn selected_subtitle(d: &WindowDetails) -> String {
+    match (d.process_name.trim().is_empty(), d.class_name.trim().is_empty()) {
+        (true, _) => d.class_name.clone(),
+        (false, true) => d.process_name.clone(),
+        (false, false) => format!("{}  |  {}", d.process_name, d.class_name),
+    }
+}
+
+/// Opens an Inspect window.
+pub fn show(cx: &mut App) {
+    // 940x650, MinWidth 800, MinHeight 540, CenterScreen.
+    let bounds = Bounds::centered(None, size(px(940.0), px(650.0)), cx);
+    let title = SharedString::from(tr(t::InspectWindowWindow_ShareX_Inspect_Window));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
+        window_min_size: Some(size(px(800.0), px(540.0))),
+        is_resizable: true,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let opened = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        cx.new(|_| InspectWindow {
+            own_handle: platform::native_handle(window),
+            windows: Vec::new(),
+            list_open: false,
+            target: None,
+            focus,
+        })
+    });
+    if let Err(e) = opened {
+        log::error!("opening the Inspect window failed: {e:#}");
+    }
+}
+
+/// A row of the Select window list, with its icon ready to draw.
+struct ListItem {
+    window: ListedWindow,
+    icon: Option<Arc<RenderImage>>,
+}
+
+/// A property with the read-only text box that shows its value.
+struct PropertyView {
+    property: Property,
+    text: Entity<TextareaState>,
+}
+
+/// The inspected window or control.
+struct Target {
+    handle: Handle,
+    is_top_level: bool,
+    title: String,
+    subtitle: String,
+    icon: Option<Arc<RenderImage>>,
+    properties: Vec<PropertyView>,
+    is_top_most: bool,
+    /// The opacity in percent (`Opacity`).
+    opacity: f32,
+}
+
+pub struct InspectWindow {
+    /// This window, left out of the list and never inspected (`_ignoredWindowHandle`).
+    own_handle: Handle,
+    windows: Vec<ListItem>,
+    list_open: bool,
+    target: Option<Target>,
+    focus: FocusHandle,
+}
+
+fn render_image(image: &image::RgbaImage) -> Arc<RenderImage> {
+    sharex_editor::surface::render_image(image, 0, 0, image.width(), image.height())
+}
+
+impl InspectWindow {
+    /// `ReloadWindowList`, when the list opens.
+    fn reload_window_list(&mut self, window: &mut Window) {
+        for item in self.windows.drain(..) {
+            if let Some(icon) = item.icon {
+                let _ = window.drop_image(icon);
+            }
+        }
+        self.windows = iw::visible_windows(self.own_handle)
+            .into_iter()
+            .map(|w| {
+                let icon = w.icon.as_ref().map(render_image);
+                ListItem { window: w, icon }
+            })
+            .collect();
+    }
+
+    fn toggle_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.list_open = !self.list_open;
+        if self.list_open {
+            self.reload_window_list(window);
+        }
+        cx.notify();
+    }
+
+    /// `SelectWindow`.
+    fn select_window(&mut self, handle: Handle, is_top_level: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if handle == 0 || handle == self.own_handle {
+            return;
+        }
+        self.update_window_info(handle, is_top_level, window, cx);
+    }
+
+    /// `UpdateWindowInfo`: reads the window again and shows it.
+    fn update_window_info(&mut self, handle: Handle, is_top_level: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let d = iw::details(handle);
+        if let Some(old) = self.target.take().and_then(|t| t.icon) {
+            let _ = window.drop_image(old);
+        }
+        let properties = properties(&d)
+            .into_iter()
+            .map(|property| {
+                let value = property.value.clone();
+                let text = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false).default_value(value));
+                PropertyView { property, text }
+            })
+            .collect();
+        self.target = Some(Target {
+            handle,
+            is_top_level,
+            title: selected_title(&d),
+            subtitle: selected_subtitle(&d),
+            icon: iw::icon(handle).as_ref().map(render_image),
+            properties,
+            is_top_most: d.top_most,
+            opacity: iw::opacity_percent(d.opacity),
+        });
+        cx.notify();
+    }
+
+    /// `Refresh`.
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = &self.target {
+            let (handle, is_top_level) = (t.handle, t.is_top_level);
+            self.update_window_info(handle, is_top_level, window, cx);
+        }
+    }
+
+    /// `OnIsTopMostChanged`.
+    fn set_top_most(&mut self, value: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = self.target.as_mut().filter(|t| t.is_top_level) else { return };
+        t.is_top_most = value;
+        match iw::set_top_most(t.handle, value) {
+            Ok(()) => self.refresh(window, cx),
+            Err(e) => log::warn!("Failed to change window topmost state: {e:#}"),
+        }
+        cx.notify();
+    }
+
+    /// `OnOpacityChanged`.
+    fn set_opacity(&mut self, value: f32, cx: &mut Context<Self>) {
+        let Some(t) = self.target.as_mut().filter(|t| t.is_top_level) else { return };
+        t.opacity = value;
+        if let Err(e) = iw::set_opacity(t.handle, iw::opacity_alpha(value)) {
+            log::warn!("Failed to change window opacity: {e:#}");
+        }
+        cx.notify();
+    }
+
+    fn copy_all(&self) {
+        let Some(t) = &self.target else { return };
+        let properties: Vec<Property> = t.properties.iter().map(|p| p.property.clone()).collect();
+        if let Err(e) = crate::tasks::copy_text(&clipboard_text(&properties)) {
+            log::warn!("copying the window information failed: {e:#}");
+        }
+    }
+
+    /// `StartPicking`: hides this window and covers every screen with a picker; a click selects what is under it.
+    fn start_picking(&mut self, top_level: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.list_open = false;
+        let this = cx.entity().downgrade();
+        let own = window.window_handle();
+        platform::set_window_visible(window, false);
+        let instruction = tr(if top_level { t::InspectWindowPickerOverlay_Click_window } else { t::InspectWindowPickerOverlay_Click_control });
+        // `CompletePicking` and `CancelPicking`: the pickers are hidden by then, so the point finds the window below.
+        let done = move |point: Option<(i32, i32)>, cx: &mut App| {
+            let handle = point.map_or(0, |(x, y)| iw::window_at_point(x, y, top_level));
+            let _ = own.update(cx, |_, window, cx| {
+                platform::set_window_visible(window, true);
+                window.activate_window();
+                if let Some(this) = this.upgrade() {
+                    this.update(cx, |this, cx| this.select_window(handle, top_level, window, cx));
+                }
+            });
+        };
+        cx.defer(move |cx| {
+            if let Err(e) = pick_point(instruction, cx, done) {
+                log::error!("opening the window picker failed: {e:#}");
+            }
+        });
+    }
+
+    fn on_key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if e.keystroke.key == "escape" && self.list_open {
+            self.list_open = false;
+            cx.notify();
+            cx.stop_propagation();
+        }
+    }
+
+    /// The top bar: Pick window, Pick control and the Select window list.
+    fn toolbar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mut list = div().relative().flex_1().min_w_0().child(
+            combo("inspect-window-list", None, tr(t::InspectWindowWindow_Select_window), true, p)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_list(window, cx))),
+        );
+        if self.list_open {
+            list = list.child(
+                div()
+                    .absolute()
+                    .top(px(42.0))
+                    .left_0()
+                    .right_0()
+                    .child(gpui::deferred(self.window_list(p, cx)).with_priority(3)),
+            );
+        }
+        panel(p)
+            .p(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                toolbar_button("pick-window", i::REGION, tr(t::InspectWindowWindow_Pick_window), false, true, p)
+                    .on_click(cx.listener(|this, _, window, cx| this.start_picking(true, window, cx))),
+            )
+            .child(
+                toolbar_button("pick-control", i::POINTER, tr(t::InspectWindowWindow_Pick_control), false, true, p)
+                    .on_click(cx.listener(|this, _, window, cx| this.start_picking(false, window, cx))),
+            )
+            .child(list)
+    }
+
+    /// The open drop-down of the Select window list: each window's 20px icon (or the window glyph) and its name.
+    fn window_list(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let hover = hsla(p.control_background_hover);
+        let mut rows = div().flex().flex_col();
+        for (index, item) in self.windows.iter().enumerate() {
+            let handle = item.window.handle;
+            let glyph = match &item.icon {
+                Some(image) => img(ImageSource::Render(image.clone())).size(px(20.0)).into_any_element(),
+                None => icon(i::WINDOW, 14.0, p.text_secondary).into_any_element(),
+            };
+            rows = rows.child(
+                div()
+                    .id(("inspect-window-item", index))
+                    .mx(px(4.0))
+                    .my(px(1.0))
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(hsla(p.text))
+                    .hover(move |s| s.bg(hover))
+                    .child(div().size(px(20.0)).flex_none().flex().items_center().justify_center().child(glyph))
+                    .child(div().min_w_0().truncate().child(item.window.display_name()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.list_open = false;
+                        this.select_window(handle, true, window, cx);
+                    })),
+            );
+        }
+        div()
+            .id("inspect-window-list-popup")
+            .occlude()
+            .w_full()
+            // `MaxDropDownHeight`.
+            .max_h(px(200.0))
+            .overflow_y_scroll()
+            .py(px(4.0))
+            .bg(hsla(p.background_menu))
+            .border_1()
+            .border_color(hsla(p.border))
+            .rounded(px(6.0))
+            .shadow(vec![gpui::BoxShadow {
+                color: hsla(Rgba8::argb(0x40000000)),
+                offset: point(px(0.0), px(8.0)),
+                blur_radius: px(16.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            .child(rows)
+    }
+
+    /// The selected target's card: icon, title, subtitle and the Window or Control badge.
+    fn summary(&self, p: &Palette) -> impl IntoElement + use<> {
+        let (title, subtitle) = match &self.target {
+            Some(t) => (t.title.clone(), t.subtitle.clone()),
+            None => (tr(t::InspectWindowViewModel_No_target_selected).to_string(), tr(t::InspectWindowViewModel_Pick_target).to_string()),
+        };
+        let glyph = match self.target.as_ref().and_then(|t| t.icon.clone()) {
+            Some(image) => img(ImageSource::Render(image)).size(px(16.0)).into_any_element(),
+            None => icon(i::WINDOW, 16.0, p.text_secondary).into_any_element(),
+        };
+        let badge = self.target.as_ref().map(|t| {
+            div()
+                .bg(hsla(p.control_background))
+                .border_1()
+                .border_color(hsla(p.border))
+                .rounded(px(4.0))
+                .px(px(7.0))
+                .py(px(3.0))
+                .font_weight(FontWeight::NORMAL)
+                .child(tr(if t.is_top_level { t::InspectWindowViewModel_Window } else { t::InspectWindowViewModel_Control }))
+        });
+        panel(p)
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().size(px(16.0)).flex_none().flex().items_center().justify_center().child(glyph))
+                    .child(section_heading(title).min_w_0().line_clamp(3)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(5.0))
+                    .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(subtitle))
+                    .children(badge),
+            )
+    }
+
+    /// Window settings, for a top-level window: Always on top and Opacity.
+    fn settings(&self, p: &Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let t = self.target.as_ref().filter(|t| t.is_top_level)?;
+        let (top_most, opacity) = (t.is_top_most, t.opacity);
+        let on_opacity = sharex_ui::fields::by_value(cx, |this: &mut Self, v: f32, _, cx| this.set_opacity(v, cx));
+        Some(
+            panel(p)
+                .p(px(16.0))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(section_heading(tr(t::InspectWindowWindow_Window_settings).to_string()))
+                .child(
+                    // `ToggleSwitch` with the same On and Off content beside the switch.
+                    div()
+                        .id("always-on-top")
+                        .h(px(32.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .cursor_pointer()
+                        .font_weight(FontWeight::NORMAL)
+                        .child(sharex_ui::form::switch_pill(top_most, p))
+                        .child(tr(t::InspectWindowWindow_Always_on_top))
+                        .on_click(cx.listener(move |this, _, window, cx| this.set_top_most(!top_most, window, cx))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .flex()
+                                .font_weight(FontWeight::NORMAL)
+                                .child(div().flex_1().text_color(hsla(p.text_secondary)).child(tr(t::InspectWindowWindow_Opacity)))
+                                .child(format!("{opacity:.0}%")),
+                        )
+                        .child(sharex_ui::slider::Slider::new("opacity", opacity, 10.0, 100.0).step(10.0).width(266.0).on_change(on_opacity)),
+                ),
+        )
+    }
+
+    /// Window information: the header with Copy all and Refresh, then the properties or the empty state.
+    fn information(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = &theme.palette;
+        let has_selection = self.target.is_some();
+        let header = div()
+            .m(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(section_heading(tr(t::InspectWindowWindow_Window_information).to_string()).flex_1())
+            .child(
+                toolbar_button("copy-all", i::COPY, tr(t::InspectWindowWindow_Copy_all), false, has_selection, p)
+                    .when(has_selection, |b| b.on_click(cx.listener(|this, _, _, _| this.copy_all()))),
+            )
+            .child(
+                toolbar_button("refresh", i::REFRESH, tr(t::InspectWindowWindow_Refresh), false, has_selection, p)
+                    .when(has_selection, |b| b.on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx)))),
+            );
+        let body = match &self.target {
+            Some(target) => div()
+                .id("inspect-window-details")
+                .size_full()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .children(target.properties.iter().map(|view| detail(view, theme)))
+                .into_any_element(),
+            None => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(10.0))
+                .child(icon(i::INSPECT_WINDOW, 48.0, p.text_secondary))
+                .child(
+                    div()
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(hsla(p.text_secondary))
+                        .child(tr(t::InspectWindowWindow_Pick_a_target_to_inspect_its_window_properties)),
+                )
+                .into_any_element(),
+        };
+        panel(p)
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(header)
+            .child(div().flex_1().min_h_0().mx(px(12.0)).mb(px(12.0)).child(body))
+    }
+}
+
+/// `Border.tool-panel` without its padding: `Background.Panel`, a 1px border and radius 4.
+fn panel(p: &Palette) -> gpui::Div {
+    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0))
+}
+
+/// `TextBlock.section-heading`: 15px.
+fn section_heading(text: String) -> gpui::Div {
+    div().text_size(px(15.0)).child(text)
+}
+
+/// Consolas 13 lines in the value boxes.
+const VALUE_LINE_HEIGHT: f32 = 15.0;
+
+/// One property: its `row-label` name above a read-only `TextBox.detail-value` (Consolas, padding 10,8, min height
+/// 40), 5 apart, 10 below.
+fn detail(view: &PropertyView, theme: &Theme) -> impl IntoElement {
+    let p = &theme.palette;
+    let lines = if view.property.multiline { view.property.value.lines().count().max(1) } else { 1 };
+    let text_height = lines as f32 * VALUE_LINE_HEIGHT;
+    div()
+        .mb(px(10.0))
+        .flex()
+        .flex_col()
+        .gap(px(5.0))
+        .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(view.property.name))
+        .child(
+            // The extra-small textarea pads its text 4 left and right, so 6 more makes ShareX's 10.
+            div()
+                .min_h(px(40.0))
+                .px(px(6.0))
+                .py(px(8.0))
+                .flex()
+                .when(!view.property.multiline, |d| d.items_center())
+                .bg(hsla(p.control_background))
+                .border_1()
+                .border_color(hsla(p.border))
+                .rounded(px(4.0))
+                .font_family("Consolas")
+                .text_size(px(13.0))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(hsla(p.text))
+                .child(
+                    div().w_full().h(px(text_height)).child(
+                        Textarea::new(&view.text)
+                            .appearance(false)
+                            .readonly(true)
+                            .with_size(gpui::component::Size::XSmall)
+                            .text_size(px(13.0))
+                            .line_height(px(VALUE_LINE_HEIGHT))
+                            .h_full(),
+                    ),
+                ),
+        )
+}
+
+impl Render for InspectWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        let settings = self.settings(&p, cx);
+        div()
+            .id("inspect-window")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .size_full()
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .line_height(gpui::relative(theme.line_height))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(p.text))
+            .bg(hsla(p.background_main))
+            .child(
+                div()
+                    .size_full()
+                    .p(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(self.toolbar(&p, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .gap(px(12.0))
+                            .child(div().w(px(300.0)).flex_none().flex().flex_col().gap(px(12.0)).child(self.summary(&p)).children(settings))
+                            .child(self.information(&theme, cx)),
+                    ),
+            )
+    }
+}
+
+/// Called with the picked desktop pixel, or `None` when picking was cancelled.
+type PickDone = Box<dyn FnOnce(Option<(i32, i32)>, &mut App)>;
+
+/// `InspectWindowPickerOverlay`, one per screen: a light shade with the instruction at the top, over which a left
+/// click picks the point under the pointer and a right click or Esc cancels.
+struct Picker {
+    monitors: Vec<MonitorInfo>,
+    /// Which monitor each window covers.
+    slots: HashMap<gpui::WindowId, (usize, AnyWindowHandle)>,
+    instruction: &'static str,
+    focus: FocusHandle,
+    done: Option<PickDone>,
+}
+
+/// The overlay's shade: the window and its grid each paint `#19000000`.
+const SHADE_ALPHA: u8 = 48;
+
+impl Picker {
+    /// The desktop pixel under a point of one of the overlays.
+    fn to_screen(&self, window: &Window, p: gpui::Point<gpui::Pixels>) -> Option<(i32, i32)> {
+        let (monitor, _) = self.slots.get(&window.window_handle().window_id())?;
+        let m = self.monitors[*monitor].bounds;
+        let s = window.scale_factor();
+        Some((m.x + (f32::from(p.x) * s).round() as i32, m.y + (f32::from(p.y) * s).round() as i32))
+    }
+
+    /// Hides and closes every overlay, then reports the point.
+    fn complete(&mut self, point: Option<(i32, i32)>, cx: &mut Context<Self>) {
+        let Some(done) = self.done.take() else { return };
+        let handles: Vec<AnyWindowHandle> = self.slots.values().map(|(_, h)| *h).collect();
+        cx.defer(move |cx| {
+            for h in handles {
+                let _ = h.update(cx, |_, window, _| {
+                    platform::set_window_visible(window, false);
+                    window.remove_window();
+                });
+            }
+            done(point, cx);
+        });
+    }
+
+    fn on_mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match e.button {
+            MouseButton::Left => {
+                let point = self.to_screen(window, e.position);
+                self.complete(point, cx);
+            }
+            MouseButton::Right => self.complete(None, cx),
+            _ => {}
+        }
+    }
+
+    fn on_key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if e.keystroke.key == "escape" {
+            self.complete(None, cx);
+        }
+    }
+}
+
+impl Render for Picker {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        let entity = cx.entity();
+        let surface = canvas(
+            move |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |bounds, hitbox, window, _| {
+                window.paint_quad(fill(bounds, hsla(Rgba8::BLACK.with_alpha(SHADE_ALPHA))));
+                window.set_cursor_style(CursorStyle::Crosshair, &hitbox);
+                let v = entity.clone();
+                window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        v.update(cx, |this, cx| this.on_mouse_up(e, window, cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0();
+        div()
+            .id("inspect-window-picker")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .size_full()
+            .relative()
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .line_height(gpui::relative(theme.line_height))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(hsla(p.text))
+            .child(surface)
+            .child(
+                div().absolute().top(px(16.0)).left_0().right_0().flex().justify_center().child(
+                    panel(&p)
+                        .px(px(18.0))
+                        .py(px(12.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(icon(i::CROSSHAIR, 20.0, p.text))
+                        .child(self.instruction),
+                ),
+            )
+    }
+}
+
+/// Covers every screen with a picker and calls `done` with the clicked desktop pixel, or `None` when cancelled,
+/// once the pickers are hidden.
+fn pick_point(instruction: &'static str, cx: &mut App, done: impl FnOnce(Option<(i32, i32)>, &mut App) + 'static) -> anyhow::Result<()> {
+    let monitors = sharex_capture::monitors()?;
+    let pointer = sharex_capture::cursor_position();
+    let focused = pointer.and_then(|(x, y)| monitors.iter().position(|m| m.bounds.contains(x, y))).unwrap_or(0);
+    let state = cx.new(|cx| Picker { monitors: monitors.clone(), slots: HashMap::new(), instruction, focus: cx.focus_handle(), done: Some(Box::new(done)) });
+    let displays = cx.displays();
+    for (index, monitor) in monitors.iter().enumerate() {
+        let (x, y, w, h) = monitor.logical;
+        let display = displays.iter().find(|d| {
+            let b = d.bounds();
+            (f32::from(b.origin.x) - x).abs() < 2.0 && (f32::from(b.origin.y) - y).abs() < 2.0 && (f32::from(b.size.width) - w).abs() < 2.0 && (f32::from(b.size.height) - h).abs() < 2.0
+        });
+        let bounds = display.map(|d| d.bounds()).unwrap_or_else(|| Bounds::new(point(px(x), px(y)), size(px(w), px(h))));
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: None,
+            focus: index == focused,
+            show: true,
+            kind: WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            display_id: display.map(|d| d.id()),
+            window_background: WindowBackgroundAppearance::Transparent,
+            app_id: Some("ShareX".into()),
+            ..Default::default()
+        };
+        let s = state.clone();
+        let handle: WindowHandle<Picker> = cx.open_window(options, move |window, cx| {
+            platform::make_menu_popup(window, index == focused, Some(monitor_rect(&s, index, cx)));
+            if index == focused {
+                let focus = s.read(cx).focus.clone();
+                window.focus(&focus, cx);
+            }
+            s.clone()
+        })?;
+        let any: AnyWindowHandle = handle.into();
+        state.update(cx, |st, _| {
+            st.slots.insert(any.window_id(), (index, any));
+        });
+    }
+    Ok(())
+}
+
+/// A monitor's desktop rectangle as `make_menu_popup` takes it.
+fn monitor_rect(state: &Entity<Picker>, index: usize, cx: &App) -> (i32, i32, i32, i32) {
+    let b = state.read(cx).monitors[index].bounds;
+    (b.x, b.y, b.width as i32, b.height as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sharex_tools::inspect_window::Rect;
+
+    fn notepad() -> WindowDetails {
+        WindowDetails {
+            handle: 0x2A0F12,
+            title: "Untitled - Notepad".into(),
+            class_name: "Notepad".into(),
+            process_name: "notepad".into(),
+            process_file_name: "notepad.exe".into(),
+            process_id: Some(4242),
+            rectangle: Rect { x: 100, y: 50, width: 800, height: 600 },
+            client_rectangle: Rect::default(),
+            style: 0x16CF_0000,
+            ex_style: 0x0000_0100,
+            top_most: false,
+            opacity: 255,
+        }
+    }
+
+    #[test]
+    fn lists_the_ten_properties() {
+        let list = properties(&notepad());
+        let names: Vec<&str> = list.iter().map(|p| p.name).collect();
+        assert_eq!(
+            names,
+            [
+                "Window handle",
+                "Window title",
+                "Class name",
+                "Process name",
+                "Process file name",
+                "Process identifier",
+                "Window rectangle",
+                "Client rectangle",
+                "Window styles",
+                "Extended window styles"
+            ]
+        );
+        assert_eq!(list[0].value, "0x002A0F12");
+        assert_eq!(list[5].value, "4242");
+        assert_eq!(list[6].value, "X: 100  Y: 50  |  Width: 800  Height: 600");
+        assert_eq!(list[7].value, "");
+        assert!(list[8].multiline && list[9].multiline && !list[0].multiline);
+        assert_eq!(list[9].value, "WS_EX_WINDOWEDGE");
+    }
+
+    #[test]
+    fn copies_names_and_values() {
+        let list = vec![
+            Property { name: "Window handle", value: "0x00000010".into(), multiline: false },
+            Property { name: "Window styles", value: "WS_POPUP\nWS_VISIBLE".into(), multiline: true },
+        ];
+        assert_eq!(clipboard_text(&list), "Window handle\n0x00000010\n\nWindow styles\nWS_POPUP\nWS_VISIBLE");
+    }
+
+    #[test]
+    fn titles_and_subtitles() {
+        let mut d = notepad();
+        assert_eq!(selected_title(&d), "Untitled - Notepad");
+        assert_eq!(selected_subtitle(&d), "notepad  |  Notepad");
+        d.title = " ".into();
+        assert_eq!(selected_title(&d), "Untitled window");
+        d.process_name.clear();
+        assert_eq!(selected_subtitle(&d), "Notepad");
+        d.process_name = "notepad".into();
+        d.class_name.clear();
+        assert_eq!(selected_subtitle(&d), "notepad");
+    }
+}

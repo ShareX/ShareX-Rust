@@ -11,6 +11,19 @@ fn hwnd(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
     }
 }
 
+/// The window's native handle (`HWND` on Windows), or 0 where it has none to compare with other windows.
+pub fn native_handle(window: &Window) -> isize {
+    #[cfg(target_os = "windows")]
+    {
+        hwnd(window).map_or(0, |h| h as isize)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        0
+    }
+}
+
 /// Shows or hides a window without closing it. Returns whether the window was visible before hiding.
 pub fn set_window_visible(window: &mut Window, visible: bool) -> bool {
     #[cfg(target_os = "windows")]

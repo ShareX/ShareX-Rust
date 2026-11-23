@@ -10,3 +10,6 @@ pub mod image_converter;
 pub mod image_resizer;
 pub mod image_splitter;
 pub mod image_thumbnailer;
+pub mod inspect_window;
+
+mod sys;
