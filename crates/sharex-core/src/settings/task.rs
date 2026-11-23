@@ -271,6 +271,12 @@ impl TaskSettings {
             .image_editor_options = options.clone();
     }
 
+    pub fn set_pin_to_screen_options(&mut self, options: &PinToScreenOptions) {
+        self.tools_settings
+            .get_or_insert_with(TaskSettingsTools::default)
+            .pin_to_screen_options = options.clone();
+    }
+
     /// The text shown for a workflow (`TaskSettings.ToString`): the description or the job's name.
     pub fn display_name(&self) -> String {
         if !self.description.is_empty() {
