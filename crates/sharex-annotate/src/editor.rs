@@ -228,6 +228,8 @@ pub struct Editor {
     pub pending_crop: Option<Rect>,
     /// The text annotation being edited, and the document before the edit for undo.
     text_edit: Option<(Uuid, Snapshot)>,
+    /// The image before the canvas grew while a new text was typed (`_liveExpandOriginal`).
+    live_expand_original: Option<Arc<RgbaImage>>,
     /// The group of the last undo step, while further changes of that group join it.
     coalesce: Option<(u64, Uuid)>,
 }
@@ -247,6 +249,7 @@ impl Editor {
             cursor_images: None,
             pending_crop: None,
             text_edit: None,
+            live_expand_original: None,
             coalesce: None,
         }
     }

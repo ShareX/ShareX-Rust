@@ -193,6 +193,42 @@ impl Editor {
     }
 
 
+
+    /// While typing a new text grows the canvas: room on the right and at the bottom, in steps (`ExpandCanvasLive`).
+    const LIVE_EXPAND_STEP: i64 = 150;
+
+    /// Grows the canvas so a text box reaching `right`, `bottom` (image pixels) stays on it while it is typed: past the
+    /// right edge by the overflow plus 150px, past the bottom by the overflow plus the margin (`OnLiveTextEditorBoundsChanged`).
+    /// Not an undo step; [`Self::end_live_expansion`] puts the image back.
+    pub fn expand_canvas_live(&mut self, right: f32, bottom: f32) -> Changes {
+        let (w, h) = (self.document.width() as f32, self.document.height() as f32);
+        let add_right = if right > w { (right - w).ceil() as i64 + Self::LIVE_EXPAND_STEP } else { 0 };
+        let add_bottom = if bottom > h { (bottom - h).ceil() as i64 + Self::AUTO_EXPAND_MARGIN as i64 } else { 0 };
+        let (add_right, add_bottom) = (add_right.clamp(0, 20000), add_bottom.clamp(0, 20000));
+        if add_right == 0 && add_bottom == 0 {
+            return Changes::NONE;
+        }
+        let image = &self.document.image;
+        let c = self.options.canvas_fill_color;
+        let mut out = RgbaImage::from_pixel(image.width() + add_right as u32, image.height() + add_bottom as u32, Rgba([c.r, c.g, c.b, c.a]));
+        image::imageops::replace(&mut out, &**image, 0, 0);
+        if self.live_expand_original.is_none() {
+            self.live_expand_original = Some(self.document.image.clone());
+        }
+        self.document.image = Arc::new(out);
+        Changes::ALL
+    }
+
+    /// Puts back the image from before [`Self::expand_canvas_live`] (`EndLiveCanvasExpansion`).
+    pub fn end_live_expansion(&mut self) -> Changes {
+        match self.live_expand_original.take() {
+            Some(original) => {
+                self.document.image = original;
+                Changes::ALL
+            }
+            None => Changes::NONE,
+        }
+    }
     // ----- auto expand canvas -----
 
     /// Free space left between an annotation and the new canvas edge (`AutoExpandMargin`).
@@ -403,6 +439,22 @@ mod tests {
     }
 
 
+
+    #[test]
+    fn live_expansion_grows_in_steps_and_goes_back() {
+        let mut e = editor(100, 80);
+        assert_eq!(e.expand_canvas_live(90.0, 70.0), Changes::NONE);
+        assert!(e.expand_canvas_live(110.0, 90.0).image);
+        // 10 over on the right plus 150; 10 over at the bottom plus 16.
+        assert_eq!((e.document.width(), e.document.height()), (260, 106));
+        // Growing again keeps the first original.
+        e.expand_canvas_live(300.0, 50.0);
+        assert_eq!(e.document.width(), 450);
+        assert!(!e.can_undo());
+        e.end_live_expansion();
+        assert_eq!((e.document.width(), e.document.height()), (100, 80));
+        assert_eq!(e.end_live_expansion(), Changes::NONE);
+    }
     #[test]
     fn auto_expand_grows_only_the_crossed_sides_with_a_margin() {
         let mut e = editor(100, 80);

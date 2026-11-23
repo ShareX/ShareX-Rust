@@ -29,6 +29,8 @@ pub trait TextBoxHost: ToolbarHost {
     fn text_box_mut(&mut self) -> &mut Option<TextBox>;
     /// After the text was committed (the editor grows the canvas and takes the focus back).
     fn text_committed(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+    /// After the text being typed changed (the editor grows the canvas for a new text).
+    fn text_changed(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
 }
 
 /// Opens or closes the text box to match the editor's text editing state.
@@ -54,6 +56,7 @@ pub fn sync_text_box<H: TextBoxHost>(host: &mut H, window: &mut Window, cx: &mut
             let value = state.read(cx).value().to_string();
             let changes = host.editor_mut().set_editing_text(&value);
             host.apply(changes, window, cx);
+            host.text_changed(window, cx);
         }
         // Ctrl+Enter submits in the text area; here it adds a line like Shift+Enter.
         InputEvent::PressEnter { secondary: true, .. } => {
@@ -61,6 +64,7 @@ pub fn sync_text_box<H: TextBoxHost>(host: &mut H, window: &mut Window, cx: &mut
             let value = state.read(cx).value().to_string();
             let changes = host.editor_mut().set_editing_text(&value);
             host.apply(changes, window, cx);
+            host.text_changed(window, cx);
         }
         InputEvent::PressEnter { shift: false, .. } | InputEvent::Blur => commit_text_box(host, window, cx),
         _ => {}
