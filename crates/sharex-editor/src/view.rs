@@ -326,6 +326,13 @@ impl EditorView {
                                 self.open_emoji_picker(Some(id), window, cx);
                                 return;
                             }
+                            Some(Kind::Image { .. }) if self.editor.document.find(id).is_some_and(|a| a.tool != EditorTool::Cursor) => {
+                                self.editor.cancel_interaction();
+                                let changes = self.editor.select(Some(id));
+                                self.apply(changes, window, cx);
+                                self.replace_image_from_file(id, window, cx);
+                                return;
+                            }
                             _ => {}
                         }
                     }
@@ -723,6 +730,31 @@ impl EditorView {
                         Err(e) => log::warn!("cannot open {}: {e:#}", path.display()),
                     }
                 }
+            }
+        })
+        .detach();
+    }
+
+    /// Picks an image file for the image annotation `id` and puts it in place of its image
+    /// (`ShowImagePickerForReplacement`).
+    fn replace_image_from_file(&mut self, id: uuid::Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(SharedString::from(tr(s::EditorView_SelectImage).to_string())),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            match sharex_imaging::load_image(&path) {
+                Ok(image) => {
+                    let _ = this.update_in(cx, |v, window, cx| {
+                        let changes = v.editor.replace_annotation_image(id, image, Some(path.to_string_lossy().into_owned()));
+                        v.apply(changes, window, cx);
+                    });
+                }
+                Err(e) => log::warn!("cannot open {}: {e:#}", path.display()),
             }
         })
         .detach();
