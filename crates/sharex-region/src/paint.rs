@@ -3,7 +3,7 @@
 //! window's logical pixels, prepared by `RegionCapture::frame` so painting does not borrow the state.
 
 use crate::selection::{CaptureRegion, RectD, RegionShape};
-use gpui::{fill, point, px, size, BoxShadow, Bounds, Corners, CursorStyle, Edges, Hitbox, PathBuilder, Pixels, Point, RenderImage, Window};
+use gpui::{fill, point, px, size, Bounds, Corners, CursorStyle, Hitbox, PathBuilder, Pixels, Point, RenderImage, Window};
 use sharex_editor::surface::Layer;
 use sharex_theme::Rgba8;
 use sharex_ui::hsla;
@@ -57,6 +57,10 @@ pub struct Frame {
     pub scale: f32,
     pub accent: Rgba8,
     pub overlay: Option<Overlay>,
+    /// The Clone or Cut out rectangle being dragged, with its tool.
+    pub tool_region: Option<(sharex_annotate::EditorTool, Bounds<Pixels>)>,
+    /// The outline of the annotation under the pointer.
+    pub hover: Option<sharex_editor::annotation_canvas::HoverOutline>,
     /// Selection handles of annotations.
     pub handles: Vec<Point<Pixels>>,
     pub cursor: CursorStyle,
@@ -102,12 +106,19 @@ impl Frame {
                 self.paint_screen_crosshair(c, window);
             }
             for c in &o.nodes {
-                paint_node(*c, window);
+                sharex_editor::annotation_canvas::paint_handle(*c, window);
             }
         }
 
+        if let Some((tool, b)) = self.tool_region {
+            sharex_editor::annotation_canvas::paint_tool_region(tool, b, (1.0 / self.scale).max(1.0), window);
+        }
+        if let Some(h) = &self.hover {
+            h.paint(window);
+        }
+
         for c in &self.handles {
-            paint_node(*c, window);
+            sharex_editor::annotation_canvas::paint_handle(*c, window);
         }
 
         window.set_cursor_style(self.cursor, hitbox);
@@ -241,14 +252,6 @@ impl Frame {
 }
 
 /// `SelectionResizeNode`: a white 15px circle with a soft shadow.
-fn paint_node(c: Point<Pixels>, window: &mut Window) {
-    let hs = 15.0;
-    let b = Bounds::new(point(c.x - px(hs / 2.0), c.y - px(hs / 2.0)), size(px(hs), px(hs)));
-    let radius = Corners::all(px(hs / 2.0));
-    window.paint_drop_shadows(b, radius, &[BoxShadow { color: hsla(Rgba8::argb(0x64000000)), offset: point(px(0.0), px(0.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }]);
-    window.paint_quad(gpui::quad(b, radius, hsla(Rgba8::WHITE), Edges::default(), gpui::transparent_black(), gpui::BorderStyle::Solid));
-}
-
 /// `AccentPalette.GetHaloColor`: black for light accents, white for dark ones.
 pub fn halo_color(accent: Rgba8) -> Rgba8 {
     if accent.luminance() > 0.5 {

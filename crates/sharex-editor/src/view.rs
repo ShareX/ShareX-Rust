@@ -8,13 +8,13 @@ use gpui::AnimationExt as _;
 use gpui::AppContext as _;
 
 use gpui::{
-    canvas, div, fill, point, prelude::FluentBuilder, px, size, App, BorderStyle, Bounds, BoxShadow, Context, Corners,
+    canvas, div, fill, point, prelude::FluentBuilder, px, size, App, BorderStyle, Bounds, Context, Corners,
     CursorStyle, DispatchPhase, Edges, Entity, FocusHandle, Focusable, Hitbox, HitboxBehavior, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
     Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use sharex_annotate::crop::CropHandle;
-use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Handle, Modifiers, PressResult, Rgba8, Kind};
+use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Handle, Modifiers, PressResult, Rgba8};
 use sharex_l10n::{image_editor as s, tr};
 use sharex_render::{EngineMeasure, Renderer, View};
 use sharex_ui::controls::{v_separator, DropdownButton, IconButton};
@@ -26,7 +26,7 @@ use std::sync::Arc;
 /// `EditorView`'s canvas margin.
 const CANVAS_MARGIN: f32 = 8.0;
 /// Selection handle diameter (`SelectionResizeNode`).
-const HANDLE_SIZE: f32 = 15.0;
+use crate::annotation_canvas::{self, DoubleClick, HoverOutline};
 const ZOOM_LEVELS: [f32; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
 
 /// How the editor is hosted.
@@ -345,11 +345,7 @@ impl EditorView {
 
     fn handle_at(&self, p: Point<Pixels>) -> Option<Handle> {
         let pl = self.placement;
-        self.editor.handles().into_iter().rev().find_map(|(h, ip)| {
-            let wp = pl.to_window(ip);
-            let d = ((f32::from(wp.x - p.x)).powi(2) + (f32::from(wp.y - p.y)).powi(2)).sqrt();
-            (d <= HANDLE_SIZE / 2.0 + 2.0).then_some(h)
-        })
+        annotation_canvas::handle_at(&self.editor, p, |ip| pl.to_window(ip))
     }
 
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -407,29 +403,27 @@ impl EditorView {
                 // Double click on a text annotation or speech balloon edits its text; on an emoji it picks another
                 // (`TryHandleDoubleClickEdit`).
                 if e.click_count == 2 {
-                    if let Some(id) = self.editor.hit_test(p, None) {
-                        match self.editor.document.find(id).map(|a| &a.kind) {
-                            Some(Kind::Text { .. } | Kind::SpeechBalloon { .. }) => {
-                                let changes = self.editor.begin_text_edit(id);
-                                self.apply(changes, window, cx);
-                                return;
-                            }
-                            Some(Kind::Emoji { .. }) => {
-                                self.editor.cancel_interaction();
-                                let changes = self.editor.select(Some(id));
-                                self.apply(changes, window, cx);
-                                self.open_emoji_picker(Some(id), window, cx);
-                                return;
-                            }
-                            Some(Kind::Image { .. }) if self.editor.document.find(id).is_some_and(|a| a.tool != EditorTool::Cursor) => {
-                                self.editor.cancel_interaction();
-                                let changes = self.editor.select(Some(id));
-                                self.apply(changes, window, cx);
-                                self.replace_image_from_file(id, window, cx);
-                                return;
-                            }
-                            _ => {}
+                    match annotation_canvas::double_click_target(&self.editor, p) {
+                        Some(DoubleClick::EditText(id)) => {
+                            let changes = self.editor.begin_text_edit(id);
+                            self.apply(changes, window, cx);
+                            return;
                         }
+                        Some(DoubleClick::PickEmoji(id)) => {
+                            self.editor.cancel_interaction();
+                            let changes = self.editor.select(Some(id));
+                            self.apply(changes, window, cx);
+                            self.open_emoji_picker(Some(id), window, cx);
+                            return;
+                        }
+                        Some(DoubleClick::ReplaceImage(id)) => {
+                            self.editor.cancel_interaction();
+                            let changes = self.editor.select(Some(id));
+                            self.apply(changes, window, cx);
+                            annotation_canvas::replace_image_from_file(id, window, cx);
+                            return;
+                        }
+                        None => {}
                     }
                 }
                 let p = self.placement.to_image(e.position);
@@ -450,21 +444,16 @@ impl EditorView {
                     cx.notify();
                     return;
                 }
-                let handle = self.handle_at(e.position);
                 // Presses outside the image only deselect: the annotation canvas covers the image (`AnnotationCanvas`).
-                if handle.is_none() && !self.editor.document.image_rect().contains(p) {
+                if self.handle_at(e.position).is_none() && !self.editor.document.image_rect().contains(p) {
                     let changes = self.editor.select(None);
                     self.apply(changes, window, cx);
                     return;
                 }
                 self.pointer_down = true;
-                if let Some(h) = handle {
-                    self.editor.press_handle(h, p);
-                } else {
-                    let result = self.editor.press(p, modifiers(&e.modifiers));
-                    if result == PressResult::None {
-                        self.apply(Changes::SELECTION, window, cx);
-                    }
+                let pl = self.placement;
+                if annotation_canvas::press(&mut self.editor, e.position, p, modifiers(&e.modifiers), |ip| pl.to_window(ip)) == Some(PressResult::None) {
+                    self.apply(Changes::SELECTION, window, cx);
                 }
                 self.layer_dirty = true;
                 cx.notify();
@@ -508,51 +497,17 @@ impl EditorView {
         }
     }
 
-    /// The index of the annotation with the hover outline: the shape of the active tool under the pointer (any shape
-    /// with the Select tool); none for Crop, Cut out and Freehand, or while drawing or dragging.
+    /// The index of the annotation with the hover outline (none while the pointer is down or the canvas is resized).
     fn hovered_outline_id(&self) -> Option<usize> {
-        let p = self.hover_point?;
-        let tool = self.editor.tool;
-        if matches!(tool, EditorTool::Crop | EditorTool::CutOut | EditorTool::Freehand) || self.editor.is_interacting() || self.pointer_down || self.canvas_resize.is_some() {
+        if self.pointer_down || self.canvas_resize.is_some() {
             return None;
         }
-        let id = self.editor.hit_test(p, (tool != EditorTool::Select).then_some(tool))?;
-        self.editor.document.annotations.iter().position(|a| a.id == id)
+        annotation_canvas::hovered_index(&self.editor, self.hover_point?)
     }
 
-    /// The hover outline in window pixels (`UpdateHoverOutline`): along the path of lines, arrows and freehand shapes,
-    /// an ellipse for ellipses, round effects and steps without a tail, else the (rotated) bounds, 2px out.
     fn hover_outline(&self) -> Option<HoverOutline> {
-        let a = &self.editor.document.annotations[self.hovered_outline_id()?];
         let pl = self.placement;
-        let to = |p: sharex_annotate::Point| pl.to_window(p);
-        match &a.kind {
-            Kind::Line { .. } | Kind::Arrow { .. } => return Some(HoverOutline::Polyline(a.segment_points().into_iter().map(to).collect())),
-            Kind::Freehand { points, .. } => return Some(HoverOutline::Polyline(points.iter().copied().map(to).collect())),
-            _ => {}
-        }
-        let b = self.editor.bounds_of(a);
-        if b.width() <= 0.0 || b.height() <= 0.0 {
-            return None;
-        }
-        let r = b.inflate(2.0 / pl.zoom, 2.0 / pl.zoom);
-        let ellipse = match &a.kind {
-            Kind::Ellipse { .. } => true,
-            Kind::Magnify { ellipse, .. } | Kind::Spotlight { ellipse, .. } => *ellipse,
-            Kind::Step { tail, tail_enabled, .. } => !(*tail_enabled && tail.is_some()),
-            _ => false,
-        };
-        if ellipse {
-            return Some(HoverOutline::Ellipse(Bounds::from_corners(to(r.top_left()), to(r.bottom_right()))));
-        }
-        let c = r.center();
-        let (sin, cos) = a.rotation.to_radians().sin_cos();
-        let rotate = |p: sharex_annotate::Point| {
-            let (dx, dy) = (p.x - c.x, p.y - c.y);
-            to(sharex_annotate::Point::new(c.x + dx * cos - dy * sin, c.y + dx * sin + dy * cos))
-        };
-        let corners = [r.top_left(), sharex_annotate::Point::new(r.right, r.top), r.bottom_right(), sharex_annotate::Point::new(r.left, r.bottom)];
-        Some(HoverOutline::Polygon(corners.into_iter().map(rotate).collect()))
+        HoverOutline::of(&self.editor, self.hovered_outline_id()?, pl.zoom, |p| pl.to_window(p))
     }
 
     fn on_mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -926,31 +881,6 @@ impl EditorView {
         .detach();
     }
 
-    /// Picks an image file for the image annotation `id` and puts it in place of its image
-    /// (`ShowImagePickerForReplacement`).
-    fn replace_image_from_file(&mut self, id: uuid::Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(SharedString::from(tr(s::EditorView_SelectImage).to_string())),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = receiver.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            match sharex_imaging::load_image(&path) {
-                Ok(image) => {
-                    let _ = this.update_in(cx, |v, window, cx| {
-                        let changes = v.editor.replace_annotation_image(id, image, Some(path.to_string_lossy().into_owned()));
-                        v.apply(changes, window, cx);
-                    });
-                }
-                Err(e) => log::warn!("cannot open {}: {e:#}", path.display()),
-            }
-        })
-        .detach();
-    }
-
     /// Inserts an image from outside (file, clipboard, drop), asking where to put it when
     /// `ShowInsertImageDialog` is on (`InsertExternalImageAsync`).
     pub fn insert_external_image(&mut self, image: image::RgbaImage, path: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1214,34 +1144,16 @@ impl EditorView {
         let dx1 = (f32::from(visible.origin.x + visible.size.width) * scale).ceil();
         let dy1 = (f32::from(visible.origin.y + visible.size.height) * scale).ceil();
         let (w, h) = ((dx1 - dx0) as u32, (dy1 - dy0) as u32);
-        let Some(mut pixmap) = tiny_skia::Pixmap::new(w.max(1), h.max(1)) else { return };
 
         // Image pixel -> layer device pixel.
         let s = pl.zoom * scale;
         let ox = f32::from(pl.origin.x) * scale - dx0;
         let oy = f32::from(pl.origin.y) * scale - dy0;
         let view = View { transform: tiny_skia::Transform::from_row(s, 0.0, 0.0, s, ox, oy), scale: s };
-        let editor = &self.editor;
-        // A text annotation being edited is the text box; a speech balloon keeps its body under the box.
-        let editing = editor.editing_text();
-        let blank_balloon = editing.and_then(|id| editor.document.find(id)).and_then(|a| match &a.kind {
-            Kind::SpeechBalloon { .. } => {
-                let mut a = a.clone();
-                if let Kind::SpeechBalloon { text, .. } = &mut a.kind {
-                    text.clear();
-                }
-                Some(a)
-            }
-            _ => None,
-        });
-        let annotations = editor.document.annotations.iter().filter_map(|a| if Some(a.id) == editing { blank_balloon.as_ref() } else { Some(a) });
-        self.renderer.draw(&mut pixmap, &editor.document, annotations, view, &|a| editor.step_radius(a));
-
-        // Only the part with something drawn is converted and uploaded: the layer covers the visible image, but the
-        // annotations usually cover a small part of it.
-        let Some(r) = surface::content_rect(&pixmap) else { return };
+        // The layer covers the visible image; only the part with something drawn is uploaded.
+        let Some((image, r)) = annotation_canvas::render_layer(&mut self.renderer, &self.editor, w, h, view) else { return };
         self.layer = Some(Layer {
-            image: surface::pixmap_region_image(&pixmap, r),
+            image,
             bounds: Bounds::new(
                 point(px((dx0 + r.x as f32) / scale), px((dy0 + r.y as f32) / scale)),
                 size(px(r.width as f32 / scale), px(r.height as f32 / scale)),
@@ -1253,16 +1165,14 @@ impl EditorView {
         let over_crop_handle = self
             .hover_point
             .and_then(|ip| crop_handle_at(&self.editor.crop_handles(), self.placement.to_window(ip), self.placement));
-        let cursor = if self.panning.is_some() || (self.editor.is_interacting() && self.editor.drawing_id().is_none()) {
+        let cursor = if self.panning.is_some() || annotation_canvas::dragging_shape(&self.editor) {
             CursorStyle::ClosedHand
         } else if let Some(c) = self.canvas_size_cursor() {
             c
         } else if let Some(h) = over_crop_handle {
             crop_cursor(h)
-        } else if self.editor.tool == EditorTool::Select {
-            CursorStyle::Arrow
         } else {
-            CursorStyle::Crosshair
+            annotation_canvas::tool_cursor(self.editor.tool)
         };
         CanvasFrame {
             canvas_resize: self.canvas_size_paint(&p),
@@ -1302,40 +1212,6 @@ struct CanvasFrame {
     scroll: Point<f32>,
 }
 
-
-/// The hover outline's shape, in window pixels.
-enum HoverOutline {
-    Polyline(Vec<Point<Pixels>>),
-    Polygon(Vec<Point<Pixels>>),
-    Ellipse(Bounds<Pixels>),
-}
-
-impl HoverOutline {
-    /// A 1px line in 3px black and white dashes (a white line under black 3/3 dashes).
-    fn paint(&self, window: &mut Window) {
-        let build = |mut pb: gpui::PathBuilder| {
-            match self {
-                HoverOutline::Polyline(points) => pb.add_polygon(points, false),
-                HoverOutline::Polygon(points) => pb.add_polygon(points, true),
-                HoverOutline::Ellipse(b) => {
-                    let (rx, ry) = (b.size.width / 2.0, b.size.height / 2.0);
-                    let cy = b.origin.y + ry;
-                    pb.move_to(point(b.origin.x, cy));
-                    pb.arc_to(point(rx, ry), px(0.0), false, true, point(b.origin.x + b.size.width, cy));
-                    pb.arc_to(point(rx, ry), px(0.0), false, true, point(b.origin.x, cy));
-                    pb.close();
-                }
-            }
-            pb.build().ok()
-        };
-        if let Some(path) = build(gpui::PathBuilder::stroke(px(1.0))) {
-            window.paint_path(path, hsla(Rgba8::WHITE));
-        }
-        if let Some(path) = build(gpui::PathBuilder::stroke(px(1.0)).dash_array(&[px(3.0), px(3.0)])) {
-            window.paint_path(path, hsla(Rgba8::BLACK));
-        }
-    }
-}
 impl CanvasFrame {
     fn paint(&self, pl: Placement, hitbox: &Hitbox, window: &mut Window) {
         let p = &self.palette;
@@ -1419,28 +1295,17 @@ impl CanvasFrame {
             crate::canvas_size::paint(c, (iw, ih), |p| pl.to_window(p), pl.zoom, window);
         }
 
-        // Clone overlay: #280078D7 with a 1px DodgerBlue dashed outline; Cut out overlay: #96000000 with a 1px
-        // white dashed outline (`EditorInputController`).
         if let Some((tool, r)) = self.region {
-            let (bg, border) = match tool {
-                EditorTool::Clone => (Rgba8::argb(0x280078D7), Rgba8::rgb(0x1E90FF)),
-                _ => (Rgba8::argb(0x96000000), Rgba8::WHITE),
-            };
             let bounds = Bounds::from_corners(pl.to_window(r.top_left()), pl.to_window(r.bottom_right()));
-            window.paint_quad(gpui::quad(bounds, Corners::default(), hsla(bg), Edges::all(px(pl.zoom.max(1.0))), hsla(border), BorderStyle::Dashed));
+            annotation_canvas::paint_tool_region(tool, bounds, pl.zoom.max(1.0), window);
         }
 
         if let Some(h) = &self.hover {
             h.paint(window);
         }
 
-        // Selection handles: white 15px circles with a soft shadow.
         for ip in &self.handles {
-            let c = pl.to_window(*ip);
-            let b = Bounds::new(point(c.x - px(HANDLE_SIZE / 2.0), c.y - px(HANDLE_SIZE / 2.0)), size(px(HANDLE_SIZE), px(HANDLE_SIZE)));
-            let radius = Corners::all(px(HANDLE_SIZE / 2.0));
-            window.paint_drop_shadows(b, radius, &[BoxShadow { color: hsla(Rgba8::argb(0x64000000)), offset: point(px(0.0), px(0.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }]);
-            window.paint_quad(gpui::quad(b, radius, hsla(Rgba8::WHITE), Edges::default(), gpui::transparent_black(), BorderStyle::Solid));
+            annotation_canvas::paint_handle(pl.to_window(*ip), window);
         }
 
         window.set_cursor_style(self.cursor, hitbox);

@@ -23,8 +23,9 @@ use gpui::{
 use image::RgbaImage;
 use paint::{Frame, Mapping, Overlay};
 use selection::{CaptureRegion, MagnifierChange, PointD, RectD, RegionShape, ResizeNode};
-use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Modifiers, PressResult, Rect, Rgba8, ToolbarItemOptions};
+use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Modifiers, PressResult, Rgba8, ToolbarItemOptions};
 use sharex_capture::{MonitorInfo, PixelRect, Screenshot, WindowInfo};
+use sharex_editor::annotation_canvas::{self, DoubleClick, HoverOutline};
 use sharex_editor::surface::{self, ImageTile, Layer};
 use sharex_editor::toolbar::{self, Popup, ToolbarHost, ToolbarMetrics};
 use sharex_editor::toolbar_items::{HostItem, ItemKind, ToolbarLayout};
@@ -742,7 +743,34 @@ impl RegionCapture {
         let ip = sharex_annotate::Point::new(p.0 as f32, p.1 as f32);
         match e.button {
             MouseButton::Left => {
-                if self.editor.press(ip, modifiers(&e.modifiers)) == PressResult::None {
+                if e.click_count == 2 {
+                    match annotation_canvas::double_click_target(&self.editor, ip) {
+                        Some(DoubleClick::EditText(id)) => {
+                            let changes = self.editor.begin_text_edit(id);
+                            self.apply(changes, window, cx);
+                            sharex_editor::text_box::sync_text_box(self, window, cx);
+                            return;
+                        }
+                        Some(DoubleClick::PickEmoji(id)) => {
+                            self.editor.cancel_interaction();
+                            let changes = self.editor.select(Some(id));
+                            self.apply(changes, window, cx);
+                            self.open_emoji_picker(Some(id), window, cx);
+                            return;
+                        }
+                        Some(DoubleClick::ReplaceImage(id)) => {
+                            self.editor.cancel_interaction();
+                            let changes = self.editor.select(Some(id));
+                            self.apply(changes, window, cx);
+                            annotation_canvas::replace_image_from_file(id, window, cx);
+                            return;
+                        }
+                        None => {}
+                    }
+                }
+                let Some(map) = self.window_mapping(window) else { return };
+                let to_window = |p: sharex_annotate::Point| map.point((p.x as f64, p.y as f64));
+                if annotation_canvas::press(&mut self.editor, e.position, ip, modifiers(&e.modifiers), to_window) == Some(PressResult::None) {
                     self.apply(Changes::SELECTION, window, cx);
                 }
                 self.invalidate_layers();
@@ -763,14 +791,27 @@ impl RegionCapture {
         }
     }
 
+    /// Image pixels to this window's logical pixels.
+    fn window_mapping(&self, window: &Window) -> Option<Mapping> {
+        let m = self.monitor_rect(self.slot(window)?.monitor);
+        Some(Mapping { origin: (m.x as f64, m.y as f64), scale: window.scale_factor() })
+    }
+
+    /// The annotation with the hover outline: the one under the pointer while an annotation tool is active.
+    fn annotation_hover(&self) -> Option<usize> {
+        if self.region_tool || self.color_pick.is_some() || self.toolbar_drag.is_some() {
+            return None;
+        }
+        let (x, y) = self.cursor?;
+        annotation_canvas::hovered_index(&self.editor, sharex_annotate::Point::new(x as f32, y as f32))
+    }
+
     /// The resize node under a window point, when the nodes are shown.
     fn resize_node_at(&self, window: &Window, position: Point<Pixels>) -> Option<ResizeNode> {
         if !self.resize_nodes_visible() {
             return None;
         }
-        let slot = self.slot(window)?;
-        let m = self.monitor_rect(slot.monitor);
-        let map = Mapping { origin: (m.x as f64, m.y as f64), scale: window.scale_factor() };
+        let map = self.window_mapping(window)?;
         ResizeNode::ALL.into_iter().find(|n| {
             let c = map.point(n.position(&self.selection.bounds));
             (f32::from(position.x - c.x)).abs() <= 7.5 && (f32::from(position.y - c.y)).abs() <= 7.5
@@ -1179,20 +1220,15 @@ impl RegionCapture {
         let monitor = self.monitor_rect(slot.monitor);
         let mut new_layer = None;
         if !self.editor.document.annotations.is_empty() {
-            let editor = &self.editor;
-            let bounds = layer_area(editor);
-            let monitor_rect = Rect::from_xywh(monitor.x as f32, monitor.y as f32, monitor.width as f32, monitor.height as f32);
-            if let Some(area) = bounds.and_then(|b| b.intersect(&monitor_rect)) {
-                let r = area.round_out();
-                if let Some(mut pixmap) = tiny_skia::Pixmap::new(r.width.max(1), r.height.max(1)) {
-                    let view = View::new(1.0, r.x as f32, r.y as f32);
-                    self.renderer.draw(&mut pixmap, &editor.document, &editor.document.annotations, view, &|a| editor.step_radius(a));
-                    let s = window.scale_factor();
-                    new_layer = Some(Layer {
-                        image: surface::pixmap_image(&pixmap),
-                        bounds: Bounds::new(point(px((r.x - monitor.x) as f32 / s), px((r.y - monitor.y) as f32 / s)), size(px(r.width as f32 / s), px(r.height as f32 / s))),
-                    });
-                }
+            // The layer covers this monitor at one device pixel per image pixel, trimmed to what was drawn, as in the
+            // Image Editor.
+            let view = View::new(1.0, monitor.x as f32, monitor.y as f32);
+            if let Some((image, r)) = annotation_canvas::render_layer(&mut self.renderer, &self.editor, monitor.width, monitor.height, view) {
+                let s = window.scale_factor();
+                new_layer = Some(Layer {
+                    image,
+                    bounds: Bounds::new(point(px(r.x as f32 / s), px(r.y as f32 / s)), size(px(r.width as f32 / s), px(r.height as f32 / s))),
+                });
             }
         }
         let slot = self.slots.get_mut(&id).unwrap();
@@ -1316,11 +1352,20 @@ impl RegionCapture {
                 Interaction::Moving | Interaction::Resizing(_) => CursorStyle::ClosedHand,
                 _ => CursorStyle::Crosshair,
             }
+        } else if annotation_canvas::dragging_shape(&self.editor) {
+            CursorStyle::ClosedHand
         } else {
-            CursorStyle::Crosshair
+            annotation_canvas::tool_cursor(self.editor.tool)
         };
+        let hover = self.annotation_hover().and_then(|i| HoverOutline::of(&self.editor, i, 1.0 / s, |p| map.point((p.x as f64, p.y as f64))));
+
+        let tool_region = self.editor.region_rect().map(|(tool, r)| {
+            (tool, Bounds::from_corners(map.point((r.left as f64, r.top as f64)), map.point((r.right as f64, r.bottom as f64))))
+        });
 
         Some(Frame {
+            hover,
+            tool_region,
             tiles,
             layer: slot.layer.clone(),
             monitor_size: size(px(monitor.width as f32 / s), px(monitor.height as f32 / s)),
@@ -1416,7 +1461,7 @@ impl ToolbarHost for RegionCapture {
         if tool == EditorTool::Emoji {
             let changes = self.editor.select(None);
             self.apply(changes, window, cx);
-            self.open_emoji_picker(window, cx);
+            self.open_emoji_picker(None, window, cx);
             return;
         }
         let changes = self.editor.set_tool(tool);
@@ -2003,9 +2048,9 @@ impl sharex_editor::text_box::TextBoxHost for RegionCapture {
 }
 
 impl RegionCapture {
-    /// Opens the emoji picker over this window (`ShowEmojiPickerDialog`); the chosen emoji goes to the middle of this
-    /// window's monitor.
-    fn open_emoji_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the emoji picker over this window (`ShowEmojiPickerDialog`): the chosen emoji replaces `replace`, or goes
+    /// to the middle of this window's monitor.
+    fn open_emoji_picker(&mut self, replace: Option<annotation_canvas::Uuid>, window: &mut Window, cx: &mut Context<Self>) {
         use sharex_editor::emoji_picker::{EmojiPicker, EmojiPickerEvent};
         if self.emoji_picker.is_some() {
             return;
@@ -2015,9 +2060,14 @@ impl RegionCapture {
         let sub = cx.subscribe_in(&picker, window, move |this: &mut Self, _, e: &EmojiPickerEvent, window, cx| {
             this.emoji_picker = None;
             if let EmojiPickerEvent::Selected { unicode, name } = e {
-                let m = this.monitor_rect(monitor);
-                let center = sharex_annotate::Point::new(m.x as f32 + m.width as f32 / 2.0, m.y as f32 + m.height as f32 / 2.0);
-                let changes = this.editor.insert_emoji(unicode, name, center);
+                let changes = match replace {
+                    Some(id) => this.editor.replace_emoji(id, unicode, name),
+                    None => {
+                        let m = this.monitor_rect(monitor);
+                        let center = sharex_annotate::Point::new(m.x as f32 + m.width as f32 / 2.0, m.y as f32 + m.height as f32 / 2.0);
+                        this.editor.insert_emoji(unicode, name, center)
+                    }
+                };
                 this.apply(changes, window, cx);
             }
             window.focus(&this.focus, cx);
@@ -2047,52 +2097,3 @@ impl RegionCapture {
     }
 }
 
-/// The image area the annotation layer has to cover: what the annotations draw on, with room for their strokes and
-/// shadows. A spotlight darkens the whole image outside it, so with one the layer covers the whole image.
-fn layer_area(editor: &Editor) -> Option<Rect> {
-    let image_rect = editor.document.image_rect();
-    editor
-        .document
-        .annotations
-        .iter()
-        .map(|a| {
-            if matches!(a.kind, sharex_annotate::Kind::Spotlight { .. }) {
-                return image_rect;
-            }
-            let b = editor.bounds_of(a);
-            let pad = a.stroke_width * 3.0 + a.shadow.map_or(0.0, |s| s.blur_radius * 3.0 + s.offset_x.abs().max(s.offset_y.abs())) + 4.0;
-            let r = b.inflate(pad, pad);
-            if a.rotation != 0.0 {
-                let d = (r.width().powi(2) + r.height().powi(2)).sqrt() / 2.0;
-                let c = r.center();
-                Rect::new(c.x - d, c.y - d, c.x + d, c.y + d)
-            } else {
-                r
-            }
-        })
-        .reduce(|a, b| a.union(&b))
-}
-
-#[cfg(test)]
-mod layer_area_tests {
-    use super::*;
-    use sharex_annotate::{Annotation, Kind, Point};
-
-    fn editor_with(kind: Kind, tool: EditorTool) -> Editor {
-        let mut editor = Editor::new(image::RgbaImage::new(1000, 800), EditorOptions::default());
-        let mut a = Annotation::new(tool, kind, Point::new(100.0, 100.0));
-        a.end = Point::new(200.0, 150.0);
-        editor.document.annotations.push(a);
-        editor
-    }
-
-    #[test]
-    fn a_spotlight_covers_the_whole_image() {
-        let e = editor_with(Kind::Spotlight { darken_opacity: 100, blur: 0.0, ellipse: false }, EditorTool::Spotlight);
-        assert_eq!(layer_area(&e), Some(e.document.image_rect()));
-        // Other annotations cover only their own area.
-        let e = editor_with(Kind::Rectangle { corner_radius: 0.0, border_style: sharex_annotate::BorderStyle::Solid }, EditorTool::Rectangle);
-        let area = layer_area(&e).unwrap();
-        assert!(area.width() < 200.0 && area.left > 50.0);
-    }
-}
