@@ -59,8 +59,8 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
    - When the task is done and CI is green, merge to `rust` (rule 2, section 4). If a pull has conflicts you cannot
      resolve in a few minutes, stop and say so instead of guessing.
 4. **Claim before you start.** Every task is a GitHub issue with one assignee. Before you start, check
-   `gh issue list`, `gh pr list` and `git branch -r` for the same work, and build on it if it exists. An agent names the
-   person it works for in the issue.
+   `gh issue list`, `gh pr list` and `git branch -r` for the same work, and build on it if it exists. Claim it with a
+   short first-person comment (rule in section 6), and assign the issue to the person whose account you work under.
 5. **You own the crates in your area (section 3).** Small fixes in someone else's crate are fine in a PR. Changing its
    public API, its dependencies or its behaviour needs that owner's review. Put `[api]` in the PR title when a crate's
    public API changes.
@@ -139,6 +139,13 @@ leave green PRs open. Do not merge a red PR, one with a blocking finding, or one
 ## 6. Commits, PRs and agents
 
 - Commit messages are one line, imperative, and say what changed (`Add the layer-shell overlay surface`).
+- **Write in the first person, as the person whose account posts it** (Michael, 24 Nov 2026). Issue claims and comments,
+  PR descriptions, review replies and any text you post go out under a human's name, so write them as that person would:
+  "I'm taking this", "I checked it on Linux", "I changed X because Y". Never talk about the account's owner in the third
+  person ("Taking this for Fuzz (Fuzzums)", "on behalf of Jaex"), never `@`-mention them in their own text, and never say
+  "the agent", "as an AI" or sign it. Plain and short, the way that person writes: no template lines, headers or
+  bullet-pointed boilerplate in a one-line comment. A comment that reads like a bot gives the team a reason to stop
+  trusting the thread. (Commit messages stay as above, imperative and without the author's name.)
 - Every ShareX org repo has the same attribution rule: commits and PRs carry no `Co-Authored-By` trailer and no mention
   of AI, Claude or any model. Agents without their own wrapper push as McoreD over HTTPS through `gh`.
 - Agents work in the repository's own checkout, on the task's branch (rule 3). Do not create git worktrees (Jaex,
