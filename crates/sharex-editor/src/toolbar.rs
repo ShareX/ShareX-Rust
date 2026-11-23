@@ -14,7 +14,7 @@ use sharex_annotate::{
 use sharex_l10n::{image_editor as s, tr};
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::slider::Slider;
-use sharex_ui::controls::{button_frame, color_swatch, v_separator, DropdownButton, IconButton};
+use sharex_ui::controls::{button_frame_with, color_swatch, v_separator, DropdownButton, IconButton};
 use sharex_ui::menu::{Menu, MenuEntry, MenuStyle};
 use sharex_ui::vector::{svg_hex, vector};
 use sharex_ui::{hsla, icon, Theme};
@@ -408,7 +408,7 @@ pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_
                 let entity = cx.entity();
                 let mut wrapper = div().relative().child(
                     // Like the other dropdowns: the chevron turns up, and no hover or tooltip while the menu is open.
-                    sharex_ui::controls::button_frame_with("file-menu", p, false, false, !open)
+                    button_frame_with("file-menu", p, false, false, !open)
                         .h(px(40.0))
                         .min_w(px(54.0))
                         .px(px(6.0))
