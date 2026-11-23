@@ -49,6 +49,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
             Some(ref path) => annotate_image_from_file_with_options(path, Some(task.clone()), task.image_editor_options(), cx),
             None => open_image_editor(cx),
         },
+        HotkeyType::ClassicRuler => classic_ruler(&task, cx),
         HotkeyType::OpenHistory => crate::history::open_history(cx),
         HotkeyType::FileUpload => match file_path {
             Some(path) => crate::upload_jobs::upload_file(path, task, cx),
@@ -260,6 +261,17 @@ pub fn region_options(rc: &sharex_core::settings::task::RegionCaptureOptions) ->
         cursor: None,
         last_regions: Vec::new(),
         editor_options: None,
+    }
+}
+
+/// `TaskHelpers.OpenClassicRuler`: the classic ruler over a frozen screenshot, with the task's Region Capture options.
+fn classic_ruler(task: &TaskSettings, cx: &mut App) {
+    let screenshot = match sharex_capture::capture_all() {
+        Ok(s) => s,
+        Err(e) => return log::error!("capture failed: {e:#}"),
+    };
+    if let Err(e) = sharex_region::classic_ruler(screenshot, region_options(&task.capture().region_capture_options), cx) {
+        log::error!("classic ruler failed: {e:#}");
     }
 }
 
