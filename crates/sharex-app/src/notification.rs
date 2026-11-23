@@ -463,22 +463,23 @@ pub fn show_task_error(general: &TaskSettingsGeneral, error: &str, cx: &mut App)
     }
 }
 
-/// `CloseActiveWindowAsync`: closes the notification on screen, before a capture (`ToastWindowAutoHide`).
-pub fn close_active(cx: &mut App) {
+/// `CloseActiveWindowAsync`: closes the notification on screen, before a capture (`ToastWindowAutoHide`). Returns
+/// whether one was open, so a capture can give the screen a frame to drop it.
+pub fn close_active(cx: &mut App) -> bool {
     let global = cx.default_global::<NotificationGlobal>();
     // A notification still preparing its preview is not shown either, so it cannot appear in the capture. ShareX
     // would still show one posted just before (it has no preparing step); keeping it out of the screenshot is the
     // point of the setting.
     global.generation += 1;
-    let handle = global.window.take();
-    if let Some(handle) = handle {
-        let _ = handle.update(cx, |view, window, _| {
+    let Some(handle) = global.window.take() else { return false };
+    handle
+        .update(cx, |view, window, _| {
             view.closed = true;
-            // Hidden now, so a capture that starts right away does not see it; GPUI destroys the window later.
+            // Hidden now on Windows; GPUI destroys the window later.
             crate::platform::hide_window_now(window);
             window.remove_window();
-        });
-    }
+        })
+        .is_ok()
 }
 
 /// Whether the session plan sends notifications to the desktop's notification service (Linux).
@@ -574,7 +575,12 @@ pub fn run_action(action: ToastClickAction, config: &NotificationConfig, cx: &mu
         ToastClickAction::Upload => {
             let task = AppState::get(cx).default_task_settings();
             match (in_memory, file) {
-                (Some(image), _) => crate::upload_jobs::process_image_upload((*image).clone(), task, cx),
+                (Some(image), _) => {
+                    // `UploadManager.UploadImage`: always an upload, whatever the clipboard upload settings say.
+                    let mut task = task;
+                    task.after_capture_job = sharex_core::AfterCaptureTasks::UploadImageToHost;
+                    crate::tasks::run_capture_task((*image).clone(), Default::default(), task, cx);
+                }
                 (None, Some(path)) => crate::upload_jobs::upload_file(path, task, cx),
                 _ => {}
             }
