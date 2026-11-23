@@ -84,9 +84,14 @@ Leads are from R001 §3. The crate split is a proposal, drawn from what each lea
 
 | Area | Lead | Crates and folders |
 |---|---|---|
-| UX and UI | CubityFirst | `sharex-ui`, `sharex-theme`, `sharex-icons`, `sharex-editor`, `sharex-annotate` (look and feel), `sharex-history-ui`, windows in `sharex-app`, `legacy/` comparisons |
-| Product quality, performance | Jaex | `sharex-session`, `sharex-capture`, `sharex-region`, `sharex-render`, `sharex-imaging`, benchmarks (R002 P1), the Linux backends under `src/sys/` |
+| UX and UI | CubityFirst | `sharex-ui`, `sharex-theme`, `sharex-icons`, `sharex-history-ui`, windows in `sharex-app`, `legacy/` comparisons |
+| Product quality, performance, Region Capture & Image Editor | Jaex | `sharex-session`, `sharex-capture`, `sharex-region`, `sharex-render`, `sharex-editor`, `sharex-annotate`, `sharex-imaging`, benchmarks (R002 P1), performance fixes, the Linux backends under `src/sys/` |
 | Process, destinations | Michael (McoreD) | `sharex-uploaders`, `sharex-history`, `sharex-core` settings, `sharex-l10n`, CI and release, packaging, this file |
+
+**Focus, not a lock (Jaex & Michael, 24 Nov 2026):** Jaex focuses on performance fixes, Region Capture
+(`sharex-region`, `sharex-capture`, `sharex-render`) and the Image Editor (`sharex-editor`, `sharex-annotate`).
+Leave those tasks for Jaex to pick up first so he has a clear runway, without blocking others from touching or fixing
+that code when needed.
 
 A task that spans two areas (a UI change that costs capture speed) goes to both leads. R002's principle order breaks a
 tie, and speed (P1) comes first (R001 §8 question 1 is still open).
