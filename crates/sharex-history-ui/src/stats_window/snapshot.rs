@@ -852,14 +852,4 @@ mod tests {
         assert_eq!(two.width(), one.width() * 2);
         assert!(two.height().abs_diff(one.height() * 2) <= 1);
     }
-
-    /// Writes pictures for looking at: `SHAREX_STATS_SNAPSHOT=<dir> cargo test -p sharex-history-ui snapshot`.
-    #[test]
-    fn writes_pictures_when_asked() {
-        let Some(dir) = std::env::var_os("SHAREX_STATS_SNAPSHOT") else { return };
-        for (name, kind) in [("dark", ThemeKind::Dark), ("light", ThemeKind::Light)] {
-            let image = render(&snapshot(sample(), kind, 1.0)).unwrap();
-            image.save(std::path::Path::new(&dir).join(format!("stats-{name}.png"))).unwrap();
-        }
-    }
 }

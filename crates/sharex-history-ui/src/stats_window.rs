@@ -608,11 +608,14 @@ impl StatsView {
             let _ = this.update(cx, |this, cx| {
                 this.sharing = false;
                 cx.notify();
-                match image {
-                    Some(image) => share(image, cx),
-                    None => log::error!("drawing the Stats page for sharing failed"),
-                }
             });
+            // Shared even when the window was closed meanwhile: the click was accepted.
+            match image {
+                Some(image) => {
+                    let _ = cx.update(|cx| share(image, cx));
+                }
+                None => log::error!("drawing the Stats page for sharing failed"),
+            }
         })
         .detach();
     }
