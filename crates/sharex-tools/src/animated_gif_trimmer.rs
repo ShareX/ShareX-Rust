@@ -515,7 +515,8 @@ struct Compositor {
     /// How many frames are composed: the canvas shows frame `next - 1`, before its disposal.
     next: usize,
     /// Whether frame `next - 1` is disposed before the next one is drawn. Not when composing started at
-    /// `next` on a blank canvas, which already is what the frames before left.
+    /// `next` on a blank canvas, which already is what the frames before left. False until the first frame
+    /// is drawn, so it also tells whether the canvas shows a frame at all, which `compose_to` relies on.
     dispose_previous: bool,
     /// The canvas before frame `next - 1`, kept when that frame restores it (disposal 3).
     restore: Option<RgbaImage>,
@@ -673,12 +674,17 @@ impl GifTrimmerDocument {
     /// `AnimatedGifTrimmerDocument.Open`: read and parse a GIF. It must exist, end in `.gif`, and have at
     /// least two frames and no plain text block.
     pub fn open(file_path: &Path) -> Result<Self> {
-        if !has_gif_extension(file_path) || !file_path.is_file() {
+        if !has_gif_extension(file_path) {
             return Err(GifTrimmerError::InvalidGif.into());
         }
-        let data = fs::read(file_path).with_context(|| file_path.display().to_string())?;
-        // Resolved now, so a later change of working folder cannot change which file is the source.
-        let file_path = std::path::absolute(file_path).unwrap_or_else(|_| file_path.to_path_buf());
+        // Resolved first, so the file checked, the bytes read and the source the export protects are one
+        // file whatever the working folder does later.
+        let file_path =
+            std::path::absolute(file_path).with_context(|| file_path.display().to_string())?;
+        if !file_path.is_file() {
+            return Err(GifTrimmerError::InvalidGif.into());
+        }
+        let data = fs::read(&file_path).with_context(|| file_path.display().to_string())?;
         Self::from_bytes(file_path, data)
     }
 
@@ -915,6 +921,9 @@ impl GifTrimmerDocument {
         let transform = crop != self.bounds() || (width, height) != (crop.width, crop.height);
         if transform {
             reencode = true;
+        }
+        if output.as_os_str().is_empty() {
+            return Err(GifTrimmerError::OutputExtension.into());
         }
         // Resolved once: the overwrite check, the temporary file and the final move all use this path.
         let output = &std::path::absolute(output).with_context(|| output.display().to_string())?;

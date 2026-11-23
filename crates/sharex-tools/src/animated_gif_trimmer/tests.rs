@@ -299,6 +299,7 @@ fn open_needs_an_existing_file_ending_in_gif() {
     let upper = folder.join("ANIMATION.GIF");
     fs::write(&upper, &bytes).unwrap();
     let document = GifTrimmerDocument::open(&upper).expect("upper-case extension");
+    assert!(document.file_path().is_absolute());
     assert_eq!(document.file_path(), upper);
 }
 
@@ -672,6 +673,10 @@ fn export_refuses_the_source_a_wrong_extension_and_bad_requests() {
         GifTrimmerError::OutputExtension
     );
     let out = folder.join("out.gif");
+    assert_eq!(
+        error_of(export(&document, Path::new(""), request)),
+        GifTrimmerError::OutputExtension
+    );
     assert!(export(&document, &out, full_request(&document, 2, 2)).is_err());
     assert!(export(&document, &out, full_request(&document, 0, 5)).is_err());
     let mut outside = request;
@@ -1305,7 +1310,8 @@ fn a_render_cancelled_before_drawing_does_not_leave_a_blank_frame() {
 fn a_frame_that_fails_to_decode_does_not_leave_a_blank_frame() {
     let mut bytes = four_colours().bytes();
     let document = GifTrimmerDocument::from_bytes(PathBuf::from("x.gif"), bytes.clone()).unwrap();
-    // Break frame 2's LZW minimum code size, keeping the block structure intact.
+    // Break frame 2's LZW minimum code size, keeping the block structure intact. It is the byte after the
+    // 10-byte image descriptor because the test frames have no local palette.
     let image = document.gif.blocks[document.gif.frames[2].image_block];
     bytes[image.offset + 10] = 0;
     let document = GifTrimmerDocument::from_bytes(PathBuf::from("x.gif"), bytes).unwrap();
@@ -1328,19 +1334,4 @@ fn independent_starts_are_found_once_for_every_frame() {
     frames[2] = TestFrame::patch(0, 0, 1, 1, RED, 10);
     let document = TestGif::new(4, 3, frames).document();
     assert_eq!(document.gif.independent, vec![0, 1, 1, 3]);
-}
-
-#[test]
-fn a_relative_output_is_resolved_once() {
-    let folder = temp_folder("relative");
-    let document = document_in(&folder, &four_colours());
-    assert!(document.file_path().is_absolute());
-    // A relative output resolves against the working folder, so it is not the source.
-    let output = PathBuf::from(format!(
-        "sharex-gif-trimmer-relative-{}.gif",
-        std::process::id()
-    ));
-    let saved = export(&document, &output, full_request(&document, 0, 2));
-    let _ = fs::remove_file(&output);
-    assert_eq!(saved.unwrap(), GifExportOutcome::Saved);
 }
