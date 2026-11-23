@@ -63,7 +63,10 @@ fn main() {
                     },
                     None => blank(),
                 };
-                if let Err(e) = sharex_editor::open_editor_window(image, path, EditorOptions::default(), EditorConfig::default(), cx) {
+                // Without a file the start screen opens (`ShowStartScreen`), which can download an image by URL.
+                let fetch: sharex_editor::start_screen::FetchUrl = std::sync::Arc::new(|url: &str| sharex_uploaders::http::download_bytes(&sharex_uploaders::Job::default(), url, 100 * 1024 * 1024));
+                let config = EditorConfig { show_start_screen: path.is_none(), fetch_url: Some(fetch), ..Default::default() };
+                if let Err(e) = sharex_editor::open_editor_window(image, path, EditorOptions::default(), config, cx) {
                     log::error!("opening the editor failed: {e:#}");
                     cx.quit();
                 }

@@ -38,6 +38,10 @@ pub struct EditorConfig {
     /// Receives the options when the editor closes, so the host can keep what changed (recent files, background,
     /// tool settings). C# shares the options object with the task settings.
     pub on_options: Option<OptionsCallback>,
+    /// Show the start screen when the editor opens (no image was given, `ShowStartScreen`).
+    pub show_start_screen: bool,
+    /// Downloads a URL for the start screen's "Load image from URL".
+    pub fetch_url: Option<crate::start_screen::FetchUrl>,
 }
 
 /// Called once when an editor opened for a task (`ShowTaskButtons`) finishes: the edited image, or `None` when
@@ -55,7 +59,7 @@ impl std::fmt::Debug for EditorConfig {
 
 impl Default for EditorConfig {
     fn default() -> Self {
-        Self { show_file_menu: true, show_bottom_toolbar: true, has_app_services: false, on_options: None }
+        Self { show_file_menu: true, show_bottom_toolbar: true, has_app_services: false, on_options: None, show_start_screen: false, fetch_url: None }
     }
 }
 
@@ -122,6 +126,8 @@ pub(crate) enum Modal {
     ConfirmExit,
     /// File > New (`NewImageDialogView`).
     NewImage(crate::file_menu::NewImage),
+    /// The start screen (`StartScreenDialogView`).
+    StartScreen(crate::start_screen::StartScreen),
     /// The emoji picker, inserting a new emoji or replacing the emoji of `replace` (`EmojiPickerDialogView`).
     Emoji { picker: Entity<crate::emoji_picker::EmojiPicker>, replace: Option<uuid::Uuid>, _subscription: gpui::Subscription },
 }
@@ -568,6 +574,18 @@ impl EditorView {
         }
         // Keys typed into the color picker's hex field are not hotkeys; Escape still closes the popup.
         if toolbar::is_typing_color(self, window, cx) && e.keystroke.key != "escape" {
+            return;
+        }
+        // The start screen: keys go to its URL box; Enter loads the URL, Escape closes the screen.
+        if matches!(self.modal, Some(Modal::StartScreen(_))) {
+            match e.keystroke.key.as_str() {
+                "enter" => self.start_enter(window, cx),
+                "escape" => {
+                    self.modal = None;
+                    cx.notify();
+                }
+                _ => {}
+            }
             return;
         }
         // The New image dialog: keys go to its fields; Enter creates the image, Escape closes it.
