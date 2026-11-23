@@ -224,11 +224,13 @@ impl Render for DragDropUploadWindow {
                 this.drag_over = false;
                 let files: Vec<_> = paths.paths().to_vec();
                 if !files.is_empty() {
-                    let task = this
-                        .task
-                        .clone()
-                        .unwrap_or_else(|| AppState::get(cx).default_task_settings());
-                    crate::upload_jobs::upload_files(files, task, cx);
+                    let task = this.task.clone();
+                    // After the drop event: the multi-upload confirmation opens its prompt in the active window, which
+                    // GPUI cannot update while it is dispatching that window's event.
+                    cx.defer(move |cx| {
+                        let task = task.unwrap_or_else(|| AppState::get(cx).default_task_settings());
+                        crate::upload_jobs::upload_files(files, task, cx);
+                    });
                 }
                 cx.notify();
             }))

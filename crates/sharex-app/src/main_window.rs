@@ -583,14 +583,18 @@ impl MainWindow {
     }
 }
 
-/// `UploadManager.DragDropUpload` for files and folders dropped on the main window, with the default task settings.
+/// `UploadManager.DragDropUpload` for files and folders dropped on the main window, with the default task settings. It
+/// runs after the drop event: the multi-upload confirmation opens its prompt in the active window, which GPUI cannot
+/// update while it is dispatching that window's event.
 fn upload_dropped(paths: &ExternalPaths, cx: &mut App) {
     let files = paths.paths().to_vec();
     if files.is_empty() {
         return;
     }
-    let task = AppState::get(cx).default_task_settings();
-    crate::upload_jobs::upload_files(files, task, cx);
+    cx.defer(move |cx| {
+        let task = AppState::get(cx).default_task_settings();
+        crate::upload_jobs::upload_files(files, task, cx);
+    });
 }
 
 impl Render for MainWindow {
@@ -627,9 +631,23 @@ impl Render for MainWindow {
             .child(title_bar)
             // `DragDrop.AllowDrop` is on the whole window, title bar included. Drag moves reach this listener whatever
             // the last input was, so the overlay follows them rather than GPUI's hover state.
+            // The paths are taken on every move, so a drop always gets the drag that is over the window now. A drag with no
+            // files (X11 sends one for a link) shows nothing, as `UpdateDropOverlay` does.
             .on_drag_move::<ExternalPaths>(cx.listener(|v, e: &DragMoveEvent<ExternalPaths>, _, cx| {
-                if v.dragged_files.is_none() {
-                    v.dragged_files = Some(e.drag(cx).clone());
+                let paths = e.drag(cx);
+                let files = (!paths.paths().is_empty()).then(|| paths.clone());
+                if v.dragged_files.is_some() != files.is_some() {
+                    // An open flyout would cover the overlay, and its dismiss layer would hide the window from the drag.
+                    if files.is_some() {
+                        v.flyout = None;
+                    }
+                    cx.notify();
+                }
+                v.dragged_files = files;
+            }))
+            // GPUI keeps one drag for the whole app, so another ShareX window can take it before this one redraws.
+            .on_file_drop_exit(cx.listener(|v, _, _, cx| {
+                if v.dragged_files.take().is_some() {
                     cx.notify();
                 }
             }))
@@ -638,14 +656,15 @@ impl Render for MainWindow {
                 upload_dropped(paths, cx);
                 cx.notify();
             }))
-            // GPUI only hands a drop to a hovered element, and nothing is hovered after a key press (a file drag is not
-            // mouse input) or under an open flyout's dismiss layer. Those drops arrive here instead.
+            // GPUI only hands a drop to a hovered element, and nothing is hovered after a key press: a file drag is not
+            // mouse input. Those drops arrive here instead.
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|v, _, window, cx| {
                     if let Some(paths) = v.dragged_files.take() {
                         if cx.stop_active_drag(window) {
                             upload_dropped(&paths, cx);
+                            cx.stop_propagation();
                         }
                         cx.notify();
                     }
