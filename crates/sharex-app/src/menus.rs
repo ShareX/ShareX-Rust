@@ -286,6 +286,8 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     image_resizer.action = Rc::new(job(HotkeyType::ImageResizer));
     let mut classic_ruler = t!(MainMenuBuilder_ClassicRuler, i::RULER);
     classic_ruler.action = Rc::new(job(HotkeyType::ClassicRuler));
+    let mut pin_to_screen = t!(MainMenuBuilder_PinToScreenDialog, i::PIN);
+    pin_to_screen.action = Rc::new(job(HotkeyType::PinToScreen));
     let mut network_monitor = t!(MainMenuBuilder_NetworkMonitor, i::ACTIVITY);
     network_monitor.action = Rc::new(job(HotkeyType::NetworkMonitor));
     vec![
@@ -295,7 +297,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 t!(MainMenuBuilder_ColorPicker, i::PALETTE),
                 ruler,
                 t!(MainMenuBuilder_MouseHighlighter, i::MOUSE_HIGHLIGHTER),
-                t!(MainMenuBuilder_PinToScreenDialog, i::PIN),
+                pin_to_screen,
                 classic_ruler,
                 t!(MainMenuBuilder_ScreenColorPicker, i::SCREEN_COLOR_PICKER),
             ],
