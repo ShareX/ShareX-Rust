@@ -57,6 +57,8 @@ pub struct Frame {
     pub scale: f32,
     pub accent: Rgba8,
     pub overlay: Option<Overlay>,
+    /// The outline of the annotation under the pointer.
+    pub hover: Option<sharex_editor::hover::HoverOutline>,
     /// Selection handles of annotations.
     pub handles: Vec<Point<Pixels>>,
     pub cursor: CursorStyle,
@@ -104,6 +106,10 @@ impl Frame {
             for c in &o.nodes {
                 paint_node(*c, window);
             }
+        }
+
+        if let Some(h) = &self.hover {
+            h.paint(window);
         }
 
         for c in &self.handles {

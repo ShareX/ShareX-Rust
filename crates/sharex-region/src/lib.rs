@@ -742,7 +742,10 @@ impl RegionCapture {
         let ip = sharex_annotate::Point::new(p.0 as f32, p.1 as f32);
         match e.button {
             MouseButton::Left => {
-                if self.editor.press(ip, modifiers(&e.modifiers)) == PressResult::None {
+                // A handle of the selected annotation resizes, rotates or bends it.
+                if let Some(h) = self.annotation_handle_at(window, e.position) {
+                    self.editor.press_handle(h, ip);
+                } else if self.editor.press(ip, modifiers(&e.modifiers)) == PressResult::None {
                     self.apply(Changes::SELECTION, window, cx);
                 }
                 self.invalidate_layers();
@@ -761,6 +764,23 @@ impl RegionCapture {
             MouseButton::Navigate(NavigationDirection::Back) => self.run_annotation_action(self.options.action_x1_click, p, window, cx),
             MouseButton::Navigate(NavigationDirection::Forward) => self.run_annotation_action(self.options.action_x2_click, p, window, cx),
         }
+    }
+
+    /// The selected annotation's handle under a window point.
+    fn annotation_handle_at(&self, window: &Window, position: Point<Pixels>) -> Option<sharex_annotate::Handle> {
+        let slot = self.slot(window)?;
+        let m = self.monitor_rect(slot.monitor);
+        let map = Mapping { origin: (m.x as f64, m.y as f64), scale: window.scale_factor() };
+        sharex_editor::hover::handle_at(&self.editor, position, |p| map.point((p.x as f64, p.y as f64)))
+    }
+
+    /// The annotation with the hover outline: the one under the pointer while an annotation tool is active.
+    fn annotation_hover(&self) -> Option<usize> {
+        if self.region_tool || self.color_pick.is_some() || self.toolbar_drag.is_some() {
+            return None;
+        }
+        let (x, y) = self.cursor?;
+        sharex_editor::hover::hovered_index(&self.editor, sharex_annotate::Point::new(x as f32, y as f32))
     }
 
     /// The resize node under a window point, when the nodes are shown.
@@ -1316,11 +1336,20 @@ impl RegionCapture {
                 Interaction::Moving | Interaction::Resizing(_) => CursorStyle::ClosedHand,
                 _ => CursorStyle::Crosshair,
             }
+        } else if self.editor.is_interacting() && self.editor.drawing_id().is_none() {
+            // Moving, resizing or rotating an annotation.
+            CursorStyle::ClosedHand
+        } else if self.editor.tool == EditorTool::Select {
+            CursorStyle::Arrow
         } else {
             CursorStyle::Crosshair
         };
+        let hover = self.annotation_hover().and_then(|i| {
+            sharex_editor::hover::HoverOutline::of(&self.editor, i, 1.0 / s, |p| map.point((p.x as f64, p.y as f64)))
+        });
 
         Some(Frame {
+            hover,
             tiles,
             layer: slot.layer.clone(),
             monitor_size: size(px(monitor.width as f32 / s), px(monitor.height as f32 / s)),

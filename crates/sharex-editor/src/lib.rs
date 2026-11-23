@@ -17,6 +17,7 @@ pub mod toolbar_customize;
 pub mod toolbar_customize_dialog;
 pub mod canvas_size;
 pub mod emoji;
+pub mod hover;
 pub mod emoji_picker;
 pub mod top_toolbar;
 
