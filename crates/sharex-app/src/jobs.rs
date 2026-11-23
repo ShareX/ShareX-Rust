@@ -38,13 +38,13 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
     };
     log::info!("executing job: {}", job.name());
     match job {
-        HotkeyType::PrintScreen => capture(CaptureKind::Fullscreen, task, cx),
-        HotkeyType::ActiveWindow => capture(CaptureKind::ActiveWindow, task, cx),
-        HotkeyType::ActiveMonitor => capture(CaptureKind::ActiveMonitor, task, cx),
-        HotkeyType::RectangleRegion => capture(CaptureKind::Region, task, cx),
+        HotkeyType::PrintScreen => capture(CaptureKind::Fullscreen, task, false, cx),
+        HotkeyType::ActiveWindow => capture(CaptureKind::ActiveWindow, task, false, cx),
+        HotkeyType::ActiveMonitor => capture(CaptureKind::ActiveMonitor, task, false, cx),
+        HotkeyType::RectangleRegion => capture(CaptureKind::Region, task, false, cx),
         HotkeyType::RectangleTransparent => transparent_region(task, cx),
-        HotkeyType::CustomRegion => capture(CaptureKind::CustomRegion, task, cx),
-        HotkeyType::LastRegion => capture(CaptureKind::LastRegion, task, cx),
+        HotkeyType::CustomRegion => capture(CaptureKind::CustomRegion, task, false, cx),
+        HotkeyType::LastRegion => capture(CaptureKind::LastRegion, task, false, cx),
         HotkeyType::ImageEditor => match file_path {
             Some(ref path) => annotate_image_from_file_with_options(path, Some(task.clone()), task.image_editor_options(), cx),
             None => open_image_editor(cx),
@@ -115,9 +115,10 @@ pub enum CaptureKind {
     LastRegion,
 }
 
-/// `CaptureBase.Capture`: hides the main window when the capture was started from it, waits for the screenshot
-/// delay, captures and runs the after capture tasks.
-pub fn capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
+/// `CaptureBase.Capture`: waits for the screenshot delay, captures and runs the after capture tasks. With `auto_hide`
+/// (`autoHideForm`, a capture started from the main window's Capture menu) the main window is hidden first; hotkeys
+/// and the tray menu leave it as it is.
+pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut App) {
     let capture_settings = task.capture();
     let delay = capture_settings.screenshot_delay.max(0.0);
     {
@@ -127,8 +128,10 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
         }
     }
     let auto_hide_notification = task.general().toast_window_auto_hide;
-    let hide = crate::main_window::hide_for_capture(cx);
     cx.spawn(async move |cx| {
+        // Hidden from the task, not here: a menu item runs inside the main window's click, where the window cannot
+        // be updated, so hiding it here did nothing.
+        let hide = auto_hide && cx.update(crate::main_window::hide_for_capture);
         if delay > 0.0 {
             cx.background_executor().timer(Duration::from_secs_f64(delay)).await;
         }
