@@ -68,6 +68,7 @@ pub struct EditorView {
     toolbar_layout: ToolbarLayout,
     color_picker: Option<toolbar::OpenColorPicker>,
     font_picker: Option<toolbar::OpenFontPicker>,
+    top_toolbar: crate::top_toolbar::TopToolbar,
     pub config: EditorConfig,
     pub file_path: Option<PathBuf>,
     /// Set when the editor runs as an after capture task.
@@ -168,6 +169,7 @@ fn modifiers(m: &gpui::Modifiers) -> Modifiers {
 impl EditorView {
     pub fn new(image: image::RgbaImage, options: EditorOptions, config: EditorConfig, cx: &mut Context<Self>) -> Self {
         let toolbar_layout = ToolbarLayout::editor(&options.toolbar_items).with_emoji_easter_egg();
+        let top_toolbar = crate::top_toolbar::TopToolbar::new(options.top_toolbar_offset_x, options.top_toolbar_offset_y);
         let mut editor = Editor::new(image, options);
         editor.set_text_measure(Box::new(EngineMeasure));
         editor.set_cursor_images(Box::new(crate::cursors::cursor_image));
@@ -189,6 +191,7 @@ impl EditorView {
             popup: None,
             color_picker: None,
             font_picker: None,
+            top_toolbar,
             pointer_down: false,
             hover_point: None,
             panning: None,
@@ -437,6 +440,10 @@ impl EditorView {
     }
 
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.top_toolbar.mouse_move(e.position) {
+            cx.notify();
+            return;
+        }
         if self.panning.is_none() && self.canvas_size_mouse_move(e, cx) {
             return;
         }
@@ -515,6 +522,13 @@ impl EditorView {
     }
 
     fn on_mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.top_toolbar.is_dragging() {
+            if self.top_toolbar.mouse_up() {
+                self.save_top_toolbar_offset();
+            }
+            cx.notify();
+            return;
+        }
         if e.button != MouseButton::Middle && self.canvas_size_mouse_up(cx) {
             return;
         }
@@ -1556,6 +1570,11 @@ impl ToolbarHost for EditorView {
         &mut self.font_picker
     }
 
+    fn toolbar_metrics(&self) -> toolbar::ToolbarMetrics {
+        // Docked to the top edge the toolbar keeps its flat top; anywhere else it is a floating panel.
+        toolbar::ToolbarMetrics { all_corners: self.top_toolbar.floating(), ..Default::default() }
+    }
+
     fn toolbar_layout(&self) -> &ToolbarLayout {
         &self.toolbar_layout
     }
@@ -1715,7 +1734,15 @@ impl Render for EditorView {
 
         let show_toolbars = !self.toolbars_hidden;
         let options = toolbar::options_toolbar(self, cx);
-        let main = toolbar::main_toolbar(self, None, self.config.show_file_menu, window, cx);
+        let handle = crate::top_toolbar::drag_handle(&p, |this: &mut Self, e, _, cx| {
+            if this.top_toolbar.mouse_down(e) {
+                this.save_top_toolbar_offset();
+            }
+            cx.notify();
+        }, cx);
+        let main = toolbar::main_toolbar(self, Some(handle), self.config.show_file_menu, window, cx);
+        let drawn = self.top_toolbar.clamped(window.viewport_size());
+        let measured = self.top_toolbar.bounds.clone();
         let bottom = self.config.show_bottom_toolbar.then(|| self.bottom_toolbar(cx));
 
         div()
@@ -1743,14 +1770,19 @@ impl Render for EditorView {
                 d.child(
                     // One pixel wider than the window: GPUI rounds a centered half-pixel position down where
                     // Avalonia rounds it up.
+                    // Moved by the drag handle's offset; the toolbars' bounds are measured without it to keep them in view.
                     div()
                         .absolute()
-                        .top_0()
-                        .left_0()
-                        .right(px(-1.0))
+                        .top(px(drawn.y))
+                        .left(px(drawn.x))
+                        .right(px(-1.0 - drawn.x))
                         .flex()
                         .flex_col()
                         .items_center()
+                        .on_children_prepainted(move |children, _, _| {
+                            let union = children.iter().copied().reduce(|a, b| a.union(&b));
+                            measured.set(union.map(|b| Bounds::new(gpui::point(b.origin.x - px(drawn.x), b.origin.y - px(drawn.y)), b.size)));
+                        })
                         .child(main)
                         .children(options),
                 )
@@ -1763,7 +1795,12 @@ impl Render for EditorView {
 }
 
 impl EditorView {
-
+    /// Keeps the top toolbar's offset in the options (`SaveTopToolbarOffset`).
+    fn save_top_toolbar_offset(&mut self) {
+        let o = self.top_toolbar.offset;
+        self.editor.options.top_toolbar_offset_x = o.x as f64;
+        self.editor.options.top_toolbar_offset_y = o.y as f64;
+    }
 
     /// Grows the canvas around the selected annotation when it crosses the image edge and auto expand is on, keeping
     /// the view in place when the canvas grows left or up (`ExpandCanvasToFit`).

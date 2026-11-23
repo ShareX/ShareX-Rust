@@ -18,6 +18,7 @@ pub mod toolbar_customize_dialog;
 pub mod canvas_size;
 pub mod emoji;
 pub mod emoji_picker;
+pub mod top_toolbar;
 
 pub use view::{EditorConfig, EditorView, OptionsCallback};
 

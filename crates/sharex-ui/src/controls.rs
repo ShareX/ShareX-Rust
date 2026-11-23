@@ -145,6 +145,11 @@ pub fn disabled_foreground(p: &sharex_theme::Palette) -> Rgba8 {
 
 /// The frame of a standard ShareX button: background, 1px border, radius 4 and the hover/active/disabled states.
 pub fn button_frame(id: impl Into<ElementId>, p: &sharex_theme::Palette, active: bool, disabled: bool) -> gpui::Stateful<gpui::Div> {
+    button_frame_with(id, p, active, disabled, true)
+}
+
+/// [`button_frame`], with the hover state only when `hoverable`.
+pub fn button_frame_with(id: impl Into<ElementId>, p: &sharex_theme::Palette, active: bool, disabled: bool, hoverable: bool) -> gpui::Stateful<gpui::Div> {
     let hover = hsla(p.control_background_hover);
     let base = div()
         .id(id)
@@ -154,7 +159,7 @@ pub fn button_frame(id: impl Into<ElementId>, p: &sharex_theme::Palette, active:
         .border_color(hsla(p.border));
     let base = if active { base.bg(accent_gradient(p)) } else { base.bg(hsla(p.control_background)) };
     base.when(disabled, |d| d.opacity(0.35))
-        .when(!active && !disabled, move |d| d.hover(move |s| s.bg(hover)))
+        .when(!active && !disabled && hoverable, move |d| d.hover(move |s| s.bg(hover)))
 }
 
 /// A dropdown button: content on the left and a 10px chevron on the right (the picker dropdowns).
@@ -225,8 +230,10 @@ impl DropdownButton {
 impl RenderOnce for DropdownButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = Theme::get(cx).palette.clone();
-        let chevron = crate::icon(sharex_icons::app::CHEVRON_DOWN, 10.0, p.text_secondary);
-        let mut el = button_frame(self.id, &p, false, false)
+        // The chevron turns up while the popup is open (`IconPresenter.dropdown-chevron.open`).
+        let chevron = crate::icon(if self.open { sharex_icons::app::CHEVRON_UP } else { sharex_icons::app::CHEVRON_DOWN }, 10.0, p.text_secondary);
+        // An open popup takes the pointer, so the button shows neither its hover state nor its tooltip.
+        let mut el = button_frame_with(self.id, &p, false, false, !self.open)
             .h(px(self.height))
             .min_w(px(self.min_width))
             .px(px(if self.compact { 4.0 } else { 10.0 }))
@@ -235,7 +242,7 @@ impl RenderOnce for DropdownButton {
             .items_center()
             .map(|d| if self.stretch { d.child(div().flex_1().flex().child(self.content)) } else { d.child(self.content).child(div().flex_1()) })
             .child(div().ml(px(self.chevron_margin.0)).mr(px(self.chevron_margin.1)).child(chevron));
-        if let Some(text) = self.tooltip {
+        if let Some(text) = self.tooltip.filter(|_| !self.open) {
             el = el.tooltip(move |window, cx| Tooltip::view(text.clone(), window, cx));
         }
         if let Some(f) = self.on_click {
