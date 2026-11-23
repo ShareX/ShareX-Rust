@@ -59,13 +59,7 @@ pub struct Menu {
 struct SubmenuState {
     open: Option<usize>,
     inside: bool,
-    /// Counts hover changes, so a delayed switch only happens when nothing else was hovered since.
-    generation: u64,
 }
-
-/// How long another row must stay hovered before an open submenu gives way to it (Avalonia's `MenuShowDelay`), so
-/// the pointer can cross other rows on its way to the submenu.
-const SUBMENU_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
 
 impl Menu {
     pub fn new(id: impl Into<ElementId>, entries: Vec<MenuEntry>, style: MenuStyle) -> Self {
@@ -105,6 +99,8 @@ impl RenderOnce for Menu {
         let gesture_fg = if p.is_dark() { Rgba8::argb(0x99FFFFFF) } else { Rgba8::argb(0x99000000) };
         let mut panel = div()
             .id(self.id)
+            // The menu takes the pointer: what is under it (the editor canvas) is not hovered and gets no presses.
+            .occlude()
             .font_family(theme.font_family)
             .text_size(px(14.0))
             .line_height(px(18.0))
@@ -139,36 +135,15 @@ impl RenderOnce for Menu {
         let set_open = |sub: &gpui::Entity<SubmenuState>, i: Option<usize>| {
             let sub = sub.clone();
             move |hovered: &bool, _: &mut Window, cx: &mut App| {
-                if !*hovered {
-                    return;
-                }
-                // With no submenu open, a submenu row opens at once; with one open, another row takes over after the delay
-                // unless the pointer reached the open submenu first.
-                let generation = sub.update(cx, |s, cx| {
-                    s.generation += 1;
-                    if s.open == i {
-                        return None;
-                    }
-                    if s.open.is_none() {
-                        s.open = i;
-                        s.inside = false;
-                        cx.notify();
-                        return None;
-                    }
-                    Some(s.generation)
-                });
-                let Some(generation) = generation else { return };
-                let sub = sub.clone();
-                cx.spawn(async move |cx| {
-                    cx.background_executor().timer(SUBMENU_DELAY).await;
-                    let _ = sub.update(cx, |s, cx| {
-                        if s.generation == generation && !s.inside {
+                if *hovered {
+                    sub.update(cx, |s, cx| {
+                        if s.open != i {
                             s.open = i;
+                            s.inside = false;
                             cx.notify();
                         }
                     });
-                })
-                .detach();
+                }
             }
         };
 
@@ -254,19 +229,12 @@ impl RenderOnce for Menu {
                             d.child(
                                 div()
                                     .id("submenu")
+                                    .occlude()
                                     .absolute()
                                     .top(px(-4.0))
                                     .left_full()
                                     .pl(px(4.0))
-                                    .on_hover(move |h, _, cx| {
-                                        inside.update(cx, |s, _| {
-                                            s.inside = *h;
-                                            // Reaching the submenu cancels a pending switch.
-                                            if *h {
-                                                s.generation += 1;
-                                            }
-                                        })
-                                    })
+                                    .on_hover(move |h, _, cx| inside.update(cx, |s, _| s.inside = *h))
                                     .child(nested),
                             )
                         })
