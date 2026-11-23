@@ -4,7 +4,7 @@ use crate::inspect_window::{Handle, ListedWindow, Rect, WindowDetails};
 use image::RgbaImage;
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
-use windows_sys::Win32::Globalization::{CompareStringEx, CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, NORM_IGNORECASE};
+use windows_sys::Win32::Globalization::{CompareStringEx, CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, NORM_IGNORECASE, NORM_LINGUISTIC_CASING};
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
@@ -158,7 +158,8 @@ fn compare_text(a: &str, b: &str) -> std::cmp::Ordering {
     let result = unsafe {
         CompareStringEx(
             std::ptr::null(),
-            NORM_IGNORECASE,
+            // The flags .NET passes for `CompareOptions.IgnoreCase` (`CompareInfo.Nls.cs`).
+            NORM_IGNORECASE | NORM_LINGUISTIC_CASING,
             a16.as_ptr(),
             a16.len() as i32,
             b16.as_ptr(),
