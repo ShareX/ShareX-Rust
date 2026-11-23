@@ -10,7 +10,7 @@ mod menu;
 mod widgets;
 
 pub use history_window::{open_history_window, open_image_history_window, HistoryView, WindowSettings};
-pub use stats_window::{open_stats_window, StatsView};
+pub use stats_window::{open_stats_window, ShareImage, StatsView};
 
 use gpui::App;
 use std::path::{Path, PathBuf};
