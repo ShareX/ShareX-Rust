@@ -9,7 +9,7 @@ pub mod effects;
 pub mod shapes;
 pub mod text;
 
-use effects::{crop, gaussian_blur, highlight, pixelate, pixmap_from_rgba, radius_to_sigma};
+use effects::{blur_reach, crop, gaussian_blur, highlight, pixelate, pixmap_from_rgba, radius_to_sigma};
 use image::RgbaImage;
 use sharex_annotate::{Annotation, Document, IntRect, Kind, Point, Rect, Rgba8, TextMeasure};
 use shapes::{outline, region_path, step_path, Figure};
@@ -100,8 +100,13 @@ impl Renderer {
         pixmap
     }
 
+    /// The whole image blurred (the spotlight's surroundings). Only the latest strength is kept: each copy is as large as
+    /// the image.
     fn blurred(&mut self, source: &Arc<Pixmap>, sigma: f32) -> Arc<Pixmap> {
         let key = (sigma * 100.0) as u32;
+        if !self.blurred.contains_key(&key) {
+            self.blurred.clear();
+        }
         self.blurred.entry(key).or_insert_with(|| Arc::new(gaussian_blur(source, sigma))).clone()
     }
 
@@ -191,9 +196,16 @@ impl Renderer {
 
         match &a.kind {
             Kind::Blur { amount, ellipse } => {
-                let blurred = self.blurred(source, amount.max(0.0));
-                if let Some(path) = region_path(rect, *ellipse) {
-                    fill_pattern(target, &path, &blurred, view.transform, transform);
+                // Only the area under the annotation is blurred, with the pixels the blur reaches into around it, so the
+                // result inside matches blurring the whole image (edges clamped, as `SKShaderTileMode.Clamp`).
+                let sigma = amount.max(0.0);
+                let reach = blur_reach(sigma) as f32;
+                let area = rotated_bounds(rect, a.rotation).inflate(reach, reach).round_out();
+                if let Some(region) = self.region(a, source, area, |p| gaussian_blur(p, sigma)) {
+                    if let Some(path) = region_path(rect, *ellipse) {
+                        let offset = view.transform.pre_translate(region.1.x as f32, region.1.y as f32);
+                        fill_pattern(target, &path, &region.0, offset, transform);
+                    }
                 }
             }
             Kind::Pixelate { amount, ellipse } => {
@@ -616,4 +628,17 @@ mod pattern_tests {
         let opaque: Vec<(u32, u32)> = (0..400).filter(|i| pm.pixels()[*i as usize].alpha() > 200).map(|i| (i % 20, i / 20)).collect();
         assert_eq!(opaque, vec![(30 + 3 - 26, 40 + 5 - 33)]);
     }
+}
+
+/// The axis-aligned bounds of `rect` turned `degrees` around its center.
+fn rotated_bounds(rect: sharex_annotate::Rect, degrees: f32) -> sharex_annotate::Rect {
+    if degrees == 0.0 {
+        return rect;
+    }
+    let c = rect.center();
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let (hw, hh) = (rect.width() / 2.0, rect.height() / 2.0);
+    let ex = (hw * cos).abs() + (hh * sin).abs();
+    let ey = (hw * sin).abs() + (hh * cos).abs();
+    sharex_annotate::Rect::new(c.x - ex, c.y - ey, c.x + ex, c.y + ey)
 }

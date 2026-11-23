@@ -28,6 +28,14 @@ pub fn gaussian_blur(src: &Pixmap, sigma: f32) -> Pixmap {
     out
 }
 
+/// How far, in pixels, [`gaussian_blur`] reaches: the sum of its box radii.
+pub fn blur_reach(sigma: f32) -> u32 {
+    if sigma <= 0.0 {
+        return 0;
+    }
+    box_sizes(sigma, 3).iter().map(|b| ((b - 1) / 2) as u32).sum()
+}
+
 /// Box sizes whose three passes approximate a Gaussian of `sigma` (Kovesi).
 fn box_sizes(sigma: f32, n: usize) -> Vec<usize> {
     let w_ideal = ((12.0 * sigma * sigma / n as f32) + 1.0).sqrt();
@@ -243,5 +251,32 @@ mod tests {
         let out = highlight(&p, Rgba8::rgb(0xFFFF00));
         let c = out.pixel(0, 0).unwrap();
         assert_eq!((c.red(), c.green(), c.blue()), (200, 200, 0));
+    }
+}
+
+#[cfg(test)]
+mod reach_tests {
+    use super::*;
+
+    #[test]
+    fn region_blur_matches_whole_image_blur() {
+        // A noisy image; blurring a padded crop gives the same pixels inside as blurring everything.
+        let (w, h) = (120u32, 90u32);
+        let rgba: Vec<u8> = (0..w * h).flat_map(|i| { let v = ((i * 7919) % 251) as u8; [v, v / 2, 255 - v, 255] }).collect();
+        let src = pixmap_from_rgba(w, h, &rgba).unwrap();
+        let sigma = 4.0;
+        let full = gaussian_blur(&src, sigma);
+        let inner = IntRect { x: 40, y: 30, width: 20, height: 15 };
+        let reach = blur_reach(sigma) as i32;
+        let padded = IntRect { x: inner.x - reach, y: inner.y - reach, width: inner.width + 2 * reach as u32, height: inner.height + 2 * reach as u32 };
+        let (crop_px, at) = crop(&src, padded).unwrap();
+        let part = gaussian_blur(&crop_px, sigma);
+        for y in inner.y..inner.bottom() {
+            for x in inner.x..inner.right() {
+                let a = full.pixel(x as u32, y as u32).unwrap();
+                let b = part.pixel((x - at.x) as u32, (y - at.y) as u32).unwrap();
+                assert_eq!(a, b, "pixel {x},{y}");
+            }
+        }
     }
 }

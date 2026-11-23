@@ -1183,9 +1183,15 @@ impl EditorView {
         let annotations = editor.document.annotations.iter().filter_map(|a| if Some(a.id) == editing { blank_balloon.as_ref() } else { Some(a) });
         self.renderer.draw(&mut pixmap, &editor.document, annotations, view, &|a| editor.step_radius(a));
 
+        // Only the part with something drawn is converted and uploaded: the layer covers the visible image, but the
+        // annotations usually cover a small part of it.
+        let Some(r) = surface::content_rect(&pixmap) else { return };
         self.layer = Some(Layer {
-            image: surface::pixmap_image(&pixmap),
-            bounds: Bounds::new(point(px(dx0 / scale), px(dy0 / scale)), size(px(w as f32 / scale), px(h as f32 / scale))),
+            image: surface::pixmap_region_image(&pixmap, r),
+            bounds: Bounds::new(
+                point(px((dx0 + r.x as f32) / scale), px((dy0 + r.y as f32) / scale)),
+                size(px(r.width as f32 / scale), px(r.height as f32 / scale)),
+            ),
         });
     }
 
