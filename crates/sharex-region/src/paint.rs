@@ -57,6 +57,8 @@ pub struct Frame {
     pub scale: f32,
     pub accent: Rgba8,
     pub overlay: Option<Overlay>,
+    /// The Clone or Cut out rectangle being dragged, with its tool.
+    pub tool_region: Option<(sharex_annotate::EditorTool, Bounds<Pixels>)>,
     /// The outline of the annotation under the pointer.
     pub hover: Option<sharex_editor::hover::HoverOutline>,
     /// Selection handles of annotations.
@@ -108,6 +110,9 @@ impl Frame {
             }
         }
 
+        if let Some((tool, b)) = self.tool_region {
+            sharex_editor::hover::paint_tool_region(tool, b, (1.0 / self.scale).max(1.0), window);
+        }
         if let Some(h) = &self.hover {
             h.paint(window);
         }

@@ -1347,15 +1347,9 @@ impl CanvasFrame {
             crate::canvas_size::paint(c, (iw, ih), |p| pl.to_window(p), pl.zoom, window);
         }
 
-        // Clone overlay: #280078D7 with a 1px DodgerBlue dashed outline; Cut out overlay: #96000000 with a 1px
-        // white dashed outline (`EditorInputController`).
         if let Some((tool, r)) = self.region {
-            let (bg, border) = match tool {
-                EditorTool::Clone => (Rgba8::argb(0x280078D7), Rgba8::rgb(0x1E90FF)),
-                _ => (Rgba8::argb(0x96000000), Rgba8::WHITE),
-            };
             let bounds = Bounds::from_corners(pl.to_window(r.top_left()), pl.to_window(r.bottom_right()));
-            window.paint_quad(gpui::quad(bounds, Corners::default(), hsla(bg), Edges::all(px(pl.zoom.max(1.0))), hsla(border), BorderStyle::Dashed));
+            crate::hover::paint_tool_region(tool, bounds, pl.zoom.max(1.0), window);
         }
 
         if let Some(h) = &self.hover {

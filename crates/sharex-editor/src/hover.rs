@@ -1,7 +1,7 @@
-//! The hover outline and the handle hit test, shared by the Image Editor and Region Capture so shapes behave the
-//! same in both (`UpdateHoverState`, `UpdateHoverOutline`).
+//! The hover outline, the handle hit test and the Clone / Cut out drag rectangle, shared by the Image Editor and
+//! Region Capture so shapes behave the same in both (`UpdateHoverState`, `UpdateHoverOutline`).
 
-use gpui::{point, px, Bounds, Pixels, Point, Window};
+use gpui::{point, px, BorderStyle, Bounds, Corners, Edges, Pixels, Point, Window};
 use sharex_annotate::{Editor, EditorTool, Handle, Kind, Rgba8};
 use sharex_ui::hsla;
 
@@ -26,6 +26,17 @@ pub fn hovered_index(editor: &Editor, p: sharex_annotate::Point) -> Option<usize
     }
     let id = editor.hit_test(p, (tool != EditorTool::Select).then_some(tool))?;
     editor.document.annotations.iter().position(|a| a.id == id)
+}
+
+/// The rectangle being dragged for the Clone or Cut out tool, in window pixels: Clone is #280078D7 with a dashed
+/// DodgerBlue border, Cut out #96000000 with a dashed white border (`EditorInputController`). `border` is the border
+/// width in window pixels.
+pub fn paint_tool_region(tool: EditorTool, bounds: Bounds<Pixels>, border: f32, window: &mut Window) {
+    let (bg, edge) = match tool {
+        EditorTool::Clone => (Rgba8::argb(0x280078D7), Rgba8::rgb(0x1E90FF)),
+        _ => (Rgba8::argb(0x96000000), Rgba8::WHITE),
+    };
+    window.paint_quad(gpui::quad(bounds, Corners::default(), hsla(bg), Edges::all(px(border)), hsla(edge), BorderStyle::Dashed));
 }
 
 /// The hover outline's shape, in window pixels.

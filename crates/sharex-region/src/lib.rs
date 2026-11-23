@@ -1348,8 +1348,13 @@ impl RegionCapture {
             sharex_editor::hover::HoverOutline::of(&self.editor, i, 1.0 / s, |p| map.point((p.x as f64, p.y as f64)))
         });
 
+        let tool_region = self.editor.region_rect().map(|(tool, r)| {
+            (tool, Bounds::from_corners(map.point((r.left as f64, r.top as f64)), map.point((r.right as f64, r.bottom as f64))))
+        });
+
         Some(Frame {
             hover,
+            tool_region,
             tiles,
             layer: slot.layer.clone(),
             monitor_size: size(px(monitor.width as f32 / s), px(monitor.height as f32 / s)),
