@@ -2083,6 +2083,10 @@ impl RegionCapture {
                     }
                 };
                 this.apply(changes, window, cx);
+                // Inserting switches the editor to the Select tool; leave the region tool for it.
+                if replace.is_none() {
+                    this.activate_annotation_tool(window, cx);
+                }
             }
             window.focus(&this.focus, cx);
             cx.notify();
@@ -2105,6 +2109,8 @@ impl RegionCapture {
         );
         let changes = self.editor.insert_image(image, top_left, EditorTool::Image, Some(path));
         self.apply(changes, window, cx);
+        // The editor switched to the Select tool; leave the region tool for it.
+        self.activate_annotation_tool(window, cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }
