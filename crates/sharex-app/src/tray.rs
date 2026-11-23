@@ -146,8 +146,7 @@ fn set_icon(rgba: Option<(Vec<u8>, u32, u32)>, cx: &mut App) {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let icon = linux::ksni_icon(&rgba, w, h);
-        let _ = cx.global::<Tray>().handle.update(move |t: &mut linux::ShareXTray| t.icon = Some(icon));
+        linux::set_icon(&cx.global::<Tray>().handle, linux::ksni_icon(&rgba, w, h), cx);
     }
 }
 
@@ -294,7 +293,7 @@ mod linux {
 
     pub struct ShareXTray {
         title: String,
-        pub(super) icon: Option<ksni::Icon>,
+        icon: Option<ksni::Icon>,
         menu: Vec<Node>,
         events: mpsc::Sender<TrayMessage>,
     }
@@ -409,6 +408,19 @@ mod linux {
     pub fn ksni_icon(rgba: &[u8], w: u32, h: u32) -> ksni::Icon {
         let data = rgba.chunks(4).flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
         ksni::Icon { width: w as i32, height: h as i32, data }
+    }
+
+    /// Sets the tray icon off the main thread, which `update` blocks until the tray service has sent it over
+    /// D-Bus. Every update applies the newest icon, so the last one wins whatever order they run in.
+    pub fn set_icon(handle: &ksni::blocking::Handle<ShareXTray>, icon: ksni::Icon, cx: &App) {
+        static LATEST: std::sync::Mutex<Option<ksni::Icon>> = std::sync::Mutex::new(None);
+        *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = Some(icon);
+        let handle = handle.clone();
+        cx.background_executor()
+            .spawn(async move {
+                handle.update(|t: &mut ShareXTray| t.icon = LATEST.lock().unwrap_or_else(|e| e.into_inner()).clone());
+            })
+            .detach();
     }
 
     pub fn init(title: String, cx: &mut App) {
