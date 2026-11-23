@@ -216,6 +216,13 @@ impl EditorView {
                     ),
             );
         }
+        // New from screenshot, when the host can capture (`CanCaptureRegion`, `CanCaptureFullscreen`).
+        if self.config.services.capture_region.is_some() {
+            left = left.child(action("start-region", sharex_icons::app::REGION, s::EditorView_NewFromScreenshotRegionEllipsis).on_click(cx.listener(|this, _, window, cx| this.new_from_screenshot(true, window, cx))));
+        }
+        if self.config.services.capture_fullscreen.is_some() {
+            left = left.child(action("start-fullscreen", sharex_icons::app::FULLSCREEN, s::EditorView_NewFromScreenshotFullScreen).on_click(cx.listener(|this, _, window, cx| this.new_from_screenshot(false, window, cx))));
+        }
         left = left.child(action("start-exit", sharex_icons::app::EXIT, s::StartScreenDialogView_Exit).on_click(cx.listener(|this, _, window, cx| {
             this.modal = None;
             this.request_close(window, cx);

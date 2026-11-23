@@ -34,8 +34,8 @@ const ZOOM_LEVELS: [f32; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
 pub struct EditorConfig {
     pub show_file_menu: bool,
     pub show_bottom_toolbar: bool,
-    /// Whether pin, print and upload are available (they need the main application).
-    pub has_app_services: bool,
+    /// What the main application does for the editor (`ImageEditorCallbacks`); the standalone editor has none.
+    pub services: HostServices,
     /// Receives the options when the editor closes, so the host can keep what changed (recent files, background,
     /// tool settings). C# shares the options object with the task settings.
     pub on_options: Option<OptionsCallback>,
@@ -43,6 +43,35 @@ pub struct EditorConfig {
     pub show_start_screen: bool,
     /// Downloads a URL for the start screen's "Load image from URL".
     pub fetch_url: Option<crate::start_screen::FetchUrl>,
+}
+
+/// Hands the edited image to the host (pin, print, upload).
+pub type ImageAction = std::rc::Rc<dyn Fn(image::RgbaImage, &mut App)>;
+
+/// Asks the host for a screenshot; it calls back with the image, or `None` when the capture was cancelled.
+pub type CaptureRequest = std::rc::Rc<dyn Fn(Box<dyn FnOnce(Option<image::RgbaImage>, &mut App)>, &mut App)>;
+
+/// The services of `ImageEditorCallbacks`: each is offered (its button or menu item enabled or shown) only when the
+/// host gives it.
+#[derive(Clone, Default)]
+pub struct HostServices {
+    pub pin: Option<ImageAction>,
+    pub print: Option<ImageAction>,
+    pub upload: Option<ImageAction>,
+    pub capture_region: Option<CaptureRequest>,
+    pub capture_fullscreen: Option<CaptureRequest>,
+}
+
+impl std::fmt::Debug for HostServices {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostServices")
+            .field("pin", &self.pin.is_some())
+            .field("print", &self.print.is_some())
+            .field("upload", &self.upload.is_some())
+            .field("capture_region", &self.capture_region.is_some())
+            .field("capture_fullscreen", &self.capture_fullscreen.is_some())
+            .finish()
+    }
 }
 
 /// Called once when an editor opened for a task (`ShowTaskButtons`) finishes: the edited image, or `None` when
@@ -54,13 +83,13 @@ pub type OptionsCallback = std::rc::Rc<dyn Fn(&EditorOptions, &mut App)>;
 
 impl std::fmt::Debug for EditorConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EditorConfig").field("show_file_menu", &self.show_file_menu).field("show_bottom_toolbar", &self.show_bottom_toolbar).field("has_app_services", &self.has_app_services).finish()
+        f.debug_struct("EditorConfig").field("show_file_menu", &self.show_file_menu).field("show_bottom_toolbar", &self.show_bottom_toolbar).field("services", &self.services).finish()
     }
 }
 
 impl Default for EditorConfig {
     fn default() -> Self {
-        Self { show_file_menu: true, show_bottom_toolbar: true, has_app_services: false, on_options: None, show_start_screen: false, fetch_url: None }
+        Self { show_file_menu: true, show_bottom_toolbar: true, services: HostServices::default(), on_options: None, show_start_screen: false, fetch_url: None }
     }
 }
 
@@ -70,6 +99,8 @@ pub struct EditorView {
     color_picker: Option<toolbar::OpenColorPicker>,
     font_picker: Option<toolbar::OpenFontPicker>,
     top_toolbar: crate::top_toolbar::TopToolbar,
+    /// A new-from-screenshot capture is running (`_isCapturingScreenshot`).
+    pub(crate) capturing: bool,
     pub config: EditorConfig,
     pub file_path: Option<PathBuf>,
     /// Set when the editor runs as an after capture task.
@@ -193,6 +224,7 @@ impl EditorView {
             color_picker: None,
             font_picker: None,
             top_toolbar,
+            capturing: false,
             pointer_down: false,
             hover_point: None,
             panning: None,
@@ -672,6 +704,18 @@ impl EditorView {
             }
             (true, false, "o") => {
                 self.open(window, cx);
+                Changes::NONE
+            }
+            (true, false, "p") => {
+                self.hand_to_host(|s| s.pin.clone(), cx);
+                Changes::NONE
+            }
+            (true, true, "p") => {
+                self.hand_to_host(|s| s.print.clone(), cx);
+                Changes::NONE
+            }
+            (true, false, "u") => {
+                self.hand_to_host(|s| s.upload.clone(), cx);
                 Changes::NONE
             }
             (true, false, "h") => {
@@ -1423,7 +1467,6 @@ impl EditorView {
     fn bottom_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         let zoom_text = format!("{} %", (self.zoom * 100.0).round() as i32);
-        let services = self.config.has_app_services;
         let zoom_open = self.popup == Some(Popup::Zoom);
         let mut zoom = div().relative().child(
             DropdownButton::new(
@@ -1542,9 +1585,10 @@ impl EditorView {
             .child(IconButton::new("copy", sharex_icons::app::CLIPBOARD).tooltip(tr(s::EditorView_CopyimagetoclipboardCtrlC)).on_click(cx.listener(|v, _, _, cx| v.copy_to_clipboard(cx))))
             .child(IconButton::new("save", sharex_icons::app::SAVE).tooltip(tr(s::EditorView_SaveimageCtrlS)).on_click(cx.listener(|v, _, window, cx| v.save(false, window, cx))))
             .child(IconButton::new("save-as", sharex_icons::app::SAVE_AS).tooltip(tr(s::EditorView_SaveimageasEllipsisCtrlShiftS)).on_click(cx.listener(|v, _, window, cx| v.save(true, window, cx))))
-            .child(IconButton::new("pin", sharex_icons::app::PIN).disabled(!services).tooltip(tr(s::EditorView_PinimagetoscreenCtrlP)))
-            .child(IconButton::new("print", sharex_icons::app::PRINTER).disabled(!services).tooltip(tr(s::EditorView_PrintimageEllipsisCtrlShiftP)))
-            .child(IconButton::new("upload", sharex_icons::app::CLOUD_UPLOAD).disabled(!services).tooltip(tr(s::EditorView_UploadimageCtrlU)))
+            // Pin, print and upload are the host's (disabled in the standalone editor, as in ShareX).
+            .child(IconButton::new("pin", sharex_icons::app::PIN).disabled(self.config.services.pin.is_none()).tooltip(tr(s::EditorView_PinimagetoscreenCtrlP)).on_click(cx.listener(|v, _, _, cx| v.hand_to_host(|s| s.pin.clone(), cx))))
+            .child(IconButton::new("print", sharex_icons::app::PRINTER).disabled(self.config.services.print.is_none()).tooltip(tr(s::EditorView_PrintimageEllipsisCtrlShiftP)).on_click(cx.listener(|v, _, _, cx| v.hand_to_host(|s| s.print.clone(), cx))))
+            .child(IconButton::new("upload", sharex_icons::app::CLOUD_UPLOAD).disabled(self.config.services.upload.is_none()).tooltip(tr(s::EditorView_UploadimageCtrlU)).on_click(cx.listener(|v, _, _, cx| v.hand_to_host(|s| s.upload.clone(), cx))))
     }
 }
 
@@ -1685,6 +1729,19 @@ impl ToolbarHost for EditorView {
             .collect();
         if !recent.is_empty() {
             entries.push(MenuEntry::Submenu { icon: Some(sharex_icons::app::HISTORY), label: tr(s::AnnotationToolbar_Openrecent).into(), entries: recent });
+        }
+        // New from screenshot, when the host can capture (`CanCaptureRegion`, `CanCaptureFullscreen`).
+        if self.config.services.capture_region.is_some() {
+            let v = view.clone();
+            entries.push(MenuEntry::item(Some(sharex_icons::app::REGION), tr(s::EditorView_NewFromScreenshotRegionEllipsis), None, move |w, cx| {
+                v.update(cx, |v, cx| v.new_from_screenshot(true, w, cx))
+            }));
+        }
+        if self.config.services.capture_fullscreen.is_some() {
+            let v = view.clone();
+            entries.push(MenuEntry::item(Some(sharex_icons::app::FULLSCREEN), tr(s::EditorView_NewFromScreenshotFullScreen), None, move |w, cx| {
+                v.update(cx, |v, cx| v.new_from_screenshot(false, w, cx))
+            }));
         }
         entries.extend([
             MenuEntry::Separator,

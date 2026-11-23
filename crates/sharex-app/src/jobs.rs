@@ -282,7 +282,14 @@ pub fn open_image_editor(cx: &mut App) {
     let options = AppState::get(cx).config.default_task_settings.image_editor_options();
     let fetch: sharex_editor::start_screen::FetchUrl =
         std::sync::Arc::new(|url: &str| sharex_uploaders::http::download_bytes(&sharex_uploaders::Job::default(), url, 100 * 1024 * 1024));
-    let config = sharex_editor::EditorConfig { on_options: Some(editor_options_saver(None)), show_start_screen: true, fetch_url: Some(fetch), ..Default::default() };
+    let task = AppState::get(cx).config.default_task_settings.clone();
+    let config = sharex_editor::EditorConfig {
+        on_options: Some(editor_options_saver(None)),
+        show_start_screen: true,
+        fetch_url: Some(fetch),
+        services: editor_services(&task),
+        ..Default::default()
+    };
     if let Err(e) = sharex_editor::open_editor_window(sharex_editor::blank_image(), None, options, config, cx) {
         log::error!("{e:#}");
     }
@@ -297,7 +304,8 @@ pub fn annotate_image_from_file(path: &std::path::Path, cx: &mut App) {
 fn annotate_image_from_file_with_options(path: &std::path::Path, task: Option<TaskSettings>, options: sharex_annotate::EditorOptions, cx: &mut App) {
     match sharex_imaging::load_image(path) {
         Ok(image) => {
-            let config = sharex_editor::EditorConfig { on_options: Some(editor_options_saver(task)), ..Default::default() };
+            let services = editor_services(task.as_ref().unwrap_or(&AppState::get(cx).config.default_task_settings));
+            let config = sharex_editor::EditorConfig { on_options: Some(editor_options_saver(task)), services, ..Default::default() };
             if let Err(e) = sharex_editor::open_editor_window(image, Some(path.to_path_buf()), options, config, cx) {
                 log::error!("{e:#}");
             }
@@ -394,4 +402,59 @@ pub fn editor_options_saver(task: Option<TaskSettings>) -> sharex_editor::Option
         }
         state.config.default_task_settings.set_image_editor_options(o);
     })
+}
+
+/// The services the app gives the image editor (`AnnotateImageModern`'s `ImageEditorCallbacks`): upload through the
+/// task, and new from screenshot (`RegionCaptureTasks.GetRegionImageAsync`, `CaptureFullscreen`). Pin to screen and
+/// print are left out until the app has them, so their buttons stay disabled.
+pub fn editor_services(task: &TaskSettings) -> sharex_editor::HostServices {
+    let upload_task = task.clone();
+    let region_task = task.clone();
+    let fullscreen_task = task.clone();
+    sharex_editor::HostServices {
+        upload: Some(std::rc::Rc::new(move |image, cx| crate::upload_jobs::process_image_upload(image, upload_task.clone(), cx))),
+        capture_region: Some(std::rc::Rc::new(move |done, cx| capture_region_image(&region_task, done, cx))),
+        capture_fullscreen: Some(std::rc::Rc::new(move |done, cx| {
+            let image = sharex_capture::capture_all().map_err(|e| log::error!("capture failed: {e:#}")).ok().map(|mut s| {
+                if fullscreen_task.capture().show_cursor {
+                    draw_cursor(&mut s);
+                }
+                s.image
+            });
+            done(image, cx);
+        })),
+        ..Default::default()
+    }
+}
+
+/// A region screenshot for the editor (`GetRegionImageAsync`): Region Capture with the task's options, handing back the
+/// captured image, or `None` when it was cancelled.
+fn capture_region_image(task: &TaskSettings, done: Box<dyn FnOnce(Option<image::RgbaImage>, &mut App)>, cx: &mut App) {
+    let screenshot = match sharex_capture::capture_all() {
+        Ok(s) => s,
+        Err(e) => {
+            log::error!("capture failed: {e:#}");
+            return done(None, cx);
+        }
+    };
+    let mut options = region_options(&task.capture().region_capture_options);
+    options.enable_annotations = !task.advanced().region_capture_disable_annotation;
+    if task.capture().show_cursor {
+        options.cursor = sharex_capture::cursor_image(Some(&screenshot));
+    }
+    let task = task.clone();
+    let done = std::cell::RefCell::new(Some(done));
+    let result = sharex_region::start(screenshot, options, task.image_editor_options(), cx, move |result, options, cx| {
+        save_region_options(&task, options, cx);
+        let image = match result {
+            sharex_region::RegionResult::Captured { image, .. } => Some(image),
+            _ => None,
+        };
+        if let Some(done) = done.borrow_mut().take() {
+            done(image, cx);
+        }
+    });
+    if let Err(e) = result {
+        log::error!("region capture failed: {e:#}");
+    }
 }

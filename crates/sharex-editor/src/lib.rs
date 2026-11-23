@@ -20,7 +20,7 @@ pub mod emoji;
 pub mod emoji_picker;
 pub mod top_toolbar;
 
-pub use view::{EditorConfig, EditorView, OptionsCallback};
+pub use view::{CaptureRequest, EditorConfig, EditorView, HostServices, ImageAction, OptionsCallback};
 
 use gpui::{px, size, App, AppContext, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowOptions};
 use sharex_annotate::EditorOptions;
