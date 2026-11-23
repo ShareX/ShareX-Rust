@@ -14,6 +14,13 @@ use std::time::Duration;
 /// closes windows asynchronously outside Windows).
 const NOTIFICATION_GONE: Duration = Duration::from_millis(50);
 
+/// Closes the notification on screen and holds new ones until the capture has read the screen; returns whether one
+/// was closed.
+fn hold_notifications(cx: &mut App) -> bool {
+    crate::notification::hold(cx);
+    crate::notification::close_active(cx)
+}
+
 /// Runs `job` with `task` (resolved against the defaults), or with the default task settings.
 pub fn execute_job(job: HotkeyType, task: Option<TaskSettings>, cx: &mut App) {
     execute_job_with_file(job, task, None, cx);
@@ -118,12 +125,16 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
         if hide {
             cx.background_executor().timer(Duration::from_millis(250)).await;
         }
-        // One that opened during the wait (an upload finishing) is closed too.
-        if auto_hide_notification && cx.update(crate::notification::close_active) {
+        // One that opened during the wait (an upload finishing) is closed too, and new ones wait until the screen
+        // has been read.
+        if auto_hide_notification && cx.update(hold_notifications) {
             cx.background_executor().timer(NOTIFICATION_GONE).await;
         }
         let _ = cx.update(|cx| {
             run_capture(kind, task, cx);
+            if auto_hide_notification {
+                crate::notification::release(cx);
+            }
             if hide {
                 crate::main_window::restore_after_capture(cx);
             }
@@ -394,11 +405,15 @@ fn transparent_region(task: TaskSettings, cx: &mut App) {
         cx.spawn(async move |cx| {
             // Gives the compositor a frame to remove the selection windows before the screen is captured.
             cx.background_executor().timer(Duration::from_millis(50)).await;
-            if auto_hide_notification && cx.update(crate::notification::close_active) {
+            if auto_hide_notification && cx.update(hold_notifications) {
                 cx.background_executor().timer(NOTIFICATION_GONE).await;
             }
             let _ = cx.update(|cx| {
-                let mut screenshot = match sharex_capture::capture_all() {
+                let screenshot = sharex_capture::capture_all();
+                if auto_hide_notification {
+                    crate::notification::release(cx);
+                }
+                let mut screenshot = match screenshot {
                     Ok(s) => s,
                     Err(e) => return log::error!("capture failed: {e:#}"),
                 };

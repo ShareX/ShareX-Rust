@@ -326,8 +326,29 @@ struct NotificationGlobal {
     /// The latest system notifications, by tag, for their responses. The desktop keeps each one until it is closed,
     /// so a click on an older one acts on that one.
     system: std::collections::VecDeque<(SharedString, Arc<NotificationConfig>)>,
+    /// While a capture is about to read the screen, a notification waits here (the newest one) instead of opening.
+    held: u32,
+    pending: Option<(NotificationConfig, Option<Arc<RenderImage>>)>,
 }
 impl Global for NotificationGlobal {}
+
+/// Keeps notification windows from opening until [`release`], while a capture reads the screen.
+pub fn hold(cx: &mut App) {
+    cx.default_global::<NotificationGlobal>().held += 1;
+}
+
+/// Ends a [`hold`], and opens the notification that waited, if any.
+pub fn release(cx: &mut App) {
+    let global = cx.default_global::<NotificationGlobal>();
+    global.held = global.held.saturating_sub(1);
+    if global.held > 0 {
+        return;
+    }
+    if let Some((config, preview)) = global.pending.take() {
+        let place = placement(&config, cx);
+        show_window(config, preview, place, cx);
+    }
+}
 
 /// How many system notifications are remembered for their responses.
 const SYSTEM_REMEMBERED: usize = 16;
@@ -401,6 +422,11 @@ pub fn show(mut config: NotificationConfig, cx: &mut App) {
             if config.image.is_none() && config.text.trim().is_empty() {
                 return;
             }
+            let global = cx.default_global::<NotificationGlobal>();
+            if global.held > 0 {
+                global.pending = Some((config, preview));
+                return;
+            }
             let place = placement(&config, cx);
             show_window(config, preview, place, cx);
         });
@@ -471,6 +497,7 @@ pub fn close_active(cx: &mut App) -> bool {
     // would still show one posted just before (it has no preparing step); keeping it out of the screenshot is the
     // point of the setting.
     global.generation += 1;
+    global.pending = None;
     let Some(handle) = global.window.take() else { return false };
     handle
         .update(cx, |view, window, _| {
