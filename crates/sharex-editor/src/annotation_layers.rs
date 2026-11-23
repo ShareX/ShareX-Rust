@@ -229,7 +229,9 @@ impl AnnotationLayers {
             Some(Layer { image, bounds: target.bounds(r) })
         };
 
-        let Some(id) = editor.interacting_id().filter(|id| editor.document.find(*id).is_some()) else {
+        // A shape only pressed, not yet moved or resized, stays as drawn at rest: an effect drawn from the whole-image
+        // copy would look different (a pixelate's cells start at the image's corner, not the shape's).
+        let Some(id) = editor.interacting_id().filter(|id| editor.document.find(*id).is_some() && editor.interaction_changed()) else {
             self.static_key = None;
             drop(&mut self.above, stale);
             drop(&mut self.below, stale);
@@ -277,6 +279,9 @@ impl AnnotationLayers {
     /// device pixels, so it stays sharp. It is drawn exactly again on release.
     fn moved_active(&self, editor: &Editor, target: &LayerTarget) -> Option<Bounds<Pixels>> {
         let source = self.active_source.as_ref()?;
+        if !editor.interaction_changed() {
+            return None;
+        }
         let now = editor.document.find(editor.interacting_id()?)?;
         if static_key(editor, now.id, target) != source.key || gpu_plan(editor, now.id).is_some() {
             return None;
@@ -413,8 +418,9 @@ mod tests {
         assert!(e.document.annotations[0].shadow.is_some());
         let (mut layers, mut r, t) = (AnnotationLayers::default(), Renderer::new(), target(600, 450));
         e.press(P::new(100.0, 80.0), Modifiers::default());
+        e.drag(P::new(101.0, 80.0), Modifiers::default());
         let (first, _) = active(&mut layers, &mut r, &e, &t, None);
-        e.drag(P::new(110.0, 87.0), Modifiers::default());
+        e.drag(P::new(111.0, 87.0), Modifiers::default());
         let (moved, dropped) = active(&mut layers, &mut r, &e, &t, Some(&first));
         assert!(Arc::ptr_eq(&moved.image, &first.image) && !dropped);
         // 10 and 7 image pixels are 15 and 10.5 device pixels; 10.5 rounds to 11.
@@ -422,7 +428,7 @@ mod tests {
         assert!((f32::from(shift.x) - 15.0 / 1.5).abs() < 1e-4 && (f32::from(shift.y) - 11.0 / 1.5).abs() < 1e-4, "{shift:?}");
         assert_eq!(moved.bounds.size, first.bounds.size);
         // On release everything is drawn exactly again.
-        e.release(P::new(110.0, 87.0), Modifiers::default());
+        e.release(P::new(111.0, 87.0), Modifiers::default());
         layers.update(&mut r, &e, &mut EffectTextures::default(), &t, &mut Vec::new());
         assert!(layers.active.is_none() && layers.active_source.is_none());
     }
@@ -442,6 +448,7 @@ mod tests {
         let mut e = shadowed_editor();
         draw(&mut e, EditorTool::Rectangle, P::new(50.0, 50.0), P::new(150.0, 120.0));
         e.press_handle(Handle::BottomRight, P::new(150.0, 120.0));
+        e.drag(P::new(151.0, 121.0), Modifiers::default());
         assert!(redrawn(&mut e, &target(600, 450), &mut r, &|e| { e.drag(P::new(170.0, 130.0), Modifiers::default()); }));
 
         // A rotated blur is drawn by the CPU, and shows what is under it.
@@ -449,13 +456,42 @@ mod tests {
         draw(&mut e, EditorTool::Blur, P::new(50.0, 50.0), P::new(150.0, 120.0));
         e.document.annotations[0].rotation = 30.0;
         e.press(P::new(100.0, 80.0), Modifiers::default());
+        e.drag(P::new(101.0, 80.0), Modifiers::default());
         assert!(redrawn(&mut e, &target(600, 450), &mut r, &|e| { e.drag(P::new(110.0, 87.0), Modifiers::default()); }));
 
         // Cut by the target's edge.
         let mut e = shadowed_editor();
         draw(&mut e, EditorTool::Rectangle, P::new(50.0, 50.0), P::new(150.0, 120.0));
         e.press(P::new(100.0, 80.0), Modifiers::default());
+        e.drag(P::new(99.0, 80.0), Modifiers::default());
         assert!(redrawn(&mut e, &target(200, 450), &mut r, &|e| { e.drag(P::new(90.0, 80.0), Modifiers::default()); }));
+    }
+
+    #[test]
+    fn a_pressed_effect_stays_as_drawn_at_rest_until_it_changes() {
+        let mut e = Editor::new(image::RgbaImage::from_pixel(400, 300, image::Rgba([40, 120, 200, 255])), EditorOptions::default());
+        let pixelate = draw(&mut e, EditorTool::Pixelate, P::new(13.0, 17.0), P::new(150.0, 120.0));
+        let (mut layers, mut r, t) = (AnnotationLayers::default(), Renderer::new(), target(600, 450));
+        let at_rest = |layers: &AnnotationLayers| layers.gpu.is_none() && layers.active.is_none() && layers.above.is_none() && layers.below.is_some();
+        let update = |layers: &mut AnnotationLayers, r: &mut Renderer, e: &Editor| layers.update(r, e, &mut EffectTextures::default(), &t, &mut Vec::new());
+
+        e.press(P::new(100.0, 80.0), Modifiers::default());
+        assert_eq!(e.interacting_id(), Some(pixelate));
+        update(&mut layers, &mut r, &e);
+        assert!(at_rest(&layers), "pressed without moving");
+
+        e.drag(P::new(110.0, 87.0), Modifiers::default());
+        update(&mut layers, &mut r, &e);
+        assert!(matches!(layers.gpu, Some(GpuPaint::Effect { .. })), "moved");
+
+        e.drag(P::new(100.0, 80.0), Modifiers::default());
+        update(&mut layers, &mut r, &e);
+        assert!(at_rest(&layers), "moved back to where it was pressed");
+
+        e.release(P::new(100.0, 80.0), Modifiers::default());
+        e.press_handle(Handle::BottomRight, P::new(150.0, 120.0));
+        update(&mut layers, &mut r, &e);
+        assert!(at_rest(&layers), "handle pressed without moving");
     }
 
     #[test]
