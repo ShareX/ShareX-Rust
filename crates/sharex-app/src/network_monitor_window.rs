@@ -164,7 +164,8 @@ impl NetworkMonitorWindow {
     /// `UpdateConnectionStateAsync`: a change is listed and written to the log.
     fn apply(&mut self, result: &ProbeResult, cx: &mut Context<Self>) {
         if let Some(event) = self.monitor.apply(result) {
-            self.selected_event = self.selected_event.map(|i| i + 1);
+            // The selected row moves down one, and is dropped with it past the newest 1000.
+            self.selected_event = self.selected_event.map(|i| i + 1).filter(|&i| i < self.monitor.events().len());
             if let Err(e) = self.log.append(&event) {
                 log::warn!("writing the network monitor event log failed: {e:#}");
             }
