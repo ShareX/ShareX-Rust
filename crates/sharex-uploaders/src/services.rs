@@ -652,6 +652,7 @@ pub fn share_url(job: &Job, config: &UploadersConfig, kind: &str, target_url: &s
             custom(job, config, CustomUploaderDestinationType::URLSharingService, config.custom_url_sharing_service_selected, None, "", target_url, interaction)
         }
         "Pushbullet" => pushbullet_push_link(job, &config.pushbullet_settings, "https://api.pushbullet.com/v2/pushes", target_url),
+        "Email" => crate::email::share_url(job, config, target_url, interaction),
         other => {
             let name = sharex_core::destinations::URL_SHARING_SERVICES.describe(other);
             result.errors.push(format!("{name}: this URL sharing service is not available in this version yet."));

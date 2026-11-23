@@ -702,6 +702,25 @@ pub struct UploadersConfig {
     // Pushbullet
     pub pushbullet_settings: PushbulletSettings,
 
+    // Email (SMTP)
+    #[serde(deserialize_with = "de_null_default")]
+    pub email_smtp_server: String,
+    pub email_smtp_port: i32,
+    #[serde(deserialize_with = "de_null_default")]
+    pub email_from: String,
+    #[serde(deserialize_with = "de_null_default")]
+    pub email_password: String,
+    pub email_remember_last_to: bool,
+    #[serde(deserialize_with = "de_null_default")]
+    pub email_last_to: String,
+    #[serde(deserialize_with = "de_null_default")]
+    pub email_default_subject: String,
+    #[serde(deserialize_with = "de_null_default")]
+    pub email_default_body: String,
+    pub email_automatic_send: bool,
+    #[serde(deserialize_with = "de_null_default")]
+    pub email_automatic_send_to: String,
+
     // Other file hosts (UP-26)
     #[serde(rename = "PuushAPIKey", deserialize_with = "de_null_default")]
     pub puush_api_key: String,
@@ -921,6 +940,16 @@ impl Default for UploadersConfig {
             localhost_selected_files: 0,
             pomf_uploader: PomfUploader::default(),
             pushbullet_settings: PushbulletSettings::default(),
+            email_smtp_server: "smtp.gmail.com".into(),
+            email_smtp_port: 587,
+            email_from: "...@gmail.com".into(),
+            email_password: String::new(),
+            email_remember_last_to: true,
+            email_last_to: String::new(),
+            email_default_subject: "Sending email from ShareX".into(),
+            email_default_body: "Screenshot is attached.".into(),
+            email_automatic_send: false,
+            email_automatic_send_to: String::new(),
             puush_api_key: String::new(),
             send_space_account_type: AccountType::Anonymous,
             send_space_username: String::new(),

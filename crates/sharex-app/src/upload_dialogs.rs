@@ -17,7 +17,7 @@ use sharex_ui::controls::{button_frame, disabled_foreground};
 use sharex_ui::fields::{checkered, input, watermark};
 use sharex_ui::form::check_box;
 use sharex_ui::{accent_gradient, content_text, hsla, icon, Theme};
-use sharex_uploaders::Interaction;
+use sharex_uploaders::{EmailPromptResult, Interaction};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
@@ -568,6 +568,12 @@ enum PromptRequest {
         text: String,
         reply: SyncSender<PromptOutcome<()>>,
     },
+    Email {
+        to_email: String,
+        subject: String,
+        body: String,
+        reply: SyncSender<PromptOutcome<Option<EmailPromptResult>>>,
+    },
 }
 
 /// Formats the window title for `InputBoxWindow` (`ShareX - {0}`), using `"Input"` when empty.
@@ -733,6 +739,24 @@ impl Interaction for AppInteraction {
             let _ = reply_rx.recv();
         }
     }
+
+    fn email_dialog(&self, to_email: &str, subject: &str, body: &str) -> Option<EmailPromptResult> {
+        let sender = self.sender.as_ref()?;
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        let req = PromptRequest::Email {
+            to_email: to_email.to_string(),
+            subject: subject.to_string(),
+            body: body.to_string(),
+            reply: reply_tx,
+        };
+        if sender.try_send(req).is_err() {
+            return None;
+        }
+        match reply_rx.recv() {
+            Ok(PromptOutcome::Resolved(value)) => value,
+            Ok(PromptOutcome::Unavailable) | Err(_) => None,
+        }
+    }
 }
 
 type ReplySlot<T> = Arc<Mutex<Option<SyncSender<PromptOutcome<T>>>>>;
@@ -746,6 +770,7 @@ fn send_reply<T>(slot: &ReplySlot<T>, outcome: PromptOutcome<T>) {
 enum PromptReply {
     Value(ReplySlot<Option<String>>),
     Ack(ReplySlot<()>),
+    Email(ReplySlot<Option<EmailPromptResult>>),
 }
 
 impl PromptReply {
@@ -761,10 +786,17 @@ impl PromptReply {
         }
     }
 
+    fn resolve_email(&self, value: Option<EmailPromptResult>) {
+        if let Self::Email(slot) = self {
+            send_reply(slot, PromptOutcome::Resolved(value));
+        }
+    }
+
     fn send_unavailable(&self) {
         match self {
             Self::Value(slot) => send_reply(slot, PromptOutcome::Unavailable),
             Self::Ack(slot) => send_reply(slot, PromptOutcome::Unavailable),
+            Self::Email(slot) => send_reply(slot, PromptOutcome::Unavailable),
         }
     }
 
@@ -772,6 +804,7 @@ impl PromptReply {
         match self {
             Self::Value(slot) => Self::Value(slot.clone()),
             Self::Ack(slot) => Self::Ack(slot.clone()),
+            Self::Email(slot) => Self::Email(slot.clone()),
         }
     }
 }
@@ -780,6 +813,7 @@ enum PromptBody {
     InputBox { state: InputPromptState, input: Entity<InputState> },
     Select(SelectPromptState),
     OutputBox { title: String, text: String, textarea: Entity<TextareaState> },
+    Email { to_email: Entity<InputState>, subject: Entity<InputState>, message: Entity<TextareaState> },
 }
 
 struct PromptDialog {
@@ -796,6 +830,7 @@ impl Drop for PromptDialog {
             match &self.body {
                 PromptBody::InputBox { .. } | PromptBody::Select(_) => self.reply.resolve_value(None),
                 PromptBody::OutputBox { .. } => self.reply.resolve_ack(),
+                PromptBody::Email { .. } => self.reply.resolve_email(None),
             }
         } else {
             self.reply.send_unavailable();
@@ -815,6 +850,9 @@ fn open_prompt(req: PromptRequest, cx: &mut App) {
         }
         PromptRequest::OutputBox { title, reply, .. } => {
             (output_box_window_title(title), 900.0, 650.0, 520.0, 360.0, true, PromptReply::Ack(Arc::new(Mutex::new(Some(reply.clone())))))
+        }
+        PromptRequest::Email { reply, .. } => {
+            (tr(u::EmailWindow_ShareX_Send_email).to_string(), 620.0, 480.0, 480.0, 360.0, true, PromptReply::Email(Arc::new(Mutex::new(Some(reply.clone())))))
         }
     };
     let bounds = gpui::Bounds::centered(None, gpui::size(px(width), px(height)), cx);
@@ -882,6 +920,32 @@ impl PromptDialog {
                 window.focus(&focus, cx);
                 PromptBody::OutputBox { title, text, textarea }
             }
+            PromptRequest::Email { to_email, subject, body, .. } => {
+                let to_state = cx.new(|cx| InputState::new(window, cx).default_value(to_email));
+                let subject_state = cx.new(|cx| InputState::new(window, cx).default_value(subject));
+                let message_state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true).default_value(body));
+                subs.push(cx.subscribe_in(&to_state, window, |this: &mut Self, _, e: &InputEvent, window, cx| match e {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => this.submit(window, cx),
+                    _ => {}
+                }));
+                subs.push(cx.subscribe_in(&subject_state, window, |this: &mut Self, _, e: &InputEvent, window, cx| match e {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => this.submit(window, cx),
+                    _ => {}
+                }));
+                subs.push(cx.subscribe(&message_state, |_: &mut Self, _, e: &InputEvent, cx| {
+                    if matches!(e, InputEvent::Change) {
+                        cx.notify();
+                    }
+                }));
+                // `EmailWindow.OnOpened` focuses `MessageTextBox`.
+                let m = message_state.clone();
+                window.on_next_frame(move |window, cx| {
+                    m.update(cx, |s, cx| s.focus(window, cx));
+                });
+                PromptBody::Email { to_email: to_state, subject: subject_state, message: message_state }
+            }
         };
         Self { body, reply, opened, focus, _subs: subs }
     }
@@ -899,6 +963,19 @@ impl PromptDialog {
             PromptBody::OutputBox { .. } => {
                 self.reply.resolve_ack();
             }
+            PromptBody::Email { to_email, subject, message } => {
+                let to = to_email.read(cx).value().to_string();
+                let subj = subject.read(cx).value().to_string();
+                let body = message.read(cx).value().to_string();
+                if AppState::get(cx).uploaders.email_remember_last_to {
+                    AppState::get_mut(cx).uploaders.email_last_to = to.clone();
+                }
+                self.reply.resolve_email(Some(EmailPromptResult {
+                    to_email: to,
+                    subject: subj,
+                    body,
+                }));
+            }
         }
         close(window, cx);
     }
@@ -907,6 +984,7 @@ impl PromptDialog {
         match &self.body {
             PromptBody::InputBox { .. } | PromptBody::Select(_) => self.reply.resolve_value(None),
             PromptBody::OutputBox { .. } => self.reply.resolve_ack(),
+            PromptBody::Email { .. } => self.reply.resolve_email(None),
         }
         close(window, cx);
     }
@@ -917,6 +995,7 @@ impl PromptDialog {
             PromptBody::InputBox { state, .. } => (i::EDIT, state.display_title().to_string().into()),
             PromptBody::Select(_) => (i::CLIPBOARD_LIST, tr(u::ParserSelectWindow_ShareX_Select).into()),
             PromptBody::OutputBox { title, .. } => (i::TERMINAL, output_box_display_title(title).to_string().into()),
+            PromptBody::Email { .. } => (i::EDIT, tr(u::EmailWindow_ShareX_Send_email).into()),
         };
         div()
             .flex_none()
@@ -1002,6 +1081,77 @@ impl PromptDialog {
                         .child(Textarea::new(textarea).appearance(false).readonly(true).h_full()),
                 )
                 .into_any_element(),
+            PromptBody::Email { to_email, subject, message } => {
+                // `EmailWindow.axaml`: `Border.section-card` (radius 8, padding 16) with To, Subject and Message.
+                let field_box = |state: &Entity<InputState>, placeholder: &'static str, cx: &App| {
+                    content_text(div())
+                        .h(px(32.0))
+                        .px(px(8.0))
+                        .flex()
+                        .items_center()
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(hsla(p.border))
+                        .bg(hsla(p.control_background))
+                        .hover(move |s| s.bg(hover))
+                        .font_weight(FontWeight::NORMAL)
+                        .child(div().flex_1().relative().child(input(state)).children(watermark(state, placeholder, 0.0, cx)))
+                };
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .bg(hsla(p.background_panel))
+                    .border_1()
+                    .border_color(hsla(p.border))
+                    .rounded(px(8.0))
+                    .p(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap(px(5.0))
+                            .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(u::EmailWindow_To_email)))
+                            .child(field_box(to_email, tr(u::EmailWindow_name_example_com), cx)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap(px(5.0))
+                            .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(u::EmailWindow_Subject)))
+                            .child(field_box(subject, tr(u::EmailWindow_Email_subject), cx)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(5.0))
+                            .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(u::EmailWindow_Message)))
+                            .child(
+                                content_text(div())
+                                    .flex_1()
+                                    .min_h_0()
+                                    .min_w_0()
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(hsla(p.border))
+                                    .bg(hsla(p.control_background))
+                                    .hover(move |s| s.bg(hover))
+                                    .px(px(2.0))
+                                    .py(px(4.0))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .child(Textarea::new(message).appearance(false).h_full()),
+                            ),
+                    )
+                    .into_any_element()
+            }
         }
     }
 
@@ -1032,6 +1182,17 @@ impl PromptDialog {
                     .child(div().flex_1())
                     .child(content_text(dialog_button("close", tr(h::OutputBoxWindow_Close), 96.0, true, true, p)).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))));
             }
+            PromptBody::Email { .. } => {
+                // `EmailWindow.axaml`: right-aligned Send (primary) then Cancel, MinHeight 32, MinWidth 96, Spacing 7.
+                row = div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(7.0))
+                    .child(content_text(dialog_button("send", tr(u::EmailWindow_Send), 96.0, true, true, p).h(px(32.0))).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))))
+                    .child(content_text(dialog_button("cancel", tr(u::EmailWindow_Cancel), 96.0, false, true, p).h(px(32.0))).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))));
+            }
         }
         row
     }
@@ -1041,16 +1202,30 @@ impl Render for PromptDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
         let (p, font_family, line_height) = (theme.palette.clone(), theme.font_family, theme.line_height);
+        let is_email = matches!(self.body, PromptBody::Email { .. });
         let fits_content = matches!(self.body, PromptBody::InputBox { .. });
-        let content = div()
-            .relative()
-            .flex()
-            .flex_col()
-            .when(!fits_content, |d| d.size_full())
-            .child(self.header(&p, cx))
-            .child(self.body(&p, cx))
-            .child(self.footer(&p, cx))
-            .when(fits_content, |d| d.child(sharex_ui::dialog::size_to_content()));
+        let content = if is_email {
+            // `EmailWindow.axaml` has no top banner header: just Margin="16", RowSpacing="12", card + button row.
+            div()
+                .relative()
+                .size_full()
+                .p(px(16.0))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(self.body(&p, cx))
+                .child(self.footer(&p, cx))
+        } else {
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .when(!fits_content, |d| d.size_full())
+                .child(self.header(&p, cx))
+                .child(self.body(&p, cx))
+                .child(self.footer(&p, cx))
+                .when(fits_content, |d| d.child(sharex_ui::dialog::size_to_content()))
+        };
         div()
             .id("custom-prompt-dialog")
             .track_focus(&self.focus)
@@ -1063,7 +1238,7 @@ impl Render for PromptDialog {
             .bg(hsla(p.background_main))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| match e.keystroke.key.as_str() {
                 "escape" => this.cancel(window, cx),
-                "enter" => this.submit(window, cx),
+                "enter" if !matches!(this.body, PromptBody::Email { .. }) || e.keystroke.modifiers.control => this.submit(window, cx),
                 "up" => {
                     if let PromptBody::Select(select) = &mut this.body {
                         select.move_selection(-1);
@@ -1144,6 +1319,7 @@ mod tests {
         assert_eq!(interaction.select(&["first".into(), "second".into()]), Some("first".to_string()));
         assert_eq!(interaction.select(&[]), None);
         assert_eq!(interaction.select(&[String::new()]), None);
+        assert_eq!(interaction.email_dialog("a@b.com", "Subj", "Body"), None);
         interaction.output_box("Title", "Body");
     }
 
@@ -1154,7 +1330,62 @@ mod tests {
         let interaction = AppInteraction::with_sender(tx);
         assert_eq!(interaction.input_box("Title", "fallback"), Some("fallback".to_string()));
         assert_eq!(interaction.select(&["opt1".into(), "opt2".into()]), Some("opt1".to_string()));
+        assert_eq!(interaction.email_dialog("a@b.com", "Subj", "Body"), None);
         interaction.output_box("Title", "Body");
+    }
+
+    #[test]
+    fn background_channel_handles_email_submit_cancel_and_unavailable() {
+        let (tx, rx) = async_channel::unbounded::<PromptRequest>();
+        let interaction = Arc::new(AppInteraction::with_sender(tx));
+
+        let worker_interaction = interaction.clone();
+        let worker = std::thread::spawn(move || {
+            let sent = worker_interaction.email_dialog("prev@example.com", "Subj", "Body");
+            let cancelled = worker_interaction.email_dialog("", "Subj", "Body");
+            let unavailable = worker_interaction.email_dialog("", "Subj", "Body");
+            (sent, cancelled, unavailable)
+        });
+
+        match rx.recv_blocking().unwrap() {
+            PromptRequest::Email { to_email, subject, body, reply } => {
+                assert_eq!(to_email, "prev@example.com");
+                assert_eq!(subject, "Subj");
+                assert_eq!(body, "Body");
+                reply
+                    .send(PromptOutcome::Resolved(Some(EmailPromptResult {
+                        to_email: "next@example.com".into(),
+                        subject: "Edited".into(),
+                        body: "Edited body".into(),
+                    })))
+                    .unwrap();
+            }
+            _ => panic!("expected Email"),
+        }
+        match rx.recv_blocking().unwrap() {
+            PromptRequest::Email { reply, .. } => {
+                reply.send(PromptOutcome::Resolved(None)).unwrap();
+            }
+            _ => panic!("expected Email"),
+        }
+        match rx.recv_blocking().unwrap() {
+            PromptRequest::Email { reply, .. } => {
+                reply.send(PromptOutcome::Unavailable).unwrap();
+            }
+            _ => panic!("expected Email"),
+        }
+
+        let (sent, cancelled, unavailable) = worker.join().unwrap();
+        assert_eq!(
+            sent,
+            Some(EmailPromptResult {
+                to_email: "next@example.com".into(),
+                subject: "Edited".into(),
+                body: "Edited body".into(),
+            })
+        );
+        assert_eq!(cancelled, None);
+        assert_eq!(unavailable, None);
     }
 
     #[test]

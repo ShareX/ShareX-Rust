@@ -10,6 +10,7 @@ pub mod config;
 pub mod crypto;
 pub mod custom;
 pub mod dropbox;
+pub mod email;
 pub mod file_hosts;
 pub mod gcs;
 pub mod gist;
@@ -32,7 +33,7 @@ pub mod url;
 pub mod youtube;
 
 pub use config::UploadersConfig;
-pub use custom::{CustomUploaderDestinationType, CustomUploaderItem, Interaction, NoInteraction};
+pub use custom::{CustomUploaderDestinationType, CustomUploaderItem, EmailPromptResult, Interaction, NoInteraction};
 pub use http::{Job, Progress, ProxySettings};
 pub use instances::{CustomFileType, DestinationInstance, DestinationRoute, FileTypeRef, MigrationReport, MigrationResult, PremadeFileType, migrate_from_legacy};
 pub use result::UploadResult;
@@ -193,6 +194,7 @@ pub fn upload_file_to(job: &Job, config: &UploadersConfig, destination: &str, da
         "Transfersh" => file_hosts::transfersh(job, data, file_name),
         "Plik" => file_hosts::plik(job, config, data, file_name),
         "Pushbullet" => file_hosts::pushbullet(job, config, data, file_name),
+        "Email" => email::upload(job, config, data, file_name, interaction),
         "Localhostr" => file_hosts::hostr(job, config, data, file_name),
         "Pomf" => services::pomf(job, config, data, file_name),
         "Uguu" => services::uguu(job, data, file_name),
