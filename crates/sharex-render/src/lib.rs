@@ -156,10 +156,10 @@ impl Renderer {
 
     fn draw_spotlights(&mut self, target: &mut Pixmap, document: &Document, source: &Arc<Pixmap>, spots: &[&&Annotation], view: View) {
         let image = document.image_rect();
-        let mut pb = tiny_skia::PathBuilder::new();
-        if let Some(r) = tiny_skia::Rect::from_ltrb(image.left, image.top, image.right, image.bottom) {
-            pb.push_rect(r);
-        }
+        let Some(outside) = tiny_skia::Rect::from_ltrb(image.left, image.top, image.right, image.bottom).map(tiny_skia::PathBuilder::from_rect) else { return };
+        // The lit areas are the union of all spotlights, so overlapping ones stay lit together: they are filled into a
+        // mask that is then inverted to cover everything outside them.
+        let Some(mut mask) = tiny_skia::Mask::new(target.width(), target.height()) else { return };
         let mut darken = 0u8;
         let mut blur = 0.0f32;
         for a in spots {
@@ -167,11 +167,11 @@ impl Renderer {
                 darken = darken.max(darken_opacity);
                 blur = blur.max(b);
                 if let Some(p) = region_path(a.rect(), ellipse) {
-                    pb.push_path(&p);
+                    mask.fill_path(&p, FillRule::Winding, true, view.transform);
                 }
             }
         }
-        let Some(path) = pb.finish() else { return };
+        mask.invert();
         if blur > 0.0 {
             let blurred = self.blurred(source, blur);
             let paint = Paint {
@@ -179,9 +179,9 @@ impl Renderer {
                 anti_alias: true,
                 ..Default::default()
             };
-            target.fill_path(&path, &paint, FillRule::EvenOdd, view.transform, None);
+            target.fill_path(&outside, &paint, FillRule::Winding, view.transform, Some(&mask));
         }
-        target.fill_path(&path, &solid(Rgba8::BLACK.with_alpha(darken)), FillRule::EvenOdd, view.transform, None);
+        target.fill_path(&outside, &solid(Rgba8::BLACK.with_alpha(darken)), FillRule::Winding, view.transform, Some(&mask));
     }
 
     fn draw_annotation(&mut self, target: &mut Pixmap, source: &Arc<Pixmap>, a: &Annotation, view: View, step_radius: &dyn Fn(&Annotation) -> f32) {
@@ -641,4 +641,29 @@ fn rotated_bounds(rect: sharex_annotate::Rect, degrees: f32) -> sharex_annotate:
     let ex = (hw * cos).abs() + (hh * sin).abs();
     let ey = (hw * sin).abs() + (hh * cos).abs();
     sharex_annotate::Rect::new(c.x - ex, c.y - ey, c.x + ex, c.y + ey)
+}
+
+#[cfg(test)]
+mod spotlight_tests {
+    use super::*;
+    use sharex_annotate::{Annotation, EditorTool, Point};
+
+    #[test]
+    fn overlapping_spotlights_stay_lit_together() {
+        let mut e = sharex_annotate::Editor::new(image::RgbaImage::new(100, 60), sharex_annotate::EditorOptions::default());
+        for (x0, x1) in [(10.0, 50.0), (30.0, 70.0)] {
+            let mut a = Annotation::new(EditorTool::Spotlight, Kind::Spotlight { darken_opacity: 200, blur: 0.0, ellipse: false }, Point::new(x0, 10.0));
+            a.end = Point::new(x1, 50.0);
+            e.document.annotations.push(a);
+        }
+        let mut r = Renderer::new();
+        let mut pm = Pixmap::new(100, 60).unwrap();
+        r.draw(&mut pm, &e.document, &e.document.annotations, View::identity(), &|_| 0.0);
+        let alpha = |x: u32, y: u32| pm.pixel(x, y).unwrap().alpha();
+        // Outside both: dark. Inside one, and where they overlap: lit.
+        assert_eq!(alpha(5, 30), 200);
+        assert_eq!(alpha(20, 30), 0);
+        assert_eq!(alpha(40, 30), 0);
+        assert_eq!(alpha(60, 30), 0);
+    }
 }
