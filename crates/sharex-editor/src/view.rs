@@ -1455,8 +1455,8 @@ impl EditorView {
         );
         if zoom_open {
             // `ZoomPickerDropdown`'s popup: 32px buttons with centered 12px SemiBold text, a separator (margin 4,4) and Zoom
-            // to Fit (margin bottom 6), above the button. Rows show the hover of the other pickers (`picker-button`),
-            // where ShareX's `transparent-button` shows none.
+            // to Fit, above the button. ShareX adds 6px under Zoom to Fit; it is left out so the bottom matches the top.
+            // Rows show the hover of the other pickers (`picker-button`), where ShareX's `transparent-button` shows none.
             let entity = cx.entity();
             let hover = hsla(p.control_background_disabled);
             let item = |id: gpui::ElementId, text: String| {
@@ -1483,7 +1483,7 @@ impl EditorView {
                 })));
             }
             list = list.child(div().mx(px(4.0)).my(px(4.0)).h(px(1.0)).bg(hsla(p.separator)));
-            list = list.child(item("zoom-fit".into(), tr(s::ZoomPickerDropdown_ZoomtoFit).to_string()).mb(px(6.0)).on_click(cx.listener(|v, _, window, cx| {
+            list = list.child(item("zoom-fit".into(), tr(s::ZoomPickerDropdown_ZoomtoFit).to_string()).on_click(cx.listener(|v, _, window, cx| {
                 v.popup = None;
                 v.zoom_to_fit(window, cx);
             })));
