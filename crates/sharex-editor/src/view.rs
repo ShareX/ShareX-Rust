@@ -1444,8 +1444,8 @@ impl CanvasFrame {
         window.set_cursor_style(self.cursor, hitbox);
     }
 
-    /// Fluent's overlay scroll bars, thicker to be easier to press: a 4px `#858585` thumb, 2px from the edge, on a track
-    /// inset 17px at both ends; the bar under the pointer expands to an 8px thumb with arrow buttons.
+    /// Fluent's overlay scroll bars, thicker to be easier to press: a 6px `#858585` thumb, 2px from the edge, on a track
+    /// inset 17px at both ends; the bar under the pointer expands to a 10px thumb with arrow buttons.
     fn paint_scroll_bars(&self, pl: Placement, window: &mut Window) {
         let p = &self.palette;
         for bar in Bar::both(pl.host, self.content, self.scroll).into_iter().flatten() {

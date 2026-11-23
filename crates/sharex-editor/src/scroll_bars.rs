@@ -138,11 +138,11 @@ impl Bar {
         part != Part::Thumb && self.contains(pointer) && self.part_at(pointer) == part
     }
 
-    /// Collapsed: a 4px round thumb 2px from the edge. Expanded: a track, an 8px round thumb and the arrow buttons.
+    /// Collapsed: a 6px round thumb 2px from the edge. Expanded: a track, a 10px round thumb and the arrow buttons.
     pub(crate) fn paint(&self, expanded: bool, track: Hsla, thumb: Hsla, window: &mut Window) {
         let b = self.bounds();
         let start = self.start();
-        let thick = if expanded { 8.0 } else { 4.0 };
+        let thick = if expanded { 10.0 } else { 6.0 };
         // The thumb is 2px from the edge.
         let cross = THICKNESS - 2.0 - thick;
         let along = start + INSET + self.thumb_pos;
