@@ -215,6 +215,7 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
             }
             add_to_history(&item, "Image", "", &metadata, cx);
             crate::main_window::refresh(cx);
+            notify_capture_done(&item, &task, cx);
         }
     }
 
@@ -239,6 +240,26 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
         })
         .detach();
     }
+}
+
+/// The notification of a capture task that uploaded nothing (`TaskManager.Task_TaskCompleted`): the saved file and
+/// the image, or the error. An image that was neither saved nor uploaded, such as one only copied to the
+/// clipboard, still gets a notification showing the image.
+fn notify_capture_done(item: &TaskItem, task: &TaskSettings, cx: &mut App) {
+    let general = task.general();
+    if let Some(error) = &item.error {
+        crate::notification::show_task_error(&general, error, cx);
+        return;
+    }
+    let file = item.file_path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let format = task.advanced().balloon_tip_content_format;
+    let text = if file.is_empty() || format.is_empty() {
+        file
+    } else {
+        crate::upload::parse_upload_info(&format, item, &sharex_uploaders::UploadResult::default(), 0)
+    };
+    let result = crate::notification::TaskResult { text, url: None, file_path: item.file_path.clone(), image: item.image.clone() };
+    crate::notification::show_task_completed(&general, result, cx);
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {

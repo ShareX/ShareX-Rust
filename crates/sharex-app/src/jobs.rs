@@ -7,6 +7,7 @@ use sharex_capture::{PixelRect, Screenshot};
 use sharex_core::settings::TaskSettings;
 use sharex_core::task_helpers::TaskMetadata;
 use sharex_core::HotkeyType;
+use sharex_l10n::{main as m, tr};
 use std::time::Duration;
 
 /// Runs `job` with `task` (resolved against the defaults), or with the default task settings.
@@ -60,6 +61,8 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::DisableHotkeys => {
             let state = AppState::get_mut(cx);
             state.config.disable_hotkeys = !state.config.disable_hotkeys;
+            let text = if state.config.disable_hotkeys { m::TaskHelpers_ToggleHotkeys_Hotkeys_disabled_ } else { m::TaskHelpers_ToggleHotkeys_Hotkeys_enabled_ };
+            crate::notification::show_task_tip(&task.general(), tr(text), "ShareX", None, cx);
         }
         HotkeyType::ExitShareX => crate::exit(cx),
         HotkeyType::ToggleTrayMenu => {
@@ -96,6 +99,9 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
         if state.config.screenshot_delay_just_once && delay > 0.0 {
             state.config.default_task_settings.capture_settings.get_or_insert_with(Default::default).screenshot_delay = 0.0;
         }
+    }
+    if task.general().toast_window_auto_hide {
+        crate::notification::close_active(cx);
     }
     let hide = crate::main_window::hide_for_capture(cx);
     if hide {
@@ -295,6 +301,15 @@ pub fn open_image_editor(cx: &mut App) {
     }
 }
 
+/// `TaskHelpers.AnnotateImageAsync` with the default task settings: opens an image that has no file in the editor.
+pub fn annotate_image(image: image::RgbaImage, cx: &mut App) {
+    let task = AppState::get(cx).config.default_task_settings.clone();
+    let config = sharex_editor::EditorConfig { on_options: Some(editor_options_saver(None)), services: editor_services(&task), ..Default::default() };
+    if let Err(e) = sharex_editor::open_editor_window(image, None, task.image_editor_options(), config, cx) {
+        log::error!("{e:#}");
+    }
+}
+
 /// `TaskHelpers.AnnotateImageFromFile`: opens an image file in the editor.
 pub fn annotate_image_from_file(path: &std::path::Path, cx: &mut App) {
     let options = AppState::get(cx).config.default_task_settings.image_editor_options();
@@ -346,6 +361,9 @@ fn draw_cursor(screenshot: &mut Screenshot) {
 
 /// `CaptureRegionTransparent`: a rectangle drawn over the live desktop, captured once the selection is gone.
 fn transparent_region(task: TaskSettings, cx: &mut App) {
+    if task.general().toast_window_auto_hide {
+        crate::notification::close_active(cx);
+    }
     let rc = task.capture().region_capture_options;
     let monitors = sharex_capture::monitors().unwrap_or_default();
     let all = monitors.iter().map(|m| m.bounds).reduce(|a, b| a.union(&b));

@@ -97,6 +97,12 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
             // With the tray icon the window hides (`FirstTimeMinimizeToTray`); without it ShareX exits.
             if crate::tray::is_active(cx) {
                 crate::platform::set_window_visible(window, false);
+                let state = AppState::get_mut(cx);
+                if state.config.first_time_minimize_to_tray {
+                    state.config.first_time_minimize_to_tray = false;
+                    state.save();
+                    cx.defer(|cx| crate::notification::show_tip(tr(m::ShareXIsMinimizedToTheSystemTray), "ShareX", Some(8000), cx));
+                }
                 false
             } else {
                 crate::exit(cx);

@@ -104,6 +104,25 @@ pub fn make_menu_popup(window: &mut Window, activate: bool, rect: Option<(i32, i
     let _ = (window, activate, rect);
 }
 
+/// Makes a window a notification: a plain topmost popup at `rect` (desktop pixels: x, y, width, height) that never
+/// takes the focus and stays out of the taskbar and Alt+Tab (`WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`). Elsewhere GPUI's
+/// popup window already is one.
+pub fn make_notification_window(window: &mut Window, rect: (i32, i32, i32, i32)) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW};
+        if let Some(h) = hwnd(window) {
+            unsafe {
+                let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+                SetWindowLongPtrW(h, GWL_EXSTYLE, (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize);
+            }
+        }
+        make_menu_popup(window, false, Some(rect));
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (window, rect);
+}
+
 /// Moves a hidden popup over `rect` (desktop pixels: x, y, width, height), shows it in front of everything and
 /// activates it.
 pub fn show_popup(window: &mut Window, rect: (i32, i32, i32, i32)) {
