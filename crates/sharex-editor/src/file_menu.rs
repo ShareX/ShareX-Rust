@@ -1,0 +1,288 @@
+//! The File menu's New and Open recent (`AnnotationToolbar` File flyout): the New image dialog
+//! (`NewImageDialogView`) and the recent files list (`RecentImageFiles`).
+
+use crate::view::{EditorView, Modal};
+use gpui::component::input::{Input, InputState};
+use gpui::{div, prelude::FluentBuilder, px, AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Subscription, Window};
+use sharex_annotate::{EditorOptions, Rgba8};
+use sharex_l10n::{image_editor as s, tr};
+use sharex_theme::Palette;
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::hsla;
+use std::path::{Path, PathBuf};
+
+/// The New image dialog's state (`NewImageDialogViewModel`).
+pub(crate) struct NewImage {
+    width: Entity<InputState>,
+    height: Entity<InputState>,
+    transparent: bool,
+    color: Rgba8,
+    picker: Option<(Entity<ColorPicker>, Subscription)>,
+}
+
+/// Puts `path` first in the recent files, without duplicates, keeping at most `MaxRecentImageFiles`
+/// (`ImageEditorOptions.AddRecentImageFile`).
+pub fn add_recent_file(options: &mut EditorOptions, path: &str) {
+    if path.is_empty() {
+        return;
+    }
+    options.recent_image_files.retain(|p| p != path);
+    options.recent_image_files.insert(0, path.to_string());
+    options.recent_image_files.truncate(options.max_recent_image_files);
+}
+
+/// A size typed in the dialog: whole pixels from 1 to 10000 (`NumericUpDown Minimum="1" Maximum="10000"`).
+fn parse_size(text: &str) -> Option<u32> {
+    text.trim().parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| v.round().clamp(1.0, 10000.0) as u32)
+}
+
+impl EditorView {
+    /// File > New (Ctrl+N): asks for the size and background of a new image (`OnNewImageRequested`).
+    pub(crate) fn open_new_image_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal.is_some() {
+            return;
+        }
+        self.popup = None;
+        let width = cx.new(|cx| InputState::new(window, cx).default_value("800"));
+        let height = cx.new(|cx| InputState::new(window, cx).default_value("600"));
+        self.modal = Some(Modal::NewImage(NewImage { width, height, transparent: true, color: Rgba8::WHITE, picker: None }));
+        cx.notify();
+    }
+
+    fn new_image_state(&mut self) -> Option<&mut NewImage> {
+        match &mut self.modal {
+            Some(Modal::NewImage(n)) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// OK: a new image of that size, transparent or filled with the color, replacing the current one.
+    pub(crate) fn create_new_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Modal::NewImage(n)) = self.modal.take() else { return };
+        let w = parse_size(&n.width.read(cx).value()).unwrap_or(800);
+        let h = parse_size(&n.height.read(cx).value()).unwrap_or(600);
+        let fill = if n.transparent { Rgba8::TRANSPARENT } else { n.color };
+        let image = image::RgbaImage::from_pixel(w, h, image::Rgba([fill.r, fill.g, fill.b, fill.a]));
+        self.load(image, None, window, cx);
+        window.focus(&self.focus, cx);
+    }
+
+    /// File > Open recent: opens the file, or drops it from the list when it is gone (`OnLoadRecentFileRequested`).
+    pub(crate) fn open_recent(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if !path.exists() {
+            let text = path.to_string_lossy().into_owned();
+            self.editor.options.recent_image_files.retain(|p| *p != text);
+            self.notify(None, &tr(s::EditorView_FileNoLongerExistsFormat).replace("{0}", &text), cx);
+            return;
+        }
+        match sharex_imaging::load_image(&path) {
+            Ok(image) => self.load(image, Some(path), window, cx),
+            Err(e) => {
+                log::warn!("cannot open {}: {e:#}", path.display());
+                self.notify(None, &tr(s::EditorView_FailedToLoadImageFileFormat).replace("{0}", &path.display().to_string()), cx);
+            }
+        }
+    }
+
+    /// Records an opened file in the recent files.
+    pub(crate) fn remember_recent(&mut self, path: &Path) {
+        add_recent_file(&mut self.editor.options, &path.to_string_lossy());
+    }
+
+    fn toggle_new_image_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(n) = self.new_image_state() else { return };
+        if n.picker.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let color = n.color;
+        let picker = cx.new(|cx| ColorPicker::new(color, window, cx));
+        let sub = cx.subscribe_in(&picker, window, |this: &mut EditorView, _, e: &ColorPickerEvent, _, cx| {
+            if let ColorPickerEvent::Changed(c) = *e {
+                if let Some(n) = this.new_image_state() {
+                    n.color = c;
+                    n.transparent = false;
+                }
+                cx.notify();
+            }
+        });
+        if let Some(n) = self.new_image_state() {
+            n.picker = Some((picker, sub));
+        }
+        cx.notify();
+    }
+
+    /// `NewImageDialogView`: 340px; width and height (1 to 10000 pixels), the background (transparent or a solid
+    /// color), OK and Cancel.
+    pub(crate) fn new_image_dialog(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Some(Modal::NewImage(n)) = &self.modal else { return None };
+        let hover = hsla(p.control_background_hover);
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .h(px(40.0))
+                .px(px(20.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(hsla(p.border))
+                .bg(hsla(p.control_background))
+                .hover(move |s| s.bg(hover))
+                .cursor_pointer()
+                .child(label)
+        };
+        let size_row = |label: sharex_l10n::Key, state: &Entity<InputState>| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().w(px(60.0)).child(tr(label)))
+                .child(sharex_ui::form::text_box_frame(true, p).flex_1().h(px(32.0)).child(Input::new(state).appearance(false).px_0()))
+                .child(div().text_color(hsla(p.text_secondary)).child(tr(s::NewImageDialogView_Pixels)))
+        };
+        let radio = |id: &'static str, on: bool, label: sharex_l10n::Key| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .size(px(20.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(hsla(if on { p.accent_start } else { p.text_secondary }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(on, |d| d.bg(hsla(p.accent_start)).child(div().size(px(8.0)).rounded_full().bg(hsla(p.accent_foreground)))),
+                )
+                .child(tr(label))
+        };
+        let transparent = n.transparent;
+        let mut color_button = div().relative().child(
+            sharex_ui::controls::DropdownButton::new("new-image-color", div().mr(px(6.0)).child(sharex_ui::controls::color_swatch(n.color, 24.0, 4.0, false, p)))
+                .height(40.0)
+                .min_width(72.0)
+                .open(n.picker.is_some())
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_new_image_picker(window, cx))),
+        );
+        if transparent {
+            color_button = color_button.opacity(0.5);
+        }
+        if let Some((picker, _)) = &n.picker {
+            color_button = color_button.child(
+                gpui::deferred(
+                    div().absolute().top(px(44.0)).left_0().child(
+                        div().id("new-image-color-popup").occlude().bg(hsla(p.control_background)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
+                    ),
+                )
+                .with_priority(2),
+            );
+        }
+        let dialog = div()
+            .id("new-image")
+            .w(px(340.0))
+            .bg(hsla(p.background_panel))
+            .border_1()
+            .border_color(hsla(p.border))
+            .rounded(px(4.0))
+            .shadow(vec![gpui::BoxShadow { color: hsla(Rgba8::argb(0x40000000)), offset: gpui::point(px(0.0), px(4.0)), blur_radius: px(10.0), spread_radius: px(0.0), inset: false }])
+            .flex()
+            .flex_col()
+            .child(div().bg(hsla(p.background_toolbar)).border_b_1().border_color(hsla(p.border)).px(px(14.0)).py(px(8.0)).text_size(px(15.0)).child(tr(s::NewImageDialogView_Title)))
+            .child(
+                div()
+                    .m(px(20.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(div().flex().flex_col().gap(px(8.0)).child(size_row(s::NewImageDialogView_Width, &n.width)).child(size_row(s::NewImageDialogView_Height, &n.height)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(tr(s::NewImageDialogView_Background))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(16.0))
+                                    .child(radio("new-image-transparent", transparent, s::NewImageDialogView_Transparent).on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(n) = this.new_image_state() {
+                                            n.transparent = true;
+                                        }
+                                        cx.notify();
+                                    })))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(radio("new-image-solid", !transparent, s::NewImageDialogView_SolidColor).on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(n) = this.new_image_state() {
+                                                    n.transparent = false;
+                                                }
+                                                cx.notify();
+                                            })))
+                                            .child(color_button),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .bg(hsla(p.background_toolbar))
+                    .border_t_1()
+                    .border_color(hsla(p.border))
+                    .p(px(10.0))
+                    .flex()
+                    .justify_end()
+                    .gap(px(5.0))
+                    .child(button("new-image-ok", tr(s::NewImageDialogView_OK)).on_click(cx.listener(|this, _, window, cx| this.create_new_image(window, cx))))
+                    .child(button("new-image-cancel", tr(s::NewImageDialogView_Cancel)).on_click(cx.listener(|this, _, _, cx| {
+                        this.modal = None;
+                        cx.notify();
+                    }))),
+            );
+        let view = cx.entity();
+        Some(
+            sharex_ui::dialog::modal(dialog, p, move |_, cx| {
+                view.update(cx, |v, cx| {
+                    v.modal = None;
+                    cx.notify();
+                })
+            })
+            .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_files_go_first_without_duplicates() {
+        let mut o = EditorOptions { max_recent_image_files: 3, ..Default::default() };
+        for p in ["a", "b", "c", "b", "d"] {
+            add_recent_file(&mut o, p);
+        }
+        assert_eq!(o.recent_image_files, vec!["d", "b", "c"]);
+        add_recent_file(&mut o, "");
+        assert_eq!(o.recent_image_files.len(), 3);
+    }
+
+    #[test]
+    fn sizes_are_whole_pixels_in_range() {
+        assert_eq!(parse_size(" 1920 "), Some(1920));
+        assert_eq!(parse_size("0"), Some(1));
+        assert_eq!(parse_size("99999"), Some(10000));
+        assert_eq!(parse_size("12.6"), Some(13));
+        assert_eq!(parse_size("abc"), None);
+    }
+}
