@@ -530,7 +530,7 @@ fn typed_destinations(cx: &App, list: &'static DestinationList, get: fn(&TaskSet
 fn debug_menu(cx: &App) -> Vec<FlyoutEntry> {
     let uploads = !AppState::get(cx).config.disable_upload;
     let mut v = vec![
-        FlyoutEntry::item(tr(m::MainMenuBuilder_ShowDebugLog), i::FILE_TEXT, not_ported("Debug log")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_ShowDebugLog), i::FILE_TEXT, crate::debug_log_window::show),
         FlyoutEntry::item(tr(m::MainMenuBuilder_DisplayDiagnostics), i::MONITOR, not_ported("Display diagnostics")),
     ];
     if uploads {
