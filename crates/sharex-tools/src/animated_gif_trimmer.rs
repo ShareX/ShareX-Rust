@@ -30,6 +30,12 @@
 //!   The filmstrip's twelve frames are picked in whole centiseconds for the same reason.
 //! - [`GifTrimmerState::set_lossless`] is ignored while the GIF is cropped or scaled; legacy disables the
 //!   Lossless option then instead.
+//! - Opening only walks the blocks; a frame whose image data cannot be decoded fails when it is rendered or
+//!   re-encoded, where legacy's Skia codec may refuse some such GIFs when they are opened.
+//! - A GIF or an output whose canvas would take more than [`MAX_CANVAS_BYTES`] is refused with an error,
+//!   where legacy would try to allocate it.
+//! - [`format_time`] rounds to the millisecond. Legacy's `TimeSpan.FromSeconds` cuts the binary fraction
+//!   down to whole ticks, so some frame boundaries print a millisecond low there (0.41 s as `.409`).
 
 use crate::image_converter::GifQuality;
 use crate::image_converter::gif::quantize;
@@ -39,7 +45,7 @@ use image::{ImageFormat, RgbaImage};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -53,6 +59,16 @@ pub const THUMBNAIL_MAX_DIMENSION: u32 = 640;
 /// The largest output width or height the size fields accept (`NumericUpDown.Maximum`).
 pub const MAX_OUTPUT_DIMENSION: u32 = 65_535;
 
+/// The most memory one canvas may take, in bytes: 512 MiB, the allocation limit the `image` crate's
+/// decoder works within by default. Every frame is composed on a canvas of the GIF's size and every output
+/// frame on one of the output size, so a bigger one is refused rather than allocated.
+pub const MAX_CANVAS_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Whether a `width` x `height` RGBA canvas fits in [`MAX_CANVAS_BYTES`].
+fn canvas_fits(width: u32, height: u32) -> bool {
+    u64::from(width) * u64::from(height) * 4 <= MAX_CANVAS_BYTES
+}
+
 /// The delay of a frame without a graphic control extension, in centiseconds (`pendingDelay = 10`).
 const DEFAULT_DELAY: u16 = 10;
 
@@ -65,8 +81,6 @@ pub enum GifTrimmerError {
     /// `AnimatedGifTrimmer_UnsupportedGif`: a plain text block, which draws on the canvas and so cannot be
     /// copied safely.
     UnsupportedGif,
-    /// `AnimatedGifTrimmer_DependentFrame`: a lossless copy was asked for a cut that needs earlier frames.
-    DependentFrame,
     /// `AnimatedGifTrimmer_SourceOverwrite`: the output is the opened GIF itself.
     SourceOverwrite,
     /// `AnimatedGifTrimmer_OutputExtension`: the output does not end in `.gif`.
@@ -81,9 +95,6 @@ impl fmt::Display for GifTrimmerError {
             Self::InvalidGif => "Select an animated GIF with at least two frames.",
             Self::UnsupportedGif => {
                 "This GIF contains a plain-text graphic block that the lossless trimmer cannot copy safely."
-            }
-            Self::DependentFrame => {
-                "This cut starts on a frame that needs earlier frames. Choose another start frame for lossless export."
             }
             Self::SourceOverwrite => {
                 "Save the trimmed GIF with a different file name or in another folder."
@@ -136,23 +147,6 @@ impl CropRect {
             && other.y >= self.y
             && other.right() <= self.right()
             && other.bottom() <= self.bottom()
-    }
-
-    /// `SKRectI.Intersect`: the overlap, or an empty rectangle when there is none.
-    fn intersect(&self, other: &CropRect) -> CropRect {
-        let left = self.x.max(other.x);
-        let top = self.y.max(other.y);
-        let right = self.right().min(other.right());
-        let bottom = self.bottom().min(other.bottom());
-        if right <= u64::from(left) || bottom <= u64::from(top) {
-            return CropRect::default();
-        }
-        CropRect::new(
-            left,
-            top,
-            (right - u64::from(left)) as u32,
-            (bottom - u64::from(top)) as u32,
-        )
     }
 }
 
@@ -429,14 +423,15 @@ impl GifStructure {
 
     /// The nearest frame at or before `index` that can be composed on a blank canvas: the first frame, a
     /// frame that paints the whole screen with no transparent pixels, or a frame after one that cleared the
-    /// whole screen.
+    /// whole screen. Not a frame that restores the canvas from before itself (disposal 3): the frames after
+    /// it need that canvas, so composing must start earlier.
     fn independent_start(&self, index: usize) -> usize {
         (1..=index)
             .rev()
             .find(|&i| {
                 let frame = &self.frames[i];
                 let previous = &self.frames[i - 1];
-                (frame.covers_screen && !frame.may_contain_transparency)
+                (frame.covers_screen && !frame.may_contain_transparency && frame.disposal != 3)
                     || (previous.disposal == 2 && previous.covers_screen)
             })
             .unwrap_or(0)
@@ -563,6 +558,9 @@ fn compose_to(
     index: usize,
     is_cancel_requested: &dyn Fn() -> bool,
 ) -> Result<bool> {
+    if is_cancel_requested() {
+        return Ok(false);
+    }
     let start = gif.independent_start(index);
     let reusable = compositor
         .as_ref()
@@ -580,9 +578,16 @@ fn compose_to(
     Ok(true)
 }
 
-/// `SkiaImageHelpers.Resize` and `CropAndResize`: draw `area` of `source` onto a `width` x `height` canvas
-/// with Mitchell sampling, or copy it when nothing is scaled.
-fn crop_and_resize(source: &RgbaImage, area: CropRect, width: u32, height: u32) -> RgbaImage {
+/// Draw `area` of `source` onto a `width` x `height` canvas with Mitchell sampling. `copy_same_size` copies
+/// instead when nothing is scaled, as `SkiaImageHelpers.Resize` does for the preview through its
+/// `DrawImage` helper; `CropAndResize` draws through `SKCanvas.DrawImage` directly and always samples.
+fn crop_and_resize(
+    source: &RgbaImage,
+    area: CropRect,
+    width: u32,
+    height: u32,
+    copy_same_size: bool,
+) -> RgbaImage {
     let source_rect = (
         area.x as f32,
         area.y as f32,
@@ -591,7 +596,7 @@ fn crop_and_resize(source: &RgbaImage, area: CropRect, width: u32, height: u32) 
     );
     let destination = (0, 0, width, height);
     let mut canvas = RgbaImage::new(width, height);
-    if is_pixel_copy(source_rect, destination) {
+    if copy_same_size && is_pixel_copy(source_rect, destination) {
         copy_rect(source, source_rect, destination, &mut canvas);
     } else {
         resample(source, source_rect, destination, &mut canvas);
@@ -653,6 +658,12 @@ impl GifTrimmerDocument {
 
     fn from_bytes(file_path: PathBuf, data: Vec<u8>) -> Result<Self> {
         let gif = GifStructure::parse(&data, 2)?;
+        ensure!(
+            canvas_fits(u32::from(gif.width), u32::from(gif.height)),
+            "The GIF is too large to open: {} x {} pixels.",
+            gif.width,
+            gif.height
+        );
         let mut starts = Vec::with_capacity(gif.frames.len() + 1);
         starts.push(0_u64);
         for frame in &gif.frames {
@@ -776,8 +787,8 @@ impl GifTrimmerDocument {
         index.min(last)
     }
 
-    /// The frames of the filmstrip, one at each twelfth of the duration, with the time each starts.
-    /// Ascending, so rendering them in order composes the GIF once.
+    /// The frames of the filmstrip, one at each twelfth of the duration (their times are
+    /// [`GifTrimmerDocument::frame_start`]). Ascending, so rendering them in order composes the GIF once.
     pub fn thumbnail_frames(&self) -> Vec<usize> {
         let duration = self.duration_centiseconds();
         (0..THUMBNAIL_COUNT as u64)
@@ -796,6 +807,9 @@ impl GifTrimmerDocument {
         is_cancel_requested: &dyn Fn() -> bool,
     ) -> Result<Option<RgbaImage>> {
         ensure!(index < self.frame_count(), "frame {index} does not exist");
+        if is_cancel_requested() {
+            return Ok(None);
+        }
         let canvas = {
             let mut cache = match self.cache.lock() {
                 Ok(cache) => cache,
@@ -829,6 +843,7 @@ impl GifTrimmerDocument {
             self.bounds(),
             scaled_width,
             scaled_height,
+            true,
         )))
     }
 
@@ -837,7 +852,7 @@ impl GifTrimmerDocument {
     /// A lossless export copies the frames' bytes. When the first frame is partial or transparent the copy
     /// is decoded and its first frame compared with the original's, and a mismatch gives
     /// [`GifExportOutcome::NeedsReencode`]. Cropping or scaling always re-encodes. The GIF is written to a
-    /// hidden temporary file beside `output` and moved over it at the end, so a failed or cancelled export
+    /// temporary file beside `output` and moved over it at the end, so a failed or cancelled export
     /// leaves `output` as it was.
     ///
     /// `progress` receives the percentage done, 0 to 100. `is_cancel_requested` is polled between frames.
@@ -863,6 +878,12 @@ impl GifTrimmerDocument {
         ensure!(
             !crop.is_empty() && self.bounds().contains(&crop) && width >= 1 && height >= 1,
             "the crop area or output size is outside the GIF"
+        );
+        ensure!(
+            width <= MAX_OUTPUT_DIMENSION
+                && height <= MAX_OUTPUT_DIMENSION
+                && canvas_fits(width, height),
+            "The output size is too large: {width} x {height} pixels."
         );
         // Cropping and resizing change the pixels, so they always need a re-encode.
         let transform = crop != self.bounds() || (width, height) != (crop.width, crop.height);
@@ -906,6 +927,10 @@ impl GifTrimmerDocument {
                 Some(false) => return Ok(GifExportOutcome::NeedsReencode),
                 Some(true) => {}
             }
+        }
+        // The last chance to cancel before the output is replaced.
+        if is_cancel_requested() {
+            return Ok(GifExportOutcome::Cancelled);
         }
         temporary.persist(output)?;
         Ok(GifExportOutcome::Saved)
@@ -973,7 +998,8 @@ impl GifTrimmerDocument {
             let canvas = &compositor.as_ref().expect("composed").canvas;
             let transformed;
             let frame = if transform {
-                transformed = crop_and_resize(canvas, request.crop, request.width, request.height);
+                transformed =
+                    crop_and_resize(canvas, request.crop, request.width, request.height, false);
                 &transformed
             } else {
                 canvas
@@ -1049,15 +1075,11 @@ fn has_gif_extension(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("gif"))
 }
 
-/// Legacy compares `Path.GetFullPath` of both, ignoring case. The same file reached another way (a link,
-/// a short name) counts too.
+/// Legacy compares `Path.GetFullPath` of both, ignoring case on every system, so on a case-sensitive disk
+/// `Anim.gif` beside `anim.gif` is refused too; that is kept on purpose. The same file reached another way
+/// (a link, a short name) counts as well.
 fn same_path(first: &Path, second: &Path) -> bool {
-    let full = |path: &Path| {
-        std::path::absolute(path)
-            .unwrap_or_else(|_| path.to_path_buf())
-            .to_string_lossy()
-            .to_lowercase()
-    };
+    let full = |path: &Path| full_path(path).to_string_lossy().to_lowercase();
     if full(first) == full(second) {
         return true;
     }
@@ -1065,6 +1087,23 @@ fn same_path(first: &Path, second: &Path) -> bool {
         (fs::canonicalize(first), fs::canonicalize(second)),
         (Ok(first), Ok(second)) if first == second
     )
+}
+
+/// `Path.GetFullPath`: the absolute path with `.` and `..` resolved by name, on every system.
+/// (`std::path::absolute` keeps `..` on Unix.)
+fn full_path(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut full = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                full.pop();
+            }
+            other => full.push(other),
+        }
+    }
+    full
 }
 
 /// The `.sharex-gif-trim-<unique>.gif` file an export writes before moving it over the output. Deleted when
@@ -1077,7 +1116,7 @@ struct TemporaryFile {
 impl TemporaryFile {
     fn create(output: &Path) -> Result<Self> {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let folder = std::path::absolute(output)?
+        let folder = full_path(output)
             .parent()
             .map(Path::to_path_buf)
             .context("the output has no folder")?;
@@ -1364,11 +1403,24 @@ impl GifTrimmerState {
         self.reencode = true;
     }
 
-    /// `SetCrop`: the crop box, clipped to the GIF. A box with no area or the same box is ignored. Cropping
-    /// switches to Re-encode.
-    pub fn set_crop(&mut self, crop: CropRect) {
-        let crop = crop.intersect(&self.bounds);
-        if crop.is_empty() || crop == self.crop {
+    /// `SetCrop`: the crop box from its edges in GIF pixels (right and bottom exclusive, as `SKRectI`),
+    /// clipped to the GIF, so a box dragged past an edge keeps only the part inside. A box with no area
+    /// inside the GIF, or the same box, is ignored. Cropping switches to Re-encode.
+    pub fn set_crop(&mut self, left: i64, top: i64, right: i64, bottom: i64) {
+        let left = left.max(0);
+        let top = top.max(0);
+        let right = right.min(i64::from(self.bounds.width));
+        let bottom = bottom.min(i64::from(self.bounds.height));
+        if right <= left || bottom <= top {
+            return;
+        }
+        let crop = CropRect::new(
+            left as u32,
+            top as u32,
+            (right - left) as u32,
+            (bottom - top) as u32,
+        );
+        if crop == self.crop {
             return;
         }
         self.crop = crop;

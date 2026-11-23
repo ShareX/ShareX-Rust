@@ -361,8 +361,22 @@ fn nearest_boundary_rounds_to_the_closest_and_ties_go_later() {
     assert_eq!(document.nearest_boundary(0.9, true), 4);
     assert_eq!(document.nearest_boundary(5.0, true), 4);
     assert_eq!(document.nearest_boundary(-5.0, true), 0);
-    // Half a centisecond rounds to even, as `Math.Round` does: 10.5 to 10, 11.5 to 12.
-    assert_eq!(document.nearest_boundary(0.105, false), 1);
+
+    // Half a centisecond rounds to even, as `Math.Round` does: 10.5 to 10, 11.5 to 12. Boundaries one
+    // centisecond apart make each choice land on a different frame.
+    let close = TestGif::new(
+        1,
+        1,
+        vec![
+            TestFrame::solid(1, 1, RED, 10),
+            TestFrame::solid(1, 1, GREEN, 1),
+            TestFrame::solid(1, 1, BLUE, 1),
+            TestFrame::solid(1, 1, BLACK, 10),
+        ],
+    )
+    .document(); // Boundaries 0, 10, 11, 12, 22.
+    assert_eq!(close.nearest_boundary(0.105, false), 1, "10.5 rounds to 10");
+    assert_eq!(close.nearest_boundary(0.115, false), 3, "11.5 rounds to 12");
 }
 
 #[test]
@@ -753,14 +767,22 @@ fn cropping_and_scaling_reencode_to_the_new_size() {
     );
     let saved = GifTrimmerDocument::open(&output).unwrap();
     assert_eq!((saved.width(), saved.height()), (2, 2));
-    let (k, b) = (rgba(BLACK), rgba(BLUE));
-    assert_eq!(
-        render(&saved, 0).pixels().copied().collect::<Vec<_>>(),
-        vec![k, k, k, k]
+    // The black patch, sampled with Mitchell like legacy: its edge takes a little of the blue around it.
+    assert!(
+        render(&saved, 0).pixels().all(|pixel| pixel.0[0] < 16
+            && pixel.0[1] < 16
+            && pixel.0[2] < 32
+            && pixel.0[3] == 255),
+        "{:?}",
+        pixels(&render(&saved, 0))
     );
-    assert_eq!(
-        render(&saved, 1).pixels().copied().collect::<Vec<_>>(),
-        vec![b, b, b, b]
+    // Blue, with a little of the red pixel just outside the crop.
+    assert!(
+        render(&saved, 1)
+            .pixels()
+            .all(|pixel| pixel.0[0] < 32 && pixel.0[1] == 0 && pixel.0[2] > 224),
+        "{:?}",
+        pixels(&render(&saved, 1))
     );
 
     let mut scaled = full_request(&document, 0, 2);
@@ -893,7 +915,7 @@ fn cropping_or_scaling_forces_reencode_until_reset() {
     )
     .document();
     let mut state = GifTrimmerState::new(&document);
-    state.set_crop(CropRect::new(90, 40, 50, 50));
+    state.set_crop(90, 40, 140, 90);
     assert_eq!(
         state.crop(),
         CropRect::new(90, 40, 10, 10),
@@ -904,12 +926,16 @@ fn cropping_or_scaling_forces_reencode_until_reset() {
     state.set_lossless();
     assert!(state.reencode(), "Lossless is unavailable while cropped");
 
-    state.set_crop(CropRect::new(200, 200, 5, 5));
+    state.set_crop(200, 200, 205, 205);
     assert_eq!(
         state.crop(),
         CropRect::new(90, 40, 10, 10),
         "no overlap: ignored"
     );
+
+    // A box dragged past the left edge keeps only the part inside.
+    state.set_crop(-10, 5, 20, 25);
+    assert_eq!(state.crop(), CropRect::new(0, 5, 20, 20));
 
     state.reset_crop();
     assert!(!state.is_transformed());
@@ -929,7 +955,7 @@ fn cropping_or_scaling_forces_reencode_until_reset() {
 
     // Halves round to even, as `Math.Round` does: 5 * 0.5 = 2.5 rounds to 2, 7 * 0.5 = 3.5 to 4.
     state.reset_crop();
-    state.set_crop(CropRect::new(0, 0, 5, 7));
+    state.set_crop(0, 0, 5, 7);
     state.set_output_width(3); // A scale of 0.6.
     assert_eq!(state.output_size(), (3, 4));
     state.scale = 0.5;
@@ -1000,4 +1026,250 @@ fn parse_time_accepts_only_hours_minutes_and_seconds() {
     ] {
         assert_eq!(parse_time(bad), None, "{bad:?}");
     }
+}
+
+// --- Regressions from review ------------------------------------------------------------------------------
+
+/// A full-screen opaque frame that restores the canvas before it (disposal 3), between a blue background and
+/// a green patch: the patch shows over blue, not over the restoring frame's blank start.
+fn restore_after_full_frame() -> TestGif {
+    TestGif::new(
+        2,
+        2,
+        vec![
+            TestFrame::solid(2, 2, BLUE, 10),
+            TestFrame::solid(2, 2, RED, 10).disposal(3),
+            TestFrame::patch(0, 0, 1, 1, GREEN, 10),
+            TestFrame::solid(2, 2, BLACK, 10).disposal(3),
+            TestFrame::patch(1, 1, 1, 1, RED, 10).disposal(3),
+            TestFrame::patch(1, 0, 1, 1, GREEN, 10),
+        ],
+    )
+}
+
+fn expected_restore_frames() -> Vec<Vec<Rgba<u8>>> {
+    let (b, r, g, k) = (rgba(BLUE), rgba(RED), rgba(GREEN), rgba(BLACK));
+    vec![
+        vec![b, b, b, b],
+        vec![r, r, r, r],
+        vec![g, b, b, b],
+        vec![k, k, k, k],
+        // Frame 3 restored first, then the red patch drawn.
+        vec![g, b, b, r],
+        // Frame 4 restored to what frame 3 restored: two restores in a row.
+        vec![g, g, b, b],
+    ]
+}
+
+#[test]
+fn a_full_frame_that_restores_the_previous_canvas_is_not_a_fresh_start() {
+    let gif = restore_after_full_frame();
+    let expected = expected_restore_frames();
+    assert_eq!(gif.document().gif.independent_start(2), 0);
+
+    // Cold, in order, and after rendering the restoring frame itself.
+    for (index, expected_frame) in expected.iter().enumerate() {
+        let cold = gif.document();
+        assert_eq!(
+            pixels(&render(&cold, index)),
+            *expected_frame,
+            "cold frame {index}"
+        );
+    }
+    let warm = gif.document();
+    for index in [1, 2, 3, 4, 5, 1, 5, 2] {
+        assert_eq!(
+            pixels(&render(&warm, index)),
+            expected[index],
+            "warm frame {index}"
+        );
+    }
+}
+
+#[test]
+fn exports_after_a_restoring_frame_keep_the_earlier_picture() {
+    let folder = temp_folder("restore-export");
+    let document = document_in(&folder, &restore_after_full_frame());
+    let output = folder.join("out.gif");
+
+    // Lossless from the green patch: without the blue frame it shows something else.
+    assert_eq!(
+        export(&document, &output, full_request(&document, 2, 3)).unwrap(),
+        GifExportOutcome::NeedsReencode
+    );
+
+    let mut request = full_request(&document, 1, 6);
+    request.reencode = true;
+    assert_eq!(
+        export(&document, &output, request).unwrap(),
+        GifExportOutcome::Saved
+    );
+    let saved = GifTrimmerDocument::open(&output).unwrap();
+    for index in 0..5 {
+        assert_eq!(
+            pixels(&render(&saved, index)),
+            expected_restore_frames()[index + 1]
+        );
+    }
+}
+
+fn pixels(image: &RgbaImage) -> Vec<Rgba<u8>> {
+    image.pixels().copied().collect()
+}
+
+#[test]
+fn a_cancelled_render_of_a_cached_frame_returns_nothing() {
+    let document = four_colours().document();
+    render(&document, 2);
+    assert!(
+        document
+            .render_frame(2, u32::MAX, &|| true)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        document
+            .render_frame(0, u32::MAX, &|| true)
+            .unwrap()
+            .is_none()
+    );
+    // The cache survived the cancelled calls.
+    assert!(
+        pixels(&render(&document, 3))
+            .iter()
+            .all(|pixel| *pixel == rgba(BLUE))
+    );
+}
+
+#[test]
+fn a_one_frame_cut_saves_a_one_frame_gif() {
+    let folder = temp_folder("one-frame");
+    let document = document_in(&folder, &four_colours());
+    for reencode in [false, true] {
+        let output = folder.join(format!("out-{reencode}.gif"));
+        let mut request = full_request(&document, 2, 3);
+        request.reencode = reencode;
+        assert_eq!(
+            export(&document, &output, request).unwrap(),
+            GifExportOutcome::Saved
+        );
+        let frames: Vec<RgbaImage> = GifDecoder::new(Cursor::new(fs::read(&output).unwrap()))
+            .unwrap()
+            .into_frames()
+            .map(|frame| frame.unwrap().into_buffer())
+            .collect();
+        assert_eq!(frames.len(), 1, "reencode {reencode}");
+        assert!(frames[0].pixels().all(|pixel| *pixel == rgba(GREEN)));
+    }
+}
+
+#[test]
+fn gif87a_and_the_animexts_loop_extension_are_read() {
+    let mut gif = four_colours();
+    gif.repeat = Some(7);
+    let mut bytes = gif.bytes();
+    bytes[..6].copy_from_slice(b"GIF87a");
+    let loop_at = bytes
+        .windows(11)
+        .position(|window| window == b"NETSCAPE2.0")
+        .unwrap();
+    bytes[loop_at..loop_at + 11].copy_from_slice(b"ANIMEXTS1.0");
+    let document = GifTrimmerDocument::from_bytes(PathBuf::from("x.gif"), bytes).unwrap();
+    assert_eq!(document.frame_count(), 4);
+    assert_eq!(document.repeat_count(), Some(7));
+}
+
+#[test]
+fn canvases_over_the_memory_limit_are_refused_before_allocating() {
+    // A 65535 x 65535 screen with tiny frames would need 16 GiB per canvas.
+    let mut gif = TestGif::new(
+        65_535,
+        65_535,
+        vec![
+            TestFrame::patch(0, 0, 1, 1, RED, 10),
+            TestFrame::patch(1, 1, 1, 1, BLUE, 10),
+        ],
+    );
+    gif.comment = false;
+    let error = GifTrimmerDocument::from_bytes(PathBuf::from("x.gif"), gif.bytes()).unwrap_err();
+    assert!(error.to_string().contains("too large"), "{error}");
+
+    let folder = temp_folder("too-large");
+    let document = document_in(&folder, &four_colours());
+    let output = folder.join("out.gif");
+    for (width, height) in [(65_536, 1), (30_000, 30_000)] {
+        let mut request = full_request(&document, 0, 2);
+        request.width = width;
+        request.height = height;
+        let error = export(&document, &output, request).unwrap_err();
+        assert!(error.to_string().contains("too large"), "{error}");
+    }
+    assert!(!output.exists());
+    assert!(leftover_temporary_files(&folder).is_empty());
+}
+
+#[test]
+fn a_crop_without_scaling_is_still_sampled_like_legacy() {
+    // `CropAndResize` draws through Skia with Mitchell sampling even at the same size, so the white pixel
+    // between two black ones takes a little of them.
+    let folder = temp_folder("crop-sample");
+    let mut strip = TestFrame::solid(3, 1, BLACK, 10);
+    strip.pixels = vec![BLACK, RED, BLACK];
+    let gif = TestGif::new(3, 1, vec![strip.clone(), strip]);
+    let document = document_in(&folder, &gif);
+    let output = folder.join("out.gif");
+    let mut request = full_request(&document, 0, 2);
+    request.crop = CropRect::new(1, 0, 1, 1);
+    request.width = 1;
+    request.height = 1;
+    export(&document, &output, request).unwrap();
+    let saved = GifDecoder::new(Cursor::new(fs::read(&output).unwrap()))
+        .unwrap()
+        .into_frames()
+        .next()
+        .unwrap()
+        .unwrap()
+        .into_buffer();
+    let pixel = *saved.get_pixel(0, 0);
+    assert!(pixel.0[0] < 255 && pixel.0[0] > 200, "{pixel:?}");
+}
+
+#[test]
+fn cancelling_at_the_last_moment_keeps_the_existing_output() {
+    let folder = temp_folder("cancel-last");
+    let gif = TestGif::new(
+        4,
+        4,
+        vec![
+            TestFrame::patch(0, 0, 2, 2, RED, 10).disposal(2),
+            TestFrame::patch(2, 2, 2, 2, BLUE, 10),
+            TestFrame::patch(0, 0, 1, 1, GREEN, 10),
+        ],
+    );
+    let document = document_in(&folder, &gif);
+    let output = folder.join("out.gif");
+    let request = full_request(&document, 1, 3); // Validated: the most cancellation polls.
+
+    let polls = Cell::new(0);
+    let count = || {
+        polls.set(polls.get() + 1);
+        false
+    };
+    document
+        .export(&output, &request, &mut |_| {}, &count)
+        .unwrap();
+    let total = polls.get();
+
+    fs::write(&output, b"keep").unwrap();
+    let seen = Cell::new(0);
+    let cancel_on_last = || {
+        seen.set(seen.get() + 1);
+        seen.get() == total
+    };
+    let outcome = document
+        .export(&output, &request, &mut |_| {}, &cancel_on_last)
+        .unwrap();
+    assert_eq!(outcome, GifExportOutcome::Cancelled);
+    assert_eq!(fs::read(&output).unwrap(), b"keep");
+    assert!(leftover_temporary_files(&folder).is_empty());
 }
