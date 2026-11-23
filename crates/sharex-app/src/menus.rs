@@ -280,6 +280,10 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     };
     let mut image_editor = t!(MainMenuBuilder_ImageEditor, i::IMAGE_EDITOR);
     image_editor.action = Rc::new(job(HotkeyType::ImageEditor));
+    let mut ruler = t!(MainMenuBuilder_Ruler, i::MEASURE);
+    ruler.action = Rc::new(job(HotkeyType::Ruler));
+    let mut image_resizer = t!(MainMenuBuilder_ImageResizer, i::RESIZE);
+    image_resizer.action = Rc::new(job(HotkeyType::ImageResizer));
     let mut classic_ruler = t!(MainMenuBuilder_ClassicRuler, i::RULER);
     classic_ruler.action = Rc::new(job(HotkeyType::ClassicRuler));
     vec![
@@ -287,7 +291,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
             tr(m::MainMenuBuilder_ToolCategoryScreen),
             vec![
                 t!(MainMenuBuilder_ColorPicker, i::PALETTE),
-                t!(MainMenuBuilder_Ruler, i::MEASURE),
+                ruler,
                 t!(MainMenuBuilder_MouseHighlighter, i::MOUSE_HIGHLIGHTER),
                 t!(MainMenuBuilder_PinToScreenDialog, i::PIN),
                 classic_ruler,
@@ -305,7 +309,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 t!(MainMenuBuilder_ImageConverter, i::IMAGE_CONVERTER),
                 image_editor,
                 t!(MainMenuBuilder_ImageEffects, i::MAGIC_WAND),
-                t!(MainMenuBuilder_ImageResizer, i::RESIZE),
+                image_resizer,
                 t!(MainMenuBuilder_ImageSplitter, i::SPLIT),
                 t!(MainMenuBuilder_ImageThumbnailer, i::IMAGE_THUMBNAILER),
                 new_badge(t!(MainMenuBuilder_PhotoEditor, i::LAYERS)),
