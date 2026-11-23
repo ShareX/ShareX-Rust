@@ -29,14 +29,20 @@ enum ColorTarget {
     Color,
 }
 
-/// The background modes in the panel's list (`BuildBackgroundModeOptions`); the wallpaper mode needs a desktop
-/// wallpaper service and is not offered.
-const MODES: [(&str, sharex_l10n::Key); 4] = [
-    ("Gradient", s::MainViewModel_BackgroundModeGradient),
-    ("Color", s::MainViewModel_BackgroundModeColor),
-    ("Transparent", s::MainViewModel_BackgroundModeTransparent),
-    ("Image", s::MainViewModel_BackgroundModeImage),
-];
+/// The background modes in the panel's list (`BuildBackgroundModeOptions`): the wallpaper mode only where the desktop
+/// wallpaper can be read.
+fn modes() -> Vec<(&'static str, sharex_l10n::Key)> {
+    let mut modes = vec![
+        ("Gradient", s::MainViewModel_BackgroundModeGradient),
+        ("Color", s::MainViewModel_BackgroundModeColor),
+        ("Transparent", s::MainViewModel_BackgroundModeTransparent),
+        ("Image", s::MainViewModel_BackgroundModeImage),
+    ];
+    if sharex_capture::desktop_wallpaper_supported() {
+        modes.push(("Wallpaper", s::MainViewModel_BackgroundModeWallpaper));
+    }
+    modes
+}
 
 /// The drawn frame around the image, at image scale, kept until the settings or the image change.
 pub(crate) struct FrameLayers {
@@ -110,6 +116,15 @@ impl EditorView {
             "Image" => match self.background_picture(&o.background_image_path) {
                 Some(img) => Fill::Image(img),
                 None => Fill::Transparent,
+            },
+            // The desktop wallpaper, laid out as ShareX reads it on Windows (`DesktopWallpaperLayout.Fill`), like an image;
+            // transparent when it cannot be found (`ApplyWallpaperBackground`).
+            "Wallpaper" => match sharex_capture::desktop_wallpaper().and_then(|p| self.background_picture(&p.to_string_lossy())) {
+                Some(img) => Fill::Image(img),
+                None => {
+                    log::debug!("cannot find the desktop wallpaper");
+                    Fill::Transparent
+                }
             },
             _ => Fill::Transparent,
         };
@@ -320,9 +335,10 @@ impl EditorView {
         }
 
         // Background mode list.
-        let mode = MODES.iter().position(|(k, _)| *k == o.background_type).unwrap_or(2);
+        let modes = modes();
+        let mode = modes.iter().position(|(k, _)| *k == o.background_type).unwrap_or(2);
         let mut mode_combo = div().relative().mb(px(12.0)).child(
-            sharex_ui::form::combo_box("bg-mode", tr(MODES[mode].1), 250.0, true, self.background.mode_open, p)
+            sharex_ui::form::combo_box("bg-mode", tr(modes[mode].1), 250.0, true, self.background.mode_open, p)
                 .w_full()
                 .font_weight(gpui::FontWeight::NORMAL)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -332,10 +348,10 @@ impl EditorView {
         );
         if self.background.mode_open {
             let entity = cx.entity();
-            let list = sharex_ui::form::combo_list("bg-mode-list", MODES.iter().map(|(_, l)| SharedString::from(tr(*l))).collect(), mode, 250.0, p, move |i, _, cx| {
+            let list = sharex_ui::form::combo_list("bg-mode-list", modes.iter().map(|(_, l)| SharedString::from(tr(*l))).collect(), mode, 250.0, p, move |i, _, cx| {
                 entity.update(cx, |this, cx| {
                     this.background.mode_open = false;
-                    this.editor.options.background_type = MODES[i].0.to_string();
+                    this.editor.options.background_type = self::modes()[i].0.to_string();
                     this.background_changed(cx);
                 })
             });
