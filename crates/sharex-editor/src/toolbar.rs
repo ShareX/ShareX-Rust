@@ -1,11 +1,11 @@
 //! The annotation toolbar (`AnnotationToolbar.axaml`): the main row of tools and the tool options row below
 //! it. It is generic over its host so the Image Editor and Region Capture share it.
 
-use crate::font_picker::{FontFamilyPicker, FontPickerEvent};
+use crate::font_picker::{FontFamilyPicker, FontPickerEvent, FontSizeEvent, FontSizePicker};
 use crate::toolbar_items::{ItemKind, ToolbarLayout};
 use crate::tools::{self, ToolbarItem};
 use gpui::{
-    deferred, div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    deferred, div, AnimationExt as _, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
 use sharex_annotate::{
@@ -268,10 +268,62 @@ fn finish_color_picker<H: ToolbarHost>(host: &mut H, cx: &mut Context<H>) {
     }
 }
 
-/// The font family picker of the open font popup, kept by the host while the popup is open.
+/// The picker of the open font family or font size popup, kept by the host while the popup is open.
 pub struct OpenFontPicker {
-    pub picker: Entity<FontFamilyPicker>,
+    pub picker: FontPickerView,
     _subscription: Subscription,
+}
+
+pub enum FontPickerView {
+    Family(Entity<FontFamilyPicker>),
+    Size(Entity<FontSizePicker>),
+}
+
+impl FontPickerView {
+    fn popup(&self) -> Popup {
+        match self {
+            FontPickerView::Family(_) => Popup::FontFamily,
+            FontPickerView::Size(_) => Popup::FontSize,
+        }
+    }
+
+    fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        match self {
+            FontPickerView::Family(p) => p.read(cx).is_typing(window, cx),
+            FontPickerView::Size(p) => p.read(cx).is_typing(window, cx),
+        }
+    }
+
+    fn element(&self) -> AnyElement {
+        match self {
+            FontPickerView::Family(p) => p.clone().into_any_element(),
+            FontPickerView::Size(p) => p.clone().into_any_element(),
+        }
+    }
+}
+
+/// Sets the font size of the tool and of the selected text.
+fn set_font_size<H: ToolbarHost>(host: &mut H, size: f32, window: &mut Window, cx: &mut Context<H>) {
+    let tool = effective_tool(host.editor());
+    let e = host.editor_mut();
+    e.options.update_text_style_for(tool, |s| s.font_size = size);
+    let changes = e.modify_selected(|a| {
+        if let Some(style) = a.text_style_mut() {
+            style.font_size = size;
+        }
+    });
+    host.set_popup(None, cx);
+    host.apply(changes | Changes::SELECTION, window, cx);
+}
+
+fn open_font_size_picker<H: ToolbarHost>(host: &mut H, size: f32, window: &mut Window, cx: &mut Context<H>) {
+    let picker = cx.new(|cx| FontSizePicker::new(size, window, cx));
+    let subscription = cx.subscribe_in(&picker, window, move |host: &mut H, _, e: &FontSizeEvent, window, cx| match e {
+        FontSizeEvent::Selected(size) => set_font_size(host, *size, window, cx),
+        FontSizeEvent::Close => host.set_popup(None, cx),
+    });
+    *host.font_picker_mut() = Some(OpenFontPicker { picker: FontPickerView::Size(picker), _subscription: subscription });
+    host.set_popup(Some(Popup::FontSize), cx);
 }
 
 fn open_font_picker<H: ToolbarHost>(host: &mut H, family: String, window: &mut Window, cx: &mut Context<H>) {
@@ -293,13 +345,13 @@ fn open_font_picker<H: ToolbarHost>(host: &mut H, family: String, window: &mut W
             FontPickerEvent::Close => host.set_popup(None, cx),
         }
     });
-    *host.font_picker_mut() = Some(OpenFontPicker { picker, _subscription: subscription });
+    *host.font_picker_mut() = Some(OpenFontPicker { picker: FontPickerView::Family(picker), _subscription: subscription });
     host.set_popup(Some(Popup::FontFamily), cx);
 }
 
 /// Call at the start of the host's `render`: ends the color picker once its popup has closed, however it closed.
 pub fn sync_color_picker<H: ToolbarHost>(host: &mut H, cx: &mut Context<H>) {
-    if host.popup() != Some(Popup::FontFamily) && host.font_picker_mut().is_some() {
+    if host.font_picker().is_some_and(|o| host.popup() != Some(o.picker.popup())) {
         *host.font_picker_mut() = None;
     }
     let closed = host.color_picker().is_some_and(|o| host.popup() != Some(o.which));
@@ -310,7 +362,7 @@ pub fn sync_color_picker<H: ToolbarHost>(host: &mut H, cx: &mut Context<H>) {
 
 /// Whether the open color picker's hex field has the keyboard focus, so keys are not hotkeys.
 pub fn is_typing_color<H: ToolbarHost>(host: &H, window: &Window, cx: &App) -> bool {
-    host.color_picker().is_some_and(|o| o.picker.read(cx).is_typing(window, cx)) || host.font_picker().is_some_and(|o| o.picker.read(cx).is_typing(window, cx))
+    host.color_picker().is_some_and(|o| o.picker.read(cx).is_typing(window, cx)) || host.font_picker().is_some_and(|o| o.picker.is_typing(window, cx))
 }
 
 fn toggle_popup<H: ToolbarHost>(popup: Popup) -> impl Fn(&mut H, &gpui::ClickEvent, &mut Window, &mut Context<H>) {
@@ -506,7 +558,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                 }
             })),
         );
-        if let (true, Some(picker)) = (open, host.font_picker().map(|o| o.picker.clone())) {
+        if let (true, Some(picker)) = (open, host.font_picker().map(|o| o.picker.element())) {
             wrapper = wrapper.child(popup_panel(picker, &p, cx));
         }
         row = row.child(wrapper);
@@ -522,14 +574,13 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                 .on_click(cx.listener(toggle_popup::<H>(Popup::TextAlignment))),
         );
         if popup == Some(Popup::TextAlignment) {
-            let mut list = div().flex().flex_row();
+            // `TextHorizontalAlignmentPickerDropdown`: a list of the icon (16) and the name (14).
+            let mut list = div().flex().flex_col();
             for (i, option) in [TextAlignment::Left, TextAlignment::Center, TextAlignment::Right].into_iter().enumerate() {
                 list = list.child(
-                    picker_button(("align-option", i), 36.0, 36.0, option == align, &p)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon(alignment_icon(option), 18.0, if option == align { p.accent_foreground } else { p.text }))
+                    picker_row(("align-option", i), 132.0, option == align, &p)
+                        .child(div().mr(px(8.0)).child(icon(alignment_icon(option), 16.0, p.text)))
+                        .child(div().text_size(px(14.0)).text_color(hsla(p.text)).child(alignment_name(option)))
                         .on_click(cx.listener(move |host: &mut H, _, window, cx| {
                             let tool = effective_tool(host.editor());
                             host.editor_mut().options.update_text_style_for(tool, |s| s.alignment = option);
@@ -620,40 +671,22 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
     }
     if vis.font_size {
         let size = o.text_style_for(tool).font_size;
+        let open = popup == Some(Popup::FontSize);
         let mut wrapper = div().relative().child(
             DropdownButton::new("font-size", div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).mr(px(6.0)).child(format!("{size} pt")))
                 .height(metrics().button()).min_width(metrics().min_width(70.0)).compact(metrics().compact)
-                .open(popup == Some(Popup::FontSize))
+                .open(open)
                 .tooltip(tr(s::AnnotationToolbar_Fontsize))
-                .on_click(cx.listener(toggle_popup::<H>(Popup::FontSize))),
+                .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                    if host.popup() == Some(Popup::FontSize) {
+                        host.set_popup(None, cx);
+                    } else {
+                        open_font_size_picker(host, size, window, cx);
+                    }
+                })),
         );
-        if popup == Some(Popup::FontSize) {
-            let mut grid = div().flex().flex_col();
-            for (i, option) in [10.0f32, 13.0, 16.0, 20.0, 24.0, 30.0, 48.0, 72.0, 96.0, 144.0, 216.0, 288.0].into_iter().enumerate() {
-                grid = grid.child(
-                    picker_button(("font-size-option", i), 80.0, 28.0, option == size, &p)
-                        .px(px(8.0))
-                        .flex()
-                        .items_center()
-                        .text_size(px(12.0))
-                        .text_color(hsla(if option == size { p.accent_foreground } else { p.text }))
-                        .child(format!("{option} pt"))
-                        .on_click(cx.listener(move |host: &mut H, _, window, cx| {
-                            let tool = effective_tool(host.editor());
-                            let e = host.editor_mut();
-                            e.options.update_text_style_for(tool, |s| s.font_size = option);
-                            let mut changes = e.modify_selected(|a| {
-                                if let Some(style) = a.text_style_mut() {
-                                    style.font_size = option;
-                                }
-                            });
-                            changes |= Changes::SELECTION;
-                            host.set_popup(None, cx);
-                            host.apply(changes, window, cx);
-                        })),
-                );
-            }
-            wrapper = wrapper.child(popup_panel(grid, &p, cx));
+        if let (true, Some(picker)) = (open, host.font_picker().map(|o| o.picker.element())) {
+            wrapper = wrapper.child(popup_panel(picker, &p, cx));
         }
         row = row.child(wrapper);
     }
@@ -983,31 +1016,47 @@ fn border_style_of(a: &sharex_annotate::Annotation) -> Option<BorderStyle> {
 }
 
 /// A popup panel below a dropdown, centered on it (`Placement="Bottom"`, `VerticalOffset="4"`), in the
-/// `Border.popup-border` style: Control.Background, 1px border, radius 4, padding 8, shadow `0 4 16 #40000000`.
+/// `Border.popup-border popup-surface` style: Control.Background, 1px border, radius 4, padding 8, shadow
+/// `0 14 28 -14 #66000000`, fading in while it slides down 8px over 0.18 s.
 fn popup_panel<H: ToolbarHost>(content: impl IntoElement, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
     let entity = cx.entity();
     deferred(
-        div().absolute().top(px(44.0)).left_0().right_0().flex().justify_center().child(
-            div()
-                .id("popup")
-                .occlude()
-                .bg(hsla(p.control_background))
-                .border_1()
-                .border_color(hsla(p.border))
-                .rounded(px(4.0))
-                .p(px(8.0))
-                .shadow(vec![gpui::BoxShadow {
-                    color: hsla(Rgba8::argb(0x40000000)),
-                    offset: gpui::point(px(0.0), px(4.0)),
-                    blur_radius: px(16.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }])
-                .on_mouse_down_out(move |_, _, cx| entity.update(cx, |h, cx| h.set_popup(None, cx)))
-                .child(content),
-        ),
+        div()
+            .absolute()
+            .top(px(44.0))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id("popup")
+                    .occlude()
+                    .bg(hsla(p.control_background))
+                    .border_1()
+                    .border_color(hsla(p.border))
+                    .rounded(px(4.0))
+                    .p(px(8.0))
+                    .shadow(popup_shadow())
+                    .on_mouse_down_out(move |_, _, cx| entity.update(cx, |h, cx| h.set_popup(None, cx)))
+                    .child(content),
+            )
+            .with_animation("popup-open", gpui::Animation::new(std::time::Duration::from_millis(180)).with_easing(gpui::ease_out_quint()), |d, t| {
+                d.top(px(36.0 + 8.0 * t)).opacity(t)
+            }),
     )
     .with_priority(1)
+}
+
+/// `Border.popup-surface.open`'s shadow.
+pub fn popup_shadow() -> Vec<gpui::BoxShadow> {
+    vec![gpui::BoxShadow {
+        color: hsla(Rgba8::argb(0x66000000)),
+        offset: gpui::point(px(0.0), px(14.0)),
+        blur_radius: px(28.0),
+        spread_radius: px(-14.0),
+        inset: false,
+    }]
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1025,7 +1074,10 @@ fn color_dropdown<H: ToolbarHost>(
 ) -> impl IntoElement {
     let mut swatch = color_swatch(color, 24.0, 4.0, hole, p);
     if text_label {
-        let fg = if color.luminance() > 0.5 { Rgba8::BLACK } else { Rgba8::WHITE };
+        // `UpdateIconForeground`: dark gray on light colors (and on mostly transparent ones, which show the
+        // checkerboard), light gray on dark ones.
+        let light = color.a < 128 || 0.299 * color.r as f32 + 0.587 * color.g as f32 + 0.114 * color.b as f32 > 128.0;
+        let fg = if light { Rgba8::rgb(0x4E4E4E) } else { Rgba8::rgb(0xDEE0E1) };
         swatch = swatch.child(
             div().absolute().inset_0().flex().items_center().justify_center().text_size(px(14.0)).font_weight(gpui::FontWeight::BOLD).text_color(hsla(fg)).child("A"),
         );
@@ -1104,6 +1156,32 @@ fn picker_button(id: impl Into<gpui::ElementId>, w: f32, h: f32, active: bool, p
         .when(!active, move |d| d.hover(move |s| s.bg(hover)))
 }
 
+/// A row of a list picker (`Button.picker-button` with `MinWidth`, `Height="32"`, `Padding="8,0"`): rows stretch to the
+/// widest one.
+fn picker_row(id: impl Into<gpui::ElementId>, min_width: f32, active: bool, p: &sharex_theme::Palette) -> gpui::Stateful<gpui::Div> {
+    let hover = hsla(p.control_background_disabled);
+    div()
+        .id(id)
+        .min_w(px(min_width))
+        .h(px(32.0))
+        .px(px(8.0))
+        .flex()
+        .items_center()
+        .rounded(px(4.0))
+        .when(active, |d| d.bg(sharex_ui::accent_gradient(p)))
+        .when(!active, move |d| d.hover(move |s| s.bg(hover)))
+}
+
+/// The arrow style preview (`ArrowStylePreviewGeometryConverter`): a 36 x 14 arrow from (2, 7) to (34, 7), stroked
+/// 1.75 with round caps and joins, its heads also filled.
+fn arrow_svg(style: ArrowStyle, color: Rgba8) -> String {
+    let (filled, open) = sharex_render::shapes::arrow_preview_paths(style, sharex_annotate::Point::new(2.0, 7.0), sharex_annotate::Point::new(34.0, 7.0), 1.75);
+    let c = svg_hex(color);
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 36 14\" width=\"36\" height=\"14\"><g stroke=\"{c}\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"{open}\" fill=\"none\"/><path d=\"{filled}\" fill=\"{c}\"/></g></svg>"
+    )
+}
+
 fn dash_svg(style: BorderStyle, color: Rgba8) -> String {
     // `BorderStylePreviewDashArrayConverter`: the dash pattern in stroke widths, on a 36x14 path M 2,7 L 34,7.
     let dash: Vec<String> = style.dash_pattern().iter().map(|d| format!("{}", d * 1.75)).collect();
@@ -1141,10 +1219,8 @@ fn border_style_dropdown<H: ToolbarHost>(style: BorderStyle, open: bool, p: &sha
         let mut list = div().flex().flex_col();
         for (i, option) in BorderStyle::ALL.into_iter().enumerate() {
             list = list.child(
-                picker_button(("border-style-option", i), 132.0, 32.0, option == style, p)
-                    .px(px(8.0))
-                    .flex()
-                    .items_center()
+                picker_row(("border-style-option", i), 132.0, option == style, p)
+                    .tooltip(tooltip(border_style_name(option).to_string()))
                     .child(div().flex_1().text_size(px(14.0)).text_color(hsla(p.text)).child(border_style_name(option)))
                     .child(div().ml(px(16.0)).child(vector(dash_svg(option, p.text), 36.0, 14.0)))
                     .on_click(cx.listener(move |host: &mut H, _, window, cx| {
@@ -1234,7 +1310,14 @@ fn arrow_style_name(style: ArrowStyle) -> &'static str {
 
 fn arrow_style_dropdown<H: ToolbarHost>(style: ArrowStyle, open: bool, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
     let mut wrapper = div().relative().child(
-        DropdownButton::new("arrow-style", div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).mr(px(6.0)).child(arrow_style_name(style)))
+        DropdownButton::new(
+            "arrow-style",
+            div()
+                .flex()
+                .items_center()
+                .child(div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).mr(px(6.0)).child(arrow_style_name(style)))
+                .child(div().mx(px(8.0)).child(vector(arrow_svg(style, p.text_secondary), 36.0, 14.0))),
+        )
             .height(metrics().button()).min_width(metrics().min_width(80.0)).compact(metrics().compact)
             .open(open)
             .tooltip(tr(s::AnnotationToolbar_Arrowstyle))
@@ -1245,13 +1328,10 @@ fn arrow_style_dropdown<H: ToolbarHost>(style: ArrowStyle, open: bool, p: &share
         // `BuildAvailableArrowStyles` order.
         for (i, option) in [ArrowStyle::Classic, ArrowStyle::Double, ArrowStyle::Modern, ArrowStyle::Basic, ArrowStyle::Line].into_iter().enumerate() {
             list = list.child(
-                picker_button(("arrow-style-option", i), 132.0, 32.0, option == style, p)
-                    .px(px(8.0))
-                    .flex()
-                    .items_center()
-                    .text_size(px(14.0))
-                    .text_color(hsla(p.text))
-                    .child(arrow_style_name(option))
+                picker_row(("arrow-style-option", i), 122.0, option == style, p)
+                    .tooltip(tooltip(arrow_style_name(option).to_string()))
+                    .child(div().flex_1().text_size(px(14.0)).text_color(hsla(p.text)).child(arrow_style_name(option)))
+                    .child(div().ml(px(8.0)).child(vector(arrow_svg(option, p.text), 36.0, 14.0)))
                     .on_click(cx.listener(move |host: &mut H, _, window, cx| {
                         let e = host.editor_mut();
                         e.options.arrow_style = option;
@@ -1348,6 +1428,15 @@ fn set_shadow<H: ToolbarHost>(host: &mut H, f: impl Fn(&mut sharex_annotate::Edi
 }
 
 
+fn alignment_name(align: TextAlignment) -> &'static str {
+    // `TextHorizontalAlignmentHelper.GetDisplayName`.
+    tr(match align {
+        TextAlignment::Left => s::TextHorizontalAlignmentHelper_Left,
+        TextAlignment::Center => s::TextHorizontalAlignmentHelper_Center,
+        TextAlignment::Right => s::TextHorizontalAlignmentHelper_Right,
+    })
+}
+
 fn alignment_icon(align: TextAlignment) -> &'static str {
     match align {
         TextAlignment::Left => sharex_icons::app::ALIGN_LEFT,
@@ -1368,7 +1457,7 @@ fn shadow_options<H: ToolbarHost>(host: &H, p: &sharex_theme::Palette, cx: &mut 
     let color_open = host.popup() == Some(Popup::ShadowColor);
     let shadow_color = o.shadow_color;
     let capsule = |text: String| {
-        div().px(px(6.0)).py(px(3.0)).rounded(px(4.0)).bg(hsla(p.accent_start)).text_color(hsla(p.accent_foreground)).text_size(px(12.0)).child(text)
+        div().px(px(6.0)).py(px(3.0)).rounded(px(4.0)).bg(hsla(p.accent_start)).text_color(hsla(p.accent_foreground)).child(text)
     };
     let slider_row = |id: &'static str, label: &'static str, value: f64, min: f32, max: f32, step: f32, text: String, set: fn(&mut sharex_annotate::EditorOptions, f64), cx: &mut Context<H>| {
         let entity = cx.entity();
@@ -1377,7 +1466,7 @@ fn shadow_options<H: ToolbarHost>(host: &H, p: &sharex_theme::Palette, cx: &mut 
             .flex_col()
             .child(div().flex().items_center().child(div().flex_1().child(label)).child(capsule(text)))
             .child(
-                Slider::new(id, value as f32, min, max).step(step).width(220.0).track(p.control_background_disabled).on_change(move |v, window, cx| {
+                Slider::new(id, value as f32, min, max).step(step).width(218.0).height(52.0).track(p.control_background_disabled).on_change(move |v, window, cx| {
                     entity.update(cx, |host, cx| set_shadow(host, |o| set(o, v as f64), window, cx));
                 }),
             )
@@ -1405,9 +1494,11 @@ fn shadow_options<H: ToolbarHost>(host: &H, p: &sharex_theme::Palette, cx: &mut 
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .text_size(px(13.0))
+        // The popup's text is 14px semibold, as the toolbar it opens from sets.
+        .text_size(px(14.0))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(hsla(p.text))
-        .shadow(vec![gpui::BoxShadow { color: hsla(Rgba8::argb(0x40000000)), offset: gpui::point(px(0.0), px(4.0)), blur_radius: px(16.0), spread_radius: px(0.0), inset: false }])
+        .shadow(popup_shadow())
         .on_mouse_down_out(move |_, _, cx| entity.update(cx, |h, cx| h.set_popup(None, cx)))
         .child(div().text_size(px(16.0)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(hsla(p.accent_text)).child(tr(s::AnnotationToolbar_Shadow)))
         .child(div().flex().items_center().gap(px(8.0)).mb(px(8.0)).child(div().w(px(90.0)).child(tr(s::AnnotationToolbar_Color))).child(div().flex_1()).child(color_button));
@@ -1420,5 +1511,13 @@ fn shadow_options<H: ToolbarHost>(host: &H, p: &sharex_theme::Palette, cx: &mut 
         .child(slider_row("shadow-offset-x", tr(s::AnnotationToolbar_OffsetX), o.shadow_offset_x, -200.0, 200.0, 1.0, format!("{:.0} px", o.shadow_offset_x), |o, v| o.shadow_offset_x = v, cx))
         .child(slider_row("shadow-offset-y", tr(s::AnnotationToolbar_OffsetY), o.shadow_offset_y, -200.0, 200.0, 1.0, format!("{:.0} px", o.shadow_offset_y), |o, v| o.shadow_offset_y = v, cx));
     // `Placement="Bottom"`: centred under the button, 4px below it.
-    deferred(div().absolute().top(px(metrics().button() + 4.0)).left_0().right_0().flex().justify_center().child(panel)).with_priority(1)
+    let top = metrics().button() + 4.0;
+    deferred(
+        div().absolute().top(px(top)).left_0().right_0().flex().justify_center().child(panel).with_animation(
+            "shadow-options-open",
+            gpui::Animation::new(std::time::Duration::from_millis(180)).with_easing(gpui::ease_out_quint()),
+            move |d, t| d.top(px(top - 8.0 + 8.0 * t)).opacity(t),
+        ),
+    )
+    .with_priority(1)
 }

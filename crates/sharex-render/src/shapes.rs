@@ -1,6 +1,6 @@
 //! Annotation outlines as tiny-skia paths, built the way the Avalonia visuals of ShareX build their geometry.
 
-use sharex_annotate::{Annotation, ArrowStyle, BorderStyle, Kind, Point, Rect};
+use sharex_annotate::{Annotation, ArrowStyle, BorderStyle, Curve, EditorTool, Kind, Point, Rect};
 use tiny_skia::{LineCap, LineJoin, Path, PathBuilder, Stroke, StrokeDash};
 
 /// A figure of a path: filled (closed) figures take the fill brush, every figure takes the stroke.
@@ -520,4 +520,27 @@ mod balloon_tests {
         let tail = sharex_annotate::balloon::tail_from_center(body, Point::new(-40.0, -40.0)).unwrap();
         assert!(union_with_triangle(&rounded_rect_polygon(body, 10.0), tail).is_some());
     }
+}
+
+/// SVG path data of an arrow from `start` to `end` drawn with `stroke`, as the arrow style previews draw it
+/// (`ArrowStylePreviewGeometryConverter`): the filled figures and the stroked-only figures.
+pub fn arrow_preview_paths(style: ArrowStyle, start: Point, end: Point, stroke: f32) -> (String, String) {
+    let mut a = Annotation::new(EditorTool::Arrow, Kind::Arrow { style, rounded_corners: true, curve: Curve { point: (start + end) * 0.5, activated: false } }, start);
+    a.end = end;
+    a.stroke_width = stroke;
+    let (mut filled, mut open) = (String::new(), String::new());
+    for figure in arrow_figures(&a, style, stroke * style.head_width_multiplier()) {
+        let out = if figure.filled { &mut filled } else { &mut open };
+        for segment in figure.path.segments() {
+            use std::fmt::Write as _;
+            let _ = match segment {
+                tiny_skia::PathSegment::MoveTo(p) => write!(out, "M{} {} ", p.x, p.y),
+                tiny_skia::PathSegment::LineTo(p) => write!(out, "L{} {} ", p.x, p.y),
+                tiny_skia::PathSegment::QuadTo(c, p) => write!(out, "Q{} {} {} {} ", c.x, c.y, p.x, p.y),
+                tiny_skia::PathSegment::CubicTo(c1, c2, p) => write!(out, "C{} {} {} {} {} {} ", c1.x, c1.y, c2.x, c2.y, p.x, p.y),
+                tiny_skia::PathSegment::Close => write!(out, "Z "),
+            };
+        }
+    }
+    (filled, open)
 }

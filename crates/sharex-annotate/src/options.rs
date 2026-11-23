@@ -60,6 +60,9 @@ pub struct EditorOptions {
     pub auto_size_window: bool,
     pub show_exit_confirmation: bool,
     pub zoom_to_fit_on_open: bool,
+    /// Where the top toolbar was dragged to, from its place centered at the top (`TopToolbarOffsetX`, `TopToolbarOffsetY`).
+    pub top_toolbar_offset_x: f64,
+    pub top_toolbar_offset_y: f64,
     pub quick_crop: bool,
     pub right_click_deletes_shape: bool,
     pub auto_close_editor_on_task: bool,
@@ -194,6 +197,8 @@ impl Default for EditorOptions {
             auto_size_window: false,
             show_exit_confirmation: true,
             zoom_to_fit_on_open: false,
+            top_toolbar_offset_x: 0.0,
+            top_toolbar_offset_y: 0.0,
             quick_crop: true,
             right_click_deletes_shape: false,
             auto_close_editor_on_task: false,

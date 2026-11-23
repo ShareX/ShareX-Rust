@@ -218,3 +218,22 @@ pub fn font_families() -> &'static [String] {
         names
     })
 }
+
+/// Whether `family`'s own font has glyphs for every letter of its name. Symbol fonts do not, so a font list shows their
+/// names in the UI font instead, as Avalonia's glyph fallback does.
+pub fn family_draws_own_name(family: &str) -> bool {
+    static CACHE: OnceLock<Mutex<std::collections::HashMap<String, bool>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(&known) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(family) {
+        return known;
+    }
+    let mut engine = engine().lock().unwrap_or_else(|e| e.into_inner());
+    let id = engine.fonts.db().faces().find(|f| f.families.iter().any(|(n, _)| n == family)).map(|f| f.id);
+    let draws = id.and_then(|id| engine.fonts.get_font(id)).is_none_or(|font| {
+        let face = font.rustybuzz();
+        family.chars().filter(|c| !c.is_whitespace()).all(|c| face.glyph_index(c).is_some_and(|g| g.0 != 0))
+    });
+    drop(engine);
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(family.to_string(), draws);
+    draws
+}
