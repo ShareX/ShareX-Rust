@@ -58,13 +58,13 @@ pub struct EditorView {
     pub task: Option<TaskCallback>,
     renderer: Renderer,
     pub(crate) focus: FocusHandle,
-    zoom: f32,
+    pub(crate) zoom: f32,
     /// Scroll offset into the zoomed content, in logical pixels.
-    scroll: Point<f32>,
+    pub(crate) scroll: Point<f32>,
     tiles: Vec<ImageTile>,
     tiles_key: usize,
     layer: Option<Layer>,
-    layer_dirty: bool,
+    pub(crate) layer_dirty: bool,
     stale: Vec<Arc<RenderImage>>,
     popup: Option<Popup>,
     pointer_down: bool,
@@ -78,7 +78,11 @@ pub struct EditorView {
     pub(crate) context_menu: Option<Point<Pixels>>,
     pub(crate) modal: Option<Modal>,
     /// Content placement from the last layout, used to map pointer positions.
-    placement: Placement,
+    pub(crate) placement: Placement,
+    /// The canvas size tool, while it is open.
+    pub(crate) canvas_resize: Option<crate::canvas_size::CanvasResize>,
+    /// Room around the image in window pixels per side, so the canvas size frame can be dragged past it.
+    pub(crate) room: (f32, f32),
     /// The text box over a text annotation being edited.
     text_input: Option<TextInput>,
 }
@@ -116,21 +120,21 @@ struct TextInput {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct Placement {
-    host: Bounds<Pixels>,
-    origin: Point<Pixels>,
+pub(crate) struct Placement {
+    pub(crate) host: Bounds<Pixels>,
+    pub(crate) origin: Point<Pixels>,
     zoom: f32,
 }
 
 impl Placement {
-    fn to_image(&self, p: Point<Pixels>) -> sharex_annotate::Point {
+    pub(crate) fn to_image(&self, p: Point<Pixels>) -> sharex_annotate::Point {
         sharex_annotate::Point::new(
             f32::from(p.x - self.origin.x) / self.zoom,
             f32::from(p.y - self.origin.y) / self.zoom,
         )
     }
 
-    fn to_window(&self, p: sharex_annotate::Point) -> Point<Pixels> {
+    pub(crate) fn to_window(&self, p: sharex_annotate::Point) -> Point<Pixels> {
         point(self.origin.x + px(p.x * self.zoom), self.origin.y + px(p.y * self.zoom))
     }
 }
@@ -173,6 +177,8 @@ impl EditorView {
             modal: None,
             placement: Placement::default(),
             text_input: None,
+            canvas_resize: None,
+            room: (0.0, 0.0),
         }
     }
 
@@ -192,7 +198,7 @@ impl EditorView {
     }
 
     fn content_size(&self) -> (f32, f32) {
-        (self.editor.document.width() as f32 * self.zoom, self.editor.document.height() as f32 * self.zoom)
+        (self.editor.document.width() as f32 * self.zoom + 2.0 * self.room.0, self.editor.document.height() as f32 * self.zoom + 2.0 * self.room.1)
     }
 
     fn layout(&mut self, window: &Window) -> Placement {
@@ -216,12 +222,12 @@ impl EditorView {
         };
         let x = place(cw, hw, &mut self.scroll.x);
         let y = place(ch, hh, &mut self.scroll.y);
-        let placement = Placement { host, origin: point(host.origin.x + px(x), host.origin.y + px(y)), zoom: self.zoom };
+        let placement = Placement { host, origin: point(host.origin.x + px(x + self.room.0), host.origin.y + px(y + self.room.1)), zoom: self.zoom };
         self.placement = placement;
         placement
     }
 
-    fn set_zoom(&mut self, zoom: f32, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+    pub(crate) fn set_zoom(&mut self, zoom: f32, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         let zoom = zoom.clamp(0.05, 32.0);
         if (zoom - self.zoom).abs() < f32::EPSILON {
             return;
@@ -233,7 +239,7 @@ impl EditorView {
         // Keep the image point under the anchor.
         let ax = f32::from(anchor.x - pl.host.origin.x);
         let ay = f32::from(anchor.y - pl.host.origin.y);
-        self.scroll = Point { x: image_point.x * zoom - ax, y: image_point.y * zoom - ay };
+        self.scroll = Point { x: image_point.x * zoom + self.room.0 - ax, y: image_point.y * zoom + self.room.1 - ay };
         self.layer_dirty = true;
         cx.notify();
     }
@@ -272,6 +278,11 @@ impl EditorView {
         if self.popup.is_some() {
             self.popup = None;
             cx.notify();
+        }
+        // The canvas size tool takes the presses; the middle button still pans.
+        if self.canvas_resize.is_some() && e.button != MouseButton::Middle {
+            self.canvas_size_mouse_down(e, window, cx);
+            return;
         }
         match e.button {
             MouseButton::Middle => {
@@ -383,6 +394,9 @@ impl EditorView {
     }
 
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panning.is_none() && self.canvas_size_mouse_move(e, cx) {
+            return;
+        }
         if let Some((start, scroll)) = self.panning {
             self.scroll = Point { x: scroll.x - f32::from(e.position.x - start.x), y: scroll.y - f32::from(e.position.y - start.y) };
             self.layer_dirty = true;
@@ -415,7 +429,7 @@ impl EditorView {
     fn hovered_outline_id(&self) -> Option<usize> {
         let p = self.hover_point?;
         let tool = self.editor.tool;
-        if matches!(tool, EditorTool::Crop | EditorTool::CutOut | EditorTool::Freehand) || self.editor.is_interacting() || self.pointer_down {
+        if matches!(tool, EditorTool::Crop | EditorTool::CutOut | EditorTool::Freehand) || self.editor.is_interacting() || self.pointer_down || self.canvas_resize.is_some() {
             return None;
         }
         let id = self.editor.hit_test(p, (tool != EditorTool::Select).then_some(tool))?;
@@ -458,6 +472,9 @@ impl EditorView {
     }
 
     fn on_mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.button != MouseButton::Middle && self.canvas_size_mouse_up(cx) {
+            return;
+        }
         if e.button == MouseButton::Middle {
             self.panning = None;
             return;
@@ -501,6 +518,17 @@ impl EditorView {
     }
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The canvas size tool: keys typed into its fill color field are not hotkeys; Enter applies, Escape cancels.
+        if self.canvas_resize.is_some() {
+            if self.canvas_fill_typing(window, cx) && e.keystroke.key != "escape" {
+                return;
+            }
+            match e.keystroke.key.as_str() {
+                "enter" => return self.confirm_canvas_size(window, cx),
+                "escape" => return self.cancel_canvas_size(window, cx),
+                _ => {}
+            }
+        }
         // Keys typed into the color picker's hex field are not hotkeys; Escape still closes the popup.
         if toolbar::is_typing_color(self, window, cx) && e.keystroke.key != "escape" {
             return;
@@ -1007,6 +1035,8 @@ impl EditorView {
             .and_then(|ip| crop_handle_at(&self.editor.crop_handles(), self.placement.to_window(ip), self.placement));
         let cursor = if self.panning.is_some() || (self.editor.is_interacting() && self.editor.drawing_id().is_none()) {
             CursorStyle::ClosedHand
+        } else if let Some(c) = self.canvas_size_cursor() {
+            c
         } else if let Some(h) = over_crop_handle {
             crop_cursor(h)
         } else if self.editor.tool == EditorTool::Select {
@@ -1015,6 +1045,7 @@ impl EditorView {
             CursorStyle::Crosshair
         };
         CanvasFrame {
+            canvas_resize: self.canvas_size_paint(&p),
             palette: p,
             image_size: (self.editor.document.width() as f32, self.editor.document.height() as f32),
             tiles: self.tiles.iter().map(|t| (t.x, t.y, t.width, t.height, t.image.clone())).collect(),
@@ -1039,6 +1070,7 @@ struct CanvasFrame {
     layer: Option<Layer>,
     crop: Option<sharex_annotate::Rect>,
     crop_handles: Vec<(CropHandle, sharex_annotate::Point)>,
+    canvas_resize: Option<crate::canvas_size::CanvasResizePaint>,
     region: Option<(EditorTool, sharex_annotate::Rect)>,
     handles: Vec<sharex_annotate::Point>,
     hover: Option<HoverOutline>,
@@ -1134,6 +1166,10 @@ impl CanvasFrame {
 
         if let Some(r) = self.crop {
             paint_crop(r, &self.crop_handles, (iw, ih), pl, window);
+        }
+
+        if let Some(c) = &self.canvas_resize {
+            crate::canvas_size::paint(c, (iw, ih), |p| pl.to_window(p), pl.zoom, window);
         }
 
         // Clone overlay: #280078D7 with a 1px DodgerBlue dashed outline; Cut out overlay: #96000000 with a 1px
@@ -1306,11 +1342,17 @@ impl ToolbarHost for EditorView {
         &mut self.editor
     }
 
-    fn apply(&mut self, changes: Changes, _window: &mut Window, cx: &mut Context<Self>) {
+    fn apply(&mut self, changes: Changes, window: &mut Window, cx: &mut Context<Self>) {
+        // The image changed from somewhere else (undo, a new image): the canvas size tool closes.
+        if changes.image && self.canvas_resize.is_some() {
+            self.cancel_canvas_size(window, cx);
+        }
         if changes.any() {
             self.layer_dirty = true;
             if changes.image {
                 self.renderer.retain(&self.editor.document);
+                // The title shows the image size (`BuildWindowTitle` on `PreviewImage` changes).
+                window.set_window_title(&self.title());
             }
             cx.notify();
         }
@@ -1345,9 +1387,26 @@ impl ToolbarHost for EditorView {
         &self.toolbar_layout
     }
 
+    /// The Canvas size item opens or applies the canvas size tool (`OnCanvasSizeModeRequested`).
+    fn toolbar_action(&mut self, item: crate::tools::ToolbarItem, window: &mut Window, cx: &mut Context<Self>) {
+        if item == crate::tools::ToolbarItem::CanvasSize {
+            self.popup = None;
+            self.toggle_canvas_size(window, cx);
+        }
+    }
+
+    fn is_item_active(&self, kind: crate::toolbar_items::ItemKind) -> bool {
+        match kind {
+            crate::toolbar_items::ItemKind::Builtin(crate::tools::ToolbarItem::CanvasSize) => self.canvas_size_active(),
+            k => k.tool().is_some_and(|t| self.is_tool_active(t)),
+        }
+    }
+
     /// The Image tool inserts an image instead of becoming active (`MainViewModel.SelectTool`).
     fn activate_tool(&mut self, tool: EditorTool, window: &mut Window, cx: &mut Context<Self>) {
         self.popup = None;
+        // Choosing a tool closes the canvas size tool (`CancelCanvasResize` on `ActiveTool`).
+        self.cancel_canvas_size(window, cx);
         if tool == EditorTool::Image {
             let changes = self.editor.select(None);
             self.apply(changes, window, cx);
@@ -1471,6 +1530,7 @@ impl Render for EditorView {
             .bg(hsla(p.background_main))
             .child(canvas_el)
             .children(self.crop_chrome(&p, cx))
+            .children(self.canvas_size_panel(&p, cx))
             .children(self.text_input_element())
             .when(show_toolbars, |d| {
                 d.child(
@@ -1552,7 +1612,7 @@ impl EditorView {
         }
     }
     /// Ends text editing with the text box's text (`TextAnnotation.SetCreatedText`).
-    fn commit_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn commit_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(input) = self.text_input.take() else { return };
         let value = input.state.read(cx).value().to_string();
         let changes = self.editor.finish_text_edit(&value, |a| match &a.kind {
