@@ -3,6 +3,7 @@
 
 pub mod color_picker;
 pub mod controls;
+pub mod dismiss;
 pub mod dialog;
 pub mod fields;
 pub mod flyout;
