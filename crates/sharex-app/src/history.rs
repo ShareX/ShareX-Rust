@@ -18,6 +18,10 @@ fn services(cx: &App) -> HistoryServices {
     let proxy = crate::upload::job_proxy(&AppState::get(cx).config);
     HistoryServices {
         edit_image: Some(Rc::new(|path, cx| crate::jobs::annotate_image_from_file(path, cx))),
+        pin_to_screen: Some(Rc::new(|path, cx| {
+            let task = AppState::get(cx).default_task_settings();
+            crate::pin_to_screen::pin_file(path, &task, cx);
+        })),
         download_image: Some(Arc::new(move |url, cancel| download_preview_image(proxy.clone(), url, cancel))),
         ..Default::default()
     }

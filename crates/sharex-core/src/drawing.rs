@@ -96,6 +96,7 @@ impl DColor {
             "lime" => Rgba8::rgb(0x00FF00),
             "blue" => Rgba8::rgb(0x0000FF),
             "yellow" => Rgba8::rgb(0xFFFF00),
+            "cornflowerblue" => Rgba8::rgb(0x6495ED),
             _ => return Rgba8::parse(t).map(DColor),
         };
         Some(DColor(named))

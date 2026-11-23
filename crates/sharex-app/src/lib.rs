@@ -15,6 +15,7 @@ pub mod jobs;
 pub mod main_window;
 pub mod menus;
 pub mod notification;
+pub mod pin_to_screen;
 pub(crate) mod platform;
 pub mod response_window;
 pub mod state;
