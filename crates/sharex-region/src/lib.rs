@@ -345,7 +345,8 @@ impl RegionCapture {
     }
 
     fn has_valid_selection(&self) -> bool {
-        self.selection.is_valid_selection()
+        // The classic ruler measures any rectangle, down to a 1px line (`ClassicRulerOverlayControl`).
+        if self.ruler { self.selection.bounds.is_valid() } else { self.selection.is_valid_selection() }
     }
 
     fn has_any_region(&self) -> bool {
@@ -1184,7 +1185,10 @@ impl RegionCapture {
             self.apply(c, window, cx);
             return;
         }
-        self.try_toolbar_hotkey(k, window, cx);
+        // The classic ruler has no toolbar, so its shortcuts (other region shapes) do nothing.
+        if !self.ruler {
+            self.try_toolbar_hotkey(k, window, cx);
+        }
     }
 
     // ----- color picking -----
