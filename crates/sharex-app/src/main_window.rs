@@ -4,8 +4,8 @@
 use crate::menus::{self, NavAction};
 use crate::state::AppState;
 use gpui::{
-    div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, Entity, FontWeight, Global,
-    ImageSource, InteractiveElement, IntoElement, ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement,
+    div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, DragMoveEvent, Entity, ExternalPaths, FontWeight, Global,
+    ImageSource, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement,
     Styled, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowHandle, WindowOptions,
 };
 use sharex_icons::app as i;
@@ -52,6 +52,8 @@ pub struct MainWindow {
     message: Option<SharedString>,
     message_version: u64,
     thumbnails: HashMap<u64, Arc<RenderImage>>,
+    /// The files being dragged over the window, from the first drag move until the drag ends.
+    dragged_files: Option<ExternalPaths>,
     title_icon: Option<Arc<RenderImage>>,
     topmost: bool,
 }
@@ -101,7 +103,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 true
             }
         });
-        cx.new(|_| MainWindow { flyout: None, message: None, message_version: 0, thumbnails: HashMap::new(), title_icon: None, topmost: false })
+        cx.new(|_| MainWindow { flyout: None, message: None, message_version: 0, thumbnails: HashMap::new(), dragged_files: None, title_icon: None, topmost: false })
     })?;
     cx.global_mut::<MainWindowGlobal>().handle = Some(handle);
     Ok(())
@@ -535,6 +537,64 @@ impl MainWindow {
         }
         div().id("thumbnails").size_full().overflow_y_scroll().child(grid)
     }
+
+    /// `Border.DropOverlay`: covers the navigation panel and the tasks while files are dragged over the window. It
+    /// takes no clicks (`IsHitTestVisible="False"`).
+    fn drop_overlay(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Theme::get(cx).palette.clone();
+        div()
+            .absolute()
+            .inset_0()
+            .bg(hsla(p.overlay_modal))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(440.0))
+                    .p(px(32.0))
+                    .bg(hsla(p.background_panel))
+                    .border_2()
+                    .border_color(hsla(p.accent_border))
+                    .rounded(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(icon(i::UPLOAD, 48.0, p.accent_icon))
+                    // TextBlocks are SemiBold by default in the ShareX theme; the description sets Normal.
+                    .child(
+                        div()
+                            .text_size(px(22.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hsla(p.text))
+                            .text_center()
+                            .child(tr(m::MainWindow_ReleaseToUploadFiles)),
+                    )
+                    // The reference lays this line out 2px taller than the theme's line height; matched by measurement.
+                    .child(
+                        div()
+                            .line_height(px(19.0))
+                            .text_color(hsla(p.text_secondary))
+                            .text_center()
+                            .child(tr(m::MainWindow_FilesDroppedUploadDescription)),
+                    ),
+            )
+    }
+}
+
+/// `UploadManager.DragDropUpload` for files and folders dropped on the main window, with the default task settings. It
+/// runs after the drop event: the multi-upload confirmation opens its prompt in the active window, which GPUI cannot
+/// update while it is dispatching that window's event.
+fn upload_dropped(paths: &ExternalPaths, cx: &mut App) {
+    let files = paths.paths().to_vec();
+    if files.is_empty() {
+        return;
+    }
+    cx.defer(move |cx| {
+        let task = AppState::get(cx).default_task_settings();
+        crate::upload_jobs::upload_files(files, task, cx);
+    });
 }
 
 impl Render for MainWindow {
@@ -548,6 +608,11 @@ impl Render for MainWindow {
         } else {
             self.thumbnails(cx).into_any_element()
         };
+        // The drag ended (dropped, or left the window): GPUI clears it and redraws.
+        if self.dragged_files.is_some() && !cx.has_active_drag() {
+            self.dragged_files = None;
+        }
+        let dragging_files = self.dragged_files.is_some();
         let entity = cx.entity();
         div()
             .id("main-window")
@@ -564,7 +629,72 @@ impl Render for MainWindow {
             .border_color(hsla(p.border))
             .child(div().h(px(1.0)).flex_none().bg(hsla(p.border)))
             .child(title_bar)
-            .child(div().flex_1().flex().min_h_0().child(navigation).child(div().flex_1().min_w_0().relative().child(content)))
+            // `DragDrop.AllowDrop` is on the whole window, title bar included. Drag moves reach this listener whatever
+            // the last input was, so the overlay follows them rather than GPUI's hover state.
+            // The paths are taken on every move, so a drop always gets the drag that is over the window now. A drag with no
+            // files (X11 sends one for a link) shows nothing, as `UpdateDropOverlay` does, and so does any drag while the
+            // window shows a prompt, which ShareX's modal dialogs block.
+            .on_drag_move::<ExternalPaths>(cx.listener(|v, e: &DragMoveEvent<ExternalPaths>, window, cx| {
+                let paths = e.drag(cx);
+                let files = (!paths.paths().is_empty() && !window.has_active_prompt()).then_some(paths);
+                if v.dragged_files.as_ref() == files {
+                    return;
+                }
+                let files = files.cloned();
+                if v.dragged_files.is_some() != files.is_some() {
+                    // An open flyout would cover the overlay, and its dismiss layer would hide the window from the drag.
+                    if files.is_some() {
+                        v.flyout = None;
+                    }
+                    cx.notify();
+                }
+                v.dragged_files = files;
+            }))
+            // GPUI keeps one drag for the whole app, so another ShareX window can take it before this one redraws.
+            .on_file_drop_exit(cx.listener(|v, _, _, cx| {
+                if v.dragged_files.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .on_drop(cx.listener(|v, paths: &ExternalPaths, window, cx| {
+                v.dragged_files = None;
+                if !window.has_active_prompt() {
+                    upload_dropped(paths, cx);
+                }
+                cx.notify();
+            }))
+            // A file drag never presses a button, so a press while one seems to be over the window means it is stale (X11
+            // can start one from a file list that arrives after the drag left). Drop it so the release uploads nothing.
+            .capture_any_mouse_down(cx.listener(|v, _, window, cx| {
+                if v.dragged_files.take().is_some() {
+                    cx.stop_active_drag(window);
+                    cx.notify();
+                }
+            }))
+            // GPUI only hands a drop to a hovered element, and nothing is hovered after a key press: a file drag is not
+            // mouse input. Those drops arrive here instead.
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|v, _, window, cx| {
+                    if let Some(paths) = v.dragged_files.take() {
+                        if cx.stop_active_drag(window) && !window.has_active_prompt() {
+                            upload_dropped(&paths, cx);
+                            cx.stop_propagation();
+                        }
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .min_h_0()
+                    .relative()
+                    .child(navigation)
+                    .child(div().flex_1().min_w_0().relative().child(content))
+                    .when(dragging_files, |d| d.child(Self::drop_overlay(cx))),
+            )
             .when(self.flyout.is_some(), |d| {
                 d.child(dismiss_layer(move |_, cx| {
                     entity.update(cx, |v, cx| {
