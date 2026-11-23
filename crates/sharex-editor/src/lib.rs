@@ -12,6 +12,8 @@ pub mod font_picker;
 pub mod background_panel;
 pub mod file_menu;
 pub mod text_box;
+pub mod toolbar_customize;
+pub mod toolbar_customize_dialog;
 pub mod canvas_size;
 pub mod emoji;
 pub mod emoji_picker;
@@ -86,6 +88,36 @@ pub fn open_editor_task(
             }
             true
         });
+        view
+    })?;
+    Ok(())
+}
+
+/// Opens the toolbar customization dialog in its own window (`ShowToolbarEditor` of the task settings): `layout` is
+/// the toolbar to edit, `defaults` what Reset goes back to; `on_save` gets the new `ToolbarItems` when OK is pressed.
+pub fn open_toolbar_customization(
+    layout: toolbar_items::ToolbarLayout,
+    defaults: toolbar_items::ToolbarLayout,
+    on_save: impl Fn(Vec<sharex_annotate::ToolbarItemOptions>, &mut App) + 'static,
+    cx: &mut App,
+) -> anyhow::Result<()> {
+    use toolbar_customize_dialog::{CancelCallback, SaveCallback, ToolbarCustomizationDialog};
+    let bounds = Bounds::centered(None, size(px(722.0), px(642.0)), cx);
+    let window_options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions { title: Some(sharex_l10n::tr(sharex_l10n::image_editor::ToolbarCustomizationDialogView_CustomizeToolbar).to_string().into()), appears_transparent: false, traffic_light_position: None }),
+        ..Default::default()
+    };
+    let on_save = std::rc::Rc::new(on_save);
+    gpui::open_window(window_options, cx, move |window, cx| {
+        let save: SaveCallback = std::rc::Rc::new(move |items, window, cx| {
+            on_save(items, cx);
+            window.remove_window();
+        });
+        let cancel: CancelCallback = std::rc::Rc::new(|window, _| window.remove_window());
+        let view = cx.new(|cx| ToolbarCustomizationDialog::new(&layout, &defaults, save, cancel, cx));
+        let handle = view.focus_handle(cx);
+        window.focus(&handle, cx);
         view
     })?;
     Ok(())

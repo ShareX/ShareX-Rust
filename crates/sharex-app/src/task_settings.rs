@@ -650,6 +650,7 @@ impl Pages {
                         self.check(m::TaskSettingsWindow_CompactRegionCaptureToolbar, r("CompactToolbar"), g),
                         self.check(m::TaskSettingsWindow_UseCustomToolbarButtonSize, r("UseCustomToolbarButtonSize"), g),
                         self.number(m::TaskSettingsWindow_ToolbarButtonSizePixels, r("ToolbarButtonSize"), 16.0, 96.0),
+                        Row::button(s(m::TaskSettingsWindow_CustomizeToolbarWithEllipsis), { let t = self.t; move |_, cx| open_region_toolbar_editor(t, cx) }),
                     ],
                 ),
                 Card::new(
@@ -1262,6 +1263,7 @@ impl Pages {
                     self.check(m::TaskSettingsWindow_AutoExpandCanvas, "ToolsSettings.ImageEditorOptions.AutoExpandCanvas", g),
                     canvas_fill_color,
                     self.check(m::TaskSettingsWindow_ShowNotifications, "ToolsSettings.ImageEditorOptions.ShowNotifications", g),
+                    Row::button(s(m::TaskSettingsWindow_CustomizeToolbarWithEllipsis), move |_, cx| open_editor_toolbar_editor(t, cx)),
                 ],
             )],
         }
@@ -2009,5 +2011,49 @@ mod tests {
 
         hotkey.cleanup();
         assert!(hotkey.tools_settings.is_none());
+    }
+}
+
+/// Customize toolbar... of the Image Editor options (`ShowImageEditorToolbarEditor`).
+fn open_editor_toolbar_editor(t: Target, cx: &mut App) {
+    let options = t.shown(cx).image_editor_options();
+    let layout = sharex_editor::toolbar_items::ToolbarLayout::editor(&options.toolbar_items);
+    let defaults = sharex_editor::toolbar_items::ToolbarLayout::editor(&[]);
+    let result = sharex_editor::open_toolbar_customization(
+        layout,
+        defaults,
+        move |items, cx| {
+            t.update(cx, |task, defaults| {
+                task.ensure_section("ToolsSettings", defaults);
+                let mut o = task.image_editor_options();
+                o.toolbar_items = items;
+                task.set_image_editor_options(&o);
+            });
+        },
+        cx,
+    );
+    if let Err(e) = result {
+        log::error!("{e:#}");
+    }
+}
+
+/// Customize toolbar... of Region Capture (`ShowRegionCaptureToolbarEditor`): the region items and the annotation tools.
+fn open_region_toolbar_editor(t: Target, cx: &mut App) {
+    let rc = t.shown(cx).capture().region_capture_options;
+    let saved: Vec<sharex_annotate::ToolbarItemOptions> = serde_json::from_value(rc.toolbar_items.clone()).unwrap_or_default();
+    let layout = sharex_region::region_toolbar_layout(&saved, true);
+    let defaults = sharex_region::region_toolbar_layout(&[], true);
+    let result = sharex_editor::open_toolbar_customization(
+        layout,
+        defaults,
+        move |items, cx| {
+            if let Ok(value) = serde_json::to_value(&items) {
+                t.set("CaptureSettings.RegionCaptureOptions.ToolbarItems", value, cx);
+            }
+        },
+        cx,
+    );
+    if let Err(e) = result {
+        log::error!("{e:#}");
     }
 }
