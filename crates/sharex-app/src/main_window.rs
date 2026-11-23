@@ -4,8 +4,8 @@
 use crate::menus::{self, NavAction};
 use crate::state::AppState;
 use gpui::{
-    div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, Entity, ExternalPaths, FontWeight, Global,
-    ImageSource, InteractiveElement, IntoElement, ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement,
+    div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, DragMoveEvent, Entity, ExternalPaths, FontWeight, Global,
+    ImageSource, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement,
     Styled, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowHandle, WindowOptions,
 };
 use sharex_icons::app as i;
@@ -52,6 +52,8 @@ pub struct MainWindow {
     message: Option<SharedString>,
     message_version: u64,
     thumbnails: HashMap<u64, Arc<RenderImage>>,
+    /// The files being dragged over the window, from the first drag move until the drag ends.
+    dragged_files: Option<ExternalPaths>,
     title_icon: Option<Arc<RenderImage>>,
     topmost: bool,
 }
@@ -101,7 +103,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 true
             }
         });
-        cx.new(|_| MainWindow { flyout: None, message: None, message_version: 0, thumbnails: HashMap::new(), title_icon: None, topmost: false })
+        cx.new(|_| MainWindow { flyout: None, message: None, message_version: 0, thumbnails: HashMap::new(), dragged_files: None, title_icon: None, topmost: false })
     })?;
     cx.global_mut::<MainWindowGlobal>().handle = Some(handle);
     Ok(())
@@ -536,18 +538,13 @@ impl MainWindow {
         div().id("thumbnails").size_full().overflow_y_scroll().child(grid)
     }
 
-    /// `Border.DropOverlay`: covers the navigation panel and the tasks while files are dragged over the window. It is
-    /// always laid out but hidden, and only drawn while GPUI has an `ExternalPaths` drag over the window, so it goes
-    /// away by itself when the drag leaves or drops. It takes no clicks (`IsHitTestVisible="False"`).
+    /// `Border.DropOverlay`: covers the navigation panel and the tasks while files are dragged over the window. It
+    /// takes no clicks (`IsHitTestVisible="False"`).
     fn drop_overlay(cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         div()
-            .id("drop-overlay")
             .absolute()
             .inset_0()
-            .invisible()
-            .group_drag_over::<ExternalPaths>(DROP_GROUP, |s| s.visible())
-            .drag_over::<ExternalPaths>(|s, _, _, _| s.visible())
             .bg(hsla(p.overlay_modal))
             .flex()
             .items_center()
@@ -586,10 +583,6 @@ impl MainWindow {
     }
 }
 
-/// The group the whole main window belongs to, so the drop overlay shows over the title bar too (`DragDrop.AllowDrop`
-/// is on the window).
-const DROP_GROUP: &str = "main-window-drop";
-
 /// `UploadManager.DragDropUpload` for files and folders dropped on the main window, with the default task settings.
 fn upload_dropped(paths: &ExternalPaths, cx: &mut App) {
     let files = paths.paths().to_vec();
@@ -611,6 +604,11 @@ impl Render for MainWindow {
         } else {
             self.thumbnails(cx).into_any_element()
         };
+        // The drag ended (dropped, or left the window): GPUI clears it and redraws.
+        if self.dragged_files.is_some() && !cx.has_active_drag() {
+            self.dragged_files = None;
+        }
+        let dragging_files = self.dragged_files.is_some();
         let entity = cx.entity();
         div()
             .id("main-window")
@@ -627,8 +625,32 @@ impl Render for MainWindow {
             .border_color(hsla(p.border))
             .child(div().h(px(1.0)).flex_none().bg(hsla(p.border)))
             .child(title_bar)
-            .group(DROP_GROUP)
-            .on_drop(|paths: &ExternalPaths, _, cx| upload_dropped(paths, cx))
+            // `DragDrop.AllowDrop` is on the whole window, title bar included. Drag moves reach this listener whatever
+            // the last input was, so the overlay follows them rather than GPUI's hover state.
+            .on_drag_move::<ExternalPaths>(cx.listener(|v, e: &DragMoveEvent<ExternalPaths>, _, cx| {
+                if v.dragged_files.is_none() {
+                    v.dragged_files = Some(e.drag(cx).clone());
+                    cx.notify();
+                }
+            }))
+            .on_drop(cx.listener(|v, paths: &ExternalPaths, _, cx| {
+                v.dragged_files = None;
+                upload_dropped(paths, cx);
+                cx.notify();
+            }))
+            // GPUI only hands a drop to a hovered element, and nothing is hovered after a key press (a file drag is not
+            // mouse input) or under an open flyout's dismiss layer. Those drops arrive here instead.
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|v, _, window, cx| {
+                    if let Some(paths) = v.dragged_files.take() {
+                        if cx.stop_active_drag(window) {
+                            upload_dropped(&paths, cx);
+                        }
+                        cx.notify();
+                    }
+                }),
+            )
             .child(
                 div()
                     .flex_1()
@@ -637,7 +659,7 @@ impl Render for MainWindow {
                     .relative()
                     .child(navigation)
                     .child(div().flex_1().min_w_0().relative().child(content))
-                    .child(Self::drop_overlay(cx)),
+                    .when(dragging_files, |d| d.child(Self::drop_overlay(cx))),
             )
             .when(self.flyout.is_some(), |d| {
                 d.child(dismiss_layer(move |_, cx| {
