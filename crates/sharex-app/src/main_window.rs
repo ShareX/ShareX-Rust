@@ -632,10 +632,11 @@ impl Render for MainWindow {
             // `DragDrop.AllowDrop` is on the whole window, title bar included. Drag moves reach this listener whatever
             // the last input was, so the overlay follows them rather than GPUI's hover state.
             // The paths are taken on every move, so a drop always gets the drag that is over the window now. A drag with no
-            // files (X11 sends one for a link) shows nothing, as `UpdateDropOverlay` does.
-            .on_drag_move::<ExternalPaths>(cx.listener(|v, e: &DragMoveEvent<ExternalPaths>, _, cx| {
+            // files (X11 sends one for a link) shows nothing, as `UpdateDropOverlay` does, and so does any drag while the
+            // window shows a prompt, which ShareX's modal dialogs block.
+            .on_drag_move::<ExternalPaths>(cx.listener(|v, e: &DragMoveEvent<ExternalPaths>, window, cx| {
                 let paths = e.drag(cx);
-                let files = (!paths.paths().is_empty()).then_some(paths);
+                let files = (!paths.paths().is_empty() && !window.has_active_prompt()).then_some(paths);
                 if v.dragged_files.as_ref() == files {
                     return;
                 }
@@ -655,10 +656,20 @@ impl Render for MainWindow {
                     cx.notify();
                 }
             }))
-            .on_drop(cx.listener(|v, paths: &ExternalPaths, _, cx| {
+            .on_drop(cx.listener(|v, paths: &ExternalPaths, window, cx| {
                 v.dragged_files = None;
-                upload_dropped(paths, cx);
+                if !window.has_active_prompt() {
+                    upload_dropped(paths, cx);
+                }
                 cx.notify();
+            }))
+            // A file drag never presses a button, so a press while one seems to be over the window means it is stale (X11
+            // can start one from a file list that arrives after the drag left). Drop it so the release uploads nothing.
+            .capture_any_mouse_down(cx.listener(|v, _, window, cx| {
+                if v.dragged_files.take().is_some() {
+                    cx.stop_active_drag(window);
+                    cx.notify();
+                }
             }))
             // GPUI only hands a drop to a hovered element, and nothing is hovered after a key press: a file drag is not
             // mouse input. Those drops arrive here instead.
