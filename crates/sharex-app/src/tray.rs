@@ -25,11 +25,9 @@ struct Tray {
 
 impl Global for Tray {}
 
-/// The tray icon image: the ShareX icon at 32px.
+/// The tray icon image: the ShareX icon's 32px frame.
 fn icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
-    static ICO: &[u8] = include_bytes!("../../../legacy/ShareX.HelpersLib/Resources/ShareX_Icon.ico");
-    let image = image::load_from_memory_with_format(ICO, image::ImageFormat::Ico).ok()?.into_rgba8();
-    let image = image::imageops::resize(&image, 32, 32, image::imageops::FilterType::Lanczos3);
+    let image = crate::main_window::app_icon_rgba(32)?;
     let (w, h) = image.dimensions();
     Some((image.into_raw(), w, h))
 }
