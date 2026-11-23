@@ -203,28 +203,8 @@ impl ImageResizerWindow {
         let height_input = cx.new(|cx| InputState::new(window, cx).default_value(resizer::DEFAULT_HEIGHT.to_string()));
         let file_name_input = cx.new(|cx| InputState::new(window, cx).default_value(resizer::DEFAULT_OUTPUT_FILE_NAME));
         let subscriptions = vec![
-            cx.subscribe_in(&width_input, window, |this: &mut Self, state, e: &InputEvent, window, cx| {
-                if let InputEvent::Change = e {
-                    if let Some(v) = parse_dimension(&state.read(cx).value())
-                        && v != this.width
-                    {
-                        this.width = v;
-                        this.options_changed(window, cx);
-                    }
-                    cx.notify();
-                }
-            }),
-            cx.subscribe_in(&height_input, window, |this: &mut Self, state, e: &InputEvent, window, cx| {
-                if let InputEvent::Change = e {
-                    if let Some(v) = parse_dimension(&state.read(cx).value())
-                        && v != this.height
-                    {
-                        this.height = v;
-                        this.options_changed(window, cx);
-                    }
-                    cx.notify();
-                }
-            }),
+            cx.subscribe_in(&width_input, window, |this: &mut Self, state, e: &InputEvent, window, cx| this.dimension_event(true, state, e, window, cx)),
+            cx.subscribe_in(&height_input, window, |this: &mut Self, state, e: &InputEvent, window, cx| this.dimension_event(false, state, e, window, cx)),
             // `OnOutputFileNameChanged`: `NotifyStateChanged`.
             cx.subscribe(&file_name_input, |this: &mut Self, _, e: &InputEvent, cx| {
                 if let InputEvent::Change = e {
@@ -255,6 +235,31 @@ impl ImageResizerWindow {
             message: String::new(),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// The Width or Height box changed: a valid number takes effect as it is typed; on Enter or leaving the box the
+    /// text shows the value in use again, as `NumericUpDown` does when it commits (empty or invalid text goes back to
+    /// the last value, an out-of-range number to the limit).
+    fn dimension_event(&mut self, is_width: bool, state: &Entity<InputState>, e: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match e {
+            InputEvent::Change => {
+                let current = if is_width { self.width } else { self.height };
+                if let Some(v) = parse_dimension(&state.read(cx).value())
+                    && v != current
+                {
+                    if is_width { self.width = v } else { self.height = v }
+                    self.options_changed(window, cx);
+                }
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                let value = (if is_width { self.width } else { self.height }).to_string();
+                if state.read(cx).value() != value.as_str() {
+                    state.update(cx, |s, cx| s.set_value(value, window, cx));
+                }
+            }
+            _ => {}
         }
     }
 
