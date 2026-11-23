@@ -212,19 +212,33 @@ impl NetworkMonitorWindow {
         cx.notify();
     }
 
-    /// A `ComboBox` (MinHeight 40, padding 8,6) at `width`, its items in normal weight, with its list below when open.
+    /// A `ComboBox` (MinHeight 40, padding 8,6, which puts the text 8 from the outer edge) at `width`, its item a
+    /// normal weight `TextBlock`, Fluent's 12x6 chevron 10 from the right edge, and its list below when open.
     fn combo(&self, combo: Combo, id: &'static str, width: f32, items: Vec<SharedString>, selected: usize, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let open = self.open_combo == Some(combo);
         let text = items.get(selected).cloned().unwrap_or_default();
+        let hover = hsla(p.control_background_hover);
         div()
             .relative()
             .w(px(width))
             .child(
-                sharex_ui::form::combo_box(id, text, width, true, open, p)
+                div()
+                    .id(id)
                     .w(px(width))
                     .h(px(40.0))
-                    .py(px(6.0))
+                    .pl(px(7.0))
+                    .pr(px(5.0))
+                    .flex()
+                    .items_center()
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(hsla(p.border))
+                    .bg(hsla(p.control_background))
+                    .when(!open, |d| d.hover(move |s| s.bg(hover)))
+                    .cursor_pointer()
                     .font_weight(FontWeight::NORMAL)
+                    .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().child(text))
+                    .child(icon(i::CHEVRON_DOWN, 20.0, p.text))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_combo(combo, cx))),
             )
             .when(open, |d| {
@@ -288,7 +302,7 @@ impl NetworkMonitorWindow {
                     .items_center()
                     .gap(px(14.0))
                     .child(div().ml(px(8.0)).mr(px(6.0)).size(px(11.0)).rounded(px(6.0)).bg(hsla(dot_color)).opacity(opacity))
-                    .child(div().text_size(px(18.0)).font_weight(FontWeight::SEMIBOLD).child(status)),
+                    .child(div().text_size(px(18.0)).line_height(line(18.0, cx)).font_weight(FontWeight::SEMIBOLD).child(status)),
             )
             .child(labelled(tr(t::NetworkMonitorWindow_Target), self.combo(Combo::Target, "nm-target", 235.0, targets, self.target, p, cx), p))
             .child(labelled(tr(t::NetworkMonitorWindow_Check_every), self.combo(Combo::Interval, "nm-interval", 78.0, intervals, self.interval, p, cx), p))
@@ -302,20 +316,22 @@ impl NetworkMonitorWindow {
     }
 
     /// The four `metric-card`s.
-    fn cards(&self, p: &Palette) -> impl IntoElement + use<> {
+    fn cards(&self, p: &Palette, cx: &App) -> impl IntoElement + use<> {
         let summary = self.monitor.summary(self.range, self.summary_time);
         let ms = |v: Option<f64>| v.map_or_else(|| "—".to_string(), |v| milliseconds(v));
+        let value_line = line(21.0, cx);
         div()
             .flex()
             .gap(px(10.0))
-            .child(metric_card(tr(t::NetworkMonitorWindow_Current_latency), ms(self.monitor.current_latency()), p))
-            .child(metric_card(tr(t::NetworkMonitorWindow_Average_latency), ms(summary.average_latency_ms), p))
+            .child(metric_card(tr(t::NetworkMonitorWindow_Current_latency), ms(self.monitor.current_latency()), value_line, p))
+            .child(metric_card(tr(t::NetworkMonitorWindow_Average_latency), ms(summary.average_latency_ms), value_line, p))
             .child(metric_card(
                 tr(t::NetworkMonitorWindow_Availability),
                 summary.availability.map_or_else(|| "—".to_string(), |v| tr(t::NetworkMonitorViewModel_Percentage).replace("{0:0.0}", &locale::decimal(v, 1))),
+                value_line,
                 p,
             ))
-            .child(metric_card(tr(t::NetworkMonitorWindow_Disconnects), locale::number(self.monitor.disconnects() as i64), p))
+            .child(metric_card(tr(t::NetworkMonitorWindow_Disconnects), locale::number(self.monitor.disconnects() as i64), value_line, p))
     }
 
     /// The Latency history panel: its heading with the Range combo box, and the chart.
@@ -347,7 +363,7 @@ impl NetworkMonitorWindow {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(section_heading(i::LINE_CHART, tr(t::NetworkMonitorWindow_Latency_history), p))
+                    .child(section_heading(i::LINE_CHART, tr(t::NetworkMonitorWindow_Latency_history), line(15.0, cx), p))
                     .child(metric_label(tr(t::NetworkMonitorWindow_Range), p))
                     .child(self.combo(Combo::Range, "nm-range", 150.0, ranges, selected, p, cx)),
             )
@@ -430,7 +446,7 @@ impl NetworkMonitorWindow {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(section_heading(i::LIST_RESTART, tr(t::NetworkMonitorWindow_Connection_events), p))
+                    .child(section_heading(i::LIST_RESTART, tr(t::NetworkMonitorWindow_Connection_events), line(15.0, cx), p))
                     .child(icon_button("nm-copy-all", i::COPY, tr(t::NetworkMonitorWindow_Copy_all), has_events, p).when(has_events, |d| {
                         d.on_click(cx.listener(|this, _, _, _| this.copy_all()))
                     }))
@@ -455,7 +471,9 @@ impl NetworkMonitorWindow {
                     .child(metric_label(tr(t::NetworkMonitorWindow_Status), p)),
             )
             .child(
-                div().flex_1().min_h_0().relative().child(list).when(!has_events, |d| {
+                // The `ListBox`'s Fluent background (`SystemControlBackgroundChromeMediumLowBrush`: #2B2B2B dark, #F2F2F2
+                // light), which is the palette's menu background in both themes.
+                div().flex_1().min_h_0().relative().bg(hsla(p.background_menu)).child(list).when(!has_events, |d| {
                     d.child(
                         div()
                             .absolute()
@@ -487,6 +505,12 @@ fn ping_opacity(progress: f32) -> f32 {
     }
 }
 
+/// A `TextBlock` line of `size`: the font's line spacing, which Avalonia's layout rounds up to a whole pixel (13px
+/// Segoe UI lines are 18 high, not 17.3).
+fn line(size: f32, cx: &App) -> Pixels {
+    px((size * Theme::get(cx).line_height).ceil())
+}
+
 /// `{0:0} ms`.
 fn milliseconds(value: f64) -> String {
     tr(t::NetworkMonitorViewModel_Milliseconds).replace("{0:0}", &locale::decimal(value, 0))
@@ -508,7 +532,7 @@ fn labelled(label: &'static str, control: AnyElement, p: &Palette) -> gpui::Div 
 }
 
 /// `Border.metric-card`: radius 6, padding 14,11, the label over the 21px SemiBold value.
-fn metric_card(label: &'static str, value: String, p: &Palette) -> gpui::Div {
+fn metric_card(label: &'static str, value: String, value_line: Pixels, p: &Palette) -> gpui::Div {
     div()
         .flex_1()
         .bg(hsla(p.background_panel))
@@ -521,18 +545,19 @@ fn metric_card(label: &'static str, value: String, p: &Palette) -> gpui::Div {
         .flex_col()
         .gap(px(2.0))
         .child(metric_label(label, p))
-        .child(div().text_size(px(21.0)).font_weight(FontWeight::SEMIBOLD).child(value))
+        .child(div().text_size(px(21.0)).line_height(value_line).font_weight(FontWeight::SEMIBOLD).child(value))
 }
 
 /// The accent icon and a `TextBlock.section-heading` (15px), 8 apart, filling the row.
-fn section_heading(icon_key: &'static str, text: &'static str, p: &Palette) -> gpui::Div {
+fn section_heading(icon_key: &'static str, text: &'static str, text_line: Pixels, p: &Palette) -> gpui::Div {
     div()
         .flex_1()
         .flex()
         .items_center()
         .gap(px(8.0))
-        .child(icon(icon_key, 13.0, p.accent_icon))
-        .child(div().text_size(px(15.0)).text_color(hsla(p.text)).child(text))
+        // The icon takes the window's 14px font size (the buttons' icons take their 13px).
+        .child(icon(icon_key, 14.0, p.accent_icon))
+        .child(div().text_size(px(15.0)).line_height(text_line).text_color(hsla(p.text)).child(text))
 }
 
 /// A `Button` (height 40, padding 10,6, 13px normal) with an icon and its label 7 apart.
@@ -660,7 +685,7 @@ impl Render for NetworkMonitorWindow {
             .size_full()
             .font_family(theme.font_family)
             .text_size(px(13.0))
-            .line_height(gpui::relative(theme.line_height))
+            .line_height(line(13.0, cx))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
@@ -673,7 +698,7 @@ impl Render for NetworkMonitorWindow {
                     .flex_col()
                     .gap(px(12.0))
                     .child(self.header(&p, window, cx))
-                    .child(self.cards(&p))
+                    .child(self.cards(&p, cx))
                     .child(self.history(&p, cx))
                     .child(self.events(&p, cx)),
             )
