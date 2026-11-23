@@ -573,6 +573,18 @@ pub fn snapshot_settings_from_config(uploader: &str, config: &UploadersConfig) -
         "Lithiio" => serde_json::to_value(&config.lithiio_settings).unwrap_or(Value::Object(Map::new())),
         "Plik" => serde_json::to_value(&config.plik_settings).unwrap_or(Value::Object(Map::new())),
         "Pushbullet" => serde_json::to_value(&config.pushbullet_settings).unwrap_or(Value::Object(Map::new())),
+        "Email" => serde_json::json!({
+            "EmailSmtpServer": config.email_smtp_server,
+            "EmailSmtpPort": config.email_smtp_port,
+            "EmailFrom": config.email_from,
+            "EmailPassword": config.email_password,
+            "EmailRememberLastTo": config.email_remember_last_to,
+            "EmailLastTo": config.email_last_to,
+            "EmailDefaultSubject": config.email_default_subject,
+            "EmailDefaultBody": config.email_default_body,
+            "EmailAutomaticSend": config.email_automatic_send,
+            "EmailAutomaticSendTo": config.email_automatic_send_to,
+        }),
         "Localhostr" => serde_json::json!({
             "LocalhostrEmail": config.localhostr_email,
             "LocalhostrPassword": config.localhostr_password,

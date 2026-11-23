@@ -7178,12 +7178,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "chrono",
  "fancy-regex",
  "fastrand",
  "indexmap",
  "log",
  "mime_guess",
  "roxmltree 0.20.0",
+ "rustls",
  "serde",
  "serde_json",
  "sha1",
@@ -7192,6 +7194,8 @@ dependencies = [
  "sharex-history",
  "sharex-l10n",
  "ureq",
+ "uuid",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
