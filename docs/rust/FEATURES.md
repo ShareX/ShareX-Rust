@@ -69,7 +69,7 @@ compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 | Toolbar customization dialog | Not started | Not started | Not started |  |
 | Start screen, new image dialog | Not started | Not started | Not started |  |
 | Notifications (toast with icon, hover keeps it open, click dismisses) | Partial | Not checked | Not checked | Copy, save, insert, crop, cut out; open/rotate/flip ones come with those features; not pixel-compared |
-| Exit confirmation | Not started | Not started | Not started |  |
+| Exit confirmation | Done | Not checked | Not checked | `ConfirmationDialogView` when closing with unsaved changes (Escape, File > Exit, the window close button) and `ShowExitConfirmation` is on: Yes saves (asking where when there is no file) and closes, No closes, Cancel or a click outside keeps editing; changes are counted from the last open or save |
 | Annotation shadows (`DropShadowEffect`) | Done | Not checked | Not checked | Blur sigma from Skia's radius conversion |
 | Print, pin to screen, upload from editor | Not started | Not started | Not started |  |
 | Save formats (PNG, JPEG, BMP, GIF, WebP, TIFF, ICO) | Done | Not checked | Not checked | JPEG/BMP flattened onto white |

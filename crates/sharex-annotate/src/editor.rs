@@ -119,6 +119,8 @@ struct Snapshot {
 struct History {
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
+    /// Counts changes to the document (each new undo step, undo and redo), for unsaved-changes checks.
+    edits: u64,
 }
 
 const MAX_HISTORY: usize = 100;
@@ -273,6 +275,12 @@ impl Editor {
         self.selected
     }
 
+    /// A number that changes whenever the document changes (`IsDirty`): compare it with the value when the image was
+    /// opened or saved.
+    pub fn edit_count(&self) -> u64 {
+        self.history.edits
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.history.undo.is_empty()
     }
@@ -400,6 +408,7 @@ impl Editor {
 
     fn push_undo(&mut self, snapshot: Snapshot) {
         self.coalesce = None;
+        self.history.edits += 1;
         self.history.undo.push(snapshot);
         if self.history.undo.len() > MAX_HISTORY {
             self.history.undo.remove(0);
@@ -418,6 +427,7 @@ impl Editor {
         if *a == old {
             return Changes::NONE;
         }
+        self.history.edits += 1;
         if self.coalesce != Some((group, id)) || self.history.undo.is_empty() {
             self.push_undo(before);
             self.coalesce = Some((group, id));
@@ -426,6 +436,7 @@ impl Editor {
     }
 
     fn restore(&mut self, s: Snapshot) -> Changes {
+        self.history.edits += 1;
         let image_changed = !Arc::ptr_eq(&s.image, &self.document.image);
         self.document.image = s.image;
         self.document.annotations = s.annotations;
@@ -1190,6 +1201,24 @@ mod tests {
     }
 
 
+
+    #[test]
+    fn edit_count_changes_with_every_edit_undo_and_redo() {
+        let mut e = editor();
+        assert_eq!(e.edit_count(), 0);
+        e.set_tool(EditorTool::Rectangle);
+        draw(&mut e, Point::new(10.0, 10.0), Point::new(50.0, 40.0));
+        let after_draw = e.edit_count();
+        assert!(after_draw > 0);
+        // Selecting is not an edit.
+        e.select(None);
+        assert_eq!(e.edit_count(), after_draw);
+        e.undo();
+        assert_ne!(e.edit_count(), after_draw);
+        let after_undo = e.edit_count();
+        e.redo();
+        assert_ne!(e.edit_count(), after_undo);
+    }
     #[test]
     fn pending_crop_handles_resize_and_move_it() {
         let mut e = editor();

@@ -176,6 +176,7 @@ impl EditorView {
                 };
                 return Some(modal(picker.clone(), &p, close).into_any_element());
             }
+            Some(Modal::ConfirmExit) => return Some(self.confirm_exit_dialog(&p, cx)),
             None => return None,
         }
         fn choose(placement: InsertPlacement, cx: &mut Context<EditorView>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
@@ -213,5 +214,78 @@ impl EditorView {
         let c1 = close.clone();
         let frame = dialog_frame(tr(s::InsertImageDialogView_Title), 380.0, body, cx, move |w, cx| c1(w, cx));
         Some(modal(frame, &p, move |w, cx| close(w, cx)).into_any_element())
+    }
+}
+
+impl EditorView {
+    /// `ConfirmationDialogView`: 400px, a 15px title on the toolbar background, a 40px warning sign 25px from the
+    /// message, and Yes, No and Cancel on the right. Yes saves and closes, No closes, Cancel or a click outside keeps
+    /// editing.
+    fn confirm_exit_dialog(&self, p: &sharex_theme::Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let hover = hsla(p.control_background_hover);
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .h(px(40.0))
+                .px(px(20.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(hsla(p.border))
+                .bg(hsla(p.control_background))
+                .hover(move |s| s.bg(hover))
+                .cursor_pointer()
+                .child(label)
+        };
+        let dialog = div()
+            .id("confirm-exit")
+            .w(px(400.0))
+            .bg(hsla(p.background_panel))
+            .border_1()
+            .border_color(hsla(p.border))
+            .rounded(px(4.0))
+            .overflow_hidden()
+            .shadow(vec![BoxShadow { color: hsla(Rgba8::argb(0x40000000)), offset: point(px(0.0), px(4.0)), blur_radius: px(10.0), spread_radius: px(0.0), inset: false }])
+            .flex()
+            .flex_col()
+            .child(div().bg(hsla(p.background_toolbar)).border_b_1().border_color(hsla(p.border)).px(px(14.0)).py(px(8.0)).text_size(px(15.0)).child(tr(s::ConfirmationDialogView_Title)))
+            .child(
+                div()
+                    .p(px(25.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(25.0))
+                    .child(div().text_size(px(40.0)).child("\u{26A0}\u{FE0F}"))
+                    .child(div().flex_1().min_w_0().child(tr(s::ConfirmationDialogView_Message))),
+            )
+            .child(
+                div()
+                    .bg(hsla(p.background_toolbar))
+                    .border_t_1()
+                    .border_color(hsla(p.border))
+                    .p(px(10.0))
+                    .flex()
+                    .justify_end()
+                    .gap(px(5.0))
+                    .child(button("confirm-yes", tr(s::ConfirmationDialogView_Yes)).on_click(cx.listener(|this, _, window, cx| {
+                        this.modal = None;
+                        this.save_then_close(window, cx);
+                    })))
+                    .child(button("confirm-no", tr(s::ConfirmationDialogView_No)).on_click(cx.listener(|this, _, window, cx| this.close_now(window, cx))))
+                    .child(button("confirm-cancel", tr(s::ConfirmationDialogView_Cancel)).on_click(cx.listener(|this, _, _, cx| {
+                        this.modal = None;
+                        cx.notify();
+                    }))),
+            );
+        let view = cx.entity();
+        sharex_ui::dialog::modal(dialog, p, move |_, cx| {
+            view.update(cx, |v, cx| {
+                v.modal = None;
+                cx.notify();
+            })
+        })
+        .into_any_element()
     }
 }
