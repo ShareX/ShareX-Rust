@@ -322,7 +322,8 @@ impl EditorView {
 
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        if self.popup.is_some() {
+        if let Some(p) = self.popup {
+            sharex_ui::dismiss::closed_by_press(format!("{p:?}"), e.position);
             self.popup = None;
             cx.notify();
         }
@@ -1448,7 +1449,11 @@ impl EditorView {
             .min_width(80.0)
             .open(zoom_open)
             .tooltip(tr(s::EditorView_ZoomCtrlWheel))
-            .on_click(cx.listener(|v, _, _, cx| {
+            .on_click(cx.listener(|v, e, _, cx| {
+                // The press that closed the open popup does not open it again.
+                if v.popup.is_none() && sharex_ui::dismiss::just_closed("Zoom", e) {
+                    return;
+                }
                 v.popup = if v.popup == Some(Popup::Zoom) { None } else { Some(Popup::Zoom) };
                 cx.notify();
             })),
@@ -1505,7 +1510,8 @@ impl EditorView {
                         .rounded(px(4.0))
                         .p(px(8.0))
                         .shadow(toolbar::popup_shadow())
-                        .on_mouse_down_out(move |_, _, cx| entity.update(cx, |v, cx| {
+                        .on_mouse_down_out(move |e, _, cx| entity.update(cx, |v, cx| {
+                            sharex_ui::dismiss::closed_by_press("Zoom", e.position);
                             v.popup = None;
                             cx.notify();
                         }))

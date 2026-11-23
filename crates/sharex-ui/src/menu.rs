@@ -50,6 +50,8 @@ pub struct Menu {
     on_dismiss: Option<Handler>,
     /// A submenu: its parent menu handles clicks outside both.
     nested: bool,
+    /// The key the menu notes when a press outside closes it ([`crate::dismiss`]), so its button does not open it again.
+    dismiss_key: Option<SharedString>,
 }
 
 /// Which submenu is open, and whether the pointer is over it.
@@ -61,7 +63,12 @@ struct SubmenuState {
 
 impl Menu {
     pub fn new(id: impl Into<ElementId>, entries: Vec<MenuEntry>, style: MenuStyle) -> Self {
-        Self { id: id.into(), entries, style, on_dismiss: None, nested: false }
+        Self { id: id.into(), entries, style, on_dismiss: None, nested: false, dismiss_key: None }
+    }
+
+    pub fn dismiss_key(mut self, key: impl Into<SharedString>) -> Self {
+        self.dismiss_key = Some(key.into());
+        self
     }
 
     pub fn on_dismiss(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -108,10 +115,14 @@ impl RenderOnce for Menu {
             .when(!self.nested, |d| {
                 let dismiss = self.on_dismiss.clone();
                 let sub = sub.clone();
-                d.on_mouse_down_out(move |_, w, cx| {
+                let key = self.dismiss_key.clone();
+                d.on_mouse_down_out(move |e, w, cx| {
                     // A press in an open submenu is inside the menu.
                     if sub.read(cx).inside {
                         return;
+                    }
+                    if let Some(k) = &key {
+                        crate::dismiss::closed_by_press(k.to_string(), e.position);
                     }
                     if let Some(d) = &dismiss {
                         d(w, cx)

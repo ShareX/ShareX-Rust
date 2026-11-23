@@ -365,8 +365,25 @@ pub fn is_typing_color<H: ToolbarHost>(host: &H, window: &Window, cx: &App) -> b
     host.color_picker().is_some_and(|o| o.picker.read(cx).is_typing(window, cx)) || host.font_picker().is_some_and(|o| o.picker.is_typing(window, cx))
 }
 
+/// Whether a click on the button of `popup` would open it again right after the same press closed it: the button
+/// then leaves it closed.
+fn reopens<H: ToolbarHost>(host: &H, popup: Popup, e: &gpui::ClickEvent) -> bool {
+    host.popup().is_none() && sharex_ui::dismiss::just_closed(&format!("{popup:?}"), e)
+}
+
+/// Closes the open popup after a mouse-down outside it, noting the press for [`reopens`].
+fn close_popup_on_press<H: ToolbarHost>(host: &mut H, e: &gpui::MouseDownEvent, cx: &mut Context<H>) {
+    if let Some(p) = host.popup() {
+        sharex_ui::dismiss::closed_by_press(format!("{p:?}"), e.position);
+    }
+    host.set_popup(None, cx);
+}
+
 fn toggle_popup<H: ToolbarHost>(popup: Popup) -> impl Fn(&mut H, &gpui::ClickEvent, &mut Window, &mut Context<H>) {
-    move |host, _, _, cx| {
+    move |host, e, _, cx| {
+        if reopens(host, popup, e) {
+            return;
+        }
         let next = if host.popup() == Some(popup) { None } else { Some(popup) };
         host.set_popup(next, cx);
     }
@@ -424,7 +441,7 @@ pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_
                     let entries = host.file_menu(cx);
                     wrapper = wrapper.child(deferred(
                         div().absolute().top(px(44.0)).left_0().occlude().child(
-                            Menu::new("file-menu-popup", entries, MenuStyle::Flyout).on_dismiss(move |_, cx| {
+                            Menu::new("file-menu-popup", entries, MenuStyle::Flyout).dismiss_key(format!("{:?}", Popup::FileMenu)).on_dismiss(move |_, cx| {
                                 entity.update(cx, |h, cx| h.set_popup(None, cx));
                             }),
                         ),
@@ -551,7 +568,10 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
             .height(metrics().button()).min_width(metrics().min_width(180.0)).compact(metrics().compact)
             .open(open)
             .tooltip(tr(s::AnnotationToolbar_Fontfamily))
-            .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+            .on_click(cx.listener(move |host: &mut H, e, window, cx| {
+                if reopens(host, Popup::FontFamily, e) {
+                    return;
+                }
                 if host.popup() == Some(Popup::FontFamily) {
                     host.set_popup(None, cx);
                 } else {
@@ -678,7 +698,10 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                 .height(metrics().button()).min_width(metrics().min_width(70.0)).compact(metrics().compact)
                 .open(open)
                 .tooltip(tr(s::AnnotationToolbar_Fontsize))
-                .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                .on_click(cx.listener(move |host: &mut H, e, window, cx| {
+                    if reopens(host, Popup::FontSize, e) {
+                        return;
+                    }
                     if host.popup() == Some(Popup::FontSize) {
                         host.set_popup(None, cx);
                     } else {
@@ -952,8 +975,13 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                     changes |= Changes::SELECTION;
                     host.apply(changes, window, cx);
                 }))
-                .on_right_click(move |_, cx| {
+                .on_right_click(move |window, cx| {
+                    // A right click on the button closes the open options (the press closed them already).
+                    let at = window.mouse_position();
                     entity.update(cx, |host, cx| {
+                        if host.popup().is_none() && (sharex_ui::dismiss::just_closed_at("Shadow", at) || sharex_ui::dismiss::just_closed_at("ShadowColor", at)) {
+                            return;
+                        }
                         let next = if matches!(host.popup(), Some(Popup::Shadow | Popup::ShadowColor)) { None } else { Some(Popup::Shadow) };
                         host.set_popup(next, cx);
                     })
@@ -1039,7 +1067,7 @@ fn popup_panel<H: ToolbarHost>(content: impl IntoElement, p: &sharex_theme::Pale
                     .rounded(px(4.0))
                     .p(px(8.0))
                     .shadow(popup_shadow())
-                    .on_mouse_down_out(move |_, _, cx| entity.update(cx, |h, cx| h.set_popup(None, cx)))
+                    .on_mouse_down_out(move |e, _, cx| entity.update(cx, |h, cx| close_popup_on_press(h, e, cx)))
                     .child(content),
             )
             .with_animation("popup-open", gpui::Animation::new(std::time::Duration::from_millis(180)).with_easing(gpui::ease_out_quint()), |d, t| {
@@ -1089,7 +1117,10 @@ fn color_dropdown<H: ToolbarHost>(
             .height(metrics().button()).min_width(metrics().min_width(60.0)).compact(metrics().compact)
             .open(open)
             .tooltip(tip)
-            .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+            .on_click(cx.listener(move |host: &mut H, e, window, cx| {
+                if reopens(host, which, e) {
+                    return;
+                }
                 if host.popup() == Some(which) {
                     host.set_popup(None, cx);
                 } else {
@@ -1476,7 +1507,10 @@ fn shadow_options<H: ToolbarHost>(host: &H, p: &sharex_theme::Palette, cx: &mut 
     let color_button = DropdownButton::new("shadow-color", div().mr(px(6.0)).child(swatch))
         .open(color_open)
         .tooltip(tr(s::AnnotationToolbar_Shadowcolor))
-        .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+        .on_click(cx.listener(move |host: &mut H, e, window, cx| {
+            if reopens(host, Popup::ShadowColor, e) {
+                return;
+            }
             if host.popup() == Some(Popup::ShadowColor) {
                 host.set_popup(Some(Popup::Shadow), cx);
             } else {
@@ -1500,7 +1534,7 @@ fn shadow_options<H: ToolbarHost>(host: &H, p: &sharex_theme::Palette, cx: &mut 
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(hsla(p.text))
         .shadow(popup_shadow())
-        .on_mouse_down_out(move |_, _, cx| entity.update(cx, |h, cx| h.set_popup(None, cx)))
+        .on_mouse_down_out(move |e, _, cx| entity.update(cx, |h, cx| close_popup_on_press(h, e, cx)))
         .child(div().text_size(px(16.0)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(hsla(p.accent_text)).child(tr(s::AnnotationToolbar_Shadow)))
         .child(div().flex().items_center().gap(px(8.0)).mb(px(8.0)).child(div().w(px(90.0)).child(tr(s::AnnotationToolbar_Color))).child(div().flex_1()).child(color_button));
     if let Some(picker) = picker_for(host, Popup::ShadowColor) {
