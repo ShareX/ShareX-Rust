@@ -115,6 +115,10 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
             cx.background_executor().timer(Duration::from_millis(250)).await;
         }
         let _ = cx.update(|cx| {
+            // One that opened during the wait (an upload finishing) is closed right before the screen is read.
+            if auto_hide_notification {
+                crate::notification::close_active(cx);
+            }
             run_capture(kind, task, cx);
             if hide {
                 crate::main_window::restore_after_capture(cx);
@@ -387,6 +391,9 @@ fn transparent_region(task: TaskSettings, cx: &mut App) {
             // Gives the compositor a frame to remove the selection windows before the screen is captured.
             cx.background_executor().timer(Duration::from_millis(50)).await;
             let _ = cx.update(|cx| {
+                if auto_hide_notification {
+                    crate::notification::close_active(cx);
+                }
                 let mut screenshot = match sharex_capture::capture_all() {
                     Ok(s) => s,
                     Err(e) => return log::error!("capture failed: {e:#}"),
