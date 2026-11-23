@@ -635,7 +635,11 @@ impl Render for MainWindow {
             // files (X11 sends one for a link) shows nothing, as `UpdateDropOverlay` does.
             .on_drag_move::<ExternalPaths>(cx.listener(|v, e: &DragMoveEvent<ExternalPaths>, _, cx| {
                 let paths = e.drag(cx);
-                let files = (!paths.paths().is_empty()).then(|| paths.clone());
+                let files = (!paths.paths().is_empty()).then_some(paths);
+                if v.dragged_files.as_ref() == files {
+                    return;
+                }
+                let files = files.cloned();
                 if v.dragged_files.is_some() != files.is_some() {
                     // An open flyout would cover the overlay, and its dismiss layer would hide the window from the drag.
                     if files.is_some() {
