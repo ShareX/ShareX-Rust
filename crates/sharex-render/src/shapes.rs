@@ -360,31 +360,56 @@ pub fn region_path(r: Rect, ellipse_shape: bool) -> Option<Path> {
     if ellipse_shape { ellipse(r) } else { rounded_rect(r, 0.0) }
 }
 
-/// The step circle with its optional tail, as `StepControl`.
+/// The step circle with its optional tail as one outline, the union `StepControl` builds (`CombinedGeometry`): the
+/// circle's far arc between the tangent points, then out to the tip and back. Filling and stroking it covers the
+/// circle once and draws no line across it.
 pub fn step_path(center: Point, radius: f32, tail: Option<Point>) -> Option<Path> {
     let mut pb = PathBuilder::new();
     let r = radius.max(1.0);
-    pb.push_circle(center.x, center.y, r);
-    if let Some(tip) = tail {
-        let d = tip - center;
-        let len = d.length();
-        if len > r + 0.001 {
-            let n = d * (1.0 / len);
-            let perp = Point::new(-n.y, n.x);
-            let projection = r * r / len;
-            let offset = r * (len * len - r * r).sqrt() / len;
-            let tangent_center = center + n * projection;
-            let a = tangent_center + perp * offset;
-            let b = tangent_center - perp * offset;
-            pb.move_to(a.x, a.y);
-            pb.line_to(tip.x, tip.y);
-            pb.line_to(b.x, b.y);
-            // Close through the circle center so the union with the circle has no gap.
-            pb.line_to(center.x, center.y);
-            pb.close();
-        }
+    let Some(tip) = tail.filter(|t| (*t - center).length() > r + 0.001) else {
+        pb.push_circle(center.x, center.y, r);
+        return pb.finish();
+    };
+    let d = tip - center;
+    let len = d.length();
+    let n = d * (1.0 / len);
+    let perp = Point::new(-n.y, n.x);
+    let projection = r * r / len;
+    let offset = r * (len * len - r * r).sqrt() / len;
+    let tangent_center = center + n * projection;
+    let a = tangent_center + perp * offset;
+    let b = tangent_center - perp * offset;
+    pb.move_to(a.x, a.y);
+    pb.line_to(tip.x, tip.y);
+    pb.line_to(b.x, b.y);
+    // From b back to a the long way round, away from the tip.
+    let angle = |p: Point| (p.y - center.y).atan2(p.x - center.x);
+    let (from, to) = (angle(b), angle(a));
+    let mut short = to - from;
+    while short > std::f32::consts::PI {
+        short -= 2.0 * std::f32::consts::PI;
     }
+    while short <= -std::f32::consts::PI {
+        short += 2.0 * std::f32::consts::PI;
+    }
+    let sweep = short - short.signum() * 2.0 * std::f32::consts::PI;
+    push_arc(&mut pb, center, r, from, sweep);
+    pb.close();
     pb.finish()
+}
+
+/// Appends a circular arc from angle `start` turning by `sweep` (radians) as cubic curves of at most 90 degrees.
+fn push_arc(pb: &mut PathBuilder, c: Point, r: f32, start: f32, sweep: f32) {
+    let parts = (sweep.abs() / std::f32::consts::FRAC_PI_2).ceil().max(1.0) as usize;
+    let step = sweep / parts as f32;
+    let k = 4.0 / 3.0 * (step / 4.0).tan();
+    for i in 0..parts {
+        let (t0, t1) = (start + step * i as f32, start + step * (i + 1) as f32);
+        let (s0, c0) = t0.sin_cos();
+        let (s1, c1) = t1.sin_cos();
+        let p3 = (c.x + r * c1, c.y + r * s1);
+        pb.cubic_to(c.x + r * (c0 - k * s0), c.y + r * (s0 + k * c0), c.x + r * (c1 + k * s1), c.y + r * (s1 - k * c1), p3.0, p3.1);
+    }
 }
 
 #[allow(dead_code)]
@@ -543,4 +568,30 @@ pub fn arrow_preview_paths(style: ArrowStyle, start: Point, end: Point, stroke: 
         }
     }
     (filled, open)
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::*;
+
+    #[test]
+    fn the_tail_does_not_cut_a_hole_in_the_circle() {
+        let path = step_path(Point::new(50.0, 50.0), 20.0, Some(Point::new(110.0, 50.0))).unwrap();
+        let mut pm = tiny_skia::Pixmap::new(120, 100).unwrap();
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color_rgba8(0, 0, 0, 255);
+        pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+        let alpha = |x: u32, y: u32| pm.pixel(x, y).unwrap().alpha();
+        // Inside the circle where the tail starts, the circle center, the far side and the tail are filled.
+        assert_eq!(alpha(60, 50), 255);
+        assert_eq!(alpha(50, 50), 255);
+        assert_eq!(alpha(35, 50), 255);
+        assert_eq!(alpha(90, 50), 255);
+        // Outside both.
+        assert_eq!(alpha(90, 70), 0);
+        assert_eq!(alpha(10, 10), 0);
+        // One figure: the stroke follows the outside only.
+        let figures = path.segments().filter(|s| matches!(s, tiny_skia::PathSegment::MoveTo(_))).count();
+        assert_eq!(figures, 1);
+    }
 }
