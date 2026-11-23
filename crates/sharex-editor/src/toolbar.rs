@@ -14,7 +14,7 @@ use sharex_annotate::{
 use sharex_l10n::{image_editor as s, tr};
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::slider::Slider;
-use sharex_ui::controls::{button_frame, color_swatch, v_separator, DropdownButton, IconButton};
+use sharex_ui::controls::{button_frame_with, color_swatch, v_separator, DropdownButton, IconButton};
 use sharex_ui::menu::{Menu, MenuEntry, MenuStyle};
 use sharex_ui::vector::{svg_hex, vector};
 use sharex_ui::{hsla, icon, Theme};
@@ -407,7 +407,8 @@ pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_
                 let open = host.popup() == Some(Popup::FileMenu);
                 let entity = cx.entity();
                 let mut wrapper = div().relative().child(
-                    button_frame("file-menu", p, false, false)
+                    // Like the other dropdowns: the chevron turns up, and no hover or tooltip while the menu is open.
+                    button_frame_with("file-menu", p, false, false, !open)
                         .h(px(40.0))
                         .min_w(px(54.0))
                         .px(px(6.0))
@@ -415,8 +416,8 @@ pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_
                         .items_center()
                         .child(icon(item.icon, 24.0, p.text))
                         .child(div().flex_1())
-                        .child(icon(sharex_icons::app::CHEVRON_DOWN, 10.0, p.text_secondary))
-                        .tooltip(tooltip(item.tooltip()))
+                        .child(icon(if open { sharex_icons::app::CHEVRON_UP } else { sharex_icons::app::CHEVRON_DOWN }, 10.0, p.text_secondary))
+                        .when(!open, |d| d.tooltip(tooltip(item.tooltip())))
                         .on_click(cx.listener(toggle_popup::<H>(Popup::FileMenu))),
                 );
                 if open {
