@@ -12,6 +12,7 @@ pub mod font_picker;
 pub mod background_panel;
 pub mod file_menu;
 pub mod text_box;
+pub mod toolbar_customize;
 pub mod canvas_size;
 pub mod emoji;
 pub mod emoji_picker;
