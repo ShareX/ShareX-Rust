@@ -1,0 +1,768 @@
+//! The Monitor test window (`ShareX.Tools/Tools/MonitorTest/MonitorTestWindow.axaml` and `MonitorTestPatternControl`):
+//! a borderless, topmost window over the monitor under the pointer that fills it with a test pattern, with the
+//! controls panel at the top: the five modes and each mode's settings. The patterns are `sharex_tools::monitor_test`.
+//!
+//! A left click on the pattern or Space shows or hides the panel, a right click or Escape closes the window, Left and
+//! Right change the mode, and in Motion the mouse wheel changes the speed by 50 px/s.
+
+use gpui::{
+    canvas, div, fill, point, prelude::FluentBuilder, px, relative, size, AnyElement, App, AppContext, Bounds, ClickEvent, Context, Corners, Entity,
+    FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Pixels, Render,
+    RenderImage, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window, WindowKind, WindowOptions,
+};
+use sharex_capture::MonitorInfo;
+use sharex_icons::app as i;
+use sharex_l10n::{tools as s, tr};
+use sharex_theme::{Palette, Rgba8};
+use sharex_tools::monitor_test::{self as mt, GradientDirection, ImageKey, Mode, MonitorTest, MotionDirection, Pattern};
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::combo::{self, ComboKeys};
+use sharex_ui::tooltip::Tooltip;
+use sharex_ui::{fields, flyout::dismiss_layer, form::combo_list, hsla, icon, slider::Slider, Theme};
+use std::sync::Arc;
+use std::time::Instant;
+
+/// `Border Width="720" Padding="16"`: the panel's width, and the width inside its border and padding.
+const PANEL_WIDTH: f32 = 720.0;
+const PANEL_CONTENT_WIDTH: f32 = PANEL_WIDTH - 2.0 - 2.0 * 16.0;
+/// The setting rows' columns (`ColumnDefinitions="96,*,52"`, `ColumnSpacing="12"`); Motion's value column is 76.
+const LABEL_WIDTH: f32 = 96.0;
+const VALUE_WIDTH: f32 = 52.0;
+const SPEED_VALUE_WIDTH: f32 = 76.0;
+const COLUMN_SPACING: f32 = 12.0;
+
+/// `MonitorTestWindow.OnOpened`: the monitor under the pointer, else the primary monitor, else the first.
+pub fn pick_monitor(monitors: &[MonitorInfo], pointer: Option<(i32, i32)>) -> Option<usize> {
+    pointer
+        .and_then(|(x, y)| monitors.iter().position(|m| m.bounds.contains(x, y)))
+        .or_else(|| monitors.iter().position(|m| m.primary))
+        .or_else(|| (!monitors.is_empty()).then_some(0))
+}
+
+/// `ToolsIntegration.ShowMonitorTestWindow`: opens the window over the monitor under the pointer.
+pub fn show(cx: &mut App) {
+    let monitors = sharex_capture::monitors().unwrap_or_default();
+    let monitor = pick_monitor(&monitors, sharex_capture::cursor_position()).map(|index| &monitors[index]);
+    let displays = cx.displays();
+    let display = match monitor {
+        Some(monitor) => displays.iter().find(|d| {
+            let b = d.bounds();
+            let (x, y, w, h) = monitor.logical;
+            (f32::from(b.origin.x) - x).abs() < 2.0 && (f32::from(b.origin.y) - y).abs() < 2.0 && (f32::from(b.size.width) - w).abs() < 2.0 && (f32::from(b.size.height) - h).abs() < 2.0
+        }),
+        None => None,
+    }
+    .cloned()
+    .or_else(|| cx.primary_display());
+    let bounds = match (&display, monitor) {
+        (Some(d), _) => d.bounds(),
+        (None, Some(m)) => {
+            let (x, y, w, h) = m.logical;
+            Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+        }
+        (None, None) => Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(720.0))),
+    };
+    let title = SharedString::from(tr(s::MonitorTestWindow_ShareX_Monitor_Test));
+    // `WindowDecorations="None"`, `ShowInTaskbar="False"`, `CanResize="False"`, `Topmost="True"`, sized to the monitor.
+    let options = WindowOptions {
+        window_bounds: Some(crate::platform::overlay_window_bounds(bounds)),
+        titlebar: None::<TitlebarOptions>,
+        focus: true,
+        show: true,
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        display_id: display.map(|d| d.id()),
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let opened = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title);
+        let view = cx.new(MonitorTestWindow::new);
+        // `Activate(); Focus();`
+        window.activate_window();
+        let focus = view.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        view
+    });
+    if let Err(e) = opened {
+        log::error!("opening the Monitor test window failed: {e:#}");
+    }
+}
+
+/// The combo boxes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Combo {
+    GradientDirection,
+    Pattern,
+    MotionDirection,
+}
+
+impl Combo {
+    fn id(self) -> &'static str {
+        match self {
+            Combo::GradientDirection => "monitor-gradient-direction",
+            Combo::Pattern => "monitor-pattern",
+            Combo::MotionDirection => "monitor-motion-direction",
+        }
+    }
+}
+
+/// The color buttons, each with a `ColorView` flyout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ColorTarget {
+    Rgb,
+    GradientStart,
+    GradientEnd,
+}
+
+impl ColorTarget {
+    fn id(self) -> &'static str {
+        match self {
+            ColorTarget::Rgb => "monitor-rgb-color",
+            ColorTarget::GradientStart => "monitor-gradient-start",
+            ColorTarget::GradientEnd => "monitor-gradient-end",
+        }
+    }
+}
+
+/// `LocalizedDisplayConverter` for the three option lists.
+fn gradient_direction_name(d: GradientDirection) -> &'static str {
+    match d {
+        GradientDirection::Horizontal => tr(s::LocalizedDisplayConverter_Horizontal),
+        GradientDirection::Vertical => tr(s::LocalizedDisplayConverter_Vertical),
+        GradientDirection::ForwardDiagonal => tr(s::LocalizedDisplayConverter_Forward_diagonal),
+        GradientDirection::BackwardDiagonal => tr(s::LocalizedDisplayConverter_Backward_diagonal),
+    }
+}
+
+fn pattern_name(p: Pattern) -> &'static str {
+    match p {
+        Pattern::HorizontalLines => tr(s::LocalizedDisplayConverter_Horizontal_lines),
+        Pattern::VerticalLines => tr(s::LocalizedDisplayConverter_Vertical_lines),
+        Pattern::Checkerboard => tr(s::LocalizedDisplayConverter_Checkerboard),
+    }
+}
+
+fn motion_direction_name(d: MotionDirection) -> &'static str {
+    match d {
+        MotionDirection::VerticalBars => tr(s::LocalizedDisplayConverter_Vertical_bars),
+        MotionDirection::HorizontalBars => tr(s::LocalizedDisplayConverter_Horizontal_bars),
+    }
+}
+
+fn rgba8(c: mt::Rgba) -> Rgba8 {
+    Rgba8 { r: c[0], g: c[1], b: c[2], a: c[3] }
+}
+
+/// A slider row's label, value, range and value column.
+struct SliderRow {
+    id: &'static str,
+    label: &'static str,
+    value: f64,
+    min: f64,
+    max: f64,
+    /// Shown after the value (`{0:0} px/s`).
+    unit: Option<&'static str>,
+    value_width: f32,
+}
+
+impl SliderRow {
+    /// Brightness, Red, Green or Blue: 0 to 255.
+    fn channel(id: &'static str, label: &'static str, value: f64) -> Self {
+        Self { id, label, value, min: 0.0, max: mt::CHANNEL_MAX, unit: None, value_width: VALUE_WIDTH }
+    }
+}
+
+/// A rendered Gradient or Pattern image and what it was rendered for.
+struct Rendered {
+    key: ImageKey,
+    size: (u32, u32),
+    image: Arc<RenderImage>,
+}
+
+/// Whether two image keys are for the same mode, so an older image can stand in while the new one renders.
+fn same_mode(a: &ImageKey, b: &ImageKey) -> bool {
+    matches!((a, b), (ImageKey::Gradient { .. }, ImageKey::Gradient { .. }) | (ImageKey::Pattern { .. }, ImageKey::Pattern { .. }))
+}
+
+/// Renders `key` at `size` as GPUI's BGRA image, off the UI thread.
+fn render_image(key: ImageKey, size: (u32, u32)) -> Arc<RenderImage> {
+    let mut img = key.render(size.0, size.1);
+    for px in img.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    Arc::new(RenderImage::new([image::Frame::new(img)]))
+}
+
+pub struct MonitorTestWindow {
+    test: MonitorTest,
+    /// `ControlsVisible`.
+    controls_visible: bool,
+    focus: FocusHandle,
+    open_combo: Option<Combo>,
+    picker: Option<(ColorTarget, Entity<ColorPicker>, Subscription)>,
+    /// `_motionOffset` and when it last moved (`_lastElapsed`).
+    motion_offset: f64,
+    motion_last: Option<Instant>,
+    image: Option<Rendered>,
+    /// The image being rendered, if any; one at a time.
+    rendering: Option<(ImageKey, (u32, u32))>,
+    /// The mouse button pressed on the pattern, so its release acts (`InitialPressMouseButton`).
+    surface_press: Option<MouseButton>,
+}
+
+impl MonitorTestWindow {
+    fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            test: MonitorTest::default(),
+            controls_visible: true,
+            focus: cx.focus_handle(),
+            open_combo: None,
+            picker: None,
+            motion_offset: 0.0,
+            motion_last: None,
+            image: None,
+            rendering: None,
+            surface_press: None,
+        }
+    }
+
+    /// `SelectedMode`'s setter and `UpdateAnimationState`: entering Motion starts the bars from the beginning.
+    fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if mode == self.test.mode {
+            return;
+        }
+        self.test.mode = mode;
+        self.open_combo = None;
+        self.picker = None;
+        if mode == Mode::Motion {
+            self.motion_offset = 0.0;
+            self.motion_last = Some(Instant::now());
+        } else {
+            self.motion_last = None;
+        }
+        cx.notify();
+    }
+
+    fn toggle_controls(&mut self, cx: &mut Context<Self>) {
+        self.controls_visible = !self.controls_visible;
+        self.open_combo = None;
+        self.picker = None;
+        cx.notify();
+    }
+
+    /// `OnAnimationTick`, once a frame while in Motion.
+    fn advance_motion(&mut self, window: &mut Window) {
+        if self.test.mode != Mode::Motion {
+            return;
+        }
+        let now = Instant::now();
+        if let Some(last) = self.motion_last {
+            self.motion_offset = mt::advance_motion(self.motion_offset, now.duration_since(last).as_secs_f64(), self.test.motion_speed);
+        }
+        self.motion_last = Some(now);
+        window.request_animation_frame();
+    }
+
+    /// Starts rendering the Gradient or Pattern image the window needs, unless it has it or is already rendering one.
+    /// When that finishes, the next render checks again, so a quick run of changes renders only the latest.
+    fn ensure_image(&mut self, device: (u32, u32), scale: f64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.test.image_key(scale) else { return };
+        if self.rendering.is_some() || device.0 == 0 || device.1 == 0 {
+            return;
+        }
+        if self.image.as_ref().is_some_and(|r| r.key == key && r.size == device) {
+            return;
+        }
+        self.rendering = Some((key, device));
+        cx.spawn_in(window, async move |this, cx| {
+            let image = cx.background_executor().spawn(async move { render_image(key, device) }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.rendering = None;
+                if let Some(old) = this.image.replace(Rendered { key, size: device, image }) {
+                    let _ = window.drop_image(old.image);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_combo(&mut self, combo: Combo, e: &ClickEvent, cx: &mut Context<Self>) {
+        if sharex_ui::dismiss::just_closed(combo.id(), e) {
+            return;
+        }
+        self.picker = None;
+        self.open_combo = if self.open_combo == Some(combo) { None } else { Some(combo) };
+        cx.notify();
+    }
+
+    fn select(&mut self, combo: Combo, index: usize, cx: &mut Context<Self>) {
+        self.open_combo = None;
+        match combo {
+            Combo::GradientDirection => self.test.gradient_direction = GradientDirection::ALL[index.min(GradientDirection::ALL.len() - 1)],
+            Combo::Pattern => self.test.pattern = Pattern::ALL[index.min(Pattern::ALL.len() - 1)],
+            Combo::MotionDirection => self.test.motion_direction = MotionDirection::ALL[index.min(MotionDirection::ALL.len() - 1)],
+        }
+        cx.notify();
+    }
+
+    fn color(&self, target: ColorTarget) -> mt::Rgba {
+        match target {
+            ColorTarget::Rgb => self.test.rgb_color(),
+            ColorTarget::GradientStart => self.test.gradient_start,
+            ColorTarget::GradientEnd => self.test.gradient_end,
+        }
+    }
+
+    fn toggle_picker(&mut self, target: ColorTarget, e: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if sharex_ui::dismiss::just_closed(target.id(), e) {
+            return;
+        }
+        self.open_combo = None;
+        if self.picker.take().is_some_and(|(open, _, _)| open == target) {
+            cx.notify();
+            return;
+        }
+        let picker = cx.new(|cx| ColorPicker::new(rgba8(self.color(target)), window, cx));
+        let subscription = cx.subscribe_in(&picker, window, move |this: &mut Self, _, e: &ColorPickerEvent, _, cx| {
+            if let ColorPickerEvent::Changed(c) = *e {
+                let c = [c.r, c.g, c.b, c.a];
+                match target {
+                    // `RgbColor`'s setter takes the red, green and blue only.
+                    ColorTarget::Rgb => this.test.set_rgb_color(c),
+                    ColorTarget::GradientStart => this.test.gradient_start = c,
+                    ColorTarget::GradientEnd => this.test.gradient_end = c,
+                }
+                cx.notify();
+            }
+        });
+        self.picker = Some((target, picker, subscription));
+        cx.notify();
+    }
+
+    fn close_popups(&mut self, cx: &mut Context<Self>) {
+        if self.open_combo.take().is_some() | self.picker.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// `OnKeyDown`: Escape closes, Space shows or hides the panel, Left and Right change the mode. With a color
+    /// picker open, Escape closes the picker and the other keys are the picker's.
+    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        if k.modifiers.control || k.modifiers.alt || k.modifiers.platform || k.modifiers.function {
+            return;
+        }
+        if self.picker.is_some() {
+            if k.key == "escape" {
+                self.close_popups(cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        match k.key.as_str() {
+            "escape" => window.remove_window(),
+            "space" => self.toggle_controls(cx),
+            "left" => self.set_mode(self.test.mode.relative(-1), cx),
+            "right" => self.set_mode(self.test.mode.relative(1), cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// A combo box filling its cell, with its list below it.
+    fn combo(&self, combo: Combo, items: Vec<SharedString>, selected: usize, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.open_combo == Some(combo);
+        let text = items.get(selected).cloned();
+        let select = std::rc::Rc::new(fields::by_value(cx, move |this: &mut Self, index: usize, _, cx| this.select(combo, index, cx)));
+        let set_open = fields::by_value(cx, move |this: &mut Self, open: bool, _, cx| {
+            if open {
+                this.picker = None;
+                this.open_combo = Some(combo);
+            } else if this.open_combo == Some(combo) {
+                this.open_combo = None;
+            }
+            cx.notify();
+        });
+        let nav = combo::state(combo.id(), window, cx);
+        let keys = ComboKeys::new(open, items.clone(), Some(selected), set_open, {
+            let select = select.clone();
+            move |i, w, cx| select(i, w, cx)
+        });
+        let trigger = fields::combo(combo.id(), text, "", true, p).w_full().on_click(cx.listener(move |this, e, _, cx| this.toggle_combo(combo, e, cx)));
+        let mut el = div().relative().w_full().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
+        if open {
+            let list = combo_list((combo.id(), 1usize), items, selected, 180.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
+            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
+        }
+        el.into_any_element()
+    }
+
+    /// `Button.color-button`: the color in a 24px rounded square and its `#RRGGBB`, with the picker below it.
+    fn color_button(&self, target: ColorTarget, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let color = self.color(target);
+        let mut el = div().relative().w_full().child(
+            sharex_ui::controls::button_frame(target.id(), p, false, false)
+                .w_full()
+                .h(px(40.0))
+                .px(px(10.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(div().flex_none().size(px(24.0)).rounded(px(4.0)).border_1().border_color(hsla(p.border)).bg(hsla(rgba8([color[0], color[1], color[2], color[3]]))))
+                .child(div().font_weight(FontWeight::NORMAL).child(mt::hex(color)))
+                .on_click(cx.listener(move |this, e, window, cx| this.toggle_picker(target, e, window, cx))),
+        );
+        if let Some((open, picker, _)) = &self.picker
+            && *open == target
+        {
+            el = el.child(
+                gpui::deferred(
+                    div().absolute().top(px(44.0)).left_0().child(
+                        div().id(SharedString::from(format!("{}-popup", target.id()))).occlude().bg(hsla(p.control_background)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
+                    ),
+                )
+                .with_priority(3),
+            );
+        }
+        el.into_any_element()
+    }
+
+    /// A Slider row: the label, the slider and its value (`StringFormat={}{0:0}`).
+    fn slider_row(&self, row: SliderRow, p: &Palette, cx: &mut Context<Self>, set: impl Fn(&mut MonitorTest, f64) + 'static) -> AnyElement {
+        let slider_width = PANEL_CONTENT_WIDTH - LABEL_WIDTH - row.value_width - 2.0 * COLUMN_SPACING;
+        // Avalonia's `Slider` without `IsSnapToTickEnabled` moves smoothly, so no step.
+        let slider = Slider::new(row.id, row.value as f32, row.min as f32, row.max as f32).step(0.0).width(slider_width).height(32.0).on_change(fields::by_value(
+            cx,
+            move |this: &mut Self, v: f32, _, cx| {
+                set(&mut this.test, f64::from(v));
+                cx.notify();
+            },
+        ));
+        let text = match row.unit {
+            Some(unit) => format!("{} {unit}", mt::format_value(row.value)),
+            None => mt::format_value(row.value),
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(COLUMN_SPACING))
+            .child(row_label(row.label, p).w(px(LABEL_WIDTH)).flex_none())
+            .child(div().flex_none().child(slider))
+            // `TextBlock.option-value`: right aligned, normal weight.
+            .child(div().w(px(row.value_width)).flex_none().flex().justify_end().font_weight(FontWeight::NORMAL).child(text))
+            .into_any_element()
+    }
+
+    /// A row with a label and a control spanning the rest.
+    fn control_row(label: &'static str, control: AnyElement, p: &Palette) -> AnyElement {
+        div().flex().items_center().gap(px(COLUMN_SPACING)).child(row_label(label, p).w(px(LABEL_WIDTH)).flex_none()).child(div().flex_1().min_w_0().child(control)).into_any_element()
+    }
+
+    /// The settings of the selected mode, under the mode buttons.
+    fn settings(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = &self.test;
+        let rows = div().flex().flex_col().gap(px(8.0));
+        match t.mode {
+            Mode::Grayscale => self.slider_row(SliderRow::channel("monitor-gray", tr(s::MonitorTestWindow_Brightness), t.gray), p, cx, |t, v| t.gray = v),
+            Mode::Rgb => rows
+                .child(Self::control_row(tr(s::MonitorTestWindow_Color), self.color_button(ColorTarget::Rgb, p, cx), p))
+                .child(self.slider_row(SliderRow::channel("monitor-red", tr(s::MonitorTestWindow_Red), t.red), p, cx, |t, v| t.red = v))
+                .child(self.slider_row(SliderRow::channel("monitor-green", tr(s::MonitorTestWindow_Green), t.green), p, cx, |t, v| t.green = v))
+                .child(self.slider_row(SliderRow::channel("monitor-blue", tr(s::MonitorTestWindow_Blue), t.blue), p, cx, |t, v| t.blue = v))
+                .into_any_element(),
+            Mode::Gradient => {
+                let items = GradientDirection::ALL.iter().map(|d| SharedString::from(gradient_direction_name(*d))).collect();
+                let selected = GradientDirection::ALL.iter().position(|d| *d == t.gradient_direction).unwrap_or(0);
+                rows.child(Self::control_row(tr(s::MonitorTestWindow_Direction), self.combo(Combo::GradientDirection, items, selected, p, window, cx), p))
+                    .child(Self::control_row(
+                        tr(s::MonitorTestWindow_Colors),
+                        div()
+                            .flex()
+                            .gap(px(8.0))
+                            .child(div().flex_1().min_w_0().child(self.color_button(ColorTarget::GradientStart, p, cx)))
+                            .child(div().flex_1().min_w_0().child(self.color_button(ColorTarget::GradientEnd, p, cx)))
+                            .into_any_element(),
+                        p,
+                    ))
+                    .into_any_element()
+            }
+            Mode::Pattern => {
+                let items = Pattern::ALL.iter().map(|d| SharedString::from(pattern_name(*d))).collect();
+                let selected = Pattern::ALL.iter().position(|d| *d == t.pattern).unwrap_or(0);
+                rows.child(Self::control_row(tr(s::MonitorTestWindow_Pattern), self.combo(Combo::Pattern, items, selected, p, window, cx), p))
+                    .child(self.slider_row(
+                        SliderRow {
+                            id: "monitor-pattern-size",
+                            label: tr(s::MonitorTestWindow_Cell_size),
+                            value: t.pattern_size,
+                            min: mt::PATTERN_SIZE_MIN,
+                            max: mt::PATTERN_SIZE_MAX,
+                            unit: None,
+                            value_width: VALUE_WIDTH,
+                        },
+                        p,
+                        cx,
+                        |t, v| t.pattern_size = v,
+                    ))
+                    .into_any_element()
+            }
+            Mode::Motion => {
+                let items = MotionDirection::ALL.iter().map(|d| SharedString::from(motion_direction_name(*d))).collect();
+                let selected = MotionDirection::ALL.iter().position(|d| *d == t.motion_direction).unwrap_or(0);
+                rows.child(Self::control_row(tr(s::MonitorTestWindow_Direction), self.combo(Combo::MotionDirection, items, selected, p, window, cx), p))
+                    .child(self.slider_row(
+                        SliderRow {
+                            id: "monitor-motion-speed",
+                            label: tr(s::MonitorTestWindow_Speed),
+                            value: t.motion_speed,
+                            min: mt::MOTION_SPEED_MIN,
+                            max: mt::MOTION_SPEED_MAX,
+                            unit: Some("px/s"),
+                            value_width: SPEED_VALUE_WIDTH,
+                        },
+                        p,
+                        cx,
+                        |t, v| t.motion_speed = v,
+                    ))
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// The controls panel (`Border.tool-panel`, 720 wide, 16 from the top, centered).
+    fn panel(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mode_button = |id: &'static str, mode: Mode, icon_key: &'static str, label: &'static str, cx: &mut Context<Self>| {
+            let active = self.test.mode == mode;
+            let fg = if active { p.accent_foreground } else { p.text };
+            sharex_ui::controls::button_frame(id, p, active, false)
+                .flex_1()
+                .min_w_0()
+                .h(px(40.0))
+                .px(px(10.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(7.0))
+                .text_color(hsla(fg))
+                .child(icon(icon_key, 13.0, fg))
+                .child(div().font_weight(FontWeight::NORMAL).child(label))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
+        };
+        let close = sharex_ui::controls::button_frame("monitor-close", p, false, false)
+            .h(px(40.0))
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .child(icon(i::CLOSE, 13.0, p.text))
+            .tooltip(|window, cx| Tooltip::view(tr(s::MonitorTestWindow_Close).into(), window, cx))
+            .on_click(cx.listener(|_, _, window, _| window.remove_window()));
+        div()
+            .id("monitor-panel")
+            .occlude()
+            .w(px(PANEL_WIDTH))
+            .bg(hsla(p.background_panel))
+            .border_1()
+            .border_color(hsla(p.border))
+            .rounded(px(4.0))
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(div().text_size(px(15.0)).text_color(hsla(p.text)).child(tr(s::MonitorTestWindow_Monitor_test)))
+                            .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(s::MonitorTestWindow_Choose_a_test_pattern_and_adjust_its_properties))),
+                    )
+                    .child(close),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .child(mode_button("monitor-mode-grayscale", Mode::Grayscale, i::CONTRAST, tr(s::MonitorTestWindow_Grayscale), cx))
+                    .child(mode_button("monitor-mode-rgb", Mode::Rgb, i::PALETTE, tr(s::MonitorTestWindow_RGB), cx))
+                    .child(mode_button("monitor-mode-gradient", Mode::Gradient, i::BLEND, tr(s::MonitorTestWindow_Gradient), cx))
+                    .child(mode_button("monitor-mode-pattern", Mode::Pattern, i::GRID, tr(s::MonitorTestWindow_Pattern), cx))
+                    .child(mode_button("monitor-mode-motion", Mode::Motion, i::MOVE_HORIZONTAL, tr(s::MonitorTestWindow_Motion), cx)),
+            )
+            .child(div().border_t_1().border_color(hsla(p.border)).pt(px(12.0)).child(self.settings(p, window, cx)))
+            // The panel keeps its clicks and the wheel from the pattern (`OnControlsPointer*`).
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+    }
+
+    /// Paints the pattern over `bounds`.
+    fn paint_pattern(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        let t = &self.test;
+        if let Some(c) = t.solid_color() {
+            window.paint_quad(fill(bounds, hsla(rgba8(c))));
+            return;
+        }
+        match t.mode {
+            Mode::Motion => {
+                window.paint_quad(fill(bounds, hsla(Rgba8::WHITE)));
+                let black = hsla(Rgba8::BLACK);
+                let bar = mt::MOTION_BAR_SIZE as f32;
+                let (x0, y0, w, h) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y), f32::from(bounds.size.width), f32::from(bounds.size.height));
+                match t.motion_direction {
+                    MotionDirection::VerticalBars => {
+                        for start in mt::motion_bar_starts(self.motion_offset, f64::from(w)) {
+                            let r = Bounds::new(point(px(x0 + start as f32), px(y0)), size(px(bar), px(h))).intersect(&bounds);
+                            window.paint_quad(fill(r, black));
+                        }
+                    }
+                    MotionDirection::HorizontalBars => {
+                        for start in mt::motion_bar_starts(self.motion_offset, f64::from(h)) {
+                            let r = Bounds::new(point(px(x0), px(y0 + start as f32)), size(px(w), px(bar))).intersect(&bounds);
+                            window.paint_quad(fill(r, black));
+                        }
+                    }
+                }
+            }
+            _ => {
+                let key = t.image_key(f64::from(window.scale_factor()));
+                if let (Some(key), Some(r)) = (key, &self.image)
+                    && same_mode(&key, &r.key)
+                {
+                    let _ = window.paint_image(bounds, bounds, Corners::default(), r.image.clone(), 0, false);
+                }
+            }
+        }
+    }
+}
+
+/// `TextBlock.row-label`: normal weight in the secondary text color.
+fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
+    div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
+}
+
+impl Render for MonitorTestWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        let scale = window.scale_factor();
+        let viewport = window.viewport_size();
+        let device = ((f32::from(viewport.width) * scale).round() as u32, (f32::from(viewport.height) * scale).round() as u32);
+        self.ensure_image(device, f64::from(scale), window, cx);
+        self.advance_motion(window);
+        if !self.focus.contains_focused(window, cx) && window.focused(cx).is_none() {
+            window.focus(&self.focus, cx);
+        }
+        let entity = cx.entity();
+        let pattern = canvas(|_, _, _| (), move |bounds, _, window: &mut Window, cx: &mut App| entity.read(cx).paint_pattern(bounds, window)).absolute().inset_0();
+        div()
+            .id("monitor-test")
+            .track_focus(&self.focus)
+            .size_full()
+            .relative()
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .line_height(relative(theme.line_height))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(p.text))
+            // `Grid Background="Black"`.
+            .bg(hsla(Rgba8::BLACK))
+            .on_key_down(cx.listener(Self::key_down))
+            // `OnSurfacePointerReleased`: the release of a button pressed on the pattern.
+            .on_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _, _| this.surface_press = Some(e.button)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if this.surface_press.take() == Some(MouseButton::Left) {
+                        this.toggle_controls(cx);
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, _: &MouseUpEvent, window, _| {
+                    if this.surface_press.take() == Some(MouseButton::Right) {
+                        window.remove_window();
+                    }
+                }),
+            )
+            // `OnSurfacePointerWheelChanged`: in Motion, the wheel changes the speed.
+            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
+                if this.test.mode == Mode::Motion {
+                    let dy = f32::from(e.delta.pixel_delta(px(16.0)).y);
+                    this.test.motion_speed = mt::wheel_speed(this.test.motion_speed, f64::from(dy));
+                    cx.notify();
+                }
+            }))
+            .child(pattern)
+            .when(self.controls_visible, |d| d.child(div().absolute().top(px(16.0)).left_0().right_0().flex().justify_center().child(self.panel(&p, window, cx))))
+            .when(self.open_combo.is_some() || self.picker.is_some(), |d| {
+                let e = cx.entity().downgrade();
+                d.child(dismiss_layer(move |w, cx| {
+                    let _ = e.update(cx, |v, cx| {
+                        let key = match (v.open_combo, &v.picker) {
+                            (Some(c), _) => c.id(),
+                            (None, Some((target, _, _))) => target.id(),
+                            (None, None) => "",
+                        };
+                        sharex_ui::dismiss::closed_by_press(key, w.mouse_position());
+                        v.close_popups(cx);
+                    });
+                }))
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sharex_capture::PixelRect;
+
+    fn monitor(x: i32, primary: bool) -> MonitorInfo {
+        MonitorInfo { name: String::new(), primary, bounds: PixelRect { x, y: 0, width: 100, height: 100 }, scale_factor: 1.0, logical: (x as f32, 0.0, 100.0, 100.0) }
+    }
+
+    #[test]
+    fn the_monitor_under_the_pointer_wins_then_the_primary() {
+        let monitors = [monitor(0, false), monitor(100, true), monitor(200, false)];
+        assert_eq!(pick_monitor(&monitors, Some((250, 50))), Some(2));
+        assert_eq!(pick_monitor(&monitors, Some((5, 5))), Some(0));
+        assert_eq!(pick_monitor(&monitors, Some((900, 50))), Some(1));
+        assert_eq!(pick_monitor(&monitors, None), Some(1));
+        assert_eq!(pick_monitor(&[monitor(0, false), monitor(100, false)], None), Some(0));
+        assert_eq!(pick_monitor(&[], Some((0, 0))), None);
+    }
+
+    #[test]
+    fn the_option_lists_have_a_name_for_every_value() {
+        assert!(GradientDirection::ALL.iter().all(|d| !gradient_direction_name(*d).is_empty()));
+        assert!(Pattern::ALL.iter().all(|p| !pattern_name(*p).is_empty()));
+        assert!(MotionDirection::ALL.iter().all(|d| !motion_direction_name(*d).is_empty()));
+        assert_eq!(gradient_direction_name(GradientDirection::ForwardDiagonal), "Forward diagonal");
+    }
+
+    #[test]
+    fn stand_in_images_must_be_for_the_same_mode() {
+        let gradient = ImageKey::Gradient { start: mt::WHITE, end: mt::BLACK, direction: GradientDirection::Vertical };
+        let other_gradient = ImageKey::Gradient { start: mt::BLACK, end: mt::WHITE, direction: GradientDirection::Horizontal };
+        let pattern = ImageKey::Pattern { pattern: Pattern::Checkerboard, cell: 3 };
+        assert!(same_mode(&gradient, &other_gradient));
+        assert!(!same_mode(&gradient, &pattern));
+    }
+
+    #[test]
+    fn images_are_bgra_for_gpui() {
+        let key = ImageKey::Gradient { start: [255, 0, 0, 255], end: [255, 0, 0, 255], direction: GradientDirection::Vertical };
+        let image = render_image(key, (2, 1));
+        let bytes = image.as_bytes(0).unwrap();
+        assert_eq!(&bytes[..4], &[0, 0, 255, 255]);
+    }
+}
