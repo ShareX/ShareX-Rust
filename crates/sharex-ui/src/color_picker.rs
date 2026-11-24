@@ -197,6 +197,7 @@ impl ColorPicker {
     pub fn rgb_only(mut self) -> Self {
         self.rgb_only = true;
         self.alpha = 255;
+        self.original = self.original.with_alpha(255);
         self
     }
 
