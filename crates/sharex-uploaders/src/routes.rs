@@ -595,6 +595,9 @@ impl FileTypeRouteTable {
         let new_id = crypto::uuid_v4();
         let new_secret_ref = instances::clone_instance_secret(secret_store, src.secret_ref.as_deref(), &src.uploader, &new_id)
             .map_err(|e| e.to_string())?;
+        if src.secret_ref.is_some() && new_secret_ref.is_none() {
+            return Err(format!("The credentials of '{}' could not be copied, so it was not duplicated.", src.name));
+        }
         let copy = DestinationInstance {
             id: new_id,
             name,

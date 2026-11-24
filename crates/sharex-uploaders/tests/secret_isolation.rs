@@ -415,9 +415,8 @@ fn a_sealed_instance_shows_a_marker_and_editing_can_keep_replace_clear_or_delete
     let sent = apply_headers(&table, &id, &store);
     assert!(sent["Headers"].get("Authorization").is_none_or(|v| v.as_str() == Some("")), "{sent}");
     assert_eq!(sent["Arguments"]["api_key"].as_str().unwrap_or(""), "");
-    // With nothing left to protect, nothing is kept in the store.
-    assert!(table.instance_by_id(&id).unwrap().secret_ref.is_none());
-    assert_eq!(store.len(), 0);
+    // With nothing left to protect the instance stays sealed (an empty entry), so it never takes another account's.
+    assert!(table.instance_by_id(&id).unwrap().secret_ref.is_some());
 }
 
 #[test]
@@ -452,4 +451,59 @@ fn the_preflight_accepts_what_sharex_18_accepts_for_imgfish_and_lambda() {
     cfg.lambda_settings.upload_url = String::new();
     let target = RouteTarget::resolve("Lambda", &cfg).unwrap();
     assert!(validate_target_config(&cfg, &table, None, &target).is_ok());
+}
+
+#[test]
+fn deleting_a_credential_key_blanks_it_instead_of_using_the_legacy_account() {
+    // B2's settings merge over the legacy config key by key, so a missing key would show the legacy value through.
+    let mut legacy = UploadersConfig::default();
+    legacy.b2_application_key_id = "KEY-ID".into();
+    legacy.b2_application_key = "B2-LEGACY-KEY".into();
+    legacy.b2_bucket_name = "bucket".into();
+    let store = MemorySecretStore::new();
+    let mut table = FileTypeRouteTable::default();
+    let inst = table.add_instance_from_config("B2 copy", "BackblazeB2", &legacy, None, Some(&store)).unwrap();
+    assert!(!serde_json::to_string(&table).unwrap().contains("B2-LEGACY-KEY"));
+    let (applied, _) = try_apply_instance_to_config_with_secrets(&UploadersConfig::default(), &inst, Some(&store)).unwrap();
+    assert_eq!(applied.b2_application_key, "B2-LEGACY-KEY");
+
+    // The user deletes the key from the settings and saves.
+    let inst = table.instances.iter_mut().find(|i| i.id == inst.id).unwrap();
+    inst.settings.as_object_mut().unwrap().remove("B2ApplicationKey");
+    seal_instance(&store, inst, None).unwrap();
+    let (applied, _) = try_apply_instance_to_config_with_secrets(&legacy, inst, Some(&store)).unwrap();
+    assert_eq!(applied.b2_application_key, "", "the legacy account's key showed through");
+    assert!(inst.secret_ref.is_some());
+}
+
+struct FailingStore;
+
+impl SecretStore for FailingStore {
+    fn get(&self, _: &str) -> Result<Option<String>, sharex_uploaders::oauth::secrets::SecretError> {
+        Ok(None)
+    }
+    fn set(&self, _: &str, _: &str) -> Result<(), sharex_uploaders::oauth::secrets::SecretError> {
+        Err(sharex_uploaders::oauth::secrets::SecretError::Backend("locked".into()))
+    }
+    fn delete(&self, _: &str) -> Result<(), sharex_uploaders::oauth::secrets::SecretError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_failing_store_leaves_the_instance_as_it_was() {
+    let mut table = FileTypeRouteTable::default();
+    let inst = table.add_instance("S3", "AmazonS3", json!({ "SecretAccessKey": "TYPED-SECRET" }), None).unwrap();
+    let mut candidate = inst.clone();
+    assert!(seal_instance(&FailingStore, &mut candidate, None).is_err());
+    // Nothing was half-sealed: the caller keeps its own copy, which still holds the typed value, and drops it.
+    assert_eq!(candidate.settings, inst.settings);
+    assert!(candidate.secret_ref.is_none());
+
+    // A duplicate of a sealed instance fails rather than coming out unsealed.
+    let store = MemorySecretStore::new();
+    let sealed = table.add_instance_from_config("Sealed S3", "AmazonS3", &legacy_config(), None, Some(&store)).unwrap();
+    store.delete(sealed.secret_ref.as_deref().unwrap()).unwrap();
+    assert!(table.duplicate_instance(&sealed.id, Some("Copy"), Some(&store)).is_err());
+    assert!(table.duplicate_instance(&sealed.id, Some("Copy"), None).is_err());
 }

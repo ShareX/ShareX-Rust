@@ -287,16 +287,27 @@ pub fn store_settings_secrets(
     let mut all = load_instance_secrets(store, existing_ref)?;
     let mut seen = std::collections::BTreeSet::new();
     seal_walk(settings, "", false, &mut all, &mut seen);
+    // A credential whose key the user deleted: put the key back empty, so the instance blanks that setting instead of
+    // letting the legacy account's value show through the settings merge.
+    let deleted: Vec<String> = all.keys().filter(|p| !seen.contains(*p) && !is_oauth_path(p)).cloned().collect();
+    for path in &deleted {
+        set_path(settings, path, String::new());
+    }
     all.retain(|path, _| seen.contains(path) || is_oauth_path(path));
     if let Some(extra) = extra {
         all.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
     }
     all.retain(|_, v| !v.is_empty());
     if all.is_empty() {
-        if let Some(key) = existing_ref {
-            store.delete(key)?;
-        }
-        return Ok(None);
+        // An instance that was sealed stays sealed with nothing in the store, so it never takes the legacy account's
+        // credentials instead.
+        return match existing_ref {
+            Some(key) => {
+                store.set(key, "{}")?;
+                Ok(Some(key.to_string()))
+            }
+            None => Ok(None),
+        };
     }
     save_instance_secrets(store, uploader, instance_id, &all)
 }
@@ -318,7 +329,11 @@ fn seal_walk(
             let text = match v {
                 Value::String(t) => std::mem::take(t),
                 Value::Null => String::new(),
-                _ => continue,
+                _ => {
+                    // Not text: leave it alone, and do not treat the stored credential as deleted.
+                    seen.insert(path);
+                    continue;
+                }
             };
             seen.insert(path.clone());
             let shown = if text == SEALED_MARKER {
@@ -490,7 +505,12 @@ pub fn seal_instance(
     extra: Option<&BTreeMap<String, String>>,
 ) -> Result<(), SecretError> {
     let existing = instance.secret_ref.clone();
-    instance.secret_ref = store_settings_secrets(store, &instance.uploader, &instance.id, existing.as_deref(), &mut instance.settings, extra)?;
+    // Work on a copy: if the store fails, the instance (and any plaintext credential typed into it) is left exactly as
+    // it was and the caller drops it, instead of a half-sealed instance staying in memory to be written later.
+    let mut settings = instance.settings.clone();
+    let secret_ref = store_settings_secrets(store, &instance.uploader, &instance.id, existing.as_deref(), &mut settings, extra)?;
+    instance.settings = settings;
+    instance.secret_ref = secret_ref;
     Ok(())
 }
 

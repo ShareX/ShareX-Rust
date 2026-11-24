@@ -608,10 +608,14 @@ impl DestinationSettingsWindow {
                 return Err("Selected instance no longer exists.".into());
             };
             let name = inst.name.clone();
-            inst.settings = parsed;
+            // Seal a copy and replace the instance only when that worked, so a failing store never leaves a typed
+            // credential in the table to be written inline by a later save.
+            let mut candidate = inst.clone();
+            candidate.settings = parsed;
             // Credentials typed in the editor go to the secret store; unchanged ones stay as they are.
-            sharex_uploaders::instances::seal_instance(secrets.as_ref(), inst, None)
+            sharex_uploaders::instances::seal_instance(secrets.as_ref(), &mut candidate, None)
                 .map_err(|e| format!("The credentials of '{name}' could not be stored securely: {e}"))?;
+            *inst = candidate;
             Ok::<String, String>(format!("Saved settings for '{name}'."))
         });
         match res {
