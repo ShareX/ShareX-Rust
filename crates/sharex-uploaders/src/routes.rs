@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 /// Extra modern image extensions accepted by Image uploaders (matching XerahS `OverrideImageExtensions`).
-const EXTRA_IMAGE_EXTENSIONS: &[&str] = &["webp", "avif", "heic", "heif", "jxl", "svg"];
+const EXTRA_IMAGE_EXTENSIONS: &[&str] = &["tif", "tiff", "webp", "avif", "heic", "heif", "jxl", "svg"];
 
 /// Text extensions accepted by Text uploaders (matching XerahS `FileTypeScope.TextFileExtensions`).
 pub const TEXT_FILE_EXTENSIONS: &[&str] = &[
@@ -852,6 +852,9 @@ impl RouteResolution {
         if let Some(inst_id) = &self.instance_id {
             tags.push(("RouteInstanceId".into(), inst_id.clone()));
             tags.push(("RouteInstanceName".into(), self.target.display_name()));
+            if let RouteTarget::Instance { uploader, .. } = &self.target {
+                tags.push(("RouteInstanceUploader".into(), uploader.clone()));
+            }
         }
         let source_label = match &self.source {
             RouteSource::ExplicitOverride => "picker",
@@ -1276,9 +1279,42 @@ pub fn upload_with_routes_for_task_with_secrets(
     file_name: &str,
     interaction: &Arc<dyn Interaction>,
 ) -> UploadResult {
+    upload_routed_for_task_with_secrets(
+        job, config, destinations, routes, secrets, task_overrides, filters, explicit_override, kind, data, file_name, interaction,
+    )
+    .result
+}
+
+/// An upload result together with the destination that actually received (or was tried for) the file.
+#[derive(Clone, Debug)]
+pub struct RoutedUpload {
+    pub result: UploadResult,
+    /// The route the upload was sent through. After a per-upload picker swap it describes the chosen instance
+    /// (`source` is [`RouteSource::ExplicitOverride`], tagged `picker` in History). `None` when nothing was sent
+    /// because the route was broken or the destination was refused, so callers keep the originally routed host.
+    pub resolution: Option<RouteResolution>,
+}
+
+/// [`upload_with_routes_for_task_with_secrets`], also reporting the final destination for the History snapshot.
+#[allow(clippy::too_many_arguments)]
+pub fn upload_routed_for_task_with_secrets(
+    job: &Job,
+    config: &UploadersConfig,
+    destinations: &Destinations,
+    routes: &FileTypeRouteTable,
+    secrets: Option<&dyn SecretStore>,
+    task_overrides: &[TaskRouteOverride],
+    filters: &[UploaderFilter],
+    explicit_override: Option<&RouteTarget>,
+    kind: DataKind,
+    data: Arc<[u8]>,
+    file_name: &str,
+    interaction: &Arc<dyn Interaction>,
+) -> RoutedUpload {
+    let refused = |message: String| RoutedUpload { result: UploadResult::error(message), resolution: None };
     let res = match resolve_upload_route_for_task(config, destinations, routes, task_overrides, filters, explicit_override, kind, file_name) {
         RouteOutcome::BrokenRoute { extension, missing_target } => {
-            return UploadResult::error(format!(
+            return refused(format!(
                 "Route for '{extension}' points to '{missing_target}', which is missing or removed. Nothing was sent. Fix or remove the route before uploading."
             ));
         }
@@ -1286,6 +1322,7 @@ pub fn upload_with_routes_for_task_with_secrets(
     };
 
     let mut target = res.target.clone();
+    let mut final_res = res.clone();
     if let Err(reason) = crate::instance_validate::validate_target_config(config, routes, secrets, &target) {
         // A destination picked for this one upload is the user's choice: report it, never swap it.
         let picked = if matches!(res.source, RouteSource::ExplicitOverride) {
@@ -1294,10 +1331,22 @@ pub fn upload_with_routes_for_task_with_secrets(
             offer_picker(config, routes, secrets, &res, file_name, &reason, interaction)
         };
         match picked {
-            Some(chosen) => target = chosen,
+            Some(chosen) => {
+                final_res = RouteResolution {
+                    instance_id: match &chosen {
+                        RouteTarget::Instance { id, .. } => Some(id.clone()),
+                        _ => None,
+                    },
+                    target: chosen.clone(),
+                    source: RouteSource::ExplicitOverride,
+                    rule_description: format!("Picked for this upload instead of {}", res.target.display_name()),
+                    route_name: res.route_name.clone(),
+                };
+                target = chosen;
+            }
             None => {
                 let route = res.route_name.clone().unwrap_or_else(|| res.rule_description.clone());
-                return UploadResult::error(format!(
+                return refused(format!(
                     "The destination for '{route}', {}, cannot take this upload: {reason} Nothing was sent. Fix its settings or pick another destination.",
                     res.target.display_name()
                 ));
@@ -1313,7 +1362,7 @@ pub fn upload_with_routes_for_task_with_secrets(
             result.errors.insert(0, title);
         }
     }
-    result
+    RoutedUpload { result, resolution: Some(final_res) }
 }
 
 /// Asks the per-upload picker for an instance that accepts `file_name` and is valid; `None` when cancelled or when

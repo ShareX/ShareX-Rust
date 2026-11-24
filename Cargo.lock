@@ -7091,6 +7091,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "image",
+ "tiny-skia",
 ]
 
 [[package]]
@@ -7168,13 +7169,17 @@ name = "sharex-ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures-channel",
  "gpui-kit",
  "image",
  "log",
+ "raw-window-handle",
  "resvg 0.45.1",
  "sharex-icons",
  "sharex-l10n",
  "sharex-theme",
+ "smallvec",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

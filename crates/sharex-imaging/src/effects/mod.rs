@@ -1,0 +1,420 @@
+//! Image effects of the Image Editor (`ShareX.ImageEditor/Core/ImageEffects`): a catalog of effects, each with
+//! its parameter schema and a function from an image and parameter values to a new image.
+//!
+//! The editor builds its effect browser and its parameter panel from the schema, as the C# editor does from
+//! `ImageEffectBase.Parameters` (`SchemaDrivenEffectDialog`). Effects are pure: they read the source image and
+//! return a new one, so the editor can preview them on a copy and apply the last preview.
+
+mod helpers;
+mod manipulations;
+
+pub use manipulations::{
+    auto_crop, crop, flip, resize_canvas, resize_image, resize_target_size, rotate, rotate_180, rotate_90_clockwise,
+    rotate_90_counter_clockwise, ResizeAnchor,
+};
+
+use image::RgbaImage;
+use std::sync::OnceLock;
+
+/// The groups of the effect browser (`ImageEffectCategory`), in their order there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum EffectCategory {
+    Manipulations,
+    Adjustments,
+    Filters,
+    Drawings,
+}
+
+impl EffectCategory {
+    pub const ALL: [EffectCategory; 4] = [Self::Manipulations, Self::Adjustments, Self::Filters, Self::Drawings];
+
+    /// The English name, also the suffix of its `EffectBrowserPanel_Category_` string.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Manipulations => "Manipulations",
+            Self::Adjustments => "Adjustments",
+            Self::Filters => "Filters",
+            Self::Drawings => "Drawings",
+        }
+    }
+}
+
+/// The editor control of a parameter and its range (`EffectParameter` and its subclasses).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ParamKind {
+    /// `SliderEffectParameter`: dragged in steps of `tick` when `snap` is on.
+    Slider { min: f64, max: f64, default: f64, tick: f64, snap: bool },
+    /// `CheckboxEffectParameter`, shown as a toggle switch.
+    Toggle { default: bool },
+    /// `EnumEffectParameter`: the option labels and the default index.
+    Choice { options: &'static [&'static str], default: usize },
+    /// `ColorEffectParameter`, straight RGBA.
+    Color { default: [u8; 4] },
+    /// `NumericEffectParameter`, a number box with spin buttons.
+    Number { min: f64, max: f64, default: f64, increment: f64, decimals: u8 },
+    /// `TextEffectParameter`.
+    Text { default: &'static str },
+    /// `FilePathEffectParameter`: a text box and a Browse... button.
+    FilePath { default: &'static str },
+}
+
+/// One parameter of an effect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Param {
+    /// The key it is saved and looked up under (`EffectParameter.Key`).
+    pub key: &'static str,
+    /// The English label (`EffectParameter.Label`; the C# editor does not translate these).
+    pub label: &'static str,
+    pub kind: ParamKind,
+}
+
+impl Param {
+    pub const fn new(key: &'static str, label: &'static str, kind: ParamKind) -> Self {
+        Self { key, label, kind }
+    }
+
+    /// `EffectParameters.IntSlider`: whole numbers, ticks of one.
+    pub const fn int_slider(key: &'static str, label: &'static str, min: i32, max: i32, default: i32) -> Self {
+        Self::new(key, label, ParamKind::Slider { min: min as f64, max: max as f64, default: default as f64, tick: 1.0, snap: true })
+    }
+
+    /// `EffectParameters.FloatSlider` with its defaults: ticks of one, snapped.
+    pub const fn slider(key: &'static str, label: &'static str, min: f64, max: f64, default: f64) -> Self {
+        Self::new(key, label, ParamKind::Slider { min, max, default, tick: 1.0, snap: true })
+    }
+
+    pub const fn toggle(key: &'static str, label: &'static str, default: bool) -> Self {
+        Self::new(key, label, ParamKind::Toggle { default })
+    }
+
+    pub const fn choice(key: &'static str, label: &'static str, options: &'static [&'static str], default: usize) -> Self {
+        Self::new(key, label, ParamKind::Choice { options, default })
+    }
+
+    pub const fn color(key: &'static str, label: &'static str, default: [u8; 4]) -> Self {
+        Self::new(key, label, ParamKind::Color { default })
+    }
+
+    /// `EffectParameters.IntNumeric`.
+    pub const fn int_number(key: &'static str, label: &'static str, min: i32, max: i32, default: i32) -> Self {
+        Self::new(key, label, ParamKind::Number { min: min as f64, max: max as f64, default: default as f64, increment: 1.0, decimals: 0 })
+    }
+
+    pub const fn file_path(key: &'static str, label: &'static str) -> Self {
+        Self::new(key, label, ParamKind::FilePath { default: "" })
+    }
+
+    /// The value the parameter starts at.
+    pub fn default_value(&self) -> Value {
+        match self.kind {
+            ParamKind::Slider { default, .. } | ParamKind::Number { default, .. } => Value::Number(default),
+            ParamKind::Toggle { default } => Value::Bool(default),
+            ParamKind::Choice { default, .. } => Value::Choice(default),
+            ParamKind::Color { default } => Value::Color(default),
+            ParamKind::Text { default } | ParamKind::FilePath { default } => Value::Text(default.to_string()),
+        }
+    }
+
+    /// `value` brought into the parameter's range and type, so effects never see a value the control could not
+    /// produce.
+    pub fn clamp(&self, value: Value) -> Value {
+        match (self.kind, value) {
+            (ParamKind::Slider { min, max, .. } | ParamKind::Number { min, max, .. }, Value::Number(v)) if v.is_finite() => {
+                Value::Number(v.clamp(min, max))
+            }
+            (ParamKind::Toggle { .. }, v @ Value::Bool(_)) => v,
+            (ParamKind::Choice { options, .. }, Value::Choice(i)) if i < options.len() => Value::Choice(i),
+            (ParamKind::Color { .. }, v @ Value::Color(_)) => v,
+            (ParamKind::Text { .. } | ParamKind::FilePath { .. }, v @ Value::Text(_)) => v,
+            _ => self.default_value(),
+        }
+    }
+}
+
+/// A parameter value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Number(f64),
+    Bool(bool),
+    Choice(usize),
+    Color([u8; 4]),
+    Text(String),
+}
+
+/// The values of an effect's parameters, in the order of its schema.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Values {
+    params: &'static [Param],
+    values: Vec<Value>,
+    /// When each value last changed, in `set` calls (0: never), for effects that care which of two values the
+    /// user changed last (`NumericParameterState.LastChangedSequence`).
+    changed: Vec<u64>,
+    sets: u64,
+}
+
+impl Values {
+    /// Every parameter at its default.
+    pub fn defaults(params: &'static [Param]) -> Self {
+        Self { params, values: params.iter().map(Param::default_value).collect(), changed: vec![0; params.len()], sets: 0 }
+    }
+
+    pub fn params(&self) -> &'static [Param] {
+        self.params
+    }
+
+    pub fn get(&self, index: usize) -> &Value {
+        &self.values[index]
+    }
+
+    /// Sets parameter `index`, clamped to its range. Returns whether the value changed.
+    pub fn set(&mut self, index: usize, value: Value) -> bool {
+        let value = self.params[index].clamp(value);
+        if self.values[index] == value {
+            return false;
+        }
+        self.values[index] = value;
+        self.sets += 1;
+        self.changed[index] = self.sets;
+        true
+    }
+
+    /// Which of the parameters `a` and `b` changed last: `Less` when `a` did, `Greater` when `b` did, `Equal` when
+    /// neither changed.
+    pub fn changed_last(&self, a: &str, b: &str) -> std::cmp::Ordering {
+        let seq = |key| self.index_of(key).map_or(0, |i| self.changed[i]);
+        seq(b).cmp(&seq(a))
+    }
+
+    /// Sets the parameter named `key`, if the effect has it.
+    pub fn set_key(&mut self, key: &str, value: Value) -> bool {
+        self.index_of(key).is_some_and(|i| self.set(i, value))
+    }
+
+    pub fn index_of(&self, key: &str) -> Option<usize> {
+        self.params.iter().position(|p| p.key == key)
+    }
+
+    fn value(&self, key: &str) -> Option<&Value> {
+        self.index_of(key).map(|i| &self.values[i])
+    }
+
+    /// A number parameter (0 when the effect has no such parameter).
+    pub fn number(&self, key: &str) -> f64 {
+        match self.value(key) {
+            Some(Value::Number(v)) => *v,
+            _ => 0.0,
+        }
+    }
+
+    pub fn f32(&self, key: &str) -> f32 {
+        self.number(key) as f32
+    }
+
+    /// A whole-number parameter, rounded half away from zero (`IntNumeric`; sliders snap to whole numbers).
+    pub fn int(&self, key: &str) -> i32 {
+        self.number(key).round() as i32
+    }
+
+    pub fn bool(&self, key: &str) -> bool {
+        matches!(self.value(key), Some(Value::Bool(true)))
+    }
+
+    pub fn choice(&self, key: &str) -> usize {
+        match self.value(key) {
+            Some(Value::Choice(i)) => *i,
+            _ => 0,
+        }
+    }
+
+    pub fn color(&self, key: &str) -> [u8; 4] {
+        match self.value(key) {
+            Some(Value::Color(c)) => *c,
+            _ => [0, 0, 0, 0],
+        }
+    }
+
+    pub fn text(&self, key: &str) -> &str {
+        match self.value(key) {
+            Some(Value::Text(s)) => s,
+            _ => "",
+        }
+    }
+}
+
+/// What the editor does when an effect is chosen in the browser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectKind {
+    /// Changes only the image (`ApplyImageEffect`): annotations stay where they are.
+    Image,
+    /// An editor operation (`EditorOperationCatalog`): it changes the image size or orientation, so the editor
+    /// applies it itself and moves the annotations with the image.
+    Operation(Operation),
+}
+
+/// The editor operations of the effect browser (`EditorOperationKind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Operation {
+    AutoCrop,
+    Crop,
+    ResizeImage,
+    ResizeCanvas,
+    Rotate90Clockwise,
+    Rotate90CounterClockwise,
+    Rotate180,
+    RotateCustomAngle,
+    FlipHorizontal,
+    FlipVertical,
+}
+
+/// An effect of the catalog (`ImageEffectBase`).
+pub struct EffectDefinition {
+    /// The id its name is localized and its favorites and recent entries are saved under (`Id`).
+    pub id: &'static str,
+    /// The English name (`Name`), used when its `EffectBrowserPanel_Effect_<id>` string is missing.
+    pub name: &'static str,
+    pub description: &'static str,
+    /// A `sharex-icons` key.
+    pub icon: &'static str,
+    pub category: EffectCategory,
+    /// Applied at once from the browser, without its panel (`EffectExecutionMode.Immediate`).
+    pub immediate: bool,
+    pub kind: EffectKind,
+    pub params: &'static [Param],
+    apply: fn(&RgbaImage, &Values) -> RgbaImage,
+}
+
+impl EffectDefinition {
+    /// Every parameter at its default.
+    pub fn defaults(&self) -> Values {
+        Values::defaults(self.params)
+    }
+
+    /// Runs the effect on `source`. An empty source, or values of another effect, give a copy of the source.
+    pub fn apply(&self, source: &RgbaImage, values: &Values) -> RgbaImage {
+        if source.width() == 0 || source.height() == 0 || !std::ptr::eq(values.params, self.params) {
+            return source.clone();
+        }
+        (self.apply)(source, values)
+    }
+
+    /// Opens a panel (`ExecutionMode.Previewable`): the browser adds "..." to its name.
+    pub fn opens_panel(&self) -> bool {
+        !self.immediate
+    }
+}
+
+impl std::fmt::Debug for EffectDefinition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EffectDefinition").field("id", &self.id).finish_non_exhaustive()
+    }
+}
+
+/// Every effect, by category, then by English name ignoring case (`DiscoveredEffectRegistry`, `OrdinalIgnoreCase`).
+pub fn catalog() -> &'static [EffectDefinition] {
+    static CATALOG: OnceLock<Vec<EffectDefinition>> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let mut all: Vec<EffectDefinition> = manipulations::definitions();
+        all.sort_by(|a, b| a.category.cmp(&b.category).then_with(|| a.name.to_uppercase().cmp(&b.name.to_uppercase())));
+        all
+    })
+}
+
+/// The effect with `id`, ignoring case, also under the older ids the C# browser still reads (`EffectAliases`).
+pub fn find(id: &str) -> Option<&'static EffectDefinition> {
+    let id = normalize_id(id);
+    let id = match id.as_str() {
+        "resize" => "resize_image",
+        "canvas" => "resize_canvas",
+        "crop" => "crop_image",
+        "auto_crop" | "editor_auto_crop" => "auto_crop_image",
+        "rotate" => "rotate_custom_angle",
+        "rotate_90" => "rotate_90_clockwise",
+        "rotate_90_cc" => "rotate_90_counter_clockwise",
+        other => other,
+    };
+    catalog().iter().find(|d| d.id == id)
+}
+
+/// `EffectItem.NormalizeEffectId`: lower-case letters and digits, other runs as one `_`, no `_` at the ends.
+pub fn normalize_id(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut last_underscore = false;
+    for c in value.chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+            last_underscore = false;
+        } else if !last_underscore {
+            out.push('_');
+            last_underscore = true;
+        }
+    }
+    out.trim_matches('_').to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_ids_are_unique_and_normalized() {
+        let mut ids: Vec<&str> = catalog().iter().map(|d| d.id).collect();
+        for id in &ids {
+            assert_eq!(normalize_id(id), *id);
+        }
+        ids.sort();
+        let len = ids.len();
+        ids.dedup();
+        assert_eq!(ids.len(), len);
+    }
+
+    #[test]
+    fn catalog_is_sorted_by_category_then_name() {
+        let names: Vec<(EffectCategory, String)> = catalog().iter().map(|d| (d.category, d.name.to_uppercase())).collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted);
+    }
+
+    #[test]
+    fn every_parameter_default_is_in_range_and_keys_are_unique() {
+        for d in catalog() {
+            let mut keys: Vec<&str> = d.params.iter().map(|p| p.key).collect();
+            keys.sort();
+            keys.dedup();
+            assert_eq!(keys.len(), d.params.len(), "{}", d.id);
+            for p in d.params {
+                assert_eq!(p.clamp(p.default_value()), p.default_value(), "{}.{}", d.id, p.key);
+            }
+            assert_eq!(d.immediate, d.params.is_empty(), "{}: immediate effects are the ones without parameters", d.id);
+        }
+    }
+
+    #[test]
+    fn every_effect_runs_on_tiny_images_at_its_defaults() {
+        for d in catalog() {
+            for (w, h) in [(1, 1), (2, 1), (1, 3), (7, 5)] {
+                let src = RgbaImage::from_fn(w, h, |x, y| image::Rgba([(x * 30) as u8, (y * 40) as u8, 100, 255]));
+                let out = d.apply(&src, &d.defaults());
+                assert!(out.width() > 0 && out.height() > 0, "{} on {w}x{h}", d.id);
+            }
+        }
+    }
+
+    #[test]
+    fn find_accepts_old_ids_and_any_case() {
+        assert_eq!(find("Rotate 90").map(|d| d.id), Some("rotate_90_clockwise"));
+        assert_eq!(find("editor_auto_crop").map(|d| d.id), Some("auto_crop_image"));
+        assert_eq!(find("TWIRL").map(|d| d.id), Some("twirl"));
+        assert!(find("nope").is_none());
+    }
+
+    #[test]
+    fn values_clamp_to_the_parameter_range() {
+        let d = find("twirl").unwrap();
+        let mut v = d.defaults();
+        assert!(v.set_key("angle", Value::Number(10_000.0)));
+        assert_eq!(v.number("angle"), 360.0);
+        assert!(!v.set_key("angle", Value::Bool(true)) || v.number("angle") == 90.0);
+        assert_eq!(v.number("angle"), 90.0, "a value of the wrong type resets to the default");
+    }
+}

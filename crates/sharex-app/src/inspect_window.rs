@@ -10,7 +10,7 @@ use crate::platform;
 use gpui::component::input::{Textarea, TextareaState};
 use gpui::component::Sizable as _;
 use gpui::{
-    canvas, div, fill, img, point, prelude::FluentBuilder, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, CursorStyle,
+    canvas, div, fill, img, point, prelude::FluentBuilder, px, size, AnyWindowHandle, App, AppContext, Bounds, Context,
     DispatchPhase, Entity, FocusHandle, FontWeight, HitboxBehavior, ImageSource, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, Task, TitlebarOptions,
     Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
@@ -709,7 +709,8 @@ impl Render for Picker {
             move |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
                 window.paint_quad(fill(bounds, hsla(Rgba8::BLACK.with_alpha(SHADE_ALPHA))));
-                window.set_cursor_style(CursorStyle::Crosshair, &hitbox);
+                // `StandardCursorType.Cross`: the picker keeps the system crosshair.
+                window.set_cursor_style(sharex_ui::cursor::system_crosshair(), &hitbox);
                 let v = entity.clone();
                 window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble {

@@ -7,4 +7,5 @@ license.workspace = true
 
 [dependencies]
 image.workspace = true
+tiny-skia.workspace = true
 anyhow.workspace = true

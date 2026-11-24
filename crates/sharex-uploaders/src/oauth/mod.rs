@@ -251,15 +251,17 @@ impl OAuth2ProofKey {
     }
 }
 
-fn null_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+/// Reads a nullable string so a JSON `null` becomes `None` (and is written back as `null`), unlike a missing key,
+/// which takes the container default.
+fn null_option_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(d)
 }
 
 /// OAuth 2.0 token (`OAuth2Token.cs`).
 ///
 /// `access_token` and `refresh_token` are skipped during serialization so they stay out of settings JSON
 /// (R008 §3.9) while still deserializing from token endpoint responses and legacy `UploadersConfig.json`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OAuth2Token {
     #[serde(skip_serializing_if = "hide_secret")]
@@ -267,13 +269,28 @@ pub struct OAuth2Token {
     #[serde(skip_serializing_if = "hide_secret")]
     pub refresh_token: String,
     pub expires_in: i64,
-    /// ShareX writes `null` for the strings the token endpoint did not return.
-    #[serde(deserialize_with = "null_string")]
-    pub token_type: String,
-    #[serde(deserialize_with = "null_string")]
-    pub scope: String,
+    /// ShareX writes `null` for the strings the token endpoint did not return, so `None` is a JSON `null` and
+    /// round-trips as one (SC-01). A missing key reads as `Some("")`, as it always has.
+    #[serde(deserialize_with = "null_option_string")]
+    pub token_type: Option<String>,
+    /// See `token_type`.
+    #[serde(deserialize_with = "null_option_string")]
+    pub scope: Option<String>,
     #[serde(rename = "ExpireDate", default, skip_serializing_if = "Option::is_none")]
     pub expire_date: Option<String>,
+}
+
+impl Default for OAuth2Token {
+    fn default() -> Self {
+        Self {
+            access_token: String::new(),
+            refresh_token: String::new(),
+            expires_in: 0,
+            token_type: Some(String::new()),
+            scope: Some(String::new()),
+            expire_date: None,
+        }
+    }
 }
 
 impl OAuth2Token {

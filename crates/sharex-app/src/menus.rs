@@ -1,9 +1,11 @@
 //! The main window navigation and the tray menu (`MainMenuBuilder`).
 
+use crate::destination_menu_model::{
+    destinations_menu_model, DestinationMenuItem, DestinationSection, DestinationSectionKind,
+};
 use crate::jobs::{self, CaptureKind};
 use crate::state::AppState;
 use gpui::App;
-use sharex_core::destinations::{self, DestinationList};
 use sharex_core::settings::TaskSettings;
 use sharex_core::{AfterCaptureTasks, AfterUploadTasks, HotkeyType};
 use sharex_icons::app as i;
@@ -469,85 +471,170 @@ fn after_upload_menu(cx: &App) -> Vec<FlyoutEntry> {
         .collect()
 }
 
-type Setter = fn(&mut TaskSettings, &str);
+/// Where a Destinations menu reads its task settings from and writes picks back to: the default task
+/// settings for the tray and main menu, or one target's settings on the Task page (`BuildDestinationsMenu(settings)`).
+#[derive(Clone)]
+pub struct DestinationBinding {
+    read: Rc<dyn Fn(&App) -> TaskSettings>,
+    write: Rc<dyn Fn(&mut App, Box<dyn FnOnce(&mut TaskSettings)>)>,
+}
 
-fn enum_destinations(list: &'static DestinationList, selected: String, set: Setter) -> Vec<FlyoutEntry> {
-    list.names()
-        .map(|name| {
-            FlyoutEntry::item(list.describe(name), "", move |cx| set(&mut AppState::get_mut(cx).config.default_task_settings, name))
-                .toggle(Toggle::Radio(selected == name))
-                .bold_when_checked()
-        })
-        .collect()
+impl DestinationBinding {
+    pub fn new(
+        read: impl Fn(&App) -> TaskSettings + 'static,
+        write: impl Fn(&mut App, Box<dyn FnOnce(&mut TaskSettings)>) + 'static,
+    ) -> Self {
+        Self { read: Rc::new(read), write: Rc::new(write) }
+    }
+
+    /// The default task settings (tray and main menu).
+    fn defaults() -> Self {
+        Self::for_target(DestinationTarget::Defaults)
+    }
+
+    /// Reads and writes exactly one target's task settings: the defaults, or one hotkey's.
+    pub fn for_target(target: DestinationTarget) -> Self {
+        Self::new(
+            move |cx| {
+                let state = AppState::get(cx);
+                match target {
+                    DestinationTarget::Defaults => state.config.default_task_settings.clone(),
+                    DestinationTarget::Hotkey(i) => state.hotkeys.hotkeys.get(i).map(|h| h.task_settings.clone()).unwrap_or_default(),
+                }
+            },
+            move |cx, f| {
+                let state = AppState::get_mut(cx);
+                with_target_settings(target, &mut state.config.default_task_settings, &mut state.hotkeys.hotkeys, f);
+            },
+        )
+    }
+}
+
+/// Which task settings a Destinations menu edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DestinationTarget {
+    Defaults,
+    Hotkey(usize),
+}
+
+/// Runs `f` on the target's settings only: `defaults` for `Defaults`, one hotkey's for `Hotkey(i)` (nothing
+/// if the index is gone). Pure, so the write routing is tested without an `App`.
+fn with_target_settings(
+    target: DestinationTarget,
+    defaults: &mut TaskSettings,
+    hotkeys: &mut [sharex_core::settings::HotkeySettings],
+    f: impl FnOnce(&mut TaskSettings),
+) {
+    match target {
+        DestinationTarget::Defaults => f(defaults),
+        DestinationTarget::Hotkey(i) => {
+            if let Some(h) = hotkeys.get_mut(i) {
+                f(&mut h.task_settings)
+            }
+        }
+    }
 }
 
 /// `BuildDestinationsMenu`: the uploaders of each data type; the selected one is in the accent color.
+/// The pure model in `destination_menu_model` is built from the default task settings and mapped onto
+/// flyout entries here.
 fn destinations_menu(cx: &App) -> Vec<FlyoutEntry> {
-    let t = &AppState::get(cx).config.default_task_settings;
-    let image_name = if t.image_destination == "FileUploader" {
-        destinations::FILE_DESTINATIONS.describe(&t.image_file_destination)
-    } else {
-        destinations::IMAGE_DESTINATIONS.describe(&t.image_destination)
-    };
-    let text_name = if t.text_destination == "FileUploader" {
-        destinations::FILE_DESTINATIONS.describe(&t.text_file_destination)
-    } else {
-        destinations::TEXT_DESTINATIONS.describe(&t.text_destination)
-    };
-    let file_name = destinations::FILE_DESTINATIONS.describe(&t.file_destination);
-    let shortener = destinations::URL_SHORTENERS.describe(&t.url_shortener_destination);
-    let sharing = destinations::URL_SHARING_SERVICES.describe(&t.url_sharing_service_destination);
-    let header = |key, accent: &'static str| tr(key).replace("{0}", accent);
-    vec![
-        FlyoutEntry::parent(header(m::TaskSettingsForm_UpdateUploaderMenuNames_Image_uploader___0_, image_name), i::IMAGE, |cx| {
-            typed_destinations(cx, &destinations::IMAGE_DESTINATIONS, |t| (t.image_destination.clone(), t.image_file_destination.clone()), |t, v| t.image_destination = v.into(), |t, v| {
-                t.image_destination = "FileUploader".into();
-                t.image_file_destination = v.into();
-            })
-        })
-        .accent_text(image_name),
-        FlyoutEntry::parent(header(m::TaskSettingsForm_UpdateUploaderMenuNames_Text_uploader___0_, text_name), i::FILE_TEXT, |cx| {
-            typed_destinations(cx, &destinations::TEXT_DESTINATIONS, |t| (t.text_destination.clone(), t.text_file_destination.clone()), |t, v| t.text_destination = v.into(), |t, v| {
-                t.text_destination = "FileUploader".into();
-                t.text_file_destination = v.into();
-            })
-        })
-        .accent_text(text_name),
-        FlyoutEntry::parent(header(m::TaskSettingsForm_UpdateUploaderMenuNames_File_uploader___0_, file_name), i::FILE_UPLOAD, |cx| {
-            let selected = AppState::get(cx).config.default_task_settings.file_destination.clone();
-            enum_destinations(&destinations::FILE_DESTINATIONS, selected, |t, v| t.file_destination = v.into())
-        })
-        .accent_text(file_name),
-        FlyoutEntry::parent(header(m::TaskSettingsForm_UpdateUploaderMenuNames_URL_shortener___0_, shortener), i::SHORT_LINK, |cx| {
-            let selected = AppState::get(cx).config.default_task_settings.url_shortener_destination.clone();
-            enum_destinations(&destinations::URL_SHORTENERS, selected, |t, v| t.url_shortener_destination = v.into())
-        })
-        .accent_text(shortener),
-        FlyoutEntry::parent(header(m::TaskSettingsForm_UpdateUploaderMenuNames_URL_sharing_service___0_, sharing), i::SHARE, |cx| {
-            let selected = AppState::get(cx).config.default_task_settings.url_sharing_service_destination.clone();
-            enum_destinations(&destinations::URL_SHARING_SERVICES, selected, |t, v| t.url_sharing_service_destination = v.into())
-        })
-        .accent_text(sharing),
-        FlyoutEntry::Separator,
-        FlyoutEntry::item(tr(m::MainMenuBuilder_DestinationSettings), i::DESTINATION_SETTINGS, |cx| crate::destination_settings::open(cx)),
-    ]
+    destination_entries(cx, &DestinationBinding::defaults(), true)
 }
 
-/// Image and text destinations: "File uploader" opens the file destinations.
-fn typed_destinations(cx: &App, list: &'static DestinationList, get: fn(&TaskSettings) -> (String, String), set: Setter, set_file: Setter) -> Vec<FlyoutEntry> {
-    let (selected, selected_file) = get(&AppState::get(cx).config.default_task_settings);
-    list.names()
-        .map(|name| {
-            let mut e = FlyoutEntry::item(list.describe(name), "", move |cx| set(&mut AppState::get_mut(cx).config.default_task_settings, name))
-                .toggle(Toggle::Radio(selected == name))
-                .bold_when_checked();
-            if name == "FileUploader" {
-                let selected_file = selected_file.clone();
-                e = e.with_children(move |_| enum_destinations(&destinations::FILE_DESTINATIONS, selected_file.clone(), set_file));
-            }
-            e
-        })
-        .collect()
+/// The Destinations menu bound to `binding`'s task settings. `with_settings_item` appends the separator and
+/// "Destination settings..." (the tray's menu has it; the Task page's `Destinations...` menu does not).
+pub fn destination_entries(cx: &App, binding: &DestinationBinding, with_settings_item: bool) -> Vec<FlyoutEntry> {
+    let model = destinations_menu_model(&(binding.read)(cx));
+    let mut items: Vec<FlyoutEntry> = model.sections.iter().map(|s| section_entry(binding, s)).collect();
+    if with_settings_item {
+        items.push(FlyoutEntry::Separator);
+        items.push(FlyoutEntry::item(model.settings_item, i::DESTINATION_SETTINGS, |cx| crate::destination_settings::open(cx)));
+    }
+    items
+}
+
+/// One category submenu. The header and accent text are fixed when the Destinations menu is built; the
+/// submenu's items are re-read from the state when it opens, and the nested "File uploader" children from
+/// that same moment, matching the menu's behaviour before the model existed.
+fn section_entry(binding: &DestinationBinding, section: &DestinationSection) -> FlyoutEntry {
+    let kind = section.kind;
+    let binding = binding.clone();
+    FlyoutEntry::parent(section.header.clone(), section_icon(kind), move |cx| {
+        let model = destinations_menu_model(&(binding.read)(cx));
+        let Some(current) = model.sections.iter().find(|s| s.kind == kind) else { return Vec::new() };
+        current.items.iter().map(|item| item_entry(&binding, kind, item)).collect()
+    })
+    .accent_text(section.accent.clone())
+}
+
+/// One destination: a radio item that writes its value back to the bound task settings. "File uploader"
+/// carries the nested file destinations.
+fn item_entry(binding: &DestinationBinding, kind: DestinationSectionKind, item: &DestinationMenuItem) -> FlyoutEntry {
+    let value = item.value.clone();
+    let write = binding.write.clone();
+    let mut entry = FlyoutEntry::item(item.label.clone(), "", move |cx| {
+        let value = value.clone();
+        write(cx, Box::new(move |task| set_destination(kind, task, &value)))
+    })
+    .toggle(Toggle::Radio(item.selected))
+    .bold_when_checked();
+    if !item.children.is_empty() {
+        let children = item.children.clone();
+        let binding = binding.clone();
+        entry = entry.with_children(move |_| children.iter().map(|child| file_item_entry(&binding, kind, child)).collect());
+    }
+    entry
+}
+
+/// One nested file destination under "File uploader": picking one also routes the category through it.
+fn file_item_entry(binding: &DestinationBinding, kind: DestinationSectionKind, child: &DestinationMenuItem) -> FlyoutEntry {
+    let value = child.value.clone();
+    let write = binding.write.clone();
+    FlyoutEntry::item(child.label.clone(), "", move |cx| {
+        let value = value.clone();
+        write(cx, Box::new(move |task| set_file_destination(kind, task, &value)))
+    })
+    .toggle(Toggle::Radio(child.selected))
+    .bold_when_checked()
+}
+
+/// `BuildDestinationsMenu`'s submenu icons.
+fn section_icon(kind: DestinationSectionKind) -> &'static str {
+    match kind {
+        DestinationSectionKind::Image => i::IMAGE,
+        DestinationSectionKind::Text => i::FILE_TEXT,
+        DestinationSectionKind::File => i::FILE_UPLOAD,
+        DestinationSectionKind::UrlShortener => i::SHORT_LINK,
+        DestinationSectionKind::UrlSharing => i::SHARE,
+    }
+}
+
+/// Writes a picked destination back to the task settings (`UpdateUploaderMenuNames`' setters).
+fn set_destination(kind: DestinationSectionKind, task: &mut TaskSettings, value: &str) {
+    match kind {
+        DestinationSectionKind::Image => task.image_destination = value.into(),
+        DestinationSectionKind::Text => task.text_destination = value.into(),
+        DestinationSectionKind::File => task.file_destination = value.into(),
+        DestinationSectionKind::UrlShortener => task.url_shortener_destination = value.into(),
+        DestinationSectionKind::UrlSharing => task.url_sharing_service_destination = value.into(),
+    }
+}
+
+/// A nested file destination also selects "File uploader" as its category's destination.
+fn set_file_destination(kind: DestinationSectionKind, task: &mut TaskSettings, value: &str) {
+    match kind {
+        DestinationSectionKind::Image => {
+            task.image_destination = "FileUploader".into();
+            task.image_file_destination = value.into();
+        }
+        DestinationSectionKind::Text => {
+            task.text_destination = "FileUploader".into();
+            task.text_file_destination = value.into();
+        }
+        // Only the image and text categories have a "File uploader" entry with nested children.
+        _ => {}
+    }
 }
 
 fn debug_menu(cx: &App) -> Vec<FlyoutEntry> {
@@ -608,4 +695,47 @@ pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ShowShareX), i::WINDOW, job(HotkeyType::OpenMainWindow)));
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_Exit), i::EXIT, job(HotkeyType::ExitShareX)));
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_write_to_the_task_settings_they_are_given() {
+        let mut hotkey = TaskSettings::default();
+        set_destination(DestinationSectionKind::Image, &mut hotkey, "Flickr");
+        set_file_destination(DestinationSectionKind::Text, &mut hotkey, "FTP");
+        assert_eq!(hotkey.image_destination, "Flickr");
+        assert_eq!((hotkey.text_destination.as_str(), hotkey.text_file_destination.as_str()), ("FileUploader", "FTP"));
+    }
+
+    #[test]
+    fn a_binding_writes_only_to_its_own_target() {
+        use sharex_core::settings::HotkeySettings;
+        let hk = || HotkeySettings { task_settings: TaskSettings::default(), ..Default::default() };
+        let mut defaults = TaskSettings::default();
+        let mut hotkeys = vec![hk(), hk(), hk()];
+        let untouched = TaskSettings::default();
+
+        with_target_settings(DestinationTarget::Hotkey(1), &mut defaults, &mut hotkeys, |t| {
+            set_destination(DestinationSectionKind::Image, t, "Flickr")
+        });
+        assert_eq!(hotkeys[1].task_settings.image_destination, "Flickr");
+        assert_eq!(hotkeys[0].task_settings.image_destination, untouched.image_destination);
+        assert_eq!(hotkeys[2].task_settings.image_destination, untouched.image_destination);
+        assert_eq!(defaults.image_destination, untouched.image_destination);
+
+        with_target_settings(DestinationTarget::Defaults, &mut defaults, &mut hotkeys, |t| {
+            set_destination(DestinationSectionKind::Text, t, "Gist")
+        });
+        assert_eq!(defaults.text_destination, "Gist");
+        assert!(hotkeys.iter().all(|h| h.task_settings.text_destination == untouched.text_destination));
+
+        // A hotkey that no longer exists is ignored, not redirected to the defaults.
+        with_target_settings(DestinationTarget::Hotkey(9), &mut defaults, &mut hotkeys, |t| {
+            set_destination(DestinationSectionKind::File, t, "FTP")
+        });
+        assert_eq!(defaults.file_destination, untouched.file_destination);
+    }
 }
