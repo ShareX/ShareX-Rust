@@ -133,6 +133,25 @@ impl Renderer {
 
     /// Draws the effect of annotation `id` from a whole-image copy while it is dragged, as ShareX does: the copy is made
     /// once per effect setting, so moving and resizing only fill the shape from it. `None` draws effects exactly.
+    /// The emoji drawn as a `size` square. While it is being resized (`interactive`) a cached drawing of a near size
+    /// is scaled instead, and a new one is drawn with room to grow, so a drag draws the emoji a few times instead of
+    /// on every frame (`RenderInteractiveStickerBitmap`). The exact size is drawn once the drag ends.
+    fn emoji_pixmap(&mut self, unicode: &str, size: u32, scale: f32, interactive: bool) -> Option<Arc<Pixmap>> {
+        if let Some(p) = self.emoji.get(&(unicode.to_string(), size)) {
+            return Some(p.clone());
+        }
+        if interactive && let Some(p) = nearest_emoji(&self.emoji, unicode, size) {
+            return Some(p);
+        }
+        if self.emoji.len() >= 256 {
+            self.emoji.clear();
+        }
+        let drawn = if interactive { interactive_emoji_size(size) } else { size };
+        let p = Arc::new(emoji::render(unicode, drawn, emoji::STICKER_PADDING * scale)?);
+        self.emoji.insert((unicode.to_string(), drawn), p.clone());
+        Some(p)
+    }
+
     pub fn set_interacting(&mut self, id: Option<Uuid>) {
         self.interacting = id;
     }
@@ -447,19 +466,14 @@ impl Renderer {
                     .clone();
                 draw_stretched(target, &pixmap, rect, transform);
             }
-            // Drawn at the size it is shown, then stretched over the rectangle like an image.
+            // Drawn at the size it is shown into a square centered in the rectangle, so it is never stretched.
             Kind::Emoji { unicode, .. } => {
-                let size = (rect.width().max(rect.height()) * view.scale).ceil().max(1.0) as u32;
-                let key = (unicode.clone(), size);
-                if !self.emoji.contains_key(&key) {
-                    if self.emoji.len() >= 256 {
-                        self.emoji.clear();
-                    }
-                    let Some(p) = emoji::render(unicode, size, emoji::STICKER_PADDING * view.scale) else { return };
-                    self.emoji.insert(key.clone(), Arc::new(p));
-                }
-                let pixmap = self.emoji[&key].clone();
-                draw_stretched(target, &pixmap, rect, transform);
+                let side = rect.width().min(rect.height());
+                let c = rect.center();
+                let square = Rect::new(c.x - side / 2.0, c.y - side / 2.0, c.x + side / 2.0, c.y + side / 2.0);
+                let size = (side * view.scale).ceil().max(1.0) as u32;
+                let Some(pixmap) = self.emoji_pixmap(unicode, size, view.scale, self.interacting == Some(a.id)) else { return };
+                draw_stretched(target, &pixmap, square, transform);
             }
             Kind::Spotlight { .. } => {}
             _ => {
@@ -500,6 +514,26 @@ impl Renderer {
     }
 }
 
+
+/// How much larger an emoji is drawn while it is resized, so growing it reuses the drawing for a while.
+const EMOJI_GROW_ROOM: f32 = 1.25;
+/// The most a cached emoji is enlarged (soft) or shrunk (fine) while it is resized, before it is drawn again.
+const EMOJI_MAX_UPSCALE: f32 = 1.15;
+const EMOJI_MAX_DOWNSCALE: f32 = 2.0;
+
+fn interactive_emoji_size(size: u32) -> u32 {
+    (size as f32 * EMOJI_GROW_ROOM).ceil() as u32
+}
+
+/// The cached drawing of `unicode` closest to `size` that scales to it without looking soft: the smallest one at least
+/// as large, else the largest one a little smaller.
+fn nearest_emoji(cache: &HashMap<(String, u32), Arc<Pixmap>>, unicode: &str, size: u32) -> Option<Arc<Pixmap>> {
+    let size = size as f32;
+    let fits = |s: u32| (size / EMOJI_MAX_UPSCALE..=size * EMOJI_MAX_DOWNSCALE).contains(&(s as f32));
+    let sizes = cache.keys().filter(|(u, s)| u == unicode && fits(*s)).map(|(_, s)| *s);
+    let best = sizes.min_by_key(|&s| if s as f32 >= size { (0, s) } else { (1, u32::MAX - s) })?;
+    cache.get(&(unicode.to_string(), best)).cloned()
+}
 
 /// Draws `pixmap` stretched over `rect` (`Image` with `Stretch.Fill`).
 fn draw_stretched(target: &mut Pixmap, pixmap: &Pixmap, rect: Rect, transform: Transform) {
@@ -863,5 +897,42 @@ mod spotlight_tests {
         assert_eq!(alpha(20, 30), 0);
         assert_eq!(alpha(40, 30), 0);
         assert_eq!(alpha(60, 30), 0);
+    }
+}
+
+#[cfg(test)]
+mod emoji_cache_tests {
+    use super::*;
+
+    fn cache(sizes: &[u32]) -> HashMap<(String, u32), Arc<Pixmap>> {
+        sizes.iter().map(|&s| (("1f600".to_string(), s), Arc::new(Pixmap::new(s, s).unwrap()))).collect()
+    }
+
+    #[test]
+    fn resizing_reuses_a_near_drawing() {
+        let c = cache(&[100, 160, 400]);
+        // The smallest one at least as large wins.
+        assert_eq!(nearest_emoji(&c, "1f600", 150).unwrap().width(), 160);
+        assert_eq!(nearest_emoji(&c, "1f600", 90).unwrap().width(), 100);
+        // A little smaller is enlarged when nothing larger fits.
+        assert_eq!(nearest_emoji(&c, "1f600", 450).unwrap().width(), 400);
+        // Too far either way, or another emoji: drawn again.
+        assert!(nearest_emoji(&c, "1f600", 40).is_none());
+        assert!(nearest_emoji(&c, "1f600", 600).is_none());
+        assert!(nearest_emoji(&c, "1f44d", 160).is_none());
+    }
+
+    /// A drag that grows an emoji from 100 to 300 pixels draws it a few times, not once per size.
+    #[test]
+    fn a_resize_drag_draws_the_emoji_a_few_times() {
+        let mut r = Renderer::default();
+        for size in 100..=300 {
+            r.emoji_pixmap("1f600", size, 1.0, true);
+        }
+        let drawn = r.emoji.len();
+        assert!((1..=6).contains(&drawn), "{drawn}");
+        // The exact size once the drag ends.
+        let p = r.emoji_pixmap("1f600", 300, 1.0, false);
+        assert!(p.is_none() || p.unwrap().width() == 300);
     }
 }
