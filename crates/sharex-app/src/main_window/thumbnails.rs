@@ -461,13 +461,19 @@ fn can_be_animated(path: &Path) -> bool {
 
 type FrameIter = Box<dyn Iterator<Item = image::ImageResult<image::Frame>>>;
 
+/// The frames of an animated GIF or WebP, by the file's content: the extension only says it may be animated.
 fn open_frames(path: &Path) -> anyhow::Result<FrameIter> {
     use image::AnimationDecoder;
-    let reader = std::io::BufReader::new(std::fs::File::open(path)?);
-    let gif = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif"));
-    Ok(if gif {
+    use std::io::{Read, Seek};
+    let mut reader = std::io::BufReader::new(std::fs::File::open(path)?);
+    let mut head = [0u8; 16];
+    let n = reader.read(&mut head)?;
+    reader.rewind()?;
+    let format = image::guess_format(&head[..n])?;
+    Ok(if format == image::ImageFormat::Gif {
         Box::new(image::codecs::gif::GifDecoder::new(reader)?.into_frames())
     } else {
+        anyhow::ensure!(format == image::ImageFormat::WebP, "not a GIF or WebP");
         let decoder = image::codecs::webp::WebPDecoder::new(reader)?;
         if !decoder.has_animation() {
             anyhow::bail!("not animated");
@@ -487,17 +493,14 @@ fn frame_duration(frame: &image::Frame) -> u32 {
     }
 }
 
-/// Decodes the frames of an animated image one at a time, scaled to fit `max_size`, and sends each when it is due,
-/// looping, until the receiver is dropped. A file with a single frame sends nothing (`AnimatedImagePreview.PlayAsync`).
-fn play_animation(path: PathBuf, max_size: u32, tx: async_channel::Sender<Arc<RenderImage>>) {
+/// Decodes the frames of an animated image one at a time, scaled to fit `max_size`, and sends each with how long it
+/// shows, looping, until the receiver is dropped. The channel holds one frame, so this stays a frame ahead and ends as
+/// soon as the hover does. A file with a single frame sends nothing (`AnimatedImagePreview.PlayAsync`).
+fn play_animation(path: PathBuf, max_size: u32, tx: async_channel::Sender<(Arc<RenderImage>, u32)>) {
     let send = |image: image::RgbaImage, ms: u32| {
         let (w, h) = preview_size(image.width(), image.height(), max_size, max_size);
         let image = if (w, h) == image.dimensions() { image } else { image::imageops::resize(&image, w, h, image::imageops::FilterType::Triangle) };
-        if tx.send_blocking(to_render_image(image)).is_err() {
-            return false;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(ms as u64));
-        true
+        tx.send_blocking((to_render_image(image), ms)).is_ok()
     };
     loop {
         let Ok(frames) = open_frames(&path) else { return };
@@ -623,7 +626,7 @@ impl MainWindow {
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || play_animation(path, max_size, tx));
         let task = cx.spawn(async move |this, cx| {
-            while let Ok(frame) = rx.recv().await {
+            while let Ok((frame, ms)) = rx.recv().await {
                 let alive = this.update(cx, |this, cx| match this.thumbnails.hover.as_mut() {
                     Some(hover) if hover.id == id => {
                         if let Some(old) = hover.frame.replace(frame) {
@@ -636,6 +639,8 @@ impl MainWindow {
                 if alive.is_err() {
                     break;
                 }
+                // The frame shows for its delay; dropping this task (the hover ended) ends the wait and the decoder.
+                cx.background_executor().timer(std::time::Duration::from_millis(ms as u64)).await;
             }
         });
         // The card was just painted: the pointer is on it.
