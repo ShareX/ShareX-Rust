@@ -420,8 +420,8 @@ pub struct StartScreen {
     footer_height: Rc<Cell<f32>>,
     /// The space above and under the language box in the last frame, to open its list where it fits.
     language_space: Rc<Cell<(f32, f32)>>,
-    /// The same for the accent color button.
-    accent_space: Rc<Cell<(f32, f32)>>,
+    /// The same for the accent color button, and the window's height.
+    accent_space: Rc<Cell<(f32, f32, f32)>>,
 }
 
 impl StartScreen {
@@ -441,7 +441,7 @@ impl StartScreen {
             content_height: Rc::default(),
             footer_height: Rc::default(),
             language_space: Rc::new(Cell::new((0.0, f32::MAX))),
-            accent_space: Rc::new(Cell::new((0.0, f32::MAX))),
+            accent_space: Rc::new(Cell::new((0.0, f32::MAX, f32::MAX))),
         }
     }
 
@@ -688,7 +688,10 @@ impl StartScreen {
         }
         let space = self.accent_space.clone();
         picker = picker.child(
-            gpui::canvas(move |bounds, window, _| space.set((f32::from(bounds.top()), f32::from(window.viewport_size().height - bounds.bottom()))), |_, _, _, _| {})
+            gpui::canvas(move |bounds, window, _| {
+                let height = f32::from(window.viewport_size().height);
+                space.set((f32::from(bounds.top()), height - f32::from(bounds.bottom()), height))
+            }, |_, _, _, _| {})
                 .absolute()
                 .inset_0(),
         );
@@ -696,12 +699,19 @@ impl StartScreen {
             // `Popup Placement="Bottom" VerticalOffset="4"`: `Background.Panel`, radius 8, padding 4. A `Popup` can leave
             // the window; here it opens above the button when there is more room there (a window capped to a short
             // screen).
-            let (above, below) = self.accent_space.get();
-            let anchor = div().absolute().left_0();
+            let (above, below, height) = self.accent_space.get();
             let down = below >= ACCENT_POPUP_HEIGHT || below >= above;
-            let anchor = if down { anchor.top(px(44.0)) } else { anchor.bottom(px(44.0)) };
-            // Where neither side has room, it scrolls within the room it has.
-            let room = (if down { below } else { above } - 8.0).max(120.0);
+            let beside = accent_popup_beside(above, below, height);
+            let anchor = div().absolute();
+            let anchor = if let Some(top) = beside {
+                anchor.left(px(68.0)).top(px(top))
+            } else if down {
+                anchor.left_0().top(px(44.0))
+            } else {
+                anchor.left_0().bottom(px(44.0))
+            };
+            // Where no side has room, it scrolls within the room it has.
+            let room = if beside.is_some() { ACCENT_POPUP_HEIGHT } else { (if down { below } else { above } - 8.0).max(120.0) };
             picker = picker.child(
                 gpui::deferred(
                     anchor.child(
@@ -1165,6 +1175,19 @@ impl Render for StartScreen {
     }
 }
 
+/// The start screen is shorter than the C# one, so neither side of the accent button may have room for the whole
+/// picker (`above` and `below` the button, in a window `height` tall): then it opens to the right of the button,
+/// centred on it and moved up or down to stay 4px inside the window. Returns its top relative to the button's, or none
+/// to open above or below (a window shorter than the picker scrolls it there).
+fn accent_popup_beside(above: f32, below: f32, height: f32) -> Option<f32> {
+    if above >= ACCENT_POPUP_HEIGHT || below >= ACCENT_POPUP_HEIGHT || height < ACCENT_POPUP_HEIGHT + 8.0 {
+        return None;
+    }
+    let button = height - above - below;
+    let top = (above + (button - ACCENT_POPUP_HEIGHT) / 2.0).clamp(4.0, height - 4.0 - ACCENT_POPUP_HEIGHT);
+    Some(top - above)
+}
+
 /// A `CheckBox` whose content is a `TextBlock` (SemiBold, `Text.Secondary`, wrapping): the 20px box of
 /// `form::check_box` and an 8px gap.
 fn check_box(label: &'static str, checked: bool, lh: f32, p: &Palette) -> gpui::Stateful<gpui::Div> {
@@ -1312,6 +1335,18 @@ mod tests {
         assert_eq!(remove_trailing_colon("Accent color: "), "Accent color");
         assert_eq!(remove_trailing_colon("テーマ："), "テーマ");
         assert_eq!(remove_trailing_colon("Spacing"), "Spacing");
+    }
+
+    #[test]
+    fn the_accent_picker_opens_beside_its_button_when_neither_side_fits() {
+        // The start screen at 100%: the button is 252..292 in a 658px window.
+        let top = accent_popup_beside(252.0, 366.0, 658.0).expect("beside");
+        assert!(252.0 + top >= 4.0 && 252.0 + top + ACCENT_POPUP_HEIGHT <= 654.0, "{top}");
+        // Room below or above: it opens there, as before.
+        assert_eq!(accent_popup_beside(252.0, 420.0, 712.0), None);
+        assert_eq!(accent_popup_beside(400.0, 100.0, 540.0), None);
+        // A window shorter than the picker: it scrolls above or below.
+        assert_eq!(accent_popup_beside(150.0, 200.0, 390.0), None);
     }
 
     #[test]
