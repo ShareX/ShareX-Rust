@@ -293,6 +293,8 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     hash_checker.action = Rc::new(job(HotkeyType::HashCheck));
     let mut pin_to_screen = t!(MainMenuBuilder_PinToScreenDialog, i::PIN);
     pin_to_screen.action = Rc::new(job(HotkeyType::PinToScreen));
+    let mut index_folder = t!(MainMenuBuilder_IndexFolder, i::FOLDER_TREE);
+    index_folder.action = Rc::new(crate::directory_indexer_window::show);
     let mut network_monitor = t!(MainMenuBuilder_NetworkMonitor, i::ACTIVITY);
     network_monitor.action = Rc::new(job(HotkeyType::NetworkMonitor));
     vec![
@@ -343,7 +345,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
             vec![
                 t!(MainMenuBuilder_AnalyzeImage, i::ROBOT),
                 hash_checker,
-                t!(MainMenuBuilder_IndexFolder, i::FOLDER_TREE),
+                index_folder,
                 t!(MainMenuBuilder_Metadata, i::TAG),
                 t!(MainMenuBuilder_OCR, i::TEXT_RECOGNITION),
                 t!(MainMenuBuilder_QRCode, i::QR_CODE),

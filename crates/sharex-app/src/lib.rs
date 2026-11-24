@@ -6,6 +6,7 @@ pub mod app_settings;
 pub mod custom_uploader_settings;
 pub mod debug_log_window;
 pub mod destination_settings;
+pub mod directory_indexer_window;
 pub mod drag_drop_upload;
 pub mod hash_checker_window;
 pub mod history;
