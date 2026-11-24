@@ -156,6 +156,10 @@ pub fn config_oauth_secrets(uploader: &str, config: &UploadersConfig) -> BTreeMa
     out
 }
 
+/// What a sealed instance's settings show in place of a stored credential, so the settings can be edited and saved:
+/// leave it to keep the credential, type a value to replace it, empty it to clear it. It is never sent as a credential.
+pub const SEALED_MARKER: &str = "<stored securely>";
+
 /// Names (case-insensitive, contains) of a custom uploader's headers, arguments and parameters that carry a credential.
 const SENSITIVE_NAME_PARTS: &[&str] = &["authorization", "api-key", "api_key", "apikey", "token", "secret", "password", "passwd", "signature"];
 
@@ -178,15 +182,6 @@ pub fn extract_instance_secrets(settings: &mut Value) -> BTreeMap<String, String
     out
 }
 
-/// Like [`extract_instance_secrets`], but leaves each credential's key with an empty value. A sealed instance
-/// overwrites the legacy account with blanks and then gets its own values from the store, so a credential it does not
-/// have can never be filled in from another account.
-pub fn extract_instance_secrets_blanking(settings: &mut Value) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    walk(settings, "", false, true, &mut out);
-    out
-}
-
 fn walk(value: &mut Value, prefix: &str, custom_map: bool, blank: bool, out: &mut BTreeMap<String, String>) {
     let Value::Object(map) = value else { return };
     let keys: Vec<String> = map.keys().cloned().collect();
@@ -198,7 +193,7 @@ fn walk(value: &mut Value, prefix: &str, custom_map: bool, blank: bool, out: &mu
         if secret {
             if let Value::String(text) = v {
                 let text = std::mem::take(text);
-                if !text.is_empty() {
+                if !text.is_empty() && text != SEALED_MARKER {
                     out.insert(path, text);
                 }
                 if blank {
@@ -276,7 +271,11 @@ pub fn load_instance_secrets(store: &dyn SecretStore, secret_ref: Option<&str>) 
         .collect())
 }
 
-/// Moves the credentials of `settings` into the store (merged with any already stored) and returns the key.
+/// Moves the credentials of `settings` into the store and returns its key (`None` when nothing is stored any more).
+///
+/// The settings are the truth for what the user sees: a credential left as [`SEALED_MARKER`] is kept, one typed in
+/// replaces the stored value, one emptied is cleared, and one whose key was deleted is dropped from the store. OAuth
+/// credentials (`extra`, and stored paths under an OAuth account) are not in the settings and are kept as they are.
 pub fn store_settings_secrets(
     store: &dyn SecretStore,
     uploader: &str,
@@ -286,12 +285,67 @@ pub fn store_settings_secrets(
     extra: Option<&BTreeMap<String, String>>,
 ) -> Result<Option<String>, SecretError> {
     let mut all = load_instance_secrets(store, existing_ref)?;
-    // Blank setting names are kept: a new value replaces the stored one only when it is not empty.
-    all.extend(extract_instance_secrets_blanking(settings));
+    let mut seen = std::collections::BTreeSet::new();
+    seal_walk(settings, "", false, &mut all, &mut seen);
+    all.retain(|path, _| seen.contains(path) || is_oauth_path(path));
     if let Some(extra) = extra {
         all.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
     }
+    all.retain(|_, v| !v.is_empty());
+    if all.is_empty() {
+        if let Some(key) = existing_ref {
+            store.delete(key)?;
+        }
+        return Ok(None);
+    }
     save_instance_secrets(store, uploader, instance_id, &all)
+}
+
+fn seal_walk(
+    value: &mut Value,
+    prefix: &str,
+    custom_map: bool,
+    all: &mut BTreeMap<String, String>,
+    seen: &mut std::collections::BTreeSet<String>,
+) {
+    let Value::Object(map) = value else { return };
+    let keys: Vec<String> = map.keys().cloned().collect();
+    for k in keys {
+        let path = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+        let secret = !k.contains('.') && (SECRET_KEYS.contains(&k.as_str()) || (custom_map && is_sensitive_name(&k)));
+        let Some(v) = map.get_mut(&k) else { continue };
+        if secret {
+            let text = match v {
+                Value::String(t) => std::mem::take(t),
+                Value::Null => String::new(),
+                _ => continue,
+            };
+            seen.insert(path.clone());
+            let shown = if text == SEALED_MARKER {
+                // Kept: it shows the marker only while a value is stored.
+                if all.contains_key(&path) { SEALED_MARKER } else { "" }
+            } else if text.is_empty() {
+                all.remove(&path);
+                ""
+            } else {
+                all.insert(path, text);
+                SEALED_MARKER
+            };
+            *v = Value::String(shown.to_string());
+        } else if v.is_object() {
+            seal_walk(v, &path, is_custom_map(&k), all, seen);
+        }
+    }
+}
+
+/// Clears every [`SEALED_MARKER`] left in `value`, so a marker whose credential is missing is never sent.
+fn scrub_markers(value: &mut Value) {
+    match value {
+        Value::String(s) if s == SEALED_MARKER => s.clear(),
+        Value::Object(map) => map.values_mut().for_each(scrub_markers),
+        Value::Array(items) => items.iter_mut().for_each(scrub_markers),
+        _ => {}
+    }
 }
 
 fn apply_oauth_slot(cfg: &mut UploadersConfig, base: &UploadersConfig, key: &str, obj: &Value, secrets: &BTreeMap<String, String>, sealed: bool) {
@@ -378,6 +432,7 @@ pub fn try_apply_instance_to_config_with_secrets(
             set_path(&mut inst.settings, &path, value);
         }
     }
+    scrub_markers(&mut inst.settings);
     let (mut cfg, idx) = crate::instances::apply_instance_settings(base, &inst);
     // The settings merge round-trips the config through JSON, which drops OAuth secrets: restore every account
     // from `base`, then let the instance's own accounts replace the ones it carries.
@@ -435,8 +490,7 @@ pub fn seal_instance(
     extra: Option<&BTreeMap<String, String>>,
 ) -> Result<(), SecretError> {
     let existing = instance.secret_ref.clone();
-    let key = store_settings_secrets(store, &instance.uploader, &instance.id, existing.as_deref(), &mut instance.settings, extra)?;
-    instance.secret_ref = key.or(existing);
+    instance.secret_ref = store_settings_secrets(store, &instance.uploader, &instance.id, existing.as_deref(), &mut instance.settings, extra)?;
     Ok(())
 }
 

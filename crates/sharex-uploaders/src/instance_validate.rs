@@ -37,7 +37,8 @@ pub fn validate_uploader_config(uploader: &str, config: &UploadersConfig) -> Res
             let s = &c.amazon_s3_settings;
             !opt_blank(&s.access_key_id) && !opt_blank(&s.secret_access_key) && !opt_blank(&s.bucket) && (!opt_blank(&s.endpoint) || !opt_blank(&s.region))
         }
-        "Lambda" => !blank(&c.lambda_settings.user_api_key) && !blank(&c.lambda_settings.upload_url),
+        // Legacy `Lambda.CheckConfig` only needs the API key; an empty URL uses the default host.
+        "Lambda" => !c.lambda_settings.user_api_key.is_empty(),
         "AzureStorage" => !blank(&c.azure_storage_account_name) && !blank(&c.azure_storage_account_access_key) && !blank(&c.azure_storage_container),
         "BackblazeB2" => !blank(&c.b2_application_key_id) && !blank(&c.b2_application_key) && !blank(&c.b2_bucket_name),
         "OwnCloud" => !blank(&c.own_cloud_host) && !blank(&c.own_cloud_username) && !blank(&c.own_cloud_password),
@@ -62,7 +63,8 @@ pub fn validate_uploader_config(uploader: &str, config: &UploadersConfig) -> Res
         "Mega" => !blank(&c.mega_session_id) && !blank(&c.mega_master_key),
         "MediaFire" => !blank(&c.media_fire_username) && !blank(&c.media_fire_password),
         "SendSpace" => c.send_space_account_type == AccountType::Anonymous || (!blank(&c.send_space_username) && !blank(&c.send_space_password)),
-        "ImgFish" => !blank(&c.img_fish_settings.api_key),
+        // Legacy `ImgFish.CheckConfig` only checks the file ID length; the API key is optional.
+        "ImgFish" => (8..=32).contains(&c.img_fish_settings.file_id_length),
         "Streamable" => !blank(&c.streamable_username) && !blank(&c.streamable_password),
         "Sul" => !blank(&c.sul_api_key),
         "Lithiio" => !blank(&c.lithiio_settings.user_api_key),

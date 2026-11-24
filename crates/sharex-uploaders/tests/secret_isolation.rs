@@ -358,3 +358,98 @@ fn legacy_default_destinations_still_pass_the_preflight() {
         }
     }
 }
+
+// ---- editing a sealed instance's settings (the JSON editor) ----
+
+use sharex_uploaders::instances::{SEALED_MARKER, seal_instance};
+
+fn sealed_custom_instance(store: &MemorySecretStore) -> (FileTypeRouteTable, String) {
+    let mut table = FileTypeRouteTable::default();
+    let mut item = legacy_config().custom_uploaders_list[0].clone();
+    item.arguments = Some(serde_json::from_value(json!({ "api_key": "ARG-KEY-1" })).unwrap());
+    let inst = table.add_instance("Hosted", "CustomUploader", serde_json::to_value(&item).unwrap(), None).unwrap();
+    let mut sealed = inst.clone();
+    seal_instance(store, &mut sealed, None).unwrap();
+    *table.instances.iter_mut().find(|i| i.id == inst.id).unwrap() = sealed;
+    (table, inst.id)
+}
+
+fn apply_headers(table: &FileTypeRouteTable, id: &str, store: &MemorySecretStore) -> serde_json::Value {
+    let inst = table.instance_by_id(id).unwrap();
+    let (applied, idx) = try_apply_instance_to_config_with_secrets(&UploadersConfig::default(), inst, Some(store)).unwrap();
+    serde_json::to_value(&applied.custom_uploaders_list[idx.unwrap()]).unwrap()
+}
+
+#[test]
+fn a_sealed_instance_shows_a_marker_and_editing_can_keep_replace_clear_or_delete_a_credential() {
+    let store = MemorySecretStore::new();
+    let (mut table, id) = sealed_custom_instance(&store);
+    assert_no_secret_in(&serde_json::to_string(&table).unwrap());
+    let shown = table.instance_by_id(&id).unwrap().settings.clone();
+    assert_eq!(shown["Headers"]["Authorization"], SEALED_MARKER);
+    assert_eq!(shown["Arguments"]["api_key"], SEALED_MARKER);
+    let sent = apply_headers(&table, &id, &store);
+    assert_eq!(sent["Headers"]["Authorization"], "Bearer CUSTOM-BEARER");
+    assert_eq!(sent["Arguments"]["api_key"], "ARG-KEY-1");
+
+    // Saving the settings as shown keeps both credentials.
+    let inst = table.instances.iter_mut().find(|i| i.id == id).unwrap();
+    inst.settings["Name"] = json!("Hosted renamed");
+    seal_instance(&store, inst, None).unwrap();
+    let sent = apply_headers(&table, &id, &store);
+    assert_eq!(sent["Headers"]["Authorization"], "Bearer CUSTOM-BEARER");
+
+    // Typing a new value replaces it; the new value is sealed straight away, not left in the file.
+    let inst = table.instances.iter_mut().find(|i| i.id == id).unwrap();
+    inst.settings["Headers"]["Authorization"] = json!("Bearer NEW-TOKEN");
+    seal_instance(&store, inst, None).unwrap();
+    assert_no_secret_in(&serde_json::to_string(&table).unwrap());
+    assert!(!serde_json::to_string(&table).unwrap().contains("NEW-TOKEN"));
+    assert_eq!(apply_headers(&table, &id, &store)["Headers"]["Authorization"], "Bearer NEW-TOKEN");
+
+    // Emptying one clears it, and deleting a key removes it: neither comes back on the next upload.
+    let inst = table.instances.iter_mut().find(|i| i.id == id).unwrap();
+    inst.settings["Arguments"]["api_key"] = json!("");
+    inst.settings["Headers"].as_object_mut().unwrap().remove("Authorization");
+    seal_instance(&store, inst, None).unwrap();
+    let sent = apply_headers(&table, &id, &store);
+    assert!(sent["Headers"].get("Authorization").is_none_or(|v| v.as_str() == Some("")), "{sent}");
+    assert_eq!(sent["Arguments"]["api_key"].as_str().unwrap_or(""), "");
+    // With nothing left to protect, nothing is kept in the store.
+    assert!(table.instance_by_id(&id).unwrap().secret_ref.is_none());
+    assert_eq!(store.len(), 0);
+}
+
+#[test]
+fn the_sealed_marker_is_never_sent_as_a_credential() {
+    let store = MemorySecretStore::new();
+    let (mut table, id) = sealed_custom_instance(&store);
+    // The credentials were lost from the store, but the settings still show the marker.
+    let key = table.instance_by_id(&id).unwrap().secret_ref.clone().unwrap();
+    store.set(&key, "{}").unwrap();
+    let inst = table.instances.iter_mut().find(|i| i.id == id).unwrap();
+    inst.settings["Headers"]["Authorization"] = json!(SEALED_MARKER);
+    let sent = apply_headers(&table, &id, &store);
+    assert_ne!(sent["Headers"]["Authorization"], SEALED_MARKER);
+}
+
+// ---- the pre-flight is never stricter than ShareX 18 ----
+
+#[test]
+fn the_preflight_accepts_what_sharex_18_accepts_for_imgfish_and_lambda() {
+    let table = FileTypeRouteTable::default();
+    // ImgFish: the API key is optional; only the file ID length (8 to 32) matters.
+    let mut cfg = UploadersConfig::default();
+    cfg.img_fish_settings.api_key = String::new();
+    cfg.img_fish_settings.file_id_length = 8;
+    let target = RouteTarget::resolve("ImgFish", &cfg).unwrap();
+    assert!(validate_target_config(&cfg, &table, None, &target).is_ok());
+    cfg.img_fish_settings.file_id_length = 40;
+    assert!(validate_target_config(&cfg, &table, None, &target).is_err());
+    // Lambda: only the API key; an empty URL uses the default host.
+    let mut cfg = UploadersConfig::default();
+    cfg.lambda_settings.user_api_key = "key".into();
+    cfg.lambda_settings.upload_url = String::new();
+    let target = RouteTarget::resolve("Lambda", &cfg).unwrap();
+    assert!(validate_target_config(&cfg, &table, None, &target).is_ok());
+}

@@ -602,12 +602,16 @@ impl DestinationSettingsWindow {
                 return;
             }
         };
+        let secrets = AppState::get(cx).secrets.clone();
         let res = AppState::get(cx).routes.update(|table| {
             let Some(inst) = table.instances.iter_mut().find(|i| i.id == id) else {
                 return Err("Selected instance no longer exists.".into());
             };
             let name = inst.name.clone();
             inst.settings = parsed;
+            // Credentials typed in the editor go to the secret store; unchanged ones stay as they are.
+            sharex_uploaders::instances::seal_instance(secrets.as_ref(), inst, None)
+                .map_err(|e| format!("The credentials of '{name}' could not be stored securely: {e}"))?;
             Ok::<String, String>(format!("Saved settings for '{name}'."))
         });
         match res {

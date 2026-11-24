@@ -17,7 +17,7 @@ use crate::routes::{FileTypeRouteTable, TEXT_FILE_EXTENSIONS, normalize_extensio
 pub use crate::instance_secrets::{
     apply_instance_to_config_with_secrets, extract_instance_secrets, instance_secret_key, load_instance_secrets,
     oauth_keys_for, save_instance_secrets, snapshot_with_secrets_from_config, store_settings_secrets,
-    try_apply_instance_to_config_with_secrets, has_inline_secrets,
+    try_apply_instance_to_config_with_secrets, has_inline_secrets, seal_instance, SEALED_MARKER,
 };
 pub use crate::instance_validate::{validate_target_config, validate_uploader_config};
 use crate::UploaderService;
@@ -702,8 +702,9 @@ pub fn migrate_from_legacy(
 }
 
 /// [`migrate_from_legacy`], moving every credential into `secrets` (R008 §3.9). The instances never hold a credential
-/// inline. With no store (a preview) they are dropped, so such an instance is unconfigured, never filled in from another
-/// account. `UploadersConfig.json` itself is never modified.
+/// inline. With no store (a preview, which is never saved) they are only dropped from the instance: some uploaders'
+/// settings then merge over the legacy account, so the preview is not an instance to upload with. `UploadersConfig.json`
+/// itself is never modified.
 pub fn migrate_from_legacy_with_secrets(
     app: &ApplicationConfig,
     hotkeys: &HotkeysConfig,

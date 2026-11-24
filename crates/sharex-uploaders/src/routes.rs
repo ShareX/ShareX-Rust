@@ -1142,7 +1142,11 @@ pub fn upload_resolved_with_secrets(
             let Some(inst) = routes.instance_by_id(id) else {
                 return UploadResult::error(format!("Destination instance '{name}' ({id}) was removed."));
             };
-            let (instance_cfg, custom_idx) = instances::apply_instance_to_config_with_secrets(config, inst, secrets);
+            let (instance_cfg, custom_idx) = match crate::instance_secrets::try_apply_instance_to_config_with_secrets(config, inst, secrets) {
+                Ok(applied) => applied,
+                // The pre-flight read the credentials a moment ago; if they cannot be read now, send nothing.
+                Err(e) => return UploadResult::error(format!("{e} Nothing was sent.")),
+            };
             if let Some(idx) = custom_idx {
                 let dest_type = instance_cfg
                     .custom_uploaders_list
