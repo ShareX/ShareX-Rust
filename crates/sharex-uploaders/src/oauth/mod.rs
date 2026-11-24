@@ -251,6 +251,10 @@ impl OAuth2ProofKey {
     }
 }
 
+fn null_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
+
 /// OAuth 2.0 token (`OAuth2Token.cs`).
 ///
 /// `access_token` and `refresh_token` are skipped during serialization so they stay out of settings JSON
@@ -263,7 +267,10 @@ pub struct OAuth2Token {
     #[serde(skip_serializing_if = "hide_secret")]
     pub refresh_token: String,
     pub expires_in: i64,
+    /// ShareX writes `null` for the strings the token endpoint did not return.
+    #[serde(deserialize_with = "null_string")]
     pub token_type: String,
+    #[serde(deserialize_with = "null_string")]
     pub scope: String,
     #[serde(rename = "ExpireDate", default, skip_serializing_if = "Option::is_none")]
     pub expire_date: Option<String>,

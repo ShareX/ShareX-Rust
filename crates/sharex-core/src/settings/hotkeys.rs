@@ -11,6 +11,9 @@ use serde_json::{Map, Value};
 pub struct HotkeySettings {
     pub hotkey_info: HotkeyInfo,
     pub task_settings: TaskSettings,
+    /// Hotkey fields this port does not model, kept so saving does not drop them (SC-01).
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
 }
 
 impl Default for HotkeySettings {
@@ -18,6 +21,7 @@ impl Default for HotkeySettings {
         Self {
             hotkey_info: HotkeyInfo::default(),
             task_settings: TaskSettings::for_job(HotkeyType::None),
+            other: Map::new(),
         }
     }
 }
@@ -27,6 +31,7 @@ impl HotkeySettings {
         Self {
             hotkey_info: HotkeyInfo::new(key),
             task_settings: TaskSettings::for_job(job),
+            other: Map::new(),
         }
     }
 }
