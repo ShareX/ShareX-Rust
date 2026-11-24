@@ -232,14 +232,21 @@ fn folder_name(folder: &str) -> String {
     Path::new(trimmed).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// The save dialog's `DefaultExtension`: a name typed without an extension gets the format's. When a file with that
-/// name exists already, the name stays as typed: the dialog asked about overwriting the typed name, not that one.
-pub fn with_default_extension(path: PathBuf, extension: &str) -> PathBuf {
+/// Writes the index where the save dialog pointed. A name typed without an extension gets the format's (legacy's
+/// `DefaultExtension`; GPUI's dialog has none). The dialog only asked about overwriting the typed name, so that file
+/// is created only if it does not exist yet; otherwise the error names it and nothing is written.
+pub fn save_index(path: &Path, extension: &str, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
     if path.extension().is_some() {
-        return path;
+        return std::fs::write(path, bytes);
     }
     let with = path.with_extension(extension);
-    if with.exists() { path } else { with }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&with)
+        .and_then(|mut file| file.write_all(bytes))
+        .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", with.display())))
 }
 
 /// What Save as writes: the output as UTF-8 with a byte order mark (`new UTF8Encoding(true)`).
@@ -590,8 +597,7 @@ impl DirectoryIndexerWindow {
                 });
                 return;
             };
-            let path = with_default_extension(path, ext);
-            let result = cx.background_executor().spawn(async move { std::fs::write(&path, bytes) }).await;
+            let result = cx.background_executor().spawn(async move { save_index(&path, ext, &bytes) }).await;
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(()) => window.remove_window(),
                 Err(e) => {
@@ -1167,11 +1173,18 @@ mod tests {
     #[test]
     fn a_saved_name_without_an_extension_gets_the_format_one() {
         let dir = temp_dir("extension");
-        assert_eq!(with_default_extension(dir.join("report"), "html"), dir.join("report.html"));
-        assert_eq!(with_default_extension(dir.join("report.txt"), "html"), dir.join("report.txt"));
-        // An existing file with the added extension is never overwritten without the dialog asking.
-        std::fs::write(dir.join("report.html"), b"keep").unwrap();
-        assert_eq!(with_default_extension(dir.join("report"), "html"), dir.join("report"));
+        save_index(&dir.join("report"), "html", b"new").unwrap();
+        assert_eq!(std::fs::read(dir.join("report.html")).unwrap(), b"new");
+        assert!(!dir.join("report").exists());
+        // A name the dialog confirmed is overwritten.
+        save_index(&dir.join("report.html"), "html", b"again").unwrap();
+        assert_eq!(std::fs::read(dir.join("report.html")).unwrap(), b"again");
+        // A file the dialog never asked about is not: the save fails and names it.
+        let e = save_index(&dir.join("report"), "html", b"lost").unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(e.to_string().contains("report.html"));
+        assert_eq!(std::fs::read(dir.join("report.html")).unwrap(), b"again");
+        assert!(!dir.join("report").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
