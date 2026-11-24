@@ -56,9 +56,21 @@ uuid = { version = "1", features = ["v4", "serde"] }
 [profile.dev]
 # GPUI is slow in unoptimized builds; optimize dependencies but keep our own crates fast to compile.
 opt-level = 1
+# Full debug info made `target/` grow to 70+ GB on a developer machine (every rebuild of every test binary keeps its own
+# copy). Line tables are enough for backtraces and panics. Use `--profile debug-full` when a debugger needs variables.
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
+
+# Full debug info for stepping through code in a debugger: cargo run --profile debug-full
+[profile.debug-full]
+inherits = "dev"
+debug = true
+
+[profile.debug-full.package."*"]
+debug = true
 
 # CI builds and tests with nothing optimised and no debug info. Compiling every dependency at opt-level 3 (above, for
 # GPUI's speed when running locally) is what made cold CI runs take 35 to 43 minutes. Use: cargo test --profile ci.
