@@ -13,6 +13,7 @@ mod extension_corpus;
 mod file_hosts;
 mod gist;
 mod google_uploaders;
+mod history_route_snapshot;
 mod imgur;
 mod instance_oauth;
 mod instances;
