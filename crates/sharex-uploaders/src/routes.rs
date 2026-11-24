@@ -527,6 +527,51 @@ impl FileTypeRouteTable {
         Ok(inst)
     }
 
+    /// Adds an instance that starts from the current settings of `uploader` in `config`, moving every credential into
+    /// `secrets` first (R008 §3.9). With no store, an instance whose settings hold credentials is refused rather than
+    /// written to `FileTypeRoutes.json` with the keys inline.
+    pub fn add_instance_from_config(
+        &mut self,
+        name: &str,
+        uploader: &str,
+        config: &UploadersConfig,
+        accepts: Option<Vec<PremadeFileType>>,
+        secrets: Option<&dyn SecretStore>,
+    ) -> Result<DestinationInstance, String> {
+        let (settings, extra) = crate::instance_secrets::snapshot_with_secrets_from_config(uploader, config);
+        let had_secrets = !extra.is_empty() || crate::instance_secrets::has_inline_secrets(&settings);
+        let Some(store) = secrets else {
+            if had_secrets {
+                return Err("There is no secure store for this instance's credentials, so it was not added.".into());
+            }
+            return self.add_instance(name, uploader, settings, accepts);
+        };
+        let mut sealed = settings.clone();
+        let mut inst = self.add_instance(name, uploader, std::mem::take(&mut sealed), accepts)?;
+        if let Err(e) = crate::instance_secrets::seal_instance(store, &mut inst, Some(&extra)) {
+            self.instances.retain(|i| i.id != inst.id);
+            return Err(format!("The credentials could not be stored securely: {e}"));
+        }
+        if let Some(slot) = self.instances.iter_mut().find(|i| i.id == inst.id) {
+            *slot = inst.clone();
+        }
+        Ok(inst)
+    }
+
+    /// Moves credentials found inline in any instance (written by an earlier build) into `secrets`. Returns how many
+    /// instances were sealed. Instances that already have a `secret_ref` and no inline credentials are left alone.
+    pub fn seal_inline_secrets(&mut self, secrets: &dyn SecretStore) -> Result<usize, String> {
+        let mut sealed = 0;
+        for inst in &mut self.instances {
+            if !crate::instance_secrets::has_inline_secrets(&inst.settings) {
+                continue;
+            }
+            crate::instance_secrets::seal_instance(secrets, inst, None).map_err(|e| format!("Credentials of '{}' could not be stored securely: {e}", inst.name))?;
+            sealed += 1;
+        }
+        Ok(sealed)
+    }
+
     /// Deep-clones an instance with a new UUID and optional secret copy in `secret_store` (R008 §3.1).
     pub fn duplicate_instance(
         &mut self,
@@ -550,6 +595,9 @@ impl FileTypeRouteTable {
         let new_id = crypto::uuid_v4();
         let new_secret_ref = instances::clone_instance_secret(secret_store, src.secret_ref.as_deref(), &src.uploader, &new_id)
             .map_err(|e| e.to_string())?;
+        if src.secret_ref.is_some() && new_secret_ref.is_none() {
+            return Err(format!("The credentials of '{}' could not be copied, so it was not duplicated.", src.name));
+        }
         let copy = DestinationInstance {
             id: new_id,
             name,
@@ -1062,11 +1110,27 @@ fn default_service_for_kind(destinations: &Destinations, kind: DataKind) -> Uplo
     }
 }
 
-/// Uploads `data` directly to a resolved [`RouteTarget`].
+/// Uploads `data` directly to a resolved [`RouteTarget`]. Instances upload without stored credentials; see
+/// [`upload_resolved_with_secrets`].
 pub fn upload_resolved(
     job: &Job,
     config: &UploadersConfig,
     routes: &FileTypeRouteTable,
+    target: &RouteTarget,
+    data: Arc<[u8]>,
+    file_name: &str,
+    interaction: &Arc<dyn Interaction>,
+) -> UploadResult {
+    upload_resolved_with_secrets(job, config, routes, None, target, data, file_name, interaction)
+}
+
+/// [`upload_resolved`], hydrating an instance's credentials from `secrets` in memory only (R008 §3.9).
+#[allow(clippy::too_many_arguments)]
+pub fn upload_resolved_with_secrets(
+    job: &Job,
+    config: &UploadersConfig,
+    routes: &FileTypeRouteTable,
+    secrets: Option<&dyn SecretStore>,
     target: &RouteTarget,
     data: Arc<[u8]>,
     file_name: &str,
@@ -1081,7 +1145,11 @@ pub fn upload_resolved(
             let Some(inst) = routes.instance_by_id(id) else {
                 return UploadResult::error(format!("Destination instance '{name}' ({id}) was removed."));
             };
-            let (instance_cfg, custom_idx) = instances::apply_instance_to_config(config, inst);
+            let (instance_cfg, custom_idx) = match crate::instance_secrets::try_apply_instance_to_config_with_secrets(config, inst, secrets) {
+                Ok(applied) => applied,
+                // The pre-flight read the credentials a moment ago; if they cannot be read now, send nothing.
+                Err(e) => return UploadResult::error(format!("{e} Nothing was sent.")),
+            };
             if let Some(idx) = custom_idx {
                 let dest_type = instance_cfg
                     .custom_uploaders_list
@@ -1156,22 +1224,115 @@ pub fn upload_with_routes_for_task(
     file_name: &str,
     interaction: &Arc<dyn Interaction>,
 ) -> UploadResult {
-    match resolve_upload_route_for_task(config, destinations, routes, task_overrides, filters, explicit_override, kind, file_name) {
-        RouteOutcome::BrokenRoute { extension, missing_target } => UploadResult::error(format!(
-            "Route for '{extension}' points to '{missing_target}', which is missing or removed. Fix or remove the route before uploading."
-        )),
-        RouteOutcome::Resolved(res) => {
-            let mut result = upload_resolved(job, config, routes, &res.target, data, file_name, interaction);
-            if !result.errors.is_empty() {
-                let host = res.target.display_name();
-                let title = sharex_l10n::tr(sharex_l10n::main::WorkerTask_ErrorTitle).replace("{0}", &host);
-                if !title.is_empty() && !result.errors.iter().any(|e| e.starts_with(&title)) {
-                    result.errors.insert(0, title);
-                }
+    upload_with_routes_for_task_with_secrets(
+        job, config, destinations, routes, None, task_overrides, filters, explicit_override, kind, data, file_name, interaction,
+    )
+}
+
+/// The file type a name belongs to for compatibility: its custom type, else its premade type.
+fn file_type_for_name(routes: &FileTypeRouteTable, file_name: &str) -> FileTypeRef {
+    if let Some((ct, _)) = routes.match_custom_file_type(file_name) {
+        return FileTypeRef::Custom(ct.id.clone());
+    }
+    let ext = file_name_extension(file_name);
+    FileTypeRef::Premade(PremadeFileType::from_extension(&ext))
+}
+
+/// The full upload path: resolve the route, check that the target can take the upload before any bytes are sent
+/// (R008 §3.3: no dead end, never a silent redirect), and upload with the instance's own credentials from `secrets`.
+///
+/// When the routed instance is missing or invalid the upload stops, the error names the route and the instance, and
+/// `interaction.pick_instance` may choose a compatible, valid instance for this one upload (the route is not changed).
+#[allow(clippy::too_many_arguments)]
+pub fn upload_with_routes_for_task_with_secrets(
+    job: &Job,
+    config: &UploadersConfig,
+    destinations: &Destinations,
+    routes: &FileTypeRouteTable,
+    secrets: Option<&dyn SecretStore>,
+    task_overrides: &[TaskRouteOverride],
+    filters: &[UploaderFilter],
+    explicit_override: Option<&RouteTarget>,
+    kind: DataKind,
+    data: Arc<[u8]>,
+    file_name: &str,
+    interaction: &Arc<dyn Interaction>,
+) -> UploadResult {
+    let res = match resolve_upload_route_for_task(config, destinations, routes, task_overrides, filters, explicit_override, kind, file_name) {
+        RouteOutcome::BrokenRoute { extension, missing_target } => {
+            return UploadResult::error(format!(
+                "Route for '{extension}' points to '{missing_target}', which is missing or removed. Nothing was sent. Fix or remove the route before uploading."
+            ));
+        }
+        RouteOutcome::Resolved(res) => res,
+    };
+
+    let mut target = res.target.clone();
+    if let Err(reason) = crate::instance_validate::validate_target_config(config, routes, secrets, &target) {
+        // A destination picked for this one upload is the user's choice: report it, never swap it.
+        let picked = if matches!(res.source, RouteSource::ExplicitOverride) {
+            None
+        } else {
+            offer_picker(config, routes, secrets, &res, file_name, &reason, interaction)
+        };
+        match picked {
+            Some(chosen) => target = chosen,
+            None => {
+                let route = res.route_name.clone().unwrap_or_else(|| res.rule_description.clone());
+                return UploadResult::error(format!(
+                    "The destination for '{route}', {}, cannot take this upload: {reason} Nothing was sent. Fix its settings or pick another destination.",
+                    res.target.display_name()
+                ));
             }
-            result
         }
     }
+
+    let mut result = upload_resolved_with_secrets(job, config, routes, secrets, &target, data, file_name, interaction);
+    if !result.errors.is_empty() {
+        let host = target.display_name();
+        let title = sharex_l10n::tr(sharex_l10n::main::WorkerTask_ErrorTitle).replace("{0}", &host);
+        if !title.is_empty() && !result.errors.iter().any(|e| e.starts_with(&title)) {
+            result.errors.insert(0, title);
+        }
+    }
+    result
+}
+
+/// Asks the per-upload picker for an instance that accepts `file_name` and is valid; `None` when cancelled or when
+/// there is no UI.
+fn offer_picker(
+    config: &UploadersConfig,
+    routes: &FileTypeRouteTable,
+    secrets: Option<&dyn SecretStore>,
+    res: &RouteResolution,
+    file_name: &str,
+    reason: &str,
+    interaction: &Arc<dyn Interaction>,
+) -> Option<RouteTarget> {
+    let file_type = file_type_for_name(routes, file_name);
+    let usable: Vec<&DestinationInstance> = routes
+        .compatible_instances_for(&file_type)
+        .into_iter()
+        .filter(|i| res.instance_id.as_deref() != Some(i.id.as_str()))
+        .filter(|i| {
+            let t = RouteTarget::Instance { id: i.id.clone(), name: i.name.clone(), uploader: i.uploader.clone() };
+            crate::instance_validate::validate_target_config(config, routes, secrets, &t).is_ok()
+        })
+        .collect();
+    let prompt = crate::custom::InstancePickerPrompt {
+        file_name: file_name.to_string(),
+        route_label: res.route_name.clone().unwrap_or_default(),
+        target_name: res.target.display_name(),
+        reason: reason.to_string(),
+        compatible_instances: usable
+            .iter()
+            .map(|i| crate::custom::InstancePickerOption { id: i.id.clone(), name: i.name.clone(), uploader: i.uploader.clone() })
+            .collect(),
+    };
+    let chosen = interaction.pick_instance(&prompt)?;
+    // Only an instance the picker offered can be chosen.
+    let inst = usable.into_iter().find(|i| i.id == chosen)?;
+    Some(RouteTarget::Instance { id: inst.id.clone(), name: inst.name.clone(), uploader: inst.uploader.clone() })
 }
 
 /// Cross-process synchronized store for `FileTypeRoutes.json` (R008 §3.12 & XerahS finding #5).

@@ -533,8 +533,11 @@ impl DestinationSettingsWindow {
     fn add_instance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.new_inst_name_input.read(cx).value().to_string();
         let uploader = self.new_inst_uploader.clone();
-        let settings = instances::snapshot_settings_from_config(&uploader, &AppState::get(cx).uploaders);
-        let res = AppState::get(cx).routes.update(|table| table.add_instance(&name, &uploader, settings, None));
+        // The new instance starts from the current settings; its credentials go to the secret store, not the file.
+        let (uploaders, secrets) = (AppState::get(cx).uploaders.clone(), AppState::get(cx).secrets.clone());
+        let res = AppState::get(cx)
+            .routes
+            .update(|table| table.add_instance_from_config(&name, &uploader, &uploaders, None, Some(secrets.as_ref())));
         match res {
             Ok(inst) => {
                 self.new_inst_name_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
@@ -547,7 +550,8 @@ impl DestinationSettingsWindow {
 
     fn duplicate_selected_instance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected_instance_id.clone() else { return };
-        let res = AppState::get(cx).routes.update(|table| table.duplicate_instance(&id, None, None));
+        let secrets = AppState::get(cx).secrets.clone();
+        let res = AppState::get(cx).routes.update(|table| table.duplicate_instance(&id, None, Some(secrets.as_ref())));
         match res {
             Ok(copy) => {
                 self.select_instance(Some(copy.id.clone()), window, cx);
@@ -598,12 +602,20 @@ impl DestinationSettingsWindow {
                 return;
             }
         };
+        let secrets = AppState::get(cx).secrets.clone();
         let res = AppState::get(cx).routes.update(|table| {
             let Some(inst) = table.instances.iter_mut().find(|i| i.id == id) else {
                 return Err("Selected instance no longer exists.".into());
             };
             let name = inst.name.clone();
-            inst.settings = parsed;
+            // Seal a copy and replace the instance only when that worked, so a failing store never leaves a typed
+            // credential in the table to be written inline by a later save.
+            let mut candidate = inst.clone();
+            candidate.settings = parsed;
+            // Credentials typed in the editor go to the secret store; unchanged ones stay as they are.
+            sharex_uploaders::instances::seal_instance(secrets.as_ref(), &mut candidate, None)
+                .map_err(|e| format!("The credentials of '{name}' could not be stored securely: {e}"))?;
+            *inst = candidate;
             Ok::<String, String>(format!("Saved settings for '{name}'."))
         });
         match res {
@@ -615,9 +627,10 @@ impl DestinationSettingsWindow {
     fn remove_selected_instance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected_instance_id.clone() else { return };
         let rep = self.replacement_inst_id.clone();
+        let secrets = AppState::get(cx).secrets.clone();
         let res = AppState::get(cx).routes.update(|table| {
             let name = table.instance_by_id(&id).map(|i| i.name.clone()).unwrap_or_else(|| id.clone());
-            table.remove_instance(&id, rep.as_deref(), None)?;
+            table.remove_instance(&id, rep.as_deref(), Some(secrets.as_ref()))?;
             Ok::<String, String>(format!("Removed instance '{name}'."))
         });
         match res {
@@ -647,7 +660,8 @@ impl DestinationSettingsWindow {
     fn apply_legacy_migration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let migrated = {
             let s = AppState::get(cx);
-            migrate_from_legacy(&s.config, &s.hotkeys, &s.uploaders)
+            // Credentials go to the secret store; UploadersConfig.json is not changed.
+            instances::migrate_from_legacy_with_secrets(&s.config, &s.hotkeys, &s.uploaders, Some(s.secrets.as_ref()))
         };
         let report = migrated.report.clone();
         let new_table = migrated.table;

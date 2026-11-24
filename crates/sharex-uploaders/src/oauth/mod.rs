@@ -26,10 +26,33 @@ named_enum! {
     }
 }
 
+thread_local! {
+    static WRITING_LEGACY_FILE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `skip_serializing_if` of every OAuth secret: true (hide) unless the legacy `UploadersConfig.json` is being written.
+pub(crate) fn hide_secret<T>(_: &T) -> bool {
+    !WRITING_LEGACY_FILE.with(|c| c.get())
+}
+
+/// While alive on this thread, OAuth secrets and tokens serialize like C# ShareX writes them. Held only while saving
+/// `UploadersConfig.json`, which must stay readable by C# ShareX in the same settings folder (SC-01).
+pub struct LegacyFileGuard(bool);
+
+pub fn legacy_file_guard() -> LegacyFileGuard {
+    LegacyFileGuard(WRITING_LEGACY_FILE.with(|c| c.replace(true)))
+}
+
+impl Drop for LegacyFileGuard {
+    fn drop(&mut self) {
+        WRITING_LEGACY_FILE.with(|c| c.set(self.0));
+    }
+}
+
 /// OAuth 1.0a credentials (`ShareX.UploadersLib/OAuth/OAuthInfo.cs`).
 ///
 /// Secret fields (`consumer_secret`, `consumer_private_key`, `auth_secret`, `auth_verifier`, `user_secret`)
-/// are marked `#[serde(skip_serializing)]` so serializing settings never writes secrets to disk (R008 §3.9),
+/// are marked `#[serde(skip_serializing_if = "hide_secret")]` so serializing settings never writes secrets to disk (R008 §3.9),
 /// while legacy `UploadersConfig.json` files containing inline secrets can still be deserialized and migrated
 /// into a [`SecretStore`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -39,18 +62,18 @@ pub struct OAuthInfo {
     #[serde(rename = "OAuthVersion")]
     pub oauth_version: String,
     pub consumer_key: String,
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "hide_secret")]
     pub consumer_secret: String,
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "hide_secret")]
     pub consumer_private_key: String,
     pub signature_method: OAuth1SignatureMethod,
     pub auth_token: String,
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "hide_secret")]
     pub auth_secret: String,
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "hide_secret")]
     pub auth_verifier: String,
     pub user_token: String,
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "hide_secret")]
     pub user_secret: String,
     /// Reference key in [`SecretStore`] holding this account's secrets (R008 §3.9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -235,9 +258,9 @@ impl OAuth2ProofKey {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OAuth2Token {
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "hide_secret")]
     pub access_token: String,
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "hide_secret")]
     pub refresh_token: String,
     pub expires_in: i64,
     pub token_type: String,
@@ -287,7 +310,7 @@ impl OAuth2Token {
 pub struct OAuth2Info {
     #[serde(rename = "Client_ID")]
     pub client_id: String,
-    #[serde(rename = "Client_Secret", skip_serializing)]
+    #[serde(rename = "Client_Secret", skip_serializing_if = "hide_secret")]
     pub client_secret: String,
     #[serde(rename = "Token", default, skip_serializing_if = "Option::is_none")]
     pub token: Option<OAuth2Token>,

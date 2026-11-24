@@ -14,6 +14,12 @@ use crate::crypto;
 use crate::custom::{CustomUploaderDestinationType, CustomUploaderItem};
 use crate::oauth::secrets::{SecretError, SecretStore};
 use crate::routes::{FileTypeRouteTable, TEXT_FILE_EXTENSIONS, normalize_extension};
+pub use crate::instance_secrets::{
+    apply_instance_to_config_with_secrets, extract_instance_secrets, instance_secret_key, load_instance_secrets,
+    oauth_keys_for, save_instance_secrets, snapshot_with_secrets_from_config, store_settings_secrets,
+    try_apply_instance_to_config_with_secrets, has_inline_secrets, seal_instance, SEALED_MARKER,
+};
+pub use crate::instance_validate::{validate_target_config, validate_uploader_config};
 use crate::UploaderService;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -293,7 +299,12 @@ pub fn instance_compatible_with(
 
 /// Clones `base` and applies `instance.settings` onto it so multiple instances of the same uploader
 /// (e.g. `"S3 Media"`, `"S3 Backups"`, `"R2 Videos"`, or multiple custom uploaders) run independently.
+/// Credentials kept in a [`SecretStore`] are not hydrated here; see [`apply_instance_to_config_with_secrets`].
 pub fn apply_instance_to_config(base: &UploadersConfig, instance: &DestinationInstance) -> (UploadersConfig, Option<usize>) {
+    apply_instance_to_config_with_secrets(base, instance, None)
+}
+
+pub(crate) fn apply_instance_settings(base: &UploadersConfig, instance: &DestinationInstance) -> (UploadersConfig, Option<usize>) {
     let mut cfg = base.clone();
     if instance.uploader.eq_ignore_ascii_case("CustomUploader") {
         if let Ok(item) = serde_json::from_value::<CustomUploaderItem>(instance.settings.clone()) {
@@ -390,37 +401,73 @@ pub fn apply_instance_to_config(base: &UploadersConfig, instance: &DestinationIn
         for (k, v) in patch {
             base_map.insert(k.clone(), v.clone());
         }
-        if let Ok(mut merged) = serde_json::from_value::<UploadersConfig>(Value::Object(base_map)) {
-            // Preserve in-memory OAuth secrets (skipped during serialization per R008 §3.9).
-            if merged.imgur_oauth2_info.is_none() || !merged.imgur_oauth2_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
-                merged.imgur_oauth2_info = base.imgur_oauth2_info.clone();
-            }
-            if merged.flickr_oauth_info.is_none() || !merged.flickr_oauth_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
-                merged.flickr_oauth_info = base.flickr_oauth_info.clone();
-            }
-            if merged.photobucket_oauth_info.is_none() || !merged.photobucket_oauth_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
-                merged.photobucket_oauth_info = base.photobucket_oauth_info.clone();
-            }
-            if merged.gist_oauth2_info.is_none() || !merged.gist_oauth2_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
-                merged.gist_oauth2_info = base.gist_oauth2_info.clone();
-            }
-            if merged.dropbox_oauth2_info.is_none() || !merged.dropbox_oauth2_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
-                merged.dropbox_oauth2_info = base.dropbox_oauth2_info.clone();
-            }
-            if merged.google_drive_oauth2_info.is_none() || !merged.google_drive_oauth2_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
-                merged.google_drive_oauth2_info = base.google_drive_oauth2_info.clone();
-            }
-            if merged.google_cloud_storage_oauth2_info.is_none() || !merged.google_cloud_storage_oauth2_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
-                merged.google_cloud_storage_oauth2_info = base.google_cloud_storage_oauth2_info.clone();
-            }
+        if let Ok(merged) = serde_json::from_value::<UploadersConfig>(Value::Object(base_map)) {
+            // OAuth accounts (their secrets never serialize) are restored by the caller.
             cfg = merged;
         }
     }
     (cfg, None)
 }
 
-/// Extracts the current legacy settings snapshot for a built-in uploader from `UploadersConfig`.
+/// Extracts the current legacy settings snapshot for a built-in uploader from `UploadersConfig`, with every
+/// credential inline. Use [`snapshot_with_secrets_from_config`] to keep credentials out of the snapshot.
 pub fn snapshot_settings_from_config(uploader: &str, config: &UploadersConfig) -> Value {
+    let mut value = snapshot_core(uploader, config);
+    // The OAuth accounts (without their secrets) and signed-in user infos the uploader uses.
+    if let Value::Object(map) = &mut value {
+        for key in oauth_keys_for(uploader) {
+            let v = match *key {
+                "ImgurOAuth2Info" => serde_json::to_value(&config.imgur_oauth2_info),
+                "GistOAuth2Info" => serde_json::to_value(&config.gist_oauth2_info),
+                "DropboxOAuth2Info" => serde_json::to_value(&config.dropbox_oauth2_info),
+                "OneDriveV2OAuth2Info" => serde_json::to_value(&config.onedrive_v2_oauth2_info),
+                "GoogleDriveOAuth2Info" => serde_json::to_value(&config.google_drive_oauth2_info),
+                "BoxOAuth2Info" => serde_json::to_value(&config.box_oauth2_info),
+                "YouTubeOAuth2Info" => serde_json::to_value(&config.youtube_oauth2_info),
+                "GoogleCloudStorageOAuth2Info" => serde_json::to_value(&config.google_cloud_storage_oauth2_info),
+                "FlickrOAuthInfo" => serde_json::to_value(&config.flickr_oauth_info),
+                "PhotobucketOAuthInfo" => serde_json::to_value(&config.photobucket_oauth_info),
+                _ => continue,
+            };
+            if let Ok(v) = v {
+                map.insert((*key).to_string(), v);
+            }
+        }
+        let user_info = match uploader {
+            "GoogleDrive" => Some(("GoogleDriveUserInfo", serde_json::to_value(&config.google_drive_user_info))),
+            "YouTube" => Some(("YouTubeUserInfo", serde_json::to_value(&config.youtube_user_info))),
+            "GoogleCloudStorage" => Some(("GoogleCloudStorageUserInfo", serde_json::to_value(&config.google_cloud_storage_user_info))),
+            _ => None,
+        };
+        if let Some((key, Ok(v))) = user_info {
+            map.insert(key.to_string(), v);
+        }
+    }
+    value
+}
+
+fn snapshot_core(uploader: &str, config: &UploadersConfig) -> Value {
+    match uploader {
+        "OneDrive" => serde_json::json!({
+            "OneDriveV2SelectedFolder": config.onedrive_v2_selected_folder,
+            "OneDriveAutoCreateShareableLink": config.onedrive_auto_create_shareable_link,
+            "OneDriveUseDirectLink": config.onedrive_use_direct_link,
+        }),
+        "Box" => serde_json::json!({
+            "BoxSelectedFolder": config.box_selected_folder,
+            "BoxShare": config.box_share,
+            "BoxShareAccessLevel": config.box_share_access_level,
+        }),
+        "YouTube" => serde_json::json!({
+            "YouTubePrivacyType": config.youtube_privacy_type,
+            "YouTubeUseShortenedLink": config.youtube_use_shortened_link,
+            "YouTubeShowDialog": config.youtube_show_dialog,
+        }),
+        _ => snapshot_legacy(uploader, config),
+    }
+}
+
+fn snapshot_legacy(uploader: &str, config: &UploadersConfig) -> Value {
     match uploader {
         "AmazonS3" => serde_json::to_value(&config.amazon_s3_settings).unwrap_or(Value::Object(Map::new())),
         "Lambda" => serde_json::to_value(&config.lambda_settings).unwrap_or(Value::Object(Map::new())),
@@ -651,6 +698,19 @@ pub fn migrate_from_legacy(
     hotkeys: &HotkeysConfig,
     uploaders: &UploadersConfig,
 ) -> MigrationResult {
+    migrate_from_legacy_with_secrets(app, hotkeys, uploaders, None)
+}
+
+/// [`migrate_from_legacy`], moving every credential into `secrets` (R008 §3.9). The instances never hold a credential
+/// inline. With no store (a preview, which is never saved) they are only dropped from the instance: some uploaders'
+/// settings then merge over the legacy account, so the preview is not an instance to upload with. `UploadersConfig.json`
+/// itself is never modified.
+pub fn migrate_from_legacy_with_secrets(
+    app: &ApplicationConfig,
+    hotkeys: &HotkeysConfig,
+    uploaders: &UploadersConfig,
+    secrets: Option<&dyn SecretStore>,
+) -> MigrationResult {
     let mut table = FileTypeRouteTable::default();
     let mut report = MigrationReport::default();
 
@@ -666,10 +726,10 @@ pub fn migrate_from_legacy(
         let display = UploaderService::from_identifier(uploader_id)
             .map(|s| s.service_name().to_string())
             .unwrap_or_else(|| uploader_id.to_string());
-        let settings = snapshot_settings_from_config(uploader_id, uploaders);
+        let (settings, extra) = snapshot_with_secrets_from_config(uploader_id, uploaders);
         let accepts = max_accepts_for_uploader(uploader_id, &settings);
         let name = unique_instance_name(&table.instances, &display);
-        let inst = DestinationInstance {
+        let mut inst = DestinationInstance {
             id: crypto::uuid_v4(),
             name: name.clone(),
             uploader: uploader_id.to_string(),
@@ -677,6 +737,16 @@ pub fn migrate_from_legacy(
             accepts,
             secret_ref: None,
         };
+        match secrets {
+            Some(store) => {
+                if let Err(e) = crate::instance_secrets::seal_instance(store, &mut inst, Some(&extra)) {
+                    // Never leave a credential in the instance when it could not be stored.
+                    crate::instance_secrets::strip_secrets(&mut inst.settings);
+                    report.unmapped.push(format!("Credentials of '{name}' could not be stored securely: {e}"));
+                }
+            }
+            None => crate::instance_secrets::strip_secrets(&mut inst.settings),
+        }
         let id = inst.id.clone();
         table.instances.push(inst);
         report.created_instances.push(format!("{name} [{uploader_id}] ({id})"));
@@ -694,7 +764,7 @@ pub fn migrate_from_legacy(
         let name = unique_instance_name(&table.instances, &base_name);
         let settings = serde_json::to_value(item).unwrap_or(Value::Object(Map::new()));
         let accepts = max_accepts_for_uploader("CustomUploader", &settings);
-        let inst = DestinationInstance {
+        let mut inst = DestinationInstance {
             id: crypto::uuid_v4(),
             name: name.clone(),
             uploader: "CustomUploader".into(),
@@ -702,6 +772,13 @@ pub fn migrate_from_legacy(
             accepts,
             secret_ref: None,
         };
+        if let Some(store) = secrets
+            && let Err(e) = crate::instance_secrets::seal_instance(store, &mut inst, None)
+        {
+            // Never leave a credential in the instance when it could not be stored.
+            crate::instance_secrets::strip_secrets(&mut inst.settings);
+            report.unmapped.push(format!("Credentials of '{name}' could not be stored securely: {e}"));
+        }
         let id = inst.id.clone();
         table.instances.push(inst);
         report.created_instances.push(format!("{name} [CustomUploader] ({id})"));
@@ -720,7 +797,7 @@ pub fn migrate_from_legacy(
             .unwrap_or_else(|| format!("Shared folder {}", idx + 1));
         let name = unique_instance_name(&table.instances, &base_name);
         let settings = serde_json::to_value(acct).unwrap_or(Value::Object(Map::new()));
-        let inst = DestinationInstance {
+        let mut inst = DestinationInstance {
             id: crypto::uuid_v4(),
             name: name.clone(),
             uploader: "SharedFolder".into(),
@@ -728,6 +805,13 @@ pub fn migrate_from_legacy(
             accepts: PremadeFileType::ALL.to_vec(),
             secret_ref: None,
         };
+        if let Some(store) = secrets
+            && let Err(e) = crate::instance_secrets::seal_instance(store, &mut inst, None)
+        {
+            // Never leave a credential in the instance when it could not be stored.
+            crate::instance_secrets::strip_secrets(&mut inst.settings);
+            report.unmapped.push(format!("Credentials of '{name}' could not be stored securely: {e}"));
+        }
         let id = inst.id.clone();
         table.instances.push(inst);
         report.created_instances.push(format!("{name} [SharedFolder] ({id})"));
