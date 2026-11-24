@@ -232,9 +232,14 @@ fn folder_name(folder: &str) -> String {
     Path::new(trimmed).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// The save dialog's `DefaultExtension`: a name typed without an extension gets the format's.
+/// The save dialog's `DefaultExtension`: a name typed without an extension gets the format's. When a file with that
+/// name exists already, the name stays as typed: the dialog asked about overwriting the typed name, not that one.
 pub fn with_default_extension(path: PathBuf, extension: &str) -> PathBuf {
-    if path.extension().is_some() { path } else { path.with_extension(extension) }
+    if path.extension().is_some() {
+        return path;
+    }
+    let with = path.with_extension(extension);
+    if with.exists() { path } else { with }
 }
 
 /// What Save as writes: the output as UTF-8 with a byte order mark (`new UTF8Encoding(true)`).
@@ -338,6 +343,8 @@ pub struct DirectoryIndexerWindow {
     busy: bool,
     /// The format changed while indexing: index again when it finishes.
     reindex: bool,
+    /// A Save as is waiting for its dialog or its write.
+    saving: bool,
     /// `ErrorMessage`.
     error: String,
     output_open: bool,
@@ -383,6 +390,7 @@ impl DirectoryIndexerWindow {
             output_view,
             busy: false,
             reindex: false,
+            saving: false,
             error: String::new(),
             output_open: false,
             index_task: None,
@@ -563,27 +571,36 @@ impl DirectoryIndexerWindow {
 
     /// `SaveAsAsync`: saves the output where the user picks, then closes the window.
     fn save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !has_source(&self.source) {
+        if !has_source(&self.source) || self.saving {
             return;
         }
+        // Until the dialog is closed or the file written: no second save meanwhile.
+        self.saving = true;
+        cx.notify();
         let name = save_file_name(&self.folder, self.source_output);
         let dir = PathBuf::from(&self.folder);
         let receiver = cx.prompt_for_new_path(&dir, Some(&name));
         let bytes = saved_bytes(&self.source);
         let ext = extension(self.source_output);
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(path))) = receiver.await {
-                let path = with_default_extension(path, ext);
-                let result = cx.background_executor().spawn(async move { std::fs::write(&path, bytes) }).await;
-                let _ = this.update_in(cx, |this, window, cx| match result {
-                    Ok(()) => window.remove_window(),
-                    Err(e) => {
-                        log::warn!("saving the directory index failed: {e}");
-                        this.error = e.to_string();
-                        cx.notify();
-                    }
+            let Ok(Ok(Some(path))) = receiver.await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.saving = false;
+                    cx.notify();
                 });
-            }
+                return;
+            };
+            let path = with_default_extension(path, ext);
+            let result = cx.background_executor().spawn(async move { std::fs::write(&path, bytes) }).await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(()) => window.remove_window(),
+                Err(e) => {
+                    log::warn!("saving the directory index failed: {e}");
+                    this.saving = false;
+                    this.error = e.to_string();
+                    cx.notify();
+                }
+            });
         })
         .detach();
     }
@@ -985,8 +1002,8 @@ impl Render for DirectoryIndexerWindow {
                 }),
             )
             .child(
-                icon_button("indexer-save", i::SAVE, tr(s::DirectoryIndexerWindow_Save_as), has_source, &p)
-                    .when(has_source, |d| d.on_click(cx.listener(|this, _, window, cx| this.save_as(window, cx)))),
+                icon_button("indexer-save", i::SAVE, tr(s::DirectoryIndexerWindow_Save_as), has_source && !self.saving, &p)
+                    .when(has_source && !self.saving, |d| d.on_click(cx.listener(|this, _, window, cx| this.save_as(window, cx)))),
             )
             .child(
                 icon_button("indexer-upload", i::UPLOAD, tr(s::DirectoryIndexerWindow_Upload), has_source, &p)
@@ -1149,8 +1166,13 @@ mod tests {
 
     #[test]
     fn a_saved_name_without_an_extension_gets_the_format_one() {
-        assert_eq!(with_default_extension(PathBuf::from("/tmp/report"), "html"), PathBuf::from("/tmp/report.html"));
-        assert_eq!(with_default_extension(PathBuf::from("/tmp/report.txt"), "html"), PathBuf::from("/tmp/report.txt"));
+        let dir = temp_dir("extension");
+        assert_eq!(with_default_extension(dir.join("report"), "html"), dir.join("report.html"));
+        assert_eq!(with_default_extension(dir.join("report.txt"), "html"), dir.join("report.txt"));
+        // An existing file with the added extension is never overwritten without the dialog asking.
+        std::fs::write(dir.join("report.html"), b"keep").unwrap();
+        assert_eq!(with_default_extension(dir.join("report"), "html"), dir.join("report"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1199,17 +1221,10 @@ mod tests {
             *v = !*v;
             assert_eq!(back, before, "{toggle:?}");
         }
-        // Each toggle has its own field: flipping all of them one after another leaves no default value.
+        // Each toggle has its own field.
         let mut settings = IndexerSettings::default();
-        let defaults = IndexerSettings::default();
-        for toggle in all {
-            let v = toggle.value(&mut settings);
-            *v = !*v;
-        }
-        let mut flipped = defaults.clone();
-        for toggle in all {
-            assert_ne!(*toggle.value(&mut settings), *toggle.value(&mut flipped), "{toggle:?} shares a field");
-        }
+        let fields: std::collections::HashSet<*const bool> = all.iter().map(|t| t.value(&mut settings) as *const bool).collect();
+        assert_eq!(fields.len(), all.len());
         assert_eq!(Toggle::FoldersOnly.label(), "Folders only");
     }
 
