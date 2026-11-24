@@ -138,8 +138,9 @@ where
         .focus_visible(move |s| adorner(s, primary, secondary))
         // GPUI clicks the element when Enter or Space is released after being pressed on it. Its key-down listener
         // comes before this one, so stopping the key here keeps it from the window (a dialog's Enter) only.
-        .on_key_down(|e: &KeyDownEvent, _, cx| {
-            if is_activation_key(e) {
+        // A window that took the key first (`Window::prevent_default` while it captures a hotkey) gets it back.
+        .on_key_down(|e: &KeyDownEvent, window, cx| {
+            if is_activation_key(e) && !window.default_prevented() {
                 cx.stop_propagation();
             }
         })
@@ -229,7 +230,7 @@ mod tests {
 
     #[test]
     fn only_unmodified_enter_and_space_activate() {
-        let key = |s: &str| KeyDownEvent { keystroke: gpui::Keystroke::parse(s).unwrap(), is_held: false, prefer_character_input: false };
+        let key = |s: &'static str| KeyDownEvent { keystroke: gpui::Keystroke::parse(s).unwrap(), is_held: false, prefer_character_input: false };
         assert!(is_activation_key(&key("enter")));
         assert!(is_activation_key(&key("space")));
         assert!(!is_activation_key(&key("ctrl-enter")));

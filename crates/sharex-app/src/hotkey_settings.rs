@@ -16,11 +16,16 @@ use sharex_theme::Rgba8;
 use sharex_ui::controls::button_frame;
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu, Toggle};
 use sharex_ui::{hsla, icon, Theme};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How long after a capture ends its last key is still the capture's (see `HotkeySettingsWindow::capture_ended`).
+const CAPTURE_KEY_GRACE: Duration = Duration::from_millis(500);
 
 pub struct HotkeySettingsWindow {
     selected: Option<usize>,
     capturing: Option<usize>,
+    /// When the last capture ended, so the key that ended it doesn't also click the focused capture button.
+    capture_ended: Option<Instant>,
     task_menu: Option<(usize, Entity<FlyoutMenu>)>,
     confirm_reset: bool,
     focus: FocusHandle,
@@ -54,7 +59,7 @@ pub fn open(cx: &mut App) {
             crate::main_window::refresh(cx);
             true
         });
-        let view = cx.new(|cx| HotkeySettingsWindow { selected: None, capturing: None, task_menu: None, confirm_reset: false, focus: cx.focus_handle() });
+        let view = cx.new(|cx| HotkeySettingsWindow { selected: None, capturing: None, capture_ended: None, task_menu: None, confirm_reset: false, focus: cx.focus_handle() });
         let focus = view.read(cx).focus.clone();
         window.focus(&focus, cx);
         view
@@ -185,6 +190,7 @@ impl HotkeySettingsWindow {
 
     fn stop_capture(&mut self, cx: &mut Context<Self>) {
         if let Some(index) = self.capturing.take() {
+            self.capture_ended = Some(Instant::now());
             if let Some(h) = AppState::get_mut(cx).hotkeys.hotkeys.get_mut(index) {
                 if h.hotkey_info.is_only_modifiers() {
                     h.hotkey_info = HotkeyInfo::default();
@@ -464,6 +470,14 @@ impl Render for HotkeySettingsWindow {
             .track_focus(&self.focus)
             // While a hotkey is being captured, Tab is a key to capture.
             .when(self.capturing.is_none(), sharex_ui::focus::tab_navigation)
+            // `OnHotkeyKeyDown` is a tunnel handler: while capturing, keys reach it before the focused capture
+            // button, which would click itself on Enter or Space. The Windows key reader polls, so the key that
+            // completes a hotkey can arrive just after the capture ended.
+            .capture_key_down(cx.listener(|v, _: &KeyDownEvent, window, _| {
+                if v.capturing.is_some() || v.capture_ended.is_some_and(|t| t.elapsed() < CAPTURE_KEY_GRACE) {
+                    window.prevent_default();
+                }
+            }))
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
