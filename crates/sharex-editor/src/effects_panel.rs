@@ -49,6 +49,8 @@ pub(crate) struct EffectSession {
     version: u64,
     shown_version: u64,
     running: bool,
+    /// Tells this session's background previews from those of an earlier one.
+    id: u64,
     /// Text boxes of number, text and file path parameters, by parameter index.
     inputs: Vec<Option<(Entity<InputState>, Subscription)>>,
     /// The parameter whose list is open.
@@ -94,10 +96,10 @@ fn groups(query: &str, recent: &[String], favorites: &[String]) -> Vec<Group> {
     let resolve = |ids: &[String]| -> Vec<&'static EffectDefinition> {
         let mut out: Vec<&'static EffectDefinition> = Vec::new();
         for id in ids {
-            if let Some(d) = effects::find(id) {
-                if !out.iter().any(|o| o.id == d.id) {
-                    out.push(d);
-                }
+            if let Some(d) = effects::find(id)
+                && !out.iter().any(|o| o.id == d.id)
+            {
+                out.push(d);
             }
         }
         out
@@ -134,7 +136,7 @@ fn groups(query: &str, recent: &[String], favorites: &[String]) -> Vec<Group> {
     if !query.trim().is_empty() {
         // A stable sort keeps the default order of categories with the same best match.
         let (pinned, mut rest): (Vec<Group>, Vec<Group>) = all.into_iter().partition(|g| g.pinned);
-        rest.sort_by(|a, b| b.best.cmp(&a.best));
+        rest.sort_by_key(|g| std::cmp::Reverse(g.best));
         all = pinned.into_iter().chain(rest).collect();
     }
     all.retain(|g| !g.effects.is_empty());
@@ -243,7 +245,9 @@ impl EditorView {
             inputs.push(text.map(|t| self.effect_input(i, t, window, cx)));
         }
         let original = self.editor.document.image.clone();
+        static SESSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         self.effects.session = Some(EffectSession {
+            id: SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             def,
             values,
             shown: original.clone(),
@@ -270,8 +274,8 @@ impl EditorView {
             let Some(session) = this.effects.session.as_ref() else { return };
             let value = match session.def.params[index].kind {
                 ParamKind::Number { .. } => match text.trim().parse::<f64>() {
-                    Ok(v) => Value::Number(v),
-                    Err(_) => return,
+                    Ok(v) if v.is_finite() => Value::Number(v),
+                    _ => return,
                 },
                 _ => Value::Text(text),
             };
@@ -288,11 +292,11 @@ impl EditorView {
             return;
         }
         session.version += 1;
-        if sync_input {
-            if let (Some(Some((state, _))), Value::Number(v)) = (session.inputs.get(index), session.values.get(index)) {
-                let text = format_value(*v);
-                state.update(cx, |s, cx| s.set_value(text, window, cx));
-            }
+        if sync_input
+            && let (Some(Some((state, _))), Value::Number(v)) = (session.inputs.get(index), session.values.get(index))
+        {
+            let text = format_value(*v);
+            state.update(cx, |s, cx| s.set_value(text, window, cx));
         }
         self.preview_effect(window, cx);
         cx.notify();
@@ -306,11 +310,12 @@ impl EditorView {
             return;
         }
         session.running = true;
-        let (def, values, original, version) = (session.def, session.values.clone(), session.original.clone(), session.version);
+        let (def, values, original, version, id) = (session.def, session.values.clone(), session.original.clone(), session.version, session.id);
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_spawn(async move { def.apply(&original, &values) }).await;
             let _ = this.update_in(cx, |v, window, cx| {
-                let Some(session) = v.effects.session.as_mut() else { return };
+                // A preview of a closed session is dropped.
+                let Some(session) = v.effects.session.as_mut().filter(|s| s.id == id) else { return };
                 session.running = false;
                 // Something else replaced the image (undo, a new file): this preview is stale.
                 if !Arc::ptr_eq(&v.editor.document.image, &session.shown) {
@@ -351,7 +356,8 @@ impl EditorView {
             return;
         }
         let preview = (session.shown_version == session.version && !Arc::ptr_eq(&session.shown, &session.original)).then(|| session.shown.clone());
-        self.editor.document.image = session.original;
+        // The original is shown again first, so an effect that ends up changing nothing leaves no preview behind.
+        self.show_effect_image(session.original, window, cx);
         let preview = preview.map(Arc::unwrap_or_clone);
         self.run_effect(session.def, &session.values, preview, window, cx);
     }
@@ -394,6 +400,12 @@ impl EditorView {
                     let (sx, sy) = (image.width() as f32 / size.0 as f32, image.height() as f32 / size.1 as f32);
                     let changes = self.editor.apply_image_operation(image, ImageTransform::Scale { sx, sy });
                     (changes, Some((image_editor::IMAGE, tr(s::MainViewModel_ImageResized).to_string())))
+                }
+                Operation::ResizeCanvas if size.0 as i64 + values.int("left") as i64 + values.int("right") as i64 <= 0
+                    || size.1 as i64 + values.int("top") as i64 + values.int("bottom") as i64 <= 0 =>
+                {
+                    // Nothing would be left: the C# effect keeps the image, so nothing moves either.
+                    (Changes::NONE, None)
                 }
                 Operation::ResizeCanvas => {
                     let (left, top) = (values.int("left") as f32, values.int("top") as f32);

@@ -375,6 +375,10 @@ impl EditorView {
         if e.button == MouseButton::Left && self.scroll_bar_mouse_down(e, cx) {
             return;
         }
+        // While an effect is previewed the canvas only pans: an edit would put the preview into the undo history.
+        if self.effect_panel_open() && e.button != MouseButton::Middle {
+            return;
+        }
         // The canvas size tool takes the presses; the middle button still pans.
         if self.canvas_resize.is_some() && e.button != MouseButton::Middle {
             self.canvas_size_mouse_down(e, window, cx);
@@ -694,6 +698,11 @@ impl EditorView {
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // The effect browser and panel: Escape closes or cancels; keys typed into their boxes are not hotkeys.
         if self.effects_key(e.keystroke.key.as_str(), window, cx) || self.effects_typing(window, cx) {
+            return;
+        }
+        // Undo and redo wait until the effect is applied or cancelled: the preview is not in the history.
+        let m = &e.keystroke.modifiers;
+        if self.effect_panel_open() && (m.control || m.platform) && matches!(e.keystroke.key.as_str(), "z" | "y") {
             return;
         }
         // The canvas size tool: keys typed into its fill color field are not hotkeys; Enter applies, Escape cancels.
