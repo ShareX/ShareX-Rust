@@ -158,7 +158,12 @@ fn open_personal_folder(window: &mut gpui::Window, cx: &mut App) {
         sharex_core::shell::open_path(&folder);
     } else {
         let message = format!("{}\n{}", tr(h::Helpers_OpenFolder_Folder_not_exist_), folder.display());
-        let _ = window.prompt(gpui::PromptLevel::Info, &message, None, &[tr(h::MyMessageBox_MyMessageBox_OK)], cx);
+        // Dropping the answer would close the dialog at once.
+        let answer = window.prompt(gpui::PromptLevel::Info, &message, None, &[tr(h::MyMessageBox_MyMessageBox_OK)], cx);
+        cx.spawn(async move |_| {
+            let _ = answer.await;
+        })
+        .detach();
     }
 }
 
@@ -170,7 +175,7 @@ fn flush_personal_path(cx: &mut App) -> Option<String> {
     if !std::mem::take(&mut edit.dirty) {
         return None;
     }
-    let text = sharex_core::name_parser::sanitize_path(&edit.text);
+    let text = sharex_core::paths::sanitize_personal_path(&edit.text);
     let file = sharex_core::paths::personal_path_config_file();
     match sharex_core::paths::write_personal_path_config(&file, &text) {
         Ok(changed) => {
@@ -562,11 +567,23 @@ pub fn pages(cx: &App) -> Vec<Page> {
     pages
 }
 
+/// The open Application settings window: opening it again brings it to the front (`ApplicationSettingsIntegration.Show`).
+#[derive(Default)]
+struct OpenWindow(Option<gpui::WindowHandle<sharex_ui::settings::SettingsView>>);
+
+impl gpui::Global for OpenWindow {}
+
 /// Opens the Application settings window; settings are saved when it closes.
 pub fn open(cx: &mut App) {
+    if let Some(handle) = cx.default_global::<OpenWindow>().0 {
+        if handle.update(cx, |_, window, _| window.activate_window()).is_ok() {
+            return;
+        }
+    }
     cx.set_global(PersonalPathEdit { text: sharex_core::paths::read_personal_path_config(&sharex_core::paths::personal_path_config_file()), dirty: false });
     match sharex_ui::settings::open_settings_window(tr(m::ApplicationSettingsWindow_WindowTitle), pages, |cx| crate::main_window::refresh(cx), cx) {
         Ok(handle) => {
+            cx.set_global(OpenWindow(Some(handle)));
             let _ = handle.update(cx, |_, window, cx| {
                 window.on_window_should_close(cx, move |window, cx| {
                     AppState::get_mut(cx).save();

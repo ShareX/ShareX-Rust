@@ -137,7 +137,7 @@ fn personal_path_config_file_in(
     default_personal_folder: &Path,
 ) -> PathBuf {
     let next_to_exe = application_folder.join(PERSONAL_PATH_CONFIG_FILE_NAME);
-    if next_to_exe.exists() {
+    if next_to_exe.is_file() {
         next_to_exe
     } else {
         default_personal_folder.join(PERSONAL_PATH_CONFIG_FILE_NAME)
@@ -167,6 +167,17 @@ pub fn write_personal_path_config(file: &Path, path: &str) -> std::io::Result<bo
     Ok(true)
 }
 
+/// `FileHelpers.SanitizePath` for a personal folder path. `Path.GetInvalidFileNameChars` depends on the system:
+/// Windows removes `"<>|:*?` and control characters, while Linux and macOS only forbid NUL, so a folder like
+/// `/home/me/Team:ShareX` stays as it is there.
+pub fn sanitize_personal_path(text: &str) -> String {
+    if std::path::MAIN_SEPARATOR == '\\' {
+        crate::name_parser::sanitize_path(text)
+    } else {
+        text.trim().replace('\0', "")
+    }
+}
+
 /// `UpdatePersonalFolderPreview`: the folder a personal path typed on the Paths page stands for. An empty path
 /// means the default folder (`ShareX` next to the executable in portable mode); anything else is sanitized, has
 /// its variables expanded and, when relative, is resolved against the executable's folder.
@@ -185,7 +196,7 @@ fn personal_folder_preview_in(
     text: &str,
     portable: bool,
 ) -> PathBuf {
-    let path = crate::name_parser::sanitize_path(text);
+    let path = sanitize_personal_path(text);
     if path.is_empty() {
         if portable {
             application_folder.join("ShareX")
@@ -207,6 +218,14 @@ impl AppPaths {
             })
         };
         let sandbox = has(&["sandbox"]);
+        // `PersonalPathManager.Initialize` stops at `-sandbox`, before portable mode and `PersonalPath.cfg`.
+        if sandbox {
+            return Self {
+                personal_folder: default_personal_folder(),
+                portable: false,
+                sandbox,
+            };
+        }
         let portable_folder = absolute_path("ShareX");
         let mut paths = if has(&["portable", "p"]) || absolute_path("Portable").exists() {
             Self {
@@ -227,9 +246,7 @@ impl AppPaths {
                 sandbox,
             }
         };
-        if !sandbox {
-            paths.ensure_personal_folder(&default_personal_folder());
-        }
+        paths.ensure_personal_folder(&default_personal_folder());
         paths
     }
 
@@ -459,11 +476,14 @@ mod tests {
             personal_folder_preview_in(&exe, &documents, "%SHAREX_PERSONAL_TEST%/ShareX", false),
             dir.join("env").join("ShareX")
         );
-        // Characters not allowed in a file name are removed, like `FileHelpers.SanitizePath`.
+        // Characters the system doesn't allow in a file name are removed, like `FileHelpers.SanitizePath`.
+        let windows = std::path::MAIN_SEPARATOR == '\\';
         assert_eq!(
             personal_folder_preview_in(&exe, &documents, "Da*ta?", false),
-            exe.join("Data")
+            exe.join(if windows { "Data" } else { "Da*ta?" })
         );
+        assert_eq!(sanitize_personal_path(" Team:Share\0X "), if windows { "TeamShareX" } else { "Team:ShareX" });
+        assert_eq!(sanitize_personal_path("C:\\Sha|reX"), if windows { "C:\\ShareX" } else { "C:\\Sha|reX" });
         // A first character of more than one byte used to panic in `sanitize_path`.
         assert_eq!(
             personal_folder_preview_in(&exe, &documents, "éa", false),

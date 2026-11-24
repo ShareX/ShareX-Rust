@@ -153,6 +153,8 @@ pub struct SettingsView {
     /// The menu open from a `Row::Menu`, by row key.
     open_menu: Option<(String, Entity<crate::flyout::FlyoutMenu>)>,
     inputs: HashMap<String, (Entity<InputState>, Subscription)>,
+    /// The stored value each `Row::TextButtons` box last showed, by row key.
+    synced: HashMap<String, String>,
     focus: FocusHandle,
     _search_subscription: Subscription,
     on_change: Rc<dyn Fn(&mut App)>,
@@ -180,6 +182,7 @@ impl SettingsView {
             open_combo: None,
             open_menu: None,
             inputs: HashMap::new(),
+            synced: HashMap::new(),
             focus: crate::focus::initial_focus(window, cx),
             _search_subscription: sub,
             on_change: Rc::new(on_change),
@@ -351,10 +354,15 @@ impl SettingsView {
             Row::TextButtons { get, set, buttons } => {
                 let value = get(cx);
                 let state = self.input(&key, value.clone(), set.clone(), false, window, cx);
-                // A button (Browse) changed the value: show it. The value is already stored, and `set_value` sends
+                // A button (Browse) changed the value: show it. Only a change of the stored value counts, so text
+                // being composed in the box (IME) is left alone. The value is already stored, and `set_value` sends
                 // no change event.
-                if state.read(cx).value().as_ref() != value.as_str() {
-                    state.update(cx, |s, cx| s.set_value(value, window, cx));
+                let synced = self.synced.entry(key.clone()).or_insert_with(|| value.clone());
+                if *synced != value {
+                    *synced = value.clone();
+                    if state.read(cx).value().as_ref() != value.as_str() {
+                        state.update(cx, |s, cx| s.set_value(value, window, cx));
+                    }
                 }
                 let mut row = div().flex().items_center().gap(px(8.0)).child(text_box_frame(true, &p).min_w(px(300.0)).flex_1().child(Input::new(&state).appearance(false)));
                 for (i, (label, action)) in buttons.iter().enumerate() {
@@ -528,6 +536,7 @@ impl Render for SettingsView {
         // Inputs of other pages are dropped so they rebuild from the settings when shown again.
         let prefix = format!("{}-", self.selected);
         self.inputs.retain(|k, _| k.starts_with(&prefix));
+        self.synced.retain(|k, _| k.starts_with(&prefix));
 
         let entity = cx.entity();
         div()
