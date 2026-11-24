@@ -7,6 +7,8 @@ pub mod custom_uploader_settings;
 pub mod debug_log_window;
 pub mod destination_menu_model;
 pub mod destination_settings;
+pub mod display_diagnostics;
+pub mod display_diagnostics_window;
 pub mod directory_indexer_window;
 pub mod drag_drop_upload;
 pub mod hash_checker_window;
@@ -34,6 +36,7 @@ pub mod response_window;
 pub mod ruler;
 pub mod start_screen;
 pub mod state;
+mod sys;
 pub mod task_settings;
 pub mod tasks;
 pub mod upload;
@@ -553,7 +556,7 @@ pub fn exit(cx: &mut App) {
 }
 
 /// The RESX culture of a `SupportedLanguage` (`LanguageHelper.GetCultureName`).
-fn language_code(language: sharex_core::SupportedLanguage) -> String {
+pub(crate) fn language_code(language: sharex_core::SupportedLanguage) -> String {
     use sharex_core::SupportedLanguage::*;
     match language {
         Automatic => return system_language(),
