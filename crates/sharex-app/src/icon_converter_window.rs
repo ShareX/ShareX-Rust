@@ -44,7 +44,7 @@ pub fn show(cx: &mut App) {
     };
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
-        cx.new(|cx| IconConverterWindow::new(cx))
+        cx.new(IconConverterWindow::new)
     });
     if let Err(e) = opened {
         log::error!("opening the Icon converter window failed: {e:#}");
@@ -384,7 +384,8 @@ impl IconConverterWindow {
     }
 
     /// The preview panel: the image and its size, or the drop hint while there is none.
-    fn preview_panel(&self, p: &Palette) -> impl IntoElement {
+    fn preview_panel(&self, theme: &Theme) -> impl IntoElement {
+        let p = &theme.palette;
         let body = if let Some((image, w, h)) = self.preview.clone() {
             let (w, h) = (w as f32, h as f32);
             div()
@@ -412,7 +413,7 @@ impl IconConverterWindow {
                         .size_full(),
                     ),
                 )
-                .child(div().flex().justify_center().font_weight(FontWeight::NORMAL).child(self.details.clone()))
+                .child(rounded_line(13.0, theme).flex().justify_center().font_weight(FontWeight::NORMAL).child(self.details.clone()))
         } else {
             div()
                 .size_full()
@@ -422,16 +423,24 @@ impl IconConverterWindow {
                 .justify_center()
                 .gap(px(10.0))
                 .child(icon(i::FILE_IMAGE, 46.0, p.text_secondary))
-                .child(div().text_size(px(16.0)).text_color(hsla(p.text)).child(tr(s::IconConverterWindow_Drop_an_image_here)))
-                .child(div().font_weight(FontWeight::NORMAL).child(tr(s::IconConverterWindow_or_use_Browse_to_choose_a_file)))
+                .child(rounded_line(16.0, theme).text_size(px(16.0)).text_color(hsla(p.text)).child(tr(s::IconConverterWindow_Drop_an_image_here)))
+                .child(rounded_line(13.0, theme).font_weight(FontWeight::NORMAL).child(tr(s::IconConverterWindow_or_use_Browse_to_choose_a_file)))
         };
         div().flex_1().min_w_0().min_h_0().child(panel(p).size_full().overflow_hidden().p(px(16.0)).child(body))
     }
 }
 
-/// A `TextBlock` inside a button's `StackPanel`: the TextBlock font in SemiBold, not the Inter of a button's own text.
+/// A `TextBlock` inside a button's `StackPanel`: the TextBlock font, not the Inter of a button's own text, at the
+/// button's Normal weight (measured on the reference: SemiBold makes Convert 2px wider).
 fn text_block(text: &'static str, theme: &Theme) -> gpui::Div {
-    div().font_family(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::SEMIBOLD).child(text)
+    div().font_family(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::NORMAL).child(text)
+}
+
+/// One `TextBlock` line of `font_size` as Avalonia lays it out: the font's natural line at the top of a box that layout
+/// rounding takes up to whole pixels (13px Segoe UI: 17.3 to 18; 16px: 21.3 to 22). GPUI would centre the text in a
+/// taller line instead, 0.4px lower.
+fn rounded_line(font_size: f32, theme: &Theme) -> gpui::Div {
+    div().h(px((font_size * theme.line_height).ceil())).line_height(relative(theme.line_height))
 }
 
 /// `Border.converter-panel`: the panel background, a 1px border and radius 4.
@@ -509,7 +518,7 @@ impl Render for IconConverterWindow {
             .flex_col()
             .gap(px(12.0))
             .child(self.source_panel(&theme, cx))
-            .child(div().flex_1().min_h_0().flex().gap(px(12.0)).child(self.options_panel(&theme, cx)).child(self.preview_panel(&p)))
+            .child(div().flex_1().min_h_0().flex().gap(px(12.0)).child(self.options_panel(&theme, cx)).child(self.preview_panel(&theme)))
             .child(
                 div()
                     .flex()
