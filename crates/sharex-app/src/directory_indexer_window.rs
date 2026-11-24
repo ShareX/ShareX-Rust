@@ -40,14 +40,10 @@ const SETTINGS_KEY: &str = "IndexerSettings";
 /// `NumericUpDown Minimum="0" Maximum="1000"` for the maximum depth.
 pub const MAX_DEPTH: i32 = 1000;
 
-/// `TaskHelpers.OpenDirectoryIndexer`: opens the window with the default task settings.
+/// `TaskHelpers.OpenDirectoryIndexer`: opens the window with the default task settings, whose indexer settings it
+/// edits.
 pub fn show(cx: &mut App) {
     let task = AppState::get(cx).default_task_settings();
-    show_with(task, cx);
-}
-
-/// `ToolsIntegration.ShowDirectoryIndexerWindow` with `task`'s indexer settings.
-pub fn show_with(task: TaskSettings, cx: &mut App) {
     // Width 980, Height 680, MinWidth 820, MinHeight 580, CenterScreen.
     let bounds = Bounds::centered(None, size(px(980.0), px(680.0)), cx);
     let title = SharedString::from(tr(s::DirectoryIndexerWindow_ShareX_Directory_Indexer));
@@ -74,8 +70,10 @@ pub fn show_with(task: TaskSettings, cx: &mut App) {
     }
 }
 
-/// `UploadManager.IndexFolder()`: asks for a folder, then indexes and uploads it.
-pub fn index_folder_dialog(task: TaskSettings, cx: &mut App) {
+/// `UploadManager.IndexFolder()`: asks for a folder, then indexes and uploads it with the default task settings
+/// (`TaskHelpers.ExecuteJob` passes none for this job).
+pub fn index_folder_dialog(cx: &mut App) {
+    let task = AppState::get(cx).default_task_settings();
     let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await
@@ -232,6 +230,11 @@ pub fn save_file_name(folder: &str, output: IndexerOutput) -> String {
 fn folder_name(folder: &str) -> String {
     let trimmed = folder.trim_end_matches(['/', std::path::MAIN_SEPARATOR]);
     Path::new(trimmed).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The save dialog's `DefaultExtension`: a name typed without an extension gets the format's.
+pub fn with_default_extension(path: PathBuf, extension: &str) -> PathBuf {
+    if path.extension().is_some() { path } else { path.with_extension(extension) }
 }
 
 /// What Save as writes: the output as UTF-8 with a byte order mark (`new UTF8Encoding(true)`).
@@ -420,9 +423,13 @@ impl DirectoryIndexerWindow {
         }
     }
 
+    /// A spinner click. `set_value` sends no change event, so the setting is updated here.
     fn step_depth(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
-        let v = (self.settings.max_depth_level + delta).clamp(0, MAX_DEPTH);
+        let v = self.settings.max_depth_level.saturating_add(delta).clamp(0, MAX_DEPTH);
+        self.settings.max_depth_level = v;
+        self.persist(cx);
         self.depth_input.update(cx, |s, cx| s.set_value(v.to_string(), window, cx));
+        cx.notify();
     }
 
     fn can_index(&self) -> bool {
@@ -485,7 +492,9 @@ impl DirectoryIndexerWindow {
             {
                 let _ = this.update_in(cx, |this, window, cx| {
                     let path = file.to_string_lossy().into_owned();
-                    // The box's change event stores it.
+                    // `set_value` sends no change event, so the setting is stored here.
+                    this.settings.custom_css_file_path = path.clone();
+                    this.persist(cx);
                     this.css_input.update(cx, |s, cx| s.set_value(path, window, cx));
                     cx.notify();
                 });
@@ -561,9 +570,11 @@ impl DirectoryIndexerWindow {
         let dir = PathBuf::from(&self.folder);
         let receiver = cx.prompt_for_new_path(&dir, Some(&name));
         let bytes = saved_bytes(&self.source);
+        let ext = extension(self.source_output);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(path))) = receiver.await {
-                let result = std::fs::write(&path, bytes);
+                let path = with_default_extension(path, ext);
+                let result = cx.background_executor().spawn(async move { std::fs::write(&path, bytes) }).await;
                 let _ = this.update_in(cx, |this, window, cx| match result {
                     Ok(()) => window.remove_window(),
                     Err(e) => {
@@ -1137,6 +1148,12 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_name_without_an_extension_gets_the_format_one() {
+        assert_eq!(with_default_extension(PathBuf::from("/tmp/report"), "html"), PathBuf::from("/tmp/report.html"));
+        assert_eq!(with_default_extension(PathBuf::from("/tmp/report.txt"), "html"), PathBuf::from("/tmp/report.txt"));
+    }
+
+    #[test]
     fn saved_files_start_with_a_byte_order_mark() {
         assert_eq!(saved_bytes("a"), b"\xEF\xBB\xBFa");
         assert_eq!(saved_bytes(""), b"\xEF\xBB\xBF");
@@ -1181,6 +1198,17 @@ mod tests {
             let v = toggle.value(&mut back);
             *v = !*v;
             assert_eq!(back, before, "{toggle:?}");
+        }
+        // Each toggle has its own field: flipping all of them one after another leaves no default value.
+        let mut settings = IndexerSettings::default();
+        let defaults = IndexerSettings::default();
+        for toggle in all {
+            let v = toggle.value(&mut settings);
+            *v = !*v;
+        }
+        let mut flipped = defaults.clone();
+        for toggle in all {
+            assert_ne!(*toggle.value(&mut settings), *toggle.value(&mut flipped), "{toggle:?} shares a field");
         }
         assert_eq!(Toggle::FoldersOnly.label(), "Folders only");
     }

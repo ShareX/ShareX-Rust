@@ -71,7 +71,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
             None => crate::upload_jobs::upload_file_dialog(task, cx),
         },
         HotkeyType::FolderUpload => crate::upload_jobs::upload_folder_dialog(task, cx),
-        HotkeyType::IndexFolder => crate::directory_indexer_window::index_folder_dialog(task, cx),
+        HotkeyType::IndexFolder => crate::directory_indexer_window::index_folder_dialog(cx),
         HotkeyType::ClipboardUpload => crate::upload_jobs::clipboard_upload(task, cx),
         HotkeyType::ClipboardUploadWithContentViewer => crate::upload_dialogs::show_clipboard_upload(task, cx),
         HotkeyType::UploadText => crate::upload_dialogs::show_text_upload(task, cx),
