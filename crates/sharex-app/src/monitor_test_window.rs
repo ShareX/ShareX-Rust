@@ -6,7 +6,7 @@
 //! Right change the mode, and in Motion the mouse wheel changes the speed by 50 px/s.
 
 use gpui::{
-    canvas, div, fill, point, prelude::FluentBuilder, px, relative, size, AnyElement, App, AppContext, Bounds, ClickEvent, Context, Corners, Entity,
+    canvas, div, fill, point, prelude::FluentBuilder, px, relative, size, AnyElement, App, AppContext, Bounds, Context, Corners, Entity,
     FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Pixels, Render,
     RenderImage, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window, WindowKind, WindowOptions,
 };
@@ -18,7 +18,7 @@ use sharex_tools::monitor_test::{self as mt, GradientDirection, ImageKey, Mode, 
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::tooltip::Tooltip;
-use sharex_ui::{fields, flyout::dismiss_layer, form::combo_list, hsla, icon, slider::Slider, Theme};
+use sharex_ui::{fields, form::combo_list, hsla, icon, slider::Slider, Theme};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -47,16 +47,18 @@ pub fn show(cx: &mut App) {
     let monitors = sharex_capture::monitors().unwrap_or_default();
     let monitor = pick_monitor(&monitors, sharex_capture::cursor_position()).map(|index| &monitors[index]);
     let displays = cx.displays();
+    // A monitor no display matches keeps its own bounds; with no monitor at all, the primary display.
     let display = match monitor {
-        Some(monitor) => displays.iter().find(|d| {
-            let b = d.bounds();
-            let (x, y, w, h) = monitor.logical;
-            (f32::from(b.origin.x) - x).abs() < 2.0 && (f32::from(b.origin.y) - y).abs() < 2.0 && (f32::from(b.size.width) - w).abs() < 2.0 && (f32::from(b.size.height) - h).abs() < 2.0
-        }),
-        None => None,
-    }
-    .cloned()
-    .or_else(|| cx.primary_display());
+        Some(monitor) => displays
+            .iter()
+            .find(|d| {
+                let b = d.bounds();
+                let (x, y, w, h) = monitor.logical;
+                (f32::from(b.origin.x) - x).abs() < 2.0 && (f32::from(b.origin.y) - y).abs() < 2.0 && (f32::from(b.size.width) - w).abs() < 2.0 && (f32::from(b.size.height) - h).abs() < 2.0
+            })
+            .cloned(),
+        None => cx.primary_display(),
+    };
     let bounds = match (&display, monitor) {
         (Some(d), _) => d.bounds(),
         (None, Some(m)) => {
@@ -82,7 +84,7 @@ pub fn show(cx: &mut App) {
     };
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
-        let view = cx.new(MonitorTestWindow::new);
+        let view = cx.new(|cx| MonitorTestWindow::new(window, cx));
         // `Activate(); Focus();`
         window.activate_window();
         let focus = view.read(cx).focus.clone();
@@ -214,10 +216,13 @@ pub struct MonitorTestWindow {
     rendering: bool,
     /// The mouse button pressed on the pattern, so its release acts (`InitialPressMouseButton`).
     surface_press: Option<MouseButton>,
+    _focus_lost: Subscription,
 }
 
 impl MonitorTestWindow {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // When the focused control goes away (a combo box or picker of another mode), the keys come back to the window.
+        let focus_lost = cx.on_focus_lost(window, |this: &mut Self, window, cx| window.focus(&this.focus, cx));
         Self {
             test: MonitorTest::default(),
             controls_visible: true,
@@ -229,6 +234,7 @@ impl MonitorTestWindow {
             image: None,
             rendering: false,
             surface_press: None,
+            _focus_lost: focus_lost,
         }
     }
 
@@ -293,10 +299,7 @@ impl MonitorTestWindow {
         .detach();
     }
 
-    fn toggle_combo(&mut self, combo: Combo, e: &ClickEvent, cx: &mut Context<Self>) {
-        if sharex_ui::dismiss::just_closed(combo.id(), e) {
-            return;
-        }
+    fn toggle_combo(&mut self, combo: Combo, cx: &mut Context<Self>) {
         self.picker = None;
         self.open_combo = if self.open_combo == Some(combo) { None } else { Some(combo) };
         cx.notify();
@@ -320,22 +323,17 @@ impl MonitorTestWindow {
         }
     }
 
-    fn toggle_picker(&mut self, target: ColorTarget, e: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if sharex_ui::dismiss::just_closed(target.id(), e) {
-            return;
-        }
+    fn toggle_picker(&mut self, target: ColorTarget, window: &mut Window, cx: &mut Context<Self>) {
         self.open_combo = None;
+        // A combo box that kept the focus would take the keys behind the picker.
+        window.focus(&self.focus, cx);
         if self.picker.take().is_some_and(|(open, _, _)| open == target) {
             cx.notify();
             return;
         }
-        // The RGB color keeps only red, green and blue; the gradient colors keep their alpha. `ColorView` has no
-        // eyedropper.
+        // `ColorView`: alpha shown (the RGB setter drops it, the gradient colors keep it), no eyedropper.
         let color = rgba8(self.color(target));
-        let picker = cx.new(|cx| {
-            let picker = ColorPicker::new(color, window, cx);
-            if target == ColorTarget::Rgb { picker.rgb_only() } else { picker.without_eyedropper() }
-        });
+        let picker = cx.new(|cx| ColorPicker::new(color, window, cx).without_eyedropper());
         let subscription = cx.subscribe_in(&picker, window, move |this: &mut Self, _, e: &ColorPickerEvent, _, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 let c = [c.r, c.g, c.b, c.a];
@@ -350,6 +348,13 @@ impl MonitorTestWindow {
         });
         self.picker = Some((target, picker, subscription));
         cx.notify();
+    }
+
+    /// A press outside an open list or picker: closes it, and the press goes no further.
+    fn light_dismiss(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.surface_press = None;
+        self.close_popups(cx);
+        cx.stop_propagation();
     }
 
     fn close_popups(&mut self, cx: &mut Context<Self>) {
@@ -401,7 +406,7 @@ impl MonitorTestWindow {
             let select = select.clone();
             move |i, w, cx| select(i, w, cx)
         });
-        let trigger = fields::combo(combo.id(), text, "", true, p).on_click(cx.listener(move |this, e, _, cx| this.toggle_combo(combo, e, cx)));
+        let trigger = fields::combo(combo.id(), text, "", true, p).on_click(cx.listener(move |this, _, _, cx| this.toggle_combo(combo, cx)));
         let mut el = div().relative().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
         if open {
             let list = combo_list((combo.id(), 1usize), items, selected, 180.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
@@ -424,7 +429,7 @@ impl MonitorTestWindow {
                 .gap(px(10.0))
                 .child(div().flex_none().size(px(24.0)).rounded(px(4.0)).border_1().border_color(hsla(p.border)).bg(hsla(rgba8([color[0], color[1], color[2], color[3]]))))
                 .child(div().font_weight(FontWeight::NORMAL).child(mt::hex(color)))
-                .on_click(cx.listener(move |this, e, window, cx| this.toggle_picker(target, e, window, cx))),
+                .on_click(cx.listener(move |this, _, window, cx| this.toggle_picker(target, window, cx))),
         );
         if let Some((open, picker, _)) = &self.picker
             && *open == target
@@ -619,7 +624,9 @@ impl MonitorTestWindow {
                     .child(mode_button("monitor-mode-motion", Mode::Motion, i::MOVE_HORIZONTAL, tr(s::MonitorTestWindow_Motion), cx)),
             )
             .child(div().border_t_1().border_color(hsla(p.border)).pt(px(12.0)).child(self.settings(p, window, cx)))
-            // The panel keeps its clicks and the wheel from the pattern (`OnControlsPointer*`).
+            // The panel keeps its clicks and the wheel from the pattern (`OnControlsPointer*`); a press here also ends a
+            // press that began on the pattern, so its release does not act.
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.surface_press = None))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
@@ -725,19 +732,21 @@ impl Render for MonitorTestWindow {
             }))
             .child(pattern)
             .when(self.controls_visible, |d| d.child(div().absolute().top(px(16.0)).left_0().right_0().flex().justify_center().child(self.panel(&p, window, cx))))
+            // Light dismiss: a left or right press outside an open list or picker closes it and goes no further, so it
+            // neither reaches the pattern nor clicks what is under it.
             .when(self.open_combo.is_some() || self.picker.is_some(), |d| {
-                let e = cx.entity().downgrade();
-                d.child(dismiss_layer(move |w, cx| {
-                    let _ = e.update(cx, |v, cx| {
-                        let key = match (v.open_combo, &v.picker) {
-                            (Some(c), _) => c.id(),
-                            (None, Some((target, _, _))) => target.id(),
-                            (None, None) => "",
-                        };
-                        sharex_ui::dismiss::closed_by_press(key, w.mouse_position());
-                        v.close_popups(cx);
-                    });
-                }))
+                d.child(
+                    gpui::deferred(
+                        div()
+                            .id("monitor-dismiss")
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, cx.listener(Self::light_dismiss))
+                            .on_mouse_down(MouseButton::Right, cx.listener(Self::light_dismiss)),
+                    )
+                    .with_priority(2),
+                )
             })
     }
 }
