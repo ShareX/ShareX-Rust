@@ -78,4 +78,7 @@
   <data name="MigrationReportWindow_Empty" xml:space="preserve">
     <value>Nothing was migrated.</value>
   </data>
+  <data name="StartScreen_RunAtLogin" xml:space="preserve">
+    <value>Run ShareX when you log in</value>
+  </data>
 </root>

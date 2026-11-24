@@ -38,6 +38,16 @@ use std::sync::Arc;
 // ---------------------------------------------------------------------------------------------------------------
 
 /// Whether the start screen opens on this run (`Program.cs`: `ShowStartScreen && !StartupOptions.Sandbox`).
+/// The label of the "run at startup" option. The reference text names Windows, which is right on Windows only, so
+/// elsewhere the option says it runs when the user logs in.
+fn startup_label() -> String {
+    if std::env::consts::OS == "windows" {
+        tr(m::ApplicationSettingsForm_cbStartWithWindows_Text).to_string()
+    } else {
+        tr(m::StartScreen_RunAtLogin).to_string()
+    }
+}
+
 pub fn should_show(config: &ApplicationConfig, sandbox: bool) -> bool {
     config.show_start_screen && !sandbox
 }
@@ -1063,7 +1073,7 @@ impl StartScreen {
             .flex_col()
             .child(Self::setting_row(i::LANGUAGE, remove_trailing_colon(tr(m::ApplicationSettingsWindow_LanguageLabel)).to_string().into(), language, lh, p))
             .child(div().h(px(1.0)).bg(hsla(p.border)))
-            .child(Self::setting_row(i::ROCKET, tr(m::ApplicationSettingsForm_cbStartWithWindows_Text).into(), startup.into_any_element(), lh, p))
+            .child(Self::setting_row(i::ROCKET, startup_label().into(), startup.into_any_element(), lh, p))
             .into_any_element()
     }
 }
@@ -1228,6 +1238,13 @@ pub(crate) fn primary_button(id: &'static str, label: &'static str, radius: f32,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_startup_option_names_windows_only_on_windows() {
+        let label = startup_label();
+        assert_eq!(label.contains("Windows"), std::env::consts::OS == "windows", "{label}");
+        assert!(label.starts_with("Run ShareX when"), "{label}");
+    }
 
     fn config() -> ApplicationConfig {
         ApplicationConfig::default()
