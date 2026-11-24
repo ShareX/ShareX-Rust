@@ -48,7 +48,7 @@ fn main() {
     init_logger();
     let command = parse_args();
 
-    gpui::application().run(move |cx| {
+    sharex_ui::application().run(move |cx| {
         gpui::init(cx);
         match command {
             Command::ImageEditor(path) => {

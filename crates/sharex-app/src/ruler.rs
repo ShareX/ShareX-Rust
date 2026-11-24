@@ -9,7 +9,7 @@
 
 use gpui::{
     canvas, div, point, px, size, AnyWindowHandle, App, AppContext, BorderStyle, Bounds, ClipboardItem, Context,
-    CursorStyle, DispatchPhase, Entity, FocusHandle, FontWeight, Hitbox, HitboxBehavior, InteractiveElement,
+    DispatchPhase, Entity, FocusHandle, FontWeight, Hitbox, HitboxBehavior, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
     Render, ScrollDelta, ScrollEvent, SharedString, Styled, TextAlign, TitlebarOptions, Window,
     WindowBackgroundAppearance, WindowHandle, WindowId, WindowKind, WindowOptions,
@@ -428,7 +428,8 @@ impl Render for RulerOverlay {
                 if let Some(frame) = &frame {
                     frame.paint_frame(window, cx);
                 }
-                window.set_cursor_style(CursorStyle::Crosshair, &hitbox);
+                // `StandardCursorType.Cross`: the Ruler keeps the system crosshair.
+                window.set_cursor_style(sharex_ui::cursor::system_crosshair(), &hitbox);
                 let v = entity.clone();
                 let hb = hitbox.clone();
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {

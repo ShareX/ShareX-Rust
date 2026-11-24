@@ -2,7 +2,7 @@
 //! options toolbars together, kept inside the view; a double click puts them back. The offset is saved in
 //! `TopToolbarOffsetX` and `TopToolbarOffsetY`.
 
-use gpui::{div, px, AnyElement, Bounds, Context, CursorStyle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Size, StatefulInteractiveElement, Styled};
+use gpui::{div, px, AnyElement, Bounds, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Size, StatefulInteractiveElement, Styled};
 use sharex_l10n::{image_editor as s, tr};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -111,8 +111,8 @@ pub fn drag_handle<V: 'static>(p: &sharex_theme::Palette, on_down: impl Fn(&mut 
         .flex()
         .items_center()
         .justify_center()
-        // `SizeAll`; GPUI has no four-way move cursor, so the open hand stands in for it.
-        .cursor(CursorStyle::OpenHand)
+        // `Cursor="SizeAll"`.
+        .cursor(sharex_ui::cursor::size_all())
         .relative()
         .child(div().group_hover("top-toolbar-drag-handle", |d| d.invisible()).child(dots(p.text_secondary)))
         .child(div().absolute().inset_0().flex().items_center().justify_center().invisible().group_hover("top-toolbar-drag-handle", |d| d.visible()).child(dots(p.text)))

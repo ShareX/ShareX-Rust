@@ -47,22 +47,9 @@ fn system_id(t: CursorType) -> Option<u32> {
     })
 }
 
-/// Decodes a `.cur` file: cursors and icons share their DIB payload, so the cursor directory's hotspot fields become an
-/// icon's planes and bit depth and the icon decoder reads it, mask included.
+/// Decodes a `.cur` file (`sharex_ui::cursor::decode_cur`, shared with ShareX's own cursors).
 pub fn decode_cur(data: &[u8]) -> Option<RgbaImage> {
-    if data.len() < 22 {
-        return None;
-    }
-    let mut d = data.to_vec();
-    let offset = u32::from_le_bytes([d[18], d[19], d[20], d[21]]) as usize;
-    if d.len() < offset + 16 {
-        return None;
-    }
-    let bit_count = [d[offset + 14], d[offset + 15]];
-    d[2..4].copy_from_slice(&1u16.to_le_bytes());
-    d[10..12].copy_from_slice(&1u16.to_le_bytes());
-    d[12..14].copy_from_slice(&bit_count);
-    image::load_from_memory_with_format(&d, image::ImageFormat::Ico).ok().map(|i| i.to_rgba8())
+    sharex_ui::cursor::decode_cur(data).map(|c| c.image)
 }
 
 /// The image of a cursor type (`CreateAnnotationBitmap`), cached; `None` where the platform has no such cursor.
