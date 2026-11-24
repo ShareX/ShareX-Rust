@@ -17,25 +17,43 @@
 use crate::hsla;
 use gpui::{
     div, prelude::FluentBuilder, px, App, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, ScrollHandle, SharedString, Styled, Window,
+    ParentElement, ScrollHandle, SharedString, Styled, Window,
 };
 use sharex_theme::{approach, Palette, Rgba8};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+gpui::actions!(sharex_combo, [FocusNextControl, FocusPreviousControl]);
+
+/// The key context of a focused combo box. Its Tab and Shift+Tab bindings are deeper than those of GPUI Kit's
+/// window `Root`, which would otherwise move the focus without closing the list.
+const CONTEXT: &str = "ShareXCombo";
+
+struct Bound;
+impl gpui::Global for Bound {}
+
+/// Binds Tab and Shift+Tab for focused combo boxes, once.
+pub fn init(cx: &mut App) {
+    if cx.has_global::<Bound>() {
+        return;
+    }
+    cx.bind_keys([gpui::KeyBinding::new("tab", FocusNextControl, Some(CONTEXT)), gpui::KeyBinding::new("shift-tab", FocusPreviousControl, Some(CONTEXT))]);
+    cx.set_global(Bound);
+}
+
 /// How long typed text keeps adding to the search (`SelectingItemsControl`'s one-second `DispatcherTimer`).
-pub const TEXT_SEARCH_TIMEOUT: Duration = Duration::from_secs(1);
+const TEXT_SEARCH_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The modifier keys that change what a key does to a combo.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Mods {
-    pub alt: bool,
-    pub shift: bool,
+struct Mods {
+    alt: bool,
+    shift: bool,
 }
 
 /// What a key does to a combo box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
+enum Action {
     /// Open the list.
     Open,
     /// Close the list and keep the selection.
@@ -54,7 +72,7 @@ pub enum Action {
 
 /// What `key` does to a combo with `count` items. `highlight` is the highlighted item while the list is open.
 /// `None` means the key is not the combo's.
-pub fn key_action(key: &str, mods: Mods, open: bool, selected: Option<usize>, highlight: Option<usize>, count: usize) -> Option<Action> {
+fn key_action(key: &str, mods: Mods, open: bool, selected: Option<usize>, highlight: Option<usize>, count: usize) -> Option<Action> {
     let toggle = if open { Action::Close } else { Action::Open };
     match key {
         // `ComboBox.OnKeyDown`: F4 without Alt, or Alt with Up or Down, toggles the list.
@@ -97,14 +115,14 @@ pub fn key_action(key: &str, mods: Mods, open: bool, selected: Option<usize>, hi
 /// Type-to-select (`SelectingItemsControl.OnTextInput`): typed text adds to the search term until a second passes
 /// without typing, and the first item that starts with the term, ignoring case, is selected.
 #[derive(Clone, Debug, Default)]
-pub struct TextSearch {
+struct TextSearch {
     term: String,
     last: Option<Instant>,
 }
 
 impl TextSearch {
     /// Adds `text` typed at `now` and returns the item to select, if one matches.
-    pub fn push(&mut self, text: &str, now: Instant, items: &[SharedString]) -> Option<usize> {
+    fn push(&mut self, text: &str, now: Instant, items: &[SharedString]) -> Option<usize> {
         if self.last.is_some_and(|last| now.duration_since(last) >= TEXT_SEARCH_TIMEOUT) {
             self.term.clear();
         }
@@ -114,31 +132,32 @@ impl TextSearch {
     }
 
     /// The text typed so far.
-    pub fn term(&self) -> &str {
+    #[cfg(test)]
+    fn term(&self) -> &str {
         &self.term
     }
 }
 
 /// The first item that starts with `term`, ignoring case (`StringComparison.OrdinalIgnoreCase`).
-pub fn find(items: &[SharedString], term: &str) -> Option<usize> {
+fn find(items: &[SharedString], term: &str) -> Option<usize> {
     if term.is_empty() {
         return None;
     }
     items.iter().position(|item| starts_with_ignore_case(item, term))
 }
 
-/// `string.StartsWith(term, StringComparison.OrdinalIgnoreCase)`: characters compared after a one-to-one upper-case
-/// mapping (a character whose upper case is longer than one character stays as it is).
+/// `string.StartsWith(term, StringComparison.OrdinalIgnoreCase)`: characters compared through their one-to-one upper
+/// or lower case (a mapping longer than one character is not used).
 fn starts_with_ignore_case(text: &str, term: &str) -> bool {
-    fn upper(c: char) -> char {
-        let mut u = c.to_uppercase();
-        match (u.next(), u.next()) {
+    fn single(mut mapped: impl Iterator<Item = char>, c: char) -> char {
+        match (mapped.next(), mapped.next()) {
             (Some(one), None) => one,
             _ => c,
         }
     }
+    let same = |a: char, b: char| a == b || single(a.to_uppercase(), a) == single(b.to_uppercase(), b) || single(a.to_lowercase(), a) == single(b.to_lowercase(), b);
     let mut text = text.chars();
-    term.chars().all(|t| text.next().is_some_and(|c| upper(c) == upper(t)))
+    term.chars().all(|t| text.next().is_some_and(|c| same(c, t)))
 }
 
 /// The text a key types, for the search: none with Control, Alt, the platform key or Fn held, and none for Space,
@@ -196,11 +215,6 @@ impl ComboState {
     pub fn list(&self) -> ListKeys {
         ListKeys { highlight: self.nav.highlight, ring: self.nav.ring, scroll: self.scroll.clone() }
     }
-
-    /// The focus handle, a tab stop.
-    pub fn focus_handle(&self) -> &FocusHandle {
-        &self.focus
-    }
 }
 
 /// The keyboard highlight of an open list, for [`crate::form::combo_list`].
@@ -222,7 +236,7 @@ pub type OnOpen = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 pub type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 /// What a combo box's call site knows: whether it is open and enabled, its items and selection, and how to open,
-/// close and select. `select` is the list's `on_select`, which may close the list.
+/// close and select. `select` may close the list (it is usually the list's `on_select`) or leave it open.
 pub struct ComboKeys {
     pub open: bool,
     pub enabled: bool,
@@ -290,12 +304,17 @@ pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, 
     let on_mouse = state.clone();
     let on_key = state.clone();
     let keys = Rc::new(keys);
+    let (next, previous) = (keys.clone(), keys.clone());
     trigger
         .track_focus(&focus)
-        .on_mouse_down(MouseButton::Left, move |_, _, cx| on_mouse.update(cx, |s, _| s.nav.quiet = true))
+        .key_context(CONTEXT)
+        // Any button focuses the element, and none of them is keyboard focus.
+        .on_any_mouse_down(move |_, _, cx| on_mouse.update(cx, |s, _| s.nav.quiet = true))
         // The capture phase runs before the element's own Enter and Space click, so a key that opens the list
         // cannot also toggle it through the call site's `on_click`.
         .capture_key_down(move |e: &KeyDownEvent, window, cx| handle_key(e, &on_key, &keys, window, cx))
+        .on_action(move |_: &FocusNextControl, window, cx| tab(false, &next, window, cx))
+        .on_action(move |_: &FocusPreviousControl, window, cx| tab(true, &previous, window, cx))
         // Only the base style: setting `hover` a second time on the trigger hangs the window when it repaints
         // focused (seen on Windows), so under the pointer the call site's hover color shows instead.
         .when(highlight_fill, |d| {
@@ -324,8 +343,15 @@ fn handle_key(e: &KeyDownEvent, state: &Entity<ComboState>, keys: &ComboKeys, wi
             if let Some(i) = found.filter(|&i| Some(i) != selected) {
                 (keys.select)(i, window, cx);
                 if keys.open {
-                    // Setting `SelectedIndex` leaves the list open, but `select` is the list's click handler.
+                    // Setting `SelectedIndex` leaves the list open, but `select` is the list's click handler, and
+                    // `TryFocusSelectedItem` moves the focus to the new item and scrolls to it.
                     (keys.set_open)(true, window, cx);
+                    state.update(cx, |s, cx| {
+                        s.nav.highlight = Some(i);
+                        s.nav.ring = false;
+                        s.scroll.scroll_to_item(i);
+                        cx.notify();
+                    });
                 }
             }
             cx.stop_propagation();
@@ -338,25 +364,33 @@ fn handle_key(e: &KeyDownEvent, state: &Entity<ComboState>, keys: &ComboKeys, wi
         Action::Close => {
             (keys.set_open)(false, window, cx);
         }
-        Action::Select(i) | Action::Commit(i) => (keys.select)(i, window, cx),
+        Action::Select(i) => (keys.select)(i, window, cx),
+        Action::Commit(i) => {
+            (keys.select)(i, window, cx);
+            (keys.set_open)(false, window, cx);
+        }
         Action::Highlight(i) => state.update(cx, |s, cx| {
             s.nav.highlight = Some(i);
             s.nav.ring = true;
             s.scroll.scroll_to_item(i);
             cx.notify();
         }),
-        Action::Tab { back } => {
-            if keys.open {
-                (keys.set_open)(false, window, cx);
-            }
-            if back {
-                window.focus_prev(cx);
-            } else {
-                window.focus_next(cx);
-            }
-        }
+        Action::Tab { back } => tab(back, keys, window, cx),
         Action::Ignore => {}
     }
+}
+
+/// `ComboBox.OnKeyDown` closes an open list on Tab, and the window moves the focus on.
+fn tab(back: bool, keys: &ComboKeys, window: &mut Window, cx: &mut App) {
+    if keys.open {
+        (keys.set_open)(false, window, cx);
+    }
+    if back {
+        window.focus_prev(cx);
+    } else {
+        window.focus_next(cx);
+    }
+    cx.stop_propagation();
 }
 
 /// Fluent's focus rectangle over a highlighted item: 2px `SystemControlFocusVisualPrimaryBrush` outside 1px
@@ -499,6 +533,8 @@ mod tests {
         assert!(!starts_with_ignore_case("PN", "png"));
         // ß has no one-character upper case, so it only matches itself.
         assert!(starts_with_ignore_case("Straße", "STRAß"));
+        // ᾀ and ᾈ upper-case to two characters but lower-case to one, as .NET's simple mapping pairs them.
+        assert!(starts_with_ignore_case("ᾀx", "ᾈ"));
         assert!(!starts_with_ignore_case("Straße", "STRASS"));
         assert_eq!(find(&items(&["a"]), ""), None);
     }

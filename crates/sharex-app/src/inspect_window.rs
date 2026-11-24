@@ -88,13 +88,18 @@ pub fn show(cx: &mut App) {
         window.set_window_title(&title);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        cx.new(|_| InspectWindow {
-            own_handle: platform::native_handle(window),
-            windows: Vec::new(),
-            list_load: None,
-            list_open: false,
-            target: None,
-            focus,
+        cx.new(|cx| {
+            let mut this = InspectWindow {
+                own_handle: platform::native_handle(window),
+                windows: Vec::new(),
+                list_load: None,
+                list_open: false,
+                target: None,
+                focus,
+            };
+            // `SetIgnoredWindowHandle` loads the list once at the start, so the closed list takes Down and typing.
+            this.reload_window_list(window, cx);
+            this
         })
     });
     if let Err(e) = opened {
@@ -146,7 +151,7 @@ fn render_image(image: &image::RgbaImage) -> Arc<RenderImage> {
 }
 
 impl InspectWindow {
-    /// `ReloadWindowList`, when the list opens. The windows and their icons are read in the background, because asking
+    /// `ReloadWindowList`, at the start and when the list opens. The windows and their icons are read in the background, because asking
     /// a busy window for its icon can wait up to a second.
     fn reload_window_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_window_list(window);
@@ -294,9 +299,10 @@ impl InspectWindow {
                 this.toggle_list(window, cx);
             }
         });
+        // Selecting leaves the list as it is: Enter closes it through `set_open`, and typing keeps it open with its
+        // rows.
         let select = by_value(cx, move |this: &mut Self, index: usize, window, cx| {
             if let Some(&handle) = handles.get(index) {
-                this.list_open = false;
                 this.select_window(handle, true, window, cx);
             }
         });

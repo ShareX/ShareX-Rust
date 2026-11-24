@@ -63,6 +63,7 @@ impl Theme {
 
     pub fn init(cx: &mut App, kind: ThemeKind) {
         fonts::load(cx);
+        combo::init(cx);
         cx.set_global(Theme::new(kind));
     }
 }
