@@ -670,7 +670,8 @@ impl MainWindow {
     /// Arrow keys, Home and End while the thumbnail view has focus (`OnThumbnailPanelKeyDown`).
     fn thumbnail_key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
         let k = &e.keystroke;
-        if k.modifiers.control || k.modifiers.alt {
+        // Cmd on macOS, as Ctrl elsewhere.
+        if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
             return;
         }
         let Some(key) = NavKey::from_key(&k.key) else { return };
