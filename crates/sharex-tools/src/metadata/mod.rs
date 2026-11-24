@@ -32,6 +32,12 @@ pub struct MetadataValue {
     pub value: String,
 }
 
+impl AsRef<MetadataValue> for MetadataValue {
+    fn as_ref(&self) -> &MetadataValue {
+        self
+    }
+}
+
 /// `MetadataFormat`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MetadataFormat {
@@ -487,7 +493,7 @@ pub fn can_strip(path: &str) -> bool {
 }
 
 /// `MetadataViewModel.BuildMetadataText`: the "Copy all" text.
-pub fn build_text(entries: &[MetadataValue]) -> String {
+pub fn build_text<T: AsRef<MetadataValue>>(entries: &[T]) -> String {
     let nl = crate::sys::LINE_ENDING;
     let mut out = String::new();
     for (key, items) in group(entries) {
@@ -496,6 +502,7 @@ pub fn build_text(entries: &[MetadataValue]) -> String {
         }
         out.push_str(&format!("# {key}{nl}"));
         for e in items {
+            let e = e.as_ref();
             out.push_str(&format!("    {}: {}{nl}", e.tag, e.value));
         }
     }
@@ -504,13 +511,14 @@ pub fn build_text(entries: &[MetadataValue]) -> String {
 
 /// `GroupBy(x => x.Group, StringComparer.OrdinalIgnoreCase)`: groups in order
 /// of first appearance, keyed by the first spelling.
-pub fn group<'a>(entries: impl IntoIterator<Item = &'a MetadataValue>) -> Vec<(String, Vec<&'a MetadataValue>)> {
-    let mut groups: Vec<(String, String, Vec<&MetadataValue>)> = Vec::new();
+pub fn group<'a, T: AsRef<MetadataValue> + 'a>(entries: impl IntoIterator<Item = &'a T>) -> Vec<(String, Vec<&'a T>)> {
+    let mut groups: Vec<(String, String, Vec<&T>)> = Vec::new();
     for e in entries {
-        let key = ordinal_upper(&e.group);
+        let name = &e.as_ref().group;
+        let key = ordinal_upper(name);
         match groups.iter_mut().find(|(k, _, _)| *k == key) {
             Some(g) => g.2.push(e),
-            None => groups.push((key, e.group.clone(), vec![e])),
+            None => groups.push((key, name.clone(), vec![e])),
         }
     }
     groups.into_iter().map(|(_, name, items)| (name, items)).collect()
@@ -536,13 +544,19 @@ fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
 
 /// `MetadataViewModel.ApplyFilter`: entries whose group, tag or value contains
 /// the search text, ignoring case.
-pub fn filter<'a>(entries: &'a [MetadataValue], search: &str) -> Vec<&'a MetadataValue> {
+pub fn filter<'a, T: AsRef<MetadataValue>>(entries: &'a [T], search: &str) -> Vec<&'a T> {
     let f = search.trim();
     if f.is_empty() {
         return entries.iter().collect();
     }
     let ci = |s: &str| contains_ignore_case(s, f);
-    entries.iter().filter(|e| ci(&e.group) || ci(&e.tag) || ci(&e.value)).collect()
+    entries
+        .iter()
+        .filter(|e| {
+            let e = e.as_ref();
+            ci(&e.group) || ci(&e.tag) || ci(&e.value)
+        })
+        .collect()
 }
 
 #[cfg(test)]

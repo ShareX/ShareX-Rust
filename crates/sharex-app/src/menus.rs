@@ -352,7 +352,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 t!(MainMenuBuilder_AnalyzeImage, i::ROBOT),
                 hash_checker,
                 index_folder,
-                t!(MainMenuBuilder_Metadata, i::TAG),
+                { let mut e = t!(MainMenuBuilder_Metadata, i::TAG); e.action = Rc::new(job(HotkeyType::Metadata)); e },
                 t!(MainMenuBuilder_OCR, i::TEXT_RECOGNITION),
                 t!(MainMenuBuilder_QRCode, i::QR_CODE),
                 t!(MainMenuBuilder_RemoteStorageBrowser, i::REMOTE_STORAGE_BROWSER),

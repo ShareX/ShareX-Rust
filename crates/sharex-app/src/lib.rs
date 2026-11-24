@@ -21,6 +21,7 @@ pub mod inspect_window;
 pub mod jobs;
 pub mod main_window;
 pub mod menus;
+pub mod metadata_window;
 pub mod notification;
 pub mod network_monitor_window;
 pub mod pin_to_screen;
