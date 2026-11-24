@@ -6,6 +6,8 @@ use gpui::App;
 use sharex_core::settings::TaskSettings;
 use sharex_core::task_helpers::{self, ExistingFile, TaskMetadata};
 use sharex_core::{AfterCaptureTasks, ImageFormat, TaskJob, TaskStatus};
+use sharex_l10n::{main as m, tr};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -166,10 +168,76 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
                 ExistingFile::Cancel => {}
             }
         }
-        if jobs.contains(AfterCaptureTasks::SaveThumbnailImageToFile) {
+    }
+    // The file the task saved on its own, before any Save with dialog: the only one an upload may delete (#135).
+    let saved_path = item.file_path.clone();
+
+    // `SaveImageToFileWithDialog` settles before the thumbnail, the file jobs and the upload, as in
+    // `DoAfterCaptureJobs`, so the task's file path is final when the task completes. A cancelled dialog keeps the
+    // path as it was and the task carries on, uploading the same data.
+    if jobs.contains(AfterCaptureTasks::SaveImageToFileWithDialog) && encoded.is_some() {
+        let dir = item.file_path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| AppState::get(cx).screenshots_folder());
+        let _ = std::fs::create_dir_all(&dir);
+        let name = item.file_name.clone();
+        // The task is listed as working while the dialog is open.
+        AppState::get_mut(cx).tasks.push(item.clone());
+        crate::main_window::refresh(cx);
+        cx.spawn(async move |cx| {
+            let bytes = encoded.as_ref().map(|e| e.bytes.as_slice()).unwrap_or_default();
+            let ask = || {
+                let receiver = cx.update(|cx| cx.prompt_for_new_path(&dir, Some(&name)));
+                async move { receiver.await.ok().and_then(Result::ok).flatten() }
+            };
+            let report = |path: &Path, e: &anyhow::Error| {
+                log::error!("saving failed: {e:#}");
+                let message = format!("{}
+\"{}\"", tr(m::ImageData_Write_Error_Message), path.display());
+                cx.update(|cx| crate::main_window::show_message(&message, cx));
+            };
+            if let Some(path) = save_with_dialog(ask, report, bytes).await {
+                item.file_path = Some(path);
+            }
+            cx.update(|cx| finish_capture_task(item, encoded, saved_path, metadata, task, cx));
+        })
+        .detach();
+    } else {
+        finish_capture_task(item, encoded, saved_path, metadata, task, cx);
+    }
+}
+
+/// `SaveImageToFileWithDialog`: asks for a path until the image is written there, or the dialog is cancelled
+/// (`None`). A failed write is reported and the dialog asked again, as the legacy's `do ... while (!imageSaved)`.
+async fn save_with_dialog<F: Future<Output = Option<PathBuf>>>(
+    mut ask: impl FnMut() -> F,
+    mut report: impl FnMut(&Path, &anyhow::Error),
+    bytes: &[u8],
+) -> Option<PathBuf> {
+    loop {
+        let path = ask().await?;
+        match write_file(&path, bytes) {
+            Ok(()) => {
+                log::info!("Image saved to file with dialog: {}", path.display());
+                return Some(path);
+            }
+            Err(e) => report(&path, &e),
+        }
+    }
+}
+
+/// The rest of the after capture tasks, once the file path is final: the thumbnail, the file jobs (`DoFileJobs`),
+/// then the upload, or the history and the notification when nothing is uploaded. `saved_path` is the file the
+/// task saved before any Save with dialog, the only one the `DeleteFile` task may remove.
+fn finish_capture_task(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, saved_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+    let jobs = task.after_capture_job;
+    let uploads = jobs.contains(AfterCaptureTasks::UploadImageToHost);
+    if encoded.is_some() && jobs.contains(AfterCaptureTasks::SaveThumbnailImageToFile) {
+        if let Some(image) = item.image.clone() {
             let (folder, name) = match &item.file_path {
                 Some(p) => (p.parent().map(Path::to_path_buf).unwrap_or_default(), p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-                None => (task_helpers::get_screenshots_folder(&state.paths, &state.config, &task, &metadata), item.file_name.clone()),
+                None => {
+                    let state = AppState::get_mut(cx);
+                    (task_helpers::get_screenshots_folder(&state.paths, &state.config, &task, &metadata), item.file_name.clone())
+                }
             };
             item.thumbnail_file = create_thumbnail(&image, &folder, &name, &task);
         }
@@ -189,21 +257,22 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
     }
 
     item.status = if item.error.is_some() { TaskStatus::Failed } else { TaskStatus::Completed };
-    let upload_data: Option<Arc<[u8]>> = (uploads && item.error.is_none()).then(|| encoded.as_ref().map(|e| Arc::from(e.bytes.clone()))).flatten();
-    let save_dialog = jobs.contains(AfterCaptureTasks::SaveImageToFileWithDialog).then(|| encoded.map(|e| e.bytes)).flatten();
-    AppState::get_mut(cx).tasks.push(item.clone());
-    let upload_data_was_none = upload_data.is_none();
+    let upload_data: Option<Arc<[u8]>> = (uploads && item.error.is_none()).then(|| encoded.map(|e| Arc::from(e.bytes))).flatten();
+    let tasks = &mut AppState::get_mut(cx).tasks;
+    match tasks.iter_mut().find(|t| t.id == item.id) {
+        Some(t) => *t = item.clone(),
+        None => tasks.push(item.clone()),
+    }
     match upload_data {
         Some(data) => crate::upload::start(
-            id,
+            item.id,
             crate::upload::Payload::Data(sharex_uploaders::DataKind::Image, data),
             // The capture job (`TaskJob.Job`).
             TaskJob::Job,
             task.clone(),
-            // The file the uploaded data came from, captured now: the path a Save with dialog writes into the
-            // task later is never deleted.
-            item.file_path.clone(),
-            metadata.clone(),
+            // The file the upload may delete: never one the user picked in the Save with dialog.
+            saved_path,
+            metadata,
             cx,
         ),
         None => {
@@ -216,52 +285,8 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
             }
             add_to_history(&item, "Image", "", &metadata, cx);
             crate::main_window::refresh(cx);
-            // With Save with dialog the task completes once the file is saved, or the dialog is cancelled.
-            if save_dialog.is_none() {
-                notify_capture_done(&item, &task, cx);
-            }
+            notify_capture_done(&item, &task, cx);
         }
-    }
-
-    if let Some(bytes) = save_dialog {
-        let notify = upload_data_was_none.then(|| task.clone());
-        let dir = item.file_path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| AppState::get(cx).screenshots_folder());
-        let _ = std::fs::create_dir_all(&dir);
-        let receiver = cx.prompt_for_new_path(&dir, Some(&item.file_name));
-        cx.spawn(async move |cx| {
-            if let Ok(Ok(Some(path))) = receiver.await {
-                match write_file(&path, &bytes) {
-                    Ok(()) => {
-                        let _ = cx.update(|cx| {
-                            if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == id) {
-                                t.file_path = Some(path);
-                            }
-                            crate::main_window::refresh(cx);
-                        });
-                    }
-                    // With an upload the task's status is the upload's, so a failed save is only logged.
-                    Err(e) if !upload_data_was_none => log::error!("saving failed: {e:#}"),
-                    Err(e) => {
-                        log::error!("saving failed: {e:#}");
-                        cx.update(|cx| {
-                            if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == id) {
-                                t.error = Some(format!("{e:#}"));
-                                t.status = TaskStatus::Failed;
-                            }
-                            crate::main_window::refresh(cx);
-                        });
-                    }
-                }
-            }
-            if let Some(task) = notify {
-                cx.update(|cx| {
-                    if let Some(item) = AppState::get(cx).tasks.iter().find(|t| t.id == id).cloned() {
-                        notify_capture_done(&item, &task, cx);
-                    }
-                });
-            }
-        })
-        .detach();
     }
 }
 
@@ -373,4 +398,83 @@ pub fn add_to_history_with_tags(
             log::error!("adding to the history failed: {e:#}");
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sharex-tasks-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn poll<F: Future>(f: std::pin::Pin<&mut F>) -> Poll<F::Output> {
+        f.poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    #[test]
+    fn the_task_continues_only_once_the_dialog_settles() {
+        // The rest of the task (thumbnail, file jobs, upload) runs after `save_with_dialog` returns, so it must
+        // stay pending while the dialog is open and return the path the user picked once it closes.
+        let dir = temp_dir("order");
+        let picked = dir.join("picked.png");
+        let (tx, rx) = async_channel::bounded::<Option<PathBuf>>(1);
+        let mut save = pin!(save_with_dialog(
+            || {
+                let rx = rx.clone();
+                async move { rx.recv().await.ok().flatten() }
+            },
+            |_, e| panic!("unexpected write error: {e:#}"),
+            b"image",
+        ));
+        assert!(poll(save.as_mut()).is_pending());
+        assert!(!picked.exists(), "nothing is written while the dialog is open");
+        tx.try_send(Some(picked.clone())).unwrap();
+        assert_eq!(poll(save.as_mut()), Poll::Ready(Some(picked.clone())));
+        assert_eq!(std::fs::read(&picked).unwrap(), b"image");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cancelled_dialog_saves_nothing() {
+        let asked = Cell::new(0);
+        let save = pin!(save_with_dialog(
+            || {
+                asked.set(asked.get() + 1);
+                async { None }
+            },
+            |_, e| panic!("unexpected write error: {e:#}"),
+            b"image",
+        ));
+        assert_eq!(poll(save), Poll::Ready(None));
+        assert_eq!(asked.get(), 1);
+    }
+
+    #[test]
+    fn a_failed_write_asks_again() {
+        // `do ... while (!imageSaved)`: the error is shown and the dialog opens again until a write succeeds.
+        let dir = temp_dir("retry");
+        // A path below an existing file cannot be written.
+        let blocker = dir.join("file");
+        std::fs::write(&blocker, b"").unwrap();
+        let answers = RefCell::new(vec![Some(dir.join("ok.png")), Some(blocker.join("bad.png"))]);
+        let reported = RefCell::new(Vec::new());
+        let save = pin!(save_with_dialog(
+            || {
+                let answer = answers.borrow_mut().pop().flatten();
+                async move { answer }
+            },
+            |path, _| reported.borrow_mut().push(path.to_path_buf()),
+            b"image",
+        ));
+        assert_eq!(poll(save), Poll::Ready(Some(dir.join("ok.png"))));
+        assert_eq!(*reported.borrow(), vec![blocker.join("bad.png")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
