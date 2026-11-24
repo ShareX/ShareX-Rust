@@ -81,7 +81,7 @@ pub fn index_folder_dialog(task: TaskSettings, cx: &mut App) {
         if let Ok(Ok(Some(paths))) = receiver.await
             && let Some(folder) = paths.into_iter().next()
         {
-            let _ = cx.update(|cx| index_folder(folder, task, cx));
+            cx.update(|cx| index_folder(folder, task, cx));
         }
     })
     .detach();
@@ -101,7 +101,7 @@ pub fn index_folder(folder: PathBuf, task: TaskSettings, cx: &mut App) {
         let result = cx.background_executor().spawn(async move { indexer::index(&folder_text, &settings) }).await;
         match result {
             Ok(source) if !source.is_empty() => {
-                let _ = cx.update(|cx| crate::upload_jobs::upload_text_with_extension(source, task, extension(output), cx));
+                cx.update(|cx| crate::upload_jobs::upload_text_with_extension(source, task, extension(output), cx));
             }
             Ok(_) => {}
             Err(e) => log::warn!("indexing {} failed: {e:#}", folder.display()),
@@ -230,7 +230,7 @@ pub fn save_file_name(folder: &str, output: IndexerOutput) -> String {
 
 /// `Path.GetFileName(FolderPath.TrimEnd(separators))`.
 fn folder_name(folder: &str) -> String {
-    let trimmed = folder.trim_end_matches(|c| c == '/' || c == std::path::MAIN_SEPARATOR);
+    let trimmed = folder.trim_end_matches(['/', std::path::MAIN_SEPARATOR]);
     Path::new(trimmed).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
