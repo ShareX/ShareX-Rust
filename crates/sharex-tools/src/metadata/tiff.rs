@@ -105,26 +105,23 @@ impl Parser<'_> {
                 Raw::Unsigned(v) if !v.is_empty() && v[0] <= u32::MAX as u64 => Some(v[0] as u32),
                 _ => None,
             };
-            if tag == 0x8769 {
-                if let Some(o) = offset_of(&raw) {
+            if tag == 0x8769
+                && let Some(o) = offset_of(&raw) {
                     children.push(("EXIF".into(), o));
                     continue;
                 }
-            }
-            if tag == 0x8825 {
-                if let Some(o) = offset_of(&raw) {
+            if tag == 0x8825
+                && let Some(o) = offset_of(&raw) {
                     children.push(("GPS".into(), o));
                     continue;
                 }
-            }
-            if tag == 0xA005 {
-                if let Some(o) = offset_of(&raw) {
+            if tag == 0xA005
+                && let Some(o) = offset_of(&raw) {
                     children.push(("Interoperability".into(), o));
                     continue;
                 }
-            }
-            if tag == 0x014A {
-                if let Raw::Unsigned(subs) = &raw {
+            if tag == 0x014A
+                && let Raw::Unsigned(subs) = &raw {
                     let mut child = 1;
                     for &s in subs.iter().take(16) {
                         if s <= u32::MAX as u64 {
@@ -134,22 +131,19 @@ impl Parser<'_> {
                     }
                     continue;
                 }
-            }
             if group == "GPS" {
                 self.gps.insert(tag, raw.clone());
             }
-            if tag == 0x02BC {
-                if let Raw::Bytes(xmp) = &raw {
+            if tag == 0x02BC
+                && let Raw::Bytes(xmp) = &raw {
                     read_xmp(xmp, c);
                     continue;
                 }
-            }
-            if tag == 0x8773 {
-                if let Raw::Bytes(icc) = &raw {
+            if tag == 0x8773
+                && let Raw::Bytes(icc) = &raw {
                     read_icc(icc, c);
                     continue;
                 }
-            }
             let Some(name) = tag_name(group, tag) else { continue };
             if let Some(v) = format_value(group, tag, &raw) {
                 c.add(group, name, v);
@@ -674,11 +668,9 @@ pub(super) fn read_icc(p: &[u8], c: &mut Collector) {
     c.add(g, "Connection Space", four_cc(&p[20..24]));
     if let Some(d) = chrono::NaiveDate::from_ymd_opt(be16(p, 24) as i32, be16(p, 26) as u32, be16(p, 28) as u32)
         .and_then(|d| d.and_hms_opt(be16(p, 30) as u32, be16(p, 32) as u32, be16(p, 34) as u32))
-    {
-        if (1..=9999).contains(&be16(p, 24)) {
+        && (1..=9999).contains(&be16(p, 24)) {
             c.add(g, "Profile Date/Time", V::Utc(d));
         }
-    }
     c.add(g, "Primary Platform", four_cc(&p[40..44]));
     c.add(g, "Device Manufacturer", four_cc(&p[48..52]));
     c.add(g, "Device Model", four_cc(&p[52..56]));

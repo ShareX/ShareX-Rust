@@ -253,13 +253,12 @@ fn read_png(d: &[u8], c: &mut Collector) {
             }
             "tIME" if s.len() == 7 => {
                 let year = be16(s, 0);
-                if (1..=9999).contains(&year) {
-                    if let Some(t) = chrono::NaiveDate::from_ymd_opt(year as i32, s[2] as u32, s[3] as u32)
+                if (1..=9999).contains(&year)
+                    && let Some(t) = chrono::NaiveDate::from_ymd_opt(year as i32, s[2] as u32, s[3] as u32)
                         .and_then(|d| d.and_hms_opt(s[4] as u32, s[5] as u32, s[6] as u32))
                     {
                         c.add("PNG", "Modification Time", V::Utc(t));
                     }
-                }
             }
             "tEXt" | "zTXt" => {
                 let Some(sep) = s.iter().position(|&b| b == 0).filter(|&p| p > 0) else { continue };
@@ -566,11 +565,10 @@ fn read_iptc(d: &[u8], c: &mut Collector) {
         if pos + len > d.len() {
             break;
         }
-        if record == 2 {
-            if let Some(n) = name(ds) {
+        if record == 2
+            && let Some(n) = name(ds) {
                 c.add("IPTC", n, decode_text(&d[pos..pos + len]));
             }
-        }
         pos += len;
     }
 }

@@ -303,15 +303,14 @@ fn strip_webp(path: &str) -> io::Result<()> {
     for &(o, t) in &ranges {
         riff_junk(&mut f, o, t)?;
     }
-    if let Some(fo) = flags_offset {
-        if !ranges.is_empty() {
+    if let Some(fo) = flags_offset
+        && !ranges.is_empty() {
             let mut b = [0u8; 1];
             f.seek(SeekFrom::Start(fo))?;
             f.read_exact(&mut b)?;
             f.seek(SeekFrom::Start(fo))?;
             f.write_all(&[b[0] & !0x0C])?;
         }
-    }
     f.sync_all()
 }
 

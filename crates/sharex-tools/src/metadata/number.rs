@@ -60,7 +60,7 @@ fn group(int_digits: &str) -> String {
     let mut out = String::new();
     let n = int_digits.len();
     for (i, c) in int_digits.chars().enumerate() {
-        if i > 0 && (n - i) % 3 == 0 {
+        if i > 0 && (n - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -132,7 +132,7 @@ mod tests {
         assert_eq!(fmt(1.0, "0.##"), "1");
         assert_eq!(fmt(1.2, "0.0#"), "1.2");
         assert_eq!(fmt(1.0, "0.0#"), "1.0");
-        assert_eq!(fmt(3.14159, "0.###"), "3.142");
+        assert_eq!(fmt(1.23456, "0.###"), "1.235");
         assert_eq!(fmt(5.5, "00.###"), "05.5");
         assert_eq!(fmt(-0.0001, "0.##"), "0");
         assert_eq!(fmt(-1.25, "0.#"), "-1.3");

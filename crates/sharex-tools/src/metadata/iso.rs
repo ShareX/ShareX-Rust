@@ -170,11 +170,10 @@ fn quicktime_date(c: &mut Collector, group: &str, name: &str, seconds: u64) {
         return;
     }
     let epoch = chrono::NaiveDate::from_ymd_opt(1904, 1, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
-    if let Some(t) = epoch.checked_add_signed(chrono::TimeDelta::seconds(seconds as i64)) {
-        if chrono::Datelike::year(&t) <= 9999 {
+    if let Some(t) = epoch.checked_add_signed(chrono::TimeDelta::seconds(seconds as i64))
+        && chrono::Datelike::year(&t) <= 9999 {
             c.add(group, name, V::Utc(t));
         }
-    }
 }
 
 fn movie_header(d: &[u8], c: &mut Collector) {
