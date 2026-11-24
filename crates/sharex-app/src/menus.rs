@@ -1,9 +1,11 @@
 //! The main window navigation and the tray menu (`MainMenuBuilder`).
 
+use crate::destination_menu_model::{
+    destinations_menu_model, DestinationMenuItem, DestinationSection, DestinationSectionKind,
+};
 use crate::jobs::{self, CaptureKind};
 use crate::state::AppState;
 use gpui::App;
-use sharex_core::destinations::{self, DestinationList};
 use sharex_core::settings::TaskSettings;
 use sharex_core::{AfterCaptureTasks, AfterUploadTasks, HotkeyType};
 use sharex_icons::app as i;
@@ -469,85 +471,92 @@ fn after_upload_menu(cx: &App) -> Vec<FlyoutEntry> {
         .collect()
 }
 
-type Setter = fn(&mut TaskSettings, &str);
-
-fn enum_destinations(list: &'static DestinationList, selected: String, set: Setter) -> Vec<FlyoutEntry> {
-    list.names()
-        .map(|name| {
-            FlyoutEntry::item(list.describe(name), "", move |cx| set(&mut AppState::get_mut(cx).config.default_task_settings, name))
-                .toggle(Toggle::Radio(selected == name))
-                .bold_when_checked()
-        })
-        .collect()
-}
-
 /// `BuildDestinationsMenu`: the uploaders of each data type; the selected one is in the accent color.
+/// The pure model in `destination_menu_model` is built from the default task settings and mapped onto
+/// flyout entries here.
 fn destinations_menu(cx: &App) -> Vec<FlyoutEntry> {
-    let t = &AppState::get(cx).config.default_task_settings;
-    let image_name = if t.image_destination == "FileUploader" {
-        destinations::FILE_DESTINATIONS.describe(&t.image_file_destination)
-    } else {
-        destinations::IMAGE_DESTINATIONS.describe(&t.image_destination)
-    };
-    let text_name = if t.text_destination == "FileUploader" {
-        destinations::FILE_DESTINATIONS.describe(&t.text_file_destination)
-    } else {
-        destinations::TEXT_DESTINATIONS.describe(&t.text_destination)
-    };
-    let file_name = destinations::FILE_DESTINATIONS.describe(&t.file_destination);
-    let shortener = destinations::URL_SHORTENERS.describe(&t.url_shortener_destination);
-    let sharing = destinations::URL_SHARING_SERVICES.describe(&t.url_sharing_service_destination);
-    let header = |key, accent: &'static str| tr(key).replace("{0}", accent);
-    vec![
-        FlyoutEntry::parent(header(m::TaskSettingsForm_UpdateUploaderMenuNames_Image_uploader___0_, image_name), i::IMAGE, |cx| {
-            typed_destinations(cx, &destinations::IMAGE_DESTINATIONS, |t| (t.image_destination.clone(), t.image_file_destination.clone()), |t, v| t.image_destination = v.into(), |t, v| {
-                t.image_destination = "FileUploader".into();
-                t.image_file_destination = v.into();
-            })
-        })
-        .accent_text(image_name),
-        FlyoutEntry::parent(header(m::TaskSettingsForm_UpdateUploaderMenuNames_Text_uploader___0_, text_name), i::FILE_TEXT, |cx| {
-            typed_destinations(cx, &destinations::TEXT_DESTINATIONS, |t| (t.text_destination.clone(), t.text_file_destination.clone()), |t, v| t.text_destination = v.into(), |t, v| {
-                t.text_destination = "FileUploader".into();
-                t.text_file_destination = v.into();
-            })
-        })
-        .accent_text(text_name),
-        FlyoutEntry::parent(header(m::TaskSettingsForm_UpdateUploaderMenuNames_File_uploader___0_, file_name), i::FILE_UPLOAD, |cx| {
-            let selected = AppState::get(cx).config.default_task_settings.file_destination.clone();
-            enum_destinations(&destinations::FILE_DESTINATIONS, selected, |t, v| t.file_destination = v.into())
-        })
-        .accent_text(file_name),
-        FlyoutEntry::parent(header(m::TaskSettingsForm_UpdateUploaderMenuNames_URL_shortener___0_, shortener), i::SHORT_LINK, |cx| {
-            let selected = AppState::get(cx).config.default_task_settings.url_shortener_destination.clone();
-            enum_destinations(&destinations::URL_SHORTENERS, selected, |t, v| t.url_shortener_destination = v.into())
-        })
-        .accent_text(shortener),
-        FlyoutEntry::parent(header(m::TaskSettingsForm_UpdateUploaderMenuNames_URL_sharing_service___0_, sharing), i::SHARE, |cx| {
-            let selected = AppState::get(cx).config.default_task_settings.url_sharing_service_destination.clone();
-            enum_destinations(&destinations::URL_SHARING_SERVICES, selected, |t, v| t.url_sharing_service_destination = v.into())
-        })
-        .accent_text(sharing),
-        FlyoutEntry::Separator,
-        FlyoutEntry::item(tr(m::MainMenuBuilder_DestinationSettings), i::DESTINATION_SETTINGS, |cx| crate::destination_settings::open(cx)),
-    ]
+    let model = destinations_menu_model(&AppState::get(cx).config.default_task_settings);
+    let mut items: Vec<FlyoutEntry> = model.sections.iter().map(section_entry).collect();
+    items.push(FlyoutEntry::Separator);
+    items.push(FlyoutEntry::item(model.settings_item, i::DESTINATION_SETTINGS, |cx| crate::destination_settings::open(cx)));
+    items
 }
 
-/// Image and text destinations: "File uploader" opens the file destinations.
-fn typed_destinations(cx: &App, list: &'static DestinationList, get: fn(&TaskSettings) -> (String, String), set: Setter, set_file: Setter) -> Vec<FlyoutEntry> {
-    let (selected, selected_file) = get(&AppState::get(cx).config.default_task_settings);
-    list.names()
-        .map(|name| {
-            let mut e = FlyoutEntry::item(list.describe(name), "", move |cx| set(&mut AppState::get_mut(cx).config.default_task_settings, name))
-                .toggle(Toggle::Radio(selected == name))
-                .bold_when_checked();
-            if name == "FileUploader" {
-                let selected_file = selected_file.clone();
-                e = e.with_children(move |_| enum_destinations(&destinations::FILE_DESTINATIONS, selected_file.clone(), set_file));
-            }
-            e
-        })
-        .collect()
+/// One category submenu. The header and accent text are fixed when the Destinations menu is built; the
+/// submenu's items are re-read from the state when it opens, and the nested "File uploader" children from
+/// that same moment, matching the menu's behaviour before the model existed.
+fn section_entry(section: &DestinationSection) -> FlyoutEntry {
+    let kind = section.kind;
+    FlyoutEntry::parent(section.header.clone(), section_icon(kind), move |cx| {
+        let model = destinations_menu_model(&AppState::get(cx).config.default_task_settings);
+        let Some(current) = model.sections.iter().find(|s| s.kind == kind) else { return Vec::new() };
+        current.items.iter().map(|item| item_entry(kind, item)).collect()
+    })
+    .accent_text(section.accent.clone())
+}
+
+/// One destination: a radio item that writes its value back to the default task settings. "File uploader"
+/// carries the nested file destinations.
+fn item_entry(kind: DestinationSectionKind, item: &DestinationMenuItem) -> FlyoutEntry {
+    let value = item.value.clone();
+    let mut entry = FlyoutEntry::item(item.label.clone(), "", move |cx| {
+        set_destination(kind, &mut AppState::get_mut(cx).config.default_task_settings, &value)
+    })
+    .toggle(Toggle::Radio(item.selected))
+    .bold_when_checked();
+    if !item.children.is_empty() {
+        let children = item.children.clone();
+        entry = entry.with_children(move |_| children.iter().map(|child| file_item_entry(kind, child)).collect());
+    }
+    entry
+}
+
+/// One nested file destination under "File uploader": picking one also routes the category through it.
+fn file_item_entry(kind: DestinationSectionKind, child: &DestinationMenuItem) -> FlyoutEntry {
+    let value = child.value.clone();
+    FlyoutEntry::item(child.label.clone(), "", move |cx| {
+        set_file_destination(kind, &mut AppState::get_mut(cx).config.default_task_settings, &value)
+    })
+    .toggle(Toggle::Radio(child.selected))
+    .bold_when_checked()
+}
+
+/// `BuildDestinationsMenu`'s submenu icons.
+fn section_icon(kind: DestinationSectionKind) -> &'static str {
+    match kind {
+        DestinationSectionKind::Image => i::IMAGE,
+        DestinationSectionKind::Text => i::FILE_TEXT,
+        DestinationSectionKind::File => i::FILE_UPLOAD,
+        DestinationSectionKind::UrlShortener => i::SHORT_LINK,
+        DestinationSectionKind::UrlSharing => i::SHARE,
+    }
+}
+
+/// Writes a picked destination back to the task settings (`UpdateUploaderMenuNames`' setters).
+fn set_destination(kind: DestinationSectionKind, task: &mut TaskSettings, value: &str) {
+    match kind {
+        DestinationSectionKind::Image => task.image_destination = value.into(),
+        DestinationSectionKind::Text => task.text_destination = value.into(),
+        DestinationSectionKind::File => task.file_destination = value.into(),
+        DestinationSectionKind::UrlShortener => task.url_shortener_destination = value.into(),
+        DestinationSectionKind::UrlSharing => task.url_sharing_service_destination = value.into(),
+    }
+}
+
+/// A nested file destination also selects "File uploader" as its category's destination.
+fn set_file_destination(kind: DestinationSectionKind, task: &mut TaskSettings, value: &str) {
+    match kind {
+        DestinationSectionKind::Image => {
+            task.image_destination = "FileUploader".into();
+            task.image_file_destination = value.into();
+        }
+        DestinationSectionKind::Text => {
+            task.text_destination = "FileUploader".into();
+            task.text_file_destination = value.into();
+        }
+        // Only the image and text categories have a "File uploader" entry with nested children.
+        _ => {}
+    }
 }
 
 fn debug_menu(cx: &App) -> Vec<FlyoutEntry> {
