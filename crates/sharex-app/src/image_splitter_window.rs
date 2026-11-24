@@ -11,7 +11,7 @@ use gpui::{
 };
 use sharex_icons::app as i;
 use sharex_l10n::{tools as s, tr};
-use sharex_theme::Palette;
+use sharex_theme::{Palette, Rgba8};
 use sharex_tools::image_splitter::{self as splitter, MAX_GRID_COUNT, MIN_GRID_COUNT};
 use sharex_ui::controls::disabled_foreground;
 use sharex_ui::{dialog, fields, hsla, icon, Theme};
@@ -224,7 +224,8 @@ impl ImageSplitterWindow {
 
     /// A `NumericUpDown` with `HorizontalContentAlignment="Center"`: the number box with the two spinner buttons side
     /// by side on the right.
-    fn numeric(&self, id: &'static str, input: &Entity<InputState>, value: u32, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn numeric(&self, is_columns: bool, input: &Entity<InputState>, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (id, value) = if is_columns { ("split-columns", self.state.columns) } else { ("split-rows", self.state.rows) };
         // The input is as wide as its text (and the caret), centred in the box.
         let text = SharedString::from(input.read(cx).value().to_string());
         let font = gpui::font(sharex_ui::fonts::INTER);
@@ -232,13 +233,19 @@ impl ImageSplitterWindow {
         let text_width = f32::from(window.text_system().shape_line(text, px(13.0), &[run], None).width).ceil() + 2.0;
         let step = |delta: i64| {
             let input = input.clone();
-            cx.listener(move |_, _: &ClickEvent, window, cx| {
-                let v = (i64::from(value) + delta).clamp(i64::from(MIN_GRID_COUNT), i64::from(MAX_GRID_COUNT));
+            // `set_value` sends no `InputEvent::Change`, so the count is set here as well as in the box.
+            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                let v = (i64::from(value) + delta).clamp(i64::from(MIN_GRID_COUNT), i64::from(MAX_GRID_COUNT)) as u32;
+                if is_columns { this.state.columns = v } else { this.state.rows = v }
                 input.update(cx, |s, cx| s.set_value(v.to_string(), window, cx));
+                cx.notify();
             })
         };
         let hover = hsla(p.control_background_hover);
-        let spin = |suffix: &'static str, key: &'static str, last: bool| {
+        // At the minimum or maximum that spinner button is disabled: Fluent's `SystemControlBackgroundBaseLowBrush`
+        // behind a dimmed chevron (measured on the reference).
+        let base_low = hsla(if p.is_dark() { Rgba8::argb(0x33FFFFFF) } else { Rgba8::argb(0x33000000) });
+        let spin = |suffix: &'static str, key: &'static str, last: bool, enabled: bool| {
             div()
                 .id(SharedString::from(format!("{id}-{suffix}")))
                 .w(px(34.0))
@@ -249,9 +256,11 @@ impl ImageSplitterWindow {
                 .flex()
                 .items_center()
                 .justify_center()
-                .hover(move |s| s.bg(hover))
-                .child(icon(key, 24.0, p.text))
+                .when(enabled, |d| d.hover(move |s| s.bg(hover)))
+                .when(!enabled, |d| d.bg(base_low))
+                .child(icon(key, 24.0, if enabled { p.text } else { disabled_foreground(p) }))
         };
+        let (can_up, can_down) = (value < MAX_GRID_COUNT, value > MIN_GRID_COUNT);
         fields::text_box(p)
             .w_full()
             .h(px(40.0))
@@ -259,11 +268,19 @@ impl ImageSplitterWindow {
             .child(
                 div().flex_1().min_w_0().mr(px(6.0)).flex().justify_center().child(div().w(px(text_width)).child(Input::new(input).appearance(false).px_0())),
             )
-            .child(div().h_full().flex().child(spin("up", i::CHEVRON_UP, false).on_click(step(1))).child(spin("down", i::CHEVRON_DOWN, true).on_click(step(-1))))
+            .child(
+                div()
+                    .h_full()
+                    .flex()
+                    .child(spin("up", i::CHEVRON_UP, false, can_up).when(can_up, |d| d.on_click(step(1))))
+                    .child(spin("down", i::CHEVRON_DOWN, true, can_down).when(can_down, |d| d.on_click(step(-1)))),
+            )
     }
 
     fn layout_panel(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let column = |label: &'static str, control: gpui::AnyElement| div().flex_1().min_w_0().flex().flex_col().gap(px(6.0)).child(row_label(label, p)).child(control);
+        // `StackPanel Spacing="6"`: Avalonia's layout rounding makes the 13px label line 1px taller than GPUI's, so the box
+        // sits 7px under the label's line on the reference.
+        let column = |label: &'static str, control: gpui::AnyElement| div().flex_1().min_w_0().flex().flex_col().gap(px(7.0)).child(row_label(label, p)).child(control);
         tool_panel(p)
             .p(px(16.0))
             .flex()
@@ -276,7 +293,7 @@ impl ImageSplitterWindow {
                     .flex()
                     .items_center()
                     .gap(px(24.0))
-                    .child(column(tr(s::ImageSplitterWindow_Columns), self.numeric("split-columns", &self.columns_input, self.state.columns, p, window, cx).into_any_element()))
+                    .child(column(tr(s::ImageSplitterWindow_Columns), self.numeric(true, &self.columns_input, p, window, cx).into_any_element()))
                     .child(
                         div()
                             .flex_none()
@@ -285,7 +302,7 @@ impl ImageSplitterWindow {
                             .text_color(hsla(p.accent_text))
                             .child(self.state.grid_size_text()),
                     )
-                    .child(column(tr(s::ImageSplitterWindow_Rows), self.numeric("split-rows", &self.rows_input, self.state.rows, p, window, cx).into_any_element())),
+                    .child(column(tr(s::ImageSplitterWindow_Rows), self.numeric(false, &self.rows_input, p, window, cx).into_any_element())),
             )
     }
 }
@@ -471,7 +488,7 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         let paths = vec![dir.clone(), dir.join("missing.png"), file.clone()];
         assert_eq!(dropped_file(&paths), Some(file.as_path()));
-        assert_eq!(dropped_file(&[dir.clone()]), None);
+        assert_eq!(dropped_file(std::slice::from_ref(&dir)), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
