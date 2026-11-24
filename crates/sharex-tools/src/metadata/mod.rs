@@ -76,8 +76,9 @@ pub(crate) const ASF_HEADER_GUID: [u8; 16] =
     [0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C];
 
 /// `MetadataFormatDetector.Detect`: from the first 32 bytes (and `.mov`).
-pub fn detect(path: &str) -> std::io::Result<MetadataFormat> {
+pub fn detect(path: impl AsRef<Path>) -> std::io::Result<MetadataFormat> {
     use std::io::Read;
+    let path = path.as_ref();
     let mut f = std::fs::File::open(path)?;
     let mut buf = [0u8; 32];
     let mut n = 0;
@@ -91,7 +92,7 @@ pub fn detect(path: &str) -> std::io::Result<MetadataFormat> {
     Ok(detect_bytes(&buf[..n], path))
 }
 
-fn detect_bytes(d: &[u8], path: &str) -> MetadataFormat {
+fn detect_bytes(d: &[u8], path: &Path) -> MetadataFormat {
     use MetadataFormat::*;
     if d.starts_with(&[0xFF, 0xD8]) {
         return Jpeg;
@@ -432,23 +433,24 @@ impl std::fmt::Display for MetadataError {
 
 impl std::error::Error for MetadataError {}
 
-/// `Path.GetFileName`: the last component, by the platform's separators.
-pub(crate) fn file_name(path: &str) -> &str {
-    Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path)
+/// `Path.GetFileName`, as text (a name that is not Unicode is shown with replacement characters).
+pub(crate) fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// `Path.GetExtension`: from the last dot of the file name, with the dot; empty when there is none or it ends the name.
-pub(crate) fn extension(path: &str) -> &str {
+pub(crate) fn extension(path: &Path) -> String {
     let name = file_name(path);
     match name.rfind('.') {
-        Some(i) if i != name.len() - 1 => &name[i..],
-        _ => "",
+        Some(i) if i != name.len() - 1 => name[i..].to_string(),
+        _ => String::new(),
     }
 }
 
 /// `MetadataService.ReadMetadataAsync` / `MetadataReader.Read`.
-pub fn read(path: &str) -> Result<Vec<MetadataValue>, MetadataError> {
-    if !Path::new(path).is_file() {
+pub fn read(path: impl AsRef<Path>) -> Result<Vec<MetadataValue>, MetadataError> {
+    let path = path.as_ref();
+    if !path.is_file() {
         return Err(MetadataError::FileNotFound);
     }
     let format = detect(path)?;
@@ -458,9 +460,9 @@ pub fn read(path: &str) -> Result<Vec<MetadataValue>, MetadataError> {
     let mut c = Collector::default();
     c.add("File", "File Name", name);
     c.add("File", "File Size", format_file_size(meta.len()));
-    c.add("File", "File Type", format_name(format, ext));
+    c.add("File", "File Type", format_name(format, &ext));
     c.add("File", "File Type Extension", ext.trim_start_matches('.').to_uppercase());
-    c.add("File", "MIME Type", mime_type(format, ext));
+    c.add("File", "MIME Type", mime_type(format, &ext));
     if let Ok(t) = meta.created() {
         c.add("File System", "Created", V::Local(DateTime::<Local>::from(t)));
     }
@@ -481,8 +483,9 @@ pub fn read(path: &str) -> Result<Vec<MetadataValue>, MetadataError> {
 }
 
 /// `MetadataService.CanStripMetadata`.
-pub fn can_strip(path: &str) -> bool {
-    if !Path::new(path).is_file() {
+pub fn can_strip(path: impl AsRef<Path>) -> bool {
+    let path = path.as_ref();
+    if !path.is_file() {
         return false;
     }
     match detect(path) {

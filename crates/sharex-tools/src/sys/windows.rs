@@ -66,3 +66,22 @@ pub fn restore_file_times_and_attributes(path: &std::path::Path, created: Option
     }
     Ok(())
 }
+
+/// The Metadata stripper's `File.Replace(temporary, path, null, true)`: `ReplaceFileW` keeps the replaced file's
+/// security descriptor, attributes and creation time. When it fails, the temporary file is copied over the original
+/// and deleted, as legacy's `catch (IOException)` does.
+pub fn replace_file(replacement: &std::path::Path, replaced: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
+    let wide = |p: &std::path::Path| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (replaced_w, replacement_w) = (wide(replaced), wide(replacement));
+    // SAFETY: both paths are NUL-terminated UTF-16 strings that outlive the call; the other pointers may be null.
+    let ok = unsafe {
+        ReplaceFileW(replaced_w.as_ptr(), replacement_w.as_ptr(), std::ptr::null(), REPLACEFILE_IGNORE_MERGE_ERRORS, std::ptr::null(), std::ptr::null())
+    };
+    if ok != 0 {
+        return Ok(());
+    }
+    std::fs::copy(replacement, replaced)?;
+    std::fs::remove_file(replacement)
+}

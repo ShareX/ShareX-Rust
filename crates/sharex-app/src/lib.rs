@@ -23,12 +23,9 @@ pub mod inspect_window;
 pub mod jobs;
 pub mod main_window;
 pub mod menus;
-<<<<<<< HEAD
 pub mod metadata_window;
-=======
 pub mod migration_report;
 pub mod monitor_test_window;
->>>>>>> origin/rust
 pub mod notification;
 pub mod network_monitor_window;
 pub mod pin_to_screen;

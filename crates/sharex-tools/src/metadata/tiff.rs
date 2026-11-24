@@ -8,7 +8,7 @@ use super::{Collector, V, ascii, decode_text, fmt, hex_upper, latin1, n0, utf16}
 const MAXIMUM_TIFF_READ_SIZE: u64 = 256 * 1024 * 1024;
 
 /// `TiffMetadataReader.ReadFile`.
-pub(super) fn read_file(path: &str, c: &mut Collector) -> std::io::Result<()> {
+pub(super) fn read_file(path: &std::path::Path, c: &mut Collector) -> std::io::Result<()> {
     if std::fs::metadata(path)?.len() > MAXIMUM_TIFF_READ_SIZE {
         c.add("TIFF", "Metadata Notice", "The TIFF is too large for the built-in metadata reader.");
         return Ok(());

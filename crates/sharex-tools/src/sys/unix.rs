@@ -102,3 +102,9 @@ mod tests {
 pub fn restore_file_times_and_attributes(path: &std::path::Path, _created: Option<std::time::SystemTime>, meta: &std::fs::Metadata) -> std::io::Result<()> {
     std::fs::set_permissions(path, meta.permissions())
 }
+
+/// The Metadata stripper's `File.Replace(temporary, path, null, true)`: a rename over the original, which .NET also
+/// does outside Windows.
+pub fn replace_file(replacement: &std::path::Path, replaced: &std::path::Path) -> std::io::Result<()> {
+    std::fs::rename(replacement, replaced)
+}

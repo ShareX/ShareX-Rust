@@ -15,7 +15,7 @@ fn u24(b: &[u8], o: usize) -> i64 {
     b[o] as i64 | (b[o + 1] as i64) << 8 | (b[o + 2] as i64) << 16
 }
 
-pub(super) fn read_webp(path: &str, c: &mut Collector) -> std::io::Result<()> {
+pub(super) fn read_webp(path: &std::path::Path, c: &mut Collector) -> std::io::Result<()> {
     let d = std::fs::read(path)?;
     let len = d.len() as u64;
     let mut pos = 12u64;
@@ -78,7 +78,7 @@ struct StreamContext {
     group: String,
 }
 
-pub(super) fn read_avi(path: &str, c: &mut Collector) -> std::io::Result<()> {
+pub(super) fn read_avi(path: &std::path::Path, c: &mut Collector) -> std::io::Result<()> {
     let mut f = std::fs::File::open(path)?;
     let len = f.metadata()?.len();
     let mut index = 0;

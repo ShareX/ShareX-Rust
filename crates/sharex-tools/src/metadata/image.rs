@@ -8,7 +8,7 @@ use super::{Collector, MetadataFormat, V, decode_text, fmt, format_duration, lat
 
 const MAXIMUM_CHUNK: usize = 32 * 1024 * 1024;
 
-pub(super) fn read(path: &str, format: MetadataFormat, c: &mut Collector) -> std::io::Result<()> {
+pub(super) fn read(path: &std::path::Path, format: MetadataFormat, c: &mut Collector) -> std::io::Result<()> {
     match format {
         MetadataFormat::Tiff => return super::tiff::read_file(path, c),
         MetadataFormat::WebP => return super::riff::read_webp(path, c),

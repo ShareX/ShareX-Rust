@@ -52,7 +52,7 @@ fn unicode(v: &[u8]) -> String {
     utf16(v, false).trim_end_matches('\0').to_string()
 }
 
-pub(super) fn read(path: &str, c: &mut Collector) -> std::io::Result<()> {
+pub(super) fn read(path: &std::path::Path, c: &mut Collector) -> std::io::Result<()> {
     let mut f = std::fs::File::open(path)?;
     let len = f.metadata()?.len();
     let head = super::read_at(&mut f, 0, 30)?;

@@ -146,7 +146,7 @@ pub(super) fn find_segment(f: &mut std::fs::File, len: u64) -> Option<(Element, 
     None
 }
 
-pub(super) fn read(path: &str, c: &mut Collector) -> std::io::Result<()> {
+pub(super) fn read(path: &std::path::Path, c: &mut Collector) -> std::io::Result<()> {
     let mut f = std::fs::File::open(path)?;
     let len = f.metadata()?.len();
     let Some(ebml) = header_at(&mut f, 0, len) else { return Ok(()) };

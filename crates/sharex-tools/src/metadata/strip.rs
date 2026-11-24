@@ -15,19 +15,21 @@ fn invalid(msg: &str) -> io::Error {
 }
 
 /// `MetadataStripper.IsIsoVideoPath`.
-pub fn is_iso_video_path(path: &str) -> bool {
+pub fn is_iso_video_path(path: impl AsRef<std::path::Path>) -> bool {
+    let path = path.as_ref();
     matches!(extension(path).to_lowercase().as_str(), ".mp4" | ".m4v" | ".mov" | ".3gp" | ".3g2" | ".mqv")
 }
 
 /// `MetadataStripper.Strip` (`MetadataService.StripMetadataAsync`).
-pub fn strip(path: &str) -> Result<(), MetadataError> {
-    if !std::path::Path::new(path).is_file() {
+pub fn strip(path: impl AsRef<std::path::Path>) -> Result<(), MetadataError> {
+    let path = path.as_ref();
+    if !path.is_file() {
         return Err(MetadataError::FileNotFound);
     }
     Ok(strip_detected(path)?)
 }
 
-fn strip_detected(path: &str) -> io::Result<()> {
+fn strip_detected(path: &std::path::Path) -> io::Result<()> {
     match detect(path)? {
         MetadataFormat::Jpeg => rewrite(path, rewrite_jpeg),
         MetadataFormat::Png => rewrite(path, rewrite_png),
@@ -46,8 +48,8 @@ fn strip_detected(path: &str) -> io::Result<()> {
 
 // ------------------------------------------------------------ rewriting
 
-fn rewrite(path: &str, f: fn(&[u8], &mut Vec<u8>) -> io::Result<bool>) -> io::Result<()> {
-    let dir = std::path::Path::new(path).parent().ok_or_else(|| invalid("The file has no parent directory."))?;
+fn rewrite(path: &std::path::Path, f: fn(&[u8], &mut Vec<u8>) -> io::Result<bool>) -> io::Result<()> {
+    let dir = path.parent().ok_or_else(|| invalid("The file has no parent directory."))?;
     let input = std::fs::read(path)?;
     let mut out = Vec::with_capacity(input.len());
     let changed = f(&input, &mut out)?;
@@ -69,8 +71,8 @@ fn rewrite(path: &str, f: fn(&[u8], &mut Vec<u8>) -> io::Result<bool>) -> io::Re
             p.set_readonly(false);
             std::fs::set_permissions(path, p)?;
         }
-        std::fs::rename(&tmp, path)?;
-        crate::sys::restore_file_times_and_attributes(std::path::Path::new(path), created, &meta)
+        crate::sys::replace_file(&tmp, path)?;
+        crate::sys::restore_file_times_and_attributes(path, created, &meta)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -223,8 +225,9 @@ fn rewrite_gif(d: &[u8], out: &mut Vec<u8>) -> io::Result<bool> {
             0x21 => {
                 let label = c.byte()?;
                 if label == 0xFE || label == 0x01 {
-                    let first = c.byte()? as usize;
-                    c.pos += first;
+                    // The first block is a sub-block like the rest, so walking the sub-blocks also handles an empty
+                    // extension, whose first size byte is already the terminator (legacy's `SkipGifExtension`
+                    // reads one block too many there).
                     c.skip_sub_blocks()?;
                     changed = true;
                 } else if label == 0xFF {
@@ -240,9 +243,6 @@ fn rewrite_gif(d: &[u8], out: &mut Vec<u8>) -> io::Result<bool> {
                     }
                 } else {
                     out.extend_from_slice(&[0x21, label]);
-                    let first = c.byte()?;
-                    out.push(first);
-                    out.extend_from_slice(c.take(first as usize)?);
                     c.copy_sub_blocks(out)?;
                 }
             }
@@ -279,7 +279,7 @@ fn riff_junk(f: &mut File, offset: u64, total: u64) -> io::Result<()> {
     write_zeros(f, total - 8)
 }
 
-fn strip_webp(path: &str) -> io::Result<()> {
+fn strip_webp(path: &std::path::Path) -> io::Result<()> {
     let mut f = File::options().read(true).write(true).open(path)?;
     let len = f.metadata()?.len();
     let mut ranges = Vec::new();
@@ -314,7 +314,7 @@ fn strip_webp(path: &str) -> io::Result<()> {
     f.sync_all()
 }
 
-fn strip_avi(path: &str) -> io::Result<()> {
+fn strip_avi(path: &std::path::Path) -> io::Result<()> {
     let mut f = File::options().read(true).write(true).open(path)?;
     let len = f.metadata()?.len();
     let mut ranges = Vec::new();
@@ -380,7 +380,7 @@ fn iso_box(f: &mut File, offset: u64, parent_end: u64) -> io::Result<Option<(Str
     Ok(Some((ty, offset, size, header)))
 }
 
-fn strip_iso(path: &str) -> io::Result<()> {
+fn strip_iso(path: &std::path::Path) -> io::Result<()> {
     let mut f = File::options().read(true).write(true).open(path)?;
     let len = f.metadata()?.len();
     let mut ranges = Vec::new();
@@ -415,7 +415,7 @@ fn iso_ranges(f: &mut File, start: u64, end: u64, parent: &str, ranges: &mut Vec
     Ok(())
 }
 
-fn strip_matroska(path: &str) -> io::Result<()> {
+fn strip_matroska(path: &std::path::Path) -> io::Result<()> {
     let mut f = File::options().read(true).write(true).open(path)?;
     let len = f.metadata()?.len();
     let Some((_, segment)) = matroska::find_segment(&mut f, len) else { return Ok(()) };
@@ -491,7 +491,7 @@ fn void(f: &mut File, e: &matroska::Element) -> io::Result<()> {
     write_zeros(f, payload)
 }
 
-fn strip_asf(path: &str) -> io::Result<()> {
+fn strip_asf(path: &std::path::Path) -> io::Result<()> {
     let mut f = File::options().read(true).write(true).open(path)?;
     let len = f.metadata()?.len();
     let mut head = [0u8; 30];

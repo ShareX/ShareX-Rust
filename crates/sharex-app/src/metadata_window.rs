@@ -111,7 +111,9 @@ pub fn error_text(e: &MetadataError) -> String {
 /// `MetadataViewModel` without the window: the file, the entries read from it, the search, and what can be done.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MetadataState {
-    pub file_path: String,
+    /// The file as the picker, the drop or the hotkey gave it (text only for display, so a name that is not Unicode
+    /// still opens the same file).
+    pub file_path: PathBuf,
     pub entries: Vec<MetadataEntry>,
     /// `Groups`: the entries matching the search, as `ApplyFilter` last grouped them.
     pub groups: Vec<MetadataGroup>,
@@ -126,7 +128,7 @@ pub struct MetadataState {
 impl MetadataState {
     pub fn new(file: Option<PathBuf>) -> Self {
         Self {
-            file_path: file.map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
+            file_path: file.unwrap_or_default(),
             entries: Vec::new(),
             groups: Vec::new(),
             search: String::new(),
@@ -138,13 +140,13 @@ impl MetadataState {
     }
 
     fn file_exists(&self) -> bool {
-        !self.file_path.is_empty() && Path::new(&self.file_path).is_file()
+        !self.file_path.as_os_str().is_empty() && self.file_path.is_file()
     }
 
     /// `FileName`.
     pub fn file_name(&self) -> String {
         if self.file_exists() {
-            Path::new(&self.file_path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            self.file_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
         } else {
             tr(s::MetadataViewModel_No_file_selected).into()
         }
@@ -152,7 +154,7 @@ impl MetadataState {
 
     /// `FileDescription`.
     pub fn file_description(&self) -> String {
-        if self.file_exists() { self.file_path.clone() } else { tr(s::MetadataViewModel_Open_or_drop_supported).into() }
+        if self.file_exists() { self.file_path.to_string_lossy().into_owned() } else { tr(s::MetadataViewModel_Open_or_drop_supported).into() }
     }
 
     /// `WindowTitle`.
@@ -239,7 +241,7 @@ impl MetadataState {
         if self.busy || !file.is_file() {
             return false;
         }
-        self.file_path = file.to_string_lossy().into_owned();
+        self.file_path = file.to_path_buf();
         self.search.clear();
         true
     }

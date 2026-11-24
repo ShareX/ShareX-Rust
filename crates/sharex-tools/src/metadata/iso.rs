@@ -69,7 +69,7 @@ fn boxes(d: &[u8]) -> Vec<Bx> {
     out
 }
 
-pub(super) fn read(path: &str, c: &mut Collector) -> std::io::Result<()> {
+pub(super) fn read(path: &std::path::Path, c: &mut Collector) -> std::io::Result<()> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = std::fs::File::open(path)?;
     let len = f.metadata()?.len();

@@ -89,7 +89,7 @@ fn a_missing_file_is_reported_as_not_found() {
     assert_eq!(metadata::strip(&path), Err(MetadataError::FileNotFound));
     assert!(!metadata::can_strip(&path));
     // A folder is not a file either.
-    assert_eq!(metadata::read(&dir.to_string_lossy()), Err(MetadataError::FileNotFound));
+    assert_eq!(metadata::read(&dir), Err(MetadataError::FileNotFound));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -167,6 +167,36 @@ fn stripping_a_jpeg_or_png_removes_its_metadata() {
     // No temporary file is left behind.
     let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(names.len(), 2, "{names:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A 1 x 1 GIF with two comments, the first one empty (`21 FE 00`), before the image.
+fn gif_with_comments() -> Vec<u8> {
+    let mut d = b"GIF89a".to_vec();
+    // Logical screen 1 x 1 with a two-colour global table.
+    d.extend([1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF]);
+    d.extend([0x21, 0xFE, 0x00]);
+    d.extend([0x21, 0xFE, 5]);
+    d.extend(b"hello");
+    d.push(0);
+    // The image: one pixel of colour 0 (LZW minimum code size 2: clear, 0, end).
+    d.extend([0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 0x01, 0]);
+    d.push(0x3B);
+    d
+}
+
+/// GIF comments go, including an empty one, and the image is kept.
+#[test]
+fn stripping_a_gif_removes_its_comments_even_an_empty_one() {
+    let dir = temp_dir("gif");
+    let path = write(&dir, "a.gif", &gif_with_comments());
+    assert_eq!(value(&read(&path), "GIF", "Comment"), Some("hello"));
+    assert!(metadata::can_strip(&path));
+    metadata::strip(&path).unwrap();
+    assert_eq!(value(&read(&path), "GIF", "Comment"), None);
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(!bytes.windows(2).any(|w| w == [0x21, 0xFE]), "no comment extension is left");
+    assert_eq!(image::open(&path).unwrap().to_rgba8().dimensions(), (1, 1));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
