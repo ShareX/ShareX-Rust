@@ -47,8 +47,10 @@ pub fn show_once_with_main_window(cx: &mut App) {
     if !should_show(&state.config, state.paths.sandbox) {
         return;
     }
+    // At once, before the command line opens its windows, as `ShowOnceWithMainWindow` runs before
+    // `ExecuteInitialAsync`.
     if crate::main_window::is_open(cx) {
-        cx.defer(show);
+        show(cx);
     } else {
         cx.set_global(Pending(true));
     }
@@ -246,7 +248,7 @@ impl Render for IconPackPrompt {
                             move |_, window, _| {
                                 let h = height.get();
                                 let fit = fit.clone();
-                                if h > 0.0 && ((f32::from(window.viewport_size().height) - h).abs() > 0.5 || !fit.borrow().is_placed()) {
+                                if h > 0.0 && fit.borrow().needs(h, window) {
                                     window.on_next_frame(move |window, cx| fit_window(&fit, h, placement, window, cx));
                                 }
                             },

@@ -246,8 +246,11 @@ pub(crate) struct Fit {
 }
 
 impl Fit {
-    pub(crate) fn is_placed(&self) -> bool {
-        self.placed
+    /// Whether the window still needs `fit_window` for content of `height`: the first placement, or a height
+    /// (capped to the work area once placed) that differs from the window's.
+    pub(crate) fn needs(&self, height: f32, window: &Window) -> bool {
+        let target = self.max_height.map_or(height, |max| height.min(max));
+        !self.placed || (f32::from(window.viewport_size().height) - target).abs() > 0.5
     }
 }
 
@@ -282,7 +285,9 @@ pub(crate) fn fit_window(fit: &RefCell<Fit>, height: f32, placement: Placement, 
                 Placement::CenterOwner(None) => (x + w / 2, y + h / 2),
             };
             let (mut nx, mut ny) = (cx_ - w / 2, cy_ - new_h / 2);
-            if let Some((wx, wy, ww, wh)) = work_px {
+            // Kept on the work area of the display the window opened on, unless the owner is on another one.
+            let on_display = |(wx, wy, ww, wh): (i32, i32, i32, i32)| (wx..wx + ww).contains(&cx_) && (wy..wy + wh).contains(&cy_);
+            if let Some((wx, wy, ww, wh)) = work_px.filter(|w| on_display(*w)) {
                 nx = nx.min(wx + ww - w).max(wx);
                 ny = ny.min(wy + wh - new_h).max(wy);
             }
@@ -378,6 +383,8 @@ const MINI_W: f32 = 186.0;
 const MINI_H: f32 = 84.0;
 /// The drop-down glyph's height: its path is 2010 x 1095 units, drawn 12px wide.
 const GLYPH_H: f32 = 12.0 * 1095.0 / 2010.0;
+/// The accent popup's height with the color picker in it, for choosing its side (measured: 386px).
+const ACCENT_POPUP_HEIGHT: f32 = 390.0;
 const LANGUAGE_POPUP: &str = "start-language";
 const ACCENT_POPUP: &str = "start-accent";
 
@@ -406,6 +413,8 @@ pub struct StartScreen {
     footer_height: Rc<Cell<f32>>,
     /// The space above and under the language box in the last frame, to open its list where it fits.
     language_space: Rc<Cell<(f32, f32)>>,
+    /// The same for the accent color button.
+    accent_space: Rc<Cell<(f32, f32)>>,
 }
 
 impl StartScreen {
@@ -425,6 +434,7 @@ impl StartScreen {
             content_height: Rc::default(),
             footer_height: Rc::default(),
             language_space: Rc::new(Cell::new((0.0, f32::MAX))),
+            accent_space: Rc::new(Cell::new((0.0, f32::MAX))),
         }
     }
 
@@ -668,11 +678,22 @@ impl StartScreen {
             // A disabled control takes no clicks: an empty layer over it eats them.
             picker = picker.child(div().id("start-accent-color-disabled").absolute().inset_0().occlude());
         }
+        let space = self.accent_space.clone();
+        picker = picker.child(
+            gpui::canvas(move |bounds, window, _| space.set((f32::from(bounds.top()), f32::from(window.viewport_size().height - bounds.bottom()))), |_, _, _, _| {})
+                .absolute()
+                .inset_0(),
+        );
         if let Some((view, _)) = &self.picker {
-            // `Popup Placement="Bottom" VerticalOffset="4"`: `Background.Panel`, radius 8, padding 4.
+            // `Popup Placement="Bottom" VerticalOffset="4"`: `Background.Panel`, radius 8, padding 4. A `Popup` can leave
+            // the window; here it opens above the button when there is more room there (a window capped to a short
+            // screen).
+            let (above, below) = self.accent_space.get();
+            let anchor = div().absolute().left_0();
+            let anchor = if below >= ACCENT_POPUP_HEIGHT || below >= above { anchor.top(px(44.0)) } else { anchor.bottom(px(44.0)) };
             picker = picker.child(
                 gpui::deferred(
-                    div().absolute().top(px(44.0)).left_0().child(
+                    anchor.child(
                         div()
                             .id("start-accent-popup")
                             .occlude()
@@ -704,13 +725,27 @@ impl StartScreen {
             .into_any_element()
     }
 
+    /// Closes the accent picker; a color changed in it becomes a recent color (`ColorPickerPanel.OnHostPopupClosed`).
+    /// Returns whether it was open.
+    fn close_picker(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((picker, _)) = self.picker.take() else { return false };
+        let (color, original) = {
+            let p = picker.read(cx);
+            (p.color(), p.original())
+        };
+        if color != original {
+            sharex_ui::color_picker::add_recent_color(color, cx);
+        }
+        cx.notify();
+        true
+    }
+
     fn toggle_picker(&mut self, e: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         if sharex_ui::dismiss::just_closed(ACCENT_POPUP, e) {
             return;
         }
         self.language_open = false;
-        if self.picker.take().is_some() {
-            cx.notify();
+        if self.close_picker(cx) {
             return;
         }
         let color = accent_color(&AppState::get(cx).config.theme_options);
@@ -719,11 +754,11 @@ impl StartScreen {
             ColorPickerEvent::Changed(c) => this.update_theme(cx, |o| set_accent_color(o, c)),
             // The picker's eyedropper: the popup closes and the picked color becomes the accent.
             ColorPickerEvent::PickFromScreen => {
-                this.picker = None;
-                cx.notify();
+                this.close_picker(cx);
                 let view = cx.entity().downgrade();
                 sharex_ui::color_picker::pick_screen_color(cx, move |color, cx| {
                     if let Some(c) = color {
+                        sharex_ui::color_picker::add_recent_color(c, cx);
                         let _ = view.update(cx, |this, cx| this.update_theme(cx, |o| set_accent_color(o, c)));
                     }
                 });
@@ -830,7 +865,7 @@ impl StartScreen {
         }));
         let set_open = sharex_ui::fields::by_value(cx, |this: &mut Self, open: bool, _, cx| {
             if open {
-                this.picker = None;
+                this.close_picker(cx);
             }
             this.language_open = open;
             cx.notify();
@@ -874,7 +909,7 @@ impl StartScreen {
                 if sharex_ui::dismiss::just_closed(LANGUAGE_POPUP, e) {
                     return;
                 }
-                this.picker = None;
+                this.close_picker(cx);
                 this.language_open = !this.language_open;
                 cx.notify();
             }));
@@ -1059,9 +1094,7 @@ impl Render for StartScreen {
                     footer_height.set(f32::from(bounds.size.height) + 44.0);
                     let height = content_height.get() + footer_height.get();
                     let fit = fit.clone();
-                    if (f32::from(window.viewport_size().height) - height).abs() > 0.5 {
-                        window.on_next_frame(move |window, cx| fit_window(&fit, height, Placement::CenterScreen, window, cx));
-                    } else if !fit.borrow().placed {
+                    if fit.borrow().needs(height, window) {
                         window.on_next_frame(move |window, cx| fit_window(&fit, height, Placement::CenterScreen, window, cx));
                     }
                     let _ = cx;
@@ -1085,7 +1118,7 @@ impl Render for StartScreen {
             .bg(hsla(p.background_main))
             // `IsDefault="True"`: Enter presses Get started.
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if e.keystroke.key == "enter" && !this.language_open {
+                if e.keystroke.key == "enter" && !this.language_open && this.picker.is_none() {
                     cx.stop_propagation();
                     this.get_started(window, cx);
                 }
@@ -1099,7 +1132,7 @@ impl Render for StartScreen {
                         let key = if v.language_open { LANGUAGE_POPUP } else { ACCENT_POPUP };
                         sharex_ui::dismiss::closed_by_press(key, w.mouse_position());
                         v.language_open = false;
-                        v.picker = None;
+                        v.close_picker(cx);
                         cx.notify();
                     });
                 }))
