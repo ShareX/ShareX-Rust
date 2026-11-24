@@ -424,8 +424,13 @@ impl MetadataWindow {
                         }))
                     })),
             )
-            // `ProgressBar Height="5" IsIndeterminate="True" IsVisible="{Binding IsBusy}"`.
-            .when(self.state.busy, |d| d.child(Progress::new("meta-busy").loading(true).color(hsla(p.accent_text)).h(px(5.0))))
+            // `ProgressBar Height="5" IsIndeterminate="True" IsVisible="{Binding IsBusy}"`. Its row keeps the grid's 8px
+            // `RowSpacing` when the bar is hidden, so an empty row stands in for it.
+            .child(if self.state.busy {
+                Progress::new("meta-busy").loading(true).color(hsla(p.accent_text)).h(px(5.0)).into_any_element()
+            } else {
+                div().into_any_element()
+            })
     }
 
     /// The metadata panel: the heading with the count and the search box, then the groups or the empty state.
@@ -448,15 +453,17 @@ impl MetadataWindow {
                     .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(self.state.count_text())),
             )
             .child(
-                // The search `TextBox` (260 wide) with the search icon drawn over its right end.
+                // The search `TextBox` (260 wide) with the search icon drawn over its right end. The icon's `Auto` column
+                // collapses to nothing but keeps its 10px `ColumnSpacing`, so the box ends 10px before the panel's margin.
                 fields::text_box(p)
                     .w(px(260.0))
+                    .mr(px(10.0))
                     .flex_none()
                     .relative()
                     .when(!search_enabled, |d| d.bg(hsla(p.control_background_disabled)))
                     .child(div().flex_1().min_w_0().mr(px(26.0)).child(fields::input(&self.search_input).disabled(!search_enabled)))
                     .children(fields::watermark(&self.search_input, tr(s::MetadataWindow_Search_metadata), 8.0, cx))
-                    .child(div().absolute().right(px(12.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 14.0, p.text_secondary))),
+                    .child(div().absolute().right(px(7.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 14.0, p.text_secondary))),
             );
 
         let body = if groups.is_empty() {
@@ -547,7 +554,7 @@ fn group_card(index: usize, group: &MetadataGroup, p: &Palette) -> impl IntoElem
         .child(section_heading(group.name.clone(), p).flex_1().min_w_0())
         // `StringFormat={}{0} tags`: not localized, and "1 tags" for one.
         .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(format!("{} tags", entries.len())));
-    let mut card = div().border_1().border_color(hsla(p.border)).rounded(px(4.0)).overflow_hidden().child(header);
+    let mut card = div().flex().flex_col().border_1().border_color(hsla(p.border)).rounded(px(4.0)).overflow_hidden().child(header);
     for (ei, e) in entries.iter().enumerate() {
         card = card.child(entry_row(index, ei, e, p));
     }
@@ -581,7 +588,8 @@ fn entry_row(group: usize, index: usize, e: &MetadataEntry, p: &Palette) -> impl
         .child(value)
 }
 
-/// A `Button` holding an icon and a `TextBlock` (`StackPanel Spacing="8"`): the TextBlock font in SemiBold.
+/// A `Button` holding an icon and a `TextBlock` (`StackPanel Spacing="8"`): the TextBlock font at the button's normal
+/// weight (measured on the reference).
 fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette, cx: &App) -> gpui::Stateful<gpui::Div> {
     let fg = if enabled { p.text } else { disabled_foreground(p) };
     button_frame(id, p, false, !enabled)
@@ -592,14 +600,14 @@ fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, en
         .items_center()
         .gap(px(8.0))
         .text_color(hsla(fg))
-        .child(icon(icon_key, 12.0, fg))
+        .child(icon(icon_key, 14.0, fg))
         .child(text_block(label, cx))
 }
 
-/// A `TextBlock` inside a button's `StackPanel`: the TextBlock font in SemiBold, not the Inter of a button's own text.
+/// A `TextBlock` inside a button's `StackPanel`: the TextBlock font, not the Inter of a button's own text.
 fn text_block(text: &'static str, cx: &App) -> gpui::Div {
     let theme = Theme::get(cx);
-    div().font_family(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::SEMIBOLD).child(text)
+    div().font_family(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::NORMAL).child(text)
 }
 
 /// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
