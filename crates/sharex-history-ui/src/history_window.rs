@@ -304,6 +304,10 @@ impl HistoryView {
                 this.search_term = state.read(cx).value().to_string();
                 this.search_selected = None;
                 this.popup = (!this.search_suggestions().is_empty()).then_some(Popup::Search);
+                if this.popup.is_none() {
+                    // The list opens again at its top.
+                    this.search_scroll = ScrollHandle::new();
+                }
                 this.schedule_filter(cx);
             }
         })];
@@ -1588,6 +1592,7 @@ impl Render for HistoryView {
         if self.popup == Some(Popup::Search) && !self.search.read(cx).focus_handle(cx).is_focused(window) {
             self.popup = None;
             self.search_selected = None;
+            self.search_scroll = ScrollHandle::new();
         }
         let title = self.window_title();
         if title != self.title {
