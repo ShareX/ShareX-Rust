@@ -22,6 +22,7 @@ pub mod inspect_window;
 pub mod jobs;
 pub mod main_window;
 pub mod menus;
+pub mod migration_report;
 pub mod monitor_test_window;
 pub mod notification;
 pub mod network_monitor_window;
