@@ -29,7 +29,7 @@ gpui::actions!(sharex_combo, [FocusNextControl, FocusPreviousControl]);
 
 /// The key context of a focused combo box. Its Tab and Shift+Tab bindings are deeper than those of GPUI Kit's
 /// window `Root`, which would otherwise move the focus without closing the list.
-const CONTEXT: &str = "ShareXCombo";
+pub(crate) const CONTEXT: &str = "ShareXCombo";
 
 struct Bound;
 impl gpui::Global for Bound {}
@@ -48,9 +48,9 @@ const TEXT_SEARCH_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The modifier keys that change what a key does to a combo.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Mods {
-    pub(crate) alt: bool,
-    pub(crate) shift: bool,
+pub struct Mods {
+    pub alt: bool,
+    pub shift: bool,
 }
 
 /// What a key does to a combo box.
@@ -178,7 +178,7 @@ fn starts_with_ignore_case(text: &str, term: &str) -> bool {
 /// Unicode's simple upper case of `c`. `char::to_uppercase` gives the full mapping; where that is longer than one
 /// character, the simple mapping is the character itself, except for the Greek letters with ypogegrammeni, whose
 /// simple upper case is the matching letter with prosgegrammeni (UnicodeData.txt).
-fn simple_upper(c: char) -> char {
+pub(crate) fn simple_upper(c: char) -> char {
     // .NET's ordinal casing leaves the dotless i and the long s as they are, so they match neither I nor S.
     if matches!(c, '\u{131}' | '\u{17F}') {
         return c;
