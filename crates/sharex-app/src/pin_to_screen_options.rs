@@ -277,6 +277,7 @@ impl OptionsWindow {
                 .when(enabled, |d| d.hover(move |s| s.bg(hover)).on_click(cx.listener(move |this, _, window, cx| this.step(field, delta, window, cx))))
                 .child(icon(key, 24.0, fg))
         };
+        sharex_ui::focus::skip_input(&state, !enabled, cx);
         form::text_box_frame(enabled, p)
             .flex_1()
             .min_w_0()
@@ -409,6 +410,7 @@ fn switch_row(id: &'static str, label: &'static str, on: bool, p: &Palette, on_t
             on_toggle(this, cx);
             cx.notify();
         }))
+        .map(|d| sharex_ui::focus::tab_stop(d, true, p))
 }
 
 impl Render for OptionsWindow {

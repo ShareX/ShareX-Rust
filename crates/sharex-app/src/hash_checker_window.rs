@@ -326,6 +326,7 @@ fn text_box(state: &Entity<InputState>, placeholder: &'static str, enabled: bool
     if !enabled {
         frame = frame.bg(hsla(p.control_background_disabled));
     }
+    sharex_ui::focus::skip_input(state, !enabled, cx);
     let input = div().flex_1().min_w_0().child(Input::new(state).appearance(false).px_0().disabled(!enabled).readonly(readonly));
     frame
         .child(if hash { input.font_family("Consolas").relative().top(px(-2.0)) } else { input })

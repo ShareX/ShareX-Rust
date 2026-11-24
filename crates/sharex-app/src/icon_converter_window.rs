@@ -504,6 +504,7 @@ fn radio_button(
         .child(ring)
         .child(label)
         .on_click(move |_, window, cx| on_select(window, cx))
+        .map(|d| sharex_ui::focus::tab_stop(d, true, p))
 }
 
 impl Render for IconConverterWindow {

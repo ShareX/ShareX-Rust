@@ -563,6 +563,7 @@ impl Render for HotkeySettingsWindow {
                                             .border_color(hsla(Rgba8::rgb(0xEF4444)))
                                             .text_color(hsla(Rgba8::WHITE))
                                             .hover(|s| s.bg(hsla(Rgba8::rgb(0xEF4444))))
+                                            .map(|d| sharex_ui::focus::tab_stop(d, true, &p))
                                             .child(tr(m::HotkeySettingsWindow_Reset))
                                             .on_click(move |_, _, cx| {
                                                 AppState::get_mut(cx).hotkeys.hotkeys = default_hotkeys();

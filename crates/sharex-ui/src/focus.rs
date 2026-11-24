@@ -26,6 +26,7 @@ use gpui::{
     Styled, WeakFocusHandle, Window,
 };
 use sharex_theme::{Palette, Rgba8};
+use std::cell::RefCell;
 
 gpui::actions!(sharex_focus, [FocusNextControl, FocusPreviousControl]);
 
@@ -42,6 +43,7 @@ pub fn init(cx: &mut App) {
     }
     cx.bind_keys([gpui::KeyBinding::new("tab", FocusNextControl, None), gpui::KeyBinding::new("shift-tab", FocusPreviousControl, None)]);
     cx.set_global(Bound);
+    cx.set_global(Skipped::default());
 }
 
 /// Puts Tab and Shift+Tab on a window: add it to the window's root element.
@@ -89,31 +91,35 @@ where
     }
 }
 
-/// The text inputs that are disabled, which GPUI still treats as tab stops.
+/// The text inputs that are disabled, which GPUI still treats as tab stops. Inputs are marked while they are
+/// drawn, from `&App`, so the list is behind a `RefCell`.
 #[derive(Default)]
-struct Skipped(Vec<WeakFocusHandle>);
+struct Skipped(RefCell<Vec<WeakFocusHandle>>);
 
 impl Global for Skipped {}
 
 impl Skipped {
     fn contains(&self, handle: &FocusHandle) -> bool {
-        self.0.iter().any(|h| h == handle)
+        self.0.borrow().iter().any(|h| h == handle)
     }
 
-    fn set(&mut self, handle: &FocusHandle, skip: bool) {
-        self.0.retain(|h| h.upgrade().is_some() && h != handle);
+    fn set(&self, handle: &FocusHandle, skip: bool) {
+        let mut list = self.0.borrow_mut();
+        // Dropped inputs leave the list here too.
+        list.retain(|h| h.upgrade().is_some() && h != handle);
         if skip {
-            self.0.push(handle.downgrade());
+            list.push(handle.downgrade());
         }
     }
 }
 
 /// Takes a text input out of the tab order while `disabled`, as Avalonia skips a disabled `TextBox`. Call it
-/// when the input is drawn with `Input::disabled(disabled)`.
-pub fn skip_input<T: Focusable>(state: &Entity<T>, disabled: bool, cx: &mut App) {
+/// whenever the input is drawn with `Input::disabled(disabled)`.
+pub fn skip_input<T: Focusable>(state: &Entity<T>, disabled: bool, cx: &App) {
+    let Some(skipped) = cx.try_global::<Skipped>() else { return };
     let handle = state.read(cx).focus_handle(cx);
-    if disabled || cx.try_global::<Skipped>().is_some_and(|s| s.contains(&handle)) {
-        cx.default_global::<Skipped>().set(&handle, disabled);
+    if disabled || skipped.contains(&handle) {
+        skipped.set(&handle, disabled);
     }
 }
 

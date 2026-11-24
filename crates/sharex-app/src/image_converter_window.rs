@@ -591,7 +591,8 @@ impl ImageConverterWindow {
                 .cursor_pointer()
                 .child(div().w(px(29.0)).h_full().rounded_l(px(2.0)).bg(hsla(Rgba8 { r, g, b, a: 255 })))
                 .child(div().flex_1().flex().justify_center().child(icon(i::CHEVRON_DOWN, 12.0, p.text)))
-                .on_click(cx.listener(|this, e, window, cx| this.toggle_picker(e, window, cx))),
+                .on_click(cx.listener(|this, e, window, cx| this.toggle_picker(e, window, cx)))
+                .map(|d| sharex_ui::focus::tab_stop(d, true, p)),
         );
         if let Some((picker, _)) = &self.picker {
             // Kept inside the window, as Avalonia's flyout moves to stay on screen.

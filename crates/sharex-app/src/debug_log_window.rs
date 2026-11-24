@@ -377,7 +377,8 @@ impl Render for DebugLogWindow {
                                     .text_color(hsla(p.link))
                                     .underline()
                                     .child(SharedString::from(display_folder(&startup_path)))
-                                    .on_click(move |_, _, _| sharex_core::shell::open_path(&startup_path)),
+                                    .on_click(move |_, _, _| sharex_core::shell::open_path(&startup_path))
+                                    .map(|d| sharex_ui::focus::tab_stop(d, true, &p)),
                             ),
                     ),
             )
