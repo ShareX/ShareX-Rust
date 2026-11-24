@@ -2,6 +2,7 @@
 //! ShareX controls (`ShareX.Avalonia/Theming/ControlStyles.axaml`).
 
 pub mod color_picker;
+pub mod combo;
 pub mod controls;
 pub mod dismiss;
 pub mod dialog;
