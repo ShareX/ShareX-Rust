@@ -108,3 +108,9 @@ pub fn restore_file_times_and_attributes(path: &std::path::Path, _created: Optio
 pub fn replace_file(replacement: &std::path::Path, replaced: &std::path::Path) -> std::io::Result<()> {
     std::fs::rename(replacement, replaced)
 }
+
+/// The in-place metadata strippers' `FileShare.None` open. .NET takes only an advisory lock outside Windows, so this
+/// is a plain read-write open.
+pub fn open_exclusive(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::options().read(true).write(true).open(path)
+}

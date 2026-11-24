@@ -85,3 +85,10 @@ pub fn replace_file(replacement: &std::path::Path, replaced: &std::path::Path) -
     std::fs::copy(replacement, replaced)?;
     std::fs::remove_file(replacement)
 }
+
+/// The in-place metadata strippers' `new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)`: no
+/// other process can open the file while its metadata is located and overwritten.
+pub fn open_exclusive(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::File::options().read(true).write(true).share_mode(0).open(path)
+}

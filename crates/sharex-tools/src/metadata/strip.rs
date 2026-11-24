@@ -64,13 +64,7 @@ fn rewrite(path: &std::path::Path, f: fn(&[u8], &mut Vec<u8>) -> io::Result<bool
         t.write_all(&out)?;
         t.sync_all()?;
         drop(t);
-        let readonly = meta.permissions().readonly();
-        if readonly {
-            let mut p = meta.permissions();
-            #[allow(clippy::permissions_set_readonly_false)]
-            p.set_readonly(false);
-            std::fs::set_permissions(path, p)?;
-        }
+        // A read-only file is not made writable first: replacing it fails, as legacy's `File.Replace` does.
         crate::sys::replace_file(&tmp, path)?;
         crate::sys::restore_file_times_and_attributes(path, created, &meta)
     })();
@@ -280,7 +274,7 @@ fn riff_junk(f: &mut File, offset: u64, total: u64) -> io::Result<()> {
 }
 
 fn strip_webp(path: &std::path::Path) -> io::Result<()> {
-    let mut f = File::options().read(true).write(true).open(path)?;
+    let mut f = crate::sys::open_exclusive(path)?;
     let len = f.metadata()?.len();
     let mut ranges = Vec::new();
     let mut flags_offset = None;
@@ -315,7 +309,7 @@ fn strip_webp(path: &std::path::Path) -> io::Result<()> {
 }
 
 fn strip_avi(path: &std::path::Path) -> io::Result<()> {
-    let mut f = File::options().read(true).write(true).open(path)?;
+    let mut f = crate::sys::open_exclusive(path)?;
     let len = f.metadata()?.len();
     let mut ranges = Vec::new();
     avi_info_ranges(&mut f, 12, len, &mut ranges)?;
@@ -381,7 +375,7 @@ fn iso_box(f: &mut File, offset: u64, parent_end: u64) -> io::Result<Option<(Str
 }
 
 fn strip_iso(path: &std::path::Path) -> io::Result<()> {
-    let mut f = File::options().read(true).write(true).open(path)?;
+    let mut f = crate::sys::open_exclusive(path)?;
     let len = f.metadata()?.len();
     let mut ranges = Vec::new();
     let mut pos = 0u64;
@@ -416,7 +410,7 @@ fn iso_ranges(f: &mut File, start: u64, end: u64, parent: &str, ranges: &mut Vec
 }
 
 fn strip_matroska(path: &std::path::Path) -> io::Result<()> {
-    let mut f = File::options().read(true).write(true).open(path)?;
+    let mut f = crate::sys::open_exclusive(path)?;
     let len = f.metadata()?.len();
     let Some((_, segment)) = matroska::find_segment(&mut f, len) else { return Ok(()) };
     let seg_end = if segment.unknown { len } else { segment.end() };
@@ -492,7 +486,7 @@ fn void(f: &mut File, e: &matroska::Element) -> io::Result<()> {
 }
 
 fn strip_asf(path: &std::path::Path) -> io::Result<()> {
-    let mut f = File::options().read(true).write(true).open(path)?;
+    let mut f = crate::sys::open_exclusive(path)?;
     let len = f.metadata()?.len();
     let mut head = [0u8; 30];
     f.read_exact(&mut head)?;

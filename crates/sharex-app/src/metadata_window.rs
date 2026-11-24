@@ -70,10 +70,19 @@ pub struct MetadataGroup {
 /// `UrlRegex`: `https?://[^\s]+`, ignoring case.
 pub fn find_url(text: &str) -> Option<&str> {
     let lower = text.to_ascii_lowercase();
-    let start = [lower.find("http://"), lower.find("https://")].into_iter().flatten().min()?;
-    let rest = &text[start..];
-    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-    Some(&rest[..end])
+    let mut from = 0;
+    while from < text.len() {
+        let start = from + [lower[from..].find("http://"), lower[from..].find("https://")].into_iter().flatten().min()?;
+        let rest = &text[start..];
+        let scheme = if lower[start..].starts_with("https://") { 8 } else { 7 };
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        // `[^\s]+` needs at least one character after the scheme; a bare scheme is not a match.
+        if end > scheme {
+            return Some(&rest[..end]);
+        }
+        from = start + scheme;
+    }
+    None
 }
 
 /// What the empty area says (`EmptyMessage`).
@@ -439,6 +448,7 @@ impl MetadataWindow {
     fn metadata_panel(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let groups = &self.state.groups;
         let search_enabled = self.state.can_copy();
+        sharex_ui::focus::skip_input(&self.search_input, !search_enabled, cx);
         let header = div()
             .m(px(12.0))
             .flex()
@@ -640,6 +650,7 @@ impl Render for MetadataWindow {
         div()
             .id("metadata")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .relative()
             .size_full()
             .font_family(theme.font_family)
@@ -689,6 +700,8 @@ mod tests {
         assert_eq!(find_url("a http://a.b and https://c.d"), Some("http://a.b"));
         assert_eq!(find_url("ftp://example.com"), None);
         assert_eq!(find_url("http:/broken"), None);
+        assert_eq!(find_url("http://"), None);
+        assert_eq!(find_url("use http:// or https://example.com"), Some("https://example.com"));
         assert_eq!(find_url(""), None);
     }
 
