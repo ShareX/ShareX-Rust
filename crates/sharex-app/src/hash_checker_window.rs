@@ -414,7 +414,8 @@ impl Render for HashCheckerWindow {
                 .child(tr(t::HashCheckerWindow_Check))
                 .when(can_check, |d| d.on_click(cx.listener(|this, _, window, cx| this.check(window, cx))))
         } else {
-            sharex_ui::controls::button_frame("hash-stop", &p, false, false)
+            // The same element as Check, so a focused Check keeps the focus as it turns into Stop and back.
+            sharex_ui::controls::button_frame("hash-check", &p, false, false)
                 .min_h(px(40.0))
                 .px(px(10.0))
                 .flex()

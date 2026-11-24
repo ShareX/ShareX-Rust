@@ -27,6 +27,9 @@ pub struct HotkeySettingsWindow {
     /// When the last capture ended and the key code that ended it, so that key doesn't also click the focused
     /// capture button.
     capture_ended: Option<(Instant, i32)>,
+    /// The key code of the last key the window itself saw during the capture: a capture the Windows key reader ends
+    /// with a key the window already had leaves nothing to catch.
+    seen_while_capturing: Option<i32>,
     task_menu: Option<(usize, Entity<FlyoutMenu>)>,
     confirm_reset: bool,
     focus: FocusHandle,
@@ -60,7 +63,7 @@ pub fn open(cx: &mut App) {
             crate::main_window::refresh(cx);
             true
         });
-        let view = cx.new(|cx| HotkeySettingsWindow { selected: None, capturing: None, capture_ended: None, task_menu: None, confirm_reset: false, focus: cx.focus_handle() });
+        let view = cx.new(|cx| HotkeySettingsWindow { selected: None, capturing: None, capture_ended: None, seen_while_capturing: None, task_menu: None, confirm_reset: false, focus: cx.focus_handle() });
         let focus = view.read(cx).focus.clone();
         window.focus(&focus, cx);
         view
@@ -141,6 +144,7 @@ impl HotkeySettingsWindow {
             return;
         }
         self.capturing = Some(index);
+        self.seen_while_capturing = None;
         if let Some(h) = AppState::get_mut(cx).hotkeys.hotkeys.get_mut(index) {
             h.hotkey_info = HotkeyInfo::default();
         }
@@ -190,10 +194,16 @@ impl HotkeySettingsWindow {
         }
     }
 
+    /// Whether a key press with key code `code` is the one that ended the last capture, still on its way. Any key
+    /// press uses up the check.
+    fn take_ending_key(&mut self, code: Option<i32>) -> bool {
+        self.capture_ended.take().is_some_and(|(t, key)| t.elapsed() < CAPTURE_KEY_GRACE && code == Some(key))
+    }
+
     /// Ends the capture; `ended_by` is the key code that ended it, if a key did.
     fn stop_capture(&mut self, ended_by: Option<i32>, cx: &mut Context<Self>) {
         if let Some(index) = self.capturing.take() {
-            self.capture_ended = ended_by.map(|key| (Instant::now(), key));
+            self.capture_ended = ended_by.filter(|&key| self.seen_while_capturing != Some(key)).map(|key| (Instant::now(), key));
             if let Some(h) = AppState::get_mut(cx).hotkeys.hotkeys.get_mut(index) {
                 if h.hotkey_info.is_only_modifiers() {
                     h.hotkey_info = HotkeyInfo::default();
@@ -477,9 +487,23 @@ impl Render for HotkeySettingsWindow {
             // button, which would click itself on Enter or Space. The Windows key reader polls, so the key that
             // completes a hotkey can arrive just after the capture ended; that key is the capture's too.
             .capture_key_down(cx.listener(|v, e: &KeyDownEvent, window, _| {
-                let ending_key = v.capture_ended.take().filter(|&(t, key)| t.elapsed() < CAPTURE_KEY_GRACE && gpui_key_code(&e.keystroke.key) == Some(key));
-                if v.capturing.is_some() || ending_key.is_some() {
+                let code = gpui_key_code(&e.keystroke.key);
+                if v.capturing.is_some() {
+                    v.seen_while_capturing = code;
                     window.prevent_default();
+                } else if v.take_ending_key(code) {
+                    window.prevent_default();
+                }
+            }))
+            // Tab is a binding, dispatched before the key listeners: a Tab that ended a capture is not navigation.
+            .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, _, cx| {
+                if v.take_ending_key(Some(9)) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusPreviousControl, _, cx| {
+                if v.take_ending_key(Some(9)) {
+                    cx.stop_propagation();
                 }
             }))
             .on_key_down(cx.listener(Self::on_key_down))

@@ -723,7 +723,6 @@ impl Render for Picker {
         div()
             .id("inspect-window-picker")
             .track_focus(&self.focus)
-            .map(sharex_ui::focus::tab_navigation)
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
