@@ -216,6 +216,7 @@ impl NetworkMonitorWindow {
 
     /// A `ComboBox` (MinHeight 40, padding 8,6, which puts the text 8 from the outer edge) at `width`, its item a
     /// normal weight `TextBlock`, Fluent's 12x6 chevron 10 from the right edge, and its list below when open.
+    #[allow(clippy::too_many_arguments)]
     fn combo(&self, combo: Combo, width: f32, items: Vec<SharedString>, selected: usize, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let open = self.open_combo == Some(combo);
         let id = match combo {

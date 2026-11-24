@@ -736,7 +736,7 @@ fn badge(text: impl Into<SharedString>, accent: bool, p: &Palette) -> gpui::Div 
 }
 
 /// A combo list's click handler, which also closes it.
-type Select = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+type Select = combo::OnSelect;
 
 /// The keyboard of the combo `which` (`sharex_ui::combo`), opening and closing it through `open_combo`.
 fn combo_keys(which: OpenCombo, open: bool, labels: Vec<SharedString>, selected: usize, enabled: bool, select: Select, cx: &mut Context<DestinationSettingsWindow>) -> ComboKeys {

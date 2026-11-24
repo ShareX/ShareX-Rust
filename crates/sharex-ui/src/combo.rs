@@ -216,6 +216,11 @@ pub fn state(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Ent
     window.use_keyed_state(id, cx, |_, cx| ComboState { focus: cx.focus_handle().tab_stop(true), scroll: ScrollHandle::new(), nav: Nav::default() })
 }
 
+/// Opens (`true`) or closes a combo's list.
+pub type OnOpen = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+/// Selects an item of a combo (its list's click handler).
+pub type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
 /// What a combo box's call site knows: whether it is open and enabled, its items and selection, and how to open,
 /// close and select. `select` is the list's `on_select`, which may close the list.
 pub struct ComboKeys {
@@ -223,8 +228,8 @@ pub struct ComboKeys {
     pub enabled: bool,
     pub items: Vec<SharedString>,
     pub selected: Option<usize>,
-    pub set_open: Rc<dyn Fn(bool, &mut Window, &mut App)>,
-    pub select: Rc<dyn Fn(usize, &mut Window, &mut App)>,
+    pub set_open: OnOpen,
+    pub select: OnSelect,
 }
 
 impl ComboKeys {
