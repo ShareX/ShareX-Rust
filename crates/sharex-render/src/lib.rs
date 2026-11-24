@@ -7,6 +7,7 @@ pub mod emoji;
 pub mod background;
 pub mod effects;
 pub mod shapes;
+mod sys;
 pub mod text;
 
 use effects::{blur_alpha, blur_reach, crop, gaussian_blur, highlight, pixelate, pixmap_from_rgba, radius_to_sigma};
