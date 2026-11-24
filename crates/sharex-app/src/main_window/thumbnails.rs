@@ -529,11 +529,7 @@ struct Card {
 }
 
 impl MainWindow {
-    /// The tasks in display order: the most recent first, as `AddTask` inserts each new task at the top.
-    fn ordered_tasks(cx: &App) -> Vec<TaskItem> {
-        AppState::get(cx).tasks.iter().rev().cloned().collect()
-    }
-
+    /// The task ids in display order: the most recent first, as `AddTask` inserts each new task at the top.
     fn ordered_ids(cx: &App) -> Vec<u64> {
         AppState::get(cx).tasks.iter().rev().map(|t| t.id).collect()
     }
@@ -745,10 +741,11 @@ impl MainWindow {
     /// The rows in `range`, each with as many cards as fit (`UpdateThumbnailRows`).
     fn thumbnail_rows(&mut self, range: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let columns = self.thumbnails.columns.max(1);
-        let tasks = Self::ordered_tasks(cx);
         range
             .map(|row| {
-                let cards: Vec<Card> = (row * columns..((row + 1) * columns).min(tasks.len())).map(|index| Card { index, task: tasks[index].clone() }).collect();
+                // Only the tasks of the rows on screen, newest first.
+                let tasks = &AppState::get(cx).tasks;
+                let cards: Vec<Card> = (row * columns..((row + 1) * columns).min(tasks.len())).map(|index| Card { index, task: tasks[tasks.len() - 1 - index].clone() }).collect();
                 let mut line = div().flex();
                 for card in cards {
                     line = line.child(self.thumbnail_card(card, window, cx));
@@ -795,8 +792,12 @@ impl MainWindow {
                 .when(!details.is_empty(), |d| d.tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(details.clone().into(), window, cx)))
                 // `OnThumbnailTitlePointerPressed`: the press is the title's, so it neither selects nor drags the card.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, _, cx| {
+                .on_click(move |e, _, cx| {
                     cx.stop_propagation();
+                    // Once per click, as the card's click action.
+                    if e.click_count() > 1 {
+                        return;
+                    }
                     if let Some(command) = title_command(&task) {
                         command.run(cx);
                     }
