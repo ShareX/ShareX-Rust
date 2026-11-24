@@ -8,14 +8,15 @@
 //! and Convert reports the encoder's error; the subsampling choice is kept but the output is 4:4:4.
 
 use crate::image_resizer_window::{
-    image_bounds, image_count_text, paint_checkerboard, path_text, row_label, section_heading, text_block, tool_panel, ImageList,
+    image_bounds, image_count_text, is_nav_modifiers, is_select_all_key, paint_checkerboard, path_text, row_label,
+    section_heading, text_block, tool_panel, ImageList,
 };
 use gpui::component::input::{InputEvent, InputState};
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, relative, size, Animation, AnimationExt, AnyElement, App, AppContext, Bounds,
     ClickEvent, Context, Corners, Entity, ExternalPaths, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    TitlebarOptions, Window, WindowBounds, WindowOptions,
+    KeyDownEvent, Modifiers, ParentElement, Pixels, Render, RenderImage, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use sharex_core::text::enum_description;
 use sharex_icons::app as i;
@@ -200,6 +201,8 @@ pub struct ImageConverterWindow {
     busy: bool,
     message: String,
     focus: FocusHandle,
+    list_focus: FocusHandle,
+    list_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -230,6 +233,8 @@ impl ImageConverterWindow {
             busy: false,
             message: String::new(),
             focus: cx.focus_handle(),
+            list_focus: cx.focus_handle().tab_stop(true),
+            list_scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -661,9 +666,51 @@ impl ImageConverterWindow {
         )
     }
 
-    fn image_list(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Applies a selection change to the image list, refreshing the preview when its file changed.
+    fn update_selection(&mut self, change: impl FnOnce(&mut ImageList), window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.list.preview_file().map(Path::to_path_buf);
+        change(&mut self.list);
+        if self.list.preview_file().map(Path::to_path_buf) != before {
+            self.refresh_preview(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn on_list_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = e.keystroke.modifiers;
+        let key = e.keystroke.key.as_str();
+        if is_select_all_key(key, m, Modifiers::secondary_key(cx)) {
+            self.update_selection(ImageList::select_all, window, cx);
+        } else if is_nav_modifiers(m) {
+            match key {
+                "up" => self.update_selection(|list| list.move_selection(-1, m.shift), window, cx),
+                "down" => self.update_selection(|list| list.move_selection(1, m.shift), window, cx),
+                "home" => self.update_selection(|list| list.select_to_edge(false, m.shift), window, cx),
+                "end" => self.update_selection(|list| list.select_to_edge(true, m.shift), window, cx),
+                _ => return,
+            }
+            if let Some(row) = self.list.active_row() {
+                self.list_scroll.scroll_to_item(row);
+            }
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+    }
+
+    fn image_list(&self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hover = hsla(p.control_background_hover);
-        let mut rows = div().id("convert-images").size_full().overflow_y_scroll().flex().flex_col();
+        let focused = self.list_focus.is_focused(window) && window.last_input_was_keyboard();
+        let active = self.list.active_row();
+        let mut rows = div()
+            .id("convert-images")
+            .track_focus(&self.list_focus)
+            .track_scroll(&self.list_scroll)
+            .on_key_down(cx.listener(Self::on_list_key_down))
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col();
         for (index, path) in self.list.images.iter().enumerate() {
             let selected = self.list.selected.contains(&index);
             let fg = if selected { p.accent_foreground } else { p.text };
@@ -672,6 +719,7 @@ impl ImageConverterWindow {
                 // `ListBoxItem` (padding 12,9,12,12) with the template's `Margin="4,3"`: the image icon and the path.
                 div()
                     .id(("convert-image", index))
+                    .relative()
                     .flex_none()
                     .pl(px(16.0))
                     .pr(px(16.0))
@@ -685,14 +733,12 @@ impl ImageConverterWindow {
                     .when(!selected, |d| d.hover(move |s| s.bg(hover)))
                     .child(icon(i::IMAGE, 12.0, if selected { p.accent_foreground } else { p.text_secondary }))
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(hsla(fg)).child(name))
+                    .when(focused && active == Some(index), |d| d.child(combo::focus_ring(p)))
                     .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                        window.focus(&this.list_focus, cx);
                         let m = e.modifiers();
-                        let before = this.list.preview_file().map(Path::to_path_buf);
-                        this.list.click(index, m.secondary(cx), m.shift);
-                        if this.list.preview_file().map(Path::to_path_buf) != before {
-                            this.refresh_preview(window, cx);
-                        }
-                        cx.notify();
+                        let (toggle, range) = (m.secondary(cx), m.shift);
+                        this.update_selection(|list| list.click(index, toggle, range), window, cx);
                     })),
             );
         }
@@ -747,7 +793,8 @@ impl ImageConverterWindow {
                                     .child(icon(i::DRAG_DROP_UPLOAD, 42.0, p.text_secondary))
                                     .child(div().text_color(hsla(p.text_secondary)).child(tr(s::ImageThumbnailerWindow_Drop_images_here_or_use_the_Add_button))),
                             )
-                        }),
+                        })
+                        .when(focused && active.is_none(), |d| d.child(combo::focus_ring(p))),
                 ),
         )
     }
@@ -846,7 +893,7 @@ impl Render for ImageConverterWindow {
                     .min_h_0()
                     .flex()
                     .gap(px(12.0))
-                    .child(self.image_list(&p, cx))
+                    .child(self.image_list(&p, window, cx))
                     .child(self.options_column(&p, window, cx))
                     .child(self.preview_panel(&p)),
             )
