@@ -730,12 +730,18 @@ impl StartScreen {
             .into_any_element()
     }
 
-    /// Closes the accent picker; returns whether it was open. Its colors do not become recent colors: the C# app
-    /// connects the saved `RecentColors` (`ApplicationSettingsRuntime.InitializeAsync`) only after the start screen
-    /// closes, so what is picked here goes to a list that is not saved.
+    /// Closes the accent picker; a color changed in it is added to the temporary recent-colors list shown while the
+    /// start screen is open (`ColorPickerPanel.OnHostPopupClosed`). Saved `ApplicationConfig.RecentColors` is only
+    /// bound in `start()` once the start screen closes (`ApplicationSettingsRuntime.InitializeAsync`), so these
+    /// picks are not persisted. Returns whether the picker was open.
     fn close_picker(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.picker.take().is_none() {
-            return false;
+        let Some((picker, _)) = self.picker.take() else { return false };
+        let (color, original) = {
+            let p = picker.read(cx);
+            (p.color(), p.original())
+        };
+        if color != original {
+            sharex_ui::color_picker::add_recent_color(color, cx);
         }
         cx.notify();
         true
@@ -753,13 +759,17 @@ impl StartScreen {
         let picker = cx.new(|cx| ColorPicker::new(color, window, cx));
         let subscription = cx.subscribe_in(&picker, window, |this: &mut Self, _, e: &ColorPickerEvent, _, cx| match *e {
             ColorPickerEvent::Changed(c) => this.update_theme(cx, |o| set_accent_color(o, c)),
-            // The picker's eyedropper: the popup closes and the picked color becomes the accent.
+            // The picker's eyedropper: the popup closes and the picked color becomes the accent (and a temporary
+            // recent color, `ColorPickerPanel.OnScreenColorPickerClick`).
             ColorPickerEvent::PickFromScreen => {
                 this.close_picker(cx);
                 let view = cx.entity().downgrade();
                 sharex_ui::color_picker::pick_screen_color(cx, move |color, cx| {
                     if let Some(c) = color {
-                        let _ = view.update(cx, |this, cx| this.update_theme(cx, |o| set_accent_color(o, c)));
+                        let _ = view.update(cx, |this, cx| {
+                            sharex_ui::color_picker::add_recent_color(c, cx);
+                            this.update_theme(cx, |o| set_accent_color(o, c));
+                        });
                     }
                 });
             }

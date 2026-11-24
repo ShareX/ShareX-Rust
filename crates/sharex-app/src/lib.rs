@@ -515,7 +515,7 @@ pub fn run(options: StartOptions, cx: &mut App) {
     let start_screen = start_screen::should_show(&state.config, state.paths.sandbox);
     cx.set_global(state);
     apply_theme(cx);
-    init_color_pickers(cx);
+    init_screen_color_picker(cx);
     apply_language(cx);
     notification::init(cx);
     // ShareX keeps running in the tray when its windows close; `exit` quits.
@@ -529,8 +529,9 @@ pub fn run(options: StartOptions, cx: &mut App) {
     }
 }
 
-/// The rest of `run`, after the start screen: hotkeys, tray, the main window and the command line.
+/// The rest of `run`, after the start screen: recent colors, hotkeys, tray, the main window and the command line.
 fn start(options: StartOptions, silent: bool, cx: &mut App) {
+    bind_recent_colors(cx);
     hotkeys::init(cx);
     tray::init(cx);
     // Without a tray icon a silent start would leave no way to reach ShareX.
@@ -607,17 +608,13 @@ fn system_language() -> String {
     }
 }
 
-/// Shares `ApplicationConfig.RecentColors` with the color pickers, and lets their screen color picker button pick
-/// from the frozen screen.
-pub fn init_color_pickers(cx: &mut App) {
+/// Starts the color pickers with an empty recent-colors list (`EditorRecentColors.Colors = new()`) and lets their
+/// screen color picker button pick from the frozen screen. Saved recent colors are bound in [`bind_recent_colors`]
+/// once the start screen has closed (`ApplicationSettingsRuntime.InitializeAsync`), so start-screen picks stay
+/// temporary while the start screen is open.
+fn init_screen_color_picker(cx: &mut App) {
     use sharex_ui::color_picker::{RecentColors, ScreenColorPickerHook};
-    let colors = AppState::get(cx).config.recent_colors.iter().map(|c| c.0).collect();
-    cx.set_global(RecentColors(colors));
-    cx.observe_global::<RecentColors>(|cx| {
-        let colors = cx.global::<RecentColors>().0.iter().map(|c| sharex_core::drawing::DColor(*c)).collect();
-        AppState::get_mut(cx).config.recent_colors = colors;
-    })
-    .detach();
+    cx.set_global(RecentColors::default());
     cx.set_global(ScreenColorPickerHook(std::rc::Rc::new(|done, cx| match sharex_capture::capture_all() {
         Ok(screenshot) => {
             if let Err(e) = sharex_region::pick_color(screenshot, cx, done) {
@@ -629,6 +626,26 @@ pub fn init_color_pickers(cx: &mut App) {
             done(None, cx);
         }
     })));
+}
+
+/// Shares `ApplicationConfig.RecentColors` with the color pickers (`ApplicationSettingsRuntime.InitializeAsync`),
+/// replacing any temporary list used while the start screen was open.
+fn bind_recent_colors(cx: &mut App) {
+    use sharex_ui::color_picker::RecentColors;
+    let colors = AppState::get(cx).config.recent_colors.iter().map(|c| c.0).collect();
+    cx.set_global(RecentColors(colors));
+    cx.observe_global::<RecentColors>(|cx| {
+        let colors = cx.global::<RecentColors>().0.iter().map(|c| sharex_core::drawing::DColor(*c)).collect();
+        AppState::get_mut(cx).config.recent_colors = colors;
+    })
+    .detach();
+}
+
+/// Shares `ApplicationConfig.RecentColors` with the color pickers, and lets their screen color picker button pick
+/// from the frozen screen.
+pub fn init_color_pickers(cx: &mut App) {
+    init_screen_color_picker(cx);
+    bind_recent_colors(cx);
 }
 
 /// Applies the language setting to the UI strings.
