@@ -82,6 +82,8 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
             return Ok(());
         }
     }
+    // A silent start has no window to observe the system's colors with until now.
+    crate::theme::system_colors_changed(cx);
     let height = navigation_height(cx) + TITLE_BAR_HEIGHT + 2.0;
     let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(height)), cx);
     let options = WindowOptions {
@@ -109,7 +111,11 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 true
             }
         });
-        cx.new(|_| MainWindow { flyout: None, message: None, message_version: 0, thumbnails: HashMap::new(), dragged_files: None, title_icon: None, topmost: false })
+        // The system's light or dark preference, on every system; it changes while the window is hidden too.
+        cx.new(|cx| {
+            cx.observe_window_appearance(window, |_, _, cx| crate::theme::system_colors_changed(cx)).detach();
+            MainWindow { flyout: None, message: None, message_version: 0, thumbnails: HashMap::new(), dragged_files: None, title_icon: None, topmost: false }
+        })
     })?;
     cx.global_mut::<MainWindowGlobal>().handle = Some(handle);
     Ok(())
@@ -263,12 +269,7 @@ impl MainWindow {
                 caption("theme-toggle", None)
                     .hover(move |s| s.bg(hover))
                     .child(icon(if is_dark { i::CAPTION_MOON } else { i::CAPTION_SUN }, 16.0, p.text))
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        let dark = !Theme::get(cx).palette.is_dark();
-                        sharex_ui::Theme::init(cx, if dark { sharex_theme::ThemeKind::Dark } else { sharex_theme::ThemeKind::Light });
-                        AppState::get_mut(cx).config.theme_options.theme = if dark { "Dark".into() } else { "Light".into() };
-                        window.refresh();
-                    })),
+                    .on_click(cx.listener(|_, _, _, cx| crate::theme::toggle(cx))),
             )
             .child(
                 caption("topmost", None)

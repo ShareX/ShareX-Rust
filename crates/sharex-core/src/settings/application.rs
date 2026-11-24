@@ -248,8 +248,9 @@ impl Default for ThemeOptions {
 }
 
 impl ThemeOptions {
+    /// `ThemeManager.IsLightTheme`: a theme is light when its name contains "Light" in any case.
     pub fn is_dark(&self) -> bool {
-        !self.theme.eq_ignore_ascii_case("Light")
+        !self.theme.to_ascii_lowercase().contains("light")
     }
 }
 

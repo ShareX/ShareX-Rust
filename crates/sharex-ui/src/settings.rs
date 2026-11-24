@@ -3,6 +3,7 @@
 //! of rows. Pages are described as data and rebuilt on every render from the live settings, like ShareX's
 //! `TaskSettingsPageBuilder`.
 
+use crate::color_picker::{ColorPicker, ColorPickerEvent};
 use crate::combo::{self, ComboKeys};
 use crate::form::{check_box, combo_box, combo_list, compact_button, hint, section_title, text_box_frame};
 use crate::{accent_gradient, hsla, icon, Theme};
@@ -12,6 +13,7 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
     Window,
 };
+use sharex_theme::Rgba8;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -29,6 +31,11 @@ pub enum Row {
     Hint(SharedString),
     /// A button showing the current value that opens a menu (`TaskMenu`, `TaskFlagsMenu`, `DestinationMenu`).
     Menu { label: Option<SharedString>, icon: Get<&'static str>, text: Get<SharedString>, menu: Rc<dyn Fn(&App) -> Vec<crate::flyout::FlyoutEntry>>, min_width: f32, enabled: Option<Get<bool>> },
+    /// A color (`ColorPickerDropdown`): a button with a swatch that opens the color picker under it. Changes apply
+    /// live.
+    Color { label: Option<SharedString>, get: Get<Rgba8>, set: Set<Rgba8> },
+    /// A row shown only while `visible` is true (`IsVisible` bindings).
+    Visible { visible: Get<bool>, row: Box<Row> },
     /// Anything else, built on render.
     Custom(Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>),
 }
@@ -68,6 +75,22 @@ impl Row {
         Row::Menu { label, icon: Rc::new(icon), text: Rc::new(text), menu: Rc::new(menu), min_width, enabled: None }
     }
 
+    pub fn color(label: impl Into<SharedString>, get: impl Fn(&App) -> Rgba8 + 'static, set: impl Fn(Rgba8, &mut App) + 'static) -> Self {
+        Row::Color { label: Some(label.into()), get: Rc::new(get), set: Rc::new(set) }
+    }
+
+    /// Shows the row only while `visible` is true (`IsVisible` bindings).
+    pub fn visible_when(self, visible: impl Fn(&App) -> bool + 'static) -> Self {
+        Row::Visible { visible: Rc::new(visible), row: Box::new(self) }
+    }
+
+    fn is_visible(&self, cx: &App) -> bool {
+        match self {
+            Row::Visible { visible, row } => visible(cx) && row.is_visible(cx),
+            _ => true,
+        }
+    }
+
     /// Enables the row only while `enabled` is true (`IsEnabled` bindings).
     pub fn enabled_when(self, enabled: impl Fn(&App) -> bool + 'static) -> Self {
         match self {
@@ -88,8 +111,9 @@ impl Row {
     fn label(&self) -> Option<&str> {
         match self {
             Row::Check { label, .. } | Row::Number { label, .. } => Some(label),
-            Row::Combo { label, .. } | Row::Text { label, .. } | Row::Menu { label, .. } => label.as_deref(),
+            Row::Combo { label, .. } | Row::Text { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.as_deref(),
             Row::Hint(t) => Some(t),
+            Row::Visible { row, .. } => row.label(),
             _ => None,
         }
     }
@@ -145,6 +169,8 @@ pub struct SettingsView {
     open_combo: Option<String>,
     /// The menu open from a `Row::Menu`, by row key.
     open_menu: Option<(String, Entity<crate::flyout::FlyoutMenu>)>,
+    /// The color picker open from a `Row::Color`, by row key.
+    open_color: Option<(String, Entity<ColorPicker>, Subscription)>,
     inputs: HashMap<String, (Entity<InputState>, Subscription)>,
     focus: FocusHandle,
     _search_subscription: Subscription,
@@ -172,6 +198,7 @@ impl SettingsView {
             search,
             open_combo: None,
             open_menu: None,
+            open_color: None,
             inputs: HashMap::new(),
             focus: cx.focus_handle(),
             _search_subscription: sub,
@@ -183,7 +210,48 @@ impl SettingsView {
     pub fn select(&mut self, id: &'static str, cx: &mut Context<Self>) {
         self.selected = id;
         self.open_combo = None;
+        self.close_color_picker(cx);
         cx.notify();
+    }
+
+    /// Closes the color picker; the color it closes with becomes a recent color (`ColorPickerPanel.OnHostPopupClosed`).
+    fn close_color_picker(&mut self, cx: &mut App) {
+        if let Some((_, picker, _)) = self.open_color.take() {
+            let (color, original) = {
+                let p = picker.read(cx);
+                (p.color(), p.original())
+            };
+            if color != original {
+                crate::color_picker::add_recent_color(color, cx);
+            }
+        }
+    }
+
+    fn open_color_picker(&mut self, key: String, color: Rgba8, set: Set<Rgba8>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_color_picker(cx);
+        let picker = cx.new(|cx| ColorPicker::new(color, window, cx));
+        let on_change = self.on_change.clone();
+        let sub = cx.subscribe_in(&picker, window, move |v: &mut Self, _, e: &ColorPickerEvent, _, cx| match *e {
+            ColorPickerEvent::Changed(c) => {
+                set(c, cx);
+                on_change(cx);
+                cx.notify();
+            }
+            ColorPickerEvent::PickFromScreen => {
+                v.close_color_picker(cx);
+                cx.notify();
+                let (set, on_change) = (set.clone(), on_change.clone());
+                crate::color_picker::pick_screen_color(cx, move |picked, cx| {
+                    if let Some(c) = picked {
+                        set(c, cx);
+                        on_change(cx);
+                        crate::color_picker::add_recent_color(c, cx);
+                        cx.refresh_windows();
+                    }
+                });
+            }
+        });
+        self.open_color = Some((key, picker, sub));
     }
 
     /// A text input bound to a row, created once and kept while the page shows.
@@ -387,6 +455,62 @@ impl SettingsView {
                 }
                 labeled(label, wrapper.into_any_element())
             }
+            Row::Color { label, get, set } => {
+                let color = get(cx);
+                let open = self.open_color.as_ref().is_some_and(|(k, _, _)| *k == key);
+                let k = key.clone();
+                let (get, set) = (get.clone(), set.clone());
+                // `ColorPickerDropdown`: MinWidth 130, a 24px swatch (radius 4, 6px gap) and a 10px chevron.
+                let button = crate::controls::DropdownButton::new(SharedString::from(format!("{key}-color")), div().mr(px(6.0)).child(crate::controls::color_swatch(color, 24.0, 4.0, false, &p)))
+                    .min_width(130.0)
+                    .open(open)
+                    .on_click(cx.listener(move |v, e: &gpui::ClickEvent, window, cx| {
+                        if crate::dismiss::just_closed(&k, e) {
+                            return;
+                        }
+                        if v.open_color.as_ref().is_some_and(|(open, _, _)| *open == k) {
+                            v.close_color_picker(cx);
+                        } else {
+                            v.open_color_picker(k.clone(), get(cx), set.clone(), window, cx);
+                        }
+                        cx.notify();
+                    }));
+                let mut wrapper = div().relative().flex().child(button);
+                if let Some((open_key, picker, _)) = &self.open_color
+                    && *open_key == key
+                {
+                    let entity = cx.entity();
+                    let k = key.clone();
+                    // The `Popup` below the button (`VerticalOffset` 4): `Background.Panel`, radius 8, padding 4.
+                    wrapper = wrapper.child(
+                        div().absolute().top(px(44.0)).left_0().child(
+                            gpui::deferred(
+                                gpui::anchored().snap_to_window_with_margin(px(4.0)).child(
+                                    div()
+                                        .id(SharedString::from(format!("{key}-color-popup")))
+                                        .occlude()
+                                        .bg(hsla(p.background_panel))
+                                        .border_1()
+                                        .border_color(hsla(p.border))
+                                        .rounded(px(8.0))
+                                        .p(px(4.0))
+                                        .on_mouse_down_out(move |e, _, cx| {
+                                            crate::dismiss::closed_by_press(k.clone(), e.position);
+                                            entity.update(cx, |v, cx| {
+                                                v.close_color_picker(cx);
+                                                cx.notify();
+                                            });
+                                        })
+                                        .child(picker.clone()),
+                                ),
+                            )
+                            .with_priority(3),
+                        ),
+                    );
+                }
+                labeled(label, wrapper.into_any_element())
+            }
+            Row::Visible { row, .. } => self.row(key, row, label_width, window, cx),
             Row::Hint(text) => hint(text.clone(), &p).into_any_element(),
             Row::Custom(build) => build(window, cx),
         }
@@ -493,6 +617,9 @@ impl Render for SettingsView {
                     body = body.child(section_title(t.clone(), &p).mt(px(self.section_title_top)));
                 }
                 for (ri, row) in card.rows.iter().enumerate() {
+                    if !row.is_visible(cx) {
+                        continue;
+                    }
                     let key = format!("{}-{ci}-{ri}", page.id);
                     body = body.child(self.row(key, row, card.label_width, window, cx));
                 }
