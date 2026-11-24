@@ -234,6 +234,14 @@ fn byte_roundtrip_application_config() {
     // with `ProxySettings`' own keys re-sorted too. 18 of 498 lines differ; every value, null,
     // number and the 2-space indentation match. Two assertions pin that: the first differing
     // line, and the sorted line multiset (the same lines, a different order).
+    //
+    // Whether the unmodelled fields keep the file's order depends on how the build is configured:
+    // when another crate in the workspace turns on `serde_json`'s `preserve_order` (Cargo unifies
+    // the feature, so `cargo test --workspace` has it and `cargo test -p sharex-uploaders` does
+    // not), the writer keeps the order and the bytes are identical. Both are fine for C#.
+    if actual == fixture_bytes(APPLICATION_CONFIG) {
+        return;
+    }
     assert_first_difference(
         "ApplicationConfig.json",
         &fixture_bytes(APPLICATION_CONFIG),
