@@ -90,13 +90,13 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
     let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(height)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions { title: Some(title(cx).into()), appears_transparent: true, traffic_light_position: None }),
+        titlebar: Some(TitlebarOptions { title: Some(crate::progress_ui::shown_title(cx).into()), appears_transparent: true, traffic_light_position: None }),
         window_min_size: Some(size(px(760.0), px(height))),
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
     let handle = cx.open_window(options, |window, cx| {
-        window.set_window_title(&title(cx));
+        window.set_window_title(&crate::progress_ui::shown_title(cx));
         window.on_window_should_close(cx, |window, cx| {
             // With the tray icon the window hides (`FirstTimeMinimizeToTray`); without it ShareX exits.
             if crate::tray::is_active(cx) {
@@ -153,10 +153,26 @@ pub fn activate(cx: &mut App) {
 /// Redraws the main window after the tasks or settings changed.
 pub fn refresh(cx: &mut App) {
     // The task list may have changed (`UpdateProgressUI`).
-    crate::tray::update_progress(cx);
+    crate::progress_ui::update(cx);
     if let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) {
         let _ = handle.update(cx, |_, _, cx| cx.notify());
     }
+}
+
+/// Sets the main window's title, in its title bar and for the system (`MainWindow.SetTitle`).
+pub fn set_title(text: &str, cx: &mut App) {
+    if let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) {
+        let _ = handle.update(cx, |_, window, cx| {
+            window.set_window_title(text);
+            cx.notify();
+        });
+    }
+}
+
+/// The main window's native handle (`TaskbarManager.MainWindowHandle`), while it is open, even hidden in the tray.
+pub fn native_handle(cx: &mut App) -> Option<isize> {
+    let handle = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle)?;
+    handle.update(cx, |_, window, _| crate::platform::native_handle(window)).ok().filter(|&h| h != 0)
 }
 
 /// Shows a short message in the main window.
@@ -272,7 +288,7 @@ impl MainWindow {
                     .window_control_area(WindowControlArea::Drag)
                     .children(self.title_icon(window).map(|icon| img(ImageSource::Render(icon)).size(px(20.0))))
                     // GPUI places the centered line 1px lower than Avalonia.
-                    .child(div().mt(px(-1.0)).text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(title(cx))),
+                    .child(div().mt(px(-1.0)).text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(crate::progress_ui::shown_title(cx))),
             )
             .child(
                 caption("theme-toggle", None)
