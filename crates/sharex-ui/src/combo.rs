@@ -355,7 +355,7 @@ fn handle_key(e: &KeyDownEvent, state: &Entity<ComboState>, keys: &ComboKeys, wi
 /// `SystemControlFocusVisualSecondaryBrush`, inside the item's bounds with square corners. Measured on the C# app in
 /// the dark theme (#FFFFFF, then #111111 over #2B2B2B, so black at 60%); the light theme's black and white at 60%
 /// are Fluent's light resources, not measured.
-pub(crate) fn focus_ring(p: &Palette) -> impl IntoElement {
+pub fn focus_ring(p: &Palette) -> impl IntoElement {
     let (primary, secondary) = if p.is_dark() { (Rgba8::rgb(0xFFFFFF), Rgba8::argb(0x99000000)) } else { (Rgba8::rgb(0x000000), Rgba8::argb(0x99FFFFFF)) };
     div()
         .absolute()
