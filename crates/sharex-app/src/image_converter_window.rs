@@ -436,11 +436,20 @@ impl ImageConverterWindow {
         let items = combo.items();
         let selected = combo.selected(&self.options);
         let text = items.get(selected).cloned();
-        // `ComboBox` (padding 8,6, min height 40, Fluent's `MinWidth` 64) keeps its content's width, the selected item
-        // in SemiBold.
-        let mut el = div().relative().child(
-            fields::combo(id, text, "", true, p).min_w(px(64.0)).font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |this, e, _, cx| this.toggle_combo(combo, e, cx))),
-        );
+        // `ComboBox` (padding 8,6, min height 40, Fluent's `MinWidth` 64) keeps its content's width up to the panel's,
+        // the selected item in SemiBold.
+        let mut button =
+            fields::combo(id, text, "", true, p).min_w(px(64.0)).max_w_full().font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |this, e, _, cx| this.toggle_combo(combo, e, cx)));
+        // The combo boxes that share their label's `ToolTip.Tip`.
+        let hint = match combo {
+            Combo::PngCompressionLevel => Some(tr(s::ImageConverterWindow_PNGCompressionHint)),
+            Combo::JpegSubsampling => Some(tr(s::ImageConverterWindow_JPEGSubsamplingHint)),
+            _ => None,
+        };
+        if let Some(hint) = hint {
+            button = button.tooltip(move |w, cx| Tooltip::view(hint.into(), w, cx));
+        }
+        let mut el = div().relative().max_w_full().child(button);
         if self.open_combo == Some(combo) {
             let list = combo_list(
                 SharedString::from(format!("{id}-list")),
@@ -466,7 +475,7 @@ impl ImageConverterWindow {
     }
 
     /// A `Grid ColumnDefinitions="110,*,Auto"` row: the label, a slider in the `*` column and its value.
-    fn slider_row(&self, label: AnyElement, id: &'static str, value: u8, text: String, set: fn(&mut ConvertOptions, u8), cx: &mut Context<Self>) -> gpui::Div {
+    fn slider_row(&self, label: AnyElement, id: &'static str, value: u8, text: String, hint: Option<&'static str>, set: fn(&mut ConvertOptions, u8), cx: &mut Context<Self>) -> gpui::Div {
         let slider = Slider::new(id, f32::from(value), 0.0, 100.0)
             // The `*` column (136px) and Fluent's horizontal slider height, as on the Image resizer.
             .width(136.0)
@@ -479,7 +488,13 @@ impl ImageConverterWindow {
             .items_center()
             .gap(px(10.0))
             .child(div().w(px(110.0)).flex_none().child(label))
-            .child(div().flex_1().child(slider))
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id}-slider")))
+                    .flex_1()
+                    .when_some(hint, |d, hint| d.tooltip(move |w, cx| Tooltip::view(hint.into(), w, cx)))
+                    .child(slider),
+            )
             .child(div().min_w(px(40.0)).child(text))
     }
 
@@ -525,6 +540,7 @@ impl ImageConverterWindow {
                         "convert-quality",
                         o.quality,
                         format!("{}%", o.quality),
+                        None,
                         |o, v| o.quality = v,
                         cx,
                     ));
@@ -537,6 +553,7 @@ impl ImageConverterWindow {
                             "convert-effort",
                             o.webp_compression_effort,
                             o.webp_compression_effort.to_string(),
+                            Some(hint),
                             |o, v| o.webp_compression_effort = v,
                             cx,
                         ),
