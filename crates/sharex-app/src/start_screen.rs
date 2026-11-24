@@ -301,6 +301,12 @@ pub(crate) fn measure(cell: Rc<Cell<f32>>) -> impl IntoElement {
     gpui::canvas(move |bounds, _, _| cell.set(f32::from(bounds.size.height)), |_, _, _, _| {}).absolute().inset_0()
 }
 
+/// A `TextBlock` of `size` px: Avalonia rounds each line's height up to whole pixels (`lh` is the font's line
+/// spacing, `Theme::line_height`), with the text at the top of it.
+pub(crate) fn text_block(size: f32, lh: f32) -> gpui::Div {
+    div().text_size(px(size)).line_height(px((size * lh).ceil()))
+}
+
 /// An SVG drawn at `w` x `h` logical pixels at the window's scale, ready to paint.
 pub(crate) fn svg_image(svg: &[u8], w: f32, h: f32, scale: f32) -> Option<Arc<RenderImage>> {
     let bmp = sharex_icons::rasterize_svg(svg, (w * scale).round().max(1.0) as u32, (h * scale).round().max(1.0) as u32)?;
@@ -370,6 +376,8 @@ const WIDTH: f32 = 700.0;
 const CONTENT_WIDTH: f32 = WIDTH - 64.0;
 const MINI_W: f32 = 186.0;
 const MINI_H: f32 = 84.0;
+/// The drop-down glyph's height: its path is 2010 x 1095 units, drawn 12px wide.
+const GLYPH_H: f32 = 12.0 * 1095.0 / 2010.0;
 const LANGUAGE_POPUP: &str = "start-language";
 const ACCENT_POPUP: &str = "start-accent";
 
@@ -390,6 +398,7 @@ pub struct StartScreen {
     logo: Option<(u32, Arc<RenderImage>)>,
     minis: HashMap<(u8, u32, u32, u32), Arc<RenderImage>>,
     flags: HashMap<(usize, u32), Option<Arc<RenderImage>>>,
+    glyph: Option<(f32, bool, Arc<RenderImage>)>,
     language_open: bool,
     picker: Option<(Entity<ColorPicker>, Subscription)>,
     fit: Rc<RefCell<Fit>>,
@@ -409,6 +418,7 @@ impl StartScreen {
             logo: None,
             minis: HashMap::new(),
             flags: HashMap::new(),
+            glyph: None,
             language_open: false,
             picker: None,
             fit: Rc::default(),
@@ -523,13 +533,35 @@ impl StartScreen {
             .clone()
     }
 
+    /// Fluent's `ComboBox` `DropDownGlyph`: a 12px wide chevron path in `ComboBoxDropDownGlyphForeground`
+    /// (`TextFillColorSecondary`: white at 77% on dark, black at 62% on light).
+    fn drop_down_glyph(&mut self, p: &Palette, window: &mut Window) -> Option<Arc<RenderImage>> {
+        let scale = window.scale_factor();
+        let dark = p.is_dark();
+        if let Some((s, d, image)) = &self.glyph
+            && *s == scale
+            && *d == dark
+        {
+            return Some(image.clone());
+        }
+        let (fill, opacity) = if dark { ("#FFFFFF", 0xC5) } else { ("#000000", 0x9E) };
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="19 486 2010 1095"><path fill="{fill}" fill-opacity="{:.3}" d="M1939 486L2029 576L1024 1581L19 576L109 486L1024 1401L1939 486Z"/></svg>"#,
+            opacity as f32 / 255.0
+        );
+        let image = svg_image(svg.as_bytes(), 12.0, GLYPH_H, scale)?;
+        self.glyph = Some((scale, dark, image.clone()));
+        Some(image)
+    }
+
     /// `TextBlock.section`: 14px SemiBold, margin 2,22,0,10.
-    fn section(text: &str, p: &Palette) -> gpui::Div {
-        div().mt(px(22.0)).mb(px(10.0)).ml(px(2.0)).text_size(px(14.0)).text_color(hsla(p.text_secondary)).child(SharedString::from(text.to_string()))
+    fn section(text: &str, lh: f32, p: &Palette) -> gpui::Div {
+        text_block(14.0, lh).mt(px(22.0)).mb(px(10.0)).ml(px(2.0)).text_color(hsla(p.text_secondary)).child(SharedString::from(text.to_string()))
     }
 
     /// A `ListBox.choices` of tiles or swatches: focusable, with the arrow keys moving the selection. Each item is
     /// drawn by `item(index, selected)`.
+    #[allow(clippy::too_many_arguments)]
     fn choices(&self, list: Choices, id: &'static str, items: Vec<AnyElement>, enabled: bool, p: &Palette, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let focus = self.list_focus(list);
         let focused = focus.is_focused(window) && window.last_input_was_keyboard();
@@ -568,6 +600,7 @@ impl StartScreen {
     }
 
     fn theme_tiles(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let lh = Theme::get(cx).line_height;
         let selected = self.selected(Choices::Theme, cx);
         let items = ThemeChoice::ALL
             .iter()
@@ -587,7 +620,7 @@ impl StartScreen {
                             .items_center()
                             .gap(px(8.0))
                             .children(image.map(|image| img(ImageSource::Render(image)).w(px(MINI_W)).h(px(MINI_H))))
-                            .child(div().w_full().text_size(px(13.0)).text_align(TextAlign::Center).text_color(hsla(p.text_secondary)).child(choice.label())),
+                            .child(text_block(13.0, lh).w_full().text_align(TextAlign::Center).text_color(hsla(p.text_secondary)).child(choice.label())),
                     )
                     .into_any_element()
             })
@@ -654,10 +687,12 @@ impl StartScreen {
                 .with_priority(3),
             );
         }
-        let check = form::check_box("start-follow-accent", SharedString::from(tr(m::ApplicationSettingsWindow_FollowSystemAccentColor)), follow, true, p, |v, _, cx| {
-            AppState::get_mut(cx).config.theme_options.use_system_accent_color = v;
+        let lh = Theme::get(cx).line_height;
+        let check = check_box(tr(m::ApplicationSettingsWindow_FollowSystemAccentColor), follow, lh, p).on_click(cx.listener(move |_, _, _, cx| {
+            AppState::get_mut(cx).config.theme_options.use_system_accent_color = !follow;
             crate::apply_theme(cx);
-        });
+            cx.notify();
+        }));
         // `ColumnDefinitions="Auto,Auto,*" ColumnSpacing="8"`, the check box on the right.
         div()
             .flex()
@@ -690,6 +725,7 @@ impl StartScreen {
     }
 
     fn icon_pack_tiles(&self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let lh = Theme::get(cx).line_height;
         let selected = self.selected(Choices::IconPack, cx);
         let items = [(IconPack::Modern, m::ApplicationSettingsWindow_IconPackModern), (IconPack::Legacy, m::ApplicationSettingsWindow_IconPackLegacy)]
             .into_iter()
@@ -707,7 +743,7 @@ impl StartScreen {
                             .items_center()
                             .gap(px(12.0))
                             .child(div().flex_1().min_w_0().flex().items_center().gap(px(12.0)).children(icons))
-                            .child(div().text_size(px(13.0)).text_color(hsla(p.text_secondary)).child(tr(label))),
+                            .child(text_block(13.0, lh).text_color(hsla(p.text_secondary)).child(tr(label))),
                     )
                     .into_any_element()
             })
@@ -716,6 +752,7 @@ impl StartScreen {
     }
 
     fn spacing_tiles(&self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let lh = Theme::get(cx).line_height;
         let selected = self.selected(Choices::Spacing, cx);
         let items = [(false, m::StartScreen_Spacious), (true, m::ApplicationSettingsWindow_SpacingCompact)]
             .into_iter()
@@ -735,7 +772,7 @@ impl StartScreen {
                             .items_center()
                             .gap(px(12.0))
                             .child(div().flex_1().min_h(px(22.0)).flex().items_center().child(preview))
-                            .child(div().text_size(px(13.0)).text_color(hsla(p.text_secondary)).child(tr(label))),
+                            .child(text_block(13.0, lh).text_color(hsla(p.text_secondary)).child(tr(label))),
                     )
                     .into_any_element()
             })
@@ -793,14 +830,35 @@ impl StartScreen {
             move |i, w, cx| select(i, w, cx)
         });
         let mark = self.language_mark(SupportedLanguage::ALL[selected], p, window);
-        // `ComboBox Width="200" MinHeight="34"`, the selection drawn with the item template.
-        let trigger = form::combo_box("start-language", "", 200.0, true, self.language_open, p)
+        let lh = Theme::get(cx).line_height;
+        let glyph = self.drop_down_glyph(p, window);
+        let hover = hsla(p.control_background_hover);
+        // `ComboBox Width="200" MinHeight="34"` (the ShareX `ComboBox`: `Control.Background`, a 1px border, radius 4),
+        // the selection drawn with the item template, and Fluent's 12px drop-down glyph 10px from the right.
+        let trigger = div()
+            .id("start-language")
+            .relative()
             .w(px(200.0))
             .h(px(34.0))
-            .child(div().absolute().left(px(9.0)).top_0().bottom_0().right(px(34.0)).flex().items_center().gap(px(8.0)).font_weight(FontWeight::NORMAL).child(mark).child(
-                div().min_w_0().overflow_hidden().whitespace_nowrap().child(names[selected].clone()),
-            ))
-            .relative()
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(hsla(p.border))
+            .bg(hsla(p.control_background))
+            .when(!self.language_open, |d| d.hover(move |s| s.bg(hover)))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(7.0))
+                    .top_0()
+                    .bottom_0()
+                    .right(px(30.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(mark)
+                    .child(text_block(13.0, lh).min_w_0().overflow_hidden().whitespace_nowrap().text_color(hsla(p.text_secondary)).child(names[selected].clone())),
+            )
+            .children(glyph.map(|g| div().absolute().right(px(10.0)).top_0().bottom_0().flex().items_center().child(img(ImageSource::Render(g)).w(px(12.0)).h(px(GLYPH_H)))))
             .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
                 if sharex_ui::dismiss::just_closed(LANGUAGE_POPUP, e) {
                     return;
@@ -835,7 +893,7 @@ impl StartScreen {
         selected: usize,
         keys: ListKeys,
         p: &Palette,
-        select: Rc<dyn Fn(usize, &mut Window, &mut App)>,
+        select: combo::OnSelect,
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -860,8 +918,8 @@ impl StartScreen {
                     .items_center()
                     .gap(px(8.0))
                     .whitespace_nowrap()
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(hsla(if is_selected { p.accent_foreground } else { p.text }))
+                    // The item template's `TextBlock`: SemiBold in `Text.Secondary`, `Accent.Foreground` when selected.
+                    .text_color(hsla(if is_selected { p.accent_foreground } else { p.text_secondary }))
                     .when(is_selected, |d| d.bg(accent_gradient(p)))
                     .when(!is_selected, |d| d.hover(move |s| s.bg(hover)))
                     .child(mark)
@@ -871,6 +929,10 @@ impl StartScreen {
             );
         }
         list.w_full()
+            .font_family(Theme::get(_cx).font_family)
+            .text_size(px(13.0))
+            .line_height(px((13.0 * Theme::get(_cx).line_height).ceil()))
+            .font_weight(FontWeight::SEMIBOLD)
             .max_h(px(400.0))
             .overflow_y_scroll()
             .py(px(4.0))
@@ -890,7 +952,7 @@ impl StartScreen {
 
     /// `Grid.setting-row`: min height 56, margin 16,0, the 22px icon (18px, `Accent.Icon`), the 14px title and the
     /// control, 12 apart.
-    fn setting_row(icon_key: &'static str, title: SharedString, control: AnyElement, p: &Palette) -> gpui::Div {
+    fn setting_row(icon_key: &'static str, title: SharedString, control: AnyElement, lh: f32, p: &Palette) -> gpui::Div {
         div()
             .min_h(px(56.0))
             .mx(px(16.0))
@@ -898,15 +960,17 @@ impl StartScreen {
             .items_center()
             .gap(px(12.0))
             .child(div().w(px(22.0)).flex_none().flex().justify_center().child(icon(icon_key, 18.0, p.accent_icon)))
-            .child(div().flex_1().min_w_0().text_size(px(14.0)).text_color(hsla(p.text_secondary)).child(title))
+            .child(text_block(14.0, lh).flex_1().min_w_0().text_color(hsla(p.text_secondary)).child(title))
             .child(control)
     }
 
     fn general(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let lh = Theme::get(cx).line_height;
         let language = self.language_row(p, window, cx);
         // Start with the system is not ported yet (AS-02, #28): the row stays disabled and off, as the C# row is
         // when `StartupManager` cannot read the state.
-        let startup = div().flex_none().opacity(0.4).child(form::switch_pill(false, p));
+        // The Fluent `ToggleSwitch` keeps 12px after the switch even without its On and Off text (measured).
+        let startup = div().flex_none().mr(px(12.0)).opacity(0.4).child(form::switch_pill(false, p));
         div()
             .mt(px(24.0))
             .bg(hsla(p.background_panel))
@@ -915,9 +979,9 @@ impl StartScreen {
             .rounded(px(10.0))
             .flex()
             .flex_col()
-            .child(Self::setting_row(i::LANGUAGE, remove_trailing_colon(tr(m::ApplicationSettingsWindow_LanguageLabel)).to_string().into(), language, p))
+            .child(Self::setting_row(i::LANGUAGE, remove_trailing_colon(tr(m::ApplicationSettingsWindow_LanguageLabel)).to_string().into(), language, lh, p))
             .child(div().h(px(1.0)).bg(hsla(p.border)))
-            .child(Self::setting_row(i::ROCKET, tr(m::ApplicationSettingsForm_cbStartWithWindows_Text).into(), startup.into_any_element(), p))
+            .child(Self::setting_row(i::ROCKET, tr(m::ApplicationSettingsForm_cbStartWithWindows_Text).into(), startup.into_any_element(), lh, p))
             .into_any_element()
     }
 }
@@ -927,6 +991,7 @@ impl Render for StartScreen {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let logo = self.logo(window);
+        let lh = theme.line_height;
 
         let content = div()
             .relative()
@@ -938,22 +1003,21 @@ impl Render for StartScreen {
             .child(measure(self.content_height.clone()))
             .child(div().flex().justify_center().children(logo.map(|logo| img(ImageSource::Render(logo)).size(px(72.0)))))
             .child(
-                div()
+                text_block(24.0, lh)
                     .mt(px(16.0))
                     .mb(px(6.0))
-                    .text_size(px(24.0))
                     .font_weight(FontWeight::BOLD)
                     .text_align(TextAlign::Center)
                     .text_color(hsla(p.text_secondary))
                     .child(tr(m::StartScreen_ThankYou)),
             )
-            .child(Self::section(remove_trailing_colon(tr(m::ApplicationSettingsWindow_ThemeLabel)), &p))
+            .child(Self::section(remove_trailing_colon(tr(m::ApplicationSettingsWindow_ThemeLabel)), lh, &p))
             .child(self.theme_tiles(&p, window, cx))
-            .child(Self::section(remove_trailing_colon(tr(m::ApplicationSettingsWindow_AccentColorLabel)), &p))
+            .child(Self::section(remove_trailing_colon(tr(m::ApplicationSettingsWindow_AccentColorLabel)), lh, &p))
             .child(self.accent_row(&p, window, cx))
-            .child(Self::section(remove_trailing_colon(tr(m::ApplicationSettingsWindow_IconPackLabel)), &p))
+            .child(Self::section(remove_trailing_colon(tr(m::ApplicationSettingsWindow_IconPackLabel)), lh, &p))
             .child(self.icon_pack_tiles(&p, window, cx))
-            .child(Self::section(tr(m::ApplicationSettingsWindow_Spacing), &p))
+            .child(Self::section(tr(m::ApplicationSettingsWindow_Spacing), lh, &p))
             .child(self.spacing_tiles(&p, window, cx))
             .child(self.general(&p, window, cx));
 
@@ -985,7 +1049,7 @@ impl Render for StartScreen {
                 },
                 |_, _, _, _| {},
             ).absolute().inset_0())
-            .child(div().flex_1().min_w_0().text_size(px(12.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::StartScreen_SettingsNote)))
+            .child(text_block(12.0, lh).flex_1().min_w_0().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::StartScreen_SettingsNote)))
             .child(primary_button("start-get-started", tr(m::StartScreen_GetStarted), 8.0, 40.0, 24.0, 8.0, &p).on_click(cx.listener(|this, _, window, cx| this.get_started(window, cx))));
 
         div()
@@ -1024,6 +1088,28 @@ impl Render for StartScreen {
     }
 }
 
+/// A `CheckBox` whose content is a `TextBlock` (SemiBold, `Text.Secondary`, wrapping): the 20px box of
+/// `form::check_box` and an 8px gap.
+fn check_box(label: &'static str, checked: bool, lh: f32, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    let hover = hsla(p.control_background_hover);
+    let mut boxed = div().size(px(20.0)).flex_none().rounded(px(4.0)).border_1().flex().items_center().justify_center();
+    boxed = if checked {
+        boxed.bg(accent_gradient(p)).border_color(hsla(p.accent_border)).child(icon(i::CHECK, 14.0, p.accent_foreground))
+    } else {
+        boxed.bg(hsla(p.control_background)).border_color(hsla(p.border)).group_hover("start-check", move |s| s.bg(hover))
+    };
+    div()
+        .id("start-follow-accent")
+        .group("start-check")
+        .min_h(px(32.0))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .cursor_pointer()
+        .child(boxed)
+        .child(text_block(13.0, lh).min_w_0().text_color(hsla(p.text_secondary)).child(label))
+}
+
 /// A `Button.primary` with its own corner radius, min height, padding and SemiBold text (the start screen's Get
 /// started and the icon pack prompt's Continue).
 pub(crate) fn primary_button(id: &'static str, label: &'static str, radius: f32, min_height: f32, pad_x: f32, pad_y: f32, p: &Palette) -> gpui::Stateful<gpui::Div> {
@@ -1033,8 +1119,9 @@ pub(crate) fn primary_button(id: &'static str, label: &'static str, radius: f32,
         .min_h(px(min_height))
         .px(px(pad_x))
         .py(px(pad_y))
-        // `FontWeight="SemiBold"`, which the reference draws as Inter Regular with simulated bold.
-        .font_weight(FontWeight::SEMIBOLD)
+        // `FontWeight="SemiBold"` on the button's own text: the reference draws it with Inter Regular's widths
+        // (`fonts::INTER`), so the port draws Regular, as `form::check_box` does.
+        .font_weight(FontWeight::NORMAL)
         .child(label)
 }
 

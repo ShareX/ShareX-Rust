@@ -121,8 +121,11 @@ pub fn is_open(cx: &App) -> bool {
     cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle).is_some()
 }
 
-/// The main window as the owner of a window shown over it, and its rectangle in desktop pixels.
-pub fn owner(cx: &mut App) -> Option<(crate::platform::Owner, Option<(i32, i32, i32, i32)>)> {
+/// A window rectangle in desktop pixels (x, y, width, height).
+pub type Rect = (i32, i32, i32, i32);
+
+/// The main window as the owner of a window shown over it, and its rectangle.
+pub fn owner(cx: &mut App) -> Option<(crate::platform::Owner, Option<Rect>)> {
     let handle = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle)?;
     handle.update(cx, |_, window, _| crate::platform::owner(window).map(|o| (o, crate::platform::window_rect(window)))).ok().flatten()
 }

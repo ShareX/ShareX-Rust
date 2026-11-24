@@ -7,7 +7,7 @@
 //! A new settings file never shows it: the start screen comes first and turns it off. It shows for a settings file
 //! that had the start screen turned off before this prompt existed, which reads `ShowIconPackPrompt` as on.
 
-use crate::start_screen::{fit_window, icon_pack, measure, primary_button, set_icon_pack, Fit, Placement};
+use crate::start_screen::{fit_window, icon_pack, measure, primary_button, set_icon_pack, text_block, Fit, Placement};
 use crate::state::AppState;
 use gpui::{
     div, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, FocusHandle, FontWeight, Global,
@@ -129,6 +129,7 @@ impl IconPackPrompt {
     /// `Button.pack-card`: the panel color, a 2px border (`Accent.Border` when selected) with radius 10 and padding 12;
     /// the preview of eight icons from the pack, the pack's name with a check when selected, and its description.
     fn card(&self, pack: IconPack, selected: bool, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let lh = Theme::get(cx).line_height;
         let (id, title, description) = match pack {
             IconPack::Modern => ("pack-modern", m::ApplicationSettingsWindow_IconPackModern, m::IconPackPrompt_ModernDescription),
             IconPack::Legacy => ("pack-legacy", m::ApplicationSettingsWindow_IconPackLegacy, m::IconPackPrompt_LegacyDescription),
@@ -158,10 +159,10 @@ impl IconPackPrompt {
                 div()
                     .flex()
                     .items_center()
-                    .child(div().flex_1().text_size(px(15.0)).text_color(hsla(p.text_secondary)).child(tr(title)))
+                    .child(text_block(15.0, lh).flex_1().text_color(hsla(p.text_secondary)).child(tr(title)))
                     .when(selected, |d| d.child(icon(i::CIRCLE_CHECK, 18.0, p.accent_icon))),
             )
-            .child(div().text_size(px(12.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(description)))
+            .child(text_block(12.0, lh).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(description)))
             .on_click(cx.listener(move |this, _, _, cx| this.select(pack, cx)))
     }
 }
@@ -174,6 +175,7 @@ impl Render for IconPackPrompt {
         let height = self.height.clone();
         let fit = self.fit.clone();
         let placement = Placement::CenterOwner(self.owner_rect);
+        let lh = theme.line_height;
 
         // The header (`Background.Toolbar`, padding 18,14): the theme icon in a 40px panel-colored square with radius
         // 8, the 19px title in `Text` and the subtitle.
@@ -192,8 +194,8 @@ impl Render for IconPackPrompt {
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .child(div().text_size(px(19.0)).text_color(hsla(p.text)).child(tr(m::IconPackPrompt_Title)))
-                    .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::IconPackPrompt_Subtitle))),
+                    .child(text_block(19.0, lh).text_color(hsla(p.text)).child(tr(m::IconPackPrompt_Title)))
+                    .child(text_block(13.0, lh).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::IconPackPrompt_Subtitle))),
             );
         let cards = div()
             .mx(px(18.0))
@@ -209,7 +211,7 @@ impl Render for IconPackPrompt {
             .flex()
             .items_center()
             .gap(px(16.0))
-            .child(div().flex_1().min_w_0().text_size(px(11.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::IconPackPrompt_ChangeLater)))
+            .child(text_block(11.0, lh).flex_1().min_w_0().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::IconPackPrompt_ChangeLater)))
             .child(primary_button("pack-continue", tr(m::AfterCaptureWindow_Continue), 8.0, 38.0, 20.0, 6.0, &p).on_click(cx.listener(|this, _, window, cx| this.continue_(window, cx))));
 
         div()
