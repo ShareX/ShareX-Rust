@@ -15,6 +15,7 @@ pub mod hotkeys;
 pub mod icon_converter_window;
 pub mod image_converter_window;
 pub mod image_resizer_window;
+pub mod image_thumbnailer_window;
 pub mod inspect_window;
 pub mod jobs;
 pub mod main_window;
