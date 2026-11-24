@@ -188,16 +188,16 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
                 let receiver = cx.update(|cx| cx.prompt_for_new_path(&dir, Some(&name)));
                 async move { receiver.await.ok().and_then(Result::ok).flatten() }
             };
+            // The legacy's error message box; a notification, so it shows with the main window hidden too.
             let report = |path: &Path, e: &anyhow::Error| {
                 log::error!("saving failed: {e:#}");
                 let message = format!("{}
 \"{}\"", tr(m::ImageData_Write_Error_Message), path.display());
-                cx.update(|cx| crate::main_window::show_message(&message, cx));
+                cx.update(|cx| crate::notification::show_tip(&message, &crate::notification::sharex_title(tr(m::Error)), Some(5000), cx));
             };
-            if let Some(path) = save_with_dialog(ask, report, bytes).await {
-                item.file_path = Some(path);
-            }
-            cx.update(|cx| finish_capture_task(item, encoded, saved_path, metadata, task, cx));
+            let chosen = save_with_dialog(ask, report, bytes).await;
+            let delete_path = dialog_settled(&mut item, chosen, saved_path);
+            cx.update(|cx| finish_capture_task(item, encoded, delete_path, metadata, task, cx));
         })
         .detach();
     } else {
@@ -207,6 +207,7 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
 
 /// `SaveImageToFileWithDialog`: asks for a path until the image is written there, or the dialog is cancelled
 /// (`None`). A failed write is reported and the dialog asked again, as the legacy's `do ... while (!imageSaved)`.
+/// Cancelling after a failed write keeps the task's earlier path, where the legacy keeps the path that failed.
 async fn save_with_dialog<F: Future<Output = Option<PathBuf>>>(
     mut ask: impl FnMut() -> F,
     mut report: impl FnMut(&Path, &anyhow::Error),
@@ -224,10 +225,21 @@ async fn save_with_dialog<F: Future<Output = Option<PathBuf>>>(
     }
 }
 
+/// Takes the path the Save with dialog wrote into the task, and returns the file the `DeleteFile` task may remove
+/// after the upload. A file saved in the dialog is one the user chose, so nothing may be deleted then (#135), even
+/// when the dialog saved over the task's own file; a cancelled dialog keeps the task's path and its file.
+fn dialog_settled(item: &mut TaskItem, chosen: Option<PathBuf>, saved_path: Option<PathBuf>) -> Option<PathBuf> {
+    let Some(path) = chosen else { return saved_path };
+    // `TaskInfo.FilePath` also sets `FileName`.
+    item.file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    item.file_path = Some(path);
+    None
+}
+
 /// The rest of the after capture tasks, once the file path is final: the thumbnail, the file jobs (`DoFileJobs`),
-/// then the upload, or the history and the notification when nothing is uploaded. `saved_path` is the file the
-/// task saved before any Save with dialog, the only one the `DeleteFile` task may remove.
-fn finish_capture_task(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, saved_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+/// then the upload, or the history and the notification when nothing is uploaded. `delete_path` is the file the
+/// `DeleteFile` task may remove after the upload: the one the task saved itself, never one saved in the dialog.
+fn finish_capture_task(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
     let jobs = task.after_capture_job;
     let uploads = jobs.contains(AfterCaptureTasks::UploadImageToHost);
     if encoded.is_some() && jobs.contains(AfterCaptureTasks::SaveThumbnailImageToFile) {
@@ -270,8 +282,7 @@ fn finish_capture_task(mut item: TaskItem, encoded: Option<sharex_imaging::Encod
             // The capture job (`TaskJob.Job`).
             TaskJob::Job,
             task.clone(),
-            // The file the upload may delete: never one the user picked in the Save with dialog.
-            saved_path,
+            delete_path,
             metadata,
             cx,
         ),
@@ -476,5 +487,50 @@ mod tests {
         assert_eq!(poll(save), Poll::Ready(Some(dir.join("ok.png"))));
         assert_eq!(*reported.borrow(), vec![blocker.join("bad.png")]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn item(file_path: Option<PathBuf>) -> TaskItem {
+        TaskItem {
+            id: 1,
+            file_name: "auto.png".into(),
+            file_path,
+            url: None,
+            status: TaskStatus::Working,
+            error: None,
+            image: None,
+            thumbnail_file: None,
+            started: chrono::Local::now(),
+            data_kind: sharex_uploaders::DataKind::Image,
+            host: String::new(),
+            thumbnail_url: None,
+            deletion_url: None,
+            shortened_url: None,
+            progress: None,
+            upload_cancel: None,
+            upload_result: None,
+        }
+    }
+
+    #[test]
+    fn a_file_saved_in_the_dialog_is_never_deleted() {
+        let auto = PathBuf::from("shots").join("auto.png");
+        // Saved over the task's own file: still the user's choice, so the upload deletes nothing.
+        let mut task = item(Some(auto.clone()));
+        assert_eq!(dialog_settled(&mut task, Some(auto.clone()), Some(auto.clone())), None);
+        // Saved elsewhere: the task now points at that file, under its name.
+        let picked = PathBuf::from("picked").join("mine.png");
+        let mut task = item(Some(auto.clone()));
+        assert_eq!(dialog_settled(&mut task, Some(picked.clone()), Some(auto.clone())), None);
+        assert_eq!(task.file_path, Some(picked));
+        assert_eq!(task.file_name, "mine.png");
+    }
+
+    #[test]
+    fn a_cancelled_dialog_keeps_the_task_file() {
+        let auto = PathBuf::from("shots").join("auto.png");
+        let mut task = item(Some(auto.clone()));
+        assert_eq!(dialog_settled(&mut task, None, Some(auto.clone())), Some(auto.clone()));
+        assert_eq!(task.file_path, Some(auto));
+        assert_eq!(task.file_name, "auto.png");
     }
 }
