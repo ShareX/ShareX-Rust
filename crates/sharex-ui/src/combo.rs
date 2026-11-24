@@ -157,6 +157,10 @@ fn starts_with_ignore_case(text: &str, term: &str) -> bool {
 /// character, the simple mapping is the character itself, except for the Greek letters with ypogegrammeni, whose
 /// simple upper case is the matching letter with prosgegrammeni (UnicodeData.txt).
 fn simple_upper(c: char) -> char {
+    // .NET's ordinal casing leaves the dotless i and the long s as they are, so they match neither I nor S.
+    if matches!(c, '\u{131}' | '\u{17F}') {
+        return c;
+    }
     let mut upper = c.to_uppercase();
     if let (Some(one), None) = (upper.next(), upper.next()) {
         return one;
@@ -559,6 +563,8 @@ mod tests {
         assert!(starts_with_ignore_case("ᾳ", "ᾼ"));
         assert!(!starts_with_ignore_case("\u{212A}elvin", "k"));
         assert!(!starts_with_ignore_case("\u{1E9E}", "ß"));
+        assert!(!starts_with_ignore_case("Image", "\u{131}"));
+        assert!(!starts_with_ignore_case("Save", "\u{17F}"));
         assert!(!starts_with_ignore_case("Straße", "STRASS"));
         assert_eq!(find(&items(&["a"]), ""), None);
     }
