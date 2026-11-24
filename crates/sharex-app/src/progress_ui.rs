@@ -12,6 +12,11 @@ struct ShownTitle(String);
 
 impl Global for ShownTitle {}
 
+/// An update is waiting to run.
+struct UpdatePending;
+
+impl Global for UpdatePending {}
+
 /// The average upload percentage of the working tasks, or `None` when no task works. Working tasks without progress
 /// yet are not averaged; with none reporting progress it is 0.
 pub fn average_progress(tasks: impl IntoIterator<Item = (TaskStatus, Option<f64>)>) -> Option<f64> {
@@ -72,7 +77,20 @@ pub fn shown_title(cx: &App) -> String {
 }
 
 /// Updates the title, the tray icon and the taskbar button from the tasks. Called whenever the task list changes.
+/// It runs once the current update ends: a menu item of the main window runs inside its click, where the window
+/// cannot be updated, so its title and native handle are out of reach until then.
 pub fn update(cx: &mut App) {
+    if cx.has_global::<UpdatePending>() {
+        return;
+    }
+    cx.set_global(UpdatePending);
+    cx.defer(|cx| {
+        cx.remove_global::<UpdatePending>();
+        apply(cx);
+    });
+}
+
+fn apply(cx: &mut App) {
     let state = AppState::get(cx);
     let average = average_progress(state.tasks.iter().map(|t| (t.status, t.progress.map(|p| p.percentage()))));
     let taskbar_enabled = state.config.taskbar_progress_enabled;
@@ -85,10 +103,8 @@ pub fn update(cx: &mut App) {
     crate::tray::update_progress(average, cx);
     // `TaskbarManager.Enabled` (`TaskbarProgressEnabled`): when off nothing is set, not even cleared. It is set on
     // every update, as ShareX does, so the button a window shown again from the tray gets picks up the next one.
-    if taskbar_enabled {
-        if let Some(handle) = crate::main_window::native_handle(cx) {
-            crate::sys::set_taskbar_progress(handle, taskbar_progress(average));
-        }
+    if taskbar_enabled && let Some(handle) = crate::main_window::native_handle(cx) {
+        crate::sys::set_taskbar_progress(handle, taskbar_progress(average));
     }
 }
 

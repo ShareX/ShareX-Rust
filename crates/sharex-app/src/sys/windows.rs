@@ -3,7 +3,7 @@
 use super::TaskbarProgress;
 use std::cell::RefCell;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList, TBPF_NOPROGRESS};
 
 thread_local! {
@@ -12,9 +12,8 @@ thread_local! {
 }
 
 fn create() -> windows::core::Result<ITaskbarList3> {
+    // GPUI has initialized COM (`OleInitialize`) on its UI thread, where this runs.
     unsafe {
-        // GPUI has already initialized COM on its UI thread; this only makes sure, and its result does not matter.
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let taskbar: ITaskbarList3 = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)?;
         taskbar.HrInit()?;
         Ok(taskbar)
@@ -37,9 +36,10 @@ pub fn set_taskbar_progress(native_handle: isize, progress: TaskbarProgress) {
     }
     let hwnd = HWND(native_handle as *mut _);
     TASKBAR.with_borrow_mut(|cached| {
-        // A failed call drops the taskbar list and tries once more with a new one, as `InvokeTaskbar` recreates a
-        // stale one.
-        for _ in 0..2 {
+        // A call that fails on the kept taskbar list drops it and tries once more with a new one, as `InvokeTaskbar`
+        // recreates a stale one.
+        let tries = if cached.is_some() { 2 } else { 1 };
+        for _ in 0..tries {
             let taskbar = match cached.take().map_or_else(create, Ok) {
                 Ok(t) => t,
                 Err(e) => {
