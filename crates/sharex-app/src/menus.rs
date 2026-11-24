@@ -287,6 +287,8 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     image_resizer.action = Rc::new(job(HotkeyType::ImageResizer));
     let mut classic_ruler = t!(MainMenuBuilder_ClassicRuler, i::RULER);
     classic_ruler.action = Rc::new(job(HotkeyType::ClassicRuler));
+    let mut inspect_window = t!(MainMenuBuilder_InspectWindow, i::INSPECT_WINDOW);
+    inspect_window.action = Rc::new(job(HotkeyType::InspectWindow));
     let mut hash_checker = t!(MainMenuBuilder_HashChecker, i::HASH);
     hash_checker.action = Rc::new(job(HotkeyType::HashCheck));
     let mut pin_to_screen = t!(MainMenuBuilder_PinToScreenDialog, i::PIN);
@@ -353,7 +355,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
             vec![
                 t!(MainMenuBuilder_BorderlessWindow, i::BORDERLESS_WINDOW),
                 t!(MainMenuBuilder_ClipboardViewer, i::CLIPBOARD_VIEWER),
-                t!(MainMenuBuilder_InspectWindow, i::INSPECT_WINDOW),
+                inspect_window,
                 t!(MainMenuBuilder_MonitorTest, i::MONITOR_TEST),
                 network_monitor,
             ],
