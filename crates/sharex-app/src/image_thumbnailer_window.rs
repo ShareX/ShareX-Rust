@@ -2,11 +2,11 @@
 //! `ImageThumbnailerViewModel`): a list of images on the left, the thumbnail size and output options on the right, and
 //! Generate thumbnails below. The thumbnails themselves are `sharex_tools::image_thumbnailer`.
 //!
-//! The window shares the resizer window's count text and number parsing (`image_resizer_window`), which legacy's two
-//! view models also share. Its image list is its own: unlike the resizer, which selects the first image for its preview,
+//! The window shares the resizer window's count text, number parsing and panel and text styles (`image_resizer_window`),
+//! which legacy's two windows also share. Its image list is its own: unlike the resizer, which selects the first image for its preview,
 //! the thumbnailer has no preview and leaves the selection alone when images are added, and clears it on Remove.
 
-use crate::image_resizer_window::{image_count_text, parse_dimension};
+use crate::image_resizer_window::{image_count_text, parse_dimension, path_text, row_label, section_heading, text_block, tool_panel};
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     div, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, ClickEvent, Context, Entity, ExternalPaths,
@@ -518,32 +518,6 @@ impl ImageThumbnailerWindow {
             .child(output)
             .when(!self.message.trim().is_empty(), |d| d.child(tool_panel(p).child(div().text_color(hsla(p.text_secondary)).child(self.message.clone()))))
     }
-}
-
-/// A `TextBlock` inside a button's `StackPanel`: the TextBlock font in SemiBold, not the Inter of a button's own text.
-fn text_block(text: &'static str, cx: &App) -> gpui::Div {
-    let theme = Theme::get(cx);
-    div().font_family(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::SEMIBOLD).child(text)
-}
-
-/// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
-fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
-}
-
-/// `TextBlock.section-heading`: 15px in the text color.
-fn section_heading(text: &'static str, p: &Palette) -> gpui::Div {
-    div().text_size(px(15.0)).text_color(hsla(p.text)).child(text)
-}
-
-/// `TextBlock.row-label`: normal weight in the secondary text color.
-fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
-    div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
-}
-
-/// `TextBlock.path-text`: normal weight, the secondary text color, trimmed with an ellipsis.
-fn path_text(text: String, p: &Palette) -> gpui::Div {
-    div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
 }
 
 impl Render for ImageThumbnailerWindow {

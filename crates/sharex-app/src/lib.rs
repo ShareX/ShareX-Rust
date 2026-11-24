@@ -11,6 +11,8 @@ pub mod hash_checker_window;
 pub mod history;
 pub mod hotkey_settings;
 pub mod hotkeys;
+pub mod icon_converter_window;
+pub mod image_converter_window;
 pub mod image_resizer_window;
 pub mod image_thumbnailer_window;
 pub mod inspect_window;

@@ -285,6 +285,8 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     ruler.action = Rc::new(job(HotkeyType::Ruler));
     let mut image_resizer = t!(MainMenuBuilder_ImageResizer, i::RESIZE);
     image_resizer.action = Rc::new(job(HotkeyType::ImageResizer));
+    let mut image_converter = t!(MainMenuBuilder_ImageConverter, i::IMAGE_CONVERTER);
+    image_converter.action = Rc::new(job(HotkeyType::ImageConverter));
     let mut image_thumbnailer = t!(MainMenuBuilder_ImageThumbnailer, i::IMAGE_THUMBNAILER);
     image_thumbnailer.action = Rc::new(job(HotkeyType::ImageThumbnailer));
     let mut classic_ruler = t!(MainMenuBuilder_ClassicRuler, i::RULER);
@@ -313,11 +315,11 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
             tr(m::MainMenuBuilder_ToolCategoryImages),
             vec![
                 t!(MainMenuBuilder_BackgroundRemover, i::BACKGROUND_REMOVER),
-                t!(MainMenuBuilder_IconConverter, i::ICON_CONVERTER),
+                ToolEntry { action: Rc::new(job(HotkeyType::IconConverter)), ..t!(MainMenuBuilder_IconConverter, i::ICON_CONVERTER) },
                 t!(MainMenuBuilder_ImageBeautifier, i::IMAGE_BEAUTIFIER),
                 t!(MainMenuBuilder_ImageCombiner, i::COMBINE),
                 t!(MainMenuBuilder_ImageComparer, i::IMAGE_COMPARER),
-                t!(MainMenuBuilder_ImageConverter, i::IMAGE_CONVERTER),
+                image_converter,
                 image_editor,
                 t!(MainMenuBuilder_ImageEffects, i::MAGIC_WAND),
                 image_resizer,
