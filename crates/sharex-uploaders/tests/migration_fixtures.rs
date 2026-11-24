@@ -4,7 +4,7 @@
 use serde_json::Value;
 use sharex_core::settings::{ApplicationConfig, HotkeysConfig};
 use sharex_uploaders::UploadersConfig;
-use sharex_uploaders::instances::{has_inline_secrets, migrate_from_legacy_with_secrets};
+use sharex_uploaders::instances::{has_inline_secrets, migrate_from_legacy_with_secrets, MigrationResult};
 use sharex_uploaders::oauth::legacy_file_guard;
 use sharex_uploaders::oauth::secrets::MemorySecretStore;
 
@@ -110,13 +110,16 @@ fn migration_report_lists_the_expected_instances_and_routes() {
             "Hotkey #1 (RectangleRegion): 3 override(s)",
             "Hotkey #2 (RectangleRegion): 1 override(s)",
             "Hotkey #3 (ScreenRecorder): 1 override(s)",
+            "Hotkey #5 (FileUpload): 3 override(s)",
+            "Hotkey #6 (RectangleRegion): 2 override(s)",
+            "Hotkey #7 (UploadText): 1 override(s)",
         ]
     );
     assert!(report.unmapped.is_empty(), "{:?}", report.unmapped);
     let summary = report.format_summary();
     assert!(summary.starts_with("Instances created (7):\n"), "{summary}");
     assert!(summary.contains("Routes created (3):\n  - Images -> Dropbox\n"), "{summary}");
-    assert!(summary.contains("Hotkey route overrides (3):\n"), "{summary}");
+    assert!(summary.contains("Hotkey route overrides (6):\n"), "{summary}");
     assert!(!summary.contains("Unmapped"), "{summary}");
     // Every instance holds its credentials in the store, none inline.
     for inst in migrated.table.instances.iter().filter(|i| matches!(i.uploader.as_str(), "AmazonS3" | "Dropbox" | "SharedFolder")) {
@@ -130,4 +133,167 @@ fn the_plain_reference_config_migrates_without_instances_of_its_own() {
     let (app, hotkeys, uploaders, _) = load(UPLOADERS[0].1);
     let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
     assert!(migrated.report.created_instances.iter().all(|l| !l.contains("[CustomUploader]") && !l.contains("[SharedFolder]")));
+}
+
+// SC-02: hotkeys that carry their own destinations, as ShareX 18 HotkeysConfig.json has them
+// (Hotkeys #5-#7: Imgur images, a Dropbox file destination, custom uploader index 1, a Pastebin
+// text destination, and a shortener / FTP / screenshots-folder override).
+
+/// The JSON comparison config_roundtrip.rs uses, copied so this file checks the extended hotkeys
+/// fixture the same way.
+fn first_difference(path: &str, a: &Value, b: &Value) -> Option<String> {
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            for (k, v) in x {
+                match y.get(k) {
+                    None => return Some(format!("{path}/{k} was dropped")),
+                    Some(w) => {
+                        if let Some(d) = first_difference(&format!("{path}/{k}"), v, w) {
+                            return Some(d);
+                        }
+                    }
+                }
+            }
+            y.keys().find(|k| !x.contains_key(*k)).map(|k| format!("{path}/{k} was added"))
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            if x.len() != y.len() {
+                return Some(format!("{path} has {} items, was {}", y.len(), x.len()));
+            }
+            x.iter().zip(y).enumerate().find_map(|(i, (v, w))| first_difference(&format!("{path}/{i}"), v, w))
+        }
+        _ => (a != b).then(|| format!("{path}: {a} became {b}")),
+    }
+}
+
+fn assert_same(name: &str, original: &Value, written: &Value) {
+    if let Some(d) = first_difference("", original, written) {
+        panic!("{name} does not round trip: {d}");
+    }
+}
+
+#[test]
+fn hotkeys_fixture_with_destination_overrides_round_trips() {
+    assert!(HOTKEYS.starts_with('\u{feff}'), "fixture lost its UTF-8 BOM");
+    let original = parse(HOTKEYS);
+    let config: HotkeysConfig = serde_json::from_value(original.clone()).unwrap();
+    assert_eq!(config.hotkeys.len(), 8);
+    let hk5 = &config.hotkeys[5].task_settings;
+    assert!(!hk5.use_default_destinations);
+    assert_eq!(hk5.image_destination, "Imgur");
+    assert_eq!(hk5.file_destination, "Dropbox");
+    let hk6 = &config.hotkeys[6].task_settings;
+    assert!(!hk6.use_default_destinations);
+    assert_eq!(hk6.image_destination, "CustomImageUploader");
+    assert!(hk6.override_custom_uploader);
+    assert_eq!(hk6.custom_uploader_index, 1);
+    let hk7 = &config.hotkeys[7].task_settings;
+    assert!(!hk7.use_default_destinations);
+    assert_eq!(hk7.text_destination, "Pastebin");
+    assert_eq!(hk7.url_shortener_destination, "YOURLS");
+    assert_eq!(hk7.url_sharing_service_destination, "Reddit");
+    assert!(hk7.override_ftp);
+    assert_eq!(hk7.ftp_index, 0);
+    assert!(hk7.override_screenshots_folder);
+    assert_eq!(hk7.screenshots_folder, "C:\\Users\\mike\\Pictures\\ShareXHotkey");
+    assert_same("HotkeysConfig.json", &original, &serde_json::to_value(&config).unwrap());
+}
+
+/// One line per route override a hotkey created, with the target instance's name instead of its
+/// generated id: `Hotkey #5: Premade:Images -> Imgur`.
+fn override_lines(migrated: &MigrationResult) -> Vec<String> {
+    let mut out = Vec::new();
+    for (idx, overrides) in &migrated.hotkey_route_overrides {
+        for o in overrides {
+            let name = o
+                .instance_id
+                .as_deref()
+                .and_then(|id| migrated.table.instances.iter().find(|i| i.id == id))
+                .map(|i| i.name.as_str())
+                .unwrap_or("?");
+            out.push(format!("Hotkey #{idx}: {} -> {name}", o.file_type));
+        }
+    }
+    out
+}
+
+#[test]
+fn per_hotkey_destinations_migrate_to_named_route_overrides() {
+    // The populated config: default routes are Images -> Dropbox, Text -> My text host,
+    // Other files -> NAS share. Every hotkey below carries its own destinations instead, and each
+    // one becomes a route override naming the instance it resolved to.
+    let (app, hotkeys, uploaders, _) = load(UPLOADERS[1].1);
+    let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
+    assert_eq!(
+        override_lines(&migrated),
+        [
+            "Hotkey #1: Premade:Images -> Imgur",
+            "Hotkey #1: Premade:Text -> Pastebin",
+            "Hotkey #1: Premade:OtherFiles -> Dropbox",
+            "Hotkey #2: Premade:Images -> Amazon S3",
+            "Hotkey #3: Premade:Text -> Pastebin",
+            "Hotkey #5: Premade:Images -> Imgur",
+            "Hotkey #5: Premade:Text -> Pastebin",
+            "Hotkey #5: Premade:OtherFiles -> Dropbox",
+            "Hotkey #6: Premade:Images -> My image host",
+            "Hotkey #6: Premade:Text -> Pastebin",
+            "Hotkey #7: Premade:Text -> Pastebin",
+        ]
+    );
+}
+
+#[test]
+fn migration_maps_only_the_three_file_type_destinations_of_a_hotkey() {
+    // Current behaviour, stated as it is today: Hotkey #7 overrides its URL shortener ("YOURLS"
+    // against the default "BITLY"), its sharing service ("Reddit" against "Email"), its FTP
+    // account (OverrideFTP, FTPIndex 0) and its screenshots folder, and its after-upload job
+    // shortens the result URL, so those choices are load-bearing for the hotkey. The routes model
+    // has no shortener, sharing-service, FTP or folder targets, so migration maps only the
+    // Images/Text/OtherFiles destinations: the rest produces no route override and no unmapped
+    // line, and stays in the legacy TaskSettings for the app to keep reading.
+    let (app, hotkeys, uploaders, _) = load(UPLOADERS[1].1);
+    let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
+    let hk7 = &hotkeys.hotkeys[7].task_settings;
+    assert_ne!(app.default_task_settings.url_shortener_destination, hk7.url_shortener_destination);
+    assert_ne!(app.default_task_settings.url_sharing_service_destination, hk7.url_sharing_service_destination);
+    assert!(!hk7.use_default_after_upload_job);
+    assert_eq!(
+        serde_json::to_value(&hk7.after_upload_job).unwrap(),
+        Value::String("UseURLShortener, CopyURLToClipboard".into())
+    );
+    assert!(hk7.override_ftp);
+    assert!(hk7.override_screenshots_folder);
+    // The only override Hotkey #7 gets is its Text route.
+    assert_eq!(override_lines(&migrated).iter().filter(|l| l.starts_with("Hotkey #7")).count(), 1);
+    assert!(migrated.hotkey_route_overrides.iter().all(|(_, ovs)| ovs
+        .iter()
+        .all(|o| matches!(o.file_type.as_str(), "Premade:Images" | "Premade:Text" | "Premade:OtherFiles"))));
+    assert!(migrated.report.unmapped.is_empty(), "{:?}", migrated.report.unmapped);
+}
+
+#[test]
+fn per_hotkey_overrides_fall_back_when_the_config_lacks_the_accounts() {
+    // The plain reference config has no custom uploaders and no shared folders. The same hotkeys
+    // then resolve their Custom*Uploader and SharedFolder destinations out of range: each is
+    // reported unmapped and falls back to the default route instead of creating an instance.
+    let (app, hotkeys, uploaders, _) = load(UPLOADERS[0].1);
+    let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
+    assert!(migrated
+        .report
+        .unmapped
+        .iter()
+        .any(|l| l.contains("Hotkey #6 Images: custom uploader index 1 is out of range (0 configured)")));
+    assert!(migrated
+        .report
+        .unmapped
+        .iter()
+        .any(|l| l.contains("Hotkey #7 Other files: Shared folder index 0 is out of range (0 configured)")));
+    let lines = override_lines(&migrated);
+    // Hotkey #6's custom uploader index is out of range, so its Images route falls back to the
+    // default; its Text route still points at Pastebin.
+    assert!(!lines.iter().any(|l| l.starts_with("Hotkey #6: Premade:Images")));
+    assert!(lines.contains(&"Hotkey #6: Premade:Text -> Pastebin".to_string()));
+    assert!(lines.contains(&"Hotkey #5: Premade:Images -> Imgur".to_string()));
+    assert!(lines.contains(&"Hotkey #5: Premade:Text -> Pastebin".to_string()));
+    assert!(lines.contains(&"Hotkey #7: Premade:Text -> Pastebin".to_string()));
 }
