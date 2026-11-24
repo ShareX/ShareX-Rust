@@ -84,7 +84,7 @@ pub struct ApplicationConfig {
     pub tray_auto_expand_capture_menu: bool,
     /// ShareX leaves it `null` until it is set (no initializer in `ApplicationConfig.cs`).
     #[serde(deserialize_with = "super::task::null_as_default")]
-    pub browser_path: String,
+    pub browser_path: Option<String>,
     pub save_settings_after_task_completed: bool,
     pub dev_mode: bool,
     pub disable_hotkeys: bool,
@@ -178,7 +178,7 @@ impl Default for ApplicationConfig {
             show_most_recent_task_first: false,
             workflows_only_show_edited: false,
             tray_auto_expand_capture_menu: false,
-            browser_path: String::new(),
+            browser_path: Some(String::new()),
             save_settings_after_task_completed: false,
             dev_mode: false,
             disable_hotkeys: false,
