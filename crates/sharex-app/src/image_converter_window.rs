@@ -436,9 +436,10 @@ impl ImageConverterWindow {
         let items = combo.items();
         let selected = combo.selected(&self.options);
         let text = items.get(selected).cloned();
-        // `ComboBox` (padding 8,6, min height 40) keeps its content's width, the selected item in SemiBold.
+        // `ComboBox` (padding 8,6, min height 40, Fluent's `MinWidth` 64) keeps its content's width, the selected item
+        // in SemiBold.
         let mut el = div().relative().child(
-            fields::combo(id, text, "", true, p).font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |this, e, _, cx| this.toggle_combo(combo, e, cx))),
+            fields::combo(id, text, "", true, p).min_w(px(64.0)).font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |this, e, _, cx| this.toggle_combo(combo, e, cx))),
         );
         if self.open_combo == Some(combo) {
             let list = combo_list(
@@ -478,12 +479,13 @@ impl ImageConverterWindow {
             .gap(px(10.0))
             .child(div().w(px(110.0)).flex_none().child(label))
             .child(div().flex_1().child(slider))
-            .child(div().min_w(px(40.0)).flex().justify_end().child(text))
+            .child(div().min_w(px(40.0)).child(text))
     }
 
     /// A label above its combo box (the `StackPanel Spacing="8"` of the PNG, BMP, GIF and JPEG options).
     fn stacked(label: AnyElement, combo: impl IntoElement) -> gpui::Div {
-        div().flex().flex_col().items_start().gap(px(8.0)).child(label).child(combo)
+        // A one-line TextBlock takes 18px after Avalonia's layout rounding (measured on the reference).
+        div().flex().flex_col().items_start().gap(px(8.0)).child(div().min_h(px(18.0)).child(label)).child(combo)
     }
 
     /// `Grid.Row="2"`: the options of the chosen format.
@@ -491,16 +493,17 @@ impl ImageConverterWindow {
         let o = self.options;
         let label = |text: &'static str| row_label(text, p).into_any_element();
         match o.format {
+            // One `StackPanel Spacing="8"`: three label and combo pairs.
             Format::Png => div()
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(label(tr(s::ImageConverterWindow_PNGBitDepth)))
-                .child(div().flex().child(self.combo(Combo::PngBitDepth, p, cx)))
-                .child(Self::hint_label("convert-png-compression-label", tr(s::ImageConverterWindow_PNGCompressionLevel), tr(s::ImageConverterWindow_PNGCompressionHint), p))
-                .child(div().flex().child(self.combo(Combo::PngCompressionLevel, p, cx)))
-                .child(label(tr(s::ImageConverterWindow_PNGFilter)))
-                .child(div().flex().child(self.combo(Combo::PngFilter, p, cx))),
+                .child(Self::stacked(label(tr(s::ImageConverterWindow_PNGBitDepth)), self.combo(Combo::PngBitDepth, p, cx)))
+                .child(Self::stacked(
+                    Self::hint_label("convert-png-compression-label", tr(s::ImageConverterWindow_PNGCompressionLevel), tr(s::ImageConverterWindow_PNGCompressionHint), p).into_any_element(),
+                    self.combo(Combo::PngCompressionLevel, p, cx),
+                ))
+                .child(Self::stacked(label(tr(s::ImageConverterWindow_PNGFilter)), self.combo(Combo::PngFilter, p, cx))),
             Format::Bmp => Self::stacked(label(tr(s::ImageConverterWindow_BMPBitDepth)), self.combo(Combo::BmpBitDepth, p, cx)),
             Format::Gif => Self::stacked(label(tr(s::ImageConverterWindow_Quality)), self.combo(Combo::GifQuality, p, cx)),
             Format::Jpeg | Format::Webp => {
@@ -508,9 +511,12 @@ impl ImageConverterWindow {
                 if o.format == Format::Webp {
                     let lossless = o.webp_lossless;
                     let entity = cx.entity().downgrade();
-                    panel = panel.child(div().flex().child(form::check_box("convert-webp-lossless", tr(s::ImageConverterWindow_WebPLossless), lossless, true, p, move |checked, window, cx| {
+                    let check = form::check_box("convert-webp-lossless", tr(s::ImageConverterWindow_WebPLossless), lossless, true, p, move |checked, window, cx| {
                         let _ = entity.update(cx, |this, cx| this.update_options(|o| o.webp_lossless = checked, window, cx));
-                    })));
+                    });
+                    // A plain `CheckBox` (`MinHeight` 32, no margin) with its label in the window's SemiBold, as measured
+                    // on the reference; the settings pages' check box has a 1px margin and a regular label.
+                    panel = panel.child(div().flex().child(check.my(px(0.0)).font_weight(FontWeight::SEMIBOLD)));
                 }
                 if has_quality(&o) {
                     panel = panel.child(self.slider_row(
@@ -602,7 +608,7 @@ impl ImageConverterWindow {
             .child(self.format_options(p, cx))
             .child(jpeg_subsampling)
             .child(background)
-            .child(row_label(tr(s::ImageConverterWindow_FileNameTemplate), p))
+            .child(row_label(tr(s::ImageConverterWindow_FileNameTemplate), p).min_h(px(18.0)))
             .child(fields::text_box(p).child(fields::input(&self.file_name_input)));
         let folder = tool_panel(p).p(px(16.0)).flex().items_center().gap(px(8.0)).child(path_text(self.output_folder.clone(), p).flex_1()).child(
             dialog::button("convert-browse", p)
