@@ -58,16 +58,14 @@ impl Default for SplitterState {
 
 impl SplitterState {
     /// `SetImageFile`: only a file that exists is taken; the output folder starts as its folder when none is set.
-    /// Returns whether the image changed.
-    pub fn set_image_file(&mut self, file: &Path) -> bool {
+    pub fn set_image_file(&mut self, file: &Path) {
         if !file.is_file() {
-            return false;
+            return;
         }
         self.image_file = file.to_string_lossy().into_owned();
         if self.output_folder.trim().is_empty() {
             self.output_folder = file.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         }
-        true
     }
 
     /// `CanProcess` without the busy flag: the image exists, the output folder exists and the grid has more than one
@@ -87,11 +85,12 @@ pub fn dropped_file(paths: &[PathBuf]) -> Option<&Path> {
     paths.iter().find(|p| p.is_file()).map(PathBuf::as_path)
 }
 
-/// A number typed in the Columns or Rows box: whole numbers from 1 to 100 (`NumericUpDown Minimum="1"
-/// Maximum="100" FormatString="0"`); text that is not a number keeps the last value.
+/// A number typed in the Columns or Rows box (`NumericUpDown Minimum="1" Maximum="100"`): a number outside 1 to 100,
+/// or text that is not a number, is rejected and the last value stays, as `NumericUpDown` does without
+/// `ClipValueToMinMax`. A fraction is cut to a whole number, as the view model's `(int)` casts do.
 pub fn parse_grid_count(text: &str) -> Option<u32> {
-    let value = text.trim().parse::<f64>().ok().filter(|v| v.is_finite())?;
-    Some(value.round().clamp(f64::from(MIN_GRID_COUNT), f64::from(MAX_GRID_COUNT)) as u32)
+    let value = text.trim().parse::<f64>().ok()?;
+    (f64::from(MIN_GRID_COUNT)..=f64::from(MAX_GRID_COUNT)).contains(&value).then(|| value.trunc() as u32)
 }
 
 pub struct ImageSplitterWindow {
@@ -224,18 +223,14 @@ impl ImageSplitterWindow {
 
     /// A `NumericUpDown` with `HorizontalContentAlignment="Center"`: the number box with the two spinner buttons side
     /// by side on the right.
-    fn numeric(&self, is_columns: bool, input: &Entity<InputState>, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn numeric(&self, is_columns: bool, input: &Entity<InputState>, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let (id, value) = if is_columns { ("split-columns", self.state.columns) } else { ("split-rows", self.state.rows) };
-        // The input is as wide as its text (and the caret), centred in the box.
-        let text = SharedString::from(input.read(cx).value().to_string());
-        let font = gpui::font(sharex_ui::fonts::INTER);
-        let run = gpui::TextRun { len: text.len(), font, color: hsla(p.text), background_color: None, underline: None, strikethrough: None };
-        let text_width = f32::from(window.text_system().shape_line(text, px(13.0), &[run], None).width).ceil() + 2.0;
         let step = |delta: i64| {
             let input = input.clone();
             // `set_value` sends no `InputEvent::Change`, so the count is set here as well as in the box.
             cx.listener(move |this, _: &ClickEvent, window, cx| {
-                let v = (i64::from(value) + delta).clamp(i64::from(MIN_GRID_COUNT), i64::from(MAX_GRID_COUNT)) as u32;
+                let current = if is_columns { this.state.columns } else { this.state.rows };
+                let v = (i64::from(current) + delta).clamp(i64::from(MIN_GRID_COUNT), i64::from(MAX_GRID_COUNT)) as u32;
                 if is_columns { this.state.columns = v } else { this.state.rows = v }
                 input.update(cx, |s, cx| s.set_value(v.to_string(), window, cx));
                 cx.notify();
@@ -265,9 +260,9 @@ impl ImageSplitterWindow {
             .w_full()
             .h(px(40.0))
             .pr(px(0.0))
-            .child(
-                div().flex_1().min_w_0().mr(px(6.0)).flex().justify_center().child(div().w(px(text_width)).child(Input::new(input).appearance(false).px_0())),
-            )
+            // `TextAlignment="Center"` across the whole text area, so a click anywhere in it focuses the box. The 8px on
+            // the right and 1px down put the digits where the reference has them.
+            .child(div().flex_1().min_w_0().mr(px(8.0)).relative().top(px(1.0)).child(Input::new(input).appearance(false).px_0().text_center()))
             .child(
                 div()
                     .h_full()
@@ -277,7 +272,7 @@ impl ImageSplitterWindow {
             )
     }
 
-    fn layout_panel(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn layout_panel(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         // `StackPanel Spacing="6"`: Avalonia's layout rounding makes the 13px label line 1px taller than GPUI's, so the box
         // sits 7px under the label's line on the reference.
         let column = |label: &'static str, control: gpui::AnyElement| div().flex_1().min_w_0().flex().flex_col().gap(px(7.0)).child(row_label(label, p)).child(control);
@@ -293,7 +288,7 @@ impl ImageSplitterWindow {
                     .flex()
                     .items_center()
                     .gap(px(24.0))
-                    .child(column(tr(s::ImageSplitterWindow_Columns), self.numeric(true, &self.columns_input, p, window, cx).into_any_element()))
+                    .child(column(tr(s::ImageSplitterWindow_Columns), self.numeric(true, &self.columns_input, p, cx).into_any_element()))
                     .child(
                         div()
                             .flex_none()
@@ -302,7 +297,7 @@ impl ImageSplitterWindow {
                             .text_color(hsla(p.accent_text))
                             .child(self.state.grid_size_text()),
                     )
-                    .child(column(tr(s::ImageSplitterWindow_Rows), self.numeric(false, &self.rows_input, p, window, cx).into_any_element())),
+                    .child(column(tr(s::ImageSplitterWindow_Rows), self.numeric(false, &self.rows_input, p, cx).into_any_element())),
             )
     }
 }
@@ -377,7 +372,7 @@ impl Render for ImageSplitterWindow {
                         |this, window, cx| this.browse_output_folder(window, cx),
                         cx,
                     ))
-                    .child(self.layout_panel(&p, window, cx))
+                    .child(self.layout_panel(&p, cx))
                     .child(
                         div().flex().justify_end().child(
                             sharex_ui::controls::button_frame("split-run", &p, false, !can_split)
@@ -425,11 +420,11 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         let mut state = SplitterState::default();
 
-        assert!(!state.set_image_file(&dir.join("missing.png")));
-        assert!(!state.set_image_file(&dir));
-        assert!(state.image_file.is_empty());
+        state.set_image_file(&dir.join("missing.png"));
+        state.set_image_file(&dir);
+        assert!(state.image_file.is_empty() && state.output_folder.is_empty());
 
-        assert!(state.set_image_file(&file));
+        state.set_image_file(&file);
         assert_eq!(state.image_file, file.to_string_lossy());
         assert_eq!(state.output_folder, dir.to_string_lossy());
 
@@ -471,12 +466,16 @@ mod tests {
     }
 
     #[test]
-    fn grid_counts_are_whole_numbers_from_1_to_100() {
+    fn grid_counts_outside_1_to_100_are_rejected_and_fractions_cut() {
         assert_eq!(parse_grid_count(" 3 "), Some(3));
-        assert_eq!(parse_grid_count("0"), Some(1));
-        assert_eq!(parse_grid_count("-5"), Some(1));
-        assert_eq!(parse_grid_count("250"), Some(100));
-        assert_eq!(parse_grid_count("2.6"), Some(3));
+        assert_eq!(parse_grid_count("1"), Some(1));
+        assert_eq!(parse_grid_count("100"), Some(100));
+        assert_eq!(parse_grid_count("2.6"), Some(2));
+        assert_eq!(parse_grid_count("0"), None);
+        assert_eq!(parse_grid_count("-5"), None);
+        assert_eq!(parse_grid_count("250"), None);
+        assert_eq!(parse_grid_count("100.5"), None);
+        assert_eq!(parse_grid_count("NaN"), None);
         assert_eq!(parse_grid_count(""), None);
         assert_eq!(parse_grid_count("abc"), None);
     }
