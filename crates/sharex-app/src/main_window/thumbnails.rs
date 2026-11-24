@@ -473,7 +473,7 @@ fn open_frames(path: &Path) -> anyhow::Result<FrameIter> {
 /// How long a frame shows, in milliseconds.
 fn frame_duration(frame: &image::Frame) -> u32 {
     let (numer, denom) = frame.delay().numer_denom_ms();
-    let ms = if denom == 0 { 0 } else { numer / denom };
+    let ms = numer.checked_div(denom).unwrap_or(0);
     if ms < MIN_FRAME_MS {
         DEFAULT_FRAME_MS
     } else {
@@ -506,10 +506,10 @@ fn play_animation(path: PathBuf, max_size: u32, tx: async_channel::Sender<Arc<Re
                 first = Some((image, ms));
                 continue;
             }
-            if let Some((image, ms)) = first.take() {
-                if !send(image, ms) {
-                    return;
-                }
+            if let Some((image, ms)) = first.take()
+                && !send(image, ms)
+            {
+                return;
             }
             if !send(image, ms) {
                 return;
@@ -551,13 +551,14 @@ impl MainWindow {
                 return None;
             }
         };
-        if let Some(entry) = self.thumbnails.images.entries.get(&task.id) {
-            if entry.source == source && entry.size == pixels {
-                return match &entry.thumb {
-                    Thumb::Ready(image, w, h) => Some((image.clone(), *w, *h)),
-                    Thumb::Loading | Thumb::Failed => None,
-                };
-            }
+        if let Some(entry) = self.thumbnails.images.entries.get(&task.id)
+            && entry.source == source
+            && entry.size == pixels
+        {
+            return match &entry.thumb {
+                Thumb::Ready(image, w, h) => Some((image.clone(), *w, *h)),
+                Thumb::Loading | Thumb::Failed => None,
+            };
         }
         // A new source or size: the old thumbnail shows until the new one is ready, as `Thumbnail` is only replaced
         // when the decode finishes.
@@ -648,10 +649,8 @@ impl MainWindow {
 
     /// `StopHoverAnimation`: the still thumbnail shows again.
     fn stop_hover(&mut self) {
-        if let Some(hover) = self.thumbnails.hover.take() {
-            if let Some(frame) = hover.frame {
-                self.thumbnails.images.stale.push(frame);
-            }
+        if let Some(frame) = self.thumbnails.hover.take().and_then(|h| h.frame) {
+            self.thumbnails.images.stale.push(frame);
         }
     }
 
