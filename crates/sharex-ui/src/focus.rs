@@ -8,7 +8,8 @@
 //! - Text boxes don't take Tab: none of ShareX's sets `AcceptsTab`, so Tab leaves single-line and multi-line text
 //!   boxes alike.
 //! - A focused button, check box or toggle switch answers Enter and Space, and the window's own Enter (a dialog's OK)
-//!   does not see them.
+//!   does not see them. In a window without [`tab_navigation`] (the editor and the other windows that keep their
+//!   own keys) Enter and Space stay the window's, as before.
 //! - Keyboard focus shows Fluent's focus adorner: a square 2px `SystemControlFocusVisualPrimaryBrush` border over
 //!   the control's edge with a 1px `SystemControlFocusVisualSecondaryBrush` border inside it
 //!   (`SystemControlFocusVisualMargin` is 0). Focus from a click does not (`:focus-visible`). Text boxes and combo
@@ -130,6 +131,9 @@ pub fn skip_input<T: Focusable>(state: &Entity<T>, disabled: bool, cx: &App) {
 /// disables itself when pressed (Split, Check, Run while they work) keeps the focus, without the adorner, so Tab
 /// goes on from it. GPUI would otherwise leave the window with a focus that is no longer drawn, where Tab finds
 /// no window to handle it.
+///
+/// Enter and Space click the control only in a window with [`tab_navigation`]; elsewhere they go on to the window
+/// (the editor's Enter continues its task even after a toolbar button was clicked).
 pub fn tab_stop<E>(element: E, enabled: bool, p: &Palette) -> E
 where
     E: StatefulInteractiveElement + Styled,
@@ -138,7 +142,11 @@ where
     if !enabled {
         return element
             .tab_stop(false)
-            .capture_any_mouse_down(|_, window, _| window.prevent_default())
+            .capture_any_mouse_down(|_, window, cx| {
+                if takes_part(window, cx) {
+                    window.prevent_default();
+                }
+            })
             .capture_key_down(|e: &KeyDownEvent, window, _| {
                 if is_activation_key(e) {
                     window.prevent_default();
@@ -148,6 +156,12 @@ where
     let (primary, secondary) = focus_colors(p);
     element
         .focus_visible(move |s| adorner(s, primary, secondary))
+        // Before GPUI's key-down listener, which runs in the bubble phase and skips a prevented key.
+        .capture_key_down(|e: &KeyDownEvent, window, cx| {
+            if is_activation_key(e) && !takes_part(window, cx) {
+                window.prevent_default();
+            }
+        })
         // GPUI clicks the element when Enter or Space is released after being pressed on it. Its key-down listener
         // comes before this one, so stopping the key here keeps it from the window (a dialog's Enter) only.
         // A window that took the key first (`Window::prevent_default` while it captures a hotkey) gets it back.
@@ -164,6 +178,11 @@ pub fn initial_focus(window: &mut Window, cx: &mut App) -> FocusHandle {
     let handle = cx.focus_handle();
     window.focus(&handle, cx);
     handle
+}
+
+/// Whether the focused control is in a window with [`tab_navigation`].
+fn takes_part(window: &Window, cx: &App) -> bool {
+    window.is_action_available(&FocusNextControl, cx)
 }
 
 fn is_activation_key(e: &KeyDownEvent) -> bool {
