@@ -229,7 +229,8 @@ pub fn process_text_upload(text: String, task: TaskSettings, cx: &mut App) {
         return;
     }
     if upload.clipboard_upload_auto_index_folder && text.len() <= 260 && Path::new(&text).is_dir() {
-        log::warn!("indexing folders is not ported yet");
+        crate::directory_indexer_window::index_folder(PathBuf::from(text), task, cx);
+        return;
     }
     upload_text(text, task, true, cx);
 }
@@ -246,8 +247,18 @@ pub fn upload_text(mut text: String, task: TaskSettings, allow_custom_text: bool
         }
         text = advanced.text_custom.replace("%input", &text);
     }
+    upload_text_with_extension(text, task, &advanced.text_file_extension, cx);
+}
+
+/// `WorkerTask.CreateTextUploaderTask` with its file name's extension changed to `extension`
+/// (`Path.ChangeExtension`), as the Directory indexer uploads its output; then `DoTextJobs`.
+pub fn upload_text_with_extension(text: String, task: TaskSettings, extension: &str, cx: &mut App) {
+    if text.is_empty() {
+        return;
+    }
+    let advanced = task.advanced();
     let state = AppState::get_mut(cx);
-    let file_name = task_helpers::get_file_name(&mut state.config, &task, Some(&advanced.text_file_extension), &TaskMetadata::default());
+    let file_name = task_helpers::get_file_name(&mut state.config, &task, Some(extension), &TaskMetadata::default());
     let mut file_path = None;
     if advanced.text_task_save_as_file {
         let folder = task_helpers::get_screenshots_folder(&state.paths, &state.config, &task, &TaskMetadata::default());
