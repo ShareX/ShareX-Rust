@@ -4,6 +4,10 @@
 //! window turns `ShowStartScreen` off, and `ShowIconPackPrompt` too (the start screen has its own icon pack choice),
 //! saves the settings, and ShareX starts.
 //!
+//! The layout is tighter than the C# window, so it fits a 1080p screen at 125% scaling: the logo beside the title,
+//! smaller theme previews, closer sections and shorter rows (about 680px of content instead of 850). The controls,
+//! their order and what they write are the same.
+//!
 //! The settings are written as the C# app writes them, so its settings file stays compatible. What the Rust theme
 //! does not apply yet: the accent color, following the system theme or accent, and compact spacing (AS-07, #33);
 //! they take effect when it does. Start with the system (AS-02, #28) is not ported, so its row is disabled, as the C#
@@ -335,7 +339,7 @@ pub fn show(on_closed: impl FnOnce(&mut App) + 'static, cx: &mut App) {
     log::info!("Start screen opening.");
     let on_closed: Rc<RefCell<Option<OnClosed>>> = Rc::new(RefCell::new(Some(Box::new(on_closed))));
     // `Width="700"`; the height follows the content once it is laid out.
-    let bounds = Bounds::centered(None, size(px(WIDTH), px(860.0)), cx);
+    let bounds = Bounds::centered(None, size(px(WIDTH), px(680.0)), cx);
     let title = SharedString::from(tr(m::StartScreen_Welcome));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -377,10 +381,13 @@ fn close(on_closed: &Rc<RefCell<Option<OnClosed>>>, cx: &mut App) {
 }
 
 const WIDTH: f32 = 700.0;
-/// `StackPanel Margin="32,32,32,0"`: the content is 636px wide.
+/// `StackPanel Margin="32,24,32,0"` (32 at the top in the C# window): the content is 636px wide.
 const CONTENT_WIDTH: f32 = WIDTH - 64.0;
-const MINI_W: f32 = 186.0;
-const MINI_H: f32 = 84.0;
+/// The theme previews are drawn at 140px wide (186 in the C# window), keeping the 186:84 picture's shape.
+const MINI_W: f32 = 140.0;
+const MINI_H: f32 = MINI_W * 84.0 / 186.0;
+/// The logo beside the title (72px above it in the C# window).
+const LOGO: f32 = 40.0;
 /// The drop-down glyph's height: its path is 2010 x 1095 units, drawn 12px wide.
 const GLYPH_H: f32 = 12.0 * 1095.0 / 2010.0;
 /// The accent popup's height with the color picker in it, for choosing its side (measured: 386px).
@@ -508,8 +515,8 @@ impl StartScreen {
     }
 
     fn logo(&mut self, window: &mut Window) -> Option<Arc<RenderImage>> {
-        // `Width="72" Height="72"`, from the 256px logo.
-        let size = ((72.0 * window.scale_factor()).round() as u32).clamp(1, 256);
+        // From the 256px logo.
+        let size = ((LOGO * window.scale_factor()).round() as u32).clamp(1, 256);
         if self.logo.as_ref().is_none_or(|(s, _)| *s != size) {
             if let Some((_, old)) = self.logo.take() {
                 let _ = window.drop_image(old);
@@ -564,9 +571,9 @@ impl StartScreen {
         Some(image)
     }
 
-    /// `TextBlock.section`: 14px SemiBold, margin 2,22,0,10.
+    /// `TextBlock.section`: 14px SemiBold, margin 2,16,0,8 (2,22,0,10 in the C# window).
     fn section(text: &str, lh: f32, p: &Palette) -> gpui::Div {
-        text_block(14.0, lh).mt(px(22.0)).mb(px(10.0)).ml(px(2.0)).text_color(hsla(p.text_secondary)).child(SharedString::from(text.to_string()))
+        text_block(14.0, lh).mt(px(16.0)).mb(px(8.0)).ml(px(2.0)).text_color(hsla(p.text_secondary)).child(SharedString::from(text.to_string()))
     }
 
     /// A `ListBox.choices` of tiles or swatches: focusable, with the arrow keys moving the selection. Each item is
@@ -621,14 +628,15 @@ impl StartScreen {
                 div()
                     .group(group.clone())
                     .child(
+                        // `Padding="6,6,6,8"` and 6 apart (8,8,8,10 and 8 in the C# window).
                         Self::tile(group, selected == Some(index), p)
-                            .pt(px(8.0))
-                            .px(px(8.0))
-                            .pb(px(10.0))
+                            .pt(px(6.0))
+                            .px(px(6.0))
+                            .pb(px(8.0))
                             .flex()
                             .flex_col()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(px(6.0))
                             .children(image.map(|image| img(ImageSource::Render(image)).w(px(MINI_W)).h(px(MINI_H))))
                             .child(text_block(13.0, lh).w_full().text_align(TextAlign::Center).text_color(hsla(p.text_secondary)).child(choice.label())),
                     )
@@ -792,7 +800,7 @@ impl StartScreen {
                     .child(
                         Self::tile(group, selected == Some(index), p)
                             .px(px(14.0))
-                            .py(px(12.0))
+                            .py(px(10.0))
                             .flex()
                             .items_center()
                             .gap(px(12.0))
@@ -821,7 +829,7 @@ impl StartScreen {
                     .child(
                         Self::tile(group, selected == Some(index), p)
                             .px(px(14.0))
-                            .py(px(12.0))
+                            .py(px(10.0))
                             .flex()
                             .items_center()
                             .gap(px(12.0))
@@ -1014,11 +1022,11 @@ impl StartScreen {
             .into_any_element()
     }
 
-    /// `Grid.setting-row`: min height 56, margin 16,0, the 22px icon (18px, `Accent.Icon`), the 14px title and the
+    /// `Grid.setting-row`: min height 48 (56 in the C# window), margin 16,0, the 22px icon (18px, `Accent.Icon`), the 14px title and the
     /// control, 12 apart.
     fn setting_row(icon_key: &'static str, title: SharedString, control: AnyElement, lh: f32, p: &Palette) -> gpui::Div {
         div()
-            .min_h(px(56.0))
+            .min_h(px(48.0))
             .mx(px(16.0))
             .flex()
             .items_center()
@@ -1036,7 +1044,7 @@ impl StartScreen {
         // The Fluent `ToggleSwitch` keeps 12px after the switch even without its On and Off text (measured).
         let startup = div().flex_none().mr(px(12.0)).opacity(0.4).child(form::switch_pill(false, p));
         div()
-            .mt(px(24.0))
+            .mt(px(20.0))
             .bg(hsla(p.background_panel))
             .border_1()
             .border_color(hsla(p.border))
@@ -1061,19 +1069,26 @@ impl Render for StartScreen {
             .relative()
             .w(px(CONTENT_WIDTH))
             .mx(px(32.0))
-            .pt(px(32.0))
+            .pt(px(24.0))
             .flex()
             .flex_col()
             .child(measure(self.content_height.clone()))
-            .child(div().flex().justify_center().children(logo.map(|logo| img(ImageSource::Render(logo)).size(px(72.0)))))
+            // The logo beside the title, centred together; a long translation wraps beside the logo.
             .child(
-                text_block(24.0, lh)
-                    .mt(px(16.0))
-                    .mb(px(6.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_align(TextAlign::Center)
-                    .text_color(hsla(p.text_secondary))
-                    .child(tr(m::StartScreen_ThankYou)),
+                div()
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .gap(px(12.0))
+                    .children(logo.map(|logo| img(ImageSource::Render(logo)).flex_none().size(px(LOGO))))
+                    .child(
+                        text_block(20.0, lh)
+                            .min_w_0()
+                            .font_weight(FontWeight::BOLD)
+                            .text_align(TextAlign::Center)
+                            .text_color(hsla(p.text_secondary))
+                            .child(tr(m::StartScreen_ThankYou)),
+                    ),
             )
             .child(Self::section(remove_trailing_colon(tr(m::ApplicationSettingsWindow_ThemeLabel)), lh, &p))
             .child(self.theme_tiles(&p, window, cx))
@@ -1093,15 +1108,15 @@ impl Render for StartScreen {
             .relative()
             .flex_none()
             .mx(px(32.0))
-            .mt(px(20.0))
-            .mb(px(24.0))
+            .mt(px(16.0))
+            .mb(px(20.0))
             .flex()
             .items_center()
             .gap(px(16.0))
             .child(gpui::canvas(
                 move |bounds, window, cx| {
-                    // The footer's margins are outside its bounds: 20 above and 24 below.
-                    footer_height.set(f32::from(bounds.size.height) + 44.0);
+                    // The footer's margins are outside its bounds: 16 above and 20 below.
+                    footer_height.set(f32::from(bounds.size.height) + 36.0);
                     let height = content_height.get() + footer_height.get();
                     let fit = fit.clone();
                     if fit.borrow().needs(height, window) {
@@ -1112,7 +1127,7 @@ impl Render for StartScreen {
                 |_, _, _, _| {},
             ).absolute().inset_0())
             .child(text_block(12.0, lh).flex_1().min_w_0().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::StartScreen_SettingsNote)))
-            .child(primary_button("start-get-started", tr(m::StartScreen_GetStarted), 8.0, 40.0, 24.0, 8.0, &p).on_click(cx.listener(|this, _, window, cx| this.get_started(window, cx))));
+            .child(primary_button("start-get-started", tr(m::StartScreen_GetStarted), 8.0, 36.0, 24.0, 8.0, &p).on_click(cx.listener(|this, _, window, cx| this.get_started(window, cx))));
 
         div()
             .id("start-screen")
