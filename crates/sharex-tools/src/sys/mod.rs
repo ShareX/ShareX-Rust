@@ -12,3 +12,5 @@ pub use windows::*;
 mod unix;
 #[cfg(unix)]
 pub use unix::*;
+
+pub(crate) mod inspect_window;

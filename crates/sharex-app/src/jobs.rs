@@ -80,6 +80,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::StopUploads => crate::upload::stop_all(cx),
         HotkeyType::OpenImageHistory => crate::history::open_image_history(cx),
         HotkeyType::OpenMainWindow => crate::main_window::activate(cx),
+        HotkeyType::InspectWindow => crate::inspect_window::show(cx),
         HotkeyType::OpenScreenshotsFolder => {
             let folder = AppState::get(cx).screenshots_folder();
             let _ = std::fs::create_dir_all(&folder);
