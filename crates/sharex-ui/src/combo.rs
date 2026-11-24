@@ -9,6 +9,8 @@
 //! - Tab and Shift+Tab close the list and move the focus on.
 //! - Typing selects the first item that starts with what was typed in the last second, ignoring case, and leaves
 //!   the list open or closed as it was.
+//! - The mouse wheel over a focused, closed combo selects the next item (down) or the previous one, stopping at the
+//!   ends; over an open one it does nothing (`ComboBox.OnPointerWheelChanged`).
 //!
 //! A keyboard-focused combo is drawn with Fluent's focus highlight (the accent at 60% over the control's
 //! background), and the highlighted item with Fluent's focus rectangle once the keyboard has moved it. Neither shows
@@ -17,7 +19,7 @@
 use crate::hsla;
 use gpui::{
     div, prelude::FluentBuilder, px, App, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, ScrollHandle, SharedString, Styled, Window,
+    ParentElement, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, Styled, Window,
 };
 use sharex_theme::{approach, Palette, Rgba8};
 use std::rc::Rc;
@@ -46,14 +48,14 @@ const TEXT_SEARCH_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The modifier keys that change what a key does to a combo.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Mods {
-    alt: bool,
-    shift: bool,
+pub(crate) struct Mods {
+    pub(crate) alt: bool,
+    pub(crate) shift: bool,
 }
 
 /// What a key does to a combo box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Action {
+pub(crate) enum Action {
     /// Open the list.
     Open,
     /// Close the list and keep the selection.
@@ -72,7 +74,7 @@ enum Action {
 
 /// What `key` does to a combo with `count` items. `highlight` is the highlighted item while the list is open.
 /// `None` means the key is not the combo's.
-fn key_action(key: &str, mods: Mods, open: bool, selected: Option<usize>, highlight: Option<usize>, count: usize) -> Option<Action> {
+pub(crate) fn key_action(key: &str, mods: Mods, open: bool, selected: Option<usize>, highlight: Option<usize>, count: usize) -> Option<Action> {
     let toggle = if open { Action::Close } else { Action::Open };
     match key {
         // `ComboBox.OnKeyDown`: F4 without Alt, or Alt with Up or Down, toggles the list.
@@ -112,17 +114,35 @@ fn key_action(key: &str, mods: Mods, open: bool, selected: Option<usize>, highli
     }
 }
 
+/// What a wheel step over a combo does (`ComboBox.OnPointerWheelChanged`). `dy` is the step's vertical delta, negative
+/// for down, and `None` means the step is not the combo's and scrolls what is under it.
+/// - Closed and focused: down selects the next item and anything else the previous one, stopping at the ends, where
+///   the step is left to the parent.
+/// - Open: the step is swallowed, so the window does not scroll under the list.
+/// - Closed and not focused: nothing.
+fn wheel_action(dx: f32, dy: f32, open: bool, focused: bool, selected: Option<usize>, count: usize) -> Option<Action> {
+    if open {
+        return Some(Action::Ignore);
+    }
+    // Avalonia raises no event without a delta; GPUI also sends empty ones at the ends of touchpad gestures.
+    if !focused || (dx == 0.0 && dy == 0.0) {
+        return None;
+    }
+    let key = if dy < 0.0 { "down" } else { "up" };
+    key_action(key, Mods::default(), false, selected, None, count)
+}
+
 /// Type-to-select (`SelectingItemsControl.OnTextInput`): typed text adds to the search term until a second passes
 /// without typing, and the first item that starts with the term, ignoring case, is selected.
 #[derive(Clone, Debug, Default)]
-struct TextSearch {
+pub(crate) struct TextSearch {
     term: String,
     last: Option<Instant>,
 }
 
 impl TextSearch {
     /// Adds `text` typed at `now` and returns the item to select, if one matches.
-    fn push(&mut self, text: &str, now: Instant, items: &[SharedString]) -> Option<usize> {
+    pub(crate) fn push(&mut self, text: &str, now: Instant, items: &[SharedString]) -> Option<usize> {
         if self.last.is_some_and(|last| now.duration_since(last) >= TEXT_SEARCH_TIMEOUT) {
             self.term.clear();
         }
@@ -177,7 +197,7 @@ fn simple_upper(c: char) -> char {
 
 /// The text a key types, for the search: none with Control, Alt, the platform key or Fn held, and none for Space,
 /// which opens the list instead.
-fn typed_text(e: &KeyDownEvent) -> Option<&str> {
+pub(crate) fn typed_text(e: &KeyDownEvent) -> Option<&str> {
     let m = e.keystroke.modifiers;
     if m.control || m.alt || m.platform || m.function {
         return None;
@@ -319,7 +339,8 @@ pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, 
     let on_mouse = state.clone();
     let on_key = state.clone();
     let keys = Rc::new(keys);
-    let (next, previous) = (keys.clone(), keys.clone());
+    let (next, previous, wheel) = (keys.clone(), keys.clone(), keys.clone());
+    let wheel_focus = focus.clone();
     trigger
         .track_focus(&focus)
         .key_context(CONTEXT)
@@ -337,6 +358,20 @@ pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, 
         .capture_key_down(move |e: &KeyDownEvent, window, cx| handle_key(e, &on_key, &keys, window, cx))
         .on_action(move |_: &FocusNextControl, window, cx| tab(false, &next, window, cx))
         .on_action(move |_: &FocusPreviousControl, window, cx| tab(true, &previous, window, cx))
+        .on_scroll(move |e: &ScrollEvent, window, cx| {
+            let (dx, dy) = match e.delta {
+                ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
+                ScrollDelta::Lines(d) => (d.x, d.y),
+            };
+            match wheel_action(dx, dy, wheel.open, wheel_focus.is_focused(window), wheel.selected, wheel.items.len()) {
+                Some(Action::Select(i)) => {
+                    (wheel.select)(i, window, cx);
+                    cx.stop_propagation();
+                }
+                Some(_) => cx.stop_propagation(),
+                None => {}
+            }
+        })
         // Only the base style: setting `hover` a second time on the trigger hangs the window when it repaints
         // focused (seen on Windows), so under the pointer the call site's hover color shows instead.
         .when(highlight_fill, |d| {
@@ -512,6 +547,29 @@ mod tests {
     fn tab_moves_the_focus_open_or_closed() {
         assert_eq!(closed("tab", Some(3)), Some(Action::Tab { back: false }));
         assert_eq!(key_action("tab", SHIFT, true, Some(3), Some(1), 6), Some(Action::Tab { back: true }));
+    }
+
+    #[test]
+    fn the_wheel_selects_on_a_focused_closed_combo_without_wrapping() {
+        assert_eq!(wheel_action(0.0, -1.0, false, true, Some(3), 6), Some(Action::Select(4)));
+        assert_eq!(wheel_action(0.0, 1.0, false, true, Some(3), 6), Some(Action::Select(2)));
+        // Pixel steps from a touchpad count the same, one item each.
+        assert_eq!(wheel_action(0.0, -0.5, false, true, Some(3), 6), Some(Action::Select(4)));
+        // At either end the step is the parent's.
+        assert_eq!(wheel_action(0.0, -1.0, false, true, Some(5), 6), None);
+        assert_eq!(wheel_action(0.0, 1.0, false, true, Some(0), 6), None);
+        assert_eq!(wheel_action(0.0, -1.0, false, true, None, 6), Some(Action::Select(0)));
+        assert_eq!(wheel_action(0.0, 1.0, false, true, None, 6), None);
+        // `Delta.Y < 0` is the only test, so a sideways step selects the previous item.
+        assert_eq!(wheel_action(1.0, 0.0, false, true, Some(3), 6), Some(Action::Select(2)));
+        assert_eq!(wheel_action(0.0, 0.0, false, true, Some(3), 6), None);
+    }
+
+    #[test]
+    fn the_wheel_does_nothing_unfocused_and_is_swallowed_open() {
+        assert_eq!(wheel_action(0.0, -1.0, false, false, Some(3), 6), None);
+        assert_eq!(wheel_action(0.0, -1.0, true, true, Some(3), 6), Some(Action::Ignore));
+        assert_eq!(wheel_action(0.0, -1.0, true, false, Some(3), 6), Some(Action::Ignore));
     }
 
     #[test]
