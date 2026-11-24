@@ -374,6 +374,7 @@ pub struct StatsView {
     share: Option<ShareImage>,
     /// A picture is being drawn.
     sharing: bool,
+    focus: gpui::FocusHandle,
 }
 
 #[derive(Default)]
@@ -401,7 +402,7 @@ pub fn open_stats_window(db_path: PathBuf, share: Option<ShareImage>, cx: &mut A
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         cx.new(|cx| {
-            let mut view = StatsView { db_path, stats: None, error: None, loading: false, span: PAST_YEAR, span_open: false, filter: StatsFilter::All, hover: None, calendar_bounds: Rc::default(), hour_plot: Rc::default(), share, sharing: false };
+            let mut view = StatsView { db_path, stats: None, error: None, loading: false, span: PAST_YEAR, span_open: false, filter: StatsFilter::All, hover: None, calendar_bounds: Rc::default(), hour_plot: Rc::default(), share, sharing: false, focus: sharex_ui::focus::initial_focus(window, cx) };
             view.refresh(cx);
             view
         })
@@ -1126,6 +1127,8 @@ impl Render for StatsView {
         let tooltip = self.hover.as_ref().map(|(_, pos, text)| (*pos, sharex_ui::tooltip::Tooltip::view(SharedString::from(text.clone()), window, cx)));
         div()
             .id("stats-window")
+            .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .font_family(theme.font_family)
             .text_size(px(13.0))

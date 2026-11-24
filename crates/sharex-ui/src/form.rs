@@ -40,6 +40,7 @@ pub fn check_box(
         .child(boxed.when(!checked && enabled, |b| b.group_hover("check", move |s| s.bg(hover))))
         .child(label.into())
         .when(enabled, |d| d.cursor_pointer().on_click(move |_, w, cx| on_toggle(!checked, w, cx)))
+        .map(|d| crate::focus::tab_stop(d, enabled, p))
 }
 
 /// A `Button.compact` (settings): height 32, padding 10,4.
@@ -212,4 +213,5 @@ pub fn toggle_switch(
         .child(div().h(px(32.0)).flex().items_center().child(pill))
         .cursor_pointer()
         .on_click(move |_, w, cx| on_toggle(!on, w, cx))
+        .map(|d| crate::focus::tab_stop(d, true, p))
 }

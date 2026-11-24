@@ -96,7 +96,7 @@ impl DebugLogWindow {
             confirm_upload: false,
             subscription,
             _updates: updates,
-            focus: cx.focus_handle(),
+            focus: sharex_ui::focus::initial_focus(window, cx),
         }
     }
 
@@ -301,6 +301,7 @@ impl Render for DebugLogWindow {
         div()
             .id("debug-log-window")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .capture_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
@@ -376,7 +377,8 @@ impl Render for DebugLogWindow {
                                     .text_color(hsla(p.link))
                                     .underline()
                                     .child(SharedString::from(display_folder(&startup_path)))
-                                    .on_click(move |_, _, _| sharex_core::shell::open_path(&startup_path)),
+                                    .on_click(move |_, _, _| sharex_core::shell::open_path(&startup_path))
+                                    .map(|d| sharex_ui::focus::tab_stop(d, true, &p)),
                             ),
                     ),
             )

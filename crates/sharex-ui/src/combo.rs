@@ -25,23 +25,11 @@ use sharex_theme::{approach, Palette, Rgba8};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-gpui::actions!(sharex_combo, [FocusNextControl, FocusPreviousControl]);
-
-/// The key context of a focused combo box. Its Tab and Shift+Tab bindings are deeper than those of GPUI Kit's
-/// window `Root`, which would otherwise move the focus without closing the list.
+/// The key context of a focused combo box.
 pub(crate) const CONTEXT: &str = "ShareXCombo";
 
-struct Bound;
-impl gpui::Global for Bound {}
-
-/// Binds Tab and Shift+Tab for focused combo boxes, once.
-pub fn init(cx: &mut App) {
-    if cx.has_global::<Bound>() {
-        return;
-    }
-    cx.bind_keys([gpui::KeyBinding::new("tab", FocusNextControl, Some(CONTEXT)), gpui::KeyBinding::new("shift-tab", FocusPreviousControl, Some(CONTEXT))]);
-    cx.set_global(Bound);
-}
+/// Tab and Shift+Tab, which the window binds (`crate::focus`); a combo handles them on its own trigger.
+pub use crate::focus::{FocusNextControl, FocusPreviousControl};
 
 /// How long typed text keeps adding to the search (`SelectingItemsControl`'s one-second `DispatcherTimer`).
 const TEXT_SEARCH_TIMEOUT: Duration = Duration::from_secs(1);
@@ -362,6 +350,7 @@ pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, 
         // The capture phase runs before the element's own Enter and Space click, so a key that opens the list
         // cannot also toggle it through the call site's `on_click`.
         .capture_key_down(move |e: &KeyDownEvent, window, cx| handle_key(e, &on_key, &keys, window, cx))
+        // Tab is a window binding (`crate::focus`); the combo is deeper than the window, so it sees it first.
         .on_action(move |_: &FocusNextControl, window, cx| tab(false, &next, window, cx))
         .on_action(move |_: &FocusPreviousControl, window, cx| tab(true, &previous, window, cx))
         .on_scroll(move |e: &ScrollEvent, window, cx| {
@@ -452,11 +441,7 @@ fn tab(back: bool, keys: &ComboKeys, window: &mut Window, cx: &mut App) {
     if keys.open {
         (keys.set_open)(false, window, cx);
     }
-    if back {
-        window.focus_prev(cx);
-    } else {
-        window.focus_next(cx);
-    }
+    crate::focus::advance(back, window, cx);
     cx.stop_propagation();
 }
 
@@ -465,7 +450,7 @@ fn tab(back: bool, keys: &ComboKeys, window: &mut Window, cx: &mut App) {
 /// the dark theme (#FFFFFF, then #111111 over #2B2B2B, so black at 60%); the light theme's black and white at 60%
 /// are Fluent's light resources, not measured.
 pub fn focus_ring(p: &Palette) -> impl IntoElement {
-    let (primary, secondary) = if p.is_dark() { (Rgba8::rgb(0xFFFFFF), Rgba8::argb(0x99000000)) } else { (Rgba8::rgb(0x000000), Rgba8::argb(0x99FFFFFF)) };
+    let (primary, secondary) = crate::focus::focus_colors(p);
     div()
         .absolute()
         .inset_0()

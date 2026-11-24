@@ -395,7 +395,7 @@ impl ResponseWindow {
             response_info_text,
             response_text,
             format_error: None,
-            focus: cx.focus_handle(),
+            focus: sharex_ui::focus::initial_focus(window, cx),
         }
     }
 
@@ -693,6 +693,7 @@ impl Render for ResponseWindow {
         div()
             .id("response-window")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .font_family(theme.font_family)
             .text_size(px(13.0))

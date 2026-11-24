@@ -755,7 +755,8 @@ impl ImageResizerWindow {
                     .cursor_pointer()
                     .child(div().w(px(29.0)).h_full().rounded_l(px(2.0)).bg(hsla(self.background)))
                     .child(div().flex_1().flex().justify_center().child(icon(i::CHEVRON_DOWN, 12.0, p.text)))
-                    .on_click(cx.listener(|this, e, window, cx| this.toggle_picker(e, window, cx))),
+                    .on_click(cx.listener(|this, e, window, cx| this.toggle_picker(e, window, cx)))
+                    .map(|d| sharex_ui::focus::tab_stop(d, true, p)),
             );
             if let Some((picker, _)) = &self.picker {
                 color = color.child(
@@ -856,6 +857,7 @@ impl Render for ImageResizerWindow {
         div()
             .id("image-resizer")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
             .font_family(theme.font_family)

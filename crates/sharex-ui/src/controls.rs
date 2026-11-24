@@ -102,14 +102,15 @@ impl RenderOnce for IconButton {
             Some(radius) => {
                 // Transparent until hovered; built here because `button_frame` sets its own hover style.
                 let (hover, border) = (hsla(p.control_background_hover), hsla(p.border));
-                div()
+                let flat = div()
                     .id(self.id)
                     .flex_none()
                     .rounded(px(radius))
                     .border_1()
                     .border_color(gpui::transparent_black())
                     .when(self.disabled, |d| d.opacity(0.35))
-                    .when(!self.disabled, move |d| d.hover(move |s| s.bg(hover).border_color(border)))
+                    .when(!self.disabled, move |d| d.hover(move |s| s.bg(hover).border_color(border)));
+                crate::focus::tab_stop(flat, !self.disabled, &p)
             }
             None => button_frame(self.id, &p, self.active, self.disabled),
         };
@@ -148,7 +149,8 @@ pub fn button_frame(id: impl Into<ElementId>, p: &sharex_theme::Palette, active:
     button_frame_with(id, p, active, disabled, true)
 }
 
-/// [`button_frame`], with the hover state only when `hoverable`.
+/// [`button_frame`], with the hover state only when `hoverable`. An enabled button is a tab stop
+/// ([`crate::focus::tab_stop`]).
 pub fn button_frame_with(id: impl Into<ElementId>, p: &sharex_theme::Palette, active: bool, disabled: bool, hoverable: bool) -> gpui::Stateful<gpui::Div> {
     let hover = hsla(p.control_background_hover);
     let base = div()
@@ -158,8 +160,8 @@ pub fn button_frame_with(id: impl Into<ElementId>, p: &sharex_theme::Palette, ac
         .border_1()
         .border_color(hsla(p.border));
     let base = if active { base.bg(accent_gradient(p)) } else { base.bg(hsla(p.control_background)) };
-    base.when(disabled, |d| d.opacity(0.35))
-        .when(!active && !disabled && hoverable, move |d| d.hover(move |s| s.bg(hover)))
+    let base = base.when(disabled, |d| d.opacity(0.35)).when(!active && !disabled && hoverable, move |d| d.hover(move |s| s.bg(hover)));
+    crate::focus::tab_stop(base, !disabled, p)
 }
 
 /// A dropdown button: content on the left and a 10px chevron on the right (the picker dropdowns).
