@@ -2,7 +2,7 @@
 
 #[test]
 fn reference_config_round_trips() {
-    let text = include_str!("fixtures/UploadersConfig.json");
+    let text = include_str!("../fixtures/UploadersConfig.json");
     let original: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap();
     let config: sharex_uploaders::UploadersConfig = serde_json::from_value(original.clone()).unwrap();
     let written = serde_json::to_value(&config).unwrap();
@@ -21,10 +21,10 @@ use sharex_core::settings::{ApplicationConfig, HotkeysConfig};
 use sharex_uploaders::custom::CustomUploaderItem;
 use sharex_uploaders::oauth::legacy_file_guard;
 
-pub const APPLICATION_CONFIG: &str = include_str!("fixtures/ApplicationConfig.json");
-pub const HOTKEYS_CONFIG: &str = include_str!("fixtures/HotkeysConfig.json");
-pub const UPLOADERS_ACCOUNTS: &str = include_str!("fixtures/UploadersConfig.accounts.json");
-pub const SXCU: &str = include_str!("fixtures/Hosted.sxcu");
+pub const APPLICATION_CONFIG: &str = include_str!("../fixtures/ApplicationConfig.json");
+pub const HOTKEYS_CONFIG: &str = include_str!("../fixtures/HotkeysConfig.json");
+pub const UPLOADERS_ACCOUNTS: &str = include_str!("../fixtures/UploadersConfig.accounts.json");
+pub const SXCU: &str = include_str!("../fixtures/Hosted.sxcu");
 
 fn value(text: &str) -> Value {
     assert!(text.starts_with('\u{feff}'), "fixture lost its UTF-8 BOM");

@@ -5,7 +5,7 @@ use sharex_uploaders::custom::{CustomUploaderBody, CustomUploaderDestinationType
 use sharex_uploaders::instances::{self, FileTypeRef, PremadeFileType, migrate_from_legacy};
 use sharex_uploaders::oauth::secrets::{MemorySecretStore, SecretStore};
 use sharex_uploaders::routes::{
-    FileTypeRouteTable, RouteOutcome, RouteSource, resolve_upload_route_for_task, upload_with_routes_for_task,
+    FileTypeRouteTable, RouteOutcome, RouteSource, resolve_upload_route_for_task,
     upload_with_routes_for_task_with_secrets,
 };
 use sharex_uploaders::{DataKind, Destinations, Job, NoInteraction};
@@ -285,7 +285,7 @@ fn duplicate_instances_upload_independently_and_clone_or_delete_secrets() {
 #[test]
 fn legacy_migration_preserves_exact_routing_and_keeps_legacy_json_compatible() {
     // Load the real legacy UploadersConfig.json fixture and verify migration never breaks round-trip compatibility.
-    let legacy_raw = include_str!("fixtures/UploadersConfig.json");
+    let legacy_raw = include_str!("../fixtures/UploadersConfig.json");
     let mut uploaders: UploadersConfig = serde_json::from_str(legacy_raw.trim_start_matches('\u{feff}')).unwrap();
     uploaders.custom_uploaders_list.push(CustomUploaderItem {
         name: "My Custom Image".into(),
