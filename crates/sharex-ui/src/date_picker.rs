@@ -471,7 +471,10 @@ fn flyout(state: &Entity<DatePickerState>, picker: &Rc<DatePicker>, widths: [f32
         .border_1()
         .border_color(hsla(flyout_border(p)))
         .bg(hsla(p.background_menu))
-        .font_family(crate::Theme::get(cx).content_font_family)
+        // The items are drawn in the window's font (measured: Segoe UI SemiBold at 13px on Windows).
+        .font_family(crate::Theme::get(cx).font_family)
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_size(px(sharex_theme::fonts::DEFAULT_SIZE))
         .child(columns)
         .child(buttons)
         .on_key_down(move |e: &KeyDownEvent, window, cx| {
@@ -493,7 +496,9 @@ fn flyout(state: &Entity<DatePickerState>, picker: &Rc<DatePicker>, widths: [f32
             let (state, picker) = &on_prev;
             apply(state, picker, FlyoutAction::Focus(target_of(state, cx).next(true)), window, cx);
         });
-    gpui::deferred(gpui::anchored().offset(gpui::point(px(0.0), px(FLYOUT_TOP))).snap_to_window().child(body)).with_priority(2).into_any_element()
+    // Anchored at the picker's top-left corner, and kept in the window as the popup slides in Avalonia.
+    let flyout = gpui::deferred(gpui::anchored().offset(gpui::point(px(0.0), px(FLYOUT_TOP))).snap_to_window().child(body)).with_priority(2);
+    div().absolute().top_0().left_0().child(flyout).into_any_element()
 }
 
 fn target_of(state: &Entity<DatePickerState>, cx: &App) -> Target {
@@ -641,28 +646,38 @@ fn spin_button(state: &Entity<DatePickerState>, picker: &Rc<DatePicker>, c: usiz
         })
 }
 
+/// The accept (check mark) and dismiss (cross) glyphs, and the bottom-right corner of each path's bounds widened by
+/// half its 0.75px stroke, which is the size Avalonia gives a `Path` without stretching.
+const ACCEPT_PATH: (&str, f32, f32) = ("M0.5,8.5 5,13.5 15.5,3", 15.875, 13.875);
+const DISMISS_PATH: (&str, f32, f32) = ("M2,2 14,14 M2,14 14,2", 14.375, 14.375);
+
+/// Where a glyph of `size` sits in a button of `button` pixels: centred on whole pixels. Rounding the top up puts
+/// resvg's thin strokes on the rows Avalonia's Skia lights (measured: the cross's lines on rows 16 to 27 of the
+/// row and columns 68 to 79 of the dismiss button).
+fn glyph_origin(button: (f32, f32), size: (f32, f32)) -> (f32, f32) {
+    (((button.0 - size.0) / 2.0).round(), ((button.1 - size.1) / 2.0).ceil())
+}
+
 /// The accept (check mark) or dismiss (cross) button: half the row each, ShareX's button background, with the
 /// glyph's 0.75px stroke in the text color.
 fn flyout_button(state: &Entity<DatePickerState>, picker: &Rc<DatePicker>, target: Target, ring: bool, p: &Palette) -> impl IntoElement {
     let accept = target == Target::Accept;
     let hover = hsla(p.control_background_hover);
+    let (path, w, h) = if accept { ACCEPT_PATH } else { DISMISS_PATH };
     let glyph = format!(
-        "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'><path d='{}' fill='none' stroke='{}' stroke-width='0.75' stroke-linecap='round'/></svg>",
-        if accept { "M0.5,8.5 5,13.5 15.5,3" } else { "M2,2 14,14 M2,14 14,2" },
+        "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'><path d='{path}' fill='none' stroke='{}' stroke-width='0.75' stroke-linecap='round'/></svg>",
         svg_hex(p.text)
     );
+    let (left, top) = glyph_origin(((WIDTH - 2.0) / 2.0, BUTTONS_HEIGHT), (w, h));
     let on_click = (state.clone(), picker.clone());
     div()
         .id(if accept { "date-accept" } else { "date-dismiss" })
         .relative()
         .flex_1()
         .h_full()
-        .flex()
-        .items_center()
-        .justify_center()
         .bg(hsla(p.control_background))
         .hover(move |s| s.bg(hover))
-        .child(vector(glyph, 16.0, 16.0))
+        .child(div().absolute().left(px(left)).top(px(top)).child(vector(glyph, 16.0, 16.0)))
         .when(ring, |d| d.child(combo::focus_ring(p)))
         .on_click(move |_, window, cx| {
             let (state, picker) = &on_click;
@@ -718,6 +733,13 @@ mod tests {
         assert_eq!(days_in_month(1900, 2), 28);
         assert_eq!(days_in_month(2000, 2), 29);
         assert_eq!(Ymd::new(0, 13, 40), Ymd::new(1, 12, 31));
+    }
+
+    #[test]
+    fn the_glyphs_sit_where_they_are_measured() {
+        let button = ((WIDTH - 2.0) / 2.0, BUTTONS_HEIGHT);
+        assert_eq!(glyph_origin(button, (DISMISS_PATH.1, DISMISS_PATH.2)), (66.0, 14.0));
+        assert_eq!(glyph_origin(button, (ACCEPT_PATH.1, ACCEPT_PATH.2)), (66.0, 14.0));
     }
 
     #[test]
