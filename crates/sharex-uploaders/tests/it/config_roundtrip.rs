@@ -108,8 +108,8 @@ fn populated_uploaders_config_round_trips_with_inline_credentials() {
         let _guard = legacy_file_guard();
         serde_json::to_value(&config).unwrap()
     };
-    // `OAuth2Token.scope` is null when the token endpoint sent none.
-    let expected = with_null_strings_empty(original, &["/DropboxOAuth2Info/Token/scope", "/ImgurOAuth2Info/Token/scope"]);
+    // `OAuth2Token.scope` is null when the token endpoint sent none, and stays null on save.
+    let expected = with_null_strings_empty(original, &[]);
     assert_same("UploadersConfig.accounts.json", &expected, &written);
 }
 
