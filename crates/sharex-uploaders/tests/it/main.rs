@@ -4,6 +4,7 @@
 
 mod azure;
 mod b2;
+mod byte_roundtrip;
 mod cloud_uploaders;
 mod config_roundtrip;
 mod custom_upload;
