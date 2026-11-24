@@ -8,11 +8,11 @@ use sharex_uploaders::instances::{has_inline_secrets, migrate_from_legacy_with_s
 use sharex_uploaders::oauth::legacy_file_guard;
 use sharex_uploaders::oauth::secrets::MemorySecretStore;
 
-const APPLICATION: &str = include_str!("fixtures/ApplicationConfig.json");
-const HOTKEYS: &str = include_str!("fixtures/HotkeysConfig.json");
+const APPLICATION: &str = include_str!("../fixtures/ApplicationConfig.json");
+const HOTKEYS: &str = include_str!("../fixtures/HotkeysConfig.json");
 const UPLOADERS: &[(&str, &str)] = &[
-    ("UploadersConfig.json", include_str!("fixtures/UploadersConfig.json")),
-    ("UploadersConfig.accounts.json", include_str!("fixtures/UploadersConfig.accounts.json")),
+    ("UploadersConfig.json", include_str!("../fixtures/UploadersConfig.json")),
+    ("UploadersConfig.accounts.json", include_str!("../fixtures/UploadersConfig.accounts.json")),
 ];
 
 const FAKE_SECRETS: &[&str] = &[
