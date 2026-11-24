@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 /// Extra modern image extensions accepted by Image uploaders (matching XerahS `OverrideImageExtensions`).
-const EXTRA_IMAGE_EXTENSIONS: &[&str] = &["webp", "avif", "heic", "heif", "jxl", "svg"];
+const EXTRA_IMAGE_EXTENSIONS: &[&str] = &["tif", "tiff", "webp", "avif", "heic", "heif", "jxl", "svg"];
 
 /// Text extensions accepted by Text uploaders (matching XerahS `FileTypeScope.TextFileExtensions`).
 pub const TEXT_FILE_EXTENSIONS: &[&str] = &[
