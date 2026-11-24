@@ -12,11 +12,13 @@ workspace `Cargo.toml`.
 | `image` | Decoding/encoding PNG, JPEG, GIF, BMP, WebP, TIFF, ICO; pixel buffers. | The standard; GPUI and xcap use the same version, so buffers move between them without conversion. |
 | `xcap` | Monitor and window capture. | One API over Windows (DXGI/GDI), macOS (CoreGraphics) and Linux (X11, Wayland portal). |
 | `windows-sys` | Window detection on Windows (client areas, child controls, DWM frame bounds, cloaked windows); the Network monitor's pings (`IcmpSendEcho`). | xcap does not expose client areas or controls, which ShareX's window selection uses. `IcmpSendEcho` is what .NET's `Ping` calls and needs no administrator rights. |
+| `windows` (Windows) | The system accent color and the event that reports theme and accent changes (`UISettings`), for "Follow system accent color". | The WinRT API Avalonia reads, so the accent is the same one the C# app follows. `windows-sys` has no WinRT. GPUI already builds this version with `UI_ViewManagement`, so it adds no new code. |
 | `socket2` (macOS, Linux) | The Network monitor's pings: an ICMP datagram socket. | The standard library has no ICMP sockets. Already in the build through the HTTP stack, so it adds no new code; no privileges needed on macOS, nor on Linux where `net.ipv4.ping_group_range` allows it (else the `ping` command is used). |
 | `arboard` | Copying images to the clipboard. | Writes the native image formats (DIB on Windows) other applications read. |
 | `serde`, `serde_json` | Settings, compatible with ShareX's JSON files. | |
 | `uuid` | Annotation identities. | |
-| `roxmltree` (build) | Reading RESX catalogs at build time. | Small, read-only XML. |
+| `roxmltree` | Reading RESX catalogs at build time; XMP packets in the Metadata viewer. | Small, read-only XML. |
+| `flate2` | The Metadata viewer's zlib-compressed PNG chunks (`zTXt`, `iTXt`, `iCCP`). | Already in the build through `png`, `tiff` and `ureq`, so it adds no new code. |
 | `dirs`, `chrono` | Default folders and file names. | |
 | `chrono-tz` | The custom time zone of the file naming patterns (`%y`, `%mo`, ... in the zone `TaskSettingsUpload.CustomTimeZone` names). | Embeds the IANA database, so the same zone ids resolve on Windows, macOS and Linux without system tz files; Windows ids from C#-written settings map through the CLDR table vendored in `crates/sharex-core/src/windows_time_zones.txt`. |
 | `log`, `env_logger`, `anyhow` | Logging and error context. | |
