@@ -3,6 +3,7 @@
 
 pub mod color_picker;
 pub mod combo;
+pub mod date_picker;
 pub mod controls;
 pub mod dismiss;
 pub mod dialog;
@@ -64,6 +65,7 @@ impl Theme {
     pub fn init(cx: &mut App, kind: ThemeKind) {
         fonts::load(cx);
         combo::init(cx);
+        date_picker::init(cx);
         cx.set_global(Theme::new(kind));
     }
 }

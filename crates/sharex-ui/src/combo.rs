@@ -120,7 +120,7 @@ pub(crate) fn key_action(key: &str, mods: Mods, open: bool, selected: Option<usi
 ///   the step is left to the parent.
 /// - Open: the step is swallowed, so the window does not scroll under the list.
 /// - Closed and not focused: nothing.
-fn wheel_action(dx: f32, dy: f32, open: bool, focused: bool, selected: Option<usize>, count: usize) -> Option<Action> {
+fn wheel_action(dx: f32, dy: f32, shift: bool, open: bool, focused: bool, selected: Option<usize>, count: usize) -> Option<Action> {
     if open {
         return Some(Action::Ignore);
     }
@@ -128,6 +128,8 @@ fn wheel_action(dx: f32, dy: f32, open: bool, focused: bool, selected: Option<us
     if !focused || (dx == 0.0 && dy == 0.0) {
         return None;
     }
+    // GPUI turns Shift+wheel into a sideways step (on Windows), where Avalonia keeps the wheel's vertical delta.
+    let dy = if dy == 0.0 && shift { dx } else { dy };
     let key = if dy < 0.0 { "down" } else { "up" };
     key_action(key, Mods::default(), false, selected, None, count)
 }
@@ -363,7 +365,7 @@ pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, 
                 ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
                 ScrollDelta::Lines(d) => (d.x, d.y),
             };
-            match wheel_action(dx, dy, wheel.open, wheel_focus.is_focused(window), wheel.selected, wheel.items.len()) {
+            match wheel_action(dx, dy, e.modifiers.shift, wheel.open, wheel_focus.is_focused(window), wheel.selected, wheel.items.len()) {
                 Some(Action::Select(i)) => {
                     (wheel.select)(i, window, cx);
                     cx.stop_propagation();
@@ -551,25 +553,27 @@ mod tests {
 
     #[test]
     fn the_wheel_selects_on_a_focused_closed_combo_without_wrapping() {
-        assert_eq!(wheel_action(0.0, -1.0, false, true, Some(3), 6), Some(Action::Select(4)));
-        assert_eq!(wheel_action(0.0, 1.0, false, true, Some(3), 6), Some(Action::Select(2)));
+        assert_eq!(wheel_action(0.0, -1.0, false, false, true, Some(3), 6), Some(Action::Select(4)));
+        assert_eq!(wheel_action(0.0, 1.0, false, false, true, Some(3), 6), Some(Action::Select(2)));
         // Pixel steps from a touchpad count the same, one item each.
-        assert_eq!(wheel_action(0.0, -0.5, false, true, Some(3), 6), Some(Action::Select(4)));
+        assert_eq!(wheel_action(0.0, -0.5, false, false, true, Some(3), 6), Some(Action::Select(4)));
         // At either end the step is the parent's.
-        assert_eq!(wheel_action(0.0, -1.0, false, true, Some(5), 6), None);
-        assert_eq!(wheel_action(0.0, 1.0, false, true, Some(0), 6), None);
-        assert_eq!(wheel_action(0.0, -1.0, false, true, None, 6), Some(Action::Select(0)));
-        assert_eq!(wheel_action(0.0, 1.0, false, true, None, 6), None);
+        assert_eq!(wheel_action(0.0, -1.0, false, false, true, Some(5), 6), None);
+        assert_eq!(wheel_action(0.0, 1.0, false, false, true, Some(0), 6), None);
+        assert_eq!(wheel_action(0.0, -1.0, false, false, true, None, 6), Some(Action::Select(0)));
+        assert_eq!(wheel_action(0.0, 1.0, false, false, true, None, 6), None);
         // `Delta.Y < 0` is the only test, so a sideways step selects the previous item.
-        assert_eq!(wheel_action(1.0, 0.0, false, true, Some(3), 6), Some(Action::Select(2)));
-        assert_eq!(wheel_action(0.0, 0.0, false, true, Some(3), 6), None);
+        assert_eq!(wheel_action(1.0, 0.0, false, false, true, Some(3), 6), Some(Action::Select(2)));
+        assert_eq!(wheel_action(0.0, 0.0, false, false, true, Some(3), 6), None);
+        // Shift+wheel down arrives sideways and still selects the next item.
+        assert_eq!(wheel_action(-3.0, 0.0, true, false, true, Some(3), 6), Some(Action::Select(4)));
     }
 
     #[test]
     fn the_wheel_does_nothing_unfocused_and_is_swallowed_open() {
-        assert_eq!(wheel_action(0.0, -1.0, false, false, Some(3), 6), None);
-        assert_eq!(wheel_action(0.0, -1.0, true, true, Some(3), 6), Some(Action::Ignore));
-        assert_eq!(wheel_action(0.0, -1.0, true, false, Some(3), 6), Some(Action::Ignore));
+        assert_eq!(wheel_action(0.0, -1.0, false, false, false, Some(3), 6), None);
+        assert_eq!(wheel_action(0.0, -1.0, false, true, true, Some(3), 6), Some(Action::Ignore));
+        assert_eq!(wheel_action(0.0, -1.0, false, true, false, Some(3), 6), Some(Action::Ignore));
     }
 
     #[test]
