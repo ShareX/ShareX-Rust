@@ -362,6 +362,7 @@ impl Render for ImageSplitterWindow {
         div()
             .id("image-splitter")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .font_family(theme.font_family)
             .text_size(px(13.0))

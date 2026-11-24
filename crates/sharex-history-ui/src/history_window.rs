@@ -11,7 +11,7 @@ use gpui::component::scroll::Scrollbar;
 use gpui::{
     div, prelude::FluentBuilder, px, uniform_list, AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle,
     Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement, Pixels, Point, Render, RenderImage, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription,
+    ParentElement, Pixels, Point, Render, RenderImage, ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription,
     Task, UniformListScrollHandle, Window,
 };
 use sharex_core::settings::{HistorySettings, ImageHistorySettings};
@@ -20,6 +20,8 @@ use sharex_icons::app as i;
 use sharex_l10n::{history as s, tr};
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu, Toggle};
 use sharex_ui::combo::{self, ComboKeys};
+use sharex_ui::date_picker::{self, Field, Ymd};
+use sharex_ui::{auto_complete, edit_combo};
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -47,17 +49,10 @@ pub(crate) struct Advanced {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DatePart {
-    Year,
-    Month,
-    Day,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Popup {
     Type,
     Host,
-    Date { to: bool, part: DatePart },
+    Date { to: bool },
     Search,
 }
 
@@ -120,6 +115,15 @@ pub struct HistoryView {
     pub(crate) scroll: UniformListScrollHandle,
 
     pub(crate) search: Entity<InputState>,
+    /// The text typed into the search box, which the suggestions are for (`AutoCompleteBox.SearchText`); a
+    /// suggestion picked with the arrow keys shows in the box without changing it.
+    search_term: String,
+    /// The suggestion selected with the arrow keys.
+    search_selected: Option<usize>,
+    search_scroll: ScrollHandle,
+    /// The date pickers' part order and month names, from the region's format.
+    date_order: [Field; 3],
+    month_names: Rc<[SharedString; 12]>,
     pub(crate) advanced_visible: bool,
     pub(crate) adv: Advanced,
     pub(crate) popup: Option<Popup>,
@@ -278,7 +282,7 @@ impl HistoryView {
     ) -> Self {
         let settings = kind.common();
         let search_text = if settings.remember_search_text { settings.search_text.clone() } else { String::new() };
-        let search = cx.new(|cx| InputState::new(window, cx).default_value(search_text));
+        let search = cx.new(|cx| InputState::new(window, cx).default_value(search_text.clone()));
         let input = |window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx));
         let today = Local::now().date_naive();
         let adv = Advanced {
@@ -297,7 +301,13 @@ impl HistoryView {
                 if this.settings.remember_search_text {
                     this.settings.search_text = state.read(cx).value().to_string();
                 }
-                this.popup = (!state.read(cx).value().is_empty() && !this.search_suggestions(cx).is_empty()).then_some(Popup::Search);
+                this.search_term = state.read(cx).value().to_string();
+                this.search_selected = None;
+                if this.search_suggestions().is_empty() {
+                    this.popup = None;
+                } else {
+                    this.open_search();
+                }
                 this.schedule_filter(cx);
             }
         })];
@@ -338,6 +348,11 @@ impl HistoryView {
             list_width,
             scroll: UniformListScrollHandle::new(),
             search,
+            search_term: search_text,
+            search_selected: None,
+            search_scroll: ScrollHandle::new(),
+            date_order: date_picker::field_order(&sharex_core::locale::short_date_pattern()),
+            month_names: Rc::new(std::array::from_fn(|i| sharex_core::locale::month_name(i as u32 + 1, false).into())),
             advanced_visible: false,
             adv,
             popup: None,
@@ -666,13 +681,94 @@ impl HistoryView {
         cx.notify();
     }
 
-    pub(crate) fn search_suggestions(&self, cx: &App) -> Vec<String> {
-        let text = self.search.read(cx).value().to_string();
-        if text.is_empty() {
-            return Vec::new();
+    /// The search box's suggestions for the typed text (`FilterMode="ContainsOrdinal"`).
+    pub(crate) fn search_suggestions(&self) -> Vec<String> {
+        auto_complete::suggestions(&self.process_names, &self.search_term).into_iter().cloned().collect()
+    }
+
+    /// Puts `text` in the search box as a picked suggestion does: the list filters on it (`OnSearchTextChanged`),
+    /// but the suggestions stay those of the typed text.
+    fn set_search_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.read(cx).value() == text {
+            return;
         }
-        // `FilterMode="ContainsOrdinal"`.
-        self.process_names.iter().filter(|n| n.contains(&text) && **n != text).take(12).cloned().collect()
+        let search = self.search.clone();
+        self.set_input(&search, text, window, cx);
+        if self.settings.remember_search_text {
+            self.settings.search_text = text.to_string();
+        }
+        self.schedule_filter(cx);
+    }
+
+    /// The search box's keys for its suggestions (`AutoCompleteBox.OnKeyDown`).
+    fn search_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = e.keystroke.modifiers;
+        if m.control || m.platform {
+            return;
+        }
+        let key = e.keystroke.key.as_str();
+        if matches!(key, "up" | "down") && !m.shift && edit_combo::collapse_selection(&self.search, key == "up", cx) {
+            return cx.stop_propagation();
+        }
+        let open = self.popup == Some(Popup::Search);
+        let items = self.search_suggestions();
+        let mods = combo::Mods { alt: m.alt, shift: m.shift };
+        let Some(action) = auto_complete::key(e.keystroke.key.as_str(), mods, open, self.search_selected, items.len()) else {
+            return;
+        };
+        match action {
+            auto_complete::SuggestKey::Open => {
+                // The text in the box becomes the typed text (`TextUpdated`).
+                self.search_term = self.search.read(cx).value().to_string();
+                self.search_selected = None;
+                if !self.search_suggestions().is_empty() {
+                    self.open_search();
+                }
+            }
+            auto_complete::SuggestKey::Select(selected) => {
+                self.search_selected = selected;
+                let text = selected.and_then(|i| items.get(i).cloned()).unwrap_or_else(|| self.search_term.clone());
+                self.set_search_text(&text, window, cx);
+                if let Some(i) = selected {
+                    self.search_scroll.scroll_to_item(i);
+                }
+            }
+            auto_complete::SuggestKey::Cancel => {
+                let term = self.search_term.clone();
+                self.set_search_text(&term, window, cx);
+                self.complete_search(cx);
+            }
+            auto_complete::SuggestKey::Commit => self.complete_search(cx),
+            auto_complete::SuggestKey::Close => self.close_search(cx),
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn close_search(&mut self, cx: &mut Context<Self>) {
+        if self.popup == Some(Popup::Search) {
+            self.popup = None;
+        }
+        self.search_selected = None;
+        cx.notify();
+    }
+
+    /// Shows the suggestions, at the top of the list when they were closed.
+    fn open_search(&mut self) {
+        if self.popup != Some(Popup::Search) {
+            self.search_scroll = ScrollHandle::new();
+        }
+        self.popup = Some(Popup::Search);
+    }
+
+    /// Enter or Esc: the list closes with the caret after the text (`OnAdapterSelectionComplete` clears the
+    /// selection).
+    fn complete_search(&mut self, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| {
+            let end = s.value().len();
+            s.set_selected_range(end..end, cx);
+        });
+        self.close_search(cx);
     }
 
     pub(crate) fn set_input(&mut self, state: &Entity<InputState>, value: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1005,7 +1101,14 @@ impl HistoryView {
                 div()
                     .w(px(if images { 280.0 } else { 250.0 }))
                     .relative()
-                    .child(text_box(&p).h(px(40.0)).pl(px(11.0)).pr(px(30.0)).child(div().flex_1().relative().child(crate::widgets::input(&self.search)).children(watermark(&self.search, tr(s::HistoryWindows_Search_file_names_and_tags), 1.0, cx))))
+                    .child(
+                        text_box(&p)
+                            .h(px(40.0))
+                            .pl(px(11.0))
+                            .pr(px(30.0))
+                            .capture_key_down(cx.listener(Self::search_key))
+                            .child(div().flex_1().relative().child(crate::widgets::input(&self.search)).children(watermark(&self.search, tr(s::HistoryWindows_Search_file_names_and_tags), 1.0, cx))),
+                    )
                     .child(div().absolute().right(px(12.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 14.0, p.text_secondary)))
                     .when(self.popup == Some(Popup::Search), |d| d.child(self.search_popup(cx))),
             )
@@ -1029,21 +1132,19 @@ impl HistoryView {
 
     fn search_popup(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
-        let items: Vec<SharedString> = self.search_suggestions(cx).into_iter().map(SharedString::from).collect();
+        let items: Vec<SharedString> = self.search_suggestions().into_iter().map(SharedString::from).collect();
         let list = sharex_ui::form::combo_list(
             "search-suggestions",
             items.clone(),
-            usize::MAX,
+            self.search_selected.unwrap_or(usize::MAX),
             250.0,
-            Default::default(),
+            sharex_ui::combo::ListKeys { highlight: None, ring: false, scroll: self.search_scroll.clone() },
             &p,
             by_value(cx, move |this, i: usize, window, cx| {
                 if let Some(text) = items.get(i) {
-                    let search = this.search.clone();
-                    this.set_input(&search, text, window, cx);
+                    this.set_search_text(text, window, cx);
                 }
-                this.popup = None;
-                cx.notify();
+                this.close_search(cx);
             }),
         );
         gpui::deferred(gpui::anchored().child(div().pt(px(42.0)).child(list))).with_priority(2)
@@ -1218,9 +1319,65 @@ impl HistoryView {
                 cx.notify();
             }))
         };
-        let date_row = |to: bool, date: NaiveDate, cx: &mut Context<Self>| self.date_picker(to, date, cx);
-        // `TypeFilterComboBox` is a plain `ComboBox`; the host filter is an editable one, which the keyboard does not
-        // drive the same way, and the dates are `DatePicker`s.
+        let from_picker = self.date_picker(false, a.from, window, cx);
+        let to_picker = self.date_picker(true, a.to, window, cx);
+        // `TypeFilterComboBox` is a plain `ComboBox`, `HostFilterComboBox` an editable one, and the dates are
+        // `DatePicker`s.
+        let host_nav = edit_combo::state("host-combo", window, cx);
+        let host_keys = {
+            let hosts = self.hosts.clone();
+            let set_open = by_value(cx, |this: &mut Self, open: bool, _, cx| {
+                if open {
+                    this.popup = Some(Popup::Host);
+                } else if this.popup == Some(Popup::Host) {
+                    this.popup = None;
+                }
+                cx.notify();
+            });
+            // Selecting an item puts its text in the box and filters, and leaves the list as it is.
+            let select = by_value(cx, move |this: &mut Self, i: usize, window, cx| {
+                if let Some(v) = hosts.get(i) {
+                    let host = this.adv.host.clone();
+                    this.set_input(&host, v, window, cx);
+                    this.schedule_filter(cx);
+                    cx.notify();
+                }
+            });
+            edit_combo::EditComboKeys {
+                open: self.popup == Some(Popup::Host),
+                items: self.hosts.iter().cloned().map(SharedString::from).collect(),
+                input: a.host.clone(),
+                set_open: Rc::new(set_open),
+                select: Rc::new(select),
+            }
+        };
+        let host_frame = text_box(&p)
+            .id("host-box")
+            .w(px(96.0))
+            .pr_0()
+            .child(div().flex_1().relative().child(crate::widgets::input(&a.host)).children(watermark(&a.host, tr(s::HistoryWindows_All_hosts), 0.0, cx)))
+            .child(
+                div()
+                    .id("host-drop")
+                    .w(px(30.0))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(icon(i::CHEVRON_DOWN, 14.0, p.text))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        // A press on the combo focuses it, and it gives the focus to its text box (`OnGotFocus`).
+                        this.adv.host.update(cx, |s, cx| s.focus(window, cx));
+                        this.popup = if this.popup == Some(Popup::Host) { None } else { Some(Popup::Host) };
+                        cx.notify();
+                    })),
+            );
+        let (host_frame, host_keys) = edit_combo::keyboard(host_frame, &host_nav, host_keys, window, cx);
+        let host_list = (self.popup == Some(Popup::Host)).then(|| {
+            let keys = host_nav.read(cx).list();
+            self.list_popup(Popup::Host, keys, Some((host_nav.clone(), host_keys.clone())), cx)
+        });
         let type_nav = combo::state("type-combo", window, cx);
         let type_keys = {
             let types = self.types.clone();
@@ -1283,7 +1440,7 @@ impl HistoryView {
                                 window,
                                 cx,
                             ))
-                            .when(self.popup == Some(Popup::Type), |d| d.child(self.list_popup(Popup::Type, type_nav.read(cx).list(), cx))),
+                            .when(self.popup == Some(Popup::Type), |d| d.child(self.list_popup(Popup::Type, type_nav.read(cx).list(), None, cx))),
                     ),
             )
             .child(
@@ -1292,36 +1449,11 @@ impl HistoryView {
                     .items_center()
                     .gap(px(8.0))
                     .child(check("filter-host", tr(s::HistoryWindows_Host), a.filter_host, cx, |t, v| t.adv.filter_host = v))
-                    .child(
-                        div()
-                            .relative()
-                            .child(
-                                text_box(&p)
-                                    .w(px(96.0))
-                                    .pr_0()
-                                    .child(div().flex_1().relative().child(crate::widgets::input(&a.host)).children(watermark(&a.host, tr(s::HistoryWindows_All_hosts), 0.0, cx)))
-                                    .child(
-                                        div()
-                                            .id("host-drop")
-                                            .w(px(30.0))
-                                            .h_full()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .cursor_pointer()
-                                            .child(icon(i::CHEVRON_DOWN, 14.0, p.text))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.popup = if this.popup == Some(Popup::Host) { None } else { Some(Popup::Host) };
-                                                cx.notify();
-                                            })),
-                                    ),
-                            )
-                            .when(self.popup == Some(Popup::Host), |d| d.child(self.list_popup(Popup::Host, Default::default(), cx))),
-                    ),
+                    .child(div().relative().child(host_frame).children(host_list)),
             )
             .child(check("filter-date", tr(s::HistoryWindows_Date_range), a.filter_date, cx, |t, v| t.adv.filter_date = v))
-            .child(date_row(false, a.from, cx))
-            .child(date_row(true, a.to, cx))
+            .child(from_picker)
+            .child(to_picker)
     }
 
     /// Takes `v` from the Type or Host list and closes it.
@@ -1338,7 +1470,13 @@ impl HistoryView {
         cx.notify();
     }
 
-    fn list_popup(&self, popup: Popup, keys: sharex_ui::combo::ListKeys, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn list_popup(
+        &self,
+        popup: Popup,
+        keys: sharex_ui::combo::ListKeys,
+        editable: Option<(Entity<edit_combo::EditComboState>, Rc<edit_combo::EditComboKeys>)>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         let items: Vec<String> = match popup {
             Popup::Type => self.types.clone(),
@@ -1346,7 +1484,7 @@ impl HistoryView {
         };
         let selected = match popup {
             Popup::Type => self.adv.kind.as_ref().and_then(|k| items.iter().position(|i| i == k)).unwrap_or(usize::MAX),
-            _ => usize::MAX,
+            _ => editable.as_ref().and_then(|(_, keys)| edit_combo::matching_item(&keys.items, &self.adv.host.read(cx).value())).unwrap_or(usize::MAX),
         };
         let labels: Vec<SharedString> = items.iter().cloned().map(SharedString::from).collect();
         let list = sharex_ui::form::combo_list(
@@ -1365,103 +1503,42 @@ impl HistoryView {
                 }
             }),
         );
+        let list = match editable {
+            Some((state, keys)) => edit_combo::list(&state, keys, list, cx).into_any_element(),
+            None => list,
+        };
         gpui::deferred(gpui::anchored().child(div().pt(px(42.0)).child(list))).with_priority(2)
     }
 
-    /// A `DatePicker`: year, month and day parts, each opening a list of values.
-    fn date_picker(&self, to: bool, date: NaiveDate, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// A `DatePicker` (`FromDatePicker` or `ToDatePicker`).
+    fn date_picker(&self, to: bool, date: NaiveDate, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Theme::get(cx).palette.clone();
-        let month_name = |m: u32| NaiveDate::from_ymd_opt(2000, m, 1).map(|d| d.format("%B").to_string()).unwrap_or_default();
-        let part = |part: DatePart, text: String, width: f32, cx: &mut Context<Self>| {
-            let open = self.popup == Some(Popup::Date { to, part });
-            let hover = hsla(p.control_background_hover);
-            div()
-                .relative()
-                .child(
-                    div()
-                        .id(SharedString::from(format!("date-{to}-{}", part as u8)))
-                        .w(px(width))
-                        .h(px(38.0))
-                        .flex()
-                        .items_center()
-                        .when(part == DatePart::Month, |d| d.pl(px(9.0)))
-                        .when(part != DatePart::Month, |d| d.justify_center())
-                        .hover(move |s| s.bg(hover))
-                        .cursor_pointer()
-                        .child(text)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let p = Popup::Date { to, part };
-                            this.popup = if this.popup == Some(p) { None } else { Some(p) };
-                            cx.notify();
-                        })),
-                )
-                .when(open, |d| d.child(self.date_popup(to, part, date, cx)))
-        };
-        div()
-            .flex()
-            .w(px(296.0))
-            .h(px(40.0))
-            .rounded(px(4.0))
-            .border_1()
-            .border_color(hsla(p.text_secondary))
-            .bg(hsla(p.control_background))
-            .font_weight(FontWeight::NORMAL)
-            .text_color(hsla(p.text))
-            .child(part(DatePart::Year, date.year().to_string(), 78.0, cx))
-            .child(div().w(px(1.0)).h_full().bg(hsla(p.border)))
-            .child(part(DatePart::Month, month_name(date.month()), 138.0, cx))
-            .child(div().w(px(1.0)).h_full().bg(hsla(p.border)))
-            .child(part(DatePart::Day, date.day().to_string(), 76.0, cx))
-    }
-
-    fn date_popup(&self, to: bool, part: DatePart, date: NaiveDate, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let p = Theme::get(cx).palette.clone();
-        let (values, labels): (Vec<u32>, Vec<SharedString>) = match part {
-            DatePart::Year => {
-                let now = Local::now().year();
-                (2007..=now + 1).rev().map(|y| (y as u32, SharedString::from(y.to_string()))).unzip()
-            }
-            DatePart::Month => {
-                (1..=12).map(|m| (m, SharedString::from(NaiveDate::from_ymd_opt(2000, m, 1).map(|d| d.format("%B").to_string()).unwrap_or_default()))).unzip()
-            }
-            DatePart::Day => {
-                let days = days_in_month(date.year(), date.month());
-                (1..=days).map(|d| (d, SharedString::from(d.to_string()))).unzip()
-            }
-        };
-        let current = match part {
-            DatePart::Year => date.year() as u32,
-            DatePart::Month => date.month(),
-            DatePart::Day => date.day(),
-        };
-        let selected = values.iter().position(|v| *v == current).unwrap_or(usize::MAX);
-        let list = sharex_ui::form::combo_list(
-            "date-list",
-            labels,
-            selected,
-            80.0,
-            Default::default(),
-            &p,
-            by_value(cx, move |this, i: usize, _, cx| {
-                if let Some(&v) = values.get(i) {
-                    let d = if to { &mut this.adv.to } else { &mut this.adv.from };
-                    let (mut y, mut m, mut day) = (d.year(), d.month(), d.day());
-                    match part {
-                        DatePart::Year => y = v as i32,
-                        DatePart::Month => m = v,
-                        DatePart::Day => day = v,
-                    }
-                    day = day.min(days_in_month(y, m));
-                    if let Some(nd) = NaiveDate::from_ymd_opt(y, m, day) {
-                        *d = nd;
-                    }
-                }
+        let set_open = by_value(cx, move |this: &mut Self, open: bool, _, cx| {
+            let popup = Popup::Date { to };
+            if open {
+                this.popup = Some(popup);
+            } else if this.popup == Some(popup) {
                 this.popup = None;
+            }
+            cx.notify();
+        });
+        let on_accept = by_value(cx, move |this: &mut Self, date: Ymd, _, cx| {
+            let field = if to { &mut this.adv.to } else { &mut this.adv.from };
+            if let Some(d) = NaiveDate::from_ymd_opt(date.year, date.month, date.day).filter(|d| d != field) {
+                *field = d;
                 this.schedule_filter(cx);
                 cx.notify();
-            }),
-        );
-        gpui::deferred(gpui::anchored().child(div().pt(px(40.0)).child(list))).with_priority(2)
+            }
+        });
+        let picker = date_picker::DatePicker {
+            date: Ymd::new(date.year(), date.month(), date.day()),
+            open: self.popup == Some(Popup::Date { to }),
+            order: self.date_order,
+            month_names: self.month_names.clone(),
+            set_open: Rc::new(set_open),
+            on_accept: Rc::new(on_accept),
+        };
+        date_picker::date_picker(if to { "to-date" } else { "from-date" }, picker, &p, window, cx)
     }
 
     fn preview_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1512,15 +1589,15 @@ impl HistoryView {
     }
 }
 
-fn days_in_month(year: i32, month: u32) -> u32 {
-    let next = if month == 12 { NaiveDate::from_ymd_opt(year + 1, 1, 1) } else { NaiveDate::from_ymd_opt(year, month + 1, 1) };
-    next.and_then(|n| n.pred_opt()).map(|d| d.day()).unwrap_or(31)
-}
-
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         for img in self.stale_images.drain(..) {
             let _ = window.drop_image(img);
+        }
+        // The suggestions close when the search box loses the keyboard (`AutoCompleteBox.OnLostFocus`).
+        if self.popup == Some(Popup::Search) && !self.search.read(cx).focus_handle(cx).is_focused(window) {
+            self.popup = None;
+            self.search_selected = None;
         }
         let title = self.window_title();
         if title != self.title {
@@ -1541,6 +1618,7 @@ impl Render for HistoryView {
         div()
             .id("history-window")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .key_context("HistoryWindow")
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -1553,13 +1631,15 @@ impl Render for HistoryView {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
-            .child(body)
+            // Before the body: deferred layers of the same priority stack in the order they are laid out, so the
+            // open list or date flyout in the body stays above the layer that closes it.
             .when(self.popup.is_some() && self.popup != Some(Popup::Search), |d| {
                 let e = cx.entity().downgrade();
                 d.child(dismiss_layer(move |_, cx| {
                     let _ = e.update(cx, |v, cx| v.close_overlays(cx));
                 }))
             })
+            .child(body)
             .when_some(menu, |d, (pos, menu)| {
                 d.child(dismiss_layer({
                     let e = cx.entity().downgrade();

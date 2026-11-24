@@ -860,6 +860,7 @@ impl Pages {
             let p = Theme::get(cx).palette.clone();
             let input_state = ensure_extensions_input(&editor_ext, window, cx);
             let label_fg = if enabled { p.text } else { disabled_foreground(&p) };
+            sharex_ui::focus::skip_input(&input_state, !enabled, cx);
             let control = text_box_frame(enabled, &p)
                 .min_w(px(300.0))
                 .flex_1()
@@ -1329,6 +1330,7 @@ impl Pages {
                 window,
                 cx,
             );
+            sharex_ui::focus::skip_input(&input_state, !is_enabled, cx);
             let control = text_box_frame(is_enabled, &p)
                 .min_w(px(300.0))
                 .flex_1()
@@ -1559,6 +1561,7 @@ fn number_control(
         }
     };
     let icon_fg = if enabled { p.text } else { disabled_foreground(&p) };
+    sharex_ui::focus::skip_input(&state, !enabled, cx);
     text_box_frame(enabled, &p)
         .w(px(130.0))
         .h(px(40.0))

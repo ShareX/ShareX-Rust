@@ -173,7 +173,7 @@ impl SettingsView {
             open_combo: None,
             open_menu: None,
             inputs: HashMap::new(),
-            focus: cx.focus_handle(),
+            focus: crate::focus::initial_focus(window, cx),
             _search_subscription: sub,
             on_change: Rc::new(on_change),
             section_title_top: 4.0,
@@ -509,6 +509,7 @@ impl Render for SettingsView {
         div()
             .id("settings")
             .track_focus(&self.focus)
+            .map(crate::focus::tab_navigation)
             .size_full()
             .relative()
             .flex()

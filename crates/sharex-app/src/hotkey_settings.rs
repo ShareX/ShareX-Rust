@@ -16,11 +16,20 @@ use sharex_theme::Rgba8;
 use sharex_ui::controls::button_frame;
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu, Toggle};
 use sharex_ui::{hsla, icon, Theme};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How long after a capture ends the key that ended it can still arrive (see `HotkeySettingsWindow::capture_ended`).
+const CAPTURE_KEY_GRACE: Duration = Duration::from_millis(500);
 
 pub struct HotkeySettingsWindow {
     selected: Option<usize>,
     capturing: Option<usize>,
+    /// When the last capture ended and the key code that ended it, so that key doesn't also click the focused
+    /// capture button.
+    capture_ended: Option<(Instant, i32)>,
+    /// The key code of the last key the window itself saw during the capture: a capture the Windows key reader ends
+    /// with a key the window already had leaves nothing to catch.
+    seen_while_capturing: Option<i32>,
     task_menu: Option<(usize, Entity<FlyoutMenu>)>,
     confirm_reset: bool,
     focus: FocusHandle,
@@ -54,7 +63,7 @@ pub fn open(cx: &mut App) {
             crate::main_window::refresh(cx);
             true
         });
-        let view = cx.new(|cx| HotkeySettingsWindow { selected: None, capturing: None, task_menu: None, confirm_reset: false, focus: cx.focus_handle() });
+        let view = cx.new(|cx| HotkeySettingsWindow { selected: None, capturing: None, capture_ended: None, seen_while_capturing: None, task_menu: None, confirm_reset: false, focus: cx.focus_handle() });
         let focus = view.read(cx).focus.clone();
         window.focus(&focus, cx);
         view
@@ -131,10 +140,11 @@ impl HotkeySettingsWindow {
     fn toggle_capture(&mut self, index: usize, cx: &mut Context<Self>) {
         self.selected = Some(index);
         if self.capturing == Some(index) {
-            self.stop_capture(cx);
+            self.stop_capture(None, cx);
             return;
         }
         self.capturing = Some(index);
+        self.seen_while_capturing = None;
         if let Some(h) = AppState::get_mut(cx).hotkeys.hotkeys.get_mut(index) {
             h.hotkey_info = HotkeyInfo::default();
         }
@@ -156,7 +166,7 @@ impl HotkeySettingsWindow {
                 let _ = this.update(cx, |v, cx| {
                     if let Some(key) = new_key {
                         if key == 27 && state == (false, false, false, false) {
-                            v.stop_capture(cx);
+                            v.stop_capture(Some(key), cx);
                             return;
                         }
                         v.apply_key(index, key, state, cx);
@@ -179,12 +189,21 @@ impl HotkeySettingsWindow {
             cx.notify();
         }
         if info.is_valid() {
-            self.stop_capture(cx);
+            // Only the Windows key reader can end a capture before the window has seen the key.
+            self.stop_capture(cfg!(windows).then_some(key), cx);
         }
     }
 
-    fn stop_capture(&mut self, cx: &mut Context<Self>) {
+    /// Whether a key press with key code `code` is the one that ended the last capture, still on its way. Any key
+    /// press uses up the check.
+    fn take_ending_key(&mut self, code: Option<i32>) -> bool {
+        self.capture_ended.take().is_some_and(|(t, key)| t.elapsed() < CAPTURE_KEY_GRACE && code == Some(key))
+    }
+
+    /// Ends the capture; `ended_by` is the key code that ended it, if a key did.
+    fn stop_capture(&mut self, ended_by: Option<i32>, cx: &mut Context<Self>) {
         if let Some(index) = self.capturing.take() {
+            self.capture_ended = ended_by.filter(|&key| self.seen_while_capturing != Some(key)).map(|key| (Instant::now(), key));
             if let Some(h) = AppState::get_mut(cx).hotkeys.hotkeys.get_mut(index) {
                 if h.hotkey_info.is_only_modifiers() {
                     h.hotkey_info = HotkeyInfo::default();
@@ -203,7 +222,7 @@ impl HotkeySettingsWindow {
         let Some(index) = self.capturing else { return };
         let k = &e.keystroke;
         if k.key == "escape" {
-            self.stop_capture(cx);
+            self.stop_capture(None, cx);
             return;
         }
         if let Some(code) = gpui_key_code(&k.key) {
@@ -462,6 +481,31 @@ impl Render for HotkeySettingsWindow {
         div()
             .id("hotkey-settings")
             .track_focus(&self.focus)
+            // While a hotkey is being captured, Tab is a key to capture.
+            .when(self.capturing.is_none(), sharex_ui::focus::tab_navigation)
+            // `OnHotkeyKeyDown` is a tunnel handler: while capturing, keys reach it before the focused capture
+            // button, which would click itself on Enter or Space. The Windows key reader polls, so the key that
+            // completes a hotkey can arrive just after the capture ended; that key is the capture's too.
+            .capture_key_down(cx.listener(|v, e: &KeyDownEvent, window, _| {
+                let code = gpui_key_code(&e.keystroke.key);
+                if v.capturing.is_some() {
+                    v.seen_while_capturing = code;
+                    window.prevent_default();
+                } else if v.take_ending_key(code) {
+                    window.prevent_default();
+                }
+            }))
+            // Tab is a binding, dispatched before the key listeners: a Tab that ended a capture is not navigation.
+            .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, _, cx| {
+                if v.take_ending_key(Some(9)) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusPreviousControl, _, cx| {
+                if v.take_ending_key(Some(9)) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
@@ -561,6 +605,7 @@ impl Render for HotkeySettingsWindow {
                                             .border_color(hsla(Rgba8::rgb(0xEF4444)))
                                             .text_color(hsla(Rgba8::WHITE))
                                             .hover(|s| s.bg(hsla(Rgba8::rgb(0xEF4444))))
+                                            .map(|d| sharex_ui::focus::tab_stop(d, true, &p))
                                             .child(tr(m::HotkeySettingsWindow_Reset))
                                             .on_click(move |_, _, cx| {
                                                 AppState::get_mut(cx).hotkeys.hotkeys = default_hotkeys();

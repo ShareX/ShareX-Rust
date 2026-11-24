@@ -119,7 +119,7 @@ impl HashCheckerWindow {
             progress: 0.0,
             stop: Arc::new(AtomicBool::new(false)),
             _run: None,
-            focus: cx.focus_handle(),
+            focus: sharex_ui::focus::initial_focus(window, cx),
             _subscriptions: subscriptions,
         }
     }
@@ -326,6 +326,7 @@ fn text_box(state: &Entity<InputState>, placeholder: &'static str, enabled: bool
     if !enabled {
         frame = frame.bg(hsla(p.control_background_disabled));
     }
+    sharex_ui::focus::skip_input(state, !enabled, cx);
     let input = div().flex_1().min_w_0().child(Input::new(state).appearance(false).px_0().disabled(!enabled).readonly(readonly));
     frame
         .child(if hash { input.font_family("Consolas").relative().top(px(-2.0)) } else { input })
@@ -413,7 +414,8 @@ impl Render for HashCheckerWindow {
                 .child(tr(t::HashCheckerWindow_Check))
                 .when(can_check, |d| d.on_click(cx.listener(|this, _, window, cx| this.check(window, cx))))
         } else {
-            sharex_ui::controls::button_frame("hash-stop", &p, false, false)
+            // The same element as Check, so a focused Check keeps the focus as it turns into Stop and back.
+            sharex_ui::controls::button_frame("hash-check", &p, false, false)
                 .min_h(px(40.0))
                 .px(px(10.0))
                 .flex()
@@ -470,6 +472,7 @@ impl Render for HashCheckerWindow {
         div()
             .id("hash-checker")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .font_family(theme.font_family)
             .text_size(px(13.0))

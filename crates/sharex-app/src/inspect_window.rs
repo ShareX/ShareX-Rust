@@ -475,7 +475,8 @@ impl InspectWindow {
                         .font_weight(FontWeight::NORMAL)
                         .child(sharex_ui::form::switch_pill(top_most, p))
                         .child(tr(t::InspectWindowWindow_Always_on_top))
-                        .on_click(cx.listener(move |this, _, window, cx| this.set_top_most(!top_most, window, cx))),
+                        .on_click(cx.listener(move |this, _, window, cx| this.set_top_most(!top_most, window, cx)))
+                        .map(|d| sharex_ui::focus::tab_stop(d, true, p)),
                 )
                 .child(
                     div()
@@ -610,6 +611,7 @@ impl Render for InspectWindow {
         div()
             .id("inspect-window")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .font_family(theme.font_family)

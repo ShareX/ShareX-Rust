@@ -11,6 +11,7 @@ pub mod image_resizer;
 pub mod image_splitter;
 pub mod image_thumbnailer;
 pub mod inspect_window;
+pub mod monitor_test;
 pub mod network_monitor;
 pub mod ruler;
 
