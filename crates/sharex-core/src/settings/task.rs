@@ -1,7 +1,7 @@
 //! `TaskSettings`: what a capture or upload job does. The default task settings live in the application
 //! settings; each hotkey has its own, falling back to the defaults section by section (`UseDefault*`).
 
-use crate::drawing::{DPoint, DRect, DSize};
+use crate::drawing::{DColor, DPoint, DRect, DSize};
 use crate::enums::*;
 use crate::name_parser::TimeZone;
 use crate::named_enum;
@@ -269,6 +269,12 @@ impl TaskSettings {
         self.tools_settings
             .get_or_insert_with(TaskSettingsTools::default)
             .image_editor_options = options.clone();
+    }
+
+    pub fn set_pin_to_screen_options(&mut self, options: &PinToScreenOptions) {
+        self.tools_settings
+            .get_or_insert_with(TaskSettingsTools::default)
+            .pin_to_screen_options = options.clone();
     }
 
     /// The text shown for a workflow (`TaskSettings.ToString`): the description or the job's name.
@@ -714,6 +720,52 @@ impl Default for ScreenColorPickerOptions {
     }
 }
 
+/// Options for Pin to screen (`ShareX.Tools.PinToScreenOptions`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct PinToScreenOptions {
+    pub initial_scale: i32,
+    pub scale_step: i32,
+    pub high_quality_scale: bool,
+    pub initial_opacity: i32,
+    pub opacity_step: i32,
+    pub placement: ContentAlignment,
+    pub placement_offset: i32,
+    pub top_most: bool,
+    pub keep_center_location: bool,
+    pub background_color: DColor,
+    pub shadow: bool,
+    pub border: bool,
+    pub border_size: i32,
+    pub border_color: DColor,
+    pub minimize_size: DSize,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for PinToScreenOptions {
+    fn default() -> Self {
+        Self {
+            initial_scale: 100,
+            scale_step: 10,
+            high_quality_scale: true,
+            initial_opacity: 100,
+            opacity_step: 10,
+            placement: ContentAlignment::BottomRight,
+            placement_offset: 10,
+            top_most: true,
+            keep_center_location: true,
+            background_color: DColor(sharex_annotate::Rgba8::WHITE),
+            shadow: true,
+            border: true,
+            border_size: 2,
+            border_color: DColor(sharex_annotate::Rgba8::rgb(0x6495ED)),
+            minimize_size: DSize { width: 100, height: 100 },
+            other: Other::new(),
+        }
+    }
+}
+
 /// Tools section of `TaskSettings` (`TaskSettingsTools`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
@@ -722,6 +774,8 @@ pub struct TaskSettingsTools {
     pub screen_color_picker_options: ScreenColorPickerOptions,
     #[serde(deserialize_with = "null_as_default")]
     pub image_editor_options: sharex_annotate::EditorOptions,
+    #[serde(deserialize_with = "null_as_default")]
+    pub pin_to_screen_options: PinToScreenOptions,
     #[serde(flatten)]
     pub other: Other,
 }
@@ -1067,12 +1121,12 @@ mod image_capture_tools_tests {
         let json = r#"{
             "ScreenColorPickerOptions": null,
             "ImageEditorOptions": null,
-            "PinToScreenOptions": { "InitialScale": 150 }
+            "IndexerSettings": { "MaxDepth": 3 }
         }"#;
         let parsed_tools: TaskSettingsTools = serde_json::from_str(json).unwrap();
         assert_eq!(parsed_tools.screen_color_picker_options, ScreenColorPickerOptions::default());
         assert_eq!(parsed_tools.image_editor_options, sharex_annotate::EditorOptions::default());
-        assert_eq!(parsed_tools.other["PinToScreenOptions"]["InitialScale"], 150);
+        assert_eq!(parsed_tools.other["IndexerSettings"]["MaxDepth"], 3);
 
         // UseDefaultToolsSettings resolution and cleanup on a hotkey task.
         let mut hotkey = TaskSettings::for_job(HotkeyType::RectangleRegion);
@@ -1094,5 +1148,28 @@ mod image_capture_tools_tests {
         hotkey.cleanup();
         assert!(hotkey.tools_settings.is_none());
         assert_eq!(hotkey.resolved(&defaults).tools().screen_color_picker_options.format, "$r, $g, $b");
+    }
+    #[test]
+    fn pin_to_screen_options_read_and_write_sharex_json() {
+        let defaults = PinToScreenOptions::default();
+        assert_eq!(defaults.placement, ContentAlignment::BottomRight);
+        assert_eq!(defaults.border_color.0, sharex_annotate::Rgba8::rgb(0x6495ED));
+        assert_eq!(defaults.minimize_size, DSize { width: 100, height: 100 });
+
+        // As ShareX writes them: named colors, "w, h" sizes and enum names.
+        let json = r#"{ "InitialScale": 150, "Placement": "TopCenter", "BackgroundColor": "White",
+            "BorderColor": "CornflowerBlue", "MinimizeSize": "120, 80", "Shadow": false }"#;
+        let o: PinToScreenOptions = serde_json::from_str(json).unwrap();
+        assert_eq!(o.initial_scale, 150);
+        assert_eq!(o.placement, ContentAlignment::TopCenter);
+        assert_eq!(o.background_color.0, sharex_annotate::Rgba8::WHITE);
+        assert_eq!(o.border_color.0, sharex_annotate::Rgba8::rgb(0x6495ED));
+        assert_eq!(o.minimize_size, DSize { width: 120, height: 80 });
+        assert!(!o.shadow);
+        assert_eq!(o.scale_step, 10);
+        let written = serde_json::to_value(&o).unwrap();
+        assert_eq!(written["BorderColor"], "100, 149, 237");
+        assert_eq!(written["MinimizeSize"], "120, 80");
+        assert_eq!(serde_json::from_value::<PinToScreenOptions>(written).unwrap(), o);
     }
 }

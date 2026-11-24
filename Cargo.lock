@@ -6982,11 +6982,13 @@ dependencies = [
  "sharex-imaging",
  "sharex-l10n",
  "sharex-region",
+ "sharex-render",
  "sharex-session",
  "sharex-theme",
  "sharex-tools",
  "sharex-ui",
  "sharex-uploaders",
+ "tiny-skia",
  "tray-icon",
  "windows-sys 0.61.2",
 ]
@@ -7062,6 +7064,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "cosmic-text 0.14.2",
  "gpui-kit",
  "image",
  "log",
@@ -7071,6 +7074,7 @@ dependencies = [
  "sharex-l10n",
  "sharex-theme",
  "sharex-ui",
+ "tiny-skia",
 ]
 
 [[package]]
@@ -7150,6 +7154,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2 0.10.9",
+ "socket2",
  "windows-sys 0.61.2",
 ]
 
@@ -7173,12 +7178,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "chrono",
  "fancy-regex",
  "fastrand",
  "indexmap",
  "log",
  "mime_guess",
  "roxmltree 0.20.0",
+ "rustls",
  "serde",
  "serde_json",
  "sha1",
@@ -7187,6 +7194,8 @@ dependencies = [
  "sharex-history",
  "sharex-l10n",
  "ureq",
+ "uuid",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]

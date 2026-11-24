@@ -18,6 +18,10 @@ fn services(cx: &App) -> HistoryServices {
     let proxy = crate::upload::job_proxy(&AppState::get(cx).config);
     HistoryServices {
         edit_image: Some(Rc::new(|path, cx| crate::jobs::annotate_image_from_file(path, cx))),
+        pin_to_screen: Some(Rc::new(|path, cx| {
+            let task = AppState::get(cx).default_task_settings();
+            crate::pin_to_screen::pin_file(path, &task, cx);
+        })),
         download_image: Some(Arc::new(move |url, cancel| download_preview_image(proxy.clone(), url, cancel))),
         ..Default::default()
     }
@@ -45,10 +49,15 @@ pub fn open_image_history(cx: &mut App) {
     }
 }
 
-/// `TaskHelpers.OpenStats`.
+/// `TaskHelpers.OpenStats`: the Share button runs the default task's after capture tasks on the picture of the page.
 pub fn open_stats(cx: &mut App) {
     let db = AppState::get(cx).paths.history_file();
-    sharex_history_ui::open_stats_window(db, cx);
+    let share: sharex_history_ui::ShareImage = Rc::new(|image, cx| {
+        let task = AppState::get(cx).default_task_settings();
+        let metadata = sharex_core::task_helpers::TaskMetadata { process_name: Some("ShareX".into()), ..Default::default() };
+        crate::tasks::run_capture_task(image, metadata, task, cx);
+    });
+    sharex_history_ui::open_stats_window(db, Some(share), cx);
 }
 
 #[cfg(test)]

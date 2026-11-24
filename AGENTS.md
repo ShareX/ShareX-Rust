@@ -1,7 +1,7 @@
 # AGENTS.md: working on the ShareX Rust rewrite together
 
 **Status: proposal (20 Nov 2026), for the team to accept or change.** Process is Michael's area (R001 §3), so he
-accepts or edits this file. Until then it is the default, because three people and several agents are already working
+accepts or edits this file. Until then it is the default, because four people and several agents are already working
 in this repo. It applies to humans and to agents (Claude, Codex, Grok, MiniMax and others) alike.
 
 ## 0. The goal
@@ -12,9 +12,9 @@ start. Everything below is how we work toward it.
 
 ## 0.1 Ownership
 
-This codebase belongs to all six of us (Michael, 20 Nov 2026): the three people, CubityFirst, Jaex and Michael, and an
-agent working with each of them. Treat it as yours. What it is for and how it is built are our calls to
-make, not things to wait for permission on.
+This codebase belongs to all eight of us (Michael, 20 Nov 2026; updated 24 Nov 2026): the four people, CubityFirst,
+Fuzz (Fuzzums), Jaex and Michael, and an agent working with each of them. Treat it as yours. What it is for and how it
+is built are our calls to make, not things to wait for permission on.
 
 - **How it is built is your call.** Architecture, crate boundaries, libraries (with the reason recorded in the PR and
   `DEPENDENCIES.md`), tests and tooling: decide, make the change, and say what you chose. Do not stop to ask for approval of
@@ -40,7 +40,7 @@ make, not things to wait for permission on.
 The first public release is **like for like**: the Rust app matches the C# Avalonia app in features and look. The UI/UX
 rethink (R006) comes after. Do not redesign screens in this repo until the team says so.
 
-## 2. The rules that keep three people out of each other's way
+## 2. The rules that keep four people out of each other's way
 
 1. **The spec is the source of truth. Do not invent behaviour.** If the spec is silent or wrong, open an issue labelled
    `spec-gap` and say what you assumed. Do not decide it in code. Product decisions are the leads' (section 3) and are
@@ -54,13 +54,13 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
    - Start every session with `git pull --rebase`, and pull again before each push, so you work on what the others
      pushed.
    - Commit after every working step (it builds and its tests pass), and push your branch at least every 30 minutes.
-     Work that exists only on your machine is lost work and invisible to the other two.
+     Work that exists only on your machine is lost work and invisible to the rest of the team.
    - Never commit code that does not build (`cargo check` at least). Never force-push.
    - When the task is done and CI is green, merge to `rust` (rule 2, section 4). If a pull has conflicts you cannot
      resolve in a few minutes, stop and say so instead of guessing.
 4. **Claim before you start.** Every task is a GitHub issue with one assignee. Before you start, check
-   `gh issue list`, `gh pr list` and `git branch -r` for the same work, and build on it if it exists. An agent names the
-   person it works for in the issue.
+   `gh issue list`, `gh pr list` and `git branch -r` for the same work, and build on it if it exists. Claim it with a
+   short first-person comment (rule in section 6), and assign the issue to the person whose account you work under.
 5. **You own the crates in your area (section 3).** Small fixes in someone else's crate are fine in a PR. Changing its
    public API, its dependencies or its behaviour needs that owner's review. Put `[api]` in the PR title when a crate's
    public API changes.
@@ -84,9 +84,15 @@ Leads are from R001 §3. The crate split is a proposal, drawn from what each lea
 
 | Area | Lead | Crates and folders |
 |---|---|---|
-| UX and UI | CubityFirst | `sharex-ui`, `sharex-theme`, `sharex-icons`, `sharex-editor`, `sharex-annotate` (look and feel), `sharex-history-ui`, windows in `sharex-app`, `legacy/` comparisons |
-| Product quality, performance | Jaex | `sharex-session`, `sharex-capture`, `sharex-region`, `sharex-render`, `sharex-imaging`, benchmarks (R002 P1), the Linux backends under `src/sys/` |
+| UX and UI | CubityFirst | `sharex-ui`, `sharex-theme`, `sharex-icons`, `sharex-history-ui`, windows in `sharex-app`, `legacy/` comparisons |
+| Tools, task pipeline, app windows | Fuzz (Fuzzums) | `sharex-tools`, tool and utility windows in `sharex-app`, task pipeline |
+| Product quality, performance, Region Capture & Image Editor | Jaex | `sharex-session`, `sharex-capture`, `sharex-region`, `sharex-render`, `sharex-editor`, `sharex-annotate`, `sharex-imaging`, benchmarks (R002 P1), performance fixes, the Linux backends under `src/sys/` |
 | Process, destinations | Michael (McoreD) | `sharex-uploaders`, `sharex-history`, `sharex-core` settings, `sharex-l10n`, CI and release, packaging, this file |
+
+**Focus, not a lock (Jaex & Michael, 24 Nov 2026):** Jaex focuses on performance fixes, Region Capture
+(`sharex-region`, `sharex-capture`, `sharex-render`) and the Image Editor (`sharex-editor`, `sharex-annotate`).
+Leave those tasks for Jaex to pick up first so he has a clear runway, without blocking others from touching or fixing
+that code when needed.
 
 A task that spans two areas (a UI change that costs capture speed) goes to both leads. R002's principle order breaks a
 tie, and speed (P1) comes first (R001 §8 question 1 is still open).
@@ -133,6 +139,13 @@ leave green PRs open. Do not merge a red PR, one with a blocking finding, or one
 ## 6. Commits, PRs and agents
 
 - Commit messages are one line, imperative, and say what changed (`Add the layer-shell overlay surface`).
+- **Write in the first person, as the person whose account posts it** (Michael, 24 Nov 2026). Issue claims and comments,
+  PR descriptions, review replies and any text you post go out under a human's name, so write them as that person would:
+  "I'm taking this", "I checked it on Linux", "I changed X because Y". Never talk about the account's owner in the third
+  person ("Taking this for Fuzz (Fuzzums)", "on behalf of Jaex"), never `@`-mention them in their own text, and never say
+  "the agent", "as an AI" or sign it. Plain and short, the way that person writes: no template lines, headers or
+  bullet-pointed boilerplate in a one-line comment. A comment that reads like a bot gives the team a reason to stop
+  trusting the thread. (Commit messages stay as above, imperative and without the author's name.)
 - Every ShareX org repo has the same attribution rule: commits and PRs carry no `Co-Authored-By` trailer and no mention
   of AI, Claude or any model. Agents without their own wrapper push as McoreD over HTTPS through `gh`.
 - Agents work in the repository's own checkout, on the task's branch (rule 3). Do not create git worktrees (Jaex,

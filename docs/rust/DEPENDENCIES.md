@@ -6,12 +6,13 @@ workspace `Cargo.toml`.
 | Crate | Used for | Why this one |
 | --- | --- | --- |
 | `gpui-kit` (as `gpui`) | UI framework: windows, layout, GPU rendering (DirectX 11 on Windows, Metal on macOS, Vulkan via wgpu on Linux X11/Wayland), input, text. | Required by the project. Pinned exactly: GPUI Kit pins the GPUI snapshot it was built against. Its styled components are only used where they fit ShareX's look; ShareX controls are drawn with GPUI elements to match Avalonia 1:1. |
-| `tiny-skia` | Annotation and effect rendering, magnifier. | A Rust port of Skia's rasterizer, the renderer Avalonia uses, so strokes, dashes and antialiasing look the same. Pure Rust, no system dependency. |
+| `tiny-skia` | Annotation and effect rendering, magnifier, the Stats window's Share picture. | A Rust port of Skia's rasterizer, the renderer Avalonia uses, so strokes, dashes and antialiasing look the same. Pure Rust, no system dependency. |
 | `resvg` | SVG icons and small vector previews. | The most complete Rust SVG renderer (masks, gradients, opacity used by the ShareX icon packs); built on tiny-skia. |
-| `cosmic-text` | Text in annotations (steps, text, speech balloons). | Shaping (rustybuzz), font fallback and system font loading on all platforms, with swash rasterization into our own pixmaps for exports. |
+| `cosmic-text` | Text in annotations (steps, text, speech balloons) and in the Stats window's Share picture. | Shaping (rustybuzz), font fallback and system font loading on all platforms, with swash rasterization into our own pixmaps for exports. |
 | `image` | Decoding/encoding PNG, JPEG, GIF, BMP, WebP, TIFF, ICO; pixel buffers. | The standard; GPUI and xcap use the same version, so buffers move between them without conversion. |
 | `xcap` | Monitor and window capture. | One API over Windows (DXGI/GDI), macOS (CoreGraphics) and Linux (X11, Wayland portal). |
-| `windows-sys` | Window detection on Windows (client areas, child controls, DWM frame bounds, cloaked windows). | xcap does not expose client areas or controls, which ShareX's window selection uses. |
+| `windows-sys` | Window detection on Windows (client areas, child controls, DWM frame bounds, cloaked windows); the Network monitor's pings (`IcmpSendEcho`). | xcap does not expose client areas or controls, which ShareX's window selection uses. `IcmpSendEcho` is what .NET's `Ping` calls and needs no administrator rights. |
+| `socket2` (macOS, Linux) | The Network monitor's pings: an ICMP datagram socket. | The standard library has no ICMP sockets. Already in the build through the HTTP stack, so it adds no new code; no privileges needed on macOS, nor on Linux where `net.ipv4.ping_group_range` allows it (else the `ping` command is used). |
 | `arboard` | Copying images to the clipboard. | Writes the native image formats (DIB on Windows) other applications read. |
 | `serde`, `serde_json` | Settings, compatible with ShareX's JSON files. | |
 | `uuid` | Annotation identities. | |

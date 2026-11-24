@@ -1,0 +1,846 @@
+//! Pin to screen (`ShareX.Tools/Tools/PinToScreen`): an image in a borderless window above the others, shown pixel
+//! for pixel at 100%. Drag to move, wheel to scale, Ctrl+wheel for opacity, double click to shrink to a preview,
+//! middle click to reset, right click to close; arrow keys move it, Ctrl+C copies it, and a toolbar shows on hover.
+
+use gpui::{
+    div, img, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, CursorStyle, FocusHandle,
+    FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
+    ParentElement, Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowDecorations, WindowHandle, WindowKind,
+};
+use image::RgbaImage;
+use sharex_core::settings::task::PinToScreenOptions;
+use sharex_core::settings::TaskSettings;
+use sharex_core::ContentAlignment;
+use sharex_icons::app as i;
+use sharex_l10n::{main as m, tools as t, tr};
+use sharex_theme::{Palette, Rgba8};
+use sharex_ui::{hsla, icon, Theme};
+use crate::state::AppState;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// `ShadowMargin`: room around the image for its shadow, in DIPs.
+const SHADOW_MARGIN: f32 = 10.0;
+const MIN_SCALE: i32 = 20;
+const MAX_SCALE: i32 = 500;
+const MIN_OPACITY: i32 = 10;
+const MAX_OPACITY: i32 = 100;
+
+/// `Math.Clamp(scale, 20, 500)`.
+pub fn clamp_scale(scale: i32) -> i32 {
+    scale.clamp(MIN_SCALE, MAX_SCALE)
+}
+
+/// `Math.Clamp(opacity, 10, 100)`.
+pub fn clamp_opacity(opacity: i32) -> i32 {
+    opacity.clamp(MIN_OPACITY, MAX_OPACITY)
+}
+
+/// `GetDisplayedImagePixelSize`: the image's size on screen in pixels, at `scale` percent, or the preview size when
+/// minimized (`MinimizeSize` is in DIPs).
+pub fn displayed_size(image: (u32, u32), scale: i32, minimized: Option<(i32, i32)>, scaling: f32) -> (i32, i32) {
+    match minimized {
+        Some((w, h)) => (((w as f32 * scaling).round() as i32).max(1), ((h as f32 * scaling).round() as i32).max(1)),
+        None => {
+            let s = scale as f64 / 100.0;
+            (((image.0 as f64 * s).round() as i32).max(1), ((image.1 as f64 * s).round() as i32).max(1))
+        }
+    }
+}
+
+/// `GetBorderPixels`.
+pub fn border_pixels(options: &PinToScreenOptions, scaling: f32) -> i32 {
+    if options.border { ((options.border_size.clamp(1, 30) as f32 * scaling).round() as i32).max(1) } else { 0 }
+}
+
+/// `GetShadowPixels`.
+pub fn shadow_pixels(options: &PinToScreenOptions, scaling: f32) -> i32 {
+    if options.shadow { (SHADOW_MARGIN * scaling).round() as i32 } else { 0 }
+}
+
+/// `Helpers.GetPosition`: where a `size` box goes inside `area` (x, y, width, height) for `placement`, `offset` from
+/// the edges it is aligned to.
+pub fn placement_position(placement: ContentAlignment, offset: i32, area: (i32, i32, i32, i32), size: (i32, i32)) -> (i32, i32) {
+    use ContentAlignment::*;
+    let (ax, ay, aw, ah) = area;
+    let mid_x = (aw as f32 / 2.0 - size.0 as f32 / 2.0).round() as i32;
+    let mid_y = (ah as f32 / 2.0 - size.1 as f32 / 2.0).round() as i32;
+    let right = aw - size.0;
+    let bottom = ah - size.1;
+    let (x, y) = match placement {
+        TopLeft => (offset, offset),
+        TopCenter => (mid_x, offset),
+        TopRight => (right - offset, offset),
+        MiddleLeft => (offset, mid_y),
+        MiddleCenter => (mid_x, mid_y),
+        MiddleRight => (right - offset, mid_y),
+        BottomLeft => (offset, bottom - offset),
+        BottomCenter => (mid_x, bottom - offset),
+        BottomRight => (right - offset, bottom - offset),
+    };
+    (ax + x, ay + y)
+}
+
+/// `UpdateToolbarVisibility`: the toolbar shows while the pointer is over a window of at least 155x55 DIPs.
+pub fn toolbar_visible(pointer_inside: bool, width: f32, height: f32) -> bool {
+    pointer_inside && width >= 155.0 && height >= 55.0
+}
+
+/// The pinned windows (`PinToScreenManager.Windows`).
+#[derive(Default)]
+struct PinnedWindows(Vec<WindowHandle<PinnedImage>>);
+impl Global for PinnedWindows {}
+
+/// Keeps options saved in the options window in the settings they came from (C# shares `PinToScreenOptions` with the
+/// task settings): the default task settings, or the hotkey's own tools settings.
+pub type OptionsSaver = Rc<dyn Fn(&PinToScreenOptions, &mut App)>;
+
+fn options_saver(task: &TaskSettings) -> OptionsSaver {
+    let task = task.clone();
+    Rc::new(move |o: &PinToScreenOptions, cx: &mut App| {
+        let state = AppState::get_mut(cx);
+        if !task.is_using_default_settings() && !task.use_default_tools_settings
+            && let Some(h) = state.hotkeys.hotkeys.iter_mut().find(|h| {
+                h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_tools_settings
+            })
+        {
+            h.task_settings.set_pin_to_screen_options(o);
+            return;
+        }
+        state.config.default_task_settings.set_pin_to_screen_options(o);
+    })
+}
+
+/// `PinToScreenManager.Pin` with the task's options: pins `image`; `location` puts the image's top left corner there
+/// (a region from the screen), otherwise it goes to `Placement` on the monitor under the pointer.
+pub fn pin(image: RgbaImage, location: Option<(i32, i32)>, task: &TaskSettings, cx: &mut App) {
+    let options = options_of(task);
+    let save_options = options_saver(task);
+    if image.width() == 0 || image.height() == 0 {
+        return;
+    }
+    let work_area = crate::platform::active_work_area();
+    let anchor = match (location, work_area) {
+        (Some(p), _) => p,
+        (None, Some((x, y, w, h))) => (x + w / 2, y + h / 2),
+        (None, None) => (0, 0),
+    };
+    // Like ShareX 21, 100% shows the image pixel for pixel, so sizes come from the scale of the monitor it goes on.
+    let scaling = sharex_capture::monitors()
+        .ok()
+        .and_then(|ms| ms.into_iter().find(|m| m.bounds.contains(anchor.0, anchor.1)))
+        .map_or(1.0, |m| m.scale_factor);
+    let view = PinnedImage::new(image, options, save_options, scaling);
+    let (w, h) = view.window_size(scaling);
+    let (x, y) = match (location, work_area) {
+        (Some((x, y)), _) => {
+            let inset = view.inset(scaling);
+            (x - inset, y - inset)
+        }
+        (None, Some(area)) => placement_position(view.options.placement, view.options.placement_offset, area, (w, h)),
+        (None, None) => (0, 0),
+    };
+    let bounds = Bounds::new(point(px(x as f32 / scaling), px(y as f32 / scaling)), size(px(w as f32 / scaling), px(h as f32 / scaling)));
+    let options = gpui::WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        window_decorations: Some(WindowDecorations::Client),
+        is_resizable: false,
+        is_minimizable: false,
+        kind: WindowKind::PopUp,
+        window_background: WindowBackgroundAppearance::Transparent,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let title = SharedString::from(tr(t::PinToScreenWindow_Pinned_image));
+    let top_most = view.options.top_most;
+    let opened = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title);
+        // A plain popup at exactly these desktop pixels, without Windows 11's frame.
+        crate::platform::make_menu_popup(window, true, Some((x, y, w, h)));
+        if !top_most {
+            crate::platform::set_topmost(window, false);
+        }
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        cx.new(|_| PinnedImage { focus: Some(focus), scaling: window.scale_factor(), ..view })
+    });
+    match opened {
+        Ok(handle) => {
+            // Drops the windows closed since (`Closed += Windows.Remove`).
+            let mut open = std::mem::take(&mut cx.default_global::<PinnedWindows>().0);
+            open.retain(|h| h.update(cx, |_, _, _| ()).is_ok());
+            open.push(handle);
+            cx.global_mut::<PinnedWindows>().0 = open;
+        }
+        Err(e) => log::error!("pinning the image failed: {e:#}"),
+    }
+}
+
+/// `PinToScreenManager.CloseAll`.
+pub fn close_all(cx: &mut App) {
+    let handles = std::mem::take(&mut cx.default_global::<PinnedWindows>().0);
+    for handle in handles {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    }
+}
+
+pub struct PinnedImage {
+    original: RgbaImage,
+    options: PinToScreenOptions,
+    save_options: OptionsSaver,
+    scale: i32,
+    opacity: i32,
+    minimized: bool,
+    /// The image at its displayed size, scaled once so it is drawn pixel for pixel.
+    shown: Option<Arc<RenderImage>>,
+    shown_size: (i32, i32),
+    /// The scale factor the window was last sized for.
+    scaling: f32,
+    hovered: bool,
+    /// Set when the window is created.
+    focus: Option<FocusHandle>,
+}
+
+impl PinnedImage {
+    fn new(original: RgbaImage, options: PinToScreenOptions, save_options: OptionsSaver, scaling: f32) -> Self {
+        let scale = clamp_scale(options.initial_scale);
+        let opacity = clamp_opacity(options.initial_opacity);
+        let mut view = Self {
+            original,
+            options,
+            save_options,
+            scale,
+            opacity,
+            minimized: false,
+            shown: None,
+            shown_size: (0, 0),
+            scaling,
+            hovered: false,
+            focus: None,
+        };
+        view.update_shown(scaling);
+        view
+    }
+
+    fn minimize_size(&self) -> Option<(i32, i32)> {
+        self.minimized.then_some((self.options.minimize_size.width, self.options.minimize_size.height))
+    }
+
+    fn inset(&self, scaling: f32) -> i32 {
+        border_pixels(&self.options, scaling) + shadow_pixels(&self.options, scaling)
+    }
+
+    /// The window's size in pixels: the image, its border and the room for the shadow.
+    fn window_size(&self, scaling: f32) -> (i32, i32) {
+        let (w, h) = displayed_size(self.original.dimensions(), self.scale, self.minimize_size(), scaling);
+        let inset = self.inset(scaling);
+        (w + inset * 2, h + inset * 2)
+    }
+
+    /// Scales the image to its displayed size: smooth with `HighQualityScale`, nearest pixel without.
+    fn update_shown(&mut self, scaling: f32) {
+        let (w, h) = displayed_size(self.original.dimensions(), self.scale, self.minimize_size(), scaling);
+        if (w, h) == self.shown_size {
+            return;
+        }
+        let scaled;
+        let source = if (w as u32, h as u32) == self.original.dimensions() {
+            &self.original
+        } else {
+            let filter = if self.options.high_quality_scale { image::imageops::FilterType::CatmullRom } else { image::imageops::FilterType::Nearest };
+            scaled = image::imageops::resize(&self.original, w as u32, h as u32, filter);
+            &scaled
+        };
+        self.shown = Some(sharex_editor::surface::render_image(source, 0, 0, w as u32, h as u32));
+        self.shown_size = (w, h);
+    }
+
+    /// `ResizeWindow`: sizes the window for the image, keeping its center with `KeepCenterLocation`.
+    fn resize(&mut self, keep_center: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let scaling = window.scale_factor();
+        self.scaling = scaling;
+        self.update_shown(scaling);
+        let (w, h) = self.window_size(scaling);
+        let (mut x, mut y) = (0, 0);
+        if let Some((ox, oy, ow, oh)) = crate::platform::window_rect(window) {
+            (x, y) = (ox, oy);
+            if keep_center {
+                x += (ow - w) / 2;
+                y += (oh - h) / 2;
+            }
+        }
+        crate::platform::set_window_rect(window, (x, y, w, h), cx);
+        cx.notify();
+    }
+
+    /// `ChangeScale`.
+    fn change_scale(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.minimized {
+            return;
+        }
+        let value = clamp_scale(self.scale + delta);
+        if value != self.scale {
+            self.scale = value;
+            self.resize(self.options.keep_center_location, window, cx);
+        }
+    }
+
+    /// `ChangeOpacity`.
+    fn change_opacity(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if self.minimized {
+            return;
+        }
+        self.opacity = clamp_opacity(self.opacity + delta);
+        cx.notify();
+    }
+
+    /// `ResetImage`.
+    fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scale = 100;
+        self.opacity = 100;
+        self.resize(self.options.keep_center_location, window, cx);
+    }
+
+    /// `ToggleMinimized`.
+    fn toggle_minimized(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.minimized = !self.minimized;
+        self.resize(self.options.keep_center_location, window, cx);
+    }
+
+    /// `OnOptionsClick`: hides the toolbar and opens the options; Save applies them here and keeps them in the task.
+    fn open_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hovered = false;
+        cx.notify();
+        let this = cx.entity().downgrade();
+        let handle = window.window_handle();
+        let options = self.options.clone();
+        let owner = crate::platform::owner(window);
+        cx.defer(move |cx| {
+            crate::pin_to_screen_options::show(
+                options,
+                owner,
+                move |options, cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let _ = this.update(cx, |view, cx| view.apply_options(options, window, cx));
+                    });
+                },
+                cx,
+            )
+        });
+    }
+
+    /// `ApplyOptions`: always on top, colors, shadow, scaling quality and the size, keeping the center with
+    /// `KeepCenterLocation`.
+    fn apply_options(&mut self, options: PinToScreenOptions, window: &mut Window, cx: &mut Context<Self>) {
+        self.options = options;
+        (self.save_options)(&self.options, cx);
+        crate::platform::set_topmost(window, self.options.top_most);
+        // Scaled again: the quality may have changed.
+        self.shown_size = (0, 0);
+        self.resize(self.options.keep_center_location, window, cx);
+        window.refresh();
+    }
+
+    fn copy(&self) {
+        if let Err(e) = sharex_core::clipboard::copy_image(&self.original) {
+            log::warn!("copying the pinned image failed: {e:#}");
+        }
+    }
+
+    fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.click_count > 1 {
+            self.toggle_minimized(window, cx);
+            cx.stop_propagation();
+        } else {
+            // Left unhandled, so the window's drag area moves it.
+            crate::platform::begin_move_drag(window);
+        }
+    }
+
+    fn on_mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match e.button {
+            MouseButton::Right => window.remove_window(),
+            MouseButton::Middle if !self.minimized => self.reset(window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn on_scroll(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.minimized {
+            return;
+        }
+        let dy = match e.delta {
+            ScrollDelta::Pixels(p) => f32::from(p.y),
+            ScrollDelta::Lines(l) => l.y,
+        };
+        let direction = if dy > 0.0 { 1 } else if dy < 0.0 { -1 } else { return };
+        let m = e.modifiers;
+        if m.control {
+            self.change_opacity(direction * self.options.opacity_step.max(1), cx);
+        } else if !m.shift && !m.alt && !m.platform {
+            self.change_scale(direction * self.options.scale_step.max(1), window, cx);
+        }
+        cx.stop_propagation();
+    }
+
+    fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        let distance = if k.modifiers.shift { 10 } else { 1 };
+        let step = match k.key.as_str() {
+            "left" => Some((-distance, 0)),
+            "right" => Some((distance, 0)),
+            "up" => Some((0, -distance)),
+            "down" => Some((0, distance)),
+            _ => None,
+        };
+        if let Some((dx, dy)) = step {
+            if let Some((x, y, w, h)) = crate::platform::window_rect(window) {
+                crate::platform::set_window_rect(window, (x + dx, y + dy, w, h), cx);
+            }
+            return cx.stop_propagation();
+        }
+        if k.modifiers.control && k.key == "c" {
+            self.copy();
+            return cx.stop_propagation();
+        }
+        // `Key.Add`/`OemPlus` and `Key.Subtract`/`OemMinus`: the + key shares a key with =.
+        let direction = match k.key.as_str() {
+            "+" | "=" => 1,
+            "-" => -1,
+            _ => return,
+        };
+        if self.minimized {
+            return;
+        }
+        if k.modifiers.control {
+            self.change_opacity(direction * self.options.opacity_step.max(1), cx);
+        } else {
+            self.change_scale(direction * self.options.scale_step.max(1), window, cx);
+        }
+        cx.stop_propagation();
+    }
+
+    /// The toolbar (`Border.tool-panel`, padding 4, buttons 2 apart): copy, the scale (resets), options and close.
+    fn toolbar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .id("pin-toolbar")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id("pin-toolbar-panel")
+                    .p(px(4.0))
+                    .bg(hsla(p.background_panel))
+                    .border_1()
+                    .border_color(hsla(p.border))
+                    .rounded(px(4.0))
+                    .cursor(CursorStyle::Arrow)
+                    .flex()
+                    .gap(px(2.0))
+                    // `OnToolbarPointerPressed`: clicks on the toolbar do not move the window.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(icon_button("pin-copy", i::COPY, tr(t::PinToScreenWindow_Copy_image), p).on_click(cx.listener(|this, _, _, _| this.copy())))
+                    .child(
+                        picker_button("pin-scale", p)
+                            .px(px(8.0))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(hsla(p.text))
+                            .child(SharedString::from(format!("{}%", self.scale)))
+                            .tooltip(|window, cx| sharex_ui::tooltip::Tooltip::view(tr(t::PinToScreenWindow_Reset_scale_and_opacity).into(), window, cx))
+                            .on_click(cx.listener(|this, _, window, cx| this.reset(window, cx))),
+                    )
+                    .child(icon_button("pin-options", i::SETTINGS, tr(t::PinToScreenWindow_Options), p).on_click(cx.listener(|this, _, window, cx| this.open_options(window, cx))))
+                    .child(icon_button("pin-close", i::CLOSE, tr(t::PinToScreenWindow_Close), p).on_click(|_, window, _| window.remove_window())),
+            )
+    }
+}
+
+/// `Button.picker-button`: transparent, radius 4, `Control.Background.Disabled` on hover; height 32.
+fn picker_button(id: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    let hover = hsla(p.control_background_disabled);
+    div().id(id).h(px(32.0)).rounded(px(4.0)).flex().items_center().justify_center().cursor_pointer().hover(move |s| s.bg(hover))
+}
+
+/// A 34x32 `picker-button` with a 13px icon (it takes the button's font size) and a tooltip.
+fn icon_button(id: &'static str, icon_key: &'static str, tip: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    picker_button(id, p).w(px(34.0)).child(icon(icon_key, 13.0, p.text)).tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.into(), window, cx))
+}
+
+impl Render for PinnedImage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // `OnScalingChanged`: keep the image pixel for pixel on a monitor with another scale. Windows also gives the
+        // window its own size for the new scale, sometimes after ours, so whenever the window is not the size the
+        // image needs, it is sized again right after this frame.
+        let scale = window.scale_factor();
+        let viewport = window.viewport_size();
+        let actual = ((f32::from(viewport.width) * scale).round() as i32, (f32::from(viewport.height) * scale).round() as i32);
+        let wanted = self.window_size(scale);
+        if (scale - self.scaling).abs() > f32::EPSILON || (actual.0 - wanted.0).abs() > 1 || (actual.1 - wanted.1).abs() > 1 {
+            self.scaling = scale;
+            cx.defer_in(window, |this, window, cx| this.resize(false, window, cx));
+        }
+        let p = Theme::get(cx).palette.clone();
+        let scaling = self.scaling;
+        let dip = |v: i32| px(v as f32 / scaling);
+        let border = border_pixels(&self.options, scaling);
+        let shadow = shadow_pixels(&self.options, scaling);
+        let (iw, ih) = self.shown_size;
+        let show_toolbar = toolbar_visible(self.hovered, f32::from(viewport.width), f32::from(viewport.height));
+        let opacity = if self.minimized { 1.0 } else { self.opacity as f32 / 100.0 };
+        div()
+            .id("pinned-image")
+            // The whole window drags it, like `BeginMoveDrag` on `Surface`.
+            .window_control_area(WindowControlArea::Drag)
+            .when_some(self.focus.as_ref(), |d, f| d.track_focus(f))
+            .size_full()
+            .relative()
+            .opacity(opacity)
+            .font_family(Theme::get(cx).font_family)
+            .text_size(px(13.0))
+            .cursor(CursorStyle::OpenHand)
+            .on_hover(cx.listener(|this, hovered, _, cx| {
+                if this.hovered != *hovered {
+                    this.hovered = *hovered;
+                    cx.notify();
+                }
+            }))
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_scroll(cx.listener(Self::on_scroll))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
+            .child(
+                // `ImageBorder`: the background behind a transparent image, the border and the shadow.
+                div()
+                    .absolute()
+                    .left(dip(shadow))
+                    .top(dip(shadow))
+                    .w(dip(iw + border * 2))
+                    .h(dip(ih + border * 2))
+                    .bg(hsla(self.options.background_color.0))
+                    .when(border > 0, |d| d.border(dip(border)).border_color(hsla(self.options.border_color.0)))
+                    .when(self.options.shadow, |d| {
+                        d.shadow(vec![gpui::BoxShadow {
+                            color: hsla(Rgba8 { r: 0, g: 0, b: 0, a: 110 }),
+                            offset: point(px(0.0), px(3.0)),
+                            blur_radius: px(14.0),
+                            spread_radius: px(0.0),
+                            inset: false,
+                        }])
+                    })
+                    .children(self.shown.clone().map(|shown| img(shown).w(dip(iw)).h(dip(ih)))),
+            )
+            .when(show_toolbar, |d| d.child(self.toolbar(&p, cx)))
+    }
+}
+
+/// The pin options of a task (`ToolsSettingsReference.PinToScreenOptions`).
+fn options_of(task: &TaskSettings) -> PinToScreenOptions {
+    task.tools().pin_to_screen_options
+}
+
+/// `TaskHelpers.PinToScreen(Image)`.
+pub fn pin_image(image: RgbaImage, task: &TaskSettings, cx: &mut App) {
+    pin(image, None, task, cx);
+}
+
+/// `TaskHelpers.PinToScreen(string filePath)`.
+pub fn pin_file(path: &Path, task: &TaskSettings, cx: &mut App) {
+    match sharex_imaging::load_image(path) {
+        Ok(image) => pin_image(image, task, cx),
+        Err(e) => log::error!("cannot pin {}: {e:#}", path.display()),
+    }
+}
+
+/// `TaskHelpers.PinToScreenFromScreen`: the selected region, pinned where it was.
+pub fn pin_from_screen(task: TaskSettings, cx: &mut App) {
+    let region_task = task.clone();
+    crate::jobs::select_region(
+        &region_task,
+        Box::new(move |selection, cx| {
+            if let Some((image, location)) = selection {
+                pin(image, Some(location), &task, cx);
+            }
+        }),
+        cx,
+    );
+}
+
+/// `ClipboardHelpers.TryGetImage`.
+fn clipboard_image() -> Option<RgbaImage> {
+    let img = arboard::Clipboard::new().ok()?.get_image().ok()?;
+    RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned())
+}
+
+/// `TaskHelpers.PinToScreenFromClipboard`.
+pub fn pin_from_clipboard(task: TaskSettings, cx: &mut App) {
+    match clipboard_image() {
+        Some(image) => pin_image(image, &task, cx),
+        None => crate::main_window::show_message(tr(m::ClipboardDoesNotContainAnImage), cx),
+    }
+}
+
+/// Asks for an image file (`SkiaImageHelpers.LoadImageWithFileDialog`); `None` when none was chosen.
+fn choose_image_file(cx: &mut App, done: impl FnOnce(Option<PathBuf>, &mut App) + 'static) {
+    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+    cx.spawn(async move |cx| {
+        let path = receiver.await.ok().and_then(|r| r.ok()).flatten().and_then(|paths| paths.into_iter().next());
+        let _ = cx.update(|cx| done(path, cx));
+    })
+    .detach();
+}
+
+/// `TaskHelpers.PinToScreenFromFile`.
+pub fn pin_from_file(task: TaskSettings, cx: &mut App) {
+    choose_image_file(cx, move |path, cx| {
+        if let Some(path) = path {
+            pin_file(&path, &task, cx);
+        }
+    });
+}
+
+/// `PinToScreenStartupWindow`: choose a region, the clipboard or a file to pin (`TaskHelpers.PinToScreen()`).
+pub fn show_startup(task: TaskSettings, cx: &mut App) {
+    let bounds = Bounds::centered(None, size(px(560.0), px(210.0)), cx);
+    let title = SharedString::from(tr(t::PinToScreenStartupWindow_ShareX_Pin_to_Screen));
+    let options = gpui::WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
+        is_resizable: false,
+        is_minimizable: false,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let opened = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        cx.new(|_| StartupWindow { task, busy: false, error: None, focus })
+    });
+    if let Err(e) = opened {
+        log::error!("opening Pin to screen failed: {e:#}");
+    }
+}
+
+struct StartupWindow {
+    task: TaskSettings,
+    busy: bool,
+    error: Option<String>,
+    focus: FocusHandle,
+}
+
+impl StartupWindow {
+    /// `SourceSelected`: pins the image and closes the window.
+    fn pin(&mut self, image: RgbaImage, location: Option<(i32, i32)>, window: &mut Window, cx: &mut Context<Self>) {
+        pin(image, location, &self.task, cx);
+        window.remove_window();
+    }
+
+    /// `CaptureRegionAsync`: hides the window, waits 200 ms, and shows it again only to say that no region was
+    /// selected.
+    fn capture_region(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = true;
+        self.error = None;
+        crate::platform::set_window_visible(window, false);
+        let task = self.task.clone();
+        let handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+            let _ = cx.update(|cx| {
+                let done = Box::new(move |selection: Option<(RgbaImage, (i32, i32))>, cx: &mut App| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            this.busy = false;
+                            match selection {
+                                Some((image, location)) => this.pin(image, Some(location), window, cx),
+                                None => {
+                                    this.error = Some(tr(t::PinToScreenStartupViewModel_No_region_selected).to_string());
+                                    crate::platform::set_window_visible(window, true);
+                                    cx.notify();
+                                }
+                            }
+                        });
+                    });
+                });
+                crate::jobs::select_region(&task, done, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn from_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match clipboard_image() {
+            Some(image) => self.pin(image, None, window, cx),
+            None => {
+                self.error = Some(tr(t::PinToScreenStartupViewModel_Clipboard_no_image).to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    fn from_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let this = cx.entity().downgrade();
+        let handle = window.window_handle();
+        choose_image_file(cx, move |path, cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.busy = false;
+                    let result = match path {
+                        None => Err(tr(t::PinToScreenStartupViewModel_No_image_selected).to_string()),
+                        Some(path) => sharex_imaging::load_image(&path)
+                            .map_err(|e| tr(t::PinToScreenStartupViewModel_Unable_load_image).replace("{0}", &format!("{e:#}"))),
+                    };
+                    match result {
+                        Ok(image) => this.pin(image, None, window, cx),
+                        Err(message) => {
+                            this.error = Some(message);
+                            cx.notify();
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    /// An 88 high source button: a 24px icon above its label, 8 apart.
+    fn source_button(&self, id: &'static str, icon_key: &'static str, label: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
+        let fg = if self.busy { sharex_ui::controls::disabled_foreground(p) } else { p.text };
+        sharex_ui::controls::button_frame(id, p, false, self.busy)
+            .flex_1()
+            .h(px(88.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(8.0))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(hsla(fg))
+            .child(icon(icon_key, 24.0, fg))
+            .child(label)
+    }
+}
+
+impl Render for StartupWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        let busy = self.busy;
+        div()
+            .id("pin-to-screen-startup")
+            .track_focus(&self.focus)
+            .on_key_up(cx.listener(|_, e: &gpui::KeyUpEvent, window, cx| {
+                if e.keystroke.key == "escape" {
+                    window.remove_window();
+                    cx.stop_propagation();
+                }
+            }))
+            .size_full()
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .line_height(gpui::relative(theme.line_height))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(p.text_secondary))
+            .bg(hsla(p.background_main))
+            .child(
+                div()
+                    .relative()
+                    .p(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        // `Border.tool-panel` (padding 12), 12 above the buttons.
+                        div()
+                            .mb(px(12.0))
+                            .p(px(12.0))
+                            .bg(hsla(p.background_panel))
+                            .border_1()
+                            .border_color(hsla(p.border))
+                            .rounded(px(4.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(div().text_size(px(15.0)).text_color(hsla(p.text)).child(tr(t::PinToScreenStartupWindow_Choose_an_image)))
+                            .child(div().font_weight(FontWeight::NORMAL).child(tr(t::PinToScreenStartupWindow_Pin_an_image_above_your_other_windows_for_quick_reference))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(10.0))
+                            .child(
+                                self.source_button("pin-region", i::REGION, tr(t::PinToScreenStartupWindow_Select_region), &p)
+                                    .when(!busy, |d| d.on_click(cx.listener(|this, _, window, cx| this.capture_region(window, cx)))),
+                            )
+                            .child(
+                                self.source_button("pin-clipboard", i::CLIPBOARD_PASTE, tr(t::PinToScreenStartupWindow_From_clipboard), &p)
+                                    .when(!busy, |d| d.on_click(cx.listener(|this, _, window, cx| this.from_clipboard(window, cx)))),
+                            )
+                            .child(
+                                self.source_button("pin-file", i::FOLDER_OPEN, tr(t::PinToScreenStartupWindow_Select_image), &p)
+                                    .when(!busy, |d| d.on_click(cx.listener(|this, _, window, cx| this.from_file(window, cx)))),
+                            ),
+                    )
+                    .when_some(self.error.clone(), |d, error| {
+                        d.child(div().mt(px(12.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(error))
+                    })
+                    .child(sharex_ui::dialog::size_to_content()),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scale_and_opacity_stay_in_range() {
+        assert_eq!(clamp_scale(5), 20);
+        assert_eq!(clamp_scale(900), 500);
+        assert_eq!(clamp_opacity(0), 10);
+        assert_eq!(clamp_opacity(150), 100);
+    }
+
+    #[test]
+    fn sizes_are_in_screen_pixels() {
+        assert_eq!(displayed_size((200, 100), 100, None, 1.5), (200, 100));
+        assert_eq!(displayed_size((200, 101), 150, None, 1.0), (300, 152));
+        assert_eq!(displayed_size((200, 100), 20, None, 1.0), (40, 20));
+        // The preview size is in DIPs.
+        assert_eq!(displayed_size((200, 100), 300, Some((100, 100)), 1.5), (150, 150));
+
+        let options = PinToScreenOptions::default();
+        assert_eq!(border_pixels(&options, 1.0), 2);
+        assert_eq!(border_pixels(&options, 1.25), 3);
+        assert_eq!(shadow_pixels(&options, 1.5), 15);
+        let plain = PinToScreenOptions { border: false, shadow: false, ..Default::default() };
+        assert_eq!((border_pixels(&plain, 2.0), shadow_pixels(&plain, 2.0)), (0, 0));
+    }
+
+    #[test]
+    fn placement_follows_helpers_get_position() {
+        let area = (100, 50, 1000, 600);
+        assert_eq!(placement_position(ContentAlignment::TopLeft, 10, area, (200, 100)), (110, 60));
+        assert_eq!(placement_position(ContentAlignment::MiddleCenter, 10, area, (200, 100)), (500, 300));
+        assert_eq!(placement_position(ContentAlignment::BottomRight, 10, area, (200, 100)), (890, 540));
+        assert_eq!(placement_position(ContentAlignment::TopRight, 0, area, (201, 100)), (899, 50));
+    }
+
+    #[test]
+    fn toolbar_needs_room_and_the_pointer() {
+        assert!(toolbar_visible(true, 155.0, 55.0));
+        assert!(!toolbar_visible(false, 500.0, 500.0));
+        assert!(!toolbar_visible(true, 154.0, 300.0));
+        assert!(!toolbar_visible(true, 300.0, 54.0));
+    }
+}

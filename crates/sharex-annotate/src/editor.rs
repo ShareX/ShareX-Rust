@@ -304,6 +304,17 @@ impl Editor {
         }
     }
 
+    /// Whether the annotation being drawn, moved or resized differs from how it was when pressed. A shape that is only
+    /// pressed is unchanged, so it can still be drawn as it is at rest.
+    pub fn interaction_changed(&self) -> bool {
+        match &self.interaction {
+            Interaction::Drawing { .. } => true,
+            Interaction::Moving { id, before, .. } => self.document.find(*id) != before.annotations.iter().find(|a| a.id == *id),
+            Interaction::Handle { id, original, .. } => self.document.find(*id) != Some(original),
+            _ => false,
+        }
+    }
+
     /// The annotation being drawn right now.
     pub fn drawing_id(&self) -> Option<Uuid> {
         match self.interaction {

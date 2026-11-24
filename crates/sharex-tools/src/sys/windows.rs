@@ -1,0 +1,51 @@
+//! Windows: `IcmpSendEcho` (IP Helper), which .NET's `Ping` uses and which needs no administrator rights.
+
+use crate::network_monitor::PingError;
+use std::net::Ipv4Addr;
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{GetLastError, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::NetworkManagement::IpHelper::{IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, ICMP_ECHO_REPLY};
+
+/// `Environment.NewLine`.
+pub const LINE_ENDING: &str = "\r\n";
+
+const IP_SUCCESS: u32 = 0;
+const IP_REQ_TIMED_OUT: u32 = 11010;
+
+/// Pings `host` once and returns the round trip in milliseconds.
+pub fn ping(host: Ipv4Addr, timeout: Duration) -> Result<f64, PingError> {
+    let data = [0x61u8; 32];
+    // Room for one reply, its data and an ICMP error (the documented minimum), in u64s for the reply's alignment.
+    let mut reply = vec![0u64; (size_of::<ICMP_ECHO_REPLY>() + data.len() + 8 + 8).div_ceil(8)];
+    let started = Instant::now();
+    // SAFETY: the handle is checked and closed; the request and reply buffers are valid for the sizes passed, and
+    // the reply buffer is aligned for ICMP_ECHO_REPLY.
+    let (count, error, echo) = unsafe {
+        let handle = IcmpCreateFile();
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(PingError::Failed(std::io::Error::last_os_error().to_string()));
+        }
+        let count = IcmpSendEcho(
+            handle,
+            u32::from_ne_bytes(host.octets()),
+            data.as_ptr().cast(),
+            data.len() as u16,
+            std::ptr::null(),
+            reply.as_mut_ptr().cast(),
+            (reply.len() * 8) as u32,
+            timeout.as_millis().min(u128::from(u32::MAX)) as u32,
+        );
+        let error = GetLastError();
+        let echo = std::ptr::read(reply.as_ptr().cast::<ICMP_ECHO_REPLY>());
+        IcmpCloseHandle(handle);
+        (count, error, echo)
+    };
+    let status = if count == 0 { error } else { echo.Status };
+    match status {
+        IP_SUCCESS if count > 0 => {
+            Ok(if echo.RoundTripTime > 0 { f64::from(echo.RoundTripTime) } else { started.elapsed().as_secs_f64() * 1000.0 })
+        }
+        IP_REQ_TIMED_OUT => Err(PingError::TimedOut),
+        status => Err(PingError::Failed(format!("IP status {status}"))),
+    }
+}

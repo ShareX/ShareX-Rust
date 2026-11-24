@@ -46,7 +46,7 @@ fn not_ported(name: &'static str) -> impl Fn(&mut App) + 'static {
 pub fn navigation(cx: &App) -> Vec<NavSection> {
     let uploads = !AppState::get(cx).config.disable_upload;
     let mut v = vec![
-        menu(tr(m::MainMenuBuilder_Capture), i::CAMERA, capture_menu),
+        menu(tr(m::MainMenuBuilder_Capture), i::CAMERA, |cx| capture_menu(cx, true)),
     ];
     if uploads {
         v.push(menu(tr(m::MainMenuBuilder_Upload), i::UPLOAD, upload_menu));
@@ -79,23 +79,24 @@ pub fn navigation(cx: &App) -> Vec<NavSection> {
 
 pub use sharex_core::shell::open_url;
 
-fn capture(kind: CaptureKind) -> impl Fn(&mut App) + 'static {
+fn capture(kind: CaptureKind, hide: bool) -> impl Fn(&mut App) + 'static {
     move |cx| {
         let task = AppState::get(cx).default_task_settings();
-        jobs::capture(kind, task, cx);
+        jobs::capture(kind, task, hide, cx);
     }
 }
 
-fn capture_menu(cx: &App) -> Vec<FlyoutEntry> {
+/// The Capture menu. `hide` is `autoHide = !_trayMenu`: captures from the main window hide it first.
+fn capture_menu(cx: &App, hide: bool) -> Vec<FlyoutEntry> {
     let capture = AppState::get(cx).config.default_task_settings.capture();
     let delay = capture.screenshot_delay;
     vec![
-        FlyoutEntry::item(tr(m::MainMenuBuilder_Fullscreen), i::FULLSCREEN, self::capture(CaptureKind::Fullscreen)),
-        FlyoutEntry::parent(tr(m::MainMenuBuilder_Window), i::WINDOW, window_menu),
-        FlyoutEntry::parent(tr(m::MainMenuBuilder_Monitor), i::MONITOR, monitor_menu),
-        FlyoutEntry::item(tr(m::MainMenuBuilder_Region), i::REGION, self::capture(CaptureKind::Region)),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_Fullscreen), i::FULLSCREEN, self::capture(CaptureKind::Fullscreen, hide)),
+        FlyoutEntry::parent(tr(m::MainMenuBuilder_Window), i::WINDOW, move |cx| window_menu(cx, hide)),
+        FlyoutEntry::parent(tr(m::MainMenuBuilder_Monitor), i::MONITOR, move |cx| monitor_menu(cx, hide)),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_Region), i::REGION, self::capture(CaptureKind::Region, hide)),
         FlyoutEntry::item(tr(m::MainMenuBuilder_RegionTransparent), i::REGION_TRANSPARENT, not_ported("Region (Transparent)")),
-        FlyoutEntry::item(tr(m::MainMenuBuilder_LastRegion), i::LAST_REGION, self::capture(CaptureKind::LastRegion)),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_LastRegion), i::LAST_REGION, self::capture(CaptureKind::LastRegion, hide)),
         FlyoutEntry::item(tr(m::MainMenuBuilder_ScreenRecording), i::SCREEN_RECORDING, not_ported("Screen recording")),
         FlyoutEntry::item(tr(m::MainMenuBuilder_ScreenRecordingGif), i::FILM, not_ported("Screen recording (GIF)")),
         FlyoutEntry::item(tr(m::MainMenuBuilder_ScrollingCapture), i::SCROLLING_CAPTURE, not_ported("Scrolling capture")),
@@ -115,7 +116,7 @@ fn format_delay(v: f64) -> String {
     s.trim_end_matches(".0").to_string()
 }
 
-fn window_menu(_: &App) -> Vec<FlyoutEntry> {
+fn window_menu(_: &App, hide: bool) -> Vec<FlyoutEntry> {
     let windows: Vec<_> = sharex_capture::windows();
     let mut seen = std::collections::HashSet::new();
     let mut items: Vec<FlyoutEntry> = windows
@@ -127,7 +128,7 @@ fn window_menu(_: &App) -> Vec<FlyoutEntry> {
             FlyoutEntry::item(title, "", move |cx| {
                 let mut task = AppState::get(cx).default_task_settings();
                 task.job = HotkeyType::CustomWindow;
-                window_capture(rect, task, cx);
+                window_capture(rect, task, hide, cx);
             })
         })
         .collect();
@@ -137,14 +138,14 @@ fn window_menu(_: &App) -> Vec<FlyoutEntry> {
     items
 }
 
-fn window_capture(rect: sharex_capture::PixelRect, task: TaskSettings, cx: &mut App) {
+fn window_capture(rect: sharex_capture::PixelRect, task: TaskSettings, hide: bool, cx: &mut App) {
     let mut task = task;
     let cs = task.capture_settings.get_or_insert_with(Default::default);
     cs.capture_custom_region = sharex_core::drawing::DRect { x: rect.x, y: rect.y, width: rect.width as i32, height: rect.height as i32 };
-    jobs::capture(CaptureKind::CustomRegion, task, cx);
+    jobs::capture(CaptureKind::CustomRegion, task, hide, cx);
 }
 
-fn monitor_menu(_: &App) -> Vec<FlyoutEntry> {
+fn monitor_menu(_: &App, hide: bool) -> Vec<FlyoutEntry> {
     let monitors = sharex_capture::monitors().unwrap_or_default();
     monitors
         .iter()
@@ -152,7 +153,7 @@ fn monitor_menu(_: &App) -> Vec<FlyoutEntry> {
         .map(|(index, mon)| {
             FlyoutEntry::item(format!("{}. {}x{}", index + 1, mon.bounds.width, mon.bounds.height), i::MONITOR, move |cx| {
                 let task = AppState::get(cx).default_task_settings();
-                jobs::capture(CaptureKind::Monitor(index), task, cx);
+                jobs::capture(CaptureKind::Monitor(index), task, hide, cx);
             })
         })
         .collect()
@@ -280,18 +281,28 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     };
     let mut image_editor = t!(MainMenuBuilder_ImageEditor, i::IMAGE_EDITOR);
     image_editor.action = Rc::new(job(HotkeyType::ImageEditor));
+    let mut ruler = t!(MainMenuBuilder_Ruler, i::MEASURE);
+    ruler.action = Rc::new(job(HotkeyType::Ruler));
+    let mut image_resizer = t!(MainMenuBuilder_ImageResizer, i::RESIZE);
+    image_resizer.action = Rc::new(job(HotkeyType::ImageResizer));
     let mut classic_ruler = t!(MainMenuBuilder_ClassicRuler, i::RULER);
     classic_ruler.action = Rc::new(job(HotkeyType::ClassicRuler));
     let mut inspect_window = t!(MainMenuBuilder_InspectWindow, i::INSPECT_WINDOW);
     inspect_window.action = Rc::new(job(HotkeyType::InspectWindow));
+    let mut hash_checker = t!(MainMenuBuilder_HashChecker, i::HASH);
+    hash_checker.action = Rc::new(job(HotkeyType::HashCheck));
+    let mut pin_to_screen = t!(MainMenuBuilder_PinToScreenDialog, i::PIN);
+    pin_to_screen.action = Rc::new(job(HotkeyType::PinToScreen));
+    let mut network_monitor = t!(MainMenuBuilder_NetworkMonitor, i::ACTIVITY);
+    network_monitor.action = Rc::new(job(HotkeyType::NetworkMonitor));
     vec![
         ToolCategory::new(
             tr(m::MainMenuBuilder_ToolCategoryScreen),
             vec![
                 t!(MainMenuBuilder_ColorPicker, i::PALETTE),
-                t!(MainMenuBuilder_Ruler, i::MEASURE),
+                ruler,
                 t!(MainMenuBuilder_MouseHighlighter, i::MOUSE_HIGHLIGHTER),
-                t!(MainMenuBuilder_PinToScreenDialog, i::PIN),
+                pin_to_screen,
                 classic_ruler,
                 t!(MainMenuBuilder_ScreenColorPicker, i::SCREEN_COLOR_PICKER),
             ],
@@ -307,7 +318,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 t!(MainMenuBuilder_ImageConverter, i::IMAGE_CONVERTER),
                 image_editor,
                 t!(MainMenuBuilder_ImageEffects, i::MAGIC_WAND),
-                t!(MainMenuBuilder_ImageResizer, i::RESIZE),
+                image_resizer,
                 t!(MainMenuBuilder_ImageSplitter, i::SPLIT),
                 t!(MainMenuBuilder_ImageThumbnailer, i::IMAGE_THUMBNAILER),
                 new_badge(t!(MainMenuBuilder_PhotoEditor, i::LAYERS)),
@@ -331,7 +342,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
             tr(m::MainMenuBuilder_ToolCategoryData),
             vec![
                 t!(MainMenuBuilder_AnalyzeImage, i::ROBOT),
-                t!(MainMenuBuilder_HashChecker, i::HASH),
+                hash_checker,
                 t!(MainMenuBuilder_IndexFolder, i::FOLDER_TREE),
                 t!(MainMenuBuilder_Metadata, i::TAG),
                 t!(MainMenuBuilder_OCR, i::TEXT_RECOGNITION),
@@ -346,7 +357,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 t!(MainMenuBuilder_ClipboardViewer, i::CLIPBOARD_VIEWER),
                 inspect_window,
                 t!(MainMenuBuilder_MonitorTest, i::MONITOR_TEST),
-                t!(MainMenuBuilder_NetworkMonitor, i::ACTIVITY),
+                network_monitor,
             ],
         ),
     ]
@@ -553,7 +564,7 @@ pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
     let uploads = !state.config.disable_upload;
     let hotkeys_disabled = state.config.disable_hotkeys;
     let mut v = vec![
-        FlyoutEntry::parent(tr(m::MainMenuBuilder_Capture), i::CAMERA, capture_menu),
+        FlyoutEntry::parent(tr(m::MainMenuBuilder_Capture), i::CAMERA, |cx| capture_menu(cx, false)),
     ];
     if uploads {
         v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Upload), i::UPLOAD, upload_menu));

@@ -18,11 +18,13 @@ sharex-history-ui.workspace = true
 sharex-uploaders.workspace = true
 sharex-l10n.workspace = true
 sharex-region.workspace = true
+sharex-render.workspace = true
 sharex-session.workspace = true
 sharex-theme.workspace = true
 sharex-tools.workspace = true
 sharex-ui.workspace = true
 image.workspace = true
+tiny-skia.workspace = true
 anyhow.workspace = true
 log.workspace = true
 arboard.workspace = true
@@ -36,7 +38,7 @@ dirs.workspace = true
 raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.21", default-features = false }

@@ -254,3 +254,55 @@ pub fn number(n: i64) -> String {
     }
     if n < 0 { format!("-{out}") } else { out }
 }
+
+/// A number with `places` decimals and the region's decimal separator, rounded half away from zero like .NET's
+/// `0` and `0.0` formats.
+pub fn decimal(value: f64, places: u32) -> String {
+    let scale = 10f64.powi(places as i32);
+    let text = format!("{:.*}", places as usize, (value * scale).round() / scale);
+    match locale_info(0x0E) {
+        Some(separator) if places > 0 => text.replacen('.', &separator, 1),
+        _ => text,
+    }
+}
+
+/// The time without seconds (`t`).
+pub fn short_time(dt: &NaiveDateTime) -> String {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::SYSTEMTIME;
+        use windows_sys::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
+        let st = SYSTEMTIME {
+            wYear: dt.year() as u16,
+            wMonth: dt.month() as u16,
+            wDayOfWeek: dt.weekday().num_days_from_sunday() as u16,
+            wDay: dt.day() as u16,
+            wHour: dt.hour() as u16,
+            wMinute: dt.minute() as u16,
+            wSecond: dt.second() as u16,
+            wMilliseconds: 0,
+        };
+        let mut buf = [0u16; 128];
+        // SAFETY: the buffer is valid for its length; a null locale name is the user's default locale.
+        let n = unsafe { GetTimeFormatEx(std::ptr::null(), TIME_NOSECONDS, &st, std::ptr::null(), buf.as_mut_ptr(), buf.len() as i32) };
+        if n > 1 {
+            return String::from_utf16_lossy(&buf[..n as usize - 1]);
+        }
+    }
+    dt.format("%H:%M").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounds_decimals_half_away_from_zero() {
+        let separator = locale_info(0x0E).unwrap_or_else(|| ".".into());
+        assert_eq!(decimal(2.5, 0), "3");
+        assert_eq!(decimal(12.4, 0), "12");
+        assert_eq!(decimal(0.25, 1), format!("0{separator}3"));
+        assert_eq!(decimal(100.0, 1), format!("100{separator}0"));
+        assert_eq!(decimal(66.666, 1), format!("66{separator}7"));
+    }
+}

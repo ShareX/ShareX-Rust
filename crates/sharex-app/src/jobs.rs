@@ -38,19 +38,34 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
     };
     log::info!("executing job: {}", job.name());
     match job {
-        HotkeyType::PrintScreen => capture(CaptureKind::Fullscreen, task, cx),
-        HotkeyType::ActiveWindow => capture(CaptureKind::ActiveWindow, task, cx),
-        HotkeyType::ActiveMonitor => capture(CaptureKind::ActiveMonitor, task, cx),
-        HotkeyType::RectangleRegion => capture(CaptureKind::Region, task, cx),
+        HotkeyType::PrintScreen => capture(CaptureKind::Fullscreen, task, false, cx),
+        HotkeyType::ActiveWindow => capture(CaptureKind::ActiveWindow, task, false, cx),
+        HotkeyType::ActiveMonitor => capture(CaptureKind::ActiveMonitor, task, false, cx),
+        HotkeyType::RectangleRegion => capture(CaptureKind::Region, task, false, cx),
         HotkeyType::RectangleTransparent => transparent_region(task, cx),
-        HotkeyType::CustomRegion => capture(CaptureKind::CustomRegion, task, cx),
-        HotkeyType::LastRegion => capture(CaptureKind::LastRegion, task, cx),
+        HotkeyType::CustomRegion => capture(CaptureKind::CustomRegion, task, false, cx),
+        HotkeyType::LastRegion => capture(CaptureKind::LastRegion, task, false, cx),
         HotkeyType::ImageEditor => match file_path {
             Some(ref path) => annotate_image_from_file_with_options(path, Some(task.clone()), task.image_editor_options(), cx),
             None => open_image_editor(cx),
         },
         HotkeyType::ClassicRuler => classic_ruler(&task, cx),
         HotkeyType::OpenHistory => crate::history::open_history(cx),
+        HotkeyType::Ruler => crate::ruler::open(cx),
+        HotkeyType::ImageResizer => crate::image_resizer_window::show(Vec::new(), cx),
+        HotkeyType::PinToScreen => match file_path {
+            Some(ref path) => crate::pin_to_screen::pin_file(path, &task, cx),
+            None => crate::pin_to_screen::show_startup(task, cx),
+        },
+        HotkeyType::PinToScreenFromScreen => crate::pin_to_screen::pin_from_screen(task, cx),
+        HotkeyType::PinToScreenFromClipboard => crate::pin_to_screen::pin_from_clipboard(task, cx),
+        HotkeyType::PinToScreenFromFile => match file_path {
+            Some(ref path) => crate::pin_to_screen::pin_file(path, &task, cx),
+            None => crate::pin_to_screen::pin_from_file(task, cx),
+        },
+        HotkeyType::PinToScreenCloseAll => crate::pin_to_screen::close_all(cx),
+        HotkeyType::NetworkMonitor => crate::network_monitor_window::show(cx),
+        HotkeyType::HashCheck => crate::hash_checker_window::show(file_path, cx),
         HotkeyType::FileUpload => match file_path {
             Some(path) => crate::upload_jobs::upload_file(path, task, cx),
             None => crate::upload_jobs::upload_file_dialog(task, cx),
@@ -102,9 +117,10 @@ pub enum CaptureKind {
     LastRegion,
 }
 
-/// `CaptureBase.Capture`: hides the main window when the capture was started from it, waits for the screenshot
-/// delay, captures and runs the after capture tasks.
-pub fn capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
+/// `CaptureBase.Capture`: waits for the screenshot delay, captures and runs the after capture tasks. With `auto_hide`
+/// (`autoHideForm`, a capture started from the main window's Capture menu) the main window is hidden first; hotkeys
+/// and the tray menu leave it as it is.
+pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut App) {
     let capture_settings = task.capture();
     let delay = capture_settings.screenshot_delay.max(0.0);
     {
@@ -114,8 +130,10 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
         }
     }
     let auto_hide_notification = task.general().toast_window_auto_hide;
-    let hide = crate::main_window::hide_for_capture(cx);
     cx.spawn(async move |cx| {
+        // Hidden from the task, not here: a menu item runs inside the main window's click, where the window cannot
+        // be updated, so hiding it here did nothing.
+        let hide = auto_hide && cx.update(crate::main_window::hide_for_capture);
         if delay > 0.0 {
             cx.background_executor().timer(Duration::from_secs_f64(delay)).await;
         }
@@ -469,14 +487,16 @@ pub fn editor_options_saver(task: Option<TaskSettings>) -> sharex_editor::Option
 }
 
 /// The services the app gives the image editor (`AnnotateImageModern`'s `ImageEditorCallbacks`): upload through the
-/// task, and new from screenshot (`RegionCaptureTasks.GetRegionImageAsync`, `CaptureFullscreen`). Pin to screen and
-/// print are left out until the app has them, so their buttons stay disabled.
+/// task, pin to screen, and new from screenshot (`RegionCaptureTasks.GetRegionImageAsync`, `CaptureFullscreen`).
+/// Print is left out until the app has it, so its button stays disabled.
 pub fn editor_services(task: &TaskSettings) -> sharex_editor::HostServices {
     let upload_task = task.clone();
+    let pin_task = task.clone();
     let region_task = task.clone();
     let fullscreen_task = task.clone();
     sharex_editor::HostServices {
         upload: Some(std::rc::Rc::new(move |image, cx| crate::upload_jobs::process_image_upload(image, upload_task.clone(), cx))),
+        pin: Some(std::rc::Rc::new(move |image, cx| crate::pin_to_screen::pin_image(image, &pin_task, cx))),
         capture_region: Some(std::rc::Rc::new(move |done, cx| capture_region_image(&region_task, done, cx))),
         capture_fullscreen: Some(std::rc::Rc::new(move |done, cx| {
             let image = sharex_capture::capture_all().map_err(|e| log::error!("capture failed: {e:#}")).ok().map(|mut s| {
@@ -494,6 +514,12 @@ pub fn editor_services(task: &TaskSettings) -> sharex_editor::HostServices {
 /// A region screenshot for the editor (`GetRegionImageAsync`): Region Capture with the task's options, handing back the
 /// captured image, or `None` when it was cancelled.
 fn capture_region_image(task: &TaskSettings, done: Box<dyn FnOnce(Option<image::RgbaImage>, &mut App)>, cx: &mut App) {
+    select_region(task, Box::new(move |selection, cx| done(selection.map(|(image, _)| image), cx)), cx);
+}
+
+/// `RegionCaptureTasks.GetRegionImageWithRectangleAsync`: lets the user select a region and hands back its image with
+/// its top left corner in desktop pixels, or `None` when the capture was cancelled.
+pub fn select_region(task: &TaskSettings, done: Box<dyn FnOnce(Option<(image::RgbaImage, (i32, i32))>, &mut App)>, cx: &mut App) {
     let screenshot = match sharex_capture::capture_all() {
         Ok(s) => s,
         Err(e) => {
@@ -510,12 +536,12 @@ fn capture_region_image(task: &TaskSettings, done: Box<dyn FnOnce(Option<image::
     let done = std::cell::RefCell::new(Some(done));
     let result = sharex_region::start(screenshot, options, task.image_editor_options(), cx, move |result, options, cx| {
         save_region_options(&task, options, cx);
-        let image = match result {
-            sharex_region::RegionResult::Captured { image, .. } => Some(image),
+        let selection = match result {
+            sharex_region::RegionResult::Captured { image, rect, .. } => Some((image, (rect.x, rect.y))),
             _ => None,
         };
         if let Some(done) = done.borrow_mut().take() {
-            done(image, cx);
+            done(selection, cx);
         }
     });
     if let Err(e) = result {

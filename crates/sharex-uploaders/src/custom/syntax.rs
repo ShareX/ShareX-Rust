@@ -7,11 +7,25 @@ use base64::Engine;
 use sharex_l10n::{tr, uploaders as s};
 use std::sync::Arc;
 
-/// Asks the user something while parsing (`{inputbox}`, `{select}`, `{outputbox}`).
+/// Result submitted from the Send email dialog (`EmailWindowResult`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmailPromptResult {
+    pub to_email: String,
+    pub subject: String,
+    pub body: String,
+}
+
+/// Asks the user something while uploading or parsing (`{inputbox}`, `{select}`, `{outputbox}`, `EmailWindow`).
 pub trait Interaction: Send + Sync {
     fn input_box(&self, title: &str, default: &str) -> Option<String>;
     fn select(&self, values: &[String]) -> Option<String>;
     fn output_box(&self, title: &str, text: &str);
+
+    /// Opens the Send email prompt (`EmailWindow`) pre-filled with `(to_email, subject, body)`.
+    /// Returns `None` when cancelled or when no UI is available.
+    fn email_dialog(&self, _to_email: &str, _subject: &str, _body: &str) -> Option<EmailPromptResult> {
+        None
+    }
 }
 
 /// No user interaction: input boxes return their default text and selections the first value.
