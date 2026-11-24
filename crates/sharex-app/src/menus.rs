@@ -285,6 +285,8 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     ruler.action = Rc::new(job(HotkeyType::Ruler));
     let mut image_resizer = t!(MainMenuBuilder_ImageResizer, i::RESIZE);
     image_resizer.action = Rc::new(job(HotkeyType::ImageResizer));
+    let mut image_splitter = t!(MainMenuBuilder_ImageSplitter, i::SPLIT);
+    image_splitter.action = Rc::new(job(HotkeyType::ImageSplitter));
     let mut image_converter = t!(MainMenuBuilder_ImageConverter, i::IMAGE_CONVERTER);
     image_converter.action = Rc::new(job(HotkeyType::ImageConverter));
     let mut image_thumbnailer = t!(MainMenuBuilder_ImageThumbnailer, i::IMAGE_THUMBNAILER);
@@ -325,7 +327,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 image_editor,
                 t!(MainMenuBuilder_ImageEffects, i::MAGIC_WAND),
                 image_resizer,
-                t!(MainMenuBuilder_ImageSplitter, i::SPLIT),
+                image_splitter,
                 image_thumbnailer,
                 new_badge(t!(MainMenuBuilder_PhotoEditor, i::LAYERS)),
                 new_badge(t!(MainMenuBuilder_PixelEditor, i::PIXEL_EDITOR)),

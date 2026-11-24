@@ -1,0 +1,513 @@
+//! The Image splitter window (`ShareX.Tools/Tools/ImageSplitter/ImageSplitterWindow.axaml` and
+//! `ImageSplitterViewModel`): the image and output folder, each with Browse..., the columns and rows of the grid with
+//! its size between them, and Split image below. The splitting itself is `sharex_tools::image_splitter`, run off the UI
+//! thread; when it is done the folder of the first piece opens.
+
+use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::{
+    div, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, ClickEvent, Context, Entity, ExternalPaths,
+    Focusable, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollEvent, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
+};
+use sharex_icons::app as i;
+use sharex_l10n::{tools as s, tr};
+use sharex_theme::{Palette, Rgba8};
+use sharex_tools::image_splitter::{self as splitter, MAX_GRID_COUNT, MIN_GRID_COUNT};
+use sharex_ui::controls::disabled_foreground;
+use sharex_ui::{dialog, fields, hsla, icon, Theme};
+use std::path::{Path, PathBuf};
+
+/// `ToolsIntegration.ShowImageSplitterWindow`: opens a new window.
+pub fn show(cx: &mut App) {
+    // Width 680, MinWidth 580, `SizeToContent="Height"`, CenterScreen. The height is a first guess that
+    // `dialog::size_to_content` corrects after the first layout.
+    let bounds = Bounds::centered(None, size(px(680.0), px(390.0)), cx);
+    let title = SharedString::from(tr(s::ImageSplitterWindow_ShareX_Image_Splitter));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
+        window_min_size: Some(size(px(580.0), px(200.0))),
+        is_resizable: true,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let opened = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title);
+        cx.new(|cx| ImageSplitterWindow::new(window, cx))
+    });
+    if let Err(e) = opened {
+        log::error!("opening the Image splitter window failed: {e:#}");
+    }
+}
+
+/// The image, the output folder and the grid (`ImageFilePath`, `OutputFolderPath`, `ColumnCount`, `RowCount`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SplitterState {
+    pub image_file: String,
+    pub output_folder: String,
+    pub columns: u32,
+    pub rows: u32,
+}
+
+impl Default for SplitterState {
+    fn default() -> Self {
+        // `_rowCount = 1` and `_columnCount = 1`.
+        Self { image_file: String::new(), output_folder: String::new(), columns: MIN_GRID_COUNT, rows: MIN_GRID_COUNT }
+    }
+}
+
+impl SplitterState {
+    /// `SetImageFile`: only a file that exists is taken; the output folder starts as its folder when none is set.
+    pub fn set_image_file(&mut self, file: &Path) {
+        if !file.is_file() {
+            return;
+        }
+        self.image_file = file.to_string_lossy().into_owned();
+        if self.output_folder.trim().is_empty() {
+            self.output_folder = file.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        }
+    }
+
+    /// `CanProcess` without the busy flag: the image exists, the output folder exists and the grid has more than one
+    /// piece.
+    pub fn can_split(&self) -> bool {
+        Path::new(&self.image_file).is_file() && Path::new(&self.output_folder).is_dir() && splitter::can_split_grid(self.rows, self.columns)
+    }
+
+    /// `GridSizeText`: `{columns} × {rows}`.
+    pub fn grid_size_text(&self) -> String {
+        tr(s::ImageSplitterViewModel_Grid_size).replace("{0}", &self.columns.to_string()).replace("{1}", &self.rows.to_string())
+    }
+}
+
+/// The first dropped path that is a file (`TryGetFiles()?.OfType<IStorageFile>().FirstOrDefault()`).
+pub fn dropped_file(paths: &[PathBuf]) -> Option<&Path> {
+    paths.iter().find(|p| p.is_file()).map(PathBuf::as_path)
+}
+
+/// A number typed in the Columns or Rows box (`NumericUpDown Minimum="1" Maximum="100"`): a number outside 1 to 100,
+/// or text that is not a number, is rejected and the last value stays, as `NumericUpDown` does without
+/// `ClipValueToMinMax`. A fraction is cut to a whole number, as the view model's `(int)` casts do.
+pub fn parse_grid_count(text: &str) -> Option<u32> {
+    let value = text.trim().parse::<f64>().ok()?;
+    (f64::from(MIN_GRID_COUNT)..=f64::from(MAX_GRID_COUNT)).contains(&value).then(|| value.trunc() as u32)
+}
+
+pub struct ImageSplitterWindow {
+    state: SplitterState,
+    columns_input: Entity<InputState>,
+    rows_input: Entity<InputState>,
+    busy: bool,
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ImageSplitterWindow {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = SplitterState::default();
+        let columns_input = cx.new(|cx| InputState::new(window, cx).default_value(state.columns.to_string()));
+        let rows_input = cx.new(|cx| InputState::new(window, cx).default_value(state.rows.to_string()));
+        let subscriptions = vec![
+            cx.subscribe_in(&columns_input, window, |this: &mut Self, input, e: &InputEvent, window, cx| this.count_event(true, input, e, window, cx)),
+            cx.subscribe_in(&rows_input, window, |this: &mut Self, input, e: &InputEvent, window, cx| this.count_event(false, input, e, window, cx)),
+        ];
+        Self { state, columns_input, rows_input, busy: false, focus: cx.focus_handle(), _subscriptions: subscriptions }
+    }
+
+    /// The Columns or Rows box changed: a valid number takes effect as it is typed; on Enter or leaving the box the
+    /// text shows the value in use again, as `NumericUpDown` does when it commits.
+    fn count_event(&mut self, is_columns: bool, input: &Entity<InputState>, e: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match e {
+            InputEvent::Change => {
+                if let Some(v) = parse_grid_count(&input.read(cx).value()) {
+                    if is_columns { self.state.columns = v } else { self.state.rows = v }
+                }
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                let value = (if is_columns { self.state.columns } else { self.state.rows }).to_string();
+                if input.read(cx).value() != value.as_str() {
+                    input.update(cx, |s, cx| s.set_value(value, window, cx));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A spinner button, Up, Down or the mouse wheel: one step within 1 to 100. `set_value` sends no
+    /// `InputEvent::Change`, so the count is set here as well as in the box.
+    fn step_count(&mut self, is_columns: bool, delta: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let current = if is_columns { self.state.columns } else { self.state.rows };
+        let v = (i64::from(current) + delta).clamp(i64::from(MIN_GRID_COUNT), i64::from(MAX_GRID_COUNT)) as u32;
+        if is_columns { self.state.columns = v } else { self.state.rows = v }
+        let input = if is_columns { self.columns_input.clone() } else { self.rows_input.clone() };
+        input.update(cx, |s, cx| s.set_value(v.to_string(), window, cx));
+        cx.notify();
+    }
+
+    fn can_split(&self) -> bool {
+        !self.busy && self.state.can_split()
+    }
+
+    /// `BrowseImageAsync`: an image file picker (`FilePickerFileTypes.ImageAll`).
+    fn browse_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr(s::ImageSplitterWindow_Choose_image_dialog).into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await
+                && let Some(file) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    this.state.set_image_file(&file);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// `BrowseOutputFolderAsync`.
+    fn browse_output_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(tr(s::ImageSplitterWindow_Choose_output_folder_dialog).into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await
+                && let Some(folder) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    this.state.output_folder = folder.to_string_lossy().into_owned();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// `SplitImageAsync`: splits off the UI thread, then opens the folder of the first piece. A failure is only
+    /// logged, as legacy's `ToolsDiagnostics.ReportWarning` does.
+    fn split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_split() {
+            return;
+        }
+        let file = PathBuf::from(&self.state.image_file);
+        let folder = PathBuf::from(&self.state.output_folder);
+        let (rows, columns) = (self.state.rows, self.state.columns);
+        self.busy = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { splitter::split_image_file(&file, rows, columns, &folder) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(files) => {
+                        if let Some(first) = files.first() {
+                            sharex_core::shell::show_in_explorer(first);
+                        }
+                    }
+                    Err(e) => log::warn!("failed to split image: {e:#}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A row of the first two panels: the heading, the path and Browse... (`ColumnDefinitions="Auto,*,Auto"`,
+    /// `ColumnSpacing="12"`).
+    fn path_panel(&self, id: &'static str, heading: &'static str, path: &str, p: &Palette, on_browse: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> impl IntoElement {
+        tool_panel(p)
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .child(section_heading(heading, p).flex_none())
+            .child(path_text(path.to_string(), p).flex_1())
+            .child(dialog::button(id, p).flex_none().child(tr(s::ImageSplitterWindow_Browse)).on_click(cx.listener(move |this, _, window, cx| on_browse(this, window, cx))))
+    }
+
+    /// A `NumericUpDown` with `HorizontalContentAlignment="Center"`: the number box with the two spinner buttons side
+    /// by side on the right.
+    fn numeric(&self, is_columns: bool, input: &Entity<InputState>, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (id, value) = if is_columns { ("split-columns", self.state.columns) } else { ("split-rows", self.state.rows) };
+        let step = |delta: i64| cx.listener(move |this, _: &ClickEvent, window, cx| this.step_count(is_columns, delta, window, cx));
+        let hover = hsla(p.control_background_hover);
+        // At the minimum or maximum that spinner button is disabled: Fluent's `SystemControlBackgroundBaseLowBrush`
+        // behind a dimmed chevron (measured on the reference).
+        let base_low = hsla(if p.is_dark() { Rgba8::argb(0x33FFFFFF) } else { Rgba8::argb(0x33000000) });
+        let spin = |suffix: &'static str, key: &'static str, last: bool, enabled: bool| {
+            div()
+                .id(SharedString::from(format!("{id}-{suffix}")))
+                .w(px(34.0))
+                .h_full()
+                .border_l_1()
+                .border_color(hsla(p.border))
+                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(enabled, |d| d.hover(move |s| s.bg(hover)))
+                .when(!enabled, |d| d.bg(base_low))
+                .child(icon(key, 24.0, if enabled { p.text } else { disabled_foreground(p) }))
+        };
+        let (can_up, can_down) = (value < MAX_GRID_COUNT, value > MIN_GRID_COUNT);
+        let focused = input.focus_handle(cx).contains_focused(window, cx);
+        fields::text_box(p)
+            .w_full()
+            .h(px(40.0))
+            .pr(px(0.0))
+            // `ButtonSpinner`: Up and Down step the count while the box has focus, and so does the mouse wheel.
+            .capture_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+                let delta = match e.keystroke.key.as_str() {
+                    "up" => 1,
+                    "down" => -1,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                this.step_count(is_columns, delta, window, cx);
+            }))
+            .when(focused, |d| {
+                d.on_scroll(cx.listener(move |this, e: &ScrollEvent, window, cx| {
+                    let dy = e.delta.pixel_delta(px(16.0)).y;
+                    if dy != px(0.0) {
+                        this.step_count(is_columns, if dy > px(0.0) { 1 } else { -1 }, window, cx);
+                    }
+                }))
+            })
+            // `TextAlignment="Center"` across the whole text area, so a click anywhere in it focuses the box. The 8px on
+            // the right and 1px down put the digits where the reference has them.
+            .child(div().flex_1().min_w_0().mr(px(8.0)).relative().top(px(1.0)).child(Input::new(input).appearance(false).px_0().text_center()))
+            .child(
+                div()
+                    .h_full()
+                    .flex()
+                    .child(spin("up", i::CHEVRON_UP, false, can_up).when(can_up, |d| d.on_click(step(1))))
+                    .child(spin("down", i::CHEVRON_DOWN, true, can_down).when(can_down, |d| d.on_click(step(-1)))),
+            )
+    }
+
+    fn layout_panel(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // `StackPanel Spacing="6"`: Avalonia's layout rounding makes the 13px label line 1px taller than GPUI's, so the box
+        // sits 7px under the label's line on the reference.
+        let column = |label: &'static str, control: gpui::AnyElement| div().flex_1().min_w_0().flex().flex_col().gap(px(7.0)).child(row_label(label, p)).child(control);
+        tool_panel(p)
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(section_heading(tr(s::ImageSplitterWindow_Split_layout), p))
+            .child(
+                // `ColumnDefinitions="*,Auto,*"`, `ColumnSpacing="24"`.
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(24.0))
+                    .child(column(tr(s::ImageSplitterWindow_Columns), self.numeric(true, &self.columns_input, p, window, cx).into_any_element()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(28.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hsla(p.accent_text))
+                            .child(self.state.grid_size_text()),
+                    )
+                    .child(column(tr(s::ImageSplitterWindow_Rows), self.numeric(false, &self.rows_input, p, window, cx).into_any_element())),
+            )
+    }
+}
+
+/// A `TextBlock` inside a button's `StackPanel`: the TextBlock font in SemiBold, not the Inter of a button's own text.
+fn text_block(text: &'static str, cx: &App) -> gpui::Div {
+    let theme = Theme::get(cx);
+    div().font_family(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::SEMIBOLD).child(text)
+}
+
+/// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
+fn tool_panel(p: &Palette) -> gpui::Div {
+    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+}
+
+/// `TextBlock.section-heading`: 15px in the text color.
+fn section_heading(text: &'static str, p: &Palette) -> gpui::Div {
+    div().text_size(px(15.0)).text_color(hsla(p.text)).child(text)
+}
+
+/// `TextBlock.row-label`: normal weight in the secondary text color.
+fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
+    div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
+}
+
+/// `TextBlock.path-text`: normal weight, the secondary text color, trimmed with an ellipsis.
+fn path_text(text: String, p: &Palette) -> gpui::Div {
+    div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
+}
+
+impl Render for ImageSplitterWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        let can_split = self.can_split();
+        let fg = if can_split { p.text } else { disabled_foreground(&p) };
+        if !self.focus.contains_focused(window, cx) && window.focused(cx).is_none() {
+            window.focus(&self.focus, cx);
+        }
+        let image_file = self.state.image_file.clone();
+        let output_folder = self.state.output_folder.clone();
+        div()
+            .id("image-splitter")
+            .track_focus(&self.focus)
+            .size_full()
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .line_height(relative(theme.line_height))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(p.text))
+            .bg(hsla(p.background_main))
+            // `DragDrop.AllowDrop`: the first dropped file becomes the image.
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                if let Some(file) = dropped_file(paths.paths()) {
+                    this.state.set_image_file(file);
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .relative()
+                    .p(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(self.path_panel("split-browse-image", tr(s::ImageSplitterWindow_Image), &image_file, &p, |this, window, cx| this.browse_image(window, cx), cx))
+                    .child(self.path_panel(
+                        "split-browse-folder",
+                        tr(s::ImageSplitterWindow_Output_folder),
+                        &output_folder,
+                        &p,
+                        |this, window, cx| this.browse_output_folder(window, cx),
+                        cx,
+                    ))
+                    .child(self.layout_panel(&p, window, cx))
+                    .child(
+                        div().flex().justify_end().child(
+                            sharex_ui::controls::button_frame("split-run", &p, false, !can_split)
+                                .min_h(px(40.0))
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(hsla(fg))
+                                .child(icon(i::SPLIT, 12.0, fg))
+                                .child(text_block(tr(s::ImageSplitterWindow_Split_image), cx))
+                                .when(can_split, |d| d.on_click(cx.listener(|this, _, window, cx| this.split(window, cx)))),
+                        ),
+                    )
+                    .child(dialog::size_to_content()),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sharex-image-splitter-window-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn defaults_are_a_one_by_one_grid_with_nothing_chosen() {
+        let state = SplitterState::default();
+        assert_eq!((state.columns, state.rows), (1, 1));
+        assert!(state.image_file.is_empty() && state.output_folder.is_empty());
+        assert!(!state.can_split());
+        assert_eq!(state.grid_size_text(), "1 × 1");
+    }
+
+    #[test]
+    fn setting_the_image_fills_an_empty_output_folder_only() {
+        let dir = temp_dir("set");
+        let file = dir.join("photo.png");
+        std::fs::write(&file, b"x").unwrap();
+        let mut state = SplitterState::default();
+
+        state.set_image_file(&dir.join("missing.png"));
+        state.set_image_file(&dir);
+        assert!(state.image_file.is_empty() && state.output_folder.is_empty());
+
+        state.set_image_file(&file);
+        assert_eq!(state.image_file, file.to_string_lossy());
+        assert_eq!(state.output_folder, dir.to_string_lossy());
+
+        // A folder already chosen stays.
+        let other = temp_dir("set-other");
+        state.output_folder = other.to_string_lossy().into_owned();
+        state.set_image_file(&file);
+        assert_eq!(state.output_folder, other.to_string_lossy());
+
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(other).unwrap();
+    }
+
+    #[test]
+    fn split_needs_an_image_a_folder_and_more_than_one_piece() {
+        let dir = temp_dir("can");
+        let file = dir.join("a.png");
+        std::fs::write(&file, b"x").unwrap();
+        let mut state = SplitterState::default();
+        state.set_image_file(&file);
+        assert!(!state.can_split(), "a 1x1 grid");
+        state.columns = 2;
+        assert!(state.can_split());
+        state.columns = 1;
+        state.rows = 3;
+        assert!(state.can_split());
+        state.output_folder = dir.join("missing").to_string_lossy().into_owned();
+        assert!(!state.can_split(), "the output folder must exist");
+        state.output_folder = dir.to_string_lossy().into_owned();
+        state.image_file = dir.join("gone.png").to_string_lossy().into_owned();
+        assert!(!state.can_split(), "the image must exist");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn grid_size_text_is_columns_by_rows() {
+        let state = SplitterState { columns: 4, rows: 2, ..Default::default() };
+        assert_eq!(state.grid_size_text(), "4 × 2");
+    }
+
+    #[test]
+    fn grid_counts_outside_1_to_100_are_rejected_and_fractions_cut() {
+        assert_eq!(parse_grid_count(" 3 "), Some(3));
+        assert_eq!(parse_grid_count("1"), Some(1));
+        assert_eq!(parse_grid_count("100"), Some(100));
+        assert_eq!(parse_grid_count("2.6"), Some(2));
+        assert_eq!(parse_grid_count("0"), None);
+        assert_eq!(parse_grid_count("-5"), None);
+        assert_eq!(parse_grid_count("250"), None);
+        assert_eq!(parse_grid_count("100.5"), None);
+        assert_eq!(parse_grid_count("NaN"), None);
+        assert_eq!(parse_grid_count(""), None);
+        assert_eq!(parse_grid_count("abc"), None);
+    }
+
+    #[test]
+    fn the_first_dropped_file_is_used() {
+        let dir = temp_dir("drop");
+        let file = dir.join("b.png");
+        std::fs::write(&file, b"x").unwrap();
+        let paths = vec![dir.clone(), dir.join("missing.png"), file.clone()];
+        assert_eq!(dropped_file(&paths), Some(file.as_path()));
+        assert_eq!(dropped_file(std::slice::from_ref(&dir)), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

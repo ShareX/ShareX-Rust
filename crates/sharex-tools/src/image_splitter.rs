@@ -120,6 +120,22 @@ pub fn piece_output_path(
     output_folder.join(piece_file_name(original_file_path, piece_index))
 }
 
+/// `ImageSplitterViewModel.SplitImage` as the window calls it: load `file_path` the way
+/// `SkiaImageHelpers.LoadImage` does (with its EXIF orientation applied), then split it and write the
+/// pieces as [`split_image_to_files`] does. A file that cannot be decoded writes nothing and returns an
+/// empty list, like legacy's `source == null` check.
+pub fn split_image_file(
+    file_path: &Path,
+    rows: u32,
+    columns: u32,
+    output_folder: &Path,
+) -> Result<Vec<PathBuf>> {
+    let Some(image) = crate::image_resizer::load_image(file_path) else {
+        return Ok(Vec::new());
+    };
+    split_image_to_files(&image, file_path, rows, columns, output_folder)
+}
+
 /// `ImageSplitterViewModel.SplitImage`'s save loop: split `image` and write each piece to
 /// `output_folder` as a PNG, in legacy's order and under legacy's names, returning the written
 /// paths. Like legacy, the output folder must already exist (`CanProcess` checks it), so it is not
@@ -353,5 +369,41 @@ mod tests {
         assert_eq!(std::fs::read_dir(&output_folder).unwrap().count(), before);
 
         let _ = std::fs::remove_dir_all(&output_folder);
+    }
+
+    #[test]
+    fn split_image_file_loads_the_file_and_skips_what_it_cannot_decode() {
+        let output_folder = temp_output_folder();
+        let source_folder = temp_output_folder();
+        let source = source_folder.join("tiles.png");
+        let image = pattern_image(6, 4);
+        image.save_with_format(&source, ImageFormat::Png).unwrap();
+
+        let paths = split_image_file(&source, 2, 3, &output_folder).unwrap();
+        assert_eq!(paths.len(), 6);
+        assert_eq!(paths[0], output_folder.join("tiles1.png"));
+        assert_eq!(paths[5], output_folder.join("tiles6.png"));
+        let last = image::open(&paths[5]).unwrap().to_rgba8();
+        assert_eq!(last.dimensions(), (2, 2));
+        assert_eq!(last.get_pixel(0, 0), image.get_pixel(4, 2));
+
+        // Legacy's `LoadImage` returns null for a file it cannot decode, and nothing is written.
+        let broken = source_folder.join("broken.png");
+        std::fs::write(&broken, b"not an image").unwrap();
+        let before = std::fs::read_dir(&output_folder).unwrap().count();
+        assert!(
+            split_image_file(&broken, 2, 2, &output_folder)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            split_image_file(&source_folder.join("missing.png"), 2, 2, &output_folder)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(std::fs::read_dir(&output_folder).unwrap().count(), before);
+
+        let _ = std::fs::remove_dir_all(&output_folder);
+        let _ = std::fs::remove_dir_all(&source_folder);
     }
 }
