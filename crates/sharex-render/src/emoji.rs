@@ -3,6 +3,7 @@
 
 use crate::text::{engine, TextSpec};
 use sharex_annotate::Rgba8;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
@@ -14,6 +15,8 @@ pub const PREVIEW_PADDING: f32 = 6.0;
 const RAW_FONT_SCALE: f32 = 1.32;
 /// The largest square drawn, so a huge or deeply zoomed sticker stays cheap.
 const MAX_SIZE: u32 = 2048;
+/// Font size per pixel of the last drawn emoji's larger side (`f32` bits; 0 before the first).
+static EM_PER_PIXEL: AtomicU32 = AtomicU32::new(0);
 
 /// Color emoji fonts, the first installed one draws emoji: Windows, macOS, then the common Linux ones.
 const EMOJI_FAMILIES: &[&str] = &["Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", "Twemoji", "JoyPixels", "EmojiOne Color"];
@@ -46,14 +49,21 @@ pub fn render(unicode: &str, size: u32, padding: f32) -> Option<Pixmap> {
     }
     let size = size.min(MAX_SIZE);
     let available = (size as f32 - padding * 2.0).max(1.0);
-    let font_size = (size as f32 * RAW_FONT_SCALE).max(24.0);
+    // The font size the last emoji filled `available` at, so most emoji are drawn once at the right size.
+    let font_size = match f32::from_bits(EM_PER_PIXEL.load(Ordering::Relaxed)) {
+        // A little large, as glyphs differ: shrinking a little stays sharp, enlarging blurs.
+        ratio if ratio > 0.0 => (available * ratio * 1.08).max(1.0),
+        _ => (size as f32 * RAW_FONT_SCALE).max(24.0),
+    };
     let mut trimmed = draw_trimmed(&glyph, font_size)?;
-    // Drawn again at the size it is shown, so it is not resampled more than a little.
-    let scale = (available / trimmed.width() as f32).min(available / trimmed.height() as f32);
-    if (scale - 1.0).abs() > 0.02 {
-        if let Some(again) = draw_trimmed(&glyph, (font_size * scale).max(1.0)) {
-            trimmed = again;
-        }
+    let extent = trimmed.width().max(trimmed.height()) as f32;
+    EM_PER_PIXEL.store((font_size / extent).to_bits(), Ordering::Relaxed);
+    // Drawn again at the size it is shown when it would be enlarged or shrunk much.
+    let scale = available / extent;
+    if !(0.8..=1.02).contains(&scale)
+        && let Some(again) = draw_trimmed(&glyph, (font_size * scale).max(1.0))
+    {
+        trimmed = again;
     }
     let scale = (available / trimmed.width() as f32).min(available / trimmed.height() as f32);
     let (w, h) = (trimmed.width() as f32 * scale, trimmed.height() as f32 * scale);
@@ -67,8 +77,12 @@ pub fn render(unicode: &str, size: u32, padding: f32) -> Option<Pixmap> {
     Some(out)
 }
 
-/// The glyph drawn at `font_size`, cropped to its visible pixels (`TrimTransparentBounds`).
+/// The glyph drawn at `font_size`, cropped to its visible pixels (`TrimTransparentBounds`). The system's emoji
+/// renderer draws it where there is one (Windows: the Fluent emoji), the text engine otherwise.
 fn draw_trimmed(glyph: &str, font_size: f32) -> Option<Pixmap> {
+    if let Some(drawn) = crate::sys::draw_emoji(glyph, font_size).as_ref().and_then(trim) {
+        return Some(drawn);
+    }
     let spec = TextSpec { text: glyph, family: emoji_family(), size: font_size, bold: false, italic: false };
     let mut engine = engine().lock().unwrap_or_else(|e| e.into_inner());
     let (tw, th) = engine.measure(&spec);

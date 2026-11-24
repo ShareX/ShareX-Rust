@@ -1,13 +1,18 @@
 //! ShareX UI building blocks for GPUI: the theme global, icons, and controls styled like the Avalonia
 //! ShareX controls (`ShareX.Avalonia/Theming/ControlStyles.axaml`).
 
+pub mod auto_complete;
 pub mod color_picker;
 pub mod combo;
+pub mod date_picker;
 pub mod controls;
+pub mod cursor;
 pub mod dismiss;
 pub mod dialog;
+pub mod edit_combo;
 pub mod fields;
 pub mod flyout;
+pub mod focus;
 pub mod form;
 pub mod settings;
 pub mod slider;
@@ -16,6 +21,9 @@ pub mod icon;
 pub mod menu;
 pub mod tooltip;
 pub mod vector;
+mod sys;
+
+pub use sys::application;
 
 pub use icon::{icon, Icon};
 
@@ -63,7 +71,8 @@ impl Theme {
 
     pub fn init(cx: &mut App, kind: ThemeKind) {
         fonts::load(cx);
-        combo::init(cx);
+        focus::init(cx);
+        date_picker::init(cx);
         cx.set_global(Theme::new(kind));
     }
 }

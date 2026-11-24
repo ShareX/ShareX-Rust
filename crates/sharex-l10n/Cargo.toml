@@ -1,6 +1,6 @@
 [package]
 name = "sharex-l10n"
-description = "ShareX UI strings, generated from the original RESX catalogs at build time."
+description = "ShareX UI strings, generated at build time from the original RESX catalogs and this crate's own English-only resx files."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

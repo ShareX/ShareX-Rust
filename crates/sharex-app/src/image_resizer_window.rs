@@ -4,6 +4,7 @@
 //!
 //! Not ported: clicking the preview opens it in the image viewer (`OnPreviewPointerPressed`), which is TL-28.
 
+use crate::image_thumbnailer_window::stepped_dimension;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     canvas, div, fill, point, prelude::FluentBuilder, px, relative, size, Animation, AnimationExt, App, AppContext,
@@ -265,6 +266,20 @@ impl ImageResizerWindow {
         }
     }
 
+    /// A spinner button: steps the value in use and shows it in the box. `set_value` sends no `Change`, so the value
+    /// is set here as well.
+    fn step_dimension(&mut self, is_width: bool, delta: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let current = if is_width { self.width } else { self.height };
+        let value = stepped_dimension(current, delta);
+        let state = if is_width { self.width_input.clone() } else { self.height_input.clone() };
+        state.update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+        if value != current {
+            if is_width { self.width = value } else { self.height = value }
+            self.options_changed(window, cx);
+        }
+        cx.notify();
+    }
+
     fn file_name(&self, cx: &App) -> String {
         self.file_name_input.read(cx).value().to_string()
     }
@@ -464,19 +479,14 @@ impl ImageResizerWindow {
     }
 
     /// A `NumericUpDown`: the number box with the two spinner buttons side by side on the right.
-    fn numeric(&self, id: &'static str, state: &Entity<InputState>, value: u32, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn numeric(&self, id: &'static str, is_width: bool, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = if is_width { &self.width_input } else { &self.height_input };
         // `TextAlignment="Center"`: the input is as wide as its text (and the caret), centred in the box.
         let text = SharedString::from(state.read(cx).value().to_string());
         let font = gpui::font(sharex_ui::fonts::INTER);
         let run = gpui::TextRun { len: text.len(), font, color: hsla(p.text), background_color: None, underline: None, strikethrough: None };
         let text_width = f32::from(window.text_system().shape_line(text, px(13.0), &[run], None).width).ceil() + 2.0;
-        let step = |delta: i64| {
-            let state = state.clone();
-            cx.listener(move |_, _: &ClickEvent, window, cx| {
-                let v = (i64::from(value) + delta).clamp(1, i64::from(resizer::MAX_DIMENSION));
-                state.update(cx, |s, cx| s.set_value(v.to_string(), window, cx));
-            })
-        };
+        let step = |delta: i64| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.step_dimension(is_width, delta, window, cx));
         let hover = hsla(p.control_background_hover);
         let spin = |suffix: &'static str, key: &'static str, last: bool| {
             div()
@@ -710,8 +720,8 @@ impl ImageResizerWindow {
             .flex_col()
             .gap(px(10.0))
             .child(section_heading(tr(s::ImageResizerWindow_Resize_image), p))
-            .child(row(90.0, tr(s::ImageThumbnailerWindow_Width), self.numeric("resize-width", &self.width_input, self.width, p, window, cx).into_any_element()))
-            .child(row(90.0, tr(s::ImageThumbnailerWindow_Height), self.numeric("resize-height", &self.height_input, self.height, p, window, cx).into_any_element()))
+            .child(row(90.0, tr(s::ImageThumbnailerWindow_Width), self.numeric("resize-width", true, p, window, cx).into_any_element()))
+            .child(row(90.0, tr(s::ImageThumbnailerWindow_Height), self.numeric("resize-height", false, p, window, cx).into_any_element()))
             .child(row(90.0, tr(s::ImageResizerWindow_Resize_mode), self.combo(Combo::Mode, modes, self.mode.index() as usize, p, window, cx).into_any_element()));
 
         let is_jpeg = self.format == ImageResizeOutputFormat::Jpeg;
@@ -755,7 +765,8 @@ impl ImageResizerWindow {
                     .cursor_pointer()
                     .child(div().w(px(29.0)).h_full().rounded_l(px(2.0)).bg(hsla(self.background)))
                     .child(div().flex_1().flex().justify_center().child(icon(i::CHEVRON_DOWN, 12.0, p.text)))
-                    .on_click(cx.listener(|this, e, window, cx| this.toggle_picker(e, window, cx))),
+                    .on_click(cx.listener(|this, e, window, cx| this.toggle_picker(e, window, cx)))
+                    .map(|d| sharex_ui::focus::tab_stop(d, true, p)),
             );
             if let Some((picker, _)) = &self.picker {
                 color = color.child(
@@ -856,6 +867,7 @@ impl Render for ImageResizerWindow {
         div()
             .id("image-resizer")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
             .font_family(theme.font_family)

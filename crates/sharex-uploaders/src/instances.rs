@@ -13,7 +13,13 @@ use crate::config::{
 use crate::crypto;
 use crate::custom::{CustomUploaderDestinationType, CustomUploaderItem};
 use crate::oauth::secrets::{SecretError, SecretStore};
-use crate::routes::{FileTypeRouteTable, TEXT_FILE_EXTENSIONS, normalize_extension};
+use crate::routes::{FileTypeRouteTable, is_override_image_ext, is_override_text_ext, normalize_extension};
+pub use crate::instance_secrets::{
+    apply_instance_to_config_with_secrets, extract_instance_secrets, instance_secret_key, load_instance_secrets,
+    oauth_keys_for, save_instance_secrets, snapshot_with_secrets_from_config, store_settings_secrets,
+    try_apply_instance_to_config_with_secrets, has_inline_secrets, seal_instance, SEALED_MARKER,
+};
+pub use crate::instance_validate::{validate_target_config, validate_uploader_config};
 use crate::UploaderService;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -32,9 +38,12 @@ pub enum PremadeFileType {
     OtherFiles,
 }
 
-pub const PREMADE_IMAGE_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "png", "gif", "bmp", "ico", "webp", "avif", "heic", "heif", "jxl", "svg", "tif", "tiff",
-];
+/// The premade Images list the run-time routing follows (`FileHelpers.ImageFileExtensions` of ShareX 22.4.0, which is
+/// also the default of `AdvancedSettings.ImageExtensions`). Migration compares the user's saved list with it.
+pub const PREMADE_IMAGE_EXTENSIONS: &[&str] = sharex_core::files::IMAGE_EXTENSIONS;
+/// The premade Text list (`FileHelpers.TextFileExtensions` of ShareX 22.4.0, the default of
+/// `AdvancedSettings.TextExtensions`).
+pub const PREMADE_TEXT_EXTENSIONS: &[&str] = sharex_core::files::TEXT_EXTENSIONS;
 
 /// Video extensions (note R008 §8 Q2: `ogv` is here, `ogg` is in Audio so premade types never overlap).
 pub const PREMADE_VIDEO_EXTENSIONS: &[&str] = &[
@@ -108,7 +117,7 @@ impl PremadeFileType {
             Self::Images => PREMADE_IMAGE_EXTENSIONS,
             Self::Videos => PREMADE_VIDEO_EXTENSIONS,
             Self::Audio => PREMADE_AUDIO_EXTENSIONS,
-            Self::Text => TEXT_FILE_EXTENSIONS,
+            Self::Text => PREMADE_TEXT_EXTENSIONS,
             Self::Documents => PREMADE_DOCUMENT_EXTENSIONS,
             Self::Archives => PREMADE_ARCHIVE_EXTENSIONS,
             Self::OtherFiles => &[],
@@ -126,7 +135,10 @@ impl PremadeFileType {
             }
         }
         // Check last segment for multi-part extensions like `notes.bak.txt` -> `txt`.
-        if let Some((_, last)) = norm.rsplit_once('.') {
+        // ShareX keeps `tar.<ext>` whole (`FileHelpers.GetFileNameExtension`), so `archive.tar.txt` is not text.
+        if let Some((head, last)) = norm.rsplit_once('.')
+            && !head.eq_ignore_ascii_case("tar")
+        {
             for kind in [Self::Images, Self::Videos, Self::Audio, Self::Text, Self::Documents, Self::Archives] {
                 if kind.extensions().iter().any(|e| e.eq_ignore_ascii_case(last)) {
                     return kind;
@@ -134,6 +146,28 @@ impl PremadeFileType {
             }
         }
         Self::OtherFiles
+    }
+}
+
+/// The premade type an extension's *uploader compatibility* follows: the premade lists first, then the extra image
+/// and text formats an Image or Text uploader can take (`svg`, `md`, ...), so a custom type such as
+/// `"Markdown" = md` can still be routed to a Text uploader although `md` is not in a premade list.
+pub fn extension_compatibility_kind(ext: &str) -> PremadeFileType {
+    let kind = PremadeFileType::from_extension(ext);
+    if kind != PremadeFileType::OtherFiles {
+        return kind;
+    }
+    let Some(norm) = normalize_extension(ext) else { return kind };
+    let last = norm.rsplit('.').next().unwrap_or(&norm);
+    // `tar.<ext>` stays whole, as in `from_extension`.
+    if norm.split_once('.').is_some_and(|(head, _)| head == "tar") {
+        kind
+    } else if is_override_image_ext(last) {
+        PremadeFileType::Images
+    } else if is_override_text_ext(last) {
+        PremadeFileType::Text
+    } else {
+        kind
     }
 }
 
@@ -178,7 +212,7 @@ impl CustomFileType {
     pub fn kind(&self) -> Vec<PremadeFileType> {
         let mut set = BTreeSet::new();
         for ext in &self.extensions {
-            set.insert(PremadeFileType::from_extension(ext));
+            set.insert(extension_compatibility_kind(ext));
         }
         if set.is_empty() {
             set.insert(PremadeFileType::OtherFiles);
@@ -293,7 +327,12 @@ pub fn instance_compatible_with(
 
 /// Clones `base` and applies `instance.settings` onto it so multiple instances of the same uploader
 /// (e.g. `"S3 Media"`, `"S3 Backups"`, `"R2 Videos"`, or multiple custom uploaders) run independently.
+/// Credentials kept in a [`SecretStore`] are not hydrated here; see [`apply_instance_to_config_with_secrets`].
 pub fn apply_instance_to_config(base: &UploadersConfig, instance: &DestinationInstance) -> (UploadersConfig, Option<usize>) {
+    apply_instance_to_config_with_secrets(base, instance, None)
+}
+
+pub(crate) fn apply_instance_settings(base: &UploadersConfig, instance: &DestinationInstance) -> (UploadersConfig, Option<usize>) {
     let mut cfg = base.clone();
     if instance.uploader.eq_ignore_ascii_case("CustomUploader") {
         if let Ok(item) = serde_json::from_value::<CustomUploaderItem>(instance.settings.clone()) {
@@ -390,37 +429,73 @@ pub fn apply_instance_to_config(base: &UploadersConfig, instance: &DestinationIn
         for (k, v) in patch {
             base_map.insert(k.clone(), v.clone());
         }
-        if let Ok(mut merged) = serde_json::from_value::<UploadersConfig>(Value::Object(base_map)) {
-            // Preserve in-memory OAuth secrets (skipped during serialization per R008 §3.9).
-            if merged.imgur_oauth2_info.is_none() || !merged.imgur_oauth2_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
-                merged.imgur_oauth2_info = base.imgur_oauth2_info.clone();
-            }
-            if merged.flickr_oauth_info.is_none() || !merged.flickr_oauth_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
-                merged.flickr_oauth_info = base.flickr_oauth_info.clone();
-            }
-            if merged.photobucket_oauth_info.is_none() || !merged.photobucket_oauth_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
-                merged.photobucket_oauth_info = base.photobucket_oauth_info.clone();
-            }
-            if merged.gist_oauth2_info.is_none() || !merged.gist_oauth2_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
-                merged.gist_oauth2_info = base.gist_oauth2_info.clone();
-            }
-            if merged.dropbox_oauth2_info.is_none() || !merged.dropbox_oauth2_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
-                merged.dropbox_oauth2_info = base.dropbox_oauth2_info.clone();
-            }
-            if merged.google_drive_oauth2_info.is_none() || !merged.google_drive_oauth2_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
-                merged.google_drive_oauth2_info = base.google_drive_oauth2_info.clone();
-            }
-            if merged.google_cloud_storage_oauth2_info.is_none() || !merged.google_cloud_storage_oauth2_info.as_ref().is_some_and(|o| o.has_inline_secrets()) {
-                merged.google_cloud_storage_oauth2_info = base.google_cloud_storage_oauth2_info.clone();
-            }
+        if let Ok(merged) = serde_json::from_value::<UploadersConfig>(Value::Object(base_map)) {
+            // OAuth accounts (their secrets never serialize) are restored by the caller.
             cfg = merged;
         }
     }
     (cfg, None)
 }
 
-/// Extracts the current legacy settings snapshot for a built-in uploader from `UploadersConfig`.
+/// Extracts the current legacy settings snapshot for a built-in uploader from `UploadersConfig`, with every
+/// credential inline. Use [`snapshot_with_secrets_from_config`] to keep credentials out of the snapshot.
 pub fn snapshot_settings_from_config(uploader: &str, config: &UploadersConfig) -> Value {
+    let mut value = snapshot_core(uploader, config);
+    // The OAuth accounts (without their secrets) and signed-in user infos the uploader uses.
+    if let Value::Object(map) = &mut value {
+        for key in oauth_keys_for(uploader) {
+            let v = match *key {
+                "ImgurOAuth2Info" => serde_json::to_value(&config.imgur_oauth2_info),
+                "GistOAuth2Info" => serde_json::to_value(&config.gist_oauth2_info),
+                "DropboxOAuth2Info" => serde_json::to_value(&config.dropbox_oauth2_info),
+                "OneDriveV2OAuth2Info" => serde_json::to_value(&config.onedrive_v2_oauth2_info),
+                "GoogleDriveOAuth2Info" => serde_json::to_value(&config.google_drive_oauth2_info),
+                "BoxOAuth2Info" => serde_json::to_value(&config.box_oauth2_info),
+                "YouTubeOAuth2Info" => serde_json::to_value(&config.youtube_oauth2_info),
+                "GoogleCloudStorageOAuth2Info" => serde_json::to_value(&config.google_cloud_storage_oauth2_info),
+                "FlickrOAuthInfo" => serde_json::to_value(&config.flickr_oauth_info),
+                "PhotobucketOAuthInfo" => serde_json::to_value(&config.photobucket_oauth_info),
+                _ => continue,
+            };
+            if let Ok(v) = v {
+                map.insert((*key).to_string(), v);
+            }
+        }
+        let user_info = match uploader {
+            "GoogleDrive" => Some(("GoogleDriveUserInfo", serde_json::to_value(&config.google_drive_user_info))),
+            "YouTube" => Some(("YouTubeUserInfo", serde_json::to_value(&config.youtube_user_info))),
+            "GoogleCloudStorage" => Some(("GoogleCloudStorageUserInfo", serde_json::to_value(&config.google_cloud_storage_user_info))),
+            _ => None,
+        };
+        if let Some((key, Ok(v))) = user_info {
+            map.insert(key.to_string(), v);
+        }
+    }
+    value
+}
+
+fn snapshot_core(uploader: &str, config: &UploadersConfig) -> Value {
+    match uploader {
+        "OneDrive" => serde_json::json!({
+            "OneDriveV2SelectedFolder": config.onedrive_v2_selected_folder,
+            "OneDriveAutoCreateShareableLink": config.onedrive_auto_create_shareable_link,
+            "OneDriveUseDirectLink": config.onedrive_use_direct_link,
+        }),
+        "Box" => serde_json::json!({
+            "BoxSelectedFolder": config.box_selected_folder,
+            "BoxShare": config.box_share,
+            "BoxShareAccessLevel": config.box_share_access_level,
+        }),
+        "YouTube" => serde_json::json!({
+            "YouTubePrivacyType": config.youtube_privacy_type,
+            "YouTubeUseShortenedLink": config.youtube_use_shortened_link,
+            "YouTubeShowDialog": config.youtube_show_dialog,
+        }),
+        _ => snapshot_legacy(uploader, config),
+    }
+}
+
+fn snapshot_legacy(uploader: &str, config: &UploadersConfig) -> Value {
     match uploader {
         "AmazonS3" => serde_json::to_value(&config.amazon_s3_settings).unwrap_or(Value::Object(Map::new())),
         "Lambda" => serde_json::to_value(&config.lambda_settings).unwrap_or(Value::Object(Map::new())),
@@ -621,7 +696,7 @@ impl MigrationReport {
             }
         }
         if !self.unmapped.is_empty() {
-            out.push_str(&format!("Unmapped items routed to Other files ({}):\n", self.unmapped.len()));
+            out.push_str(&format!("Needs attention ({}):\n", self.unmapped.len()));
             for u in &self.unmapped {
                 out.push_str(&format!("  ! {u}\n"));
             }
@@ -638,18 +713,38 @@ pub struct MigrationResult {
     pub report: MigrationReport,
 }
 
-/// Migrates legacy ShareX 18 / Avalonia settings (`ApplicationConfig`, `HotkeysConfig`, `UploadersConfig`)
+/// Migrates legacy ShareX / Avalonia settings (`ApplicationConfig`, `HotkeysConfig`, `UploadersConfig`)
 /// into destination instances and routes (ShareX#8868 §9, R008 §3.7) without modifying `UploadersConfig.json`.
+///
+/// ShareX decides Image, Text or File from the user's saved `AdvancedSettings.ImageExtensions` and `TextExtensions`
+/// (`TaskHelpers.FindDataType`), not from a list tied to a version. Run-time routing of a premade type follows the
+/// 22.4.0 lists, so every extension the saved lists send somewhere else gets a custom file type, with its own route to
+/// that destination (and a `tar.<ext>` entry in the Other files type, as ShareX keeps `tar.<ext>` whole). A saved list
+/// that is missing counts as the premade list; an explicit empty list stays empty, as in C#. A table that already exists is not touched.
 ///
 /// Guarantees:
 /// - Existing configurations route every image, text, and file upload identically to before.
 /// - No `Videos` route is created, so videos continue going to `Other files`.
 /// - List indexes (`Custom*Selected`, `LocalhostSelected*`) are turned into stable instance UUIDs once.
 /// - Out-of-bounds indexes or unknown destinations fall back to `Other files` and are explicitly listed in `report.unmapped`.
+///   That list ("Needs attention") also holds hotkey override notes (shortener, sharing service, FTP, screenshots folder) that are not destination routes.
 pub fn migrate_from_legacy(
     app: &ApplicationConfig,
     hotkeys: &HotkeysConfig,
     uploaders: &UploadersConfig,
+) -> MigrationResult {
+    migrate_from_legacy_with_secrets(app, hotkeys, uploaders, None)
+}
+
+/// [`migrate_from_legacy`], moving every credential into `secrets` (R008 §3.9). The instances never hold a credential
+/// inline. With no store (a preview, which is never saved) they are only dropped from the instance: some uploaders'
+/// settings then merge over the legacy account, so the preview is not an instance to upload with. `UploadersConfig.json`
+/// itself is never modified.
+pub fn migrate_from_legacy_with_secrets(
+    app: &ApplicationConfig,
+    hotkeys: &HotkeysConfig,
+    uploaders: &UploadersConfig,
+    secrets: Option<&dyn SecretStore>,
 ) -> MigrationResult {
     let mut table = FileTypeRouteTable::default();
     let mut report = MigrationReport::default();
@@ -666,10 +761,10 @@ pub fn migrate_from_legacy(
         let display = UploaderService::from_identifier(uploader_id)
             .map(|s| s.service_name().to_string())
             .unwrap_or_else(|| uploader_id.to_string());
-        let settings = snapshot_settings_from_config(uploader_id, uploaders);
+        let (settings, extra) = snapshot_with_secrets_from_config(uploader_id, uploaders);
         let accepts = max_accepts_for_uploader(uploader_id, &settings);
         let name = unique_instance_name(&table.instances, &display);
-        let inst = DestinationInstance {
+        let mut inst = DestinationInstance {
             id: crypto::uuid_v4(),
             name: name.clone(),
             uploader: uploader_id.to_string(),
@@ -677,6 +772,16 @@ pub fn migrate_from_legacy(
             accepts,
             secret_ref: None,
         };
+        match secrets {
+            Some(store) => {
+                if let Err(e) = crate::instance_secrets::seal_instance(store, &mut inst, Some(&extra)) {
+                    // Never leave a credential in the instance when it could not be stored.
+                    crate::instance_secrets::strip_secrets(&mut inst.settings);
+                    report.unmapped.push(format!("Credentials of '{name}' could not be stored securely: {e}"));
+                }
+            }
+            None => crate::instance_secrets::strip_secrets(&mut inst.settings),
+        }
         let id = inst.id.clone();
         table.instances.push(inst);
         report.created_instances.push(format!("{name} [{uploader_id}] ({id})"));
@@ -694,7 +799,7 @@ pub fn migrate_from_legacy(
         let name = unique_instance_name(&table.instances, &base_name);
         let settings = serde_json::to_value(item).unwrap_or(Value::Object(Map::new()));
         let accepts = max_accepts_for_uploader("CustomUploader", &settings);
-        let inst = DestinationInstance {
+        let mut inst = DestinationInstance {
             id: crypto::uuid_v4(),
             name: name.clone(),
             uploader: "CustomUploader".into(),
@@ -702,6 +807,13 @@ pub fn migrate_from_legacy(
             accepts,
             secret_ref: None,
         };
+        if let Some(store) = secrets
+            && let Err(e) = crate::instance_secrets::seal_instance(store, &mut inst, None)
+        {
+            // Never leave a credential in the instance when it could not be stored.
+            crate::instance_secrets::strip_secrets(&mut inst.settings);
+            report.unmapped.push(format!("Credentials of '{name}' could not be stored securely: {e}"));
+        }
         let id = inst.id.clone();
         table.instances.push(inst);
         report.created_instances.push(format!("{name} [CustomUploader] ({id})"));
@@ -720,7 +832,7 @@ pub fn migrate_from_legacy(
             .unwrap_or_else(|| format!("Shared folder {}", idx + 1));
         let name = unique_instance_name(&table.instances, &base_name);
         let settings = serde_json::to_value(acct).unwrap_or(Value::Object(Map::new()));
-        let inst = DestinationInstance {
+        let mut inst = DestinationInstance {
             id: crypto::uuid_v4(),
             name: name.clone(),
             uploader: "SharedFolder".into(),
@@ -728,6 +840,13 @@ pub fn migrate_from_legacy(
             accepts: PremadeFileType::ALL.to_vec(),
             secret_ref: None,
         };
+        if let Some(store) = secrets
+            && let Err(e) = crate::instance_secrets::seal_instance(store, &mut inst, None)
+        {
+            // Never leave a credential in the instance when it could not be stored.
+            crate::instance_secrets::strip_secrets(&mut inst.settings);
+            report.unmapped.push(format!("Credentials of '{name}' could not be stored securely: {e}"));
+        }
         let id = inst.id.clone();
         table.instances.push(inst);
         report.created_instances.push(format!("{name} [SharedFolder] ({id})"));
@@ -897,16 +1016,98 @@ pub fn migrate_from_legacy(
         Some(&other_id),
     );
 
-    table.routes = vec![
+    // 4b. Extensions the saved lists send elsewhere than the premade types do (see the function docs). Each group is a
+    // custom file type (matched before premade types) routed to the destination ShareX used.
+    let adv = def.advanced();
+    // A missing key is already the premade list (`TaskSettingsAdvanced` defaults); an explicit empty list stays empty,
+    // as in C#, where FindDataType then classes every file as a plain file.
+    let (saved_images, ignored_images) = matchable_entries(&adv.image_extensions);
+    let (saved_text, ignored_text) = matchable_entries(&adv.text_extensions);
+    if ignored_images + ignored_text > 0 {
+        report.unmapped.push(format!(
+            "{} entries of your extension lists can never match and were ignored.",
+            ignored_images + ignored_text
+        ));
+    }
+    // The default (premade) category of an extension at run time: images, text, or anything else (Other files).
+    let runtime_category = |e: &str| match PremadeFileType::from_extension(e) {
+        PremadeFileType::Images => 0u8,
+        PremadeFileType::Text => 1,
+        _ => 2,
+    };
+    let saved_category = |e: &str| {
+        if saved_images.iter().any(|x| x == e) {
+            0u8
+        } else if saved_text.iter().any(|x| x == e) {
+            1
+        } else {
+            2
+        }
+    };
+    let mut moved: [Vec<String>; 3] = Default::default();
+    let mut all: BTreeSet<String> = saved_images.iter().chain(saved_text.iter()).cloned().collect();
+    all.extend(PREMADE_IMAGE_EXTENSIONS.iter().chain(PREMADE_TEXT_EXTENSIONS.iter()).map(|e| e.to_string()));
+    for e in &all {
+        let (want, have) = (saved_category(e), runtime_category(e));
+        if want != have {
+            moved[want as usize].push(e.clone());
+        }
+    }
+    // ShareX keeps `tar.<ext>` whole, so `archive.tar.tif` is not an image whatever the lists say: it is a plain file.
+    // A custom type matches by suffix, so the moved image and text extensions need that `tar.<ext>` pinned to Other
+    // files (the longest extension wins).
+    // Known gap: a hidden file that is only an extension (`.tif`) is an image in ShareX, but a custom type needs a
+    // name before the dot (`match_custom_file_type`), so it falls to the premade route (Other files).
+    let tar_pins: Vec<String> = moved[0].iter().chain(moved[1].iter()).map(|e| format!("tar.{e}")).collect();
+    moved[2].extend(tar_pins);
+    let mut custom_routes: Vec<DestinationRoute> = Vec::new();
+    // (custom type id, 0 = image / 1 = text / 2 = other destination)
+    let mut version_types: Vec<(String, u8)> = Vec::new();
+    for (group, label) in [(0usize, "Images"), (1, "Text"), (2, "Other files")] {
+        if moved[group].is_empty() {
+            continue;
+        }
+        let exts = std::mem::take(&mut moved[group]);
+        let shown: Vec<&str> = exts.iter().filter(|e| !e.starts_with("tar.")).map(String::as_str).collect();
+        let name = unique_custom_type_name(&table.custom_file_types, &format!("{label} in your ShareX settings ({})", shown.join(", ")));
+        let id = crypto::uuid_v4();
+        table.custom_file_types.push(CustomFileType { id: id.clone(), name, extensions: exts });
+        let instance_id = [&images_id, &text_id, &other_id][group].clone();
+        custom_routes.push(DestinationRoute { file_type: FileTypeRef::Custom(id.clone()), instance_id });
+        version_types.push((id, group as u8));
+    }
+
+    // Extensions the destination cannot take by the compatibility check: routing still works, but Destination
+    // settings may show another instance for that type.
+    for (ct, (route, label)) in table.custom_file_types.iter().zip(custom_routes.iter().zip(version_types.iter().map(|(_, g)| ["Images", "Text", "Other files"][*g as usize]))) {
+        let Some(inst) = table.instances.iter().find(|i| i.id == route.instance_id) else { continue };
+        let bad: Vec<&str> = ct
+            .extensions
+            .iter()
+            .filter(|e| !e.starts_with("tar."))
+            .filter(|e| !inst.accepts.contains(&extension_compatibility_kind(e)))
+            .map(String::as_str)
+            .collect();
+        if !bad.is_empty() {
+            report.unmapped.push(format!(
+                "Extensions ({}) from your {label} list do not fit the destination; routing works, but Destination settings may show another instance there.",
+                bad.join(", ")
+            ));
+        }
+    }
+
+    // Custom types first, then the premade types, Other files last (the order `set_destination_route` keeps).
+    table.routes = custom_routes;
+    table.routes.extend([
         DestinationRoute { file_type: FileTypeRef::Premade(PremadeFileType::Images), instance_id: images_id.clone() },
         DestinationRoute { file_type: FileTypeRef::Premade(PremadeFileType::Text), instance_id: text_id.clone() },
         DestinationRoute { file_type: FileTypeRef::Premade(PremadeFileType::OtherFiles), instance_id: other_id.clone() },
-    ];
+    ]);
     for route in &table.routes {
         let inst_name = table.instances.iter().find(|i| i.id == route.instance_id).map(|i| i.name.as_str()).unwrap_or("?");
         let ft_name = match &route.file_type {
             FileTypeRef::Premade(p) => p.display_name(),
-            FileTypeRef::Custom(c) => c.as_str(),
+            FileTypeRef::Custom(c) => table.custom_file_types.iter().find(|t| &t.id == c).map(|t| t.name.as_str()).unwrap_or(c.as_str()),
         };
         report.created_routes.push(format!("{ft_name} -> {inst_name}"));
     }
@@ -915,6 +1116,48 @@ pub fn migrate_from_legacy(
     let mut hotkey_route_overrides = Vec::new();
     for (hk_idx, hk) in hotkeys.hotkeys.iter().enumerate() {
         let ts: &TaskSettings = &hk.task_settings;
+        // R008 does not say what these overrides become, so report them instead of guessing.
+        // Shortener, sharing service and folder stay in the hotkey task settings, which the app reads at run time.
+        if !ts.use_default_destinations {
+            // TaskSettings.cs:204-212: the shortener and sharing service only apply when UseDefaultDestinations is false.
+            if ts.url_shortener_destination != def.url_shortener_destination {
+                report.unmapped.push(format!(
+                    "Hotkey #{hk_idx}: URL shortener override ({}) is not a destination route; it stays in the hotkey's task settings.",
+                    ts.url_shortener_destination
+                ));
+            }
+            if ts.url_sharing_service_destination != def.url_sharing_service_destination {
+                report.unmapped.push(format!(
+                    "Hotkey #{hk_idx}: URL sharing service override ({}) is not a destination route; it stays in the hotkey's task settings.",
+                    ts.url_sharing_service_destination
+                ));
+            }
+        }
+        if !ts.use_default_advanced_settings
+            && ts.advanced_settings.as_ref().is_some_and(|a| {
+                matchable_entries(&a.image_extensions).0.into_iter().collect::<BTreeSet<_>>()
+                    != saved_images.iter().cloned().collect()
+                    || matchable_entries(&a.text_extensions).0.into_iter().collect::<BTreeSet<_>>()
+                        != saved_text.iter().cloned().collect()
+            })
+        {
+            report.unmapped.push(format!(
+                "Hotkey #{hk_idx}: its own image and text extension lists are not migrated; it uses the default lists."
+            ));
+        }
+        if ts.override_ftp {
+            // WorkerTask.cs:363-364: OverrideFTP gates FTPIndex.
+            report.unmapped.push(format!(
+                "Hotkey #{hk_idx}: FTP account override (account index {}) is not migrated; it keeps using the default.",
+                ts.ftp_index
+            ));
+        }
+        if ts.override_screenshots_folder && !ts.screenshots_folder.is_empty() {
+            // TaskHelpers.cs:664: the folder applies only with OverrideScreenshotsFolder and a non-empty path.
+            report.unmapped.push(format!(
+                "Hotkey #{hk_idx}: screenshots folder override is not a destination route; it stays in the hotkey's task settings."
+            ));
+        }
         if ts.use_default_destinations && !ts.override_custom_uploader {
             continue;
         }
@@ -929,7 +1172,7 @@ pub fn migrate_from_legacy(
         if hk_img_id != images_id {
             overrides.push(TaskRouteOverride {
                 file_type: FileTypeRef::Premade(PremadeFileType::Images).to_key(),
-                instance_id: Some(hk_img_id),
+                instance_id: Some(hk_img_id.clone()),
             });
         }
 
@@ -938,7 +1181,7 @@ pub fn migrate_from_legacy(
         if hk_txt_id != text_id {
             overrides.push(TaskRouteOverride {
                 file_type: FileTypeRef::Premade(PremadeFileType::Text).to_key(),
-                instance_id: Some(hk_txt_id),
+                instance_id: Some(hk_txt_id.clone()),
             });
         }
 
@@ -946,17 +1189,54 @@ pub fn migrate_from_legacy(
         if hk_file_id != other_id {
             overrides.push(TaskRouteOverride {
                 file_type: FileTypeRef::Premade(PremadeFileType::OtherFiles).to_key(),
-                instance_id: Some(hk_file_id),
+                instance_id: Some(hk_file_id.clone()),
             });
         }
 
         if !overrides.is_empty() {
+            // A hotkey's Images / Text / Other files override must not capture an extension the saved lists moved:
+            // custom types are matched first, so point them at this hotkey's own destination for that category.
+            for (id, group) in &version_types {
+                overrides.push(TaskRouteOverride {
+                    file_type: FileTypeRef::Custom(id.clone()).to_key(),
+                    instance_id: Some(match group {
+                        0 => hk_img_id.clone(),
+                        1 => hk_txt_id.clone(),
+                        _ => hk_file_id.clone(),
+                    }),
+                });
+            }
             report.hotkey_overrides.push(format!("Hotkey #{hk_idx} ({:?}): {} override(s)", ts.job, overrides.len()));
             hotkey_route_overrides.push((hk_idx, overrides));
         }
     }
 
     MigrationResult { table, hotkey_route_overrides, report }
+}
+
+/// The entries of a saved `ImageExtensions` / `TextExtensions` list that can ever match, lower-cased, and how many
+/// cannot. C# `CheckExtension` compares `GetFileNameExtension` (no dot, not trimmed, `tar.<ext>` kept whole) with each
+/// entry exactly, ignoring case, so an entry that is empty, starts with a dot, has surrounding whitespace, or has a
+/// dot that is not in a `tar.` prefix (`v2.txt`) is dead.
+fn matchable_entries(saved: &[String]) -> (Vec<String>, usize) {
+    let mut out = Vec::new();
+    let mut ignored = 0;
+    for e in saved {
+        let dotted_ok = !e.contains('.') || (e.starts_with("tar.") && e.len() > 4 && !e[4..].contains('.'));
+        if e.is_empty() || e.trim() != e || e.starts_with('.') || !dotted_ok {
+            ignored += 1;
+        } else {
+            out.push(e.to_ascii_lowercase());
+        }
+    }
+    (out, ignored)
+}
+
+fn unique_custom_type_name(existing: &[CustomFileType], desired: &str) -> String {
+    if !existing.iter().any(|t| t.name.eq_ignore_ascii_case(desired)) {
+        return desired.to_string();
+    }
+    format!("{desired} (copy)")
 }
 
 pub(crate) fn unique_instance_name(existing: &[DestinationInstance], desired: &str) -> String {

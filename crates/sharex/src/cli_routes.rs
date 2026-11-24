@@ -17,7 +17,7 @@
 use sharex_core::AppPaths;
 use sharex_core::settings::{self, ApplicationConfig, HotkeysConfig};
 use sharex_uploaders::instances::{self, FileTypeRef, PremadeFileType};
-use sharex_uploaders::oauth::secrets::PlatformSecretStore;
+use sharex_uploaders::oauth::secrets::{PlatformSecretStore, SecretStore};
 use sharex_uploaders::routes::{self, RouteOutcome, RouteStore, RouteTarget};
 use sharex_uploaders::{DataKind, Destinations, Job, NoInteraction, UploaderService, UploadersConfig};
 use std::path::Path;
@@ -40,11 +40,17 @@ pub fn try_run(args: &[String]) -> Option<i32> {
     let routes_store = RouteStore::load(paths.file_type_routes_file(custom_dir), paths.sandbox);
     let secret_store = PlatformSecretStore::for_personal_folder(&paths.personal_folder);
     let rest = &args[sub_idx + 1..];
+    // Credentials an earlier build wrote into FileTypeRoutes.json move to the secret store (R008 §3.9).
+    if routes_store.snapshot().instances.iter().any(|i| instances::has_inline_secrets(&i.settings))
+        && let Err(e) = routes_store.update(|t| t.seal_inline_secrets(&secret_store))
+    {
+        eprintln!("Warning: {e}");
+    }
 
     let code = match cmd {
         "instance" => run_instance(rest, &uploaders, &routes_store, &secret_store),
-        "route" => run_route(rest, &paths, &app_config, &uploaders, &routes_store),
-        "upload" => run_upload(rest, &app_config, &uploaders, &routes_store),
+        "route" => run_route(rest, &paths, &app_config, &uploaders, &routes_store, &secret_store),
+        "upload" => run_upload(rest, &app_config, &uploaders, &routes_store, &secret_store),
         _ => unreachable!(),
     };
     Some(code)
@@ -110,8 +116,7 @@ fn run_instance(args: &[String], uploaders: &UploadersConfig, store: &RouteStore
                 return 1;
             };
             let name = args[2..].join(" ");
-            let settings = instances::snapshot_settings_from_config(&uploader_id, uploaders);
-            match store.update(|t| t.add_instance(&name, &uploader_id, settings, None)) {
+            match store.update(|t| t.add_instance_from_config(&name, &uploader_id, uploaders, None, Some(secrets))) {
                 Ok(inst) => {
                     println!("Added instance '{}' [{}] ({})", inst.name, inst.uploader, inst.id);
                     0
@@ -198,6 +203,7 @@ fn run_route(
     app_config: &ApplicationConfig,
     uploaders: &UploadersConfig,
     store: &RouteStore,
+    secret_store: &PlatformSecretStore,
 ) -> i32 {
     let Some(sub) = args.first().map(String::as_str) else {
         print_route_usage();
@@ -336,7 +342,8 @@ fn run_route(
             let backup = paths.backup_folder();
             let hotkeys_path = paths.hotkeys_config_file(app_config.custom_hotkeys_config_path.as_deref().unwrap_or(""));
             let hotkeys: HotkeysConfig = settings::load(&hotkeys_path, Some(&backup));
-            let migrated = instances::migrate_from_legacy(app_config, &hotkeys, uploaders);
+            // A dry run stores nothing: only --apply moves credentials into the secret store.
+            let migrated = instances::migrate_from_legacy_with_secrets(app_config, &hotkeys, uploaders, apply.then_some(secret_store as &dyn SecretStore));
             print!("{}", migrated.report.format_summary());
             if apply {
                 let res = store.update(|t| {
@@ -368,7 +375,7 @@ fn run_route(
     }
 }
 
-fn run_upload(args: &[String], app_config: &ApplicationConfig, uploaders: &UploadersConfig, store: &RouteStore) -> i32 {
+fn run_upload(args: &[String], app_config: &ApplicationConfig, uploaders: &UploadersConfig, store: &RouteStore, secrets: &PlatformSecretStore) -> i32 {
     let mut as_file = false;
     let mut explain = false;
     let mut uploader_arg: Option<String> = None;
@@ -430,11 +437,12 @@ fn run_upload(args: &[String], app_config: &ApplicationConfig, uploaders: &Uploa
     let job = Job { proxy: sharex_app::upload::job_proxy(app_config), ..Job::default() };
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(NoInteraction);
 
-    let result = routes::upload_with_routes_for_task(
+    let result = routes::upload_with_routes_for_task_with_secrets(
         &job,
         uploaders,
         &destinations,
         &table,
+        Some(secrets),
         task_overrides,
         filters,
         explicit.as_ref(),

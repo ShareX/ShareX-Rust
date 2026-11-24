@@ -148,8 +148,12 @@ leave green PRs open. Do not merge a red PR, one with a blocking finding, or one
   bullet-pointed boilerplate in a one-line comment. A comment that reads like a bot gives the team a reason to stop
   trusting the thread. (Commit messages stay as above, imperative and without the author's name.)
 - Every ShareX org repo has the same attribution rule: commits and PRs carry no `Co-Authored-By` trailer and no mention
-  of AI, Claude or any model. Agents push as the GitHub account `gh` is logged in to (`gh api user --jq .login`), and
-  that login is the `<who>` in branch names, the assignee and the first-person voice.
+  of AI, Claude or any model. Work is credited to the human driving the agent, under their own GitHub account: if
+  CubityFirst runs the agent, it is CubityFirst's work; if Jaex does, Jaex's. Never default to McoreD or any other
+  member. Check that `gh api user --jq .login` is that person's account before the first commit; if it is not, or an
+  agent has no per-person wrapper, commit with that person's login and no-reply address
+  (`<id>+<login>@users.noreply.github.com`) and push signed in as them, or ask who is driving. That login is the `<who>`
+  in branch names, the assignee and the first-person voice.
 - Agents work in the repository's own checkout, on the task's branch (rule 3). Do not create git worktrees (Jaex,
   22 Nov 2026). Use the checkout's own cargo target directory (the default, `target`); do not point several checkouts
   at one `CARGO_TARGET_DIR`: build scripts bake in the manifest path, so `sharex-icons` and `sharex-l10n` failed to

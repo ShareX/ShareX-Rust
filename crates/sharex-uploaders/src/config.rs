@@ -1045,6 +1045,8 @@ impl UploadersConfig {
 
     pub fn save(&mut self, path: &std::path::Path, backup_folder: Option<&std::path::Path>) -> anyhow::Result<()> {
         self.application_version = sharex_core::settings::SHAREX_VERSION.into();
+        // The legacy file keeps its OAuth secrets and tokens, as C# ShareX writes them (SC-01).
+        let _legacy = crate::oauth::legacy_file_guard();
         sharex_core::settings::save(self, path, backup_folder)
     }
 

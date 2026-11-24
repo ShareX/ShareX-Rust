@@ -11,7 +11,10 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 mod commands;
+mod image_ops;
+
 pub use commands::{cut_out_rect, has_clipboard_annotation, PASTE_OFFSET};
+pub use image_ops::ImageTransform;
 
 /// Shapes smaller than this in both directions are discarded when released (`MinShapeSize`).
 pub const MIN_SHAPE_SIZE: f32 = 5.0;
@@ -1169,6 +1172,14 @@ fn apply_handle(a: &mut Annotation, original: &Annotation, handle: Handle, origi
                 delta
             };
             let (hx, hy) = handle.direction();
+            // An emoji stays square (`TryGetRotatedSquareResizeBounds`).
+            if matches!(original.kind, Kind::Emoji { .. }) {
+                if let Some(square) = square_resize(r, original.rotation, (hx, hy), local) {
+                    a.start = square.top_left();
+                    a.end = square.bottom_right();
+                }
+                return;
+            }
             let balloon = matches!(original.kind, Kind::SpeechBalloon { .. });
             let min = if balloon { crate::balloon::MIN_BODY_SIZE } else { 1.0 };
             let (mut left, mut top, mut right, mut bottom) = (r.left, r.top, r.right, r.bottom);
@@ -1208,9 +1219,70 @@ fn apply_handle(a: &mut Annotation, original: &Annotation, handle: Handle, origi
     }
 }
 
+/// The smallest side an emoji is resized to (`ResizeEmojiAnnotation` `minSize`).
+const MIN_EMOJI_SIZE: f32 = 16.0;
+
+/// `r` resized as a square by the handle in direction (`hx`, `hy`) moved by `local` in the annotation's unrotated
+/// frame, with the opposite corner or edge staying in place on screen (`TryGetRotatedSquareResizeBounds`). A side
+/// handle keeps the square centered on the other axis.
+fn square_resize(r: Rect, rotation: f32, (hx, hy): (i32, i32), local: Point) -> Option<Rect> {
+    if hx == 0 && hy == 0 {
+        return None;
+    }
+    let size = r.width().max(r.height());
+    let (half, center) = (size / 2.0, r.center());
+    let (hx, hy) = (hx.signum() as f32, hy.signum() as f32);
+    // The grabbed handle followed the pointer: where it is now, and the anchor across from it.
+    let (anchor_x, anchor_y) = (center.x - hx * half, center.y - hy * half);
+    let (dragged_x, dragged_y) = (center.x + hx * half + local.x, center.y + hy * half + local.y);
+    let from_x = (dragged_x - anchor_x) * hx;
+    let from_y = (dragged_y - anchor_y) * hy;
+    let new_size = match (hx != 0.0, hy != 0.0) {
+        (true, true) => from_x.max(from_y),
+        (true, false) => from_x,
+        _ => from_y,
+    }
+    .max(MIN_EMOJI_SIZE);
+    let new_center = Point::new(
+        if hx != 0.0 { anchor_x + hx * new_size / 2.0 } else { center.x },
+        if hy != 0.0 { anchor_y + hy * new_size / 2.0 } else { center.y },
+    );
+    // The local center back on the canvas: the rectangle rotates around its own center.
+    let world = new_center.rotate_around(center, rotation);
+    let h = new_size / 2.0;
+    Some(Rect::new(world.x - h, world.y - h, world.x + h, world.y + h))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emoji_resizes_as_a_square() {
+        let r = Rect::new(0.0, 0.0, 100.0, 100.0);
+        // Bottom right corner: the larger move wins, the top left stays.
+        let s = square_resize(r, 0.0, (1, 1), Point::new(50.0, 10.0)).unwrap();
+        assert_eq!(s, Rect::new(0.0, 0.0, 150.0, 150.0));
+        // Left edge: grows to the left and stays centered vertically.
+        let s = square_resize(r, 0.0, (-1, 0), Point::new(-20.0, 30.0)).unwrap();
+        assert_eq!(s, Rect::new(-20.0, -10.0, 100.0, 110.0));
+        // Top edge dragged past the bottom stops at the smallest size.
+        let s = square_resize(r, 0.0, (0, -1), Point::new(0.0, 500.0)).unwrap();
+        assert_eq!((s.width(), s.height()), (MIN_EMOJI_SIZE, MIN_EMOJI_SIZE));
+        assert_eq!(s.bottom, 100.0);
+        assert!(square_resize(r, 0.0, (0, 0), Point::new(5.0, 5.0)).is_none());
+    }
+
+    #[test]
+    fn rotated_emoji_keeps_its_anchor_corner() {
+        let r = Rect::new(0.0, 0.0, 100.0, 100.0);
+        // The top left corner on screen, rotated 90 degrees around the center.
+        let anchor = r.top_left().rotate_around(r.center(), 90.0);
+        let s = square_resize(r, 90.0, (1, 1), Point::new(40.0, 40.0)).unwrap();
+        assert!((s.width() - 140.0).abs() < 1e-3 && (s.height() - 140.0).abs() < 1e-3);
+        let moved = s.top_left().rotate_around(s.center(), 90.0);
+        assert!((moved.x - anchor.x).abs() < 1e-3 && (moved.y - anchor.y).abs() < 1e-3, "{moved:?} vs {anchor:?}");
+    }
 
     fn editor() -> Editor {
         Editor::new(RgbaImage::new(200, 100), EditorOptions::default())

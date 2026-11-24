@@ -137,6 +137,8 @@ pub struct EditorView {
     pub(crate) room: (f32, f32),
     /// The Background panel and its frame around the image.
     pub(crate) background: crate::background_panel::BackgroundState,
+    /// The effect browser and the effect panel.
+    pub(crate) effects: crate::effects_panel::EffectsState,
     /// The frame layout from the last layout, while the Background panel is open.
     bg_layout: Option<sharex_render::background::Layout>,
     /// The edit count when the image was opened or last saved, for the exit confirmation.
@@ -247,6 +249,7 @@ impl EditorView {
             canvas_resize: None,
             room: (0.0, 0.0),
             background: Default::default(),
+            effects: Default::default(),
             bg_layout: None,
             saved_edits: 0,
             close_confirmed: false,
@@ -291,9 +294,11 @@ impl EditorView {
         let viewport = window.viewport_size();
         // The Background panel takes the left side.
         let left = if self.background.open { crate::background_panel::PANEL_WIDTH } else { 0.0 };
+        // The effect panel takes the right side.
+        let right = if self.effect_panel_open() { crate::effects_panel::SIDEBAR_WIDTH } else { 0.0 };
         let host = Bounds::new(
             point(px(CANVAS_MARGIN + left), px(CANVAS_MARGIN)),
-            size(viewport.width - px(2.0 * CANVAS_MARGIN + left), viewport.height - px(2.0 * CANVAS_MARGIN)),
+            size(viewport.width - px(2.0 * CANVAS_MARGIN + left + right), viewport.height - px(2.0 * CANVAS_MARGIN)),
         );
         self.bg_layout = self.background_layout();
         let image_origin = self.bg_layout.map_or((0.0, 0.0), |l| (l.image_origin.0 * self.zoom, l.image_origin.1 * self.zoom));
@@ -360,6 +365,11 @@ impl EditorView {
         annotation_canvas::handle_at(&self.editor, p, |ip| pl.to_window(ip))
     }
 
+    /// Whether the pointer is over a handle of the selected annotation: the open hand.
+    fn over_handle(&self) -> bool {
+        !self.pointer_down && self.hover_point.is_some_and(|ip| self.handle_at(self.placement.to_window(ip)).is_some())
+    }
+
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         if let Some(p) = self.popup {
@@ -368,6 +378,10 @@ impl EditorView {
             cx.notify();
         }
         if e.button == MouseButton::Left && self.scroll_bar_mouse_down(e, cx) {
+            return;
+        }
+        // While an effect is previewed the canvas only pans: an edit would put the preview into the undo history.
+        if self.effect_panel_open() && e.button != MouseButton::Middle {
             return;
         }
         // The canvas size tool takes the presses; the middle button still pans.
@@ -504,12 +518,13 @@ impl EditorView {
         let hover = self.placement.host.contains(&e.position).then(|| self.placement.to_image(e.position));
         if hover != self.hover_point {
             let before = self.hovered_outline_id();
+            let handle_before = self.over_handle();
             let handles = self.editor.crop_handles();
             let crop_before = crop_handle_at(&handles, e.position, self.placement);
             let crop_was = self.hover_point.and_then(|ip| crop_handle_at(&handles, self.placement.to_window(ip), self.placement));
             self.hover_point = hover;
-            // The cursor changes over the crop handles.
-            if self.hovered_outline_id() != before || crop_before != crop_was {
+            // The cursor changes over the crop and selection handles.
+            if self.hovered_outline_id() != before || crop_before != crop_was || self.over_handle() != handle_before {
                 cx.notify();
             }
         }
@@ -687,6 +702,15 @@ impl EditorView {
     }
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The effect browser and panel: Escape closes or cancels; keys typed into their boxes are not hotkeys.
+        if self.effects_key(e.keystroke.key.as_str(), window, cx) || self.effects_typing(window, cx) {
+            return;
+        }
+        // Undo and redo wait until the effect is applied or cancelled: the preview is not in the history.
+        let m = &e.keystroke.modifiers;
+        if self.effect_panel_open() && (m.control || m.platform) && matches!(e.keystroke.key.as_str(), "z" | "y") {
+            return;
+        }
         // The canvas size tool: keys typed into its fill color field are not hotkeys; Enter applies, Escape cancels.
         if self.canvas_resize.is_some() {
             if self.canvas_fill_typing(window, cx) && e.keystroke.key != "escape" {
@@ -1273,7 +1297,7 @@ impl EditorView {
         } else if let Some(h) = over_crop_handle {
             crop_cursor(h)
         } else {
-            annotation_canvas::tool_cursor(self.editor.tool)
+            annotation_canvas::canvas_cursor(&self.editor, self.over_handle(), self.hovered_outline_id().is_some())
         };
         CanvasFrame {
             canvas_resize: self.canvas_size_paint(&p),
@@ -1584,6 +1608,10 @@ impl ToolbarHost for EditorView {
         }
         if changes.any() {
             self.layer_dirty = true;
+            // The image changed under the effect preview (undo, a new image): the effect panel closes.
+            if changes.image && self.effects.session.as_ref().is_some_and(|s| !s.shows(&self.editor.document.image)) {
+                self.effects.session = None;
+            }
             if changes.image {
                 self.renderer.retain(&self.editor.document);
                 // The title shows the image size (`BuildWindowTitle` on `PreviewImage` changes).
@@ -1638,6 +1666,10 @@ impl ToolbarHost for EditorView {
                 self.popup = None;
                 self.toggle_background_panel(cx);
             }
+            crate::tools::ToolbarItem::ImageEffects => {
+                self.popup = None;
+                self.toggle_effects(window, cx);
+            }
             _ => {}
         }
     }
@@ -1646,6 +1678,7 @@ impl ToolbarHost for EditorView {
         match kind {
             crate::toolbar_items::ItemKind::Builtin(crate::tools::ToolbarItem::CanvasSize) => self.canvas_size_active(),
             crate::toolbar_items::ItemKind::Builtin(crate::tools::ToolbarItem::Background) => self.background.open,
+            crate::toolbar_items::ItemKind::Builtin(crate::tools::ToolbarItem::ImageEffects) => self.effects.browser_open || self.effect_panel_open(),
             k => k.tool().is_some_and(|t| self.is_tool_active(t)),
         }
     }
@@ -1823,6 +1856,7 @@ impl Render for EditorView {
             .children(self.crop_chrome(&p, cx))
             .children(self.canvas_size_panel(&p, cx))
             .children(self.background_panel(&p, window, cx))
+            .children(self.effect_panel(&p, window, cx))
             .children({
                 let pl = self.placement;
                 crate::text_box::text_box_element(self, |p| pl.to_window(p), pl.zoom)
@@ -1849,6 +1883,7 @@ impl Render for EditorView {
                 )
                 .children(bottom.map(|b| div().absolute().bottom_0().left_0().right(px(-1.0)).flex().justify_center().child(b)))
             })
+            .children(self.effect_browser(&p, window, cx))
             .children(self.notification_element(&p, cx))
             .children(self.context_menu_element(cx))
             .children(self.modal_element(cx))

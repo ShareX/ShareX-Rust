@@ -1,6 +1,8 @@
 //! The main window (`MainWindow.axaml`): a 38px title bar with the theme, always on top and caption buttons, the
 //! navigation panel on the left, and the tasks (or the hotkey panel when there are none) on the right.
 
+mod thumbnails;
+
 use crate::menus::{self, NavAction};
 use crate::state::AppState;
 use gpui::{
@@ -29,7 +31,6 @@ impl NavFlyout {
     }
 }
 use sharex_ui::{hsla, icon, Theme};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 const TITLE_BAR_HEIGHT: f32 = 38.0;
@@ -51,7 +52,10 @@ pub struct MainWindow {
     flyout: Option<(usize, NavFlyout)>,
     message: Option<SharedString>,
     message_version: u64,
-    thumbnails: HashMap<u64, Arc<RenderImage>>,
+    /// The task thumbnail view: decoded thumbnails, the selection, the hover animation and the layout.
+    thumbnails: thumbnails::ThumbnailView,
+    /// The keyboard focus of the task area (`ThumbnailPanel`).
+    focus: gpui::FocusHandle,
     /// The files being dragged over the window, from the first drag move until the drag ends.
     dragged_files: Option<ExternalPaths>,
     title_icon: Option<Arc<RenderImage>>,
@@ -109,10 +113,34 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 true
             }
         });
-        cx.new(|_| MainWindow { flyout: None, message: None, message_version: 0, thumbnails: HashMap::new(), dragged_files: None, title_icon: None, topmost: false })
+        cx.new(|cx| MainWindow {
+            flyout: None,
+            message: None,
+            message_version: 0,
+            thumbnails: Default::default(),
+            focus: cx.focus_handle(),
+            dragged_files: None,
+            title_icon: None,
+            topmost: false,
+        })
     })?;
     cx.global_mut::<MainWindowGlobal>().handle = Some(handle);
+    crate::icon_pack_prompt::main_window_opened(cx);
     Ok(())
+}
+
+/// Whether the main window is open (it may be hidden in the tray).
+pub fn is_open(cx: &App) -> bool {
+    cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle).is_some()
+}
+
+/// A window rectangle in desktop pixels (x, y, width, height).
+pub type Rect = (i32, i32, i32, i32);
+
+/// The main window as the owner of a window shown over it, and its rectangle.
+pub fn owner(cx: &mut App) -> Option<(crate::platform::Owner, Option<Rect>)> {
+    let handle = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle)?;
+    handle.update(cx, |_, window, _| crate::platform::owner(window).map(|o| (o, crate::platform::window_rect(window)))).ok().flatten()
 }
 
 /// Brings the main window to the front, opening it if needed.
@@ -206,19 +234,6 @@ impl MainWindow {
             self.title_icon = app_icon(size);
         }
         self.title_icon.clone()
-    }
-
-    fn thumbnail(&mut self, task: &crate::tasks::TaskItem, width: u32, height: u32) -> Option<Arc<RenderImage>> {
-        if let Some(t) = self.thumbnails.get(&task.id) {
-            return Some(t.clone());
-        }
-        let image = task.image.as_ref()?;
-        let scale = (width as f32 / image.width() as f32).min(height as f32 / image.height() as f32).min(1.0);
-        let (w, h) = (((image.width() as f32 * scale).round() as u32).max(1), ((image.height() as f32 * scale).round() as u32).max(1));
-        let resized = image::imageops::resize(&**image, w, h, image::imageops::FilterType::Triangle);
-        let render = sharex_editor::surface::render_image(&resized, 0, 0, w, h);
-        self.thumbnails.insert(task.id, render.clone());
-        Some(render)
     }
 
     fn title_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -454,98 +469,6 @@ impl MainWindow {
         )
     }
 
-    /// The thumbnail view (`TaskViewMode.ThumbnailView`): cards with the title above the image.
-    fn thumbnails(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let p = Theme::get(cx).palette.clone();
-        let state = AppState::get(cx);
-        let size = state.config.thumbnail_size;
-        let (w, h) = (size.width.max(50) as u32, size.height.max(50) as u32);
-        let mut tasks = state.tasks.clone();
-        if !state.config.show_most_recent_task_first {
-            tasks.reverse();
-        }
-        let show_title = state.config.show_thumbnail_title;
-        let mut grid = div().flex().flex_wrap().p(px(6.0));
-        for task in tasks {
-            let thumb = self.thumbnail(&task, w, h);
-            let path = task.file_path.clone();
-            let title = div()
-                .w(px(w as f32))
-                .flex()
-                .justify_center()
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .text_color(hsla(p.text))
-                .child(task.file_name.clone());
-            let hover_bg = hsla(p.control_background_hover);
-            let hover_border = hsla(p.accent_border);
-            grid = grid.child(
-                div()
-                    .id(("task", task.id as usize))
-                    .m(px(4.0))
-                    .p(px(4.0))
-                    .bg(hsla(p.control_background))
-                    .border_1()
-                    .border_color(hsla(p.border))
-                    .rounded(px(6.0))
-                    .hover(move |s| s.bg(hover_bg).border_color(hover_border))
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.0))
-                    .when(show_title, |d| d.child(title))
-                    .child(
-                        div()
-                            .relative()
-                            .w(px(w as f32))
-                            .h(px(h as f32))
-                            .bg(hsla(p.background_panel))
-                            .rounded(px(4.0))
-                            .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .children(thumb.map(|t| img(ImageSource::Render(t))))
-                            // `IsFailed`: a warning badge in the top-right corner.
-                            .when(task.status == sharex_core::TaskStatus::Failed, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .top(px(5.0))
-                                        .right(px(5.0))
-                                        .px(px(6.0))
-                                        .py(px(3.0))
-                                        .rounded(px(4.0))
-                                        .bg(hsla(sharex_theme::Rgba8::argb(0xC8B91C1C)))
-                                        .child(icon(i::WARNING, 14.0, sharex_theme::Rgba8::rgb(0xFFFFFF))),
-                                )
-                            })
-                            // `IsProgressVisible`: the upload progress at the bottom.
-                            .when(task.status == sharex_core::TaskStatus::Working, |d| {
-                                let fraction = task.progress.map(|pr| (pr.percentage() / 100.0) as f32).unwrap_or(0.0);
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .right_0()
-                                        .bottom_0()
-                                        .h(px(5.0))
-                                        .bg(hsla(p.control_background))
-                                        .child(div().h_full().w(gpui::relative(fraction)).bg(sharex_ui::accent_gradient(&p))),
-                                )
-                            }),
-                    )
-                    .on_click(move |e, _, _| {
-                        if e.click_count() == 2 {
-                            if let Some(p) = &path {
-                                crate::tasks::open_path(p);
-                            }
-                        }
-                    }),
-            );
-        }
-        div().id("thumbnails").size_full().overflow_y_scroll().child(grid)
-    }
-
     /// `Border.DropOverlay`: covers the navigation panel and the tasks while files are dragged over the window. It
     /// takes no clicks (`IsHitTestVisible="False"`).
     fn drop_overlay(cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -611,10 +534,11 @@ impl Render for MainWindow {
         let p = theme.palette.clone();
         let title_bar = self.title_bar(window, cx);
         let navigation = self.navigation(cx);
+        self.sync_tasks(window, cx);
         let content: AnyElement = if AppState::get(cx).tasks.is_empty() {
             self.hotkey_panel(window, cx).into_any_element()
         } else {
-            self.thumbnails(cx).into_any_element()
+            self.thumbnail_view(window, cx).into_any_element()
         };
         // The drag ended (dropped, or left the window): GPUI clears it and redraws.
         if self.dragged_files.is_some() && !cx.has_active_drag() {

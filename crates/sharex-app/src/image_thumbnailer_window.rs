@@ -532,6 +532,7 @@ impl Render for ImageThumbnailerWindow {
         div()
             .id("image-thumbnailer")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
             .font_family(theme.font_family)

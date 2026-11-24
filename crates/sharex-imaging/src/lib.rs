@@ -1,6 +1,7 @@
 //! Image loading, saving and pixel operations.
 
 pub mod color;
+pub mod effects;
 
 use anyhow::{Context, Result};
 use image::{ImageFormat, RgbaImage};

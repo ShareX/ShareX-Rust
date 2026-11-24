@@ -25,12 +25,13 @@ pub struct Slider {
     width: f32,
     height: f32,
     track: Option<Rgba8>,
+    track_height: f32,
     on_change: Option<OnChange>,
 }
 
 impl Slider {
     pub fn new(id: impl Into<ElementId>, value: f32, min: f32, max: f32) -> Self {
-        Self { id: id.into(), value, min, max, step: 1.0, width: 120.0, height: 32.0, track: None, on_change: None }
+        Self { id: id.into(), value, min, max, step: 1.0, width: 120.0, height: 32.0, track: None, track_height: TRACK, on_change: None }
     }
 
     /// The values snap to multiples of `step` (`TickFrequency` with `IsSnapToTickEnabled`); 0 does not snap.
@@ -52,6 +53,12 @@ impl Slider {
     /// The color of the unfilled track (`Background`).
     pub fn track(mut self, color: Rgba8) -> Self {
         self.track = Some(color);
+        self
+    }
+
+    /// The track's thickness (4 by default). Fluent's own template draws a 2px track.
+    pub fn track_height(mut self, h: f32) -> Self {
+        self.track_height = h;
         self
     }
 
@@ -83,6 +90,7 @@ impl RenderOnce for Slider {
         let track = self.track.unwrap_or(p.control_background_disabled);
         let ring = p.control_background;
         let on_change = self.on_change.clone();
+        let track_height = self.track_height;
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds: Bounds<Pixels>, hitbox, window, cx| {
@@ -91,10 +99,10 @@ impl RenderOnce for Slider {
                 let cy = bounds.origin.y + bounds.size.height / 2.0;
                 let f = if max > min { ((value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 };
                 let thumb_x = left + THUMB / 2.0 + f * (w - THUMB).max(0.0);
-                let track_bounds = Bounds::new(point(bounds.origin.x, cy - px(TRACK / 2.0)), size(bounds.size.width, px(TRACK)));
-                let r = Corners::all(px(TRACK / 2.0));
+                let track_bounds = Bounds::new(point(bounds.origin.x, cy - px(track_height / 2.0)), size(bounds.size.width, px(track_height)));
+                let r = Corners::all(px(track_height / 2.0));
                 window.paint_quad(gpui::quad(track_bounds, r, hsla(track), Edges::default(), gpui::transparent_black(), gpui::BorderStyle::Solid));
-                let filled = Bounds::new(track_bounds.origin, size(px(thumb_x - left), px(TRACK)));
+                let filled = Bounds::new(track_bounds.origin, size(px(thumb_x - left), px(track_height)));
                 window.paint_quad(gpui::quad(filled, r, hsla(accent), Edges::default(), gpui::transparent_black(), gpui::BorderStyle::Solid));
                 let hovered = hitbox.is_hovered(window) || state.read(cx).dragging;
                 let ring_width = if hovered { 3.0 } else { 4.0 };

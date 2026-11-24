@@ -17,7 +17,7 @@ use sharex_ui::controls::{button_frame, disabled_foreground};
 use sharex_ui::fields::{checkered, input, watermark};
 use sharex_ui::form::check_box;
 use sharex_ui::{accent_gradient, content_text, hsla, icon, Theme};
-use sharex_uploaders::{EmailPromptResult, Interaction};
+use sharex_uploaders::{EmailPromptResult, InstancePickerOption, InstancePickerPrompt, Interaction};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
@@ -527,6 +527,7 @@ impl Render for UploadDialog {
         div()
             .id("upload-dialog")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .font_family(font_family)
             .text_size(px(13.0))
@@ -573,6 +574,10 @@ enum PromptRequest {
         subject: String,
         body: String,
         reply: SyncSender<PromptOutcome<Option<EmailPromptResult>>>,
+    },
+    PickInstance {
+        prompt: InstancePickerPrompt,
+        reply: SyncSender<PromptOutcome<Option<String>>>,
     },
 }
 
@@ -656,11 +661,77 @@ impl SelectPromptState {
     }
 }
 
+/// Pure state for the per-upload destination picker (R008 §3.3): the routed instance cannot take the upload, so
+/// the user picks a compatible one for this single upload. No row is preselected and no id exists until the user
+/// selects one, and there is no fallback: a cancelled or headless picker never sends anywhere.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InstancePickerPromptState {
+    file_name: String,
+    route_label: String,
+    target_name: String,
+    reason: String,
+    instances: Vec<InstancePickerOption>,
+    selected: Option<usize>,
+}
+
+impl InstancePickerPromptState {
+    fn new(prompt: &InstancePickerPrompt) -> Self {
+        Self {
+            file_name: prompt.file_name.clone(),
+            route_label: prompt.route_label.clone(),
+            target_name: prompt.target_name.clone(),
+            reason: prompt.reason.clone(),
+            instances: prompt.compatible_instances.clone(),
+            selected: None,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.instances.is_empty()
+    }
+
+    /// The id of the selected row: `None` while nothing is selected, never a silent default.
+    fn selected_id(&self) -> Option<String> {
+        self.selected.and_then(|idx| self.instances.get(idx)).map(|instance| instance.id.clone())
+    }
+
+    /// Confirming sends to the row the user selected, and to nothing else.
+    fn confirm(&self) -> Option<String> {
+        self.selected_id()
+    }
+
+    /// Cancelling (or closing the window without confirming) never sends to any instance.
+    fn cancel(&self) -> Option<String> {
+        None
+    }
+
+    fn select_index(&mut self, index: usize) {
+        if index < self.instances.len() {
+            self.selected = Some(index);
+        }
+    }
+
+    fn move_selection(&mut self, delta: isize) {
+        if self.instances.is_empty() {
+            return;
+        }
+        let max = (self.instances.len() - 1) as isize;
+        // From no selection either arrow lands on the first row; after that the selection is clamped.
+        let next = match self.selected {
+            Some(selected) => (selected as isize + delta).clamp(0, max),
+            None => 0,
+        };
+        self.selected = Some(next as usize);
+    }
+}
+
 /// Custom uploader [`Interaction`] implementation that opens GPUI dialog windows on the foreground thread.
 ///
 /// Calls from a background upload thread block on a oneshot channel while the foreground GPUI loop displays
 /// the prompt window. If no foreground loop is running or a window cannot be opened (such as in headless
-/// tests), `input_box` falls back to `default` and `select` falls back to the first non-empty option.
+/// tests), `input_box` falls back to `default` and `select` falls back to the first non-empty option. The
+/// per-upload instance picker has no fallback: `pick_instance` returns `None` (nothing is sent) unless the user
+/// explicitly confirms one of the offered instances.
 pub struct AppInteraction {
     sender: Option<async_channel::Sender<PromptRequest>>,
 }
@@ -757,6 +828,27 @@ impl Interaction for AppInteraction {
             Ok(PromptOutcome::Unavailable) | Err(_) => None,
         }
     }
+
+    /// The per-upload picker (R008 §3.3). Unlike the other prompts there is no fallback: when no window can be
+    /// shown, the upload is never silently redirected to another instance.
+    fn pick_instance(&self, prompt: &InstancePickerPrompt) -> Option<String> {
+        let state = InstancePickerPromptState::new(prompt);
+        if state.is_empty() {
+            return None;
+        }
+        let Some(sender) = &self.sender else {
+            return None;
+        };
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        let req = PromptRequest::PickInstance { prompt: prompt.clone(), reply: reply_tx };
+        if sender.try_send(req).is_err() {
+            return None;
+        }
+        match reply_rx.recv() {
+            Ok(PromptOutcome::Resolved(value)) => value,
+            Ok(PromptOutcome::Unavailable) | Err(_) => None,
+        }
+    }
 }
 
 type ReplySlot<T> = Arc<Mutex<Option<SyncSender<PromptOutcome<T>>>>>;
@@ -814,6 +906,7 @@ enum PromptBody {
     Select(SelectPromptState),
     OutputBox { title: String, text: String, textarea: Entity<TextareaState> },
     Email { to_email: Entity<InputState>, subject: Entity<InputState>, message: Entity<TextareaState> },
+    PickInstance(InstancePickerPromptState),
 }
 
 struct PromptDialog {
@@ -828,7 +921,8 @@ impl Drop for PromptDialog {
     fn drop(&mut self) {
         if self.opened.load(Ordering::Acquire) {
             match &self.body {
-                PromptBody::InputBox { .. } | PromptBody::Select(_) => self.reply.resolve_value(None),
+                // Closed without confirming: no value, and the picker never falls back to another instance.
+                PromptBody::InputBox { .. } | PromptBody::Select(_) | PromptBody::PickInstance(_) => self.reply.resolve_value(None),
                 PromptBody::OutputBox { .. } => self.reply.resolve_ack(),
                 PromptBody::Email { .. } => self.reply.resolve_email(None),
             }
@@ -853,6 +947,11 @@ fn open_prompt(req: PromptRequest, cx: &mut App) {
         }
         PromptRequest::Email { reply, .. } => {
             (tr(u::EmailWindow_ShareX_Send_email).to_string(), 620.0, 480.0, 480.0, 360.0, true, PromptReply::Email(Arc::new(Mutex::new(Some(reply.clone())))))
+        }
+        PromptRequest::PickInstance { prompt, reply } => {
+            // The picker shows the file, the route and the reason above the Select-style option list.
+            let h = (250.0 + prompt.compatible_instances.len().min(8) as f32 * 38.0).clamp(340.0, 560.0);
+            ("ShareX - Choose destination".to_string(), 480.0, h, 360.0, 260.0, true, PromptReply::Value(Arc::new(Mutex::new(Some(reply.clone())))))
         }
     };
     let bounds = gpui::Bounds::centered(None, gpui::size(px(width), px(height)), cx);
@@ -915,6 +1014,10 @@ impl PromptDialog {
                 window.focus(&focus, cx);
                 PromptBody::Select(SelectPromptState::new(&values))
             }
+            PromptRequest::PickInstance { prompt, .. } => {
+                window.focus(&focus, cx);
+                PromptBody::PickInstance(InstancePickerPromptState::new(&prompt))
+            }
             PromptRequest::OutputBox { title, text, .. } => {
                 let textarea = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false).default_value(text.clone()));
                 window.focus(&focus, cx);
@@ -960,6 +1063,11 @@ impl PromptDialog {
                 let Some(value) = select.selected_value() else { return };
                 self.reply.resolve_value(Some(value));
             }
+            PromptBody::PickInstance(picker) => {
+                // Only a row the user selected can be confirmed; with no selection there is nothing to send.
+                let Some(id) = picker.confirm() else { return };
+                self.reply.resolve_value(Some(id));
+            }
             PromptBody::OutputBox { .. } => {
                 self.reply.resolve_ack();
             }
@@ -983,6 +1091,7 @@ impl PromptDialog {
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.body {
             PromptBody::InputBox { .. } | PromptBody::Select(_) => self.reply.resolve_value(None),
+            PromptBody::PickInstance(picker) => self.reply.resolve_value(picker.cancel()),
             PromptBody::OutputBox { .. } => self.reply.resolve_ack(),
             PromptBody::Email { .. } => self.reply.resolve_email(None),
         }
@@ -996,6 +1105,7 @@ impl PromptDialog {
             PromptBody::Select(_) => (i::CLIPBOARD_LIST, tr(u::ParserSelectWindow_ShareX_Select).into()),
             PromptBody::OutputBox { title, .. } => (i::TERMINAL, output_box_display_title(title).to_string().into()),
             PromptBody::Email { .. } => (i::EDIT, tr(u::EmailWindow_ShareX_Send_email).into()),
+            PromptBody::PickInstance(_) => (i::UPLOAD, "Choose destination".into()),
         };
         div()
             .flex_none()
@@ -1060,6 +1170,72 @@ impl PromptDialog {
                     );
                 }
                 card(p).flex_1().min_h_0().child(list).into_any_element()
+            }
+            PromptBody::PickInstance(picker) => {
+                // The file, the route that matched and why its target cannot take the upload.
+                let info = div()
+                    .flex_none()
+                    .p(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(picker.file_name.clone()))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(hsla(p.text_secondary))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(if picker.route_label.is_empty() { picker.target_name.clone() } else { format!("{} -> {}", picker.route_label, picker.target_name) }),
+                    )
+                    .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(picker.reason.clone()));
+                let mut list = div().id("instance-picker-options").flex_1().min_h_0().overflow_y_scroll().p(px(6.0)).flex().flex_col().gap(px(2.0));
+                for (idx, instance) in picker.instances.iter().enumerate() {
+                    let is_selected = picker.selected == Some(idx);
+                    let sub_fg = if is_selected { p.accent_foreground } else { p.text_secondary };
+                    list = list.child(
+                        content_text(div())
+                            .id(("instance-picker-option", idx))
+                            .px(px(10.0))
+                            .py(px(8.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .font_weight(if is_selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                            .text_color(hsla(if is_selected { p.accent_foreground } else { p.text }))
+                            .when(is_selected, |d| d.bg(accent_gradient(p)))
+                            .when(!is_selected, |d| d.hover(move |s| s.bg(hover)))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .overflow_hidden()
+                                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(instance.name.clone()))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .font_weight(FontWeight::NORMAL)
+                                            .text_color(hsla(sub_fg))
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(instance.uploader.clone()),
+                                    ),
+                            )
+                            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                                if let PromptBody::PickInstance(picker) = &mut this.body {
+                                    picker.select_index(idx);
+                                    cx.notify();
+                                    if e.click_count() >= 2 {
+                                        this.submit(window, cx);
+                                    }
+                                }
+                            })),
+                    );
+                }
+                card(p).flex_1().min_h_0().flex().flex_col().child(info).child(list).into_any_element()
             }
             PromptBody::OutputBox { textarea, .. } => card(p)
                 .flex_1()
@@ -1171,6 +1347,14 @@ impl PromptDialog {
                     .child(content_text(dialog_button("cancel", tr(h::MyMessageBox_MyMessageBox_Cancel), 96.0, false, true, p)).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))))
                     .child(content_text(dialog_button("ok", tr(h::MyMessageBox_MyMessageBox_OK), 96.0, true, enabled, p)).when(enabled, |b| b.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))));
             }
+            PromptBody::PickInstance(picker) => {
+                // Nothing can be uploaded until a row is selected; confirming is always an explicit action.
+                let enabled = picker.selected_id().is_some();
+                row = row
+                    .child(div().flex_1())
+                    .child(content_text(dialog_button("cancel", tr(h::MyMessageBox_MyMessageBox_Cancel), 96.0, false, true, p)).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))))
+                    .child(content_text(dialog_button("upload-selected", "Upload to selected", 96.0, true, enabled, p)).when(enabled, |b| b.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))));
+            }
             PromptBody::OutputBox { text, .. } => {
                 let text = text.clone();
                 row = row
@@ -1229,6 +1413,7 @@ impl Render for PromptDialog {
         div()
             .id("custom-prompt-dialog")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .font_family(font_family)
             .text_size(px(13.0))
@@ -1244,10 +1429,18 @@ impl Render for PromptDialog {
                         select.move_selection(-1);
                         cx.notify();
                     }
+                    if let PromptBody::PickInstance(picker) = &mut this.body {
+                        picker.move_selection(-1);
+                        cx.notify();
+                    }
                 }
                 "down" => {
                     if let PromptBody::Select(select) = &mut this.body {
                         select.move_selection(1);
+                        cx.notify();
+                    }
+                    if let PromptBody::PickInstance(picker) = &mut this.body {
+                        picker.move_selection(1);
                         cx.notify();
                     }
                 }
@@ -1469,5 +1662,136 @@ mod tests {
         assert_eq!(d.as_deref(), Some("y"));
         assert_eq!(e, None);
         assert_eq!(f.as_deref(), Some("x"));
+    }
+
+    fn picker_option(id: &str, name: &str, uploader: &str) -> InstancePickerOption {
+        InstancePickerOption { id: id.to_string(), name: name.to_string(), uploader: uploader.to_string() }
+    }
+
+    fn picker_prompt(instances: &[InstancePickerOption]) -> InstancePickerPrompt {
+        InstancePickerPrompt {
+            file_name: "clip.mp4".to_string(),
+            route_label: "Videos".to_string(),
+            target_name: "Broken target".to_string(),
+            reason: "its settings are missing".to_string(),
+            compatible_instances: instances.to_vec(),
+        }
+    }
+
+    #[test]
+    fn instance_picker_state_stays_unconfirmed_until_a_row_is_selected() {
+        let instances = vec![picker_option("id1", "First", "Imgur"), picker_option("id2", "Second", "S3")];
+        let mut state = InstancePickerPromptState::new(&picker_prompt(&instances));
+
+        // No row is preselected: confirming or cancelling right away sends nothing, never the first row.
+        assert_eq!(state.selected_id(), None);
+        assert_eq!(state.confirm(), None);
+        assert_eq!(state.cancel(), None);
+
+        // Moving (either direction) or clicking selects a row; confirm then yields that row's id only.
+        state.move_selection(-1);
+        assert_eq!(state.selected_id().as_deref(), Some("id1"));
+        state.move_selection(1);
+        assert_eq!(state.confirm().as_deref(), Some("id2"));
+        state.move_selection(99);
+        assert_eq!(state.confirm().as_deref(), Some("id2"));
+        state.move_selection(-99);
+        assert_eq!(state.confirm().as_deref(), Some("id1"));
+
+        state.select_index(1);
+        assert_eq!(state.confirm().as_deref(), Some("id2"));
+        state.select_index(99);
+        assert_eq!(state.confirm().as_deref(), Some("id2"));
+
+        // Cancelling never sends anywhere, whatever is selected.
+        assert_eq!(state.cancel(), None);
+    }
+
+    #[test]
+    fn instance_picker_state_empty_list_gives_none() {
+        let mut state = InstancePickerPromptState::new(&picker_prompt(&[]));
+        assert!(state.is_empty());
+        assert_eq!(state.selected_id(), None);
+        assert_eq!(state.confirm(), None);
+        state.move_selection(1);
+        state.select_index(0);
+        assert_eq!(state.confirm(), None);
+        assert_eq!(state.cancel(), None);
+    }
+
+    #[test]
+    fn headless_pick_instance_returns_none() {
+        let interaction = AppInteraction::headless();
+        assert_eq!(interaction.pick_instance(&picker_prompt(&[picker_option("id1", "First", "Imgur")])), None);
+        // No compatible instances: still nothing to send.
+        assert_eq!(interaction.pick_instance(&picker_prompt(&[])), None);
+    }
+
+    #[test]
+    fn pick_instance_without_a_foreground_channel_returns_none() {
+        let (tx, rx) = async_channel::unbounded();
+        drop(rx);
+        let interaction = AppInteraction::with_sender(tx);
+        assert_eq!(interaction.pick_instance(&picker_prompt(&[picker_option("id1", "First", "Imgur")])), None);
+    }
+
+    #[test]
+    fn background_channel_pick_instance_requires_an_explicit_confirm() {
+        let (tx, rx) = async_channel::unbounded::<PromptRequest>();
+        let interaction = Arc::new(AppInteraction::with_sender(tx));
+
+        // An empty compatible list never opens a window: no request is sent at all.
+        assert_eq!(interaction.pick_instance(&picker_prompt(&[])), None);
+        assert!(rx.try_recv().is_err());
+
+        let instances = vec![picker_option("id1", "First", "Imgur"), picker_option("id2", "Second", "S3")];
+        let prompt = picker_prompt(&instances);
+        let worker_interaction = interaction.clone();
+        let worker = std::thread::spawn(move || {
+            let unavailable = worker_interaction.pick_instance(&prompt);
+            let dropped = worker_interaction.pick_instance(&prompt);
+            let confirmed = worker_interaction.pick_instance(&prompt);
+            let cancelled = worker_interaction.pick_instance(&prompt);
+            (unavailable, dropped, confirmed, cancelled)
+        });
+
+        // 1. No window could be shown -> None.
+        match rx.recv_blocking().unwrap() {
+            PromptRequest::PickInstance { prompt, reply } => {
+                assert_eq!(prompt.file_name, "clip.mp4");
+                assert_eq!(prompt.route_label, "Videos");
+                assert_eq!(prompt.target_name, "Broken target");
+                assert_eq!(prompt.reason, "its settings are missing");
+                assert_eq!(prompt.compatible_instances, instances);
+                reply.send(PromptOutcome::Unavailable).unwrap();
+            }
+            _ => panic!("expected PickInstance"),
+        }
+        // 2. The reply channel is dropped without an answer -> None.
+        match rx.recv_blocking().unwrap() {
+            PromptRequest::PickInstance { reply, .. } => drop(reply),
+            _ => panic!("expected PickInstance"),
+        }
+        // 3. The user confirmed the selected row -> that row's id.
+        match rx.recv_blocking().unwrap() {
+            PromptRequest::PickInstance { reply, .. } => {
+                reply.send(PromptOutcome::Resolved(Some("id2".into()))).unwrap();
+            }
+            _ => panic!("expected PickInstance"),
+        }
+        // 4. Cancel -> None.
+        match rx.recv_blocking().unwrap() {
+            PromptRequest::PickInstance { reply, .. } => {
+                reply.send(PromptOutcome::Resolved(None)).unwrap();
+            }
+            _ => panic!("expected PickInstance"),
+        }
+
+        let (unavailable, dropped, confirmed, cancelled) = worker.join().unwrap();
+        assert_eq!(unavailable, None);
+        assert_eq!(dropped, None);
+        assert_eq!(confirmed.as_deref(), Some("id2"));
+        assert_eq!(cancelled, None);
+        assert!(rx.try_recv().is_err());
     }
 }

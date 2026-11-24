@@ -14,11 +14,44 @@ cargo test --workspace
 
 Without `-portable` (or `-sandbox`, which saves nothing) ShareX uses the real personal folder (`Documents/ShareX` or the
 path in `PersonalPath.cfg`) and writes its settings there on exit, like the C# ShareX: use `-portable` while developing.
+A new settings folder opens the start screen first, as the C# app does on its first run; it saves its choices when
+closed and does not come back. `-sandbox` never shows it.
 
 Dependencies are optimized in debug builds (`[profile.dev.package."*"]`) because GPUI is slow unoptimized; the
 workspace crates stay fast to compile.
 
 Linux needs the packages listed in `.github/workflows/rust.yml`.
+
+## A string that exists only in the Rust app
+
+UI strings come from the original RESX catalogs under `legacy/`, which we do not edit. For a string the C# app does not
+have, add it to `crates/sharex-l10n/resx/<catalog>/Strings.resx` (same RESX format, `<catalog>` one of the catalog names
+in `crates/sharex-l10n/build.rs`) and use it as `tr(m::YourKey)`. It is English only until translated; other languages
+fall back to English. A key that clashes with a legacy one, a folder that is not a catalog name, or a file other than
+`Strings.resx` fails the build. Prefer an existing translated key (`h::OutputBoxWindow_Close` for a Close button) over a new
+one.
+
+## Keeping `target/` small
+
+Cargo never deletes old build output. Every source change leaves a new copy of each test binary behind, so `target/`
+grows by gigabytes a day and reached 75 GB on one machine. Two things keep it down:
+
+- The dev profile builds with line tables only (`debug = "line-tables-only"`), which is enough for backtraces and
+  panics. In a measurement of the `sharex-uploaders` tests it cut a cold build from 6.9 GB to 2.1 GB. For a debugger that
+  needs variables, build with `--profile debug-full`.
+- Sweep what has not been used for a while. This is safe during development because it only removes files nobody has
+  touched for N days, so the build you are working on stays:
+
+  ```sh
+  cargo install cargo-sweep      # once
+  scripts/sweep-target.sh        # older than 7 days (scripts\sweep-target.ps1 on Windows)
+  ```
+
+  To do it every day, schedule that script: on Linux a `systemd --user` timer or cron entry, on Windows a Task Scheduler
+  task. If `target/` is still huge, `cargo clean` once is always safe; the next build is just cold.
+
+A test binary that reports `No such file or directory` for a fixture is stale: it has a manifest path baked in from an
+old checkout. `cargo clean -p <crate>` fixes it.
 
 ## Comparing with Avalonia ShareX
 

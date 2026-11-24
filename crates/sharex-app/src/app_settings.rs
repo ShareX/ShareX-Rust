@@ -79,7 +79,7 @@ const LANGUAGE_NAMES: [&str; 30] = [
     "Tiếng Việt (Vietnamese)",
 ];
 
-fn language_names() -> Vec<SharedString> {
+pub(crate) fn language_names() -> Vec<SharedString> {
     LANGUAGE_NAMES
         .iter()
         .enumerate()
@@ -372,7 +372,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         check!(m::ApplicationSettingsWindow_WorkflowsOnlyShowEdited, workflows_only_show_edited),
                         check!(m::ApplicationSettingsWindow_TrayAutoExpandCaptureMenu, tray_auto_expand_capture_menu),
                         check!(m::ApplicationSettingsWindow_ShowFileDeleteConfirmation, show_file_delete_confirmation),
-                        Row::text(tr(m::ApplicationSettingsWindow_BrowserPath), |cx| AppState::get(cx).config.browser_path.clone(), |v, cx| AppState::get_mut(cx).config.browser_path = v),
+                        Row::text(tr(m::ApplicationSettingsWindow_BrowserPath), |cx| AppState::get(cx).config.browser_path.clone().unwrap_or_default(), |v, cx| AppState::get_mut(cx).config.browser_path = Some(v)),
                         check!(m::ApplicationSettingsWindow_SaveSettingsAfterTaskCompleted, save_settings_after_task_completed),
                         check!(m::ApplicationSettingsWindow_DevMode, dev_mode),
                     ],

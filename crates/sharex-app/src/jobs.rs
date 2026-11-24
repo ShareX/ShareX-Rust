@@ -69,6 +69,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         },
         HotkeyType::PinToScreenCloseAll => crate::pin_to_screen::close_all(cx),
         HotkeyType::NetworkMonitor => crate::network_monitor_window::show(cx),
+        HotkeyType::MonitorTest => crate::monitor_test_window::show(cx),
         HotkeyType::HashCheck => crate::hash_checker_window::show(file_path, cx),
         HotkeyType::Metadata => crate::metadata_window::show(file_path, cx),
         HotkeyType::FileUpload => match file_path {

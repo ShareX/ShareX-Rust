@@ -15,6 +15,28 @@ pub struct EmailPromptResult {
     pub body: String,
 }
 
+/// One destination instance offered by the per-upload picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstancePickerOption {
+    pub id: String,
+    pub name: String,
+    pub uploader: String,
+}
+
+/// What the picker shows when a routed instance cannot take an upload (R008 §3.3, §3.6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstancePickerPrompt {
+    pub file_name: String,
+    /// The route that matched (`Videos`, `PNG`, ...).
+    pub route_label: String,
+    /// The instance the route points to.
+    pub target_name: String,
+    /// Why it cannot be used: missing, removed or invalid settings.
+    pub reason: String,
+    /// Instances that accept the file and are configured, for this one upload.
+    pub compatible_instances: Vec<InstancePickerOption>,
+}
+
 /// Asks the user something while uploading or parsing (`{inputbox}`, `{select}`, `{outputbox}`, `EmailWindow`).
 pub trait Interaction: Send + Sync {
     fn input_box(&self, title: &str, default: &str) -> Option<String>;
@@ -24,6 +46,12 @@ pub trait Interaction: Send + Sync {
     /// Opens the Send email prompt (`EmailWindow`) pre-filled with `(to_email, subject, body)`.
     /// Returns `None` when cancelled or when no UI is available.
     fn email_dialog(&self, _to_email: &str, _subject: &str, _body: &str) -> Option<EmailPromptResult> {
+        None
+    }
+
+    /// The per-upload picker: returns the id of the instance chosen for this one upload (the route is not
+    /// changed), or `None` when cancelled or when no UI is available.
+    fn pick_instance(&self, _prompt: &InstancePickerPrompt) -> Option<String> {
         None
     }
 }
