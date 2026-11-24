@@ -219,9 +219,9 @@ impl DisplayDiagnosticsWindow {
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
-                            // `TextBlock.section-heading`.
-                            .child(div().text_size(px(15.0)).text_color(hsla(p.text)).child(tr(m::DisplayDiagnosticsWindow_DisplayLayout)))
-                            .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::DisplayDiagnosticsWindow_Description))),
+                            // `TextBlock.section-heading`. Avalonia rounds the lines up to whole pixels: 15px to 20, 13px to 18.
+                            .child(div().text_size(px(15.0)).line_height(px(20.0)).text_color(hsla(p.text)).child(tr(m::DisplayDiagnosticsWindow_DisplayLayout)))
+                            .child(div().line_height(px(18.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::DisplayDiagnosticsWindow_Description))),
                     ),
             )
             .child(layout_view(&self.report.monitors, self.report.cursor, width, theme, window))
@@ -654,6 +654,7 @@ impl Render for DisplayDiagnosticsWindow {
                             .flex()
                             .items_center()
                             .gap(px(7.0))
+                            .line_height(px(18.0))
                             .when(!self.status_visible, |d| d.opacity(0.0))
                             .child(icon(i::CIRCLE_CHECK, 13.0, p.status_success))
                             .child(
