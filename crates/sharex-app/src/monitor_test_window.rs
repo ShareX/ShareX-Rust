@@ -331,9 +331,13 @@ impl MonitorTestWindow {
             cx.notify();
             return;
         }
-        // `ColorView`: alpha shown (the RGB setter drops it, the gradient colors keep it), no eyedropper.
+        // `ColorView` has no eyedropper. The gradient colors keep their alpha. `RgbColor`'s setter drops it, so the RGB
+        // picker has no alpha bar either: one would only make the picker translucent while the pattern stays opaque.
         let color = rgba8(self.color(target));
-        let picker = cx.new(|cx| ColorPicker::new(color, window, cx).without_eyedropper());
+        let picker = cx.new(|cx| {
+            let picker = ColorPicker::new(color, window, cx);
+            if target == ColorTarget::Rgb { picker.rgb_only() } else { picker.without_eyedropper() }
+        });
         let subscription = cx.subscribe_in(&picker, window, move |this: &mut Self, _, e: &ColorPickerEvent, _, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 let c = [c.r, c.g, c.b, c.a];
@@ -732,7 +736,7 @@ impl Render for MonitorTestWindow {
             }))
             .child(pattern)
             .when(self.controls_visible, |d| d.child(div().absolute().top(px(16.0)).left_0().right_0().flex().justify_center().child(self.panel(&p, window, cx))))
-            // Light dismiss: a left or right press outside an open list or picker closes it and goes no further, so it
+            // Light dismiss: a press of any button outside an open list or picker closes it and goes no further, so it
             // neither reaches the pattern nor clicks what is under it.
             .when(self.open_combo.is_some() || self.picker.is_some(), |d| {
                 d.child(
@@ -742,8 +746,7 @@ impl Render for MonitorTestWindow {
                             .absolute()
                             .inset_0()
                             .occlude()
-                            .on_mouse_down(MouseButton::Left, cx.listener(Self::light_dismiss))
-                            .on_mouse_down(MouseButton::Right, cx.listener(Self::light_dismiss)),
+                            .on_any_mouse_down(cx.listener(Self::light_dismiss)),
                     )
                     .with_priority(2),
                 )
