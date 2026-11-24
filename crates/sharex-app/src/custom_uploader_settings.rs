@@ -251,7 +251,7 @@ pub fn open(cx: &mut App) {
                 open_syntax_menu: None,
                 testing: false,
                 modal: None,
-                focus: cx.focus_handle(),
+                focus: sharex_ui::focus::initial_focus(window, cx),
                 _subs: vec![sub],
             }
         })
