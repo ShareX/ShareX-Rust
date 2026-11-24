@@ -132,7 +132,10 @@ pub fn personal_path_config_file() -> PathBuf {
     personal_path_config_file_in(&application_folder(), &default_personal_folder())
 }
 
-fn personal_path_config_file_in(application_folder: &Path, default_personal_folder: &Path) -> PathBuf {
+fn personal_path_config_file_in(
+    application_folder: &Path,
+    default_personal_folder: &Path,
+) -> PathBuf {
     let next_to_exe = application_folder.join(PERSONAL_PATH_CONFIG_FILE_NAME);
     if next_to_exe.exists() {
         next_to_exe
@@ -168,10 +171,20 @@ pub fn write_personal_path_config(file: &Path, path: &str) -> std::io::Result<bo
 /// means the default folder (`ShareX` next to the executable in portable mode); anything else is sanitized, has
 /// its variables expanded and, when relative, is resolved against the executable's folder.
 pub fn personal_folder_preview(text: &str, portable: bool) -> PathBuf {
-    personal_folder_preview_in(&application_folder(), &default_personal_folder(), text, portable)
+    personal_folder_preview_in(
+        &application_folder(),
+        &default_personal_folder(),
+        text,
+        portable,
+    )
 }
 
-fn personal_folder_preview_in(application_folder: &Path, default_personal_folder: &Path, text: &str, portable: bool) -> PathBuf {
+fn personal_folder_preview_in(
+    application_folder: &Path,
+    default_personal_folder: &Path,
+    text: &str,
+    portable: bool,
+) -> PathBuf {
     let path = crate::name_parser::sanitize_path(text);
     if path.is_empty() {
         if portable {
@@ -346,7 +359,10 @@ mod tests {
     }
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("sharex-personal-path-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "sharex-personal-path-{name}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -357,23 +373,35 @@ mod tests {
         let dir = temp_dir("location");
         let (exe, documents) = (dir.join("app"), dir.join("Documents").join("ShareX"));
         std::fs::create_dir_all(&exe).unwrap();
-        assert_eq!(personal_path_config_file_in(&exe, &documents), documents.join("PersonalPath.cfg"));
+        assert_eq!(
+            personal_path_config_file_in(&exe, &documents),
+            documents.join("PersonalPath.cfg")
+        );
         std::fs::write(exe.join("PersonalPath.cfg"), "").unwrap();
-        assert_eq!(personal_path_config_file_in(&exe, &documents), exe.join("PersonalPath.cfg"));
+        assert_eq!(
+            personal_path_config_file_in(&exe, &documents),
+            exe.join("PersonalPath.cfg")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn config_round_trips_like_the_csharp_file() {
         let dir = temp_dir("round-trip");
-        let file = dir.join("Documents").join("ShareX").join("PersonalPath.cfg");
+        let file = dir
+            .join("Documents")
+            .join("ShareX")
+            .join("PersonalPath.cfg");
         // Empty and no file yet: nothing to store.
         assert!(!write_personal_path_config(&file, "  ").unwrap());
         assert!(!file.exists());
         assert_eq!(read_personal_path_config(&file), "");
         // A new path creates the folder and the file, UTF-8 with a byte order mark, trimmed.
         assert!(write_personal_path_config(&file, "  D:\\ShareX data \r\n").unwrap());
-        assert_eq!(std::fs::read(&file).unwrap(), b"\xEF\xBB\xBFD:\\ShareX data");
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            b"\xEF\xBB\xBFD:\\ShareX data"
+        );
         assert_eq!(read_personal_path_config(&file), "D:\\ShareX data");
         // The same path in another case is not a change.
         assert!(!write_personal_path_config(&file, "d:\\sharex DATA").unwrap());
@@ -391,7 +419,9 @@ mod tests {
     fn writing_to_a_place_that_is_not_a_folder_is_an_error() {
         let dir = temp_dir("blocked");
         std::fs::write(dir.join("file"), "").unwrap();
-        assert!(write_personal_path_config(&dir.join("file").join("PersonalPath.cfg"), "x").is_err());
+        assert!(
+            write_personal_path_config(&dir.join("file").join("PersonalPath.cfg"), "x").is_err()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -399,19 +429,51 @@ mod tests {
     fn preview_resolves_empty_relative_and_variable_paths() {
         let dir = temp_dir("preview");
         let (exe, documents) = (dir.join("app"), dir.join("Documents").join("ShareX"));
-        assert_eq!(personal_folder_preview_in(&exe, &documents, "", false), documents);
-        assert_eq!(personal_folder_preview_in(&exe, &documents, "   ", true), exe.join("ShareX"));
-        assert_eq!(personal_folder_preview_in(&exe, &documents, "Data", false), exe.join("Data"));
-        assert_eq!(personal_folder_preview_in(&exe, &documents, "./Data/../Other", false), exe.join("Other"));
-        assert_eq!(personal_folder_preview_in(&exe, &documents, "../Data", false), dir.join("Data"));
-        unsafe { std::env::set_var("SHAREX_PERSONAL_TEST", dir.join("env").to_string_lossy().as_ref()) };
-        assert_eq!(personal_folder_preview_in(&exe, &documents, "%SHAREX_PERSONAL_TEST%/ShareX", false), dir.join("env").join("ShareX"));
+        assert_eq!(
+            personal_folder_preview_in(&exe, &documents, "", false),
+            documents
+        );
+        assert_eq!(
+            personal_folder_preview_in(&exe, &documents, "   ", true),
+            exe.join("ShareX")
+        );
+        assert_eq!(
+            personal_folder_preview_in(&exe, &documents, "Data", false),
+            exe.join("Data")
+        );
+        assert_eq!(
+            personal_folder_preview_in(&exe, &documents, "./Data/../Other", false),
+            exe.join("Other")
+        );
+        assert_eq!(
+            personal_folder_preview_in(&exe, &documents, "../Data", false),
+            dir.join("Data")
+        );
+        unsafe {
+            std::env::set_var(
+                "SHAREX_PERSONAL_TEST",
+                dir.join("env").to_string_lossy().as_ref(),
+            )
+        };
+        assert_eq!(
+            personal_folder_preview_in(&exe, &documents, "%SHAREX_PERSONAL_TEST%/ShareX", false),
+            dir.join("env").join("ShareX")
+        );
         // Characters not allowed in a file name are removed, like `FileHelpers.SanitizePath`.
-        assert_eq!(personal_folder_preview_in(&exe, &documents, "Da*ta?", false), exe.join("Data"));
+        assert_eq!(
+            personal_folder_preview_in(&exe, &documents, "Da*ta?", false),
+            exe.join("Data")
+        );
         // A first character of more than one byte used to panic in `sanitize_path`.
-        assert_eq!(personal_folder_preview_in(&exe, &documents, "éa", false), exe.join("éa"));
+        assert_eq!(
+            personal_folder_preview_in(&exe, &documents, "éa", false),
+            exe.join("éa")
+        );
         let absolute = dir.join("abs");
-        assert_eq!(personal_folder_preview_in(&exe, &documents, &absolute.to_string_lossy(), false), absolute);
+        assert_eq!(
+            personal_folder_preview_in(&exe, &documents, &absolute.to_string_lossy(), false),
+            absolute
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -420,10 +482,18 @@ mod tests {
         let dir = temp_dir("ensure");
         std::fs::write(dir.join("file"), "").unwrap();
         let default = dir.join("Documents").join("ShareX");
-        let mut paths = AppPaths { personal_folder: dir.join("file").join("ShareX"), portable: false, sandbox: false };
+        let mut paths = AppPaths {
+            personal_folder: dir.join("file").join("ShareX"),
+            portable: false,
+            sandbox: false,
+        };
         paths.ensure_personal_folder(&default);
         assert_eq!(paths.personal_folder, default);
-        let mut paths = AppPaths { personal_folder: dir.join("new").join("ShareX"), portable: false, sandbox: false };
+        let mut paths = AppPaths {
+            personal_folder: dir.join("new").join("ShareX"),
+            portable: false,
+            sandbox: false,
+        };
         paths.ensure_personal_folder(&default);
         assert_eq!(paths.personal_folder, dir.join("new").join("ShareX"));
         assert!(paths.personal_folder.is_dir());
