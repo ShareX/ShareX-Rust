@@ -445,6 +445,9 @@ impl Thumbnails {
 struct Hover {
     id: u64,
     frame: Option<Arc<RenderImage>>,
+    /// Set when the card is painted. A card scrolled out of the list is dropped without a hover exit, so a frame
+    /// that doesn't paint it stops the animation (`OnThumbnailPreviewDetached`).
+    painted: std::rc::Rc<std::cell::Cell<bool>>,
     _task: gpui::Task<()>,
 }
 
@@ -521,13 +524,6 @@ fn play_animation(path: PathBuf, max_size: u32, tx: async_channel::Sender<Arc<Re
     }
 }
 
-/// The task with its index in display order, for the cards of the rows on screen.
-#[derive(Clone)]
-struct Card {
-    index: usize,
-    task: TaskItem,
-}
-
 impl MainWindow {
     /// The task ids in display order: the most recent first, as `AddTask` inserts each new task at the top.
     fn ordered_ids(cx: &App) -> Vec<u64> {
@@ -536,10 +532,12 @@ impl MainWindow {
 
     /// The thumbnail of a task, at `pixels` device pixels, starting to decode it when there is none yet.
     fn task_thumbnail(&mut self, task: &TaskItem, pixels: (u32, u32), cx: &mut Context<Self>) -> Option<(Arc<RenderImage>, u32, u32)> {
-        let source = match (&task.image, &task.file_path) {
-            (Some(image), _) => Source::Image(Arc::as_ptr(image) as usize),
-            // `Refresh`: an image file on disk (video files need the shell's thumbnails, which are not ported).
-            (None, Some(path)) if is_image_file(path) && path.is_file() => Source::File(path.clone()),
+        let source = match (&task.file_path, &task.image) {
+            // `Refresh`: the image file on disk, once there is one (video files need the shell's thumbnails, which
+            // are not ported).
+            (Some(path), _) if is_image_file(path) && path.is_file() => Source::File(path.clone()),
+            // `RefreshFromOwnedImage`: the image in memory until then.
+            (_, Some(image)) => Source::Image(Arc::as_ptr(image) as usize),
             _ => {
                 if let Some(entry) = self.thumbnails.images.entries.remove(&task.id) {
                     self.thumbnails.images.release(entry);
@@ -568,22 +566,18 @@ impl MainWindow {
         };
         self.thumbnails.images.entries.insert(task.id, Entry { source: source.clone(), size: pixels, thumb });
         let (id, image, (max_w, max_h)) = (task.id, task.image.clone(), pixels);
-        // `RefreshFromOwnedImage` makes a preview of the image in memory, and `Refresh` decodes the file once it is
-        // on disk, which replaces it.
-        let from_file = task.file_path.as_deref().is_some_and(|p| is_image_file(p) && p.is_file());
         let decode = cx.background_executor().spawn(async move {
-            let rgba = match (image, &source) {
-                // The image in memory, sized as `Refresh` sizes the file it was saved to, when there is one.
-                (Some(image), _) => {
-                    let (w, h) = if from_file { decode_size(image.width(), image.height(), max_w, max_h) } else { preview_size(image.width(), image.height(), max_w, max_h) };
-                    resized(&image, w, h)
-                }
-                (None, Source::File(path)) => {
+            let rgba = match (&source, image) {
+                (Source::File(path), _) => {
                     let decoded = image::open(path)?.into_rgba8();
                     let (w, h) = decode_size(decoded.width(), decoded.height(), max_w, max_h);
                     resized(&decoded, w, h)
                 }
-                (None, Source::Image(_)) => anyhow::bail!("no image"),
+                (Source::Image(_), Some(image)) => {
+                    let (w, h) = preview_size(image.width(), image.height(), max_w, max_h);
+                    resized(&image, w, h)
+                }
+                (Source::Image(_), None) => anyhow::bail!("no image"),
             };
             let (w, h) = rgba.dimensions();
             anyhow::Ok((source, to_render_image(rgba), w, h))
@@ -640,7 +634,9 @@ impl MainWindow {
                 }
             }
         });
-        self.thumbnails.hover = Some(Hover { id, frame: None, _task: task });
+        // The card was just painted: the pointer is on it.
+        let painted = std::rc::Rc::new(std::cell::Cell::new(true));
+        self.thumbnails.hover = Some(Hover { id, frame: None, painted, _task: task });
     }
 
     /// `StopHoverAnimation`: the still thumbnail shows again.
@@ -655,7 +651,8 @@ impl MainWindow {
         let ids: HashSet<u64> = AppState::get(cx).tasks.iter().map(|t| t.id).collect();
         self.thumbnails.selection.retain(&ids);
         self.thumbnails.images.retain(&ids);
-        if self.thumbnails.hover.as_ref().is_some_and(|h| !ids.contains(&h.id)) {
+        // Gone from the list, or not painted in the last frame (scrolled away).
+        if self.thumbnails.hover.as_ref().is_some_and(|h| !ids.contains(&h.id) || !h.painted.replace(false)) {
             self.stop_hover();
         }
         sharex_editor::surface::drop_images(window, self.thumbnails.images.stale.drain(..));
@@ -745,29 +742,30 @@ impl MainWindow {
             .map(|row| {
                 // Only the tasks of the rows on screen, newest first.
                 let tasks = &AppState::get(cx).tasks;
-                let cards: Vec<Card> = (row * columns..((row + 1) * columns).min(tasks.len())).map(|index| Card { index, task: tasks[tasks.len() - 1 - index].clone() }).collect();
+                let cards: Vec<TaskItem> = (row * columns..((row + 1) * columns).min(tasks.len())).map(|index| tasks[tasks.len() - 1 - index].clone()).collect();
                 let mut line = div().flex();
-                for card in cards {
-                    line = line.child(self.thumbnail_card(card, window, cx));
+                for task in cards {
+                    line = line.child(self.thumbnail_card(task, window, cx));
                 }
                 line.into_any_element()
             })
             .collect()
     }
 
-    fn thumbnail_card(&mut self, card: Card, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn thumbnail_card(&mut self, task: TaskItem, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Theme::get(cx).palette.clone();
         let config = &AppState::get(cx).config;
         let (tw, th) = thumbnail_size(config.thumbnail_size);
         let show_title = config.show_thumbnail_title;
         let title_location = config.thumbnail_title_location;
         let action = config.thumbnail_click_action;
-        let Card { index, task } = card;
         let id = task.id;
         let scale = window.scale_factor().max(1.0);
         let pixels = ((tw as f32 * scale).ceil() as u32, (th as f32 * scale).ceil() as u32);
         let still = self.task_thumbnail(&task, pixels, cx);
-        let hover_frame = self.thumbnails.hover.as_ref().filter(|h| h.id == id).and_then(|h| h.frame.clone());
+        let hover = self.thumbnails.hover.as_ref().filter(|h| h.id == id);
+        let hover_frame = hover.and_then(|h| h.frame.clone());
+        let hover_painted = hover.map(|h| h.painted.clone());
         let selected = self.thumbnails.selection.is_selected(id);
         let keyboard_focused = self.thumbnails.keyboard_focus == Some(id) && self.focus.is_focused(window);
         let clickable = is_clickable(action, &task, Path::is_file);
@@ -816,6 +814,10 @@ impl MainWindow {
             .items_center()
             .justify_center()
             .when(clickable, |d| d.cursor_pointer());
+        // Marks the hovered card as painted; the list's measuring pass lays a row out without painting it.
+        if let Some(painted) = hover_painted {
+            preview = preview.child(canvas(move |_, _, _| painted.set(true), |_, _, _, _| {}).absolute().size_0());
+        }
         let hover_frame = hover_frame.map(|f| {
             let s = f.size(0);
             (f, s.width.0 as u32, s.height.0 as u32)
@@ -905,8 +907,11 @@ impl MainWindow {
                     let ctrl = e.modifiers.control || e.modifiers.platform;
                     this.thumbnails.suppress_click = ctrl || e.modifiers.shift;
                     this.thumbnails.keyboard_focus = None;
+                    // The card's place now: a task may have been added since the last frame.
                     let ids = Self::ordered_ids(cx);
-                    this.thumbnails.selection.press(&ids, index, ctrl, e.modifiers.shift);
+                    if let Some(index) = ids.iter().position(|&x| x == id) {
+                        this.thumbnails.selection.press(&ids, index, ctrl, e.modifiers.shift);
+                    }
                     cx.stop_propagation();
                     cx.notify();
                 }),
