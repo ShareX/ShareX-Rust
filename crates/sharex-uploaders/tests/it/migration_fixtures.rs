@@ -371,3 +371,19 @@ fn a_stale_sharing_service_with_default_destinations_is_not_reported() {
     let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
     assert!(migrated.report.unmapped.is_empty(), "{:?}", migrated.report.unmapped);
 }
+
+#[test]
+fn the_fixtures_saved_extension_lists_equal_the_premade_lists_so_no_extension_type_is_added() {
+    // ApplicationConfig.json says ApplicationVersion 18.0.1, but ShareX routes by the SAVED
+    // AdvancedSettings.ImageExtensions / TextExtensions (TaskHelpers.FindDataType), and the fixture's saved lists are
+    // the 22.4.0 lists (webp is an image, tif is not, the version says nothing). They equal the premade lists, so
+    // migration adds no custom file type: .webp -> Images and .tif -> Other files, as ShareX does for this file.
+    let (app, hotkeys, uploaders, _) = load(UPLOADERS[1].1);
+    assert_eq!(app.application_version, "18.0.1");
+    let adv = app.default_task_settings.advanced();
+    assert!(adv.image_extensions.iter().any(|e| e == "webp"));
+    assert!(!adv.image_extensions.iter().any(|e| e == "tif"));
+    let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
+    assert!(migrated.table.custom_file_types.is_empty(), "{:?}", migrated.table.custom_file_types);
+    assert_eq!(migrated.report.created_routes.len(), 3);
+}
