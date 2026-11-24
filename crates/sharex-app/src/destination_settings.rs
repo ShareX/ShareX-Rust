@@ -878,6 +878,9 @@ impl DestinationSettingsWindow {
                     ),
                     cx,
                 );
+                // The migration is applied and persisted, so show what it made in the Migration report
+                // window (#134, R008 §3.7). The preview above stays inline; a failed apply never gets here.
+                crate::migration_report::show_migration_report(&report, cx);
             }
             Err(e) => self.set_status(StatusKind::Error, e, cx),
         }
