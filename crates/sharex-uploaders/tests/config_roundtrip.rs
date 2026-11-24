@@ -80,8 +80,8 @@ fn application_config_fixture_round_trips_with_unknown_fields() {
     assert_eq!(config.default_task_settings.image_destination, "Dropbox");
     assert_eq!(config.application_version, "18.0.1");
     assert!(config.other.contains_key("ProxySettings"), "unmodelled top-level field was dropped on load");
-    // `BrowserPath` has no initializer in ApplicationConfig.cs, so C# writes null until it is set.
-    let expected = with_null_strings_empty(original, &["/BrowserPath"]);
+    // `BrowserPath` null is kept as null on save (C# writes null until it is set).
+    let expected = with_null_strings_empty(original, &[]);
     assert_same("ApplicationConfig.json", &expected, &serde_json::to_value(&config).unwrap());
 }
 
@@ -89,7 +89,7 @@ fn application_config_fixture_round_trips_with_unknown_fields() {
 fn hotkeys_config_fixture_round_trips_with_per_hotkey_task_settings() {
     let original = value(HOTKEYS_CONFIG);
     let config: HotkeysConfig = serde_json::from_value(original.clone()).unwrap();
-    assert_eq!(config.hotkeys.len(), 5);
+    assert_eq!(config.hotkeys.len(), 8);
     assert!(!config.hotkeys[1].task_settings.use_default_destinations);
     assert_eq!(config.hotkeys[2].task_settings.image_destination, "AmazonS3");
     assert!(config.hotkeys[2].task_settings.override_custom_uploader);
