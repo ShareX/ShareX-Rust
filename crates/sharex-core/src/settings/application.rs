@@ -58,6 +58,11 @@ pub struct ApplicationConfig {
     /// Recently used colors, newest first, shared by the color pickers (`HelpersOptions.RecentColors`).
     pub recent_colors: Vec<DColor>,
 
+    // Clipboard formats
+    /// Custom formats under the main window's Copy submenu (`ClipboardContentFormats`, empty by default).
+    #[serde(deserialize_with = "super::task::null_as_default")]
+    pub clipboard_content_formats: Vec<ClipboardFormat>,
+
     // Upload
     pub upload_limit: i32,
     pub buffer_size_power: i32,
@@ -161,6 +166,7 @@ impl Default for ApplicationConfig {
             thumbnail_click_action: ThumbnailViewClickAction::Default,
             hidden_tools: Vec::new(),
             recent_colors: Vec::new(),
+            clipboard_content_formats: Vec::new(),
             upload_limit: 0,
             buffer_size_power: 5,
             max_upload_fail_retry: 1,
@@ -208,6 +214,24 @@ impl Default for ApplicationConfig {
             application_version: String::new(),
             other: Map::new(),
         }
+    }
+}
+
+/// A custom clipboard format (`ShareX.HelpersLib.ClipboardFormat`): a name for the menu and a pattern of
+/// upload variables (`$url`, `$filename`, ...) and name parser variables (`%y`, ...). ShareX writes a string it
+/// never set as `null`, read here as empty, which ShareX treats the same.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct ClipboardFormat {
+    #[serde(deserialize_with = "super::task::null_as_default")]
+    pub description: String,
+    #[serde(deserialize_with = "super::task::null_as_default")]
+    pub format: String,
+}
+
+impl ClipboardFormat {
+    pub fn new(description: impl Into<String>, format: impl Into<String>) -> Self {
+        Self { description: description.into(), format: format.into() }
     }
 }
 
