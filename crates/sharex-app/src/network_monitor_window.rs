@@ -706,6 +706,7 @@ impl Render for NetworkMonitorWindow {
         div()
             .id("network-monitor-window")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .capture_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .font_family(theme.font_family)

@@ -301,6 +301,7 @@ impl Render for DebugLogWindow {
         div()
             .id("debug-log-window")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .capture_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()

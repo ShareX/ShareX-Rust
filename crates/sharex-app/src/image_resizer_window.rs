@@ -856,6 +856,7 @@ impl Render for ImageResizerWindow {
         div()
             .id("image-resizer")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
             .font_family(theme.font_family)

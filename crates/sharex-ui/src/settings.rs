@@ -509,6 +509,7 @@ impl Render for SettingsView {
         div()
             .id("settings")
             .track_focus(&self.focus)
+            .map(crate::focus::tab_navigation)
             .size_full()
             .relative()
             .flex()

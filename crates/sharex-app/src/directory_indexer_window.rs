@@ -1021,6 +1021,7 @@ impl Render for DirectoryIndexerWindow {
         div()
             .id("directory-indexer")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
             .font_family(theme.font_family)

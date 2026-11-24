@@ -826,6 +826,7 @@ impl Render for ImageConverterWindow {
         div()
             .id("image-converter")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
             .font_family(theme.font_family)

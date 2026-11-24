@@ -1541,6 +1541,7 @@ impl Render for HistoryView {
         div()
             .id("history-window")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .key_context("HistoryWindow")
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))

@@ -1375,6 +1375,7 @@ impl Render for CustomUploaderSettings {
         div()
             .id("custom-uploader-settings")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
             .font_family(theme.font_family)

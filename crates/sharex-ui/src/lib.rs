@@ -8,6 +8,7 @@ pub mod dismiss;
 pub mod dialog;
 pub mod fields;
 pub mod flyout;
+pub mod focus;
 pub mod form;
 pub mod settings;
 pub mod slider;
@@ -63,7 +64,7 @@ impl Theme {
 
     pub fn init(cx: &mut App, kind: ThemeKind) {
         fonts::load(cx);
-        combo::init(cx);
+        focus::init(cx);
         cx.set_global(Theme::new(kind));
     }
 }

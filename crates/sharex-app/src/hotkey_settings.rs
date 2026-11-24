@@ -462,6 +462,8 @@ impl Render for HotkeySettingsWindow {
         div()
             .id("hotkey-settings")
             .track_focus(&self.focus)
+            // While a hotkey is being captured, Tab is a key to capture.
+            .when(self.capturing.is_none(), sharex_ui::focus::tab_navigation)
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
