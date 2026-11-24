@@ -29,7 +29,7 @@ use gpui::{
 use sharex_theme::{Palette, Rgba8};
 use std::cell::RefCell;
 
-gpui::actions!(sharex_focus, [FocusNextControl, FocusPreviousControl]);
+gpui::actions!(sharex_focus, [FocusNextControl, FocusPreviousControl, WindowTabNavigation]);
 
 struct Bound;
 impl Global for Bound {}
@@ -50,6 +50,9 @@ pub fn init(cx: &mut App) {
 /// Puts Tab and Shift+Tab on a window: add it to the window's root element.
 pub fn tab_navigation<E: InteractiveElement>(element: E) -> E {
     element
+        // Never dispatched: it marks the window for `takes_part`. A combo handles `FocusNextControl` on its own
+        // trigger, so that action can't tell whether the window takes part.
+        .on_action(|_: &WindowTabNavigation, _, _| {})
         .on_action(|_: &FocusNextControl, window, cx| advance(false, window, cx))
         .on_action(|_: &FocusPreviousControl, window, cx| advance(true, window, cx))
 }
@@ -191,7 +194,7 @@ pub fn initial_focus(window: &mut Window, cx: &mut App) -> FocusHandle {
 
 /// Whether the focused control is in a window with [`tab_navigation`].
 fn takes_part(window: &Window, cx: &App) -> bool {
-    window.is_action_available(&FocusNextControl, cx)
+    window.is_action_available(&WindowTabNavigation, cx)
 }
 
 fn is_activation_key(e: &KeyDownEvent) -> bool {
