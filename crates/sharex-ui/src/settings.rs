@@ -6,7 +6,7 @@
 use crate::color_picker::{ColorPicker, ColorPickerEvent};
 use crate::combo::{self, ComboKeys};
 use crate::form::{check_box, combo_box, combo_list, compact_button, hint, section_title, text_box_frame};
-use crate::{accent_gradient, hsla, icon, Theme};
+use crate::{hsla, icon, Theme};
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
@@ -171,6 +171,9 @@ pub struct SettingsView {
     open_menu: Option<(String, Entity<crate::flyout::FlyoutMenu>)>,
     /// The color picker open from a `Row::Color`, by row key.
     open_color: Option<(String, Entity<ColorPicker>, Subscription)>,
+    /// Where each `Row::Color` button was last painted, in window coordinates, so its popup can open below it or,
+    /// without room there, above it (Avalonia's `Popup` placement).
+    color_buttons: Rc<std::cell::RefCell<HashMap<String, gpui::Bounds<gpui::Pixels>>>>,
     inputs: HashMap<String, (Entity<InputState>, Subscription)>,
     focus: FocusHandle,
     _search_subscription: Subscription,
@@ -199,6 +202,7 @@ impl SettingsView {
             open_combo: None,
             open_menu: None,
             open_color: None,
+            color_buttons: Rc::default(),
             inputs: HashMap::new(),
             focus: cx.focus_handle(),
             _search_subscription: sub,
@@ -460,9 +464,9 @@ impl SettingsView {
                 let open = self.open_color.as_ref().is_some_and(|(k, _, _)| *k == key);
                 let k = key.clone();
                 let (get, set) = (get.clone(), set.clone());
-                // `ColorPickerDropdown`: MinWidth 130, a 24px swatch (radius 4, 6px gap) and a 10px chevron.
+                // `ColorPickerDropdown`: a 24px swatch (radius 4, 6px gap) and a 10px chevron, 62 x 40 as the C# app
+                // draws it (its `MinWidth="130"` does not reach the button).
                 let button = crate::controls::DropdownButton::new(SharedString::from(format!("{key}-color")), div().mr(px(6.0)).child(crate::controls::color_swatch(color, 24.0, 4.0, false, &p)))
-                    .min_width(130.0)
                     .open(open)
                     .on_click(cx.listener(move |v, e: &gpui::ClickEvent, window, cx| {
                         if crate::dismiss::just_closed(&k, e) {
@@ -475,17 +479,30 @@ impl SettingsView {
                         }
                         cx.notify();
                     }));
-                let mut wrapper = div().relative().flex().child(button);
-                if let Some((open_key, picker, _)) = &self.open_color
+                let buttons = self.color_buttons.clone();
+                let k = key.clone();
+                let tracker = gpui::canvas(move |bounds, _, _| {
+                    buttons.borrow_mut().insert(k.clone(), bounds);
+                }, |_, _, _, _| {})
+                .absolute()
+                .size_full();
+                let mut wrapper = div().relative().flex().child(button).child(tracker);
+                let anchor = self.color_buttons.borrow().get(&key).copied();
+                if let (Some((open_key, picker, _)), Some(anchor)) = (&self.open_color, anchor)
                     && *open_key == key
                 {
                     let entity = cx.entity();
                     let k = key.clone();
-                    // The `Popup` below the button (`VerticalOffset` 4): `Background.Panel`, radius 8, padding 4.
+                    // The `Popup` below the button, or above it without room (`Placement="Bottom"`,
+                    // `VerticalOffset` 4): `Background.Panel`, radius 8, padding 4.
                     wrapper = wrapper.child(
-                        div().absolute().top(px(44.0)).left_0().child(
+                        div().absolute().top_0().left_0().child(
                             gpui::deferred(
-                                gpui::anchored().snap_to_window_with_margin(px(4.0)).child(
+                                gpui::anchored()
+                                    .attach(anchor, gpui::Anchor::BottomLeft)
+                                    .offset(gpui::point(px(0.0), px(4.0)))
+                                    .snap_to_window_with_margin(px(4.0))
+                                    .child(
                                     div()
                                         .id(SharedString::from(format!("{key}-color-popup")))
                                         .occlude()
@@ -555,15 +572,15 @@ impl Render for SettingsView {
                     .id(SharedString::from(format!("nav-{id}")))
                     .min_h(px(32.0))
                     .my(px(1.0))
-                    .px(px(2.0))
-                    .py(px(3.0))
                     .rounded(px(4.0))
                     .flex()
                     .items_center()
                     .relative()
-                    .when(selected, |d| d.bg(accent_gradient(&p)))
-                    .when(!selected, |d| d.hover(move |s| s.bg(hover)))
-                    .when(is_parent, |d| d.child(div().absolute().left(px(10.0)).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::CHEVRON_DOWN, 16.0, fg))))
+                    // `TreeViewItemBackgroundSelected`: the solid accent fill, not the gradient, outlined inside in
+                    // `Accent.Border` (`ShareX.BoxShadow.Accent.Outline`, which shows when the fill is close to the
+                    // background). The 1px border replaces 1px of padding, so nothing moves.
+                    .map(|d| if selected { d.px(px(1.0)).py(px(2.0)).border_1().border_color(hsla(p.accent_border)).bg(hsla(p.accent_start)) } else { d.px(px(2.0)).py(px(3.0)).hover(move |s| s.bg(hover)) })
+                    .when(is_parent, |d| d.child(div().absolute().left(px(if selected { 9.0 } else { 10.0 })).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::CHEVRON_DOWN, 16.0, fg))))
                     .child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
                     .on_click(cx.listener(move |v, _, _, cx| v.select(id, cx))),
