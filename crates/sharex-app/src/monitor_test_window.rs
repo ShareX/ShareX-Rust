@@ -30,6 +30,9 @@ const LABEL_WIDTH: f32 = 96.0;
 const VALUE_WIDTH: f32 = 52.0;
 const SPEED_VALUE_WIDTH: f32 = 76.0;
 const COLUMN_SPACING: f32 = 12.0;
+/// The mode buttons' widths (`ColumnDefinitions="*,*,*,*,*"`, `ColumnSpacing="8"`): 130.8 each, which Avalonia's
+/// layout rounding makes 130, 131, 131, 131 and 131 (measured on the reference at 100%).
+const MODE_BUTTON_WIDTHS: [f32; 5] = [130.0, 131.0, 131.0, 131.0, 131.0];
 
 /// `MonitorTestWindow.OnOpened`: the monitor under the pointer, else the primary monitor, else the first.
 pub fn pick_monitor(monitors: &[MonitorInfo], pointer: Option<(i32, i32)>) -> Option<usize> {
@@ -373,7 +376,7 @@ impl MonitorTestWindow {
         cx.stop_propagation();
     }
 
-    /// A combo box filling its cell, with its list below it.
+    /// A combo box as wide as its selected item, with its list below it.
     fn combo(&self, combo: Combo, items: Vec<SharedString>, selected: usize, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let open = self.open_combo == Some(combo);
         let text = items.get(selected).cloned();
@@ -392,13 +395,14 @@ impl MonitorTestWindow {
             let select = select.clone();
             move |i, w, cx| select(i, w, cx)
         });
-        let trigger = fields::combo(combo.id(), text, "", true, p).w_full().on_click(cx.listener(move |this, e, _, cx| this.toggle_combo(combo, e, cx)));
-        let mut el = div().relative().w_full().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
+        let trigger = fields::combo(combo.id(), text, "", true, p).on_click(cx.listener(move |this, e, _, cx| this.toggle_combo(combo, e, cx)));
+        let mut el = div().relative().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
         if open {
             let list = combo_list((combo.id(), 1usize), items, selected, 180.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
             el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
         }
-        el.into_any_element()
+        // `ComboBox` keeps its content's width, on the left of its cell.
+        div().flex().child(el).into_any_element()
     }
 
     /// `Button.color-button`: the color in a 24px rounded square and its `#RRGGBB`, with the picker below it.
@@ -434,8 +438,17 @@ impl MonitorTestWindow {
     /// A Slider row: the label, the slider and its value (`StringFormat={}{0:0}`).
     fn slider_row(&self, row: SliderRow, p: &Palette, cx: &mut Context<Self>, set: impl Fn(&mut MonitorTest, f64) + 'static) -> AnyElement {
         let slider_width = PANEL_CONTENT_WIDTH - LABEL_WIDTH - row.value_width - 2.0 * COLUMN_SPACING;
-        // Avalonia's `Slider` without `IsSnapToTickEnabled` moves smoothly, so no step.
-        let slider = Slider::new(row.id, row.value as f32, row.min as f32, row.max as f32).step(0.0).width(slider_width).height(32.0).on_change(fields::by_value(
+        // Avalonia's `Slider` without `IsSnapToTickEnabled` moves smoothly, so no step. Fluent's horizontal slider is 50
+        // tall (measured on the reference: the rows are 58 apart with `RowSpacing="8"`), with a 2px track in
+        // `SliderTrackFill` (`SystemControlForegroundBaseMediumLowBrush`, #7C7C7C over the dark panel).
+        let track = if p.is_dark() { Rgba8::argb(0x66FFFFFF) } else { Rgba8::argb(0x66000000) };
+        let slider = Slider::new(row.id, row.value as f32, row.min as f32, row.max as f32)
+            .step(0.0)
+            .width(slider_width)
+            .height(50.0)
+            .track(track)
+            .track_height(2.0)
+            .on_change(fields::by_value(
             cx,
             move |this: &mut Self, v: f32, _, cx| {
                 set(&mut this.test, f64::from(v));
@@ -538,9 +551,10 @@ impl MonitorTestWindow {
         let mode_button = |id: &'static str, mode: Mode, icon_key: &'static str, label: &'static str, cx: &mut Context<Self>| {
             let active = self.test.mode == mode;
             let fg = if active { p.accent_foreground } else { p.text };
+            let index = Mode::ALL.iter().position(|m| *m == mode).unwrap_or(0);
             sharex_ui::controls::button_frame(id, p, active, false)
-                .flex_1()
-                .min_w_0()
+                .w(px(MODE_BUTTON_WIDTHS[index]))
+                .flex_none()
                 .h(px(40.0))
                 .px(px(10.0))
                 .flex()
