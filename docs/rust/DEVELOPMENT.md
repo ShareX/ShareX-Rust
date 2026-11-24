@@ -22,6 +22,15 @@ workspace crates stay fast to compile.
 
 Linux needs the packages listed in `.github/workflows/rust.yml`.
 
+## A string that exists only in the Rust app
+
+UI strings come from the original RESX catalogs under `legacy/`, which we do not edit. For a string the C# app does not
+have, add it to `crates/sharex-l10n/resx/<catalog>/Strings.resx` (same RESX format, `<catalog>` one of the catalog names
+in `crates/sharex-l10n/build.rs`) and use it as `tr(m::YourKey)`. It is English only until translated; other languages
+fall back to English. A key that clashes with a legacy one, a folder that is not a catalog name, or a file other than
+`Strings.resx` fails the build. Prefer an existing translated key (`h::OutputBoxWindow_Close` for a Close button) over a new
+one.
+
 ## Keeping `target/` small
 
 Cargo never deletes old build output. Every source change leaves a new copy of each test binary behind, so `target/`

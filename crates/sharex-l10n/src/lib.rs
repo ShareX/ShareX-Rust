@@ -1,7 +1,9 @@
 //! ShareX UI strings.
 //!
-//! The strings come from the original RESX catalogs (`resx/<catalog>/Strings*.resx`), so every translation of
-//! ShareX is available. Keys keep their RESX names: `image_editor::AnnotationToolbar_NewEllipsis`.
+//! The strings come from the original RESX catalogs (`legacy/<Project>/Localization/Strings*.resx`), so every
+//! translation of ShareX is available, plus the English entries for strings that exist only in the Rust app
+//! (`resx/<catalog>/Strings.resx` in this crate). Keys keep their RESX names:
+//! `image_editor::AnnotationToolbar_NewEllipsis`.
 //!
 //! ```
 //! use sharex_l10n::{tr, image_editor};
