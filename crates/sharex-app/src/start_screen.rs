@@ -690,7 +690,10 @@ impl StartScreen {
             // screen).
             let (above, below) = self.accent_space.get();
             let anchor = div().absolute().left_0();
-            let anchor = if below >= ACCENT_POPUP_HEIGHT || below >= above { anchor.top(px(44.0)) } else { anchor.bottom(px(44.0)) };
+            let down = below >= ACCENT_POPUP_HEIGHT || below >= above;
+            let anchor = if down { anchor.top(px(44.0)) } else { anchor.bottom(px(44.0)) };
+            // Where neither side has room, it scrolls within the room it has.
+            let room = (if down { below } else { above } - 8.0).max(120.0);
             picker = picker.child(
                 gpui::deferred(
                     anchor.child(
@@ -702,6 +705,8 @@ impl StartScreen {
                             .border_color(hsla(p.border))
                             .rounded(px(8.0))
                             .p(px(4.0))
+                            // Only then: a scrolling popup clips the picker's knobs at its edges.
+                            .when(room < ACCENT_POPUP_HEIGHT, |d| d.max_h(px(room)).overflow_y_scroll())
                             .child(view.clone()),
                     ),
                 )
@@ -725,16 +730,12 @@ impl StartScreen {
             .into_any_element()
     }
 
-    /// Closes the accent picker; a color changed in it becomes a recent color (`ColorPickerPanel.OnHostPopupClosed`).
-    /// Returns whether it was open.
+    /// Closes the accent picker; returns whether it was open. Its colors do not become recent colors: the C# app
+    /// connects the saved `RecentColors` (`ApplicationSettingsRuntime.InitializeAsync`) only after the start screen
+    /// closes, so what is picked here goes to a list that is not saved.
     fn close_picker(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some((picker, _)) = self.picker.take() else { return false };
-        let (color, original) = {
-            let p = picker.read(cx);
-            (p.color(), p.original())
-        };
-        if color != original {
-            sharex_ui::color_picker::add_recent_color(color, cx);
+        if self.picker.take().is_none() {
+            return false;
         }
         cx.notify();
         true
@@ -758,7 +759,6 @@ impl StartScreen {
                 let view = cx.entity().downgrade();
                 sharex_ui::color_picker::pick_screen_color(cx, move |color, cx| {
                     if let Some(c) = color {
-                        sharex_ui::color_picker::add_recent_color(c, cx);
                         let _ = view.update(cx, |this, cx| this.update_theme(cx, |o| set_accent_color(o, c)));
                     }
                 });
