@@ -17,6 +17,7 @@ use sharex_theme::{Palette, Rgba8};
 use sharex_tools::image_resizer::{self as resizer, ImageResizeMode, ImageResizeOutputFormat};
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::controls::disabled_foreground;
+use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form::combo_list, hsla, icon, slider::Slider, Theme};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -508,30 +509,37 @@ impl ImageResizerWindow {
             )
     }
 
-    fn combo(&self, combo: Combo, items: Vec<SharedString>, selected: usize, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn combo(&self, combo: Combo, items: Vec<SharedString>, selected: usize, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (id, list_id) = if combo == Combo::Mode { ("resize-mode", "resize-mode-list") } else { ("resize-format", "resize-format-list") };
         let open = self.open_combo == Some(combo);
         let text = items.get(selected).cloned();
+        let select = std::rc::Rc::new(fields::by_value(cx, move |this: &mut Self, index: usize, window, cx| {
+            this.open_combo = None;
+            match combo {
+                Combo::Mode => this.mode = ImageResizeMode::from_index(index as i64),
+                Combo::Format => this.format = ImageResizeOutputFormat::from_index(index as i64),
+            }
+            this.options_changed(window, cx);
+        }));
+        let set_open = fields::by_value(cx, move |this: &mut Self, open: bool, _, cx| {
+            if open {
+                this.picker = None;
+                this.open_combo = Some(combo);
+            } else if this.open_combo == Some(combo) {
+                this.open_combo = None;
+            }
+            cx.notify();
+        });
+        let nav = combo::state(id, window, cx);
+        let keys = ComboKeys::new(open, items.clone(), Some(selected), set_open, {
+            let select = select.clone();
+            move |i, w, cx| select(i, w, cx)
+        });
         // `ComboBox` (padding 8,6, min height 40) keeps its content's width, the selected item in SemiBold.
-        let mut el = div().relative().child(
-            fields::combo(id, text, "", true, p).font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |this, e, _, cx| this.toggle_combo(combo, e, cx))),
-        );
+        let trigger = fields::combo(id, text, "", true, p).font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |this, e, _, cx| this.toggle_combo(combo, e, cx)));
+        let mut el = div().relative().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
         if open {
-            let list = combo_list(
-                list_id,
-                items,
-                selected,
-                180.0,
-                p,
-                fields::by_value(cx, move |this: &mut Self, index: usize, window, cx| {
-                    this.open_combo = None;
-                    match combo {
-                        Combo::Mode => this.mode = ImageResizeMode::from_index(index as i64),
-                        Combo::Format => this.format = ImageResizeOutputFormat::from_index(index as i64),
-                    }
-                    this.options_changed(window, cx);
-                }),
-            );
+            let list = combo_list(list_id, items, selected, 180.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
             el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
         }
         el
@@ -703,7 +711,7 @@ impl ImageResizerWindow {
             .child(section_heading(tr(s::ImageResizerWindow_Resize_image), p))
             .child(row(90.0, tr(s::ImageThumbnailerWindow_Width), self.numeric("resize-width", &self.width_input, self.width, p, window, cx).into_any_element()))
             .child(row(90.0, tr(s::ImageThumbnailerWindow_Height), self.numeric("resize-height", &self.height_input, self.height, p, window, cx).into_any_element()))
-            .child(row(90.0, tr(s::ImageResizerWindow_Resize_mode), self.combo(Combo::Mode, modes, self.mode.index() as usize, p, cx).into_any_element()));
+            .child(row(90.0, tr(s::ImageResizerWindow_Resize_mode), self.combo(Combo::Mode, modes, self.mode.index() as usize, p, window, cx).into_any_element()));
 
         let is_jpeg = self.format == ImageResizeOutputFormat::Jpeg;
         let mut output = tool_panel(p)
@@ -712,7 +720,7 @@ impl ImageResizerWindow {
             .flex_col()
             .gap(px(10.0))
             .child(section_heading(tr(s::ImageThumbnailerWindow_Output), p))
-            .child(row(110.0, tr(s::DirectoryIndexerWindow_Output_format), self.combo(Combo::Format, formats, self.format.index() as usize, p, cx).into_any_element()));
+            .child(row(110.0, tr(s::DirectoryIndexerWindow_Output_format), self.combo(Combo::Format, formats, self.format.index() as usize, p, window, cx).into_any_element()));
         if is_jpeg {
             let quality = Slider::new("resize-quality", f32::from(self.quality), 0.0, 100.0)
                 // The `*` column (136px) and Fluent's horizontal slider height, measured on the reference.

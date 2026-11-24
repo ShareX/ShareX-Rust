@@ -12,6 +12,7 @@ use indexmap::IndexMap;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr, uploaders as u};
 use sharex_theme::Palette;
+use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::{button_frame, disabled_foreground};
 use sharex_ui::fields::{by_value, combo, empty_state, input, text_box, watermark};
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
@@ -907,38 +908,69 @@ impl CustomUploaderSettings {
             .into_any_element()
     }
 
-    fn combo_popup(&self, which: Combo, items: Vec<SharedString>, selected: usize, width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let p = Theme::get(cx).palette.clone();
-        let list = combo_list(
-            "combo-list",
-            items,
-            selected,
-            width,
-            &p,
-            by_value(cx, move |this: &mut Self, i: usize, _, cx| {
-                this.open_combo = None;
-                match which {
-                    Combo::Method => this.edit(cx, |item| item.request_method = METHODS[i.min(4)]),
-                    Combo::Body => this.edit(cx, |item| item.body = BODIES[i.min(5)]),
-                    Combo::Test(k) => {
-                        let config = &mut AppState::get_mut(cx).uploaders;
-                        let v = i as i32;
-                        match k {
-                            0 => config.custom_image_uploader_selected = v,
-                            1 => config.custom_text_uploader_selected = v,
-                            2 => config.custom_file_uploader_selected = v,
-                            3 => config.custom_url_shortener_selected = v,
-                            _ => config.custom_url_sharing_service_selected = v,
-                        }
-                        cx.notify();
-                    }
+    /// Takes item `i` of the combo `which` and closes it.
+    fn pick_combo(&mut self, which: Combo, i: usize, cx: &mut Context<Self>) {
+        self.open_combo = None;
+        match which {
+            Combo::Method => self.edit(cx, |item| item.request_method = METHODS[i.min(4)]),
+            Combo::Body => self.edit(cx, |item| item.body = BODIES[i.min(5)]),
+            Combo::Test(k) => {
+                let config = &mut AppState::get_mut(cx).uploaders;
+                let v = i as i32;
+                match k {
+                    0 => config.custom_image_uploader_selected = v,
+                    1 => config.custom_text_uploader_selected = v,
+                    2 => config.custom_file_uploader_selected = v,
+                    3 => config.custom_url_shortener_selected = v,
+                    _ => config.custom_url_sharing_service_selected = v,
                 }
-            }),
-        );
+                cx.notify();
+            }
+        }
+    }
+
+    /// The combo `which`: its closed part `trigger` with the keyboard, and its list below when open.
+    #[allow(clippy::too_many_arguments)]
+    fn combo_field(
+        &self,
+        which: Combo,
+        trigger: gpui::Stateful<gpui::Div>,
+        items: Vec<SharedString>,
+        selected: usize,
+        width: f32,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let p = Theme::get(cx).palette.clone();
+        let open = self.open_combo == Some(which);
+        let id = match which {
+            Combo::Method => SharedString::from("method"),
+            Combo::Body => SharedString::from("body"),
+            Combo::Test(k) => SharedString::from(format!("test-combo-{k}")),
+        };
+        let set_open = by_value(cx, move |this: &mut Self, open: bool, _, cx| {
+            if open {
+                this.open_syntax_menu = None;
+                this.open_combo = Some(which);
+            } else if this.open_combo == Some(which) {
+                this.open_combo = None;
+            }
+            cx.notify();
+        });
+        let select = by_value(cx, move |this: &mut Self, i: usize, _, cx| this.pick_combo(which, i, cx));
+        let keys = ComboKeys::new(open, items.clone(), Some(selected), set_open, select).enabled(enabled);
+        let (trigger, list_keys) = combo::attach(id, trigger, keys, &p, window, cx);
+        div().relative().child(trigger).when(open, |d| d.child(self.combo_popup(which, items, selected, width, list_keys, cx)))
+    }
+
+    fn combo_popup(&self, which: Combo, items: Vec<SharedString>, selected: usize, width: f32, keys: combo::ListKeys, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Theme::get(cx).palette.clone();
+        let list = combo_list("combo-list", items, selected, width, keys, &p, by_value(cx, move |this: &mut Self, i: usize, _, cx| this.pick_combo(which, i, cx)));
         gpui::deferred(gpui::anchored().child(div().pt(px(32.0)).child(list))).with_priority(2)
     }
 
-    fn section(&mut self, item: &CustomUploaderItem, cx: &mut Context<Self>) -> AnyElement {
+    fn section(&mut self, item: &CustomUploaderItem, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Theme::get(cx).palette.clone();
         let Some(f) = &self.fields else { return div().into_any_element() };
         let title = div().text_size(px(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.accent_text)).child(section_title(self.section));
@@ -1001,11 +1033,20 @@ impl CustomUploaderSettings {
                                         .flex_col()
                                         .gap(px(3.0))
                                         .child(field_label(tr(m::CustomUploaderSettingsWindow_Method), &p))
-                                        .child(div().relative().child(combo("method", Some(item.request_method.name().into()), "", true, &p).h(px(30.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                            this.open_syntax_menu = None;
-                                            this.open_combo = if open { None } else { Some(Combo::Method) };
-                                            cx.notify();
-                                        }))).when(open, |d| d.child(self.combo_popup(Combo::Method, METHODS.iter().map(|m| SharedString::from(m.name())).collect(), method_index, 120.0, cx)))),
+                                        .child(self.combo_field(
+                                            Combo::Method,
+                                            combo("method", Some(item.request_method.name().into()), "", true, &p).h(px(30.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                                this.open_syntax_menu = None;
+                                                this.open_combo = if open { None } else { Some(Combo::Method) };
+                                                cx.notify();
+                                            })),
+                                            METHODS.iter().map(|m| SharedString::from(m.name())).collect(),
+                                            method_index,
+                                            120.0,
+                                            true,
+                                            window,
+                                            cx,
+                                        )),
                                 )
                                 .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.0)).child(field_label(tr(m::CustomUploaderSettingsWindow_RequestURL), &p)).child(self.syntax_dense(&f.request_url, None, SyntaxTarget::RequestUrl, &p, cx))),
                         ),
@@ -1027,11 +1068,21 @@ impl CustomUploaderSettings {
                 let json = item.body == CustomUploaderBody::JSON;
                 let mut col = div().flex().flex_col().gap(px(10.0)).child(
                     card(&p).gap(px(5.0)).child(field_label(tr(m::CustomUploaderSettingsWindow_BodyType), &p)).child(
-                        div().relative().max_w(px(360.0)).child(combo("body", Some(body_name(item.body).into()), "", true, &p).h(px(30.0)).on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_syntax_menu = None;
-                            this.open_combo = if open { None } else { Some(Combo::Body) };
-                            cx.notify();
-                        }))).when(open, |d| d.child(self.combo_popup(Combo::Body, BODIES.iter().map(|b| SharedString::from(body_name(*b))).collect(), body_index, 360.0, cx))),
+                        self.combo_field(
+                            Combo::Body,
+                            combo("body", Some(body_name(item.body).into()), "", true, &p).h(px(30.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_syntax_menu = None;
+                                this.open_combo = if open { None } else { Some(Combo::Body) };
+                                cx.notify();
+                            })),
+                            BODIES.iter().map(|b| SharedString::from(body_name(*b))).collect(),
+                            body_index,
+                            360.0,
+                            true,
+                            window,
+                            cx,
+                        )
+                        .max_w(px(360.0)),
                     ),
                 );
                 if arguments {
@@ -1121,10 +1172,19 @@ impl CustomUploaderSettings {
                                     .flex()
                                     .items_center()
                                     .gap(px(5.0))
-                                    .child(div().relative().child(combo(SharedString::from(format!("test-combo-{k}")), current, "", !names.is_empty(), &p).h(px(30.0)).font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_combo = if open { None } else { Some(Combo::Test(k)) };
-                                        cx.notify();
-                                    }))).when(open, |d| d.child(self.combo_popup(Combo::Test(k), names.clone(), index, 160.0, cx))))
+                                    .child(self.combo_field(
+                                        Combo::Test(k),
+                                        combo(SharedString::from(format!("test-combo-{k}")), current, "", !names.is_empty(), &p).h(px(30.0)).font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_combo = if open { None } else { Some(Combo::Test(k)) };
+                                            cx.notify();
+                                        })),
+                                        names.clone(),
+                                        index,
+                                        160.0,
+                                        !names.is_empty(),
+                                        window,
+                                        cx,
+                                    ))
                                     .child(div().flex_1())
                                     .child(compact(SharedString::from(format!("test-{k}")), true, !self.testing && !names.is_empty(), &p).h(px(40.0)).child(tr(m::CustomUploaderSettingsWindow_Test)).on_click(cx.listener(move |this, _, w, cx| this.test(kind, w, cx)))),
                             )
@@ -1237,7 +1297,7 @@ impl CustomUploaderSettings {
 }
 
 impl Render for CustomUploaderSettings {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let item = self.selected.and_then(|i| uploaders(cx).get(i).cloned());
@@ -1291,7 +1351,7 @@ impl Render for CustomUploaderSettings {
                             ),
                     )
                     .child(div().bg(hsla(p.background_toolbar)).rounded(px(6.0)).p(px(4.0)).child(tabs))
-                    .child(self.section(item, cx));
+                    .child(self.section(item, window, cx));
             }
             None => {
                 editor = editor.child(

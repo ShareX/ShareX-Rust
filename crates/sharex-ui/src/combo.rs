@@ -244,8 +244,24 @@ impl ComboKeys {
     }
 }
 
+/// [`state`] and [`keyboard`] in one: the closed part with the keyboard, and the highlight for the open list.
+pub fn attach(
+    id: impl Into<ElementId>,
+    trigger: gpui::Stateful<gpui::Div>,
+    keys: ComboKeys,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> (gpui::Stateful<gpui::Div>, ListKeys) {
+    let state = state(id, window, cx);
+    let trigger = keyboard(trigger, &state, keys, p, window, cx);
+    let list = state.read(cx).list();
+    (trigger, list)
+}
+
 /// Gives a combo box's closed part (`form::combo_box` or `fields::combo`) the keyboard: it takes the focus, handles
-/// the keys above and draws the focus highlight. `p` is the palette the trigger was drawn with.
+/// the keys above and draws the focus highlight. `p` is the palette the trigger was drawn with. Read the list's
+/// highlight ([`ComboState::list`]) after this, which updates it when the list opens.
 pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, keys: ComboKeys, p: &Palette, window: &mut Window, cx: &mut App) -> gpui::Stateful<gpui::Div> {
     let count = keys.items.len();
     let focused = state.update(cx, |s, _| {

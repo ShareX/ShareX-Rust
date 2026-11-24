@@ -18,7 +18,8 @@ use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
 use sharex_theme::Palette;
 use sharex_ui::controls::{button_frame, disabled_foreground};
-use sharex_ui::fields::{combo, empty_state, input, text_box, textarea_watermark, watermark};
+use sharex_ui::combo::{self, ComboKeys};
+use sharex_ui::fields::{by_value, combo, empty_state, input, text_box, textarea_watermark, watermark};
 use sharex_ui::form::combo_list;
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::instances::{
@@ -29,6 +30,7 @@ use sharex_uploaders::routes::{
     normalize_extension, resolve_upload_route_for_task,
 };
 use sharex_uploaders::{DataKind, Destinations, UploaderService, UploadersConfig};
+use std::rc::Rc;
 
 const TABS: [(&str, &str); 3] = [
     ("Extension routes", i::FILTER),
@@ -733,8 +735,24 @@ fn badge(text: impl Into<SharedString>, accent: bool, p: &Palette) -> gpui::Div 
         .child(text.into())
 }
 
+/// A combo list's click handler, which also closes it.
+type Select = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// The keyboard of the combo `which` (`sharex_ui::combo`), opening and closing it through `open_combo`.
+fn combo_keys(which: OpenCombo, open: bool, labels: Vec<SharedString>, selected: usize, enabled: bool, select: Select, cx: &mut Context<DestinationSettingsWindow>) -> ComboKeys {
+    let set_open = by_value(cx, move |this: &mut DestinationSettingsWindow, open: bool, _, cx| {
+        if open {
+            this.open_combo = Some(which.clone());
+        } else if this.open_combo.as_ref() == Some(&which) {
+            this.open_combo = None;
+        }
+        cx.notify();
+    });
+    ComboKeys::new(open, labels, Some(selected), set_open, move |i, w, cx| select(i, w, cx)).enabled(enabled)
+}
+
 impl DestinationSettingsWindow {
-    fn render_extension_routes_tab(&mut self, table: &FileTypeRouteTable, uploaders: &UploadersConfig, cx: &mut Context<Self>) -> AnyElement {
+    fn render_extension_routes_tab(&mut self, table: &FileTypeRouteTable, uploaders: &UploadersConfig, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Theme::get(cx).palette.clone();
         let options = build_target_options(table, uploaders);
         let selected_idx = options.iter().position(|o| o.key.eq_ignore_ascii_case(&self.ext_target_key)).unwrap_or(0);
@@ -742,21 +760,11 @@ impl DestinationSettingsWindow {
         let combo_open = self.open_combo == Some(OpenCombo::ExtTarget);
 
         // Target combo box
-        let mut target_combo = div().relative().w(px(320.0)).child(
-            combo("ext-target-combo", selected_label, "Select target uploader", !options.is_empty(), &p)
-                .h(px(32.0))
-                .when(!options.is_empty(), |d| {
-                    d.on_click(cx.listener(|this, _, _, cx| {
-                        this.open_combo = if this.open_combo == Some(OpenCombo::ExtTarget) { None } else { Some(OpenCombo::ExtTarget) };
-                        cx.notify();
-                    }))
-                }),
-        );
-        if combo_open {
-            let labels: Vec<SharedString> = options.iter().map(|o| SharedString::from(o.label.clone())).collect();
+        let labels: Vec<SharedString> = options.iter().map(|o| SharedString::from(o.label.clone())).collect();
+        let select: Select = {
             let keys: Vec<String> = options.iter().map(|o| o.key.clone()).collect();
             let entity = cx.entity().downgrade();
-            let list = combo_list("ext-target-list", labels, selected_idx, 320.0, &p, move |idx, _, cx| {
+            Rc::new(move |idx, _, cx| {
                 if let Some(key) = keys.get(idx).cloned() {
                     let _ = entity.update(cx, |this, cx| {
                         this.ext_target_key = key;
@@ -764,7 +772,19 @@ impl DestinationSettingsWindow {
                         cx.notify();
                     });
                 }
-            });
+            })
+        };
+        let keys = combo_keys(OpenCombo::ExtTarget, combo_open, labels.clone(), selected_idx, !options.is_empty(), select.clone(), cx);
+        let trigger = combo("ext-target-combo", selected_label, "Select target uploader", !options.is_empty(), &p).h(px(32.0)).when(!options.is_empty(), |d| {
+            d.on_click(cx.listener(|this, _, _, cx| {
+                this.open_combo = if this.open_combo == Some(OpenCombo::ExtTarget) { None } else { Some(OpenCombo::ExtTarget) };
+                cx.notify();
+            }))
+        });
+        let (trigger, list_keys) = combo::attach("ext-target-combo", trigger, keys, &p, window, cx);
+        let mut target_combo = div().relative().w(px(320.0)).child(trigger);
+        if combo_open {
+            let list = combo_list("ext-target-list", labels, selected_idx, 320.0, list_keys, &p, move |i, w, cx| select(i, w, cx));
             target_combo = target_combo.child(
                 div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)),
             );
@@ -941,7 +961,7 @@ impl DestinationSettingsWindow {
         div().flex_1().min_h_0().flex().flex_col().gap(px(10.0)).child(add_card).child(routes_card).child(test_card).into_any_element()
     }
 
-    fn render_file_type_routes_tab(&mut self, table: &FileTypeRouteTable, cx: &mut Context<Self>) -> AnyElement {
+    fn render_file_type_routes_tab(&mut self, table: &FileTypeRouteTable, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Theme::get(cx).palette.clone();
 
         // Build unrouted file types for the "Add route" bar
@@ -986,27 +1006,12 @@ impl DestinationSettingsWindow {
             self.add_route_inst_id = Some(first.id.clone());
         }
 
-        let mut ft_combo = div().relative().w(px(210.0)).child(
-            combo(
-                "add-route-ft-combo",
-                active_add_ft.as_ref().map(|(_, label, _)| SharedString::from(label.clone())),
-                "All types routed",
-                !unrouted.is_empty(),
-                &p,
-            )
-            .h(px(32.0))
-            .when(!unrouted.is_empty(), |d| {
-                d.on_click(cx.listener(|this, _, _, cx| {
-                    this.open_combo = if this.open_combo == Some(OpenCombo::AddRouteFileType) { None } else { Some(OpenCombo::AddRouteFileType) };
-                    cx.notify();
-                }))
-            }),
-        );
-        if self.open_combo == Some(OpenCombo::AddRouteFileType) {
-            let labels: Vec<SharedString> = unrouted.iter().map(|(_, l, _)| SharedString::from(l.clone())).collect();
+        let ft_open = self.open_combo == Some(OpenCombo::AddRouteFileType);
+        let ft_labels: Vec<SharedString> = unrouted.iter().map(|(_, l, _)| SharedString::from(l.clone())).collect();
+        let ft_select: Select = {
             let keys: Vec<String> = unrouted.iter().map(|(k, _, _)| k.clone()).collect();
             let entity = cx.entity().downgrade();
-            let list = combo_list("add-route-ft-list", labels, selected_ft_idx, 210.0, &p, move |idx, _, cx| {
+            Rc::new(move |idx, _, cx| {
                 if let Some(k) = keys.get(idx).cloned() {
                     let _ = entity.update(cx, |this, cx| {
                         this.add_route_ft_key = Some(k);
@@ -1015,33 +1020,38 @@ impl DestinationSettingsWindow {
                         cx.notify();
                     });
                 }
-            });
+            })
+        };
+        let keys = combo_keys(OpenCombo::AddRouteFileType, ft_open, ft_labels.clone(), selected_ft_idx, !unrouted.is_empty(), ft_select.clone(), cx);
+        let trigger = combo(
+            "add-route-ft-combo",
+            active_add_ft.as_ref().map(|(_, label, _)| SharedString::from(label.clone())),
+            "All types routed",
+            !unrouted.is_empty(),
+            &p,
+        )
+        .h(px(32.0))
+        .when(!unrouted.is_empty(), |d| {
+            d.on_click(cx.listener(|this, _, _, cx| {
+                this.open_combo = if this.open_combo == Some(OpenCombo::AddRouteFileType) { None } else { Some(OpenCombo::AddRouteFileType) };
+                cx.notify();
+            }))
+        });
+        let (trigger, list_keys) = combo::attach("add-route-ft-combo", trigger, keys, &p, window, cx);
+        let mut ft_combo = div().relative().w(px(210.0)).child(trigger);
+        if ft_open {
+            let list = combo_list("add-route-ft-list", ft_labels, selected_ft_idx, 210.0, list_keys, &p, move |i, w, cx| ft_select(i, w, cx));
             ft_combo = ft_combo.child(
                 div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)),
             );
         }
 
-        let mut inst_combo = div().relative().w(px(260.0)).child(
-            combo(
-                "add-route-inst-combo",
-                add_compat.get(add_inst_idx).map(|i| SharedString::from(format!("{} [{}]", i.name, i.uploader))),
-                "No compatible instances",
-                !add_compat.is_empty(),
-                &p,
-            )
-            .h(px(32.0))
-            .when(!add_compat.is_empty(), |d| {
-                d.on_click(cx.listener(|this, _, _, cx| {
-                    this.open_combo = if this.open_combo == Some(OpenCombo::AddRouteInstance) { None } else { Some(OpenCombo::AddRouteInstance) };
-                    cx.notify();
-                }))
-            }),
-        );
-        if self.open_combo == Some(OpenCombo::AddRouteInstance) {
-            let labels: Vec<SharedString> = add_compat.iter().map(|i| SharedString::from(format!("{} [{}]", i.name, i.uploader))).collect();
+        let inst_open = self.open_combo == Some(OpenCombo::AddRouteInstance);
+        let inst_labels: Vec<SharedString> = add_compat.iter().map(|i| SharedString::from(format!("{} [{}]", i.name, i.uploader))).collect();
+        let inst_select: Select = {
             let ids: Vec<String> = add_compat.iter().map(|i| i.id.clone()).collect();
             let entity = cx.entity().downgrade();
-            let list = combo_list("add-route-inst-list", labels, add_inst_idx, 260.0, &p, move |idx, _, cx| {
+            Rc::new(move |idx, _, cx| {
                 if let Some(id) = ids.get(idx).cloned() {
                     let _ = entity.update(cx, |this, cx| {
                         this.add_route_inst_id = Some(id);
@@ -1049,7 +1059,27 @@ impl DestinationSettingsWindow {
                         cx.notify();
                     });
                 }
-            });
+            })
+        };
+        let keys = combo_keys(OpenCombo::AddRouteInstance, inst_open, inst_labels.clone(), add_inst_idx, !add_compat.is_empty(), inst_select.clone(), cx);
+        let trigger = combo(
+            "add-route-inst-combo",
+            add_compat.get(add_inst_idx).map(|i| SharedString::from(format!("{} [{}]", i.name, i.uploader))),
+            "No compatible instances",
+            !add_compat.is_empty(),
+            &p,
+        )
+        .h(px(32.0))
+        .when(!add_compat.is_empty(), |d| {
+            d.on_click(cx.listener(|this, _, _, cx| {
+                this.open_combo = if this.open_combo == Some(OpenCombo::AddRouteInstance) { None } else { Some(OpenCombo::AddRouteInstance) };
+                cx.notify();
+            }))
+        });
+        let (trigger, list_keys) = combo::attach("add-route-inst-combo", trigger, keys, &p, window, cx);
+        let mut inst_combo = div().relative().w(px(260.0)).child(trigger);
+        if inst_open {
+            let list = combo_list("add-route-inst-list", inst_labels, add_inst_idx, 260.0, list_keys, &p, move |i, w, cx| inst_select(i, w, cx));
             inst_combo = inst_combo.child(
                 div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)),
             );
@@ -1077,28 +1107,30 @@ impl DestinationSettingsWindow {
             let row_open = self.open_combo.as_ref() == Some(&OpenCombo::RouteRow(ft_key.clone()));
 
             let key_toggle = ft_key.clone();
-            let mut row_combo = div().relative().w(px(260.0)).child(
-                combo(("route-inst-combo", idx), cur_label, "Missing instance", !compat.is_empty(), &p)
-                    .h(px(30.0))
-                    .when(!compat.is_empty(), |d| {
-                        d.on_click(cx.listener(move |this, _, _, cx| {
-                            let target = OpenCombo::RouteRow(key_toggle.clone());
-                            this.open_combo = if this.open_combo.as_ref() == Some(&target) { None } else { Some(target) };
-                            cx.notify();
-                        }))
-                    }),
-            );
-            if row_open {
-                let labels: Vec<SharedString> = compat.iter().map(|i| SharedString::from(format!("{} [{}]", i.name, i.uploader))).collect();
+            let row_labels: Vec<SharedString> = compat.iter().map(|i| SharedString::from(format!("{} [{}]", i.name, i.uploader))).collect();
+            let row_select: Select = {
                 let ids: Vec<String> = compat.iter().map(|i| i.id.clone()).collect();
                 let ft_clone = route.file_type.clone();
                 let entity = cx.entity().downgrade();
-                let list = combo_list(("route-inst-list", idx), labels, cur_idx, 260.0, &p, move |sel, _, cx| {
+                Rc::new(move |sel, _, cx| {
                     if let Some(id) = ids.get(sel).cloned() {
                         let ft_inner = ft_clone.clone();
                         let _ = entity.update(cx, |this, cx| this.update_destination_route(ft_inner, id, cx));
                     }
-                });
+                })
+            };
+            let keys = combo_keys(OpenCombo::RouteRow(ft_key.clone()), row_open, row_labels.clone(), cur_idx, !compat.is_empty(), row_select.clone(), cx);
+            let trigger = combo(("route-inst-combo", idx), cur_label, "Missing instance", !compat.is_empty(), &p).h(px(30.0)).when(!compat.is_empty(), |d| {
+                d.on_click(cx.listener(move |this, _, _, cx| {
+                    let target = OpenCombo::RouteRow(key_toggle.clone());
+                    this.open_combo = if this.open_combo.as_ref() == Some(&target) { None } else { Some(target) };
+                    cx.notify();
+                }))
+            });
+            let (trigger, list_keys) = combo::attach(("route-inst-combo", idx), trigger, keys, &p, window, cx);
+            let mut row_combo = div().relative().w(px(260.0)).child(trigger);
+            if row_open {
+                let list = combo_list(("route-inst-list", idx), row_labels, cur_idx, 260.0, list_keys, &p, move |i, w, cx| row_select(i, w, cx));
                 row_combo = row_combo.child(
                     div().absolute().top(px(32.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)),
                 );
@@ -1235,25 +1267,18 @@ impl DestinationSettingsWindow {
         div().flex_1().min_h_0().flex().flex_col().gap(px(10.0)).child(routing_card).child(custom_card).into_any_element()
     }
 
-    fn render_instances_tab(&mut self, table: &FileTypeRouteTable, cx: &mut Context<Self>) -> AnyElement {
+    fn render_instances_tab(&mut self, table: &FileTypeRouteTable, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Theme::get(cx).palette.clone();
         let kinds = build_uploader_kind_options();
         let kind_idx = kinds.iter().position(|k| k.id.eq_ignore_ascii_case(&self.new_inst_uploader)).unwrap_or(0);
 
         // New instance uploader combo
-        let mut kind_combo = div().relative().w_full().child(
-            combo("new-inst-uploader", kinds.get(kind_idx).map(|k| SharedString::from(k.label.clone())), "Uploader", true, &p)
-                .h(px(32.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.open_combo = if this.open_combo == Some(OpenCombo::NewInstanceUploader) { None } else { Some(OpenCombo::NewInstanceUploader) };
-                    cx.notify();
-                })),
-        );
-        if self.open_combo == Some(OpenCombo::NewInstanceUploader) {
-            let labels: Vec<SharedString> = kinds.iter().map(|k| SharedString::from(k.label.clone())).collect();
+        let kind_open = self.open_combo == Some(OpenCombo::NewInstanceUploader);
+        let kind_labels: Vec<SharedString> = kinds.iter().map(|k| SharedString::from(k.label.clone())).collect();
+        let kind_select: Select = {
             let ids: Vec<String> = kinds.iter().map(|k| k.id.clone()).collect();
             let entity = cx.entity().downgrade();
-            let list = combo_list("new-inst-uploader-list", labels, kind_idx, 260.0, &p, move |sel, _, cx| {
+            Rc::new(move |sel, _, cx| {
                 if let Some(id) = ids.get(sel).cloned() {
                     let _ = entity.update(cx, |this, cx| {
                         this.new_inst_uploader = id;
@@ -1261,7 +1286,17 @@ impl DestinationSettingsWindow {
                         cx.notify();
                     });
                 }
-            });
+            })
+        };
+        let keys = combo_keys(OpenCombo::NewInstanceUploader, kind_open, kind_labels.clone(), kind_idx, true, kind_select.clone(), cx);
+        let trigger = combo("new-inst-uploader", kinds.get(kind_idx).map(|k| SharedString::from(k.label.clone())), "Uploader", true, &p).h(px(32.0)).on_click(cx.listener(|this, _, _, cx| {
+            this.open_combo = if this.open_combo == Some(OpenCombo::NewInstanceUploader) { None } else { Some(OpenCombo::NewInstanceUploader) };
+            cx.notify();
+        }));
+        let (trigger, list_keys) = combo::attach("new-inst-uploader", trigger, keys, &p, window, cx);
+        let mut kind_combo = div().relative().w_full().child(trigger);
+        if kind_open {
+            let list = combo_list("new-inst-uploader-list", kind_labels, kind_idx, 260.0, list_keys, &p, move |i, w, cx| kind_select(i, w, cx));
             kind_combo = kind_combo.child(
                 div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)),
             );
@@ -1358,27 +1393,12 @@ impl DestinationSettingsWindow {
                     self.replacement_inst_id = Some(first.id.clone());
                 }
 
-                let mut rep_combo = div().relative().w(px(220.0)).child(
-                    combo(
-                        "rep-inst-combo",
-                        replacements.get(rep_idx).map(|r| SharedString::from(r.name.clone())),
-                        "No compatible replacement",
-                        !replacements.is_empty(),
-                        &p,
-                    )
-                    .h(px(30.0))
-                    .when(!replacements.is_empty(), |d| {
-                        d.on_click(cx.listener(|this, _, _, cx| {
-                            this.open_combo = if this.open_combo == Some(OpenCombo::RemoveReplacement) { None } else { Some(OpenCombo::RemoveReplacement) };
-                            cx.notify();
-                        }))
-                    }),
-                );
-                if self.open_combo == Some(OpenCombo::RemoveReplacement) {
-                    let labels: Vec<SharedString> = replacements.iter().map(|r| SharedString::from(r.name.clone())).collect();
+                let rep_open = self.open_combo == Some(OpenCombo::RemoveReplacement);
+                let rep_labels: Vec<SharedString> = replacements.iter().map(|r| SharedString::from(r.name.clone())).collect();
+                let rep_select: Select = {
                     let ids: Vec<String> = replacements.iter().map(|r| r.id.clone()).collect();
                     let entity = cx.entity().downgrade();
-                    let list = combo_list("rep-inst-list", labels, rep_idx, 220.0, &p, move |sel, _, cx| {
+                    Rc::new(move |sel, _, cx| {
                         if let Some(id) = ids.get(sel).cloned() {
                             let _ = entity.update(cx, |this, cx| {
                                 this.replacement_inst_id = Some(id);
@@ -1386,7 +1406,27 @@ impl DestinationSettingsWindow {
                                 cx.notify();
                             });
                         }
-                    });
+                    })
+                };
+                let keys = combo_keys(OpenCombo::RemoveReplacement, rep_open, rep_labels.clone(), rep_idx, !replacements.is_empty(), rep_select.clone(), cx);
+                let trigger = combo(
+                    "rep-inst-combo",
+                    replacements.get(rep_idx).map(|r| SharedString::from(r.name.clone())),
+                    "No compatible replacement",
+                    !replacements.is_empty(),
+                    &p,
+                )
+                .h(px(30.0))
+                .when(!replacements.is_empty(), |d| {
+                    d.on_click(cx.listener(|this, _, _, cx| {
+                        this.open_combo = if this.open_combo == Some(OpenCombo::RemoveReplacement) { None } else { Some(OpenCombo::RemoveReplacement) };
+                        cx.notify();
+                    }))
+                });
+                let (trigger, list_keys) = combo::attach("rep-inst-combo", trigger, keys, &p, window, cx);
+                let mut rep_combo = div().relative().w(px(220.0)).child(trigger);
+                if rep_open {
+                    let list = combo_list("rep-inst-list", rep_labels, rep_idx, 220.0, list_keys, &p, move |i, w, cx| rep_select(i, w, cx));
                     rep_combo = rep_combo.child(
                         div().absolute().top(px(32.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)),
                     );
@@ -1537,7 +1577,7 @@ impl DestinationSettingsWindow {
 }
 
 impl Render for DestinationSettingsWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (font_family, line_height, p) = {
             let theme = Theme::get(cx);
             (theme.font_family, theme.line_height, theme.palette.clone())
@@ -1576,9 +1616,9 @@ impl Render for DestinationSettingsWindow {
         }
 
         let body = match self.tab {
-            0 => self.render_extension_routes_tab(&table, &uploaders, cx),
-            1 => self.render_file_type_routes_tab(&table, cx),
-            _ => self.render_instances_tab(&table, cx),
+            0 => self.render_extension_routes_tab(&table, &uploaders, window, cx),
+            1 => self.render_file_type_routes_tab(&table, window, cx),
+            _ => self.render_instances_tab(&table, window, cx),
         };
 
         let status_icon = match self.status.0 {
