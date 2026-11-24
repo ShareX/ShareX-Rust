@@ -97,7 +97,7 @@ impl NetworkMonitorWindow {
             open_combo: None,
             selected_event: None,
             monitoring: None,
-            focus: cx.focus_handle(),
+            focus: sharex_ui::focus::initial_focus(window, cx),
         };
         // `OnOpened`: start right away.
         this.start(window, cx);

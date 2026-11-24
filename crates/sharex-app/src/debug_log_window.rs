@@ -96,7 +96,7 @@ impl DebugLogWindow {
             confirm_upload: false,
             subscription,
             _updates: updates,
-            focus: cx.focus_handle(),
+            focus: sharex_ui::focus::initial_focus(window, cx),
         }
     }
 

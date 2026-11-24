@@ -125,16 +125,28 @@ pub fn skip_input<T: Focusable>(state: &Entity<T>, disabled: bool, cx: &App) {
 
 /// Makes a clickable control a tab stop while `enabled`: it takes the focus from Tab or a click, shows Fluent's
 /// focus adorner while focused from the keyboard, and Enter and Space click it.
+///
+/// A disabled control is not a tab stop and a click doesn't focus it, but it stays focusable: a button that
+/// disables itself when pressed (Split, Check, Run while they work) keeps the focus, without the adorner, so Tab
+/// goes on from it. GPUI would otherwise leave the window with a focus that is no longer drawn, where Tab finds
+/// no window to handle it.
 pub fn tab_stop<E>(element: E, enabled: bool, p: &Palette) -> E
 where
     E: StatefulInteractiveElement + Styled,
 {
+    let element = element.tab_index(0);
     if !enabled {
-        return element;
+        return element
+            .tab_stop(false)
+            .capture_any_mouse_down(|_, window, _| window.prevent_default())
+            .capture_key_down(|e: &KeyDownEvent, window, _| {
+                if is_activation_key(e) {
+                    window.prevent_default();
+                }
+            });
     }
     let (primary, secondary) = focus_colors(p);
     element
-        .tab_index(0)
         .focus_visible(move |s| adorner(s, primary, secondary))
         // GPUI clicks the element when Enter or Space is released after being pressed on it. Its key-down listener
         // comes before this one, so stopping the key here keeps it from the window (a dialog's Enter) only.
@@ -144,6 +156,14 @@ where
                 cx.stop_propagation();
             }
         })
+}
+
+/// A view's focus handle, focused: for a window's root, so that Tab has a window to start from (with nothing
+/// focused, GPUI dispatches keys to no element of the view).
+pub fn initial_focus(window: &mut Window, cx: &mut App) -> FocusHandle {
+    let handle = cx.focus_handle();
+    window.focus(&handle, cx);
+    handle
 }
 
 fn is_activation_key(e: &KeyDownEvent) -> bool {

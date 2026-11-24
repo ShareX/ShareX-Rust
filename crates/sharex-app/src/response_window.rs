@@ -395,7 +395,7 @@ impl ResponseWindow {
             response_info_text,
             response_text,
             format_error: None,
-            focus: cx.focus_handle(),
+            focus: sharex_ui::focus::initial_focus(window, cx),
         }
     }
 

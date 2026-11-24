@@ -119,7 +119,7 @@ impl HashCheckerWindow {
             progress: 0.0,
             stop: Arc::new(AtomicBool::new(false)),
             _run: None,
-            focus: cx.focus_handle(),
+            focus: sharex_ui::focus::initial_focus(window, cx),
             _subscriptions: subscriptions,
         }
     }

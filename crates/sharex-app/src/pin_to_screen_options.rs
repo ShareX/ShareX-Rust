@@ -183,7 +183,7 @@ impl OptionsWindow {
             subscriptions.push(cx.subscribe_in(&state, window, move |this: &mut Self, state, e: &InputEvent, window, cx| this.field_event(field, state, e, window, cx)));
             inputs.push((field, state));
         }
-        Self { options, on_save, inputs, placement_open: false, picker: None, focus: cx.focus_handle(), _subscriptions: subscriptions }
+        Self { options, on_save, inputs, placement_open: false, picker: None, focus: sharex_ui::focus::initial_focus(window, cx), _subscriptions: subscriptions }
     }
 
     fn input(&self, field: Field) -> &Entity<InputState> {

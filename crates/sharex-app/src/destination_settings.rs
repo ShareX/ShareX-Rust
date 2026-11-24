@@ -348,7 +348,7 @@ impl DestinationSettingsWindow {
                 StatusKind::Info,
                 "Changes save immediately to FileTypeRoutes.json (UploadersConfig.json is never modified).".into(),
             ),
-            focus: cx.focus_handle(),
+            focus: sharex_ui::focus::initial_focus(window, cx),
             ext_input,
             ext_target_key: initial_target,
             ext_search,
