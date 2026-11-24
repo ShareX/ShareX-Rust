@@ -789,34 +789,34 @@ impl ImageResizerWindow {
 }
 
 /// A `TextBlock` inside a button's `StackPanel`: the TextBlock font in SemiBold, not the Inter of a button's own text.
-fn text_block(text: &'static str, cx: &App) -> gpui::Div {
+pub(crate) fn text_block(text: &'static str, cx: &App) -> gpui::Div {
     let theme = Theme::get(cx);
     div().font_family(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::SEMIBOLD).child(text)
 }
 
 /// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
-fn tool_panel(p: &Palette) -> gpui::Div {
+pub(crate) fn tool_panel(p: &Palette) -> gpui::Div {
     div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
 /// `TextBlock.section-heading`: 15px in the text color.
-fn section_heading(text: &'static str, p: &Palette) -> gpui::Div {
+pub(crate) fn section_heading(text: &'static str, p: &Palette) -> gpui::Div {
     div().text_size(px(15.0)).text_color(hsla(p.text)).child(text)
 }
 
 /// `TextBlock.row-label`: normal weight in the secondary text color.
-fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
+pub(crate) fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
     div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
 }
 
 /// `TextBlock.path-text`: normal weight, the secondary text color, trimmed with an ellipsis.
-fn path_text(text: String, p: &Palette) -> gpui::Div {
+pub(crate) fn path_text(text: String, p: &Palette) -> gpui::Div {
     div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
 }
 
 /// `ImageComparisonSlider.CreateCheckerBrush`: 12px cells of #EBEBEB and #CDCDCD behind the preview, tiled from the
 /// control's top-left corner (`origin`), not the image's.
-fn paint_checkerboard(bounds: Bounds<Pixels>, origin: gpui::Point<Pixels>, window: &mut Window) {
+pub(crate) fn paint_checkerboard(bounds: Bounds<Pixels>, origin: gpui::Point<Pixels>, window: &mut Window) {
     const CELL: f32 = 12.0;
     window.paint_quad(fill(bounds, hsla(Rgba8::rgb(0xEBEBEB))));
     let dark = hsla(Rgba8::rgb(0xCDCDCD));
