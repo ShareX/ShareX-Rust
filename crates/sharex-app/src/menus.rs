@@ -285,6 +285,8 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     ruler.action = Rc::new(job(HotkeyType::Ruler));
     let mut image_resizer = t!(MainMenuBuilder_ImageResizer, i::RESIZE);
     image_resizer.action = Rc::new(job(HotkeyType::ImageResizer));
+    let mut image_converter = t!(MainMenuBuilder_ImageConverter, i::IMAGE_CONVERTER);
+    image_converter.action = Rc::new(job(HotkeyType::ImageConverter));
     let mut classic_ruler = t!(MainMenuBuilder_ClassicRuler, i::RULER);
     classic_ruler.action = Rc::new(job(HotkeyType::ClassicRuler));
     let mut inspect_window = t!(MainMenuBuilder_InspectWindow, i::INSPECT_WINDOW);
@@ -317,7 +319,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 t!(MainMenuBuilder_ImageBeautifier, i::IMAGE_BEAUTIFIER),
                 t!(MainMenuBuilder_ImageCombiner, i::COMBINE),
                 t!(MainMenuBuilder_ImageComparer, i::IMAGE_COMPARER),
-                t!(MainMenuBuilder_ImageConverter, i::IMAGE_CONVERTER),
+                image_converter,
                 image_editor,
                 t!(MainMenuBuilder_ImageEffects, i::MAGIC_WAND),
                 image_resizer,
