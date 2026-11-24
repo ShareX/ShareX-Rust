@@ -21,7 +21,7 @@ use sharex_tools::image_thumbnailer as thumbnailer;
 use sharex_ui::controls::disabled_foreground;
 use sharex_ui::{dialog, fields, hsla, icon, slider::Slider, Theme};
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// `ToolsIntegration.ShowImageThumbnailerWindow`: opens a new, empty window.
 pub fn show(cx: &mut App) {
@@ -64,14 +64,18 @@ impl ThumbnailList {
     }
 
     /// A click on a row: alone it selects only that row, with Ctrl (Cmd on macOS) it toggles the row, with Shift it
-    /// selects the range from the last clicked row (`SelectionMode="Multiple"`).
+    /// selects the range from the last clicked row, and with both it adds that range (`SelectionMode="Multiple"`).
     pub fn click(&mut self, index: usize, toggle: bool, range: bool) {
         if index >= self.images.len() {
             return;
         }
         if range && let Some(anchor) = self.anchor {
             let (from, to) = if anchor <= index { (anchor, index) } else { (index, anchor) };
-            self.selected = (from..=to).collect();
+            // With Ctrl as well, the range is added to the selection.
+            if !toggle {
+                self.selected.clear();
+            }
+            self.selected.extend(from..=to);
         } else if toggle {
             if !self.selected.remove(&index) {
                 self.selected.insert(index);
@@ -101,6 +105,12 @@ impl ThumbnailList {
     }
 }
 
+/// A Width or Height spinner click: one step from `current`, kept within 1 to `MAX_DIMENSION` (`Minimum="1"
+/// Maximum="10000"`).
+pub fn stepped_dimension(current: u32, delta: i64) -> u32 {
+    (i64::from(current) + delta).clamp(1, i64::from(resizer::MAX_DIMENSION)) as u32
+}
+
 /// `ImageThumbnailerViewModel_Generated_one` / `_Generated_many`: the message after a batch, with the number of
 /// thumbnails written.
 pub fn generated_message(count: usize) -> String {
@@ -120,7 +130,7 @@ pub struct ImageThumbnailerWindow {
     width_input: Entity<InputState>,
     height_input: Entity<InputState>,
     quality: u8,
-    output_folder: String,
+    output_folder: PathBuf,
     file_name_input: Entity<InputState>,
     busy: bool,
     message: String,
@@ -150,7 +160,7 @@ impl ImageThumbnailerWindow {
             width_input,
             height_input,
             quality: thumbnailer::DEFAULT_JPEG_QUALITY,
-            output_folder: String::new(),
+            output_folder: PathBuf::new(),
             file_name_input,
             busy: false,
             message: String::new(),
@@ -184,22 +194,36 @@ impl ImageThumbnailerWindow {
         }
     }
 
+    /// A spinner button: steps the value in use and shows it in the box. `set_value` sends no `Change`, so the value
+    /// is set here as well.
+    fn step_dimension(&mut self, is_width: bool, delta: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let current = if is_width { self.width } else { self.height };
+        let value = stepped_dimension(current, delta);
+        let state = if is_width { self.width_input.clone() } else { self.height_input.clone() };
+        state.update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+        if value != current {
+            if is_width { self.width = value } else { self.height = value }
+            self.state_changed(cx);
+        }
+        cx.notify();
+    }
+
     fn file_name(&self, cx: &App) -> String {
         self.file_name_input.read(cx).value().to_string()
     }
 
     /// `CanGenerate`.
     fn can_generate(&self, cx: &App) -> bool {
-        !self.busy && thumbnailer::can_generate(!self.list.images.is_empty(), self.width, self.height, Path::new(&self.output_folder), &self.file_name(cx))
+        !self.busy && thumbnailer::can_generate(!self.list.images.is_empty(), self.width, self.height, &self.output_folder, &self.file_name(cx))
     }
 
     /// `AddFiles`: the output folder starts as the folder of the first image added.
     fn add_files(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
         let added = self.list.add(files);
-        if self.output_folder.trim().is_empty()
+        if self.output_folder.as_os_str().is_empty()
             && let Some(first) = added.first()
         {
-            self.output_folder = resizer::default_output_folder(first).to_string_lossy().into_owned();
+            self.output_folder = resizer::default_output_folder(first).to_path_buf();
         }
         self.state_changed(cx);
     }
@@ -242,7 +266,7 @@ impl ImageThumbnailerWindow {
                 && let Some(folder) = paths.into_iter().next()
             {
                 let _ = this.update(cx, |this, cx| {
-                    this.output_folder = folder.to_string_lossy().into_owned();
+                    this.output_folder = folder;
                     this.state_changed(cx);
                 });
             }
@@ -258,7 +282,7 @@ impl ImageThumbnailerWindow {
         }
         let images = self.list.images.clone();
         let (width, height, quality) = (self.width, self.height, self.quality);
-        let folder = PathBuf::from(&self.output_folder);
+        let folder = self.output_folder.clone();
         let file_name = self.file_name(cx);
         self.busy = true;
         self.message = tr(s::ImageThumbnailerViewModel_Generating).to_string();
@@ -289,19 +313,14 @@ impl ImageThumbnailerWindow {
     }
 
     /// A `NumericUpDown`: the number box with the two spinner buttons side by side on the right.
-    fn numeric(&self, id: &'static str, state: &Entity<InputState>, value: u32, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn numeric(&self, id: &'static str, is_width: bool, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = if is_width { &self.width_input } else { &self.height_input };
         // `TextAlignment="Center"`: the input is as wide as its text (and the caret), centred in the box.
         let text = SharedString::from(state.read(cx).value().to_string());
         let font = gpui::font(sharex_ui::fonts::INTER);
         let run = gpui::TextRun { len: text.len(), font, color: hsla(p.text), background_color: None, underline: None, strikethrough: None };
         let text_width = f32::from(window.text_system().shape_line(text, px(13.0), &[run], None).width).ceil() + 2.0;
-        let step = |delta: i64| {
-            let state = state.clone();
-            cx.listener(move |_, _: &ClickEvent, window, cx| {
-                let v = (i64::from(value) + delta).clamp(1, i64::from(resizer::MAX_DIMENSION));
-                state.update(cx, |s, cx| s.set_value(v.to_string(), window, cx));
-            })
-        };
+        let step = |delta: i64| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.step_dimension(is_width, delta, window, cx));
         let hover = hsla(p.control_background_hover);
         let spin = |suffix: &'static str, key: &'static str, last: bool| {
             div()
@@ -450,8 +469,8 @@ impl ImageThumbnailerWindow {
             .flex_col()
             .gap(px(10.0))
             .child(section_heading(tr(s::ImageThumbnailerWindow_Thumbnail_size), p))
-            .child(row(tr(s::ImageThumbnailerWindow_Width), self.numeric("thumbnail-width", &self.width_input, self.width, p, window, cx).into_any_element()))
-            .child(row(tr(s::ImageThumbnailerWindow_Height), self.numeric("thumbnail-height", &self.height_input, self.height, p, window, cx).into_any_element()))
+            .child(row(tr(s::ImageThumbnailerWindow_Width), self.numeric("thumbnail-width", true, p, window, cx).into_any_element()))
+            .child(row(tr(s::ImageThumbnailerWindow_Height), self.numeric("thumbnail-height", false, p, window, cx).into_any_element()))
             .child(row(
                 tr(s::ImageThumbnailerWindow_JPEG_quality),
                 div()
@@ -484,7 +503,7 @@ impl ImageThumbnailerWindow {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(path_text(self.output_folder.clone(), p).flex_1())
+                    .child(path_text(self.output_folder.to_string_lossy().into_owned(), p).flex_1())
                     .child(dialog::button("thumbnail-browse", p).child(tr(s::ImageThumbnailerWindow_Browse)).on_click(cx.listener(|this, _, window, cx| this.browse_output_folder(window, cx)))),
             );
 
@@ -570,7 +589,11 @@ impl Render for ImageThumbnailerWindow {
             )
             // `DragDrop.AllowDrop`: dropped files are added.
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                this.add_files(paths.paths().to_vec(), cx);
+                // `OnDrop` keeps only files, and does nothing when there are none.
+                let files: Vec<PathBuf> = paths.paths().iter().filter(|p| p.is_file()).cloned().collect();
+                if !files.is_empty() {
+                    this.add_files(files, cx);
+                }
             }))
     }
 }
@@ -629,6 +652,14 @@ mod tests {
         assert_eq!(list.selected, BTreeSet::from([2, 3]));
         list.click(0, false, true);
         assert_eq!(list.selected, BTreeSet::from([0, 1, 2]));
+        // Ctrl+Shift adds the range from the last clicked row to what is selected.
+        list.click(0, false, false);
+        list.click(2, true, true);
+        assert_eq!(list.selected, BTreeSet::from([0, 1, 2]));
+        list.click(3, false, false);
+        list.click(1, true, false);
+        list.click(0, true, true);
+        assert_eq!(list.selected, BTreeSet::from([0, 1, 3]));
         // A row past the end is ignored.
         list.click(9, false, false);
         assert_eq!(list.selected.len(), 3);
@@ -656,6 +687,14 @@ mod tests {
         list.remove_selected();
         assert_eq!(list.images, vec![files[1].clone()]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn spinner_steps_stay_in_range() {
+        assert_eq!(stepped_dimension(150, 1), 151);
+        assert_eq!(stepped_dimension(150, -1), 149);
+        assert_eq!(stepped_dimension(1, -1), 1);
+        assert_eq!(stepped_dimension(10_000, 1), 10_000);
     }
 
     #[test]
