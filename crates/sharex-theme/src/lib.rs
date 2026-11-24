@@ -4,6 +4,15 @@
 //! `CompactMode.axaml` (spacing). The crate has no UI dependency: colors are plain RGBA values so the
 //! same tokens serve the GPUI views and the CPU renderer.
 
+pub mod accent;
+pub mod choice;
+
+pub use accent::AccentPalette;
+pub use choice::{accent_color, theme_kind, ThemeChoice};
+
+/// `ApplicationThemeOptions.DefaultAccentColorHex`.
+pub const DEFAULT_ACCENT: Rgba8 = Rgba8::rgb(0x09AAFF);
+
 /// An sRGB color with straight alpha.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rgba8 {
@@ -131,21 +140,67 @@ impl Palette {
         self.kind == ThemeKind::Dark
     }
 
-    /// ShareX Dark.
+    /// ShareX Dark with the default accent.
     pub fn dark() -> Palette {
-        let accent = Rgba8::rgb(0x09AAFF);
-        let accent_foreground = Rgba8::rgb(0x111111);
+        Self::dark_base().with_accent(DEFAULT_ACCENT)
+    }
+
+    /// ShareX Light with the default accent.
+    pub fn light() -> Palette {
+        Self::light_base().with_accent(DEFAULT_ACCENT)
+    }
+
+    /// The theme `kind` with the colors derived from `accent` (`ThemeManager.ApplyAccentColor`).
+    pub fn with_kind_and_accent(kind: ThemeKind, accent: Rgba8) -> Palette {
+        match kind {
+            ThemeKind::Dark => Self::dark_base(),
+            ThemeKind::Light => Self::light_base(),
+        }
+        .with_accent(accent)
+    }
+
+    /// The theme backgrounds that accent colored text and indicators are drawn on (`ThemeManager.AccentSurfaceKeys`).
+    pub fn accent_surfaces(&self) -> [Rgba8; 7] {
+        [
+            self.background_main,
+            self.background_panel,
+            self.background_popup,
+            self.background_menu,
+            self.background_toolbar,
+            self.control_background,
+            self.control_background_hover,
+        ]
+    }
+
+    /// Replaces the accent colors with the ones derived from `accent` for this theme's surfaces.
+    pub fn with_accent(mut self, accent: Rgba8) -> Palette {
+        let a = AccentPalette::new(accent, &self.accent_surfaces()).expect("a palette always has surfaces");
+        self.accent_start = a.fill_start;
+        self.accent_end = a.fill_end;
+        self.accent_foreground = a.on_fill;
+        self.accent_text = a.text;
+        self.accent_border = a.border;
+        self.accent_icon = a.icon();
+        self.accent_light1 = a.fill_light[0];
+        self.accent_dark1 = a.fill_dark[0];
+        self.link = a.text;
+        self
+    }
+
+    /// ShareX Dark before the accent colors are derived (`with_accent` fills them in).
+    fn dark_base() -> Palette {
+        let accent = DEFAULT_ACCENT;
         Palette {
             kind: ThemeKind::Dark,
             accent_start: accent,
-            accent_end: Rgba8::rgb(0x0899E6),
-            accent_foreground,
-            accent_text: Rgba8::rgb(0x0EACFF),
+            accent_end: accent,
+            accent_foreground: accent,
+            accent_text: accent,
             accent_border: accent,
             accent_icon: accent,
-            accent_light1: approach(accent, Rgba8::WHITE, 0.10),
-            accent_dark1: approach(accent, Rgba8::BLACK, 0.10),
-            link: Rgba8::rgb(0x0EACFF),
+            accent_light1: accent,
+            accent_dark1: accent,
+            link: accent,
 
             text: Rgba8::rgb(0xD8DADB),
             text_secondary: Rgba8::rgb(0xD8DADB),
@@ -179,20 +234,20 @@ impl Palette {
         }
     }
 
-    /// ShareX Light.
-    pub fn light() -> Palette {
-        let accent = Rgba8::rgb(0x09AAFF);
+    /// ShareX Light before the accent colors are derived.
+    fn light_base() -> Palette {
+        let accent = DEFAULT_ACCENT;
         Palette {
             kind: ThemeKind::Light,
             accent_start: accent,
-            accent_end: Rgba8::rgb(0x0899E6),
-            accent_foreground: Rgba8::rgb(0x111111),
-            accent_text: Rgba8::rgb(0x0670A8),
-            accent_border: Rgba8::rgb(0x078DD4),
+            accent_end: accent,
+            accent_foreground: accent,
+            accent_text: accent,
+            accent_border: accent,
             accent_icon: accent,
-            accent_light1: approach(accent, Rgba8::WHITE, 0.10),
-            accent_dark1: approach(accent, Rgba8::BLACK, 0.10),
-            link: Rgba8::rgb(0x0670A8),
+            accent_light1: accent,
+            accent_dark1: accent,
+            link: accent,
 
             text: Rgba8::rgb(0x4E4E4E),
             text_secondary: Rgba8::rgb(0x4E4E4E),
