@@ -14,6 +14,7 @@ use sharex_l10n::{tools as t, tr};
 use sharex_theme::Palette;
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::controls::disabled_foreground;
+use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::{dialog, fields, form, hsla, icon, Theme};
 use std::rc::Rc;
 
@@ -331,34 +332,39 @@ impl OptionsWindow {
         el.into_any_element()
     }
 
-    fn placement_combo(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn placement_combo(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let names: Vec<SharedString> = ContentAlignment::ALL.iter().map(|a| SharedString::from(placement_name(*a))).collect();
         let selected = self.options.placement.index();
-        let mut el = div().relative().flex_1().child(
-            fields::combo("pin-placement", names.get(selected).cloned(), "", true, p).w_full().on_click(cx.listener(|this, e, _, cx| {
-                if sharex_ui::dismiss::just_closed("pin-placement", e) {
-                    return;
-                }
+        let select = std::rc::Rc::new(fields::by_value(cx, |this: &mut Self, index: usize, _, cx| {
+            this.placement_open = false;
+            if let Some(a) = ContentAlignment::ALL.get(index) {
+                this.options.placement = *a;
+            }
+            cx.notify();
+        }));
+        let set_open = fields::by_value(cx, |this: &mut Self, open: bool, _, cx| {
+            if open {
                 this.picker = None;
-                this.placement_open = !this.placement_open;
-                cx.notify();
-            })),
-        );
+            }
+            this.placement_open = open;
+            cx.notify();
+        });
+        let nav = combo::state("pin-placement", window, cx);
+        let keys = ComboKeys::new(self.placement_open, names.clone(), Some(selected), set_open, {
+            let select = select.clone();
+            move |i, w, cx| select(i, w, cx)
+        });
+        let trigger = fields::combo("pin-placement", names.get(selected).cloned(), "", true, p).w_full().on_click(cx.listener(|this, e, _, cx| {
+            if sharex_ui::dismiss::just_closed("pin-placement", e) {
+                return;
+            }
+            this.picker = None;
+            this.placement_open = !this.placement_open;
+            cx.notify();
+        }));
+        let mut el = div().relative().flex_1().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
         if self.placement_open {
-            let list = form::combo_list(
-                "pin-placement-list",
-                names,
-                selected,
-                180.0,
-                p,
-                fields::by_value(cx, |this: &mut Self, index: usize, _, cx| {
-                    this.placement_open = false;
-                    if let Some(a) = ContentAlignment::ALL.get(index) {
-                        this.options.placement = *a;
-                    }
-                    cx.notify();
-                }),
-            );
+            let list = form::combo_list("pin-placement-list", names, selected, 180.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
             el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().right_0().child(list)).with_priority(3));
         }
         el.into_any_element()
@@ -406,7 +412,7 @@ fn switch_row(id: &'static str, label: &'static str, on: bool, p: &Palette, on_t
 }
 
 impl Render for OptionsWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let o = self.options.clone();
@@ -420,7 +426,7 @@ impl Render for OptionsWindow {
                 this.options.high_quality_scale = !this.options.high_quality_scale
             }, cx));
         let placement = tool_panel(tr(t::PinToScreenOptionsWindow_Placement), &p)
-            .child(row(tr(t::PinToScreenOptionsWindow_Default_position), self.placement_combo(&p, cx), &p))
+            .child(row(tr(t::PinToScreenOptionsWindow_Default_position), self.placement_combo(&p, window, cx), &p))
             .child(row(tr(t::PinToScreenOptionsWindow_Screen_edge_offset), self.numeric(Field::PlacementOffset, true, &p, cx), &p))
             .child(switch_row("pin-keep-center", tr(t::PinToScreenOptionsWindow_Keep_center_while_resizing), o.keep_center_location, &p, |this, _| {
                 this.options.keep_center_location = !this.options.keep_center_location

@@ -14,6 +14,7 @@ use sharex_l10n::{tools as t, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_tools::hash_checker::{self as hc, HashType};
 use sharex_ui::controls::disabled_foreground;
+use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::{dialog, fields, form, hsla, icon, Theme};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -272,37 +273,41 @@ impl HashCheckerWindow {
             )
     }
 
-    fn algorithm_combo(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn algorithm_combo(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let names: Vec<SharedString> = HashType::ALL.iter().map(|h| SharedString::from(h.display_name())).collect();
         let selected = HashType::ALL.iter().position(|h| *h == self.algorithm).unwrap_or(0);
         let idle = !self.working;
+        let select = fields::by_value(cx, |this: &mut Self, index: usize, _, cx| {
+            this.combo_open = false;
+            if let Some(h) = HashType::ALL.get(index) {
+                this.algorithm = *h;
+            }
+            cx.notify();
+        });
+        let select = std::rc::Rc::new(select);
+        let set_open = fields::by_value(cx, |this: &mut Self, open: bool, _, cx| {
+            this.combo_open = open;
+            cx.notify();
+        });
+        let nav = combo::state("hash-type", window, cx);
+        let keys = ComboKeys::new(self.combo_open, names.clone(), Some(selected), set_open, {
+            let select = select.clone();
+            move |i, w, cx| select(i, w, cx)
+        })
+        .enabled(idle);
         // In its 180px column the `ComboBox` keeps its content's width, the selected item in SemiBold.
-        let mut el = div().relative().w(px(180.0)).flex_none().flex().child(
-            fields::combo("hash-type", names.get(selected).cloned(), "", idle, p).font_weight(FontWeight::SEMIBOLD).when(idle, |d| {
-                d.on_click(cx.listener(|this, e, _, cx| {
-                    if sharex_ui::dismiss::just_closed("hash-type", e) {
-                        return;
-                    }
-                    this.combo_open = !this.combo_open;
-                    cx.notify();
-                }))
-            }),
-        );
+        let trigger = fields::combo("hash-type", names.get(selected).cloned(), "", idle, p).font_weight(FontWeight::SEMIBOLD).when(idle, |d| {
+            d.on_click(cx.listener(|this, e, _, cx| {
+                if sharex_ui::dismiss::just_closed("hash-type", e) {
+                    return;
+                }
+                this.combo_open = !this.combo_open;
+                cx.notify();
+            }))
+        });
+        let mut el = div().relative().w(px(180.0)).flex_none().flex().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
         if self.combo_open {
-            let list = form::combo_list(
-                "hash-type-list",
-                names,
-                selected,
-                180.0,
-                p,
-                fields::by_value(cx, |this: &mut Self, index: usize, _, cx| {
-                    this.combo_open = false;
-                    if let Some(h) = HashType::ALL.get(index) {
-                        this.algorithm = *h;
-                    }
-                    cx.notify();
-                }),
-            );
+            let list = form::combo_list("hash-type-list", names, selected, 180.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
             el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
         }
         el.into_any_element()
@@ -338,7 +343,7 @@ fn tool_panel(p: &Palette) -> gpui::Div {
 }
 
 impl Render for HashCheckerWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let idle = !self.working;
@@ -426,7 +431,7 @@ impl Render for HashCheckerWindow {
             .items_center()
             .gap(px(10.0))
             .child(row_label(tr(t::HashCheckerWindow_Hash_type), &p))
-            .child(self.algorithm_combo(&p, cx))
+            .child(self.algorithm_combo(&p, window, cx))
             .child(
                 // `ProgressBar Height="6"` while hashing.
                 div().flex_1().min_w_0().when(self.working, |d| {

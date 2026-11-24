@@ -29,6 +29,7 @@ use sharex_icons::app as i;
 use sharex_l10n::{tools as s, tr};
 use sharex_theme::Palette;
 use sharex_tools::directory_indexer::{self as indexer, IndexerOutput, IndexerSettings};
+use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::disabled_foreground;
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form, hsla, icon, Theme};
 use std::path::{Path, PathBuf};
@@ -698,36 +699,38 @@ impl DirectoryIndexerWindow {
             .child(div().h_full().flex().child(spin("up", i::CHEVRON_UP, 1, false)).child(spin("down", i::CHEVRON_DOWN, -1, true)))
     }
 
-    fn output_combo(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn output_combo(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let choices = indexer::output_choices();
         let names: Vec<SharedString> = choices
             .iter()
             .map(|c| SharedString::from(if c.value == IndexerOutput::Txt { tr(s::DirectoryIndexerViewModel_Text) } else { c.name }))
             .collect();
         let selected = choices.iter().position(|c| c.value == self.settings.output).unwrap_or(0);
-        let mut el = div().relative().child(fields::combo("indexer-output", names.get(selected).cloned(), "", true, p).on_click(cx.listener(
-            |this, e: &ClickEvent, _, cx| {
-                if sharex_ui::dismiss::just_closed("indexer-output", e) {
-                    return;
-                }
-                this.output_open = !this.output_open;
-                cx.notify();
-            },
-        )));
+        let trigger = fields::combo("indexer-output", names.get(selected).cloned(), "", true, p).on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+            if sharex_ui::dismiss::just_closed("indexer-output", e) {
+                return;
+            }
+            this.output_open = !this.output_open;
+            cx.notify();
+        }));
+        let select = std::rc::Rc::new(fields::by_value(cx, move |this: &mut Self, index: usize, window, cx| {
+            if let Some(choice) = indexer::output_choices().get(index) {
+                this.select_output(choice.value, window, cx);
+            }
+        }));
+        let set_open = fields::by_value(cx, |this: &mut Self, open: bool, _, cx| {
+            this.output_open = open;
+            cx.notify();
+        });
+        let keys = ComboKeys::new(self.output_open, names.clone(), Some(selected), set_open, {
+            let select = select.clone();
+            move |i, w, cx| select(i, w, cx)
+        });
+        let (trigger, list_keys) = combo::attach("indexer-output", trigger, keys, p, window, cx);
+        let mut el = div().relative().child(trigger);
         if self.output_open {
-            let list = form::combo_list(
-                "indexer-output-list",
-                names,
-                selected,
-                // The popup is as wide as the box (82px on the reference).
-                80.0,
-                p,
-                fields::by_value(cx, move |this: &mut Self, index: usize, window, cx| {
-                    if let Some(choice) = indexer::output_choices().get(index) {
-                        this.select_output(choice.value, window, cx);
-                    }
-                }),
-            );
+            // The popup is as wide as the box (82px on the reference).
+            let list = form::combo_list("indexer-output-list", names, selected, 80.0, list_keys, p, move |i, w, cx| select(i, w, cx));
             el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
         }
         el
@@ -740,7 +743,7 @@ impl DirectoryIndexerWindow {
             .flex_col()
             .gap(px(8.0))
             .child(section_heading(tr(s::DirectoryIndexerWindow_Index_options), p))
-            .child(Self::row(tr(s::DirectoryIndexerWindow_Output_format), self.output_combo(p, cx), p))
+            .child(Self::row(tr(s::DirectoryIndexerWindow_Output_format), self.output_combo(p, window, cx), p))
             .child(Self::row(tr(s::DirectoryIndexerWindow_Maximum_depth), self.depth_box(p, window, cx), p))
             .child(self.switch_row(Toggle::SkipHiddenFolders, true, p, cx))
             .child(self.switch_row(Toggle::SkipHiddenFiles, true, p, cx))

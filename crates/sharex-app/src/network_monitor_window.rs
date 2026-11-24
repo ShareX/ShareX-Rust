@@ -18,6 +18,7 @@ use sharex_tools::network_monitor::{
     self as nm, EventLog, Monitor, ProbeResult, Status, TimeRange, DEFAULT_INTERVAL, INTERVALS, TARGETS,
 };
 use sharex_ui::controls::{button_frame, disabled_foreground};
+use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use std::time::Instant;
 
@@ -215,7 +216,8 @@ impl NetworkMonitorWindow {
 
     /// A `ComboBox` (MinHeight 40, padding 8,6, which puts the text 8 from the outer edge) at `width`, its item a
     /// normal weight `TextBlock`, Fluent's 12x6 chevron 10 from the right edge, and its list below when open.
-    fn combo(&self, combo: Combo, width: f32, items: Vec<SharedString>, selected: usize, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    fn combo(&self, combo: Combo, width: f32, items: Vec<SharedString>, selected: usize, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let open = self.open_combo == Some(combo);
         let id = match combo {
             Combo::Target => "nm-target",
@@ -224,46 +226,63 @@ impl NetworkMonitorWindow {
         };
         let text = items.get(selected).cloned().unwrap_or_default();
         let hover = hsla(p.control_background_hover);
+        let select = {
+            let entity = cx.entity().downgrade();
+            std::rc::Rc::new(move |index: usize, _: &mut Window, cx: &mut App| {
+                let _ = entity.update(cx, |this, cx| {
+                    match combo {
+                        Combo::Target => this.target = index,
+                        Combo::Interval => this.interval = index,
+                        Combo::Range => {
+                            this.range = TimeRange::ALL[index];
+                            // `OnSelectedTimeRangeChanged`.
+                            this.summary_time = Local::now();
+                        }
+                    }
+                    this.open_combo = None;
+                    cx.notify();
+                });
+            })
+        };
+        let set_open = sharex_ui::fields::by_value(cx, move |this: &mut Self, open: bool, _, cx| {
+            if open {
+                this.open_combo = Some(combo);
+            } else if this.open_combo == Some(combo) {
+                this.open_combo = None;
+            }
+            cx.notify();
+        });
+        let nav = combo::state(id, window, cx);
+        let keys = ComboKeys::new(open, items.clone(), Some(selected), set_open, {
+            let select = select.clone();
+            move |i, w, cx| select(i, w, cx)
+        });
+        let trigger = div()
+            .id(id)
+            .w(px(width))
+            .h(px(40.0))
+            .pl(px(7.0))
+            .pr(px(5.0))
+            .flex()
+            .items_center()
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(hsla(p.border))
+            .bg(hsla(p.control_background))
+            .when(!open, |d| d.hover(move |s| s.bg(hover)))
+            .cursor_pointer()
+            .font_weight(FontWeight::NORMAL)
+            .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().child(text))
+            .child(icon(i::CHEVRON_DOWN, 20.0, p.text))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_combo(combo, cx)));
+        let trigger = combo::keyboard(trigger, &nav, keys, p, window, cx);
+        let list_keys = nav.read(cx).list();
         div()
             .relative()
             .w(px(width))
-            .child(
-                div()
-                    .id(id)
-                    .w(px(width))
-                    .h(px(40.0))
-                    .pl(px(7.0))
-                    .pr(px(5.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(hsla(p.border))
-                    .bg(hsla(p.control_background))
-                    .when(!open, |d| d.hover(move |s| s.bg(hover)))
-                    .cursor_pointer()
-                    .font_weight(FontWeight::NORMAL)
-                    .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().child(text))
-                    .child(icon(i::CHEVRON_DOWN, 20.0, p.text))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_combo(combo, cx))),
-            )
+            .child(trigger)
             .when(open, |d| {
-                let entity = cx.entity().downgrade();
-                let list = sharex_ui::form::combo_list((id, 1usize), items, selected, width, p, move |index, _, cx| {
-                    let _ = entity.update(cx, |this, cx| {
-                        match combo {
-                            Combo::Target => this.target = index,
-                            Combo::Interval => this.interval = index,
-                            Combo::Range => {
-                                this.range = TimeRange::ALL[index];
-                                // `OnSelectedTimeRangeChanged`.
-                                this.summary_time = Local::now();
-                            }
-                        }
-                        this.open_combo = None;
-                        cx.notify();
-                    });
-                });
+                let list = sharex_ui::form::combo_list((id, 1usize), items, selected, width, list_keys, p, move |i, w, cx| select(i, w, cx));
                 d.child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(div().pt(px(42.0)).child(list))).with_priority(2))
             })
             .into_any_element()
@@ -310,8 +329,8 @@ impl NetworkMonitorWindow {
                     .child(div().ml(px(8.0)).mr(px(6.0)).size(px(11.0)).rounded(px(6.0)).bg(hsla(dot_color)).opacity(opacity))
                     .child(div().text_size(px(18.0)).line_height(line(18.0, cx)).font_weight(FontWeight::SEMIBOLD).child(status)),
             )
-            .child(labelled(tr(t::NetworkMonitorWindow_Target), self.combo(Combo::Target, 235.0, targets, self.target, p, cx), p))
-            .child(labelled(tr(t::NetworkMonitorWindow_Check_every), self.combo(Combo::Interval, 78.0, intervals, self.interval, p, cx), p))
+            .child(labelled(tr(t::NetworkMonitorWindow_Target), self.combo(Combo::Target, 235.0, targets, self.target, p, window, cx), p))
+            .child(labelled(tr(t::NetworkMonitorWindow_Check_every), self.combo(Combo::Interval, 78.0, intervals, self.interval, p, window, cx), p))
             .child(icon_button("nm-start-pause", button_icon, button_label, true, p).on_click(cx.listener(move |this, _, window, cx| {
                 if running {
                     this.pause(cx);
@@ -341,7 +360,7 @@ impl NetworkMonitorWindow {
     }
 
     /// The Latency history panel: its heading with the Range combo box, and the chart.
-    fn history(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn history(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let ranges: Vec<SharedString> = TimeRange::ALL
             .iter()
             .map(|r| {
@@ -371,7 +390,7 @@ impl NetworkMonitorWindow {
                     .gap(px(8.0))
                     .child(section_heading(i::LINE_CHART, tr(t::NetworkMonitorWindow_Latency_history), line(15.0, cx), p))
                     .child(metric_label(tr(t::NetworkMonitorWindow_Range), p))
-                    .child(self.combo(Combo::Range, 150.0, ranges, selected, p, cx)),
+                    .child(self.combo(Combo::Range, 150.0, ranges, selected, p, window, cx)),
             )
             .child(
                 canvas(|_, _, _| (), move |bounds, _, window, cx| paint_chart(chart.as_ref(), bounds, family, window, cx))
@@ -705,7 +724,7 @@ impl Render for NetworkMonitorWindow {
                     .gap(px(12.0))
                     .child(self.header(&p, window, cx))
                     .child(self.cards(&p, cx))
-                    .child(self.history(&p, cx))
+                    .child(self.history(&p, window, cx))
                     .child(self.events(&p, cx)),
             )
     }

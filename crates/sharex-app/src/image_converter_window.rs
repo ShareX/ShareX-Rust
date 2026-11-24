@@ -26,6 +26,7 @@ use sharex_tools::image_converter::{
     PngBitDepth, PngFilter,
 };
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::disabled_foreground;
 use sharex_ui::tooltip::Tooltip;
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form, form::combo_list, hsla, icon, slider::Slider, Theme};
@@ -431,7 +432,7 @@ impl ImageConverterWindow {
         cx.notify();
     }
 
-    fn combo(&self, combo: Combo, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn combo(&self, combo: Combo, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let id = combo.id();
         let items = combo.items();
         let selected = combo.selected(&self.options);
@@ -449,20 +450,28 @@ impl ImageConverterWindow {
         if let Some(hint) = hint {
             button = button.tooltip(move |w, cx| Tooltip::view(hint.into(), w, cx));
         }
+        let select = std::rc::Rc::new(fields::by_value(cx, move |this: &mut Self, index: usize, window, cx| {
+            this.open_combo = None;
+            this.update_options(|o| combo.select(o, index), window, cx);
+            cx.notify();
+        }));
+        let set_open = fields::by_value(cx, move |this: &mut Self, open: bool, _, cx| {
+            if open {
+                this.picker = None;
+                this.open_combo = Some(combo);
+            } else if this.open_combo == Some(combo) {
+                this.open_combo = None;
+            }
+            cx.notify();
+        });
+        let keys = ComboKeys::new(self.open_combo == Some(combo), items.clone(), Some(selected), set_open, {
+            let select = select.clone();
+            move |i, w, cx| select(i, w, cx)
+        });
+        let (button, list_keys) = combo::attach(id, button, keys, p, window, cx);
         let mut el = div().relative().max_w_full().child(button);
         if self.open_combo == Some(combo) {
-            let list = combo_list(
-                SharedString::from(format!("{id}-list")),
-                items,
-                selected,
-                180.0,
-                p,
-                fields::by_value(cx, move |this: &mut Self, index: usize, window, cx| {
-                    this.open_combo = None;
-                    this.update_options(|o| combo.select(o, index), window, cx);
-                    cx.notify();
-                }),
-            );
+            let list = combo_list(SharedString::from(format!("{id}-list")), items, selected, 180.0, list_keys, p, move |i, w, cx| select(i, w, cx));
             // Kept inside the window, as Avalonia's popup moves to stay on screen.
             el = el.child(div().absolute().top(px(44.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)));
         }
@@ -505,7 +514,7 @@ impl ImageConverterWindow {
     }
 
     /// `Grid.Row="2"`: the options of the chosen format.
-    fn format_options(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
+    fn format_options(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let o = self.options;
         let label = |text: &'static str| row_label(text, p).into_any_element();
         match o.format {
@@ -514,14 +523,14 @@ impl ImageConverterWindow {
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(Self::stacked(label(tr(s::ImageConverterWindow_PNGBitDepth)), self.combo(Combo::PngBitDepth, p, cx)))
+                .child(Self::stacked(label(tr(s::ImageConverterWindow_PNGBitDepth)), self.combo(Combo::PngBitDepth, p, window, cx)))
                 .child(Self::stacked(
                     Self::hint_label("convert-png-compression-label", tr(s::ImageConverterWindow_PNGCompressionLevel), tr(s::ImageConverterWindow_PNGCompressionHint), p).into_any_element(),
-                    self.combo(Combo::PngCompressionLevel, p, cx),
+                    self.combo(Combo::PngCompressionLevel, p, window, cx),
                 ))
-                .child(Self::stacked(label(tr(s::ImageConverterWindow_PNGFilter)), self.combo(Combo::PngFilter, p, cx))),
-            Format::Bmp => Self::stacked(label(tr(s::ImageConverterWindow_BMPBitDepth)), self.combo(Combo::BmpBitDepth, p, cx)),
-            Format::Gif => Self::stacked(label(tr(s::ImageConverterWindow_Quality)), self.combo(Combo::GifQuality, p, cx)),
+                .child(Self::stacked(label(tr(s::ImageConverterWindow_PNGFilter)), self.combo(Combo::PngFilter, p, window, cx))),
+            Format::Bmp => Self::stacked(label(tr(s::ImageConverterWindow_BMPBitDepth)), self.combo(Combo::BmpBitDepth, p, window, cx)),
+            Format::Gif => Self::stacked(label(tr(s::ImageConverterWindow_Quality)), self.combo(Combo::GifQuality, p, window, cx)),
             Format::Jpeg | Format::Webp => {
                 let mut panel = div().flex().flex_col().gap(px(10.0));
                 if o.format == Format::Webp {
@@ -598,7 +607,7 @@ impl ImageConverterWindow {
         color
     }
 
-    fn options_column(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn options_column(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let o = self.options;
         let row = |label: &'static str, control: AnyElement| {
             div().flex().items_center().gap(px(10.0)).child(row_label(label, p).w(px(110.0)).flex_none()).child(control)
@@ -607,7 +616,7 @@ impl ImageConverterWindow {
         let jpeg_subsampling = if o.format == Format::Jpeg {
             Self::stacked(
                 Self::hint_label("convert-jpeg-subsampling-label", tr(s::ImageConverterWindow_JPEGSubsampling), tr(s::ImageConverterWindow_JPEGSubsamplingHint), p).into_any_element(),
-                self.combo(Combo::JpegSubsampling, p, cx),
+                self.combo(Combo::JpegSubsampling, p, window, cx),
             )
         } else {
             div()
@@ -623,8 +632,8 @@ impl ImageConverterWindow {
             .flex_col()
             .gap(px(10.0))
             .child(section_heading(tr(s::ImageThumbnailerWindow_Output), p))
-            .child(row(tr(s::ImageConverterWindow_OutputFormat), self.combo(Combo::Format, p, cx).into_any_element()))
-            .child(self.format_options(p, cx))
+            .child(row(tr(s::ImageConverterWindow_OutputFormat), self.combo(Combo::Format, p, window, cx).into_any_element()))
+            .child(self.format_options(p, window, cx))
             .child(jpeg_subsampling)
             .child(background)
             .child(row_label(tr(s::ImageConverterWindow_FileNameTemplate), p).min_h(px(18.0)))
@@ -836,7 +845,7 @@ impl Render for ImageConverterWindow {
                     .flex()
                     .gap(px(12.0))
                     .child(self.image_list(&p, cx))
-                    .child(self.options_column(&p, cx))
+                    .child(self.options_column(&p, window, cx))
                     .child(self.preview_panel(&p)),
             )
             .child(

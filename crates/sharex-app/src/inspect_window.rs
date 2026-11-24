@@ -20,7 +20,8 @@ use sharex_icons::app as i;
 use sharex_l10n::{tools as t, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_tools::inspect_window::{self as iw, Handle, ListedWindow, WindowDetails};
-use sharex_ui::fields::{combo, toolbar_button};
+use sharex_ui::combo::{self, ComboKeys};
+use sharex_ui::fields::{by_value, combo, toolbar_button};
 use sharex_ui::{hsla, icon, Theme};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -87,13 +88,18 @@ pub fn show(cx: &mut App) {
         window.set_window_title(&title);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        cx.new(|_| InspectWindow {
-            own_handle: platform::native_handle(window),
-            windows: Vec::new(),
-            list_load: None,
-            list_open: false,
-            target: None,
-            focus,
+        cx.new(|cx| {
+            let mut this = InspectWindow {
+                own_handle: platform::native_handle(window),
+                windows: Vec::new(),
+                list_load: None,
+                list_open: false,
+                target: None,
+                focus,
+            };
+            // `SetIgnoredWindowHandle` loads the list once at the start, so the closed list takes Down and typing.
+            this.reload_window_list(window, cx);
+            this
         })
     });
     if let Err(e) = opened {
@@ -145,7 +151,7 @@ fn render_image(image: &image::RgbaImage) -> Arc<RenderImage> {
 }
 
 impl InspectWindow {
-    /// `ReloadWindowList`, when the list opens. The windows and their icons are read in the background, because asking
+    /// `ReloadWindowList`, at the start and when the list opens. The windows and their icons are read in the background, because asking
     /// a busy window for its icon can wait up to a second.
     fn reload_window_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_window_list(window);
@@ -284,17 +290,32 @@ impl InspectWindow {
     }
 
     /// The top bar: Pick window, Pick control and the Select window list.
-    fn toolbar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mut list = div().relative().flex_1().min_w_0().child(
-            combo("inspect-window-list", None, tr(t::InspectWindowWindow_Select_window), true, p)
-                .on_click(cx.listener(|this, e, window, cx| {
-                    // The press that closed the list (outside it) must not open it again.
-                    if !this.list_open && sharex_ui::dismiss::just_closed(LIST_POPUP, e) {
-                        return;
-                    }
-                    this.toggle_list(window, cx)
-                })),
-        );
+    fn toolbar(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        // `SelectWindow` clears `SelectedListItem`, so the list never has a selection.
+        let names: Vec<SharedString> = self.windows.iter().map(|w| SharedString::from(w.window.display_name())).collect();
+        let handles: Vec<Handle> = self.windows.iter().map(|w| w.window.handle).collect();
+        let set_open = by_value(cx, |this: &mut Self, open: bool, window, cx| {
+            if open != this.list_open {
+                this.toggle_list(window, cx);
+            }
+        });
+        // Selecting leaves the list as it is: Enter closes it through `set_open`, and typing keeps it open with its
+        // rows.
+        let select = by_value(cx, move |this: &mut Self, index: usize, window, cx| {
+            if let Some(&handle) = handles.get(index) {
+                this.select_window(handle, true, window, cx);
+            }
+        });
+        let keys = ComboKeys::new(self.list_open, names, None, set_open, select);
+        let trigger = combo("inspect-window-list", None, tr(t::InspectWindowWindow_Select_window), true, p).on_click(cx.listener(|this, e, window, cx| {
+            // The press that closed the list (outside it) must not open it again.
+            if !this.list_open && sharex_ui::dismiss::just_closed(LIST_POPUP, e) {
+                return;
+            }
+            this.toggle_list(window, cx)
+        }));
+        let (trigger, list_keys) = combo::attach("inspect-window-list", trigger, keys, p, window, cx);
+        let mut list = div().relative().flex_1().min_w_0().child(trigger);
         if self.list_open {
             list = list.child(
                 div()
@@ -302,7 +323,7 @@ impl InspectWindow {
                     .top(px(42.0))
                     .left_0()
                     .right_0()
-                    .child(gpui::deferred(self.window_list(p, cx)).with_priority(3)),
+                    .child(gpui::deferred(self.window_list(p, list_keys, cx)).with_priority(3)),
             );
         }
         panel(p)
@@ -322,9 +343,10 @@ impl InspectWindow {
     }
 
     /// The open drop-down of the Select window list: each window's 20px icon (or the window glyph) and its name.
-    fn window_list(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn window_list(&self, p: &Palette, keys: combo::ListKeys, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let hover = hsla(p.control_background_hover);
-        let mut rows = div().flex().flex_col();
+        // The rows are the scrolling element's own children, so the keyboard highlight can scroll to them.
+        let mut rows = div().id("inspect-window-list-popup").track_scroll(&keys.scroll).flex().flex_col();
         for (index, item) in self.windows.iter().enumerate() {
             let handle = item.window.handle;
             let glyph = match &item.icon {
@@ -334,6 +356,8 @@ impl InspectWindow {
             rows = rows.child(
                 div()
                     .id(("inspect-window-item", index))
+                    .relative()
+                    .flex_none()
                     .mx(px(4.0))
                     .my(px(1.0))
                     .px(px(10.0))
@@ -347,14 +371,14 @@ impl InspectWindow {
                     .hover(move |s| s.bg(hover))
                     .child(div().size(px(20.0)).flex_none().flex().items_center().justify_center().child(glyph))
                     .child(div().min_w_0().truncate().child(item.window.display_name()))
+                    .when(keys.ring && keys.highlight == Some(index), |d| d.child(combo::focus_ring(p)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.list_open = false;
                         this.select_window(handle, true, window, cx);
                     })),
             );
         }
-        div()
-            .id("inspect-window-list-popup")
+        rows
             .occlude()
             .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
                 // Only a left press can reach the combo's click, which must then leave the list closed.
@@ -380,7 +404,6 @@ impl InspectWindow {
                 spread_radius: px(0.0),
                 inset: false,
             }])
-            .child(rows)
     }
 
     /// The selected target's card: icon, title, subtitle and the Window or Control badge.
@@ -580,7 +603,7 @@ fn detail(view: &PropertyView, theme: &Theme) -> impl IntoElement {
 }
 
 impl Render for InspectWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let settings = self.settings(&p, cx);
@@ -602,7 +625,7 @@ impl Render for InspectWindow {
                     .flex()
                     .flex_col()
                     .gap(px(12.0))
-                    .child(self.toolbar(&p, cx))
+                    .child(self.toolbar(&p, window, cx))
                     .child(
                         div()
                             .flex_1()

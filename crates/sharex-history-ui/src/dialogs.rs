@@ -11,7 +11,9 @@ use gpui::{div, prelude::FluentBuilder, px, AnyElement, AppContext, Context, Ent
 use sharex_history::{History, HistoryItem};
 use sharex_l10n::{history as s, tr};
 use sharex_ui::form::{check_box, toggle_switch};
+use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::{hsla, Theme};
+use std::rc::Rc;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -267,13 +269,13 @@ impl HistoryView {
         .detach();
     }
 
-    pub(crate) fn render_modal(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Theme::get(cx).palette.clone();
         let heading = |text: &str| div().text_size(px(15.0)).text_color(hsla(p.text)).child(SharedString::from(text.to_string()));
         let buttons = || div().flex().justify_end().gap(px(8.0));
         let (width, body): (f32, AnyElement) = match self.modal.as_ref() {
             None => return div().into_any_element(),
-            Some(Modal::ImageSettings(_)) => (480.0, self.image_settings_body(cx)),
+            Some(Modal::ImageSettings(_)) => (480.0, self.image_settings_body(window, cx)),
             Some(Modal::Stats(state)) => (
                 640.0,
                 div()
@@ -541,7 +543,7 @@ impl HistoryView {
     }
 
     /// The Image history settings dialog (`SettingsDialog` of `ImageHistoryWindow`).
-    fn image_settings_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn image_settings_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Theme::get(cx).palette.clone();
         let Some(Modal::ImageSettings(form)) = &self.modal else { return div().into_any_element() };
         let header_index = match form.header {
@@ -561,31 +563,37 @@ impl HistoryView {
         let label = |text: &str| div().w(px(170.0)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(SharedString::from(text.to_string()));
         let row = |text: &str, control: AnyElement| div().flex().items_center().gap(px(10.0)).child(label(text)).child(div().flex_1().child(control));
         let header_names = [tr(s::HistoryWindows_None), tr(s::HistoryWindows_Top), tr(s::HistoryWindows_Bottom)];
-        let header_combo = div()
-            .relative()
-            .child(crate::widgets::combo("header-combo", Some(header_names[header_index].into()), "", true, &p).on_click(cx.listener(|this, _, _, cx| {
-                if let Some(f) = this.image_form() {
-                    f.header_open = !f.header_open;
-                }
-                cx.notify();
-            })))
-            .when(header_open, |d| {
-                let list = sharex_ui::form::combo_list(
-                    "header-list",
-                    header_names.iter().map(|n| SharedString::from(*n)).collect(),
-                    header_index,
-                    120.0,
-                    &p,
-                    by_value(cx, |this: &mut Self, i: usize, _, cx| {
-                        if let Some(f) = this.image_form() {
-                            f.header = [HeaderPosition::None, HeaderPosition::Top, HeaderPosition::Bottom][i.min(2)];
-                            f.header_open = false;
-                        }
-                        cx.notify();
-                    }),
-                );
-                d.child(gpui::deferred(gpui::anchored().child(div().pt(px(42.0)).child(list))).with_priority(5))
-            });
+        let header_labels: Vec<SharedString> = header_names.iter().map(|n| SharedString::from(*n)).collect();
+        let select = Rc::new(by_value(cx, |this: &mut Self, i: usize, _, cx| {
+            if let Some(f) = this.image_form() {
+                f.header = [HeaderPosition::None, HeaderPosition::Top, HeaderPosition::Bottom][i.min(2)];
+                f.header_open = false;
+            }
+            cx.notify();
+        }));
+        let set_open = by_value(cx, |this: &mut Self, open: bool, _, cx| {
+            if let Some(f) = this.image_form() {
+                f.header_open = open;
+            }
+            cx.notify();
+        });
+        let nav = combo::state("header-combo", window, cx);
+        let keys = ComboKeys::new(header_open, header_labels.clone(), Some(header_index), set_open, {
+            let select = select.clone();
+            move |i, w, cx| select(i, w, cx)
+        });
+        let trigger = crate::widgets::combo("header-combo", Some(header_names[header_index].into()), "", true, &p).on_click(cx.listener(|this, _, _, cx| {
+            if let Some(f) = this.image_form() {
+                f.header_open = !f.header_open;
+            }
+            cx.notify();
+        }));
+        let trigger = combo::keyboard(trigger, &nav, keys, &p, window, cx);
+        let list_keys = nav.read(cx).list();
+        let header_combo = div().relative().child(trigger).when(header_open, |d| {
+            let list = sharex_ui::form::combo_list("header-list", header_labels, header_index, 120.0, list_keys, &p, move |i, w, cx| select(i, w, cx));
+            d.child(gpui::deferred(gpui::anchored().child(div().pt(px(42.0)).child(list))).with_priority(5))
+        });
         let mut grid = div()
             .flex()
             .flex_col()

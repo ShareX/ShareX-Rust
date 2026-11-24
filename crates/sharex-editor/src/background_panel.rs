@@ -339,24 +339,38 @@ impl EditorView {
         // Background mode list.
         let modes = modes();
         let mode = modes.iter().position(|(k, _)| *k == o.background_type).unwrap_or(2);
-        let mut mode_combo = div().relative().mb(px(12.0)).child(
-            sharex_ui::form::combo_box("bg-mode", tr(modes[mode].1), 250.0, true, self.background.mode_open, p)
-                .w_full()
-                .h(px(40.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.background.mode_open = !this.background.mode_open;
-                    cx.notify();
-                })),
-        );
-        if self.background.mode_open {
+        let labels: Vec<SharedString> = modes.iter().map(|(_, l)| SharedString::from(tr(*l))).collect();
+        let select = {
             let entity = cx.entity();
-            let list = sharex_ui::form::combo_list("bg-mode-list", modes.iter().map(|(_, l)| SharedString::from(tr(*l))).collect(), mode, 250.0, p, move |i, _, cx| {
+            std::rc::Rc::new(move |i: usize, _: &mut Window, cx: &mut gpui::App| {
                 entity.update(cx, |this, cx| {
                     this.background.mode_open = false;
-                    this.editor.options.background_type = self::modes()[i].0.to_string();
+                    if let Some((key, _)) = self::modes().get(i) {
+                        this.editor.options.background_type = key.to_string();
+                    }
                     this.background_changed(cx);
                 })
-            });
+            })
+        };
+        let set_open = sharex_ui::fields::by_value(cx, |this: &mut Self, open: bool, _, cx| {
+            this.background.mode_open = open;
+            cx.notify();
+        });
+        let nav = sharex_ui::combo::state("bg-mode", window, cx);
+        let keys = sharex_ui::combo::ComboKeys::new(self.background.mode_open, labels.clone(), Some(mode), set_open, {
+            let select = select.clone();
+            move |i, w, cx| select(i, w, cx)
+        });
+        let trigger = sharex_ui::form::combo_box("bg-mode", tr(modes[mode].1), 250.0, true, self.background.mode_open, p)
+            .w_full()
+            .h(px(40.0))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.background.mode_open = !this.background.mode_open;
+                cx.notify();
+            }));
+        let mut mode_combo = div().relative().mb(px(12.0)).child(sharex_ui::combo::keyboard(trigger, &nav, keys, p, window, cx));
+        if self.background.mode_open {
+            let list = sharex_ui::form::combo_list("bg-mode-list", labels, mode, 250.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
             mode_combo = mode_combo.child(div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)));
         }
 
