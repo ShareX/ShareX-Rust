@@ -212,7 +212,8 @@ impl Render for IconPackPrompt {
             .items_center()
             .gap(px(16.0))
             .child(text_block(11.0, lh).flex_1().min_w_0().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::IconPackPrompt_ChangeLater)))
-            .child(primary_button("pack-continue", tr(m::AfterCaptureWindow_Continue), 8.0, 38.0, 20.0, 6.0, &p).on_click(cx.listener(|this, _, window, cx| this.continue_(window, cx))));
+            // `MinHeight="38"`, but the app `Button` style fixes the height at 40.
+            .child(primary_button("pack-continue", tr(m::AfterCaptureWindow_Continue), 8.0, 40.0, 20.0, 6.0, &p).on_click(cx.listener(|this, _, window, cx| this.continue_(window, cx))));
 
         div()
             .id("icon-pack-prompt")
