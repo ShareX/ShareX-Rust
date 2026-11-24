@@ -250,6 +250,9 @@ pub fn render_pattern(pattern: Pattern, cell: u32, width: u32, height: u32) -> R
     let cell = cell.max(1) as usize;
     let period = cell * 2;
     let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 {
+        return RgbaImage::new(width, height);
+    }
     // The two rows the pattern is made of: the first half of each tile's rows, and the second half.
     let row = |black_at: &dyn Fn(usize) -> bool| -> Vec<u8> { (0..w).flat_map(|x| if black_at(x) { BLACK } else { WHITE }).collect() };
     let (top, bottom) = match pattern {
@@ -418,6 +421,12 @@ mod tests {
         for y in 0..3 {
             assert_eq!([pixel(&img, 0, y), pixel(&img, 1, y), pixel(&img, 2, y), pixel(&img, 3, y)], [BLACK, WHITE, BLACK, WHITE]);
         }
+    }
+
+    #[test]
+    fn empty_images_render() {
+        assert_eq!(render_pattern(Pattern::Checkerboard, 2, 0, 4).dimensions(), (0, 4));
+        assert_eq!(render_gradient(WHITE, BLACK, GradientDirection::ForwardDiagonal, 4, 0).dimensions(), (4, 0));
     }
 
     #[test]

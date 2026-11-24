@@ -210,8 +210,8 @@ pub struct MonitorTestWindow {
     motion_offset: f64,
     motion_last: Option<Instant>,
     image: Option<Rendered>,
-    /// The image being rendered, if any; one at a time.
-    rendering: Option<(ImageKey, (u32, u32))>,
+    /// Whether an image is being rendered; one at a time.
+    rendering: bool,
     /// The mouse button pressed on the pattern, so its release acts (`InitialPressMouseButton`).
     surface_press: Option<MouseButton>,
 }
@@ -227,7 +227,7 @@ impl MonitorTestWindow {
             motion_offset: 0.0,
             motion_last: None,
             image: None,
-            rendering: None,
+            rendering: false,
             surface_press: None,
         }
     }
@@ -273,17 +273,17 @@ impl MonitorTestWindow {
     /// When that finishes, the next render checks again, so a quick run of changes renders only the latest.
     fn ensure_image(&mut self, device: (u32, u32), scale: f64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = self.test.image_key(scale) else { return };
-        if self.rendering.is_some() || device.0 == 0 || device.1 == 0 {
+        if self.rendering || device.0 == 0 || device.1 == 0 {
             return;
         }
         if self.image.as_ref().is_some_and(|r| r.key == key && r.size == device) {
             return;
         }
-        self.rendering = Some((key, device));
+        self.rendering = true;
         cx.spawn_in(window, async move |this, cx| {
             let image = cx.background_executor().spawn(async move { render_image(key, device) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.rendering = None;
+                this.rendering = false;
                 if let Some(old) = this.image.replace(Rendered { key, size: device, image }) {
                     let _ = window.drop_image(old.image);
                 }
@@ -329,7 +329,13 @@ impl MonitorTestWindow {
             cx.notify();
             return;
         }
-        let picker = cx.new(|cx| ColorPicker::new(rgba8(self.color(target)), window, cx));
+        // The RGB color keeps only red, green and blue; the gradient colors keep their alpha. `ColorView` has no
+        // eyedropper.
+        let color = rgba8(self.color(target));
+        let picker = cx.new(|cx| {
+            let picker = ColorPicker::new(color, window, cx);
+            if target == ColorTarget::Rgb { picker.rgb_only() } else { picker.without_eyedropper() }
+        });
         let subscription = cx.subscribe_in(&picker, window, move |this: &mut Self, _, e: &ColorPickerEvent, _, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 let c = [c.r, c.g, c.b, c.a];
@@ -399,7 +405,7 @@ impl MonitorTestWindow {
         let mut el = div().relative().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
         if open {
             let list = combo_list((combo.id(), 1usize), items, selected, 180.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
-            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
+            el = el.child(div().absolute().top(px(44.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)));
         }
         // `ComboBox` keeps its content's width, on the left of its cell.
         div().flex().child(el).into_any_element()
@@ -424,12 +430,13 @@ impl MonitorTestWindow {
             && *open == target
         {
             el = el.child(
-                gpui::deferred(
-                    div().absolute().top(px(44.0)).left_0().child(
+                // `Placement="Bottom"`, kept inside the window as a flyout is (as in the Image converter).
+                div().absolute().top(px(44.0)).left_0().child(
+                    gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(
                         div().id(SharedString::from(format!("{}-popup", target.id()))).occlude().bg(hsla(p.control_background)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
-                    ),
-                )
-                .with_priority(3),
+                    ))
+                    .with_priority(3),
+                ),
             );
         }
         el.into_any_element()
