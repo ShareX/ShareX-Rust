@@ -404,8 +404,8 @@ pub struct StartScreen {
     fit: Rc<RefCell<Fit>>,
     content_height: Rc<Cell<f32>>,
     footer_height: Rc<Cell<f32>>,
-    /// The space under the language box in the last frame, to open its list upward when it does not fit below.
-    language_space_below: Rc<Cell<f32>>,
+    /// The space above and under the language box in the last frame, to open its list where it fits.
+    language_space: Rc<Cell<(f32, f32)>>,
 }
 
 impl StartScreen {
@@ -424,7 +424,7 @@ impl StartScreen {
             fit: Rc::default(),
             content_height: Rc::default(),
             footer_height: Rc::default(),
-            language_space_below: Rc::new(Cell::new(f32::MAX)),
+            language_space: Rc::new(Cell::new((0.0, f32::MAX))),
         }
     }
 
@@ -715,9 +715,18 @@ impl StartScreen {
         }
         let color = accent_color(&AppState::get(cx).config.theme_options);
         let picker = cx.new(|cx| ColorPicker::new(color, window, cx));
-        let subscription = cx.subscribe_in(&picker, window, |this: &mut Self, _, e: &ColorPickerEvent, _, cx| {
-            if let ColorPickerEvent::Changed(c) = *e {
-                this.update_theme(cx, |o| set_accent_color(o, c));
+        let subscription = cx.subscribe_in(&picker, window, |this: &mut Self, _, e: &ColorPickerEvent, _, cx| match *e {
+            ColorPickerEvent::Changed(c) => this.update_theme(cx, |o| set_accent_color(o, c)),
+            // The picker's eyedropper: the popup closes and the picked color becomes the accent.
+            ColorPickerEvent::PickFromScreen => {
+                this.picker = None;
+                cx.notify();
+                let view = cx.entity().downgrade();
+                sharex_ui::color_picker::pick_screen_color(cx, move |color, cx| {
+                    if let Some(c) = color {
+                        let _ = view.update(cx, |this, cx| this.update_theme(cx, |o| set_accent_color(o, c)));
+                    }
+                });
             }
         });
         self.picker = Some((picker, subscription));
@@ -807,13 +816,15 @@ impl StartScreen {
     fn language_row(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let names = crate::app_settings::language_names();
         let selected = AppState::get(cx).config.language.index();
-        let select = Rc::new(sharex_ui::fields::by_value(cx, |this: &mut Self, index: usize, _, cx| {
+        let select = Rc::new(sharex_ui::fields::by_value(cx, |this: &mut Self, index: usize, window, cx| {
             this.language_open = false;
             if let Some(language) = SupportedLanguage::ALL.get(index).copied()
                 && AppState::get(cx).config.language != language
             {
                 AppState::get_mut(cx).config.language = language;
                 crate::apply_language(cx);
+                // `Title="{Binding WindowTitle}"` follows the language too.
+                window.set_window_title(tr(m::StartScreen_Welcome));
             }
             cx.notify();
         }));
@@ -868,16 +879,23 @@ impl StartScreen {
                 cx.notify();
             }));
         let trigger = combo::keyboard(trigger, &nav, keys, p, window, cx);
-        let space = self.language_space_below.clone();
+        let space = self.language_space.clone();
         let mut el = div()
             .relative()
             .flex_none()
             .child(trigger)
-            .child(gpui::canvas(move |bounds, window, _| space.set(f32::from(window.viewport_size().height - bounds.bottom())), |_, _, _, _| {}).absolute().inset_0());
+            .child(
+                gpui::canvas(move |bounds, window, _| space.set((f32::from(bounds.top()), f32::from(window.viewport_size().height - bounds.bottom()))), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            );
         if self.language_open {
-            let list = self.language_list(names, selected, nav.read(cx).list(), p, select, window, cx);
-            // A `Popup` can leave the window; here the list opens upward when it does not fit below.
-            let below = self.language_space_below.get() >= 404.0;
+            // A `Popup` can leave the window; here the list opens upward when it does not fit below, and is no taller
+            // than the room on that side.
+            let (above, below_space) = self.language_space.get();
+            let below = below_space >= 404.0 || below_space >= above;
+            let max_height = (if below { below_space } else { above } - 42.0).clamp(80.0, 400.0);
+            let list = self.language_list(names, selected, nav.read(cx).list(), max_height, p, select, window, cx);
             let anchor = div().absolute().left_0().w(px(200.0));
             let anchor = if below { anchor.top(px(38.0)) } else { anchor.bottom(px(38.0)) };
             el = el.child(gpui::deferred(anchor.child(list)).with_priority(3));
@@ -892,6 +910,7 @@ impl StartScreen {
         names: Vec<SharedString>,
         selected: usize,
         keys: ListKeys,
+        max_height: f32,
         p: &Palette,
         select: combo::OnSelect,
         window: &mut Window,
@@ -933,7 +952,7 @@ impl StartScreen {
             .text_size(px(13.0))
             .line_height(px((13.0 * Theme::get(_cx).line_height).ceil()))
             .font_weight(FontWeight::SEMIBOLD)
-            .max_h(px(400.0))
+            .max_h(px(max_height))
             .overflow_y_scroll()
             .py(px(4.0))
             .bg(hsla(p.background_menu))
