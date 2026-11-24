@@ -96,3 +96,9 @@ mod tests {
         assert_eq!(reply_time("PING 1.1.1.1 (1.1.1.1): 56 data bytes"), None);
     }
 }
+
+/// The Metadata stripper's `File.SetAttributes` after it replaced a file: the original's permissions. A creation time
+/// cannot be set on macOS or Linux through the standard library, and .NET does not set it there either.
+pub fn restore_file_times_and_attributes(path: &std::path::Path, _created: Option<std::time::SystemTime>, meta: &std::fs::Metadata) -> std::io::Result<()> {
+    std::fs::set_permissions(path, meta.permissions())
+}

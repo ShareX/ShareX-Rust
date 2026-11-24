@@ -49,3 +49,20 @@ pub fn ping(host: Ipv4Addr, timeout: Duration) -> Result<f64, PingError> {
         status => Err(PingError::Failed(format!("IP status {status}"))),
     }
 }
+
+/// The Metadata stripper's `File.SetCreationTimeUtc` and `File.SetAttributes` after it replaced a file: the original's
+/// creation time and attributes (read-only, hidden, system, archive) go back on the rewritten file.
+pub fn restore_file_times_and_attributes(path: &std::path::Path, created: Option<std::time::SystemTime>, meta: &std::fs::Metadata) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::{FileTimesExt, MetadataExt};
+    if let Some(c) = created {
+        let f = std::fs::File::options().write(true).open(path)?;
+        f.set_times(std::fs::FileTimes::new().set_created(c))?;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 path that outlives the call.
+    if unsafe { windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(wide.as_ptr(), meta.file_attributes()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
