@@ -49,6 +49,29 @@ pub struct DestinationsMenuModel {
     pub settings_item: String,
 }
 
+/// Whether the Task page's "Override destinations" check is on (`OverrideValue`): always for the default
+/// task settings, otherwise the inverse of the target's `use_default_destinations`.
+pub fn destinations_overridden(is_default: bool, use_default_destinations: bool) -> bool {
+    is_default || !use_default_destinations
+}
+
+/// The check box's setter: override on means the target stops using the default destinations. Going on
+/// starts from the current defaults (C# `SetDefaultSettings` copies the seven destination fields while
+/// `UseDefaultDestinations` is true), so the effective destinations do not change; going off keeps the
+/// stored values.
+pub fn set_destinations_overridden(task: &mut TaskSettings, overridden: bool, defaults: &TaskSettings) {
+    if overridden && task.use_default_destinations {
+        task.image_destination = defaults.image_destination.clone();
+        task.image_file_destination = defaults.image_file_destination.clone();
+        task.text_destination = defaults.text_destination.clone();
+        task.text_file_destination = defaults.text_file_destination.clone();
+        task.file_destination = defaults.file_destination.clone();
+        task.url_shortener_destination = defaults.url_shortener_destination.clone();
+        task.url_sharing_service_destination = defaults.url_sharing_service_destination.clone();
+    }
+    task.use_default_destinations = !overridden;
+}
+
 /// `BuildDestinationsMenu`: the uploaders of each data type, with the selected one marked. Built from the
 /// same task settings, lists and strings the flyout menu in `menus.rs` reads, so mapping this model
 /// reproduces that menu item for item.
@@ -278,5 +301,84 @@ mod tests {
                 assert_eq!(file_uploader.children.iter().filter(|c| c.value == name).count(), 1, "{kind:?}'s File uploader lists {name} once");
             }
         }
+    }
+
+    #[test]
+    fn override_maps_to_the_inverse_of_use_default_destinations() {
+        // Default page: always on, whatever the flag says.
+        assert!(destinations_overridden(true, true));
+        assert!(destinations_overridden(true, false));
+        // Hotkey page: override on = use_default_destinations false.
+        assert!(!destinations_overridden(false, true));
+        assert!(destinations_overridden(false, false));
+
+        let defaults = TaskSettings::default();
+        let mut task = TaskSettings::default();
+        assert!(task.use_default_destinations);
+        set_destinations_overridden(&mut task, true, &defaults);
+        assert!(!task.use_default_destinations);
+        assert!(destinations_overridden(false, task.use_default_destinations));
+        set_destinations_overridden(&mut task, false, &defaults);
+        assert!(task.use_default_destinations);
+    }
+
+    fn custom_defaults() -> TaskSettings {
+        let mut d = TaskSettings::default();
+        d.image_destination = "Flickr".into();
+        d.image_file_destination = "AmazonS3".into();
+        d.text_destination = "Gist".into();
+        d.text_file_destination = "FTP".into();
+        d.file_destination = "OneDrive".into();
+        d.url_shortener_destination = "TINYURL".into();
+        d.url_sharing_service_destination = "Twitter".into();
+        d
+    }
+
+    fn destination_fields(t: &TaskSettings) -> [&str; 7] {
+        [
+            &t.image_destination,
+            &t.image_file_destination,
+            &t.text_destination,
+            &t.text_file_destination,
+            &t.file_destination,
+            &t.url_shortener_destination,
+            &t.url_sharing_service_destination,
+        ]
+        .map(|s| s.as_str())
+    }
+
+    #[test]
+    fn ticking_override_copies_the_defaults_so_the_effective_destinations_do_not_change() {
+        let defaults = custom_defaults();
+        // A hotkey with different stored values (built-in defaults or old data) still using the defaults.
+        let mut hotkey = TaskSettings::default();
+        assert!(hotkey.use_default_destinations);
+        assert_ne!(destination_fields(&hotkey), destination_fields(&defaults));
+        set_destinations_overridden(&mut hotkey, true, &defaults);
+        assert!(!hotkey.use_default_destinations);
+        assert_eq!(destination_fields(&hotkey), destination_fields(&defaults));
+    }
+
+    #[test]
+    fn unticking_leaves_the_stored_values() {
+        let defaults = custom_defaults();
+        let mut hotkey = TaskSettings::default();
+        hotkey.use_default_destinations = false;
+        hotkey.image_destination = "Gist".into();
+        hotkey.file_destination = "FTP".into();
+        let before = hotkey.clone();
+        set_destinations_overridden(&mut hotkey, false, &defaults);
+        assert!(hotkey.use_default_destinations);
+        assert_eq!(destination_fields(&hotkey), destination_fields(&before));
+    }
+
+    #[test]
+    fn ticking_when_already_overridden_keeps_the_own_values() {
+        let defaults = custom_defaults();
+        let mut hotkey = TaskSettings::default();
+        hotkey.use_default_destinations = false;
+        hotkey.image_destination = "Gist".into();
+        set_destinations_overridden(&mut hotkey, true, &defaults);
+        assert_eq!(hotkey.image_destination, "Gist");
     }
 }
