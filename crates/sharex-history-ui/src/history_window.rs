@@ -730,7 +730,15 @@ impl HistoryView {
                 self.set_search_text(&term, window, cx);
                 self.close_search(cx);
             }
-            auto_complete::SuggestKey::Close | auto_complete::SuggestKey::Commit => self.close_search(cx),
+            auto_complete::SuggestKey::Commit => {
+                // `OnAdapterSelectionComplete` clears the text box's selection, leaving the caret at the end.
+                self.search.update(cx, |s, cx| {
+                    let end = s.value().len();
+                    s.set_selected_range(end..end, cx);
+                });
+                self.close_search(cx);
+            }
+            auto_complete::SuggestKey::Close => self.close_search(cx),
         }
         cx.stop_propagation();
         cx.notify();
@@ -1339,7 +1347,9 @@ impl HistoryView {
                     .justify_center()
                     .cursor_pointer()
                     .child(icon(i::CHEVRON_DOWN, 14.0, p.text))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        // A press on the combo focuses it, and it gives the focus to its text box (`OnGotFocus`).
+                        this.adv.host.update(cx, |s, cx| s.focus(window, cx));
                         this.popup = if this.popup == Some(Popup::Host) { None } else { Some(Popup::Host) };
                         cx.notify();
                     })),

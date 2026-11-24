@@ -587,9 +587,20 @@ fn column(state: &Entity<DatePickerState>, picker: &Rc<DatePicker>, f: &Flyout, 
         );
     }
     let on_wheel = (state.clone(), picker.clone());
+    let on_press = state.clone();
     col.child(spin_button(state, picker, c, true, &group, p))
         .child(spin_button(state, picker, c, false, &group, p))
         .when(ring, |d| d.child(combo::focus_ring(p)))
+        // A press in a column focuses its selector (the up and down buttons are not focusable and keep it).
+        .on_any_mouse_down(move |_, _, cx| {
+            on_press.update(cx, |s, cx| {
+                if let Some(f) = s.flyout.as_mut() {
+                    f.target = Target::Column(c);
+                    f.ring = false;
+                    cx.notify();
+                }
+            })
+        })
         .on_scroll(move |e: &ScrollEvent, _, cx| {
             let (state, picker) = &on_wheel;
             state.update(cx, |s, cx| {
