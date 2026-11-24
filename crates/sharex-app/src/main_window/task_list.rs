@@ -167,18 +167,22 @@ pub(super) fn refresh_cells(cells: &mut RowCells, task: &TaskItem, binary_units:
         return;
     }
 
-    match task.progress.as_ref().filter(|p| status == TaskStatus::Working && p.length > 0) {
-        Some(progress) => {
-            cells.status = format!("{:.1}%", (progress.percentage() * 10.0).round() / 10.0);
-            cells.progress = format!("{} / {}", size_string(progress.position, binary_units), size_string(progress.length, binary_units));
-            if progress.speed > 0.0 {
-                cells.speed = format!("{}/s", size_string(progress.speed as u64, binary_units));
-            }
-            cells.elapsed = proper_time_span(progress.elapsed);
-            cells.remaining = proper_time_span(progress.remaining().unwrap_or_default());
+    // The transfer columns show the last progress the upload reported, which the task keeps once it ends: the
+    // reference updates them on every progress report while working, so they hold that report afterwards even when
+    // this view was not drawn in between.
+    let progress = task.progress.as_ref().filter(|p| p.length > 0);
+    if let Some(progress) = progress {
+        cells.progress = format!("{} / {}", size_string(progress.position, binary_units), size_string(progress.length, binary_units));
+        if progress.speed > 0.0 {
+            cells.speed = format!("{}/s", size_string(progress.speed as u64, binary_units));
         }
-        None => cells.status = status_text(task),
+        cells.elapsed = proper_time_span(progress.elapsed);
+        cells.remaining = proper_time_span(progress.remaining().unwrap_or_default());
     }
+    cells.status = match progress.filter(|_| status == TaskStatus::Working) {
+        Some(progress) => format!("{:.1}%", (progress.percentage() * 10.0).round() / 10.0),
+        None => status_text(task),
+    };
 
     match status {
         TaskStatus::Failed => cells.url.clear(),
@@ -336,7 +340,8 @@ impl MainWindow {
             m::TaskListView_Elapsed,
             m::TaskListView_Remaining,
         ];
-        let header_text = |text: SharedString| div().h_full().px(px(CELL_PADDING)).flex().items_center().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text);
+        // Avalonia puts the 16px text box on whole pixels 4px down the 23px header; GPUI would centre it 3.5px down.
+        let header_text = |text: SharedString| div().h_full().px(px(CELL_PADDING)).pt(px(1.0)).line_height(px(HEADER_HEIGHT - 2.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(text);
         let mut line = div().h_full().flex().min_w(px(self.task_list.columns.min_row_width())).child(div().flex_none().w(px(STATUS_ICON_WIDTH)));
         for (column, title) in titles.into_iter().enumerate() {
             line = line.child(
@@ -410,7 +415,7 @@ impl MainWindow {
             p.text_secondary
         };
         let cell = |value: String, width: Option<f32>| {
-            let d = div().h_full().px(px(CELL_PADDING)).flex().items_center().overflow_hidden().whitespace_nowrap().text_ellipsis().child(value);
+            let d = div().h_full().px(px(CELL_PADDING)).line_height(px(ROW_HEIGHT)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(value);
             match width {
                 Some(w) => d.flex_none().w(px(w)),
                 None => d.flex_1().min_w_0(),
@@ -605,6 +610,25 @@ mod tests {
         t.status = TaskStatus::Failed;
         refresh_cells(&mut cells, &t, false);
         assert_eq!(cells.status_icon, i::CIRCLE_X);
+        assert_eq!(cells.url, "");
+    }
+
+    #[test]
+    fn a_finished_upload_shows_its_last_progress_even_if_never_drawn_while_working() {
+        let mut t = task(1);
+        t.url = Some("https://x/a".into());
+        t.progress = Some(Progress { position: 22, length: 22, speed: 0.0, elapsed: Duration::from_millis(30) });
+        let mut cells = RowCells::default();
+        refresh_cells(&mut cells, &t, false);
+        assert_eq!(cells.status, tr(m::UploadTask_OnUploadCompleted_Done));
+        assert_eq!(cells.progress, "22 B / 22 B");
+        assert_eq!(cells.speed, "");
+        assert_eq!((cells.elapsed.as_str(), cells.remaining.as_str()), ("00:00", "00:00"));
+        // A failed one too, without its URL.
+        t.status = TaskStatus::Failed;
+        let mut cells = RowCells::default();
+        refresh_cells(&mut cells, &t, false);
+        assert_eq!(cells.progress, "22 B / 22 B");
         assert_eq!(cells.url, "");
     }
 
