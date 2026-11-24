@@ -283,7 +283,9 @@ pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, 
         return trigger;
     }
     let s = state.read(cx);
-    let highlight_fill = focused && !keys.open && !s.nav.quiet && window.last_input_was_keyboard();
+    // Avalonia's `:focus-visible`: on for focus from the keyboard (Tab), off for a click or after the list, and it
+    // stays while the pointer moves.
+    let highlight_fill = focused && !keys.open && !s.nav.quiet;
     let focus = s.focus.clone();
     let on_mouse = state.clone();
     let on_key = state.clone();
@@ -294,10 +296,11 @@ pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, 
         // The capture phase runs before the element's own Enter and Space click, so a key that opens the list
         // cannot also toggle it through the call site's `on_click`.
         .capture_key_down(move |e: &KeyDownEvent, window, cx| handle_key(e, &on_key, &keys, window, cx))
+        // Only the base style: setting `hover` a second time on the trigger hangs the window when it repaints
+        // focused (seen on Windows), so under the pointer the call site's hover color shows instead.
         .when(highlight_fill, |d| {
-            let fill = focus_fill(p);
-            let hover = approach(p.control_background_hover, p.accent_start, FOCUS_FILL_OPACITY);
-            d.bg(hsla(fill.0)).border_color(hsla(fill.1)).hover(move |s| s.bg(hsla(hover)))
+            let (fill, border) = focus_fill(p);
+            d.bg(hsla(fill)).border_color(hsla(border))
         })
 }
 
