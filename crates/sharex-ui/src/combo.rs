@@ -146,18 +146,29 @@ fn find(items: &[SharedString], term: &str) -> Option<usize> {
     items.iter().position(|item| starts_with_ignore_case(item, term))
 }
 
-/// `string.StartsWith(term, StringComparison.OrdinalIgnoreCase)`: characters compared through their one-to-one upper
-/// or lower case (a mapping longer than one character is not used).
+/// `string.StartsWith(term, StringComparison.OrdinalIgnoreCase)`: characters compared after Unicode's simple
+/// (one-to-one) upper-case mapping.
 fn starts_with_ignore_case(text: &str, term: &str) -> bool {
-    fn single(mut mapped: impl Iterator<Item = char>, c: char) -> char {
-        match (mapped.next(), mapped.next()) {
-            (Some(one), None) => one,
-            _ => c,
-        }
-    }
-    let same = |a: char, b: char| a == b || single(a.to_uppercase(), a) == single(b.to_uppercase(), b) || single(a.to_lowercase(), a) == single(b.to_lowercase(), b);
     let mut text = text.chars();
-    term.chars().all(|t| text.next().is_some_and(|c| same(c, t)))
+    term.chars().all(|t| text.next().is_some_and(|c| simple_upper(c) == simple_upper(t)))
+}
+
+/// Unicode's simple upper case of `c`. `char::to_uppercase` gives the full mapping; where that is longer than one
+/// character, the simple mapping is the character itself, except for the Greek letters with ypogegrammeni, whose
+/// simple upper case is the matching letter with prosgegrammeni (UnicodeData.txt).
+fn simple_upper(c: char) -> char {
+    let mut upper = c.to_uppercase();
+    if let (Some(one), None) = (upper.next(), upper.next()) {
+        return one;
+    }
+    let to = match c as u32 {
+        u @ (0x1F80..=0x1F87 | 0x1F90..=0x1F97 | 0x1FA0..=0x1FA7) => u + 8,
+        0x1FB3 => 0x1FBC,
+        0x1FC3 => 0x1FCC,
+        0x1FF3 => 0x1FFC,
+        _ => return c,
+    };
+    char::from_u32(to).unwrap_or(c)
 }
 
 /// The text a key types, for the search: none with Control, Alt, the platform key or Fn held, and none for Space,
@@ -309,7 +320,14 @@ pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, 
         .track_focus(&focus)
         .key_context(CONTEXT)
         // Any button focuses the element, and none of them is keyboard focus.
-        .on_any_mouse_down(move |_, _, cx| on_mouse.update(cx, |s, _| s.nav.quiet = true))
+        .on_any_mouse_down(move |_, _, cx| {
+            on_mouse.update(cx, |s, cx| {
+                if !s.nav.quiet {
+                    s.nav.quiet = true;
+                    cx.notify();
+                }
+            })
+        })
         // The capture phase runs before the element's own Enter and Space click, so a key that opens the list
         // cannot also toggle it through the call site's `on_click`.
         .capture_key_down(move |e: &KeyDownEvent, window, cx| handle_key(e, &on_key, &keys, window, cx))
@@ -347,8 +365,10 @@ fn handle_key(e: &KeyDownEvent, state: &Entity<ComboState>, keys: &ComboKeys, wi
                     // `TryFocusSelectedItem` moves the focus to the new item and scrolls to it.
                     (keys.set_open)(true, window, cx);
                     state.update(cx, |s, cx| {
-                        s.nav.highlight = Some(i);
-                        s.nav.ring = false;
+                        if s.nav.highlight != Some(i) {
+                            s.nav.highlight = Some(i);
+                            s.nav.ring = false;
+                        }
                         s.scroll.scroll_to_item(i);
                         cx.notify();
                     });
@@ -533,8 +553,12 @@ mod tests {
         assert!(!starts_with_ignore_case("PN", "png"));
         // ß has no one-character upper case, so it only matches itself.
         assert!(starts_with_ignore_case("Straße", "STRAß"));
-        // ᾀ and ᾈ upper-case to two characters but lower-case to one, as .NET's simple mapping pairs them.
+        // Simple upper case, as .NET's ordinal comparison uses: ᾀ pairs with ᾈ, but the Kelvin sign is not K and
+        // ß is not ẞ.
         assert!(starts_with_ignore_case("ᾀx", "ᾈ"));
+        assert!(starts_with_ignore_case("ᾳ", "ᾼ"));
+        assert!(!starts_with_ignore_case("\u{212A}elvin", "k"));
+        assert!(!starts_with_ignore_case("\u{1E9E}", "ß"));
         assert!(!starts_with_ignore_case("Straße", "STRASS"));
         assert_eq!(find(&items(&["a"]), ""), None);
     }
