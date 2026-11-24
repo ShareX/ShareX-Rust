@@ -52,15 +52,9 @@ pub struct MainWindow {
     flyout: Option<(usize, NavFlyout)>,
     message: Option<SharedString>,
     message_version: u64,
-    /// The task thumbnail view's state: decoded thumbnails, the selection, the hover animation and the layout.
-    thumbnails: thumbnails::Thumbnails,
-    selection: thumbnails::Selection,
-    hover: Option<thumbnails::Hover>,
-    /// Ctrl or Shift was held when the card was pressed, so releasing it runs no click action.
-    suppress_click: bool,
-    thumbnail_scroll: gpui::UniformListScrollHandle,
-    thumbnail_width: Option<f32>,
-    thumbnail_columns: usize,
+    /// The task thumbnail view: decoded thumbnails, the selection, the hover animation and the layout.
+    thumbnails: thumbnails::ThumbnailView,
+    /// The keyboard focus of the task area (`ThumbnailPanel`).
     focus: gpui::FocusHandle,
     /// The files being dragged over the window, from the first drag move until the drag ends.
     dragged_files: Option<ExternalPaths>,
@@ -124,12 +118,6 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
             message: None,
             message_version: 0,
             thumbnails: Default::default(),
-            selection: Default::default(),
-            hover: None,
-            suppress_click: false,
-            thumbnail_scroll: Default::default(),
-            thumbnail_width: None,
-            thumbnail_columns: 1,
             focus: cx.focus_handle(),
             dragged_files: None,
             title_icon: None,

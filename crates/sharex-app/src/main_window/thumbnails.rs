@@ -201,7 +201,7 @@ impl NavKey {
 /// The selected tasks, in the order they were selected (`_selectionOrder`), and the anchor of Shift ranges
 /// (`_selectionAnchor`). The last selected task is the focused one.
 #[derive(Default, Debug)]
-pub(super) struct Selection {
+struct Selection {
     order: Vec<u64>,
     anchor: Option<u64>,
 }
@@ -328,14 +328,38 @@ impl Selection {
     }
 }
 
-/// The largest size within `max_w` x `max_h` with the image's aspect ratio, never larger than the image
-/// (`DecodeToFit`).
-pub(super) fn fit_within(width: u32, height: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+/// The size `BitmapConversionHelpers.CreatePreview` makes of an image in memory: within `max_w` x `max_h` with the
+/// image's aspect ratio, never larger than the image, rounded half to even as .NET's `Math.Round`.
+pub(super) fn preview_size(width: u32, height: u32, max_w: u32, max_h: u32) -> (u32, u32) {
     if width == 0 || height == 0 {
         return (1, 1);
     }
     let scale = (max_w as f64 / width as f64).min(max_h as f64 / height as f64).min(1.0);
-    (((width as f64 * scale).round() as u32).max(1), ((height as f64 * scale).round() as u32).max(1))
+    (((width as f64 * scale).round_ties_even() as u32).max(1), ((height as f64 * scale).round_ties_even() as u32).max(1))
+}
+
+/// The size `DecodeToFit` decodes an image file to: the side that fills the box (never larger than the image), and
+/// the other side from the aspect ratio, truncated as Avalonia's `Bitmap.DecodeToWidth` and `DecodeToHeight` do.
+pub(super) fn decode_size(width: u32, height: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    if width == 0 || height == 0 {
+        return (max_w.min(width).max(1), 1);
+    }
+    if width as u64 * max_h as u64 > height as u64 * max_w as u64 {
+        let w = max_w.min(width);
+        (w.max(1), ((height as f64 / width as f64 * w as f64) as u32).max(1))
+    } else {
+        let h = max_h.min(height);
+        (((width as f64 / height as f64 * h as f64) as u32).max(1), h.max(1))
+    }
+}
+
+/// Resizes an image to `w` x `h` when it isn't that size already.
+fn resized(image: &image::RgbaImage, w: u32, h: u32) -> image::RgbaImage {
+    if (w, h) == image.dimensions() {
+        image.clone()
+    } else {
+        image::imageops::thumbnail(image, w, h)
+    }
 }
 
 /// The size an image is shown at in a `width` x `height` box with `Stretch="Uniform"`: as large as fits, scaled up
@@ -377,9 +401,26 @@ struct Entry {
 
 /// The decoded thumbnails, by task, and the GPU images to release.
 #[derive(Default)]
-pub(super) struct Thumbnails {
+struct Thumbnails {
     entries: HashMap<u64, Entry>,
     stale: Vec<Arc<RenderImage>>,
+}
+
+/// The state of the thumbnail view.
+#[derive(Default)]
+pub(super) struct ThumbnailView {
+    images: Thumbnails,
+    selection: Selection,
+    hover: Option<Hover>,
+    /// Ctrl or Shift was held when the card was pressed, so releasing it runs no click action
+    /// (`_suppressThumbnailClickAction`).
+    suppress_click: bool,
+    /// The card the arrow keys moved the focus to, which shows the focus adorner until a pointer press.
+    keyboard_focus: Option<u64>,
+    scroll: gpui::UniformListScrollHandle,
+    /// The view's width, measured on the last frame.
+    width: Option<f32>,
+    columns: usize,
 }
 
 impl Thumbnails {
@@ -401,7 +442,7 @@ impl Thumbnails {
 }
 
 /// An animated image playing over its thumbnail while the pointer is on it (`StartHoverAnimation`).
-pub(super) struct Hover {
+struct Hover {
     id: u64,
     frame: Option<Arc<RenderImage>>,
     _task: gpui::Task<()>,
@@ -444,7 +485,7 @@ fn frame_duration(frame: &image::Frame) -> u32 {
 /// looping, until the receiver is dropped. A file with a single frame sends nothing (`AnimatedImagePreview.PlayAsync`).
 fn play_animation(path: PathBuf, max_size: u32, tx: async_channel::Sender<Arc<RenderImage>>) {
     let send = |image: image::RgbaImage, ms: u32| {
-        let (w, h) = fit_within(image.width(), image.height(), max_size, max_size);
+        let (w, h) = preview_size(image.width(), image.height(), max_size, max_size);
         let image = if (w, h) == image.dimensions() { image } else { image::imageops::resize(&image, w, h, image::imageops::FilterType::Triangle) };
         if tx.send_blocking(to_render_image(image)).is_err() {
             return false;
@@ -504,13 +545,13 @@ impl MainWindow {
             // `Refresh`: an image file on disk (video files need the shell's thumbnails, which are not ported).
             (None, Some(path)) if is_image_file(path) && path.is_file() => Source::File(path.clone()),
             _ => {
-                if let Some(entry) = self.thumbnails.entries.remove(&task.id) {
-                    self.thumbnails.release(entry);
+                if let Some(entry) = self.thumbnails.images.entries.remove(&task.id) {
+                    self.thumbnails.images.release(entry);
                 }
                 return None;
             }
         };
-        if let Some(entry) = self.thumbnails.entries.get(&task.id) {
+        if let Some(entry) = self.thumbnails.images.entries.get(&task.id) {
             if entry.source == source && entry.size == pixels {
                 return match &entry.thumb {
                     Thumb::Ready(image, w, h) => Some((image.clone(), *w, *h)),
@@ -520,7 +561,7 @@ impl MainWindow {
         }
         // A new source or size: the old thumbnail shows until the new one is ready, as `Thumbnail` is only replaced
         // when the decode finishes.
-        let previous = self.thumbnails.entries.remove(&task.id).and_then(|e| match e.thumb {
+        let previous = self.thumbnails.images.entries.remove(&task.id).and_then(|e| match e.thumb {
             Thumb::Ready(image, w, h) => Some((image, w, h)),
             _ => None,
         });
@@ -528,26 +569,22 @@ impl MainWindow {
             Some((image, w, h)) => Thumb::Ready(image.clone(), *w, *h),
             None => Thumb::Loading,
         };
-        self.thumbnails.entries.insert(task.id, Entry { source: source.clone(), size: pixels, thumb });
+        self.thumbnails.images.entries.insert(task.id, Entry { source: source.clone(), size: pixels, thumb });
         let (id, image, (max_w, max_h)) = (task.id, task.image.clone(), pixels);
+        // `RefreshFromOwnedImage` makes a preview of the image in memory, and `Refresh` decodes the file once it is
+        // on disk, which replaces it.
+        let from_file = task.file_path.as_deref().is_some_and(|p| is_image_file(p) && p.is_file());
         let decode = cx.background_executor().spawn(async move {
             let rgba = match (image, &source) {
+                // The image in memory, sized as `Refresh` sizes the file it was saved to, when there is one.
                 (Some(image), _) => {
-                    let (w, h) = fit_within(image.width(), image.height(), max_w, max_h);
-                    if (w, h) == image.dimensions() {
-                        (*image).clone()
-                    } else {
-                        image::imageops::thumbnail(&*image, w, h)
-                    }
+                    let (w, h) = if from_file { decode_size(image.width(), image.height(), max_w, max_h) } else { preview_size(image.width(), image.height(), max_w, max_h) };
+                    resized(&image, w, h)
                 }
                 (None, Source::File(path)) => {
-                    let decoded = image::open(path)?;
-                    let (w, h) = fit_within(decoded.width(), decoded.height(), max_w, max_h);
-                    if (w, h) == (decoded.width(), decoded.height()) {
-                        decoded.into_rgba8()
-                    } else {
-                        decoded.thumbnail(w, h).into_rgba8()
-                    }
+                    let decoded = image::open(path)?.into_rgba8();
+                    let (w, h) = decode_size(decoded.width(), decoded.height(), max_w, max_h);
+                    resized(&decoded, w, h)
                 }
                 (None, Source::Image(_)) => anyhow::bail!("no image"),
             };
@@ -557,9 +594,9 @@ impl MainWindow {
         cx.spawn(async move |this, cx| {
             let result = decode.await;
             let _ = this.update(cx, |this, cx| {
-                let Some(entry) = this.thumbnails.entries.get_mut(&id) else {
+                let Some(entry) = this.thumbnails.images.entries.get_mut(&id) else {
                     if let Ok((_, image, _, _)) = result {
-                        this.thumbnails.stale.push(image);
+                        this.thumbnails.images.stale.push(image);
                     }
                     return;
                 };
@@ -567,10 +604,10 @@ impl MainWindow {
                     // Only when the task still wants this thumbnail.
                     Ok((source, image, w, h)) if entry.source == source && entry.size == (max_w, max_h) => {
                         if let Thumb::Ready(old, _, _) = std::mem::replace(&mut entry.thumb, Thumb::Ready(image, w, h)) {
-                            this.thumbnails.stale.push(old);
+                            this.thumbnails.images.stale.push(old);
                         }
                     }
-                    Ok((_, image, _, _)) => this.thumbnails.stale.push(image),
+                    Ok((_, image, _, _)) => this.thumbnails.images.stale.push(image),
                     Err(e) => {
                         log::debug!("task thumbnail: {e:#}");
                         if matches!(entry.thumb, Thumb::Loading) {
@@ -592,28 +629,28 @@ impl MainWindow {
         std::thread::spawn(move || play_animation(path, max_size, tx));
         let task = cx.spawn(async move |this, cx| {
             while let Ok(frame) = rx.recv().await {
-                let alive = this.update(cx, |this, cx| match this.hover.as_mut() {
+                let alive = this.update(cx, |this, cx| match this.thumbnails.hover.as_mut() {
                     Some(hover) if hover.id == id => {
                         if let Some(old) = hover.frame.replace(frame) {
-                            this.thumbnails.stale.push(old);
+                            this.thumbnails.images.stale.push(old);
                         }
                         cx.notify();
                     }
-                    _ => this.thumbnails.stale.push(frame),
+                    _ => this.thumbnails.images.stale.push(frame),
                 });
                 if alive.is_err() {
                     break;
                 }
             }
         });
-        self.hover = Some(Hover { id, frame: None, _task: task });
+        self.thumbnails.hover = Some(Hover { id, frame: None, _task: task });
     }
 
     /// `StopHoverAnimation`: the still thumbnail shows again.
     fn stop_hover(&mut self) {
-        if let Some(hover) = self.hover.take() {
+        if let Some(hover) = self.thumbnails.hover.take() {
             if let Some(frame) = hover.frame {
-                self.thumbnails.stale.push(frame);
+                self.thumbnails.images.stale.push(frame);
             }
         }
     }
@@ -621,12 +658,12 @@ impl MainWindow {
     /// Drops what belonged to tasks that are no longer listed, and releases the GPU images no longer shown.
     pub(super) fn sync_tasks(&mut self, window: &mut Window, cx: &App) {
         let ids: HashSet<u64> = AppState::get(cx).tasks.iter().map(|t| t.id).collect();
-        self.selection.retain(&ids);
-        self.thumbnails.retain(&ids);
-        if self.hover.as_ref().is_some_and(|h| !ids.contains(&h.id)) {
+        self.thumbnails.selection.retain(&ids);
+        self.thumbnails.images.retain(&ids);
+        if self.thumbnails.hover.as_ref().is_some_and(|h| !ids.contains(&h.id)) {
             self.stop_hover();
         }
-        sharex_editor::surface::drop_images(window, self.thumbnails.stale.drain(..));
+        sharex_editor::surface::drop_images(window, self.thumbnails.images.stale.drain(..));
     }
 
     /// Arrow keys, Home and End while the thumbnail view has focus (`OnThumbnailPanelKeyDown`).
@@ -637,8 +674,10 @@ impl MainWindow {
         }
         let Some(key) = NavKey::from_key(&k.key) else { return };
         let ids = Self::ordered_ids(cx);
-        if let Some(index) = self.selection.move_key(&ids, key, k.modifiers.shift) {
-            self.thumbnail_scroll.scroll_to_item(index / self.thumbnail_columns.max(1), ScrollStrategy::Nearest);
+        if let Some(index) = self.thumbnails.selection.move_key(&ids, key, k.modifiers.shift) {
+            // `FocusTaskItem`: the card takes the keyboard focus, which shows its focus adorner.
+            self.thumbnails.keyboard_focus = Some(ids[index]);
+            self.thumbnails.scroll.scroll_to_item(index / self.thumbnails.columns.max(1), ScrollStrategy::Nearest);
             cx.stop_propagation();
             cx.notify();
         }
@@ -650,13 +689,13 @@ impl MainWindow {
         let (tw, _) = thumbnail_size(config.thumbnail_size);
         let scale = window.scale_factor();
         // Until the view has been measured, the window less the navigation panel's minimum width.
-        let width = self.thumbnail_width.unwrap_or_else(|| f32::from(window.viewport_size().width) - super::NAV_MIN_WIDTH - 3.0);
-        self.thumbnail_columns = columns(width - 2.0 * LIST_MARGIN, tw, scale);
+        let width = self.thumbnails.width.unwrap_or_else(|| f32::from(window.viewport_size().width) - super::NAV_MIN_WIDTH - 3.0);
+        self.thumbnails.columns = columns(width - 2.0 * LIST_MARGIN, tw, scale);
         let count = AppState::get(cx).tasks.len();
-        let rows = count.div_ceil(self.thumbnail_columns);
+        let rows = count.div_ceil(self.thumbnails.columns);
         let entity = cx.entity();
         let list = uniform_list("thumbnail-rows", rows, cx.processor(|this, range, window, cx| this.thumbnail_rows(range, window, cx)))
-            .track_scroll(&self.thumbnail_scroll)
+            .track_scroll(&self.thumbnails.scroll)
             .p(px(LIST_MARGIN))
             .size_full();
         div()
@@ -670,21 +709,29 @@ impl MainWindow {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     window.focus(&this.focus, cx);
-                    this.selection.press_empty();
+                    this.thumbnails.selection.press_empty();
+                    this.thumbnails.keyboard_focus = None;
                     cx.notify();
                 }),
             )
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.thumbnails.keyboard_focus = None;
+                    cx.notify();
+                }),
+            )
             .child(list)
-            .child(Scrollbar::vertical(&self.thumbnail_scroll))
+            .child(Scrollbar::vertical(&self.thumbnails.scroll))
             // Measures the view, for the number of cards in a row (`OnThumbnailListSizeChanged`).
             .child(
                 canvas(
                     move |bounds, _, cx| {
                         let width = f32::from(bounds.size.width);
                         entity.update(cx, |this, cx| {
-                            if this.thumbnail_width.is_none_or(|w| (w - width).abs() > 0.01) {
-                                this.thumbnail_width = Some(width);
+                            if this.thumbnails.width.is_none_or(|w| (w - width).abs() > 0.01) {
+                                this.thumbnails.width = Some(width);
                                 cx.notify();
                             }
                         });
@@ -698,7 +745,7 @@ impl MainWindow {
 
     /// The rows in `range`, each with as many cards as fit (`UpdateThumbnailRows`).
     fn thumbnail_rows(&mut self, range: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let columns = self.thumbnail_columns.max(1);
+        let columns = self.thumbnails.columns.max(1);
         let tasks = Self::ordered_tasks(cx);
         range
             .map(|row| {
@@ -724,8 +771,9 @@ impl MainWindow {
         let scale = window.scale_factor().max(1.0);
         let pixels = ((tw as f32 * scale).ceil() as u32, (th as f32 * scale).ceil() as u32);
         let still = self.task_thumbnail(&task, pixels, cx);
-        let hover_frame = self.hover.as_ref().filter(|h| h.id == id).and_then(|h| h.frame.clone());
-        let selected = self.selection.is_selected(id);
+        let hover_frame = self.thumbnails.hover.as_ref().filter(|h| h.id == id).and_then(|h| h.frame.clone());
+        let selected = self.thumbnails.selection.is_selected(id);
+        let keyboard_focused = self.thumbnails.keyboard_focus == Some(id) && self.focus.is_focused(window);
         let clickable = is_clickable(action, &task, Path::is_file);
         let details = details(&task);
         let title_text = title(&task);
@@ -774,12 +822,13 @@ impl MainWindow {
         });
         // The GIF's frame hides the still thumbnail (`ShowStillThumbnail`), so it doesn't show through.
         preview = match hover_frame.or(still) {
-            Some((image, w, h)) => preview.child(shown_image(image, w, h, tw, th)),
+            Some((image, w, h)) => preview.child(shown_image(image, w, h, tw, th, window.scale_factor())),
             // `PlaceholderIcon` while there is no thumbnail.
             None => preview.child(icon(placeholder_icon(&task), 42.0, p.text).opacity(0.45)),
         };
         preview = preview
-            // `IsFailed`: a warning badge in the top-right corner.
+            // `IsFailed`: a warning badge in the top-right corner. Its icon has the window's inherited `FontSize`, 14
+            // (only text blocks get the theme's 13).
             .when(task.status == TaskStatus::Failed, |d| {
                 d.child(
                     div()
@@ -790,10 +839,12 @@ impl MainWindow {
                         .py(px(3.0))
                         .rounded(px(4.0))
                         .bg(hsla(Rgba8::argb(0xC8B91C1C)))
-                        .child(icon(i::WARNING, 13.0, Rgba8::WHITE)),
+                        .child(icon(i::WARNING, 14.0, Rgba8::WHITE)),
                 )
             })
-            // `IsProgressVisible`: a 5px Fluent `ProgressBar` along the bottom.
+            // `IsProgressVisible`: a 5px Fluent `ProgressBar` along the bottom: the track in
+            // `SystemControlBackgroundBaseLowBrush`, the bar in the accent colour (`SystemControlHighlightAccentBrush`),
+            // both with the 3px `ControlCornerRadius`.
             .when_some(progress(&task), |d, fraction| {
                 let track = if p.is_dark() { Rgba8::argb(0x33FFFFFF) } else { Rgba8::argb(0x33000000) };
                 d.child(
@@ -806,7 +857,7 @@ impl MainWindow {
                         .rounded(px(3.0))
                         .bg(hsla(track))
                         .overflow_hidden()
-                        .child(div().h_full().w(gpui::relative(fraction)).rounded(px(3.0)).bg(sharex_ui::accent_gradient(&p))),
+                        .child(div().h_full().w(gpui::relative(fraction)).rounded(px(3.0)).bg(hsla(p.accent_start))),
                 )
             });
         if let Some(path) = task.file_path.clone().filter(|p| can_be_animated(p)) {
@@ -816,7 +867,7 @@ impl MainWindow {
                     if path.is_file() {
                         this.start_hover(id, path.clone(), max_size, cx);
                     }
-                } else if this.hover.as_ref().is_some_and(|h| h.id == id) {
+                } else if this.thumbnails.hover.as_ref().is_some_and(|h| h.id == id) {
                     this.stop_hover();
                     cx.notify();
                 }
@@ -824,10 +875,12 @@ impl MainWindow {
         }
 
         let hover_bg = hsla(p.control_background_hover);
-        let accent_border = hsla(p.accent_border);
+        let focus_border = hsla(focus_brushes(&p).0);
+        let hover_border = if keyboard_focused { focus_border } else { hsla(p.accent_border) };
         let task_for_click = task.clone();
         div()
             .id(("task", id as usize))
+            .relative()
             .m(px(CARD_MARGIN))
             .p(px(CARD_PADDING))
             .border_1()
@@ -835,22 +888,25 @@ impl MainWindow {
             // `Border.thumbnail-card.selected` and `:pointerover`.
             .bg(hsla(if selected { p.control_background_hover } else { p.control_background }))
             .border_color(hsla(if selected { p.accent_border } else { p.border }))
-            .hover(move |s| s.bg(hover_bg).border_color(accent_border))
+            .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+            .when(keyboard_focused, |d| d.rounded(px(0.0)).border_color(focus_border))
             .flex()
             .flex_col()
             .gap(px(TITLE_SPACING))
             .when(show_title && title_location == ThumbnailTitleLocation::Top, |d| d.child(title_row("title-top")))
             .child(preview)
             .when(show_title && title_location == ThumbnailTitleLocation::Bottom, |d| d.child(title_row("title-bottom")))
+            .when(keyboard_focused, |d| d.child(focus_adorner(&p)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus, cx);
                     // Cmd on macOS, as Ctrl elsewhere.
                     let ctrl = e.modifiers.control || e.modifiers.platform;
-                    this.suppress_click = ctrl || e.modifiers.shift;
+                    this.thumbnails.suppress_click = ctrl || e.modifiers.shift;
+                    this.thumbnails.keyboard_focus = None;
                     let ids = Self::ordered_ids(cx);
-                    this.selection.press(&ids, index, ctrl, e.modifiers.shift);
+                    this.thumbnails.selection.press(&ids, index, ctrl, e.modifiers.shift);
                     cx.stop_propagation();
                     cx.notify();
                 }),
@@ -859,13 +915,14 @@ impl MainWindow {
                 MouseButton::Right,
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus, cx);
-                    this.selection.right_press(id);
+                    this.thumbnails.keyboard_focus = None;
+                    this.thumbnails.selection.right_press(id);
                     cx.stop_propagation();
                     cx.notify();
                 }),
             )
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                if this.suppress_click {
+                if this.thumbnails.suppress_click {
                     return;
                 }
                 let action = AppState::get(cx).config.thumbnail_click_action;
@@ -884,10 +941,41 @@ impl MainWindow {
     }
 }
 
+/// `SystemControlFocusVisualPrimaryBrush` and `SystemControlFocusVisualSecondaryBrush`, measured on the C# app in the
+/// dark theme; the light ones are Fluent's light resources.
+fn focus_brushes(p: &sharex_theme::Palette) -> (Rgba8, Rgba8) {
+    if p.is_dark() {
+        (Rgba8::rgb(0xFFFFFF), Rgba8::argb(0x99000000))
+    } else {
+        (Rgba8::rgb(0x000000), Rgba8::argb(0x99FFFFFF))
+    }
+}
+
+/// The inside of Fluent's focus adorner on a card focused from the keyboard. The adorner is a square 2px primary
+/// border over the card's edge with a 1px secondary border inside it: the card's own 1px border takes the primary
+/// brush and square corners (GPUI paints a border over the children), and this ring, inside it, draws the rest.
+fn focus_adorner(p: &sharex_theme::Palette) -> impl IntoElement {
+    let (primary, secondary) = focus_brushes(p);
+    div().absolute().inset_0().border_1().border_color(hsla(primary)).child(div().size_full().border_1().border_color(hsla(secondary)))
+}
+
+/// Where a `size` image goes in a `space` box: centred, and placed on whole device pixels as Avalonia's layout
+/// rounding places it (`Math.Round`, half to even).
+pub(super) fn centered_offset(space: f32, size: f32, scale: f32) -> f32 {
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    ((space - size) / 2.0 * scale).round_ties_even() / scale
+}
+
 /// A thumbnail at `Stretch="Uniform"` in the `tw` x `th` box.
-fn shown_image(image: Arc<RenderImage>, w: u32, h: u32, tw: u32, th: u32) -> impl IntoElement {
+fn shown_image(image: Arc<RenderImage>, w: u32, h: u32, tw: u32, th: u32, scale: f32) -> impl IntoElement {
     let (sw, sh) = uniform_size(w, h, tw as f32, th as f32);
-    img(ImageSource::Render(image)).w(px(sw)).h(px(sh)).flex_none().object_fit(ObjectFit::Fill)
+    img(ImageSource::Render(image))
+        .absolute()
+        .left(px(centered_offset(tw as f32, sw, scale)))
+        .top(px(centered_offset(th as f32, sh, scale)))
+        .w(px(sw))
+        .h(px(sh))
+        .object_fit(ObjectFit::Fill)
 }
 
 #[cfg(test)]
@@ -1118,16 +1206,34 @@ mod tests {
 
     #[test]
     fn fitting() {
-        assert_eq!(fit_within(400, 300, 200, 150), (200, 150));
-        assert_eq!(fit_within(640, 240, 200, 150), (200, 75));
-        assert_eq!(fit_within(200, 480, 200, 150), (63, 150));
+        assert_eq!(preview_size(400, 300, 200, 150), (200, 150));
+        assert_eq!(preview_size(640, 240, 200, 150), (200, 75));
+        // 62.5 rounds half to even.
+        assert_eq!(preview_size(200, 480, 200, 150), (62, 150));
+        assert_eq!(preview_size(200, 440, 200, 150), (68, 150));
         // Never enlarged.
-        assert_eq!(fit_within(48, 48, 200, 150), (48, 48));
-        assert_eq!(fit_within(0, 10, 200, 150), (1, 1));
+        assert_eq!(preview_size(48, 48, 200, 150), (48, 48));
+        assert_eq!(preview_size(0, 10, 200, 150), (1, 1));
+        // Files: the filling side, and the other truncated.
+        assert_eq!(decode_size(640, 240, 200, 150), (200, 75));
+        assert_eq!(decode_size(200, 480, 200, 150), (62, 150));
+        assert_eq!(decode_size(300, 199, 200, 150), (200, 132));
+        assert_eq!(decode_size(48, 48, 200, 150), (48, 48));
+        assert_eq!(decode_size(4000, 30, 200, 150), (200, 1));
         // `Stretch="Uniform"` fills the box either way.
         assert_eq!(uniform_size(48, 48, 200.0, 150.0), (150.0, 150.0));
         assert_eq!(uniform_size(200, 75, 200.0, 150.0), (200.0, 75.0));
         assert_eq!(uniform_size(400, 150, 200.0, 150.0), (200.0, 75.0));
+    }
+
+    #[test]
+    fn images_are_centred_on_whole_pixels() {
+        assert_eq!(centered_offset(150.0, 75.0, 1.0), 38.0);
+        assert_eq!(centered_offset(150.0, 73.0, 1.0), 38.0);
+        assert_eq!(centered_offset(200.0, 62.0, 1.0), 69.0);
+        assert_eq!(centered_offset(200.0, 200.0, 1.0), 0.0);
+        // At 150% on device pixels: 37.5 * 1.5 = 56.25 -> 56 -> 37.333.
+        assert!((centered_offset(150.0, 75.0, 1.5) - 56.0 / 1.5).abs() < 1e-4);
     }
 
     #[test]
