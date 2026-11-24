@@ -18,6 +18,7 @@ pub mod google_drive;
 pub mod http;
 pub mod image_hosts;
 pub mod imgur;
+pub mod instance_oauth;
 pub mod instance_secrets;
 pub mod instance_validate;
 pub mod instances;
@@ -38,6 +39,7 @@ pub use config::UploadersConfig;
 pub use custom::{CustomUploaderDestinationType, CustomUploaderItem, EmailPromptResult, InstancePickerOption, InstancePickerPrompt, Interaction, NoInteraction};
 pub use http::{Job, Progress, ProxySettings};
 pub use instances::{CustomFileType, DestinationInstance, DestinationRoute, FileTypeRef, MigrationReport, MigrationResult, PremadeFileType, migrate_from_legacy};
+pub use instance_oauth::{oauth2_client_config_for, sign_in_instance};
 pub use result::UploadResult;
 pub use routes::{FileTypeRoute, FileTypeRouteTable, RouteOutcome, RouteResolution, RouteSource, RouteStore, RouteTarget, resolve_upload_route, resolve_upload_route_for_task, upload_with_routes, upload_resolved_with_secrets, upload_with_routes_for_task, upload_with_routes_for_task_with_secrets};
 

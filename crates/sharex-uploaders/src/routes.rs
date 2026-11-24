@@ -1150,6 +1150,14 @@ pub fn upload_resolved_with_secrets(
                 // The pre-flight read the credentials a moment ago; if they cannot be read now, send nothing.
                 Err(e) => return UploadResult::error(format!("{e} Nothing was sent.")),
             };
+            let mut instance_cfg = instance_cfg;
+            let mut refresh_warning = None;
+            if let Some(store) = secrets {
+                match crate::instance_oauth::refresh_before_upload(job, store, inst, &mut instance_cfg) {
+                    Ok(report) => refresh_warning = report.warning,
+                    Err(e) => log::warn!("{e}"),
+                }
+            }
             if let Some(idx) = custom_idx {
                 let dest_type = instance_cfg
                     .custom_uploaders_list
@@ -1159,7 +1167,17 @@ pub fn upload_resolved_with_secrets(
                 return upload_custom_index(job, &instance_cfg, idx, dest_type, data, file_name, interaction);
             }
             if let Some(svc) = UploaderService::from_identifier(uploader) {
-                crate::upload_to_service(job, &instance_cfg, svc, data, file_name, interaction)
+                let mut result = crate::upload_to_service(job, &instance_cfg, svc, data, file_name, interaction);
+                if let Some(w) = refresh_warning {
+                    // A successful upload must stay a success (the CLI treats any error text as a failure and would
+                    // lose the URL), so the warning is only shown with an upload that failed anyway.
+                    if result.is_error() {
+                        result.errors.push(w);
+                    } else {
+                        log::warn!("{w}");
+                    }
+                }
+                result
             } else {
                 UploadResult::error(format!("Instance '{name}': unknown uploader '{uploader}'."))
             }
@@ -1373,12 +1391,36 @@ impl RouteStore {
     where
         F: FnOnce(&mut FileTypeRouteTable) -> Result<R, String>,
     {
+        self.update_or_undo(f, || {})
+    }
+
+    /// [`Self::update`] that leaves nothing half done: when `f` fails or the table cannot be written, the in-memory table
+    /// is put back as it was and `undo` runs (still under the lock), so a caller that changed something outside the table
+    /// in `f` (a secret entry) can restore it.
+    pub fn update_or_undo<F, R>(&self, f: F, undo: impl FnOnce()) -> Result<R, String>
+    where
+        F: FnOnce(&mut FileTypeRouteTable) -> Result<R, String>,
+    {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let _lock = if self.sandbox { None } else { Some(acquire_file_lock(&self.path).map_err(|e| e.to_string())?) };
         read_while_locked(&self.path, &mut guard);
-        let out = f(&mut guard.1)?;
+        let before = guard.1.clone();
+        let out = match f(&mut guard.1) {
+            Ok(out) => out,
+            Err(e) => {
+                guard.1 = before;
+                undo();
+                return Err(e);
+            }
+        };
+        if !self.sandbox
+            && let Err(e) = write_table_atomic(&self.path, &guard.1)
+        {
+            guard.1 = before;
+            undo();
+            return Err(e.to_string());
+        }
         if !self.sandbox {
-            write_table_atomic(&self.path, &guard.1).map_err(|e| e.to_string())?;
             guard.0 = file_mtime(&self.path);
         }
         Ok(out)

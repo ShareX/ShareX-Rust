@@ -99,6 +99,11 @@ fn oauth2_slot<'a>(cfg: &'a mut UploadersConfig, key: &str) -> Option<&'a mut Op
     })
 }
 
+/// The in-memory account slot of an OAuth 2.0 `key`, for the instance refresh write-back.
+pub(crate) fn oauth2_slot_mut<'a>(cfg: &'a mut UploadersConfig, key: &str) -> Option<&'a mut Option<OAuth2Info>> {
+    oauth2_slot(cfg, key)
+}
+
 fn oauth2_ref<'a>(cfg: &'a UploadersConfig, key: &str) -> Option<&'a Option<OAuth2Info>> {
     Some(match key {
         "ImgurOAuth2Info" => &cfg.imgur_oauth2_info,
@@ -365,7 +370,7 @@ fn apply_oauth_slot(cfg: &mut UploadersConfig, base: &UploadersConfig, key: &str
         let mut info: OAuth2Info = serde_json::from_value(obj.clone()).unwrap_or_default();
         // A sealed instance never takes anything from the legacy account, even with the same client ID.
         let base_info = oauth2_ref(base, key).and_then(|b| b.as_ref()).filter(|b| !sealed && b.client_id == info.client_id);
-        if let Some(s) = get("client_secret").or_else(|| base_info.map(|b| b.client_secret.clone()).filter(|s| !s.is_empty())) {
+        if let Some(s) = get("Client_Secret").filter(|s| !s.is_empty()).or_else(|| get("client_secret")).or_else(|| base_info.map(|b| b.client_secret.clone()).filter(|s| !s.is_empty())) {
             info.client_secret = s;
         }
         let access = get("access_token").or_else(|| base_info.and_then(|b| b.token.as_ref().map(|t| t.access_token.clone())).filter(|s| !s.is_empty()));
@@ -377,6 +382,10 @@ fn apply_oauth_slot(cfg: &mut UploadersConfig, base: &UploadersConfig, key: &str
             }
             if let Some(r) = refresh {
                 token.refresh_token = r;
+            }
+            // A refreshed token's expiry is kept beside it (the settings JSON is not rewritten by an upload).
+            if let Some(e) = get("expire_date").filter(|e| !e.is_empty()) {
+                token.expire_date = Some(e);
             }
         }
         if let Some(slot) = oauth2_slot(cfg, key) {
@@ -469,6 +478,14 @@ pub fn try_apply_instance_to_config_with_secrets(
     for key in oauth_keys_for(&inst.uploader) {
         if let Some(obj) = inst.settings.get(*key).filter(|v| v.is_object()) {
             apply_oauth_slot(&mut cfg, base, key, obj, &oauth_secrets, sealed);
+        } else if sealed {
+            // A sealed instance with no account of its own is signed out. It never uploads as the legacy account.
+            if let Some(slot) = oauth2_slot(&mut cfg, key) {
+                *slot = None;
+            }
+            if let Some(slot) = oauth1_slot(&mut cfg, key) {
+                *slot = None;
+            }
         }
     }
     Ok((cfg, idx))

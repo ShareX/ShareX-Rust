@@ -29,8 +29,15 @@ use sharex_uploaders::routes::{
     CUSTOM_TARGET_PREFIX, FileTypeRouteTable, INSTANCE_TARGET_PREFIX, RouteOutcome, RouteSource, RouteTarget,
     normalize_extension, resolve_upload_route_for_task,
 };
-use sharex_uploaders::{DataKind, Destinations, UploaderService, UploadersConfig};
+use sharex_uploaders::instance_oauth::{self, SignedIn};
+use sharex_uploaders::{DataKind, Destinations, Job, UploaderService, UploadersConfig};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+/// How long a browser sign-in waits for the provider's redirect before it gives up.
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(180);
 
 const TABS: [(&str, &str); 3] = [
     ("Extension routes", i::FILTER),
@@ -97,8 +104,20 @@ pub struct DestinationSettingsWindow {
     settings_json_input: Entity<TextareaState>,
     replacement_inst_id: Option<String>,
     migration_preview: Option<MigrationReport>,
+    /// A browser sign-in in progress: the instance and the flag that cancels it.
+    sign_in: Option<(String, Arc<AtomicBool>)>,
+    /// Whether the selected instance has a stored account, read once per selection (not per render).
+    account_cache: Option<(String, bool)>,
 
     _subs: Vec<Subscription>,
+}
+
+impl Drop for DestinationSettingsWindow {
+    fn drop(&mut self) {
+        if let Some((_, cancel)) = &self.sign_in {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -364,6 +383,8 @@ impl DestinationSettingsWindow {
             settings_json_input,
             replacement_inst_id: None,
             migration_preview: None,
+            sign_in: None,
+            account_cache: None,
             _subs: subs,
         }
     }
@@ -375,6 +396,7 @@ impl DestinationSettingsWindow {
 
     fn select_instance(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.selected_instance_id = id.clone();
+        self.account_cache = None;
         self.replacement_inst_id = None;
         self.open_combo = None;
         let table = AppState::get(cx).routes.snapshot();
@@ -618,10 +640,174 @@ impl DestinationSettingsWindow {
             *inst = candidate;
             Ok::<String, String>(format!("Saved settings for '{name}'."))
         });
+        self.account_cache = None;
         match res {
             Ok(msg) => self.set_status(StatusKind::Success, msg, cx),
             Err(e) => self.set_status(StatusKind::Error, e, cx),
         }
+    }
+
+    /// Starts the browser sign-in of the selected OAuth 2.0 instance. The wait runs on the background executor, so a
+    /// closed browser tab never blocks the window: it ends on the timeout or on Cancel.
+    fn start_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_instance_id.clone() else { return };
+        if self.sign_in.is_some() {
+            return;
+        }
+        let table = AppState::get(cx).routes.snapshot();
+        let Some(inst) = table.instance_by_id(&id).cloned() else { return };
+        let (secrets, legacy) = {
+            let state = AppState::get(cx);
+            (state.secrets.clone(), instance_oauth::legacy_client_for(&inst.uploader, &state.uploaders))
+        };
+        let client = match instance_oauth::resolve_client(secrets.as_ref(), &inst, legacy) {
+            Ok(client) => client,
+            Err(e) => return self.set_status(StatusKind::Error, e, cx),
+        };
+        let Some(config) = instance_oauth::oauth2_client_config_for(&inst.uploader) else { return };
+        let job = Job::default();
+        self.sign_in = Some((id.clone(), job.cancel.clone()));
+        self.set_status(StatusKind::Info, format!("Waiting for the browser to sign in '{}'. Click Cancel to stop.", inst.name), cx);
+        let uploader = inst.uploader.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    instance_oauth::authorize_instance(&job, &uploader, client, &config, sharex_core::shell::open_url, SIGN_IN_TIMEOUT)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| this.finish_sign_in(id, result, window, cx));
+        })
+        .detach();
+    }
+
+    fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, cancel)) = &self.sign_in {
+            cancel.store(true, Ordering::Relaxed);
+            self.set_status(StatusKind::Info, "Cancelling the sign-in...", cx);
+        }
+    }
+
+    /// Stores a finished sign-in in the instance as it is now (an edit made while the browser was open is kept).
+    fn finish_sign_in(&mut self, id: String, result: Result<SignedIn, String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.sign_in = None;
+        let signed = match result {
+            Ok(signed) => signed,
+            Err(e) => return self.set_status(StatusKind::Error, format!("{e} Nothing was changed."), cx),
+        };
+        let secrets = AppState::get(cx).secrets.clone();
+        let table_before = AppState::get(cx).routes.snapshot();
+        let shown_json = table_before
+            .instance_by_id(&id)
+            .and_then(|i| serde_json::to_string_pretty(&i.settings).ok())
+            .unwrap_or_default();
+        let snapshot = table_before.instance_by_id(&id).and_then(|i| instance_oauth::snapshot_entry(secrets.as_ref(), i).ok());
+        let res = AppState::get(cx).routes.update_or_undo(
+            |table| {
+                let Some(inst) = table.instances.iter_mut().find(|i| i.id == id) else {
+                    return Err("The instance was removed while signing in. Nothing was stored.".to_string());
+                };
+                instance_oauth::commit_sign_in(secrets.as_ref(), inst, &signed)?;
+                Ok::<String, String>(inst.name.clone())
+            },
+            // The table could not be written: put the secret entry back too, so memory, file and keyring agree.
+            || {
+                if let Some(snapshot) = &snapshot {
+                    instance_oauth::restore_entry(secrets.as_ref(), snapshot);
+                }
+            },
+        );
+        self.account_cache = None;
+        match res {
+            Ok(name) => {
+                let mut note = String::new();
+                if self.selected_instance_id.as_deref() == Some(id.as_str()) {
+                    let edited = *self.settings_json_input.read(cx).value() != *shown_json;
+                    if edited {
+                        // Keep what the user typed; Apply settings with the old text would drop the stored account.
+                        note = " The settings editor has unsaved edits and still shows the old account settings: reselect the instance before applying.".into();
+                    } else {
+                        self.select_instance(Some(id), window, cx);
+                    }
+                }
+                let who = if signed.who.is_empty() { String::new() } else { format!(" as {}", signed.who) };
+                self.set_status(StatusKind::Success, format!("Signed in '{name}'{who}.{note}"), cx);
+            }
+            Err(e) => self.set_status(StatusKind::Error, e, cx),
+        }
+    }
+
+    /// Deletes the selected instance's own tokens. Other instances and UploadersConfig.json are not touched.
+    fn sign_out_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_instance_id.clone() else { return };
+        let secrets = AppState::get(cx).secrets.clone();
+        let snapshot = AppState::get(cx)
+            .routes
+            .snapshot()
+            .instance_by_id(&id)
+            .and_then(|i| instance_oauth::snapshot_entry(secrets.as_ref(), i).ok());
+        let res = AppState::get(cx).routes.update_or_undo(
+            |table| {
+                let Some(inst) = table.instances.iter_mut().find(|i| i.id == id) else {
+                    return Err("Selected instance no longer exists.".to_string());
+                };
+                instance_oauth::sign_out_instance(secrets.as_ref(), inst)?;
+                Ok::<String, String>(format!("Signed out '{}'.", inst.name))
+            },
+            || {
+                if let Some(snapshot) = &snapshot {
+                    instance_oauth::restore_entry(secrets.as_ref(), snapshot);
+                }
+            },
+        );
+        match res {
+            Ok(msg) => {
+                self.select_instance(Some(id), window, cx);
+                self.set_status(StatusKind::Success, msg, cx);
+            }
+            Err(e) => self.set_status(StatusKind::Error, e, cx),
+        }
+    }
+
+    /// The Account row of an OAuth 2.0 instance: state, Sign in / Cancel, Sign out. Never shows a token.
+    fn account_row(&mut self, inst: &DestinationInstance, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let signed_in = match &self.account_cache {
+            Some((id, v)) if *id == inst.id => *v,
+            _ => {
+                let v = instance_oauth::is_signed_in(AppState::get(cx).secrets.as_ref(), inst);
+                self.account_cache = Some((inst.id.clone(), v));
+                v
+            }
+        };
+        let running_here = self.sign_in.as_ref().is_some_and(|(id, _)| *id == inst.id);
+        let busy = self.sign_in.is_some();
+        let state = if running_here {
+            "Waiting for the browser..."
+        } else if signed_in {
+            "Signed in"
+        } else {
+            "Not signed in"
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(field_label("Account:", p))
+            .child(badge(state, signed_in && !running_here, p))
+            .child(div().flex_1())
+            .child(
+                compact_btn("sign-in-inst", !signed_in, !busy, p)
+                    .child(if signed_in { "Sign in again" } else { "Sign in" })
+                    .when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.start_sign_in(w, cx)))),
+            )
+            .when(running_here, |d| {
+                d.child(compact_btn("cancel-sign-in", false, true, p).child("Cancel").on_click(cx.listener(|this, _, _, cx| this.cancel_sign_in(cx))))
+            })
+            .child(
+                compact_btn("sign-out-inst", false, signed_in && !busy, p)
+                    .child("Sign out")
+                    .when(signed_in && !busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.sign_out_selected(w, cx)))),
+            )
     }
 
     fn remove_selected_instance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1447,6 +1633,7 @@ impl DestinationSettingsWindow {
                 }
 
                 let can_remove = referencing.is_empty() || !replacements.is_empty();
+                let account_row = instance_oauth::account_key_for(&inst.uploader).is_some().then(|| self.account_row(inst, &p, cx));
                 card(&p)
                     .flex_1()
                     .min_w_0()
@@ -1479,6 +1666,7 @@ impl DestinationSettingsWindow {
                     )
                     .child(field_label("Accepted file types (narrow-only within what this uploader supports):", &p))
                     .child(accepts_row)
+                    .children(account_row)
                     .child(field_label("Per-instance uploader settings JSON (independent from other instances and UploadersConfig.json):", &p))
                     .child(
                         text_box(&p)
