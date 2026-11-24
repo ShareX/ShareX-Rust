@@ -322,7 +322,14 @@ impl ImageThumbnailerWindow {
             .h(px(40.0))
             .pr(px(0.0))
             .child(
-                div().flex_1().min_w_0().mr(px(6.0)).flex().justify_center().child(div().w(px(text_width)).child(Input::new(state).appearance(false).px_0())),
+                // The number sits 1px lower than the input centres it (measured against the reference).
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .mr(px(6.0))
+                    .flex()
+                    .justify_center()
+                    .child(div().w(px(text_width)).relative().top(px(1.0)).child(Input::new(state).appearance(false).px_0())),
             )
             .child(
                 div()
@@ -453,8 +460,8 @@ impl ImageThumbnailerWindow {
                     .items_center()
                     .gap(px(10.0))
                     .child(div().flex_1().child(quality))
-                    // `FontWeight="Normal" MinWidth="40" HorizontalAlignment="Right"`.
-                    .child(div().min_w(px(40.0)).flex().justify_end().font_weight(FontWeight::NORMAL).child(format!("{}%", self.quality)))
+                    // `FontWeight="Normal" MinWidth="40"`: the text starts at the left of its 40px box.
+                    .child(div().min_w(px(40.0)).font_weight(FontWeight::NORMAL).child(format!("{}%", self.quality)))
                     .into_any_element(),
             ));
 
@@ -464,7 +471,8 @@ impl ImageThumbnailerWindow {
             .flex_col()
             .gap(px(10.0))
             .child(section_heading(tr(s::ImageThumbnailerWindow_Output), p))
-            .child(row_label(tr(s::ImageThumbnailerWindow_File_name_template), p))
+            // A TextBlock line that Avalonia's layout rounding takes up to 18px.
+            .child(row_label(tr(s::ImageThumbnailerWindow_File_name_template), p).h(px(18.0)))
             .child(
                 fields::text_box(p)
                     .relative()
@@ -555,7 +563,8 @@ impl Render for ImageThumbnailerWindow {
                         .font_weight(FontWeight::NORMAL)
                         .text_color(hsla(fg))
                         .child(icon(i::IMAGES, 12.0, fg))
-                        .child(text_block(tr(s::ImageThumbnailerWindow_Generate_thumbnails), cx))
+                        // Normal weight here, unlike the Add button's TextBlock (measured on the reference).
+                        .child(text_block(tr(s::ImageThumbnailerWindow_Generate_thumbnails), cx).font_weight(FontWeight::NORMAL))
                         .when(can_generate, |d| d.on_click(cx.listener(|this, _, window, cx| this.generate(window, cx)))),
                 ),
             )
