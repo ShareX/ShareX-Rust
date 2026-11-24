@@ -171,6 +171,8 @@ pub struct ColorPicker {
     syncing: bool,
     /// Hides the alpha bar and the eyedropper ([`ColorPicker::rgb_only`]).
     rgb_only: bool,
+    /// Hides the eyedropper only ([`ColorPicker::without_eyedropper`]).
+    no_eyedropper: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -188,7 +190,7 @@ impl ColorPicker {
             InputEvent::Blur | InputEvent::PressEnter { .. } => this.sync_hex(window, cx),
             _ => {}
         });
-        Self { hsv: Hsv::from_rgb(color), alpha: color.a, original: color, hex, drag: None, syncing: false, rgb_only: false, _subscriptions: vec![sub] }
+        Self { hsv: Hsv::from_rgb(color), alpha: color.a, original: color, hex, drag: None, syncing: false, rgb_only: false, no_eyedropper: false, _subscriptions: vec![sub] }
     }
 
     /// Avalonia's `ColorPicker` with `IsAlphaEnabled="False"`, as the tool windows use it: no alpha bar and no
@@ -198,6 +200,12 @@ impl ColorPicker {
         self.rgb_only = true;
         self.alpha = 255;
         self.original = self.original.with_alpha(255);
+        self
+    }
+
+    /// Avalonia's `ColorView` with its alpha: the alpha bar stays, and there is no eyedropper (that control has none).
+    pub fn without_eyedropper(mut self) -> Self {
+        self.no_eyedropper = true;
         self
     }
 
@@ -453,7 +461,7 @@ impl Render for ColorPicker {
             .child(self.surface(Drag::Area, AREA_HEIGHT, cx))
             .child(self.surface(Drag::Hue, BAR_HEIGHT, cx))
             .when(!self.rgb_only, |d| d.child(self.surface(Drag::Alpha, BAR_HEIGHT, cx)))
-            .child(div().flex().flex_row().gap(px(6.0)).items_center().child(preview).child(hex).when(!self.rgb_only, |d| d.child(eyedropper)))
+            .child(div().flex().flex_row().gap(px(6.0)).items_center().child(preview).child(hex).when(!self.rgb_only && !self.no_eyedropper, |d| d.child(eyedropper)))
             .child(grid)
             .child(div().h(px(1.0)).bg(hsla(p.separator)))
             .child(recent_row)
