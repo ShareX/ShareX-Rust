@@ -1,0 +1,289 @@
+//! The icon pack prompt (`ShareX/Presentation/IconPackPrompt`): asks once which icon pack to use, showing a few icons
+//! from each. It shows over the main window while `ShowIconPackPrompt` is on (never with `-sandbox`), the first time
+//! the main window opens in a run: at once, or after a silent start when the user first opens it. Picking a card
+//! applies the pack at once, so the windows behind it change too. Continue or closing it turns `ShowIconPackPrompt`
+//! off and saves.
+//!
+//! A new settings file never shows it: the start screen comes first and turns it off. It shows for a settings file
+//! that had the start screen turned off before this prompt existed, which reads `ShowIconPackPrompt` as on.
+
+use crate::start_screen::{fit_window, icon_pack, measure, primary_button, set_icon_pack, Fit, Placement};
+use crate::state::AppState;
+use gpui::{
+    div, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, FocusHandle, FontWeight, Global,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, TitlebarOptions, Window, WindowBounds, WindowOptions,
+};
+use sharex_core::settings::ApplicationConfig;
+use sharex_icons::{app as i, IconPack};
+use sharex_l10n::{main as m, tr};
+use sharex_theme::Palette;
+use sharex_ui::{hsla, icon, Theme};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// `IconPackPromptWindow.PreviewIcons`: main menu commands that look clearly different in the two packs.
+pub const PREVIEW_ICONS: [&str; 8] = [i::REGION, i::SCREEN_RECORDING, i::IMAGE_UPLOAD, i::IMAGE_EDITOR, i::CLIPBOARD, i::HISTORY, i::SCREEN_COLOR_PICKER, i::SETTINGS];
+
+/// Whether the prompt is wanted on this run (`ShowOnceWithMainWindow`: `ShowIconPackPrompt && !StartupOptions.Sandbox`).
+pub fn should_show(config: &ApplicationConfig, sandbox: bool) -> bool {
+    config.show_icon_pack_prompt && !sandbox
+}
+
+/// `IconPackPromptWindow.OnClosed`: the prompt is not shown again.
+pub fn finish(config: &mut ApplicationConfig) {
+    config.show_icon_pack_prompt = false;
+}
+
+/// Waiting for the main window to open (a silent start), so the prompt can show over it.
+#[derive(Default)]
+struct Pending(bool);
+impl Global for Pending {}
+
+/// `ShowOnceWithMainWindow`, at startup: shows the prompt over the main window if it is open, otherwise waits until it
+/// first opens.
+pub fn show_once_with_main_window(cx: &mut App) {
+    let state = AppState::get(cx);
+    if !should_show(&state.config, state.paths.sandbox) {
+        return;
+    }
+    if crate::main_window::is_open(cx) {
+        cx.defer(show);
+    } else {
+        cx.set_global(Pending(true));
+    }
+}
+
+/// The main window just opened: shows the prompt if it was waiting for that.
+pub fn main_window_opened(cx: &mut App) {
+    if cx.try_global::<Pending>().is_some_and(|p| p.0) {
+        cx.set_global(Pending(false));
+        cx.defer(show);
+    }
+}
+
+/// Opens the prompt over the main window, if it is still wanted.
+fn show(cx: &mut App) {
+    if !AppState::get(cx).config.show_icon_pack_prompt {
+        return;
+    }
+    let owner = crate::main_window::owner(cx);
+    // `Width="620"`; the height follows the content once it is laid out, centred over the main window.
+    let bounds = Bounds::centered(None, size(px(620.0), px(400.0)), cx);
+    let title = SharedString::from(tr(m::IconPackPrompt_Title));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
+        is_resizable: false,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let opened = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title);
+        if let Some((owner, _)) = owner {
+            crate::platform::set_owner(window, owner);
+        }
+        window.on_window_should_close(cx, |_, cx| {
+            close(cx);
+            true
+        });
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        cx.new(|_| IconPackPrompt { focus, fit: Rc::default(), height: Rc::default(), owner_rect: owner.and_then(|(_, r)| r) })
+    });
+    if let Err(e) = opened {
+        log::error!("opening the icon pack prompt failed: {e:#}");
+    }
+}
+
+/// `OnClosed`: turns the prompt off and saves.
+fn close(cx: &mut App) {
+    let state = AppState::get_mut(cx);
+    if state.config.show_icon_pack_prompt {
+        finish(&mut state.config);
+        state.save();
+    }
+}
+
+pub struct IconPackPrompt {
+    focus: FocusHandle,
+    fit: Rc<RefCell<Fit>>,
+    height: Rc<Cell<f32>>,
+    owner_rect: Option<(i32, i32, i32, i32)>,
+}
+
+impl IconPackPrompt {
+    fn continue_(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        close(cx);
+        window.remove_window();
+    }
+
+    /// `SelectPack`: applies the pack at once.
+    fn select(&mut self, pack: IconPack, cx: &mut Context<Self>) {
+        if set_icon_pack(&mut AppState::get_mut(cx).config.theme_options, pack) {
+            crate::apply_theme(cx);
+        }
+        cx.notify();
+    }
+
+    /// `Button.pack-card`: the panel color, a 2px border (`Accent.Border` when selected) with radius 10 and padding 12;
+    /// the preview of eight icons from the pack, the pack's name with a check when selected, and its description.
+    fn card(&self, pack: IconPack, selected: bool, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (id, title, description) = match pack {
+            IconPack::Modern => ("pack-modern", m::ApplicationSettingsWindow_IconPackModern, m::IconPackPrompt_ModernDescription),
+            IconPack::Legacy => ("pack-legacy", m::ApplicationSettingsWindow_IconPackLegacy, m::IconPackPrompt_LegacyDescription),
+        };
+        let hover = hsla(p.control_background_hover);
+        // `Border.preview`: `Background.Main`, radius 8, padding 10,12; a 4-column `UniformGrid` of 22px icons with a
+        // 6px margin above and below, centred in their cells.
+        let preview = div().bg(hsla(p.background_main)).rounded(px(8.0)).px(px(10.0)).py(px(12.0)).flex().flex_wrap().children(
+            PREVIEW_ICONS.map(|key| div().w_1_4().py(px(6.0)).flex().justify_center().child(icon(key, 22.0, p.text).pack(pack))),
+        );
+        div()
+            .id(id)
+            .flex_1()
+            .min_w_0()
+            .bg(hsla(p.background_panel))
+            .border(px(2.0))
+            .border_color(hsla(if selected { p.accent_border } else { p.border }))
+            .rounded(px(10.0))
+            .p(px(12.0))
+            .hover(move |s| s.bg(hover))
+            .cursor_pointer()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(preview)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(div().flex_1().text_size(px(15.0)).text_color(hsla(p.text_secondary)).child(tr(title)))
+                    .when(selected, |d| d.child(icon(i::CIRCLE_CHECK, 18.0, p.accent_icon))),
+            )
+            .child(div().text_size(px(12.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(description)))
+            .on_click(cx.listener(move |this, _, _, cx| this.select(pack, cx)))
+    }
+}
+
+impl Render for IconPackPrompt {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        let pack = icon_pack(&AppState::get(cx).config.theme_options);
+        let height = self.height.clone();
+        let fit = self.fit.clone();
+        let placement = Placement::CenterOwner(self.owner_rect);
+
+        // The header (`Background.Toolbar`, padding 18,14): the theme icon in a 40px panel-colored square with radius
+        // 8, the 19px title in `Text` and the subtitle.
+        let header = div()
+            .bg(hsla(p.background_toolbar))
+            .px(px(18.0))
+            .py(px(14.0))
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .child(div().size(px(40.0)).flex_none().rounded(px(8.0)).bg(hsla(p.background_panel)).flex().items_center().justify_center().child(icon(i::THEME, 20.0, p.accent_icon)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(div().text_size(px(19.0)).text_color(hsla(p.text)).child(tr(m::IconPackPrompt_Title)))
+                    .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::IconPackPrompt_Subtitle))),
+            );
+        let cards = div()
+            .mx(px(18.0))
+            .mt(px(16.0))
+            .flex()
+            .gap(px(12.0))
+            .child(self.card(IconPack::Modern, pack == IconPack::Modern, &p, cx))
+            .child(self.card(IconPack::Legacy, pack == IconPack::Legacy, &p, cx));
+        let footer = div()
+            .mx(px(18.0))
+            .mt(px(16.0))
+            .mb(px(18.0))
+            .flex()
+            .items_center()
+            .gap(px(16.0))
+            .child(div().flex_1().min_w_0().text_size(px(11.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::IconPackPrompt_ChangeLater)))
+            .child(primary_button("pack-continue", tr(m::AfterCaptureWindow_Continue), 8.0, 38.0, 20.0, 6.0, &p).on_click(cx.listener(|this, _, window, cx| this.continue_(window, cx))));
+
+        div()
+            .id("icon-pack-prompt")
+            .track_focus(&self.focus)
+            .size_full()
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .line_height(gpui::relative(theme.line_height))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(p.text_secondary))
+            .bg(hsla(p.background_main))
+            // `IsDefault="True"`: Enter presses Continue.
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "enter" {
+                    cx.stop_propagation();
+                    this.continue_(window, cx);
+                }
+            }))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .child(measure(self.height.clone()))
+                    .child(header)
+                    .child(cards)
+                    .child(footer)
+                    .child(
+                        gpui::canvas(
+                            move |_, window, _| {
+                                let h = height.get();
+                                let fit = fit.clone();
+                                if h > 0.0 && ((f32::from(window.viewport_size().height) - h).abs() > 0.5 || !fit.borrow().is_placed()) {
+                                    window.on_next_frame(move |window, cx| fit_window(&fit, h, placement, window, cx));
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shows_once_unless_the_start_screen_ran() {
+        let mut c = ApplicationConfig::default();
+        assert!(should_show(&c, false));
+        assert!(!should_show(&c, true), "never in the sandbox");
+        finish(&mut c);
+        assert!(!should_show(&c, false));
+        // The start screen turns it off too.
+        let mut c = ApplicationConfig::default();
+        crate::start_screen::finish(&mut c);
+        assert!(!should_show(&c, false));
+        // A settings file from before the prompt: the start screen was done, the prompt field is missing.
+        let c: ApplicationConfig = serde_json::from_str(r#"{"ShowStartScreen":false}"#).unwrap();
+        assert!(!crate::start_screen::should_show(&c, false));
+        assert!(should_show(&c, false));
+    }
+
+    #[test]
+    fn preview_icons_exist_in_both_packs() {
+        for key in PREVIEW_ICONS {
+            assert!(sharex_icons::svg_source(key, IconPack::Modern, false).is_some(), "{key}");
+            assert!(sharex_icons::svg_source(key, IconPack::Legacy, false).is_some(), "{key}");
+        }
+        // They look different in the two packs.
+        assert!(PREVIEW_ICONS.iter().filter(|k| sharex_icons::svg_source(k, IconPack::Modern, false) != sharex_icons::svg_source(k, IconPack::Legacy, false)).count() >= 6);
+    }
+}

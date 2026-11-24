@@ -13,6 +13,7 @@ pub mod history;
 pub mod hotkey_settings;
 pub mod hotkeys;
 pub mod icon_converter_window;
+pub mod icon_pack_prompt;
 pub mod image_converter_window;
 pub mod image_resizer_window;
 pub mod image_splitter_window;
@@ -28,6 +29,7 @@ pub mod pin_to_screen_options;
 pub(crate) mod platform;
 pub mod response_window;
 pub mod ruler;
+pub mod start_screen;
 pub mod state;
 pub mod task_settings;
 pub mod tasks;
@@ -509,22 +511,34 @@ pub fn run(options: StartOptions, cx: &mut App) {
     let state = AppState::load(paths);
     state.paths.create_folders(&state.screenshots_folder());
     let silent = options.silent || state.config.silent_run;
+    let start_screen = start_screen::should_show(&state.config, state.paths.sandbox);
     cx.set_global(state);
     apply_theme(cx);
     init_color_pickers(cx);
     apply_language(cx);
     notification::init(cx);
-
-    hotkeys::init(cx);
-    tray::init(cx);
     // ShareX keeps running in the tray when its windows close; `exit` quits.
     cx.set_quit_mode(gpui::QuitMode::Explicit);
+
+    // The start screen comes first, and ShareX starts when it closes (`Program.cs`).
+    if start_screen {
+        start_screen::show(move |cx| start(options, silent, cx), cx);
+    } else {
+        start(options, silent, cx);
+    }
+}
+
+/// The rest of `run`, after the start screen: hotkeys, tray, the main window and the command line.
+fn start(options: StartOptions, silent: bool, cx: &mut App) {
+    hotkeys::init(cx);
+    tray::init(cx);
     // Without a tray icon a silent start would leave no way to reach ShareX.
     if (!silent || !tray::is_active(cx))
         && let Err(e) = main_window::open(cx)
     {
         log::error!("opening the main window failed: {e:#}");
     }
+    icon_pack_prompt::show_once_with_main_window(cx);
     use_command_line_args(&options, cx);
 }
 

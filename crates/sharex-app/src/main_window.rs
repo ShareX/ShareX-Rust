@@ -112,7 +112,19 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
         cx.new(|_| MainWindow { flyout: None, message: None, message_version: 0, thumbnails: HashMap::new(), dragged_files: None, title_icon: None, topmost: false })
     })?;
     cx.global_mut::<MainWindowGlobal>().handle = Some(handle);
+    crate::icon_pack_prompt::main_window_opened(cx);
     Ok(())
+}
+
+/// Whether the main window is open (it may be hidden in the tray).
+pub fn is_open(cx: &App) -> bool {
+    cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle).is_some()
+}
+
+/// The main window as the owner of a window shown over it, and its rectangle in desktop pixels.
+pub fn owner(cx: &mut App) -> Option<(crate::platform::Owner, Option<(i32, i32, i32, i32)>)> {
+    let handle = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle)?;
+    handle.update(cx, |_, window, _| crate::platform::owner(window).map(|o| (o, crate::platform::window_rect(window)))).ok().flatten()
 }
 
 /// Brings the main window to the front, opening it if needed.
