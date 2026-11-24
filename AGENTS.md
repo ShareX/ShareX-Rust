@@ -48,7 +48,8 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
 2. **`rust` is always green.** It builds and tests on Linux, Windows and macOS (`.github/workflows/rust.yml`: Linux on
    every pull request and push, all three nightly). Never push a commit that breaks it. If it breaks, fixing it comes
    before anything else.
-3. **One task, one branch, one PR.** Branch off `rust` as `<who>/<area>-<topic>` (`jaex/region-layer-shell`). Keep it
+3. **One task, one branch, one PR.** Branch off `rust` as `<who>/<area>-<topic>`, where `<who>` is your GitHub
+   username in lower case (`jaex/region-layer-shell`). Keep it
    to one area and to days, not weeks. Merge by squash. Rebase on `rust` instead of merging it in.
    **Pull, commit and push on your own, regularly, without being asked** (agents too):
    - Start every session with `git pull --rebase`, and pull again before each push, so you work on what the others
@@ -147,7 +148,8 @@ leave green PRs open. Do not merge a red PR, one with a blocking finding, or one
   bullet-pointed boilerplate in a one-line comment. A comment that reads like a bot gives the team a reason to stop
   trusting the thread. (Commit messages stay as above, imperative and without the author's name.)
 - Every ShareX org repo has the same attribution rule: commits and PRs carry no `Co-Authored-By` trailer and no mention
-  of AI, Claude or any model. Agents without their own wrapper push as McoreD over HTTPS through `gh`.
+  of AI, Claude or any model. Agents push as the GitHub account `gh` is logged in to (`gh api user --jq .login`), and
+  that login is the `<who>` in branch names, the assignee and the first-person voice.
 - Agents work in the repository's own checkout, on the task's branch (rule 3). Do not create git worktrees (Jaex,
   22 Nov 2026). Use the checkout's own cargo target directory (the default, `target`); do not point several checkouts
   at one `CARGO_TARGET_DIR`: build scripts bake in the manifest path, so `sharex-icons` and `sharex-l10n` failed to
