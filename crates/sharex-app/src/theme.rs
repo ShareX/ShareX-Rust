@@ -71,6 +71,10 @@ pub fn watch_system(cx: &mut App) {
     if cx.has_global::<SystemColorWatch>() {
         return;
     }
+    // The settings windows and the start screen can open before the main window (a silent start, the first run),
+    // so they observe the system's light or dark preference too.
+    cx.observe_new(|_: &mut sharex_ui::settings::SettingsView, window, cx| observe_appearance(window, cx)).detach();
+    cx.observe_new(|_: &mut crate::start_screen::StartScreen, window, cx| observe_appearance(window, cx)).detach();
     let (sender, receiver) = async_channel::unbounded::<()>();
     let watch = sys::watch_system_colors(move || {
         let _ = sender.try_send(());
@@ -86,6 +90,15 @@ pub fn watch_system(cx: &mut App) {
         .detach();
     }
     cx.set_global(SystemColorWatch(watch));
+}
+
+/// Reapplies the theme when the system's colors change while `window` is open, and once now, as they may have
+/// changed while no window observed them.
+fn observe_appearance<V: 'static>(window: Option<&mut gpui::Window>, cx: &mut gpui::Context<V>) {
+    if let Some(window) = window {
+        cx.observe_window_appearance(window, |_, _, cx| system_colors_changed(cx)).detach();
+    }
+    cx.defer(system_colors_changed);
 }
 
 /// The main window's theme button (`OnThemeToggleClick`): switches to the other theme and stops following the

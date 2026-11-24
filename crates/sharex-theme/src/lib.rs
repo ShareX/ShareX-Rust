@@ -44,6 +44,10 @@ impl Rgba8 {
     /// Parses `#RGB`, `#ARGB`, `#RRGGBB` or `#AARRGGBB` (the XAML and ShareX settings formats).
     pub fn parse(text: &str) -> Option<Self> {
         let hex = text.trim().strip_prefix('#')?;
+        // Only ASCII hex digits, so the byte slices below stay on character boundaries.
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
         let digit = |i: usize| u8::from_str_radix(&hex[i..i + 1], 16).ok().map(|d| d * 17);
         let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
         Some(match hex.len() {

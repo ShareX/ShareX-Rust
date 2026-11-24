@@ -85,6 +85,9 @@ mod tests {
         // Translucent accents keep their alpha here; the palette makes them opaque.
         assert_eq!(accent_color("#800078D4"), Rgba8::argb(0x800078D4));
         assert_eq!(accent_color("#000078D4"), DEFAULT_ACCENT);
+        // Not hex, and not ASCII: no panic on a character boundary.
+        assert_eq!(accent_color("#é12"), DEFAULT_ACCENT);
+        assert_eq!(accent_color("#+12"), DEFAULT_ACCENT);
         assert_eq!(accent_color("nonsense"), DEFAULT_ACCENT);
         assert_eq!(accent_color(""), DEFAULT_ACCENT);
     }

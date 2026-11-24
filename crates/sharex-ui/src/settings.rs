@@ -481,8 +481,13 @@ impl SettingsView {
                     }));
                 let buttons = self.color_buttons.clone();
                 let k = key.clone();
-                let tracker = gpui::canvas(move |bounds, _, _| {
-                    buttons.borrow_mut().insert(k.clone(), bounds);
+                // The popup is placed from the bounds of the last paint, so a button that moved (scrolling,
+                // resizing) with its popup open asks for one more frame to bring the popup along. `refresh` does
+                // nothing while drawing, so the frame is requested for after this one.
+                let tracker = gpui::canvas(move |bounds, window, _| {
+                    if buttons.borrow_mut().insert(k.clone(), bounds) != Some(bounds) && open {
+                        window.request_animation_frame();
+                    }
                 }, |_, _, _, _| {})
                 .absolute()
                 .size_full();
@@ -634,10 +639,15 @@ impl Render for SettingsView {
                     body = body.child(section_title(t.clone(), &p).mt(px(self.section_title_top)));
                 }
                 for (ri, row) in card.rows.iter().enumerate() {
+                    let key = format!("{}-{ci}-{ri}", page.id);
                     if !row.is_visible(cx) {
+                        // A color row hidden while its picker is open (its follow-the-system box was checked)
+                        // closes the picker, so it does not come back with the row.
+                        if self.open_color.as_ref().is_some_and(|(k, _, _)| *k == key) {
+                            self.close_color_picker(cx);
+                        }
                         continue;
                     }
-                    let key = format!("{}-{ci}-{ri}", page.id);
                     body = body.child(self.row(key, row, card.label_width, window, cx));
                 }
                 content = content.child(
