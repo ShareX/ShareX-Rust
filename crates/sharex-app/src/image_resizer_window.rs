@@ -9,8 +9,8 @@ use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     canvas, div, fill, point, prelude::FluentBuilder, px, relative, size, Animation, AnimationExt, App, AppContext,
     Bounds, ClickEvent, Context, Corners, Entity, ExternalPaths, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    IntoElement, KeyDownEvent, Modifiers, ParentElement, Pixels, Render, RenderImage, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use sharex_icons::app as i;
 use sharex_l10n::{tools as s, tr};
@@ -61,6 +61,8 @@ pub struct ImageList {
     pub primary: Option<usize>,
     /// Where a Shift click's range starts.
     anchor: Option<usize>,
+    /// The most recently clicked or moved-to row, used as the keyboard cursor.
+    active: Option<usize>,
 }
 
 impl ImageList {
@@ -79,6 +81,79 @@ impl ImageList {
         self.selected = BTreeSet::from([index]);
         self.primary = Some(index);
         self.anchor = Some(index);
+        self.active = Some(index);
+    }
+
+    /// The active (keyboard cursor) row, when one is selected.
+    pub fn active_row(&self) -> Option<usize> {
+        let len = self.images.len();
+        self.active
+            .filter(|&i| i < len && self.selected.contains(&i))
+            .or_else(|| self.primary.filter(|&i| i < len && self.selected.contains(&i)))
+            .or_else(|| self.selected.last().copied().filter(|&i| i < len))
+    }
+
+    fn select_to(&mut self, target: usize, current: Option<usize>, extend: bool) {
+        if extend && let Some(curr) = current {
+            let anchor = self.anchor.filter(|&a| a < self.images.len() && self.selected.contains(&a)).unwrap_or(curr);
+            let (from, to) = if anchor <= target { (anchor, target) } else { (target, anchor) };
+            self.selected = (from..=to).collect();
+            self.anchor = Some(anchor);
+            self.active = Some(target);
+            self.primary = Some(target);
+        } else {
+            self.select_only(target);
+        }
+    }
+
+    /// Moves the selection by `delta` rows (Up is `-1`, Down is `+1`), clamped to the list ends. With `extend`
+    /// (Shift), selects the range from the anchor to the moved-to row while keeping the anchor; `primary` follows
+    /// the moved-to row.
+    pub fn move_selection(&mut self, delta: i64, extend: bool) {
+        if self.images.is_empty() {
+            return;
+        }
+        let last = self.images.len() - 1;
+        let current = self.active_row();
+        let target = match current {
+            Some(curr) => (curr as i64).saturating_add(delta).clamp(0, last as i64) as usize,
+            None => if delta < 0 { last } else { 0 },
+        };
+        self.select_to(target, current, extend);
+    }
+
+    /// Moves the selection to the first (`last == false`, Home) or last (`last == true`, End) row. With `extend`
+    /// (Shift), selects the range from the anchor to that edge while keeping the anchor; `primary` follows it.
+    pub fn select_to_edge(&mut self, last: bool, extend: bool) {
+        if self.images.is_empty() {
+            return;
+        }
+        let target = if last { self.images.len() - 1 } else { 0 };
+        let current = self.active_row();
+        self.select_to(target, current, extend);
+    }
+
+    /// Selects every row. Resolves `active` independently (keeping it if valid, else `primary`, else the last
+    /// selected row, else 0) and keeps `anchor` if it was a valid selected row before the call (else uses `active`);
+    /// `primary` becomes row 0 only when it was `None`.
+    pub fn select_all(&mut self) {
+        if self.images.is_empty() {
+            return;
+        }
+        let len = self.images.len();
+        let active = self
+            .active
+            .filter(|&i| i < len)
+            .or_else(|| self.primary.filter(|&i| i < len))
+            .or_else(|| self.selected.last().copied().filter(|&i| i < len))
+            .unwrap_or(0);
+        let anchor = self.anchor.filter(|&i| i < len && self.selected.contains(&i)).unwrap_or(active);
+        self.active = Some(active);
+        self.anchor = Some(anchor);
+        self.selected = (0..len).collect();
+        if self.primary.is_none() {
+            self.primary = Some(0);
+        }
     }
 
     /// A click on a row: alone it selects only that row, with Ctrl (Cmd on macOS) it toggles the row, with Shift it
@@ -90,12 +165,16 @@ impl ImageList {
         if range && let Some(anchor) = self.anchor {
             let (from, to) = if anchor <= index { (anchor, index) } else { (index, anchor) };
             self.selected = (from..=to).collect();
+            self.active = Some(index);
             if self.primary.is_none_or(|p| !self.selected.contains(&p)) {
                 self.primary = Some(anchor);
             }
         } else if toggle {
             if !self.selected.remove(&index) {
                 self.selected.insert(index);
+                self.active = Some(index);
+            } else if self.active == Some(index) {
+                self.active = self.selected.last().copied();
             }
             self.anchor = Some(index);
             if self.primary.is_none_or(|p| !self.selected.contains(&p)) {
@@ -126,6 +205,7 @@ impl ImageList {
         self.selected.clear();
         self.primary = None;
         self.anchor = None;
+        self.active = None;
         if !self.images.is_empty() {
             self.select_only(0);
         }
@@ -197,6 +277,8 @@ pub struct ImageResizerWindow {
     busy: bool,
     message: String,
     focus: FocusHandle,
+    list_focus: FocusHandle,
+    list_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -237,6 +319,8 @@ impl ImageResizerWindow {
             busy: false,
             message: String::new(),
             focus: cx.focus_handle(),
+            list_focus: cx.focus_handle().tab_stop(true),
+            list_scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -556,9 +640,51 @@ impl ImageResizerWindow {
         el
     }
 
-    fn image_list(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Applies a selection change to the image list, refreshing the preview when its file changed.
+    fn update_selection(&mut self, change: impl FnOnce(&mut ImageList), window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.list.preview_file().map(Path::to_path_buf);
+        change(&mut self.list);
+        if self.list.preview_file().map(Path::to_path_buf) != before {
+            self.refresh_preview(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn on_list_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = e.keystroke.modifiers;
+        let key = e.keystroke.key.as_str();
+        if is_select_all_key(key, m, Modifiers::secondary_key(cx)) {
+            self.update_selection(ImageList::select_all, window, cx);
+        } else if is_nav_modifiers(m) {
+            match key {
+                "up" => self.update_selection(|list| list.move_selection(-1, m.shift), window, cx),
+                "down" => self.update_selection(|list| list.move_selection(1, m.shift), window, cx),
+                "home" => self.update_selection(|list| list.select_to_edge(false, m.shift), window, cx),
+                "end" => self.update_selection(|list| list.select_to_edge(true, m.shift), window, cx),
+                _ => return,
+            }
+            if let Some(row) = self.list.active_row() {
+                self.list_scroll.scroll_to_item(row);
+            }
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+    }
+
+    fn image_list(&self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hover = hsla(p.control_background_hover);
-        let mut rows = div().id("resize-images").size_full().overflow_y_scroll().flex().flex_col();
+        let focused = self.list_focus.is_focused(window) && window.last_input_was_keyboard();
+        let active = self.list.active_row();
+        let mut rows = div()
+            .id("resize-images")
+            .track_focus(&self.list_focus)
+            .track_scroll(&self.list_scroll)
+            .on_key_down(cx.listener(Self::on_list_key_down))
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col();
         for (index, path) in self.list.images.iter().enumerate() {
             let selected = self.list.selected.contains(&index);
             let fg = if selected { p.accent_foreground } else { p.text };
@@ -567,6 +693,7 @@ impl ImageResizerWindow {
                 // `ListBoxItem` (padding 12,9,12,12) with the template's `Margin="4,3"`: the image icon and the path.
                 div()
                     .id(("resize-image", index))
+                    .relative()
                     .flex_none()
                     .pl(px(16.0))
                     .pr(px(16.0))
@@ -581,14 +708,12 @@ impl ImageResizerWindow {
                     .when(!selected, |d| d.hover(move |s| s.bg(hover)))
                     .child(icon(i::IMAGE, 12.0, if selected { p.accent_foreground } else { p.text_secondary }))
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(hsla(fg)).child(name))
+                    .when(focused && active == Some(index), |d| d.child(combo::focus_ring(p)))
                     .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                        window.focus(&this.list_focus, cx);
                         let m = e.modifiers();
-                        let before = this.list.preview_file().map(Path::to_path_buf);
-                        this.list.click(index, m.secondary(cx), m.shift);
-                        if this.list.preview_file().map(Path::to_path_buf) != before {
-                            this.refresh_preview(window, cx);
-                        }
-                        cx.notify();
+                        let (toggle, range) = (m.secondary(cx), m.shift);
+                        this.update_selection(|list| list.click(index, toggle, range), window, cx);
                     })),
             );
         }
@@ -642,7 +767,8 @@ impl ImageResizerWindow {
                                     .child(icon(i::DRAG_DROP_UPLOAD, 42.0, p.text_secondary))
                                     .child(div().text_color(hsla(p.text_secondary)).child(tr(s::ImageThumbnailerWindow_Drop_images_here_or_use_the_Add_button))),
                             )
-                        }),
+                        })
+                        .when(focused && active.is_none(), |d| d.child(combo::focus_ring(p))),
                 ))
     }
 
@@ -808,6 +934,17 @@ impl ImageResizerWindow {
     }
 }
 
+/// Whether a keystroke is Select All (`Ctrl+A` on Windows/Linux, `Cmd+A` on macOS) with no extra modifiers held.
+pub(crate) fn is_select_all_key(key: &str, modifiers: Modifiers, secondary: Modifiers) -> bool {
+    key == "a" && modifiers == secondary
+}
+
+/// Whether modifiers allow list navigation (`Up`, `Down`, `Home`, `End`, optionally with `Shift`). Ignores
+/// `modifiers.function`, which macOS sets on arrow keys and `Fn+Left`/`Fn+Right` (`Home`/`End`).
+pub(crate) fn is_nav_modifiers(modifiers: Modifiers) -> bool {
+    !modifiers.control && !modifiers.alt && !modifiers.platform
+}
+
 /// A `TextBlock` inside a button's `StackPanel`: the TextBlock font in SemiBold, not the Inter of a button's own text.
 pub(crate) fn text_block(text: &'static str, cx: &App) -> gpui::Div {
     let theme = Theme::get(cx);
@@ -886,7 +1023,7 @@ impl Render for ImageResizerWindow {
                     .min_h_0()
                     .flex()
                     .gap(px(12.0))
-                    .child(self.image_list(&p, cx))
+                    .child(self.image_list(&p, window, cx))
                     .child(self.options(&p, window, cx))
                     .child(self.preview_panel(&p)),
             )
@@ -1035,5 +1172,233 @@ mod tests {
         assert_eq!(image_count_text(1), "1 image");
         assert_eq!(image_count_text(3), "3 images");
         assert_eq!(image_count_text(0), "0 images");
+    }
+
+    #[test]
+    fn keyboard_moves_and_clamps_at_both_ends() {
+        let (dir, files) = temp_files(&["k1.png", "k2.png", "k3.png", "k4.png"]);
+        let mut list = ImageList::default();
+        list.add(files.clone());
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([0]), Some(0)));
+        // Up at the top stays clamped at 0.
+        list.move_selection(-1, false);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([0]), Some(0)));
+        // Down steps through rows and clamps at the end.
+        list.move_selection(1, false);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([1]), Some(1)));
+        list.move_selection(1, false);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([2]), Some(2)));
+        list.move_selection(1, false);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([3]), Some(3)));
+        list.move_selection(1, false);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([3]), Some(3)));
+        // Out-of-range deltas clamp without panicking.
+        list.move_selection(i64::MIN, false);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([0]), Some(0)));
+        list.move_selection(i64::MAX, false);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([3]), Some(3)));
+        // With nothing selected, Down selects the first row and Up selects the last row.
+        list.click(3, true, false);
+        assert!(list.selected.is_empty());
+        assert_eq!(list.primary, None);
+        list.move_selection(1, false);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([0]), Some(0)));
+        list.click(0, true, false);
+        assert!(list.selected.is_empty());
+        assert_eq!(list.primary, None);
+        list.move_selection(-1, false);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([3]), Some(3)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn keyboard_shift_extends_and_shrinks_from_anchor() {
+        let (dir, files) = temp_files(&["s1.png", "s2.png", "s3.png", "s4.png", "s5.png"]);
+        let mut list = ImageList::default();
+        list.add(files.clone());
+        list.click(2, false, false);
+        // Shift+Down extends from anchor 2 and moves primary along with it.
+        list.move_selection(1, true);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([2, 3]), Some(3)));
+        list.move_selection(1, true);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([2, 3, 4]), Some(4)));
+        // Clamped at the end.
+        list.move_selection(1, true);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([2, 3, 4]), Some(4)));
+        // Shift+Up shrinks back toward anchor 2, then extends above it.
+        list.move_selection(-1, true);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([2, 3]), Some(3)));
+        list.move_selection(-1, true);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([2]), Some(2)));
+        list.move_selection(-1, true);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([1, 2]), Some(1)));
+        list.move_selection(-1, true);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([0, 1, 2]), Some(0)));
+        list.move_selection(-1, true);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([0, 1, 2]), Some(0)));
+        // Shift+Down shrinks the upward range back toward anchor 2.
+        list.move_selection(1, true);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([1, 2]), Some(1)));
+        // Plain Down collapses selection to the row after primary (1 -> 2) and updates the anchor.
+        list.move_selection(1, false);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([2]), Some(2)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn keyboard_home_end_and_select_all() {
+        let (dir, files) = temp_files(&["e1.png", "e2.png", "e3.png", "e4.png", "e5.png"]);
+        let mut list = ImageList::default();
+        list.add(files.clone());
+        list.click(2, false, false);
+        // Shift+End selects from anchor 2 to the last row and moves primary to 4.
+        list.select_to_edge(true, true);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([2, 3, 4]), Some(4)));
+        // Shift+Home keeps anchor 2 and flips the range to 0..=2 with primary at 0.
+        list.select_to_edge(false, true);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([0, 1, 2]), Some(0)));
+        // Plain End and Home select a single row and move primary and anchor.
+        list.select_to_edge(true, false);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([4]), Some(4)));
+        list.select_to_edge(false, false);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([0]), Some(0)));
+        // Ctrl+A selects every row and keeps primary and anchor where they are.
+        list.click(2, false, false);
+        list.select_all();
+        assert_eq!(list.selected, BTreeSet::from([0, 1, 2, 3, 4]));
+        assert_eq!(list.primary, Some(2));
+        // Anchor stayed at 2: Shift+Down selects 2..=3.
+        list.move_selection(1, true);
+        assert_eq!((list.selected.clone(), list.primary), (BTreeSet::from([2, 3]), Some(3)));
+        // Ctrl+A when primary is None sets primary to 0.
+        list.click(1, false, false);
+        list.click(1, true, false);
+        assert_eq!(list.primary, None);
+        list.select_all();
+        assert_eq!(list.selected, BTreeSet::from([0, 1, 2, 3, 4]));
+        assert_eq!(list.primary, Some(0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn keyboard_navigation_on_empty_list_does_nothing() {
+        let mut list = ImageList::default();
+        list.move_selection(1, false);
+        list.move_selection(-1, false);
+        list.move_selection(1, true);
+        list.move_selection(-1, true);
+        list.select_to_edge(false, false);
+        list.select_to_edge(true, false);
+        list.select_to_edge(false, true);
+        list.select_to_edge(true, true);
+        list.select_all();
+        assert!(list.selected.is_empty());
+        assert_eq!(list.primary, None);
+        assert_eq!(list.anchor, None);
+        assert_eq!(list.active, None);
+    }
+
+    #[test]
+    fn keyboard_cursor_follows_shift_and_ctrl_clicks() {
+        let (dir, files) = temp_files(&["c1.png", "c2.png", "c3.png", "c4.png", "c5.png"]);
+        let mut list = ImageList::default();
+        list.add(files.clone());
+        // Click 1, Shift+click 3 leaves primary at 1, but keyboard cursor moves to 3.
+        list.click(1, false, false);
+        list.click(3, false, true);
+        assert_eq!((list.selected.clone(), list.primary, list.active_row()), (BTreeSet::from([1, 2, 3]), Some(1), Some(3)));
+        list.move_selection(1, true);
+        assert_eq!((list.selected.clone(), list.primary, list.active_row()), (BTreeSet::from([1, 2, 3, 4]), Some(4), Some(4)));
+        // Click 0, Ctrl+click 3 leaves primary at 0, but keyboard cursor moves to 3.
+        list.click(0, false, false);
+        list.click(3, true, false);
+        assert_eq!((list.selected.clone(), list.primary, list.active_row()), (BTreeSet::from([0, 3]), Some(0), Some(3)));
+        list.move_selection(1, true);
+        assert_eq!((list.selected.clone(), list.primary, list.active_row()), (BTreeSet::from([3, 4]), Some(4), Some(4)));
+        // Plain Down after Ctrl+click moves from the last clicked row (3 -> 4), not from primary (0).
+        list.click(0, false, false);
+        list.click(3, true, false);
+        list.move_selection(1, false);
+        assert_eq!((list.selected.clone(), list.primary, list.active_row()), (BTreeSet::from([4]), Some(4), Some(4)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn keyboard_select_all_preserves_valid_cursor_and_resets_stale_anchor() {
+        let (dir, files) = temp_files(&["a1.png", "a2.png", "a3.png", "a4.png", "a5.png"]);
+        let mut list = ImageList::default();
+        list.add(files.clone());
+        // Click 1, Ctrl+click 3, Ctrl+click 3 off -> selected {1}, primary 1, active 1, stale anchor 3.
+        // Ctrl+A must keep active at 1 and reset only the stale anchor to 1 (not move active to 0).
+        list.click(1, false, false);
+        list.click(3, true, false);
+        list.click(3, true, false);
+        assert_eq!((list.selected.clone(), list.primary, list.active_row()), (BTreeSet::from([1]), Some(1), Some(1)));
+        list.select_all();
+        assert_eq!((list.selected.clone(), list.primary, list.active_row()), (BTreeSet::from([0, 1, 2, 3, 4]), Some(1), Some(1)));
+        // Down moves from 1 -> 2.
+        list.move_selection(1, false);
+        assert_eq!((list.selected.clone(), list.primary, list.active_row()), (BTreeSet::from([2]), Some(2), Some(2)));
+        // Repeat the same sequence and test Shift+Down -> {1, 2}.
+        list.click(1, false, false);
+        list.click(3, true, false);
+        list.click(3, true, false);
+        list.select_all();
+        list.move_selection(1, true);
+        assert_eq!((list.selected.clone(), list.primary, list.active_row()), (BTreeSet::from([1, 2]), Some(2), Some(2)));
+        // Ctrl+A when nothing was ever selected sets cursor, anchor and primary to 0.
+        let mut empty_sel = ImageList { images: files.clone(), ..Default::default() };
+        empty_sel.select_all();
+        assert_eq!((empty_sel.selected.clone(), empty_sel.primary, empty_sel.active_row()), (BTreeSet::from([0, 1, 2, 3, 4]), Some(0), Some(0)));
+        empty_sel.move_selection(1, true);
+        assert_eq!((empty_sel.selected.clone(), empty_sel.primary, empty_sel.active_row()), (BTreeSet::from([0, 1]), Some(1), Some(1)));
+        // Click row 3, Ctrl+click row 3 off, Ctrl+A -> cursor, anchor and primary reset to 0.
+        list.click(3, false, false);
+        list.click(3, true, false);
+        assert!(list.selected.is_empty());
+        assert_eq!(list.primary, None);
+        list.select_all();
+        assert_eq!((list.selected.clone(), list.primary, list.active_row()), (BTreeSet::from([0, 1, 2, 3, 4]), Some(0), Some(0)));
+        list.move_selection(1, true);
+        assert_eq!((list.selected.clone(), list.primary, list.active_row()), (BTreeSet::from([0, 1]), Some(1), Some(1)));
+        // Ctrl+A when both anchor and active are valid and non-zero keeps both.
+        list.click(1, false, false);
+        list.click(3, false, true);
+        list.select_all();
+        assert_eq!((list.selected.clone(), list.primary, list.active_row()), (BTreeSet::from([0, 1, 2, 3, 4]), Some(1), Some(3)));
+        list.move_selection(1, true);
+        assert_eq!((list.selected.clone(), list.primary, list.active_row()), (BTreeSet::from([1, 2, 3, 4]), Some(4), Some(4)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn select_all_and_nav_modifier_checks() {
+        let ctrl = Modifiers::control();
+        let cmd = Modifiers::command();
+        // Linux/Windows (secondary = Control).
+        assert!(is_select_all_key("a", ctrl, ctrl));
+        assert!(!is_select_all_key("a", ctrl | Modifiers::super_key(), ctrl));
+        assert!(!is_select_all_key("a", ctrl | Modifiers::shift(), ctrl));
+        assert!(!is_select_all_key("a", ctrl | Modifiers::alt(), ctrl));
+        assert!(!is_select_all_key("a", ctrl | Modifiers::function(), ctrl));
+        assert!(!is_select_all_key("a", Modifiers::super_key(), ctrl));
+        assert!(!is_select_all_key("a", Modifiers::none(), ctrl));
+        assert!(!is_select_all_key("b", ctrl, ctrl));
+        // macOS (secondary = Command/platform).
+        assert!(is_select_all_key("a", cmd, cmd));
+        assert!(!is_select_all_key("a", cmd | ctrl, cmd));
+        assert!(!is_select_all_key("a", cmd | Modifiers::shift(), cmd));
+        assert!(!is_select_all_key("a", cmd | Modifiers::function(), cmd));
+        assert!(!is_select_all_key("a", ctrl, cmd));
+        // Navigation keys allow Shift and macOS's Fn flag, but reject Control, Alt and Cmd/Super.
+        assert!(is_nav_modifiers(Modifiers::none()));
+        assert!(is_nav_modifiers(Modifiers::shift()));
+        assert!(is_nav_modifiers(Modifiers::function()));
+        assert!(is_nav_modifiers(Modifiers::function() | Modifiers::shift()));
+        assert!(!is_nav_modifiers(ctrl));
+        assert!(!is_nav_modifiers(Modifiers::alt()));
+        assert!(!is_nav_modifiers(cmd));
+        assert!(!is_nav_modifiers(cmd | Modifiers::function()));
+        assert!(!is_nav_modifiers(ctrl | Modifiers::shift()));
     }
 }
