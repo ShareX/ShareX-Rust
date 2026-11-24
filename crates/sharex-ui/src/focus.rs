@@ -56,9 +56,18 @@ pub fn tab_navigation<E: InteractiveElement>(element: E) -> E {
 
 /// Moves the focus to the next tab stop, or the previous one when `back`, past the inputs marked with
 /// [`skip_input`]. It wraps around at the ends.
+///
+/// In a window without [`tab_navigation`] (only a combo box's Tab gets here) the focus moves between text inputs
+/// and combo boxes only, as it did before the window-wide order: that window's buttons don't answer the keyboard.
 pub fn advance(back: bool, window: &mut Window, cx: &mut App) {
     let start = window.focused(cx);
-    let skipped = |handle: &FocusHandle, cx: &App| cx.try_global::<Skipped>().is_some_and(|s| s.contains(handle));
+    let takes_part = takes_part(window, cx);
+    let skipped = move |handle: &FocusHandle, window: &Window, cx: &App| {
+        cx.try_global::<Skipped>().is_some_and(|s| s.contains(handle))
+            || (!takes_part
+                && !window.is_action_available_in(&gpui::component::input::MoveLeft, handle)
+                && !window.is_action_available_in(&FocusNextControl, handle))
+    };
     walk(
         start,
         |window: &mut Window, cx: &mut App| {
@@ -69,7 +78,7 @@ pub fn advance(back: bool, window: &mut Window, cx: &mut App) {
             }
             window.focused(cx)
         },
-        |h, cx| skipped(h, cx),
+        skipped,
         window,
         cx,
     );
@@ -77,7 +86,7 @@ pub fn advance(back: bool, window: &mut Window, cx: &mut App) {
 
 /// Steps the focus with `step` until it lands on a control `skip` doesn't reject, or comes back to one it has
 /// already been on (only skipped controls left, or no tab stops at all).
-fn walk<C, W, S>(start: Option<S>, mut step: impl FnMut(&mut W, &mut C) -> Option<S>, skip: impl Fn(&S, &C) -> bool, w: &mut W, cx: &mut C) -> Option<S>
+fn walk<C, W, S>(start: Option<S>, mut step: impl FnMut(&mut W, &mut C) -> Option<S>, skip: impl Fn(&S, &W, &C) -> bool, w: &mut W, cx: &mut C) -> Option<S>
 where
     S: PartialEq + Clone,
 {
@@ -85,7 +94,7 @@ where
     loop {
         let now = step(w, cx);
         match &now {
-            Some(s) if !skip(s, cx) => return now,
+            Some(s) if !skip(s, w, cx) => return now,
             _ if seen.contains(&now) => return now,
             _ => seen.push(now),
         }
@@ -230,7 +239,7 @@ mod tests {
                 at = Some(order[i]);
                 at
             },
-            |s, _| skip.contains(s),
+            |s, _, _| skip.contains(s),
             &mut (),
             &mut (),
         )
