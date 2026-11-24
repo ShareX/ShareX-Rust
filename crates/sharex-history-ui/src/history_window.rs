@@ -303,10 +303,10 @@ impl HistoryView {
                 }
                 this.search_term = state.read(cx).value().to_string();
                 this.search_selected = None;
-                this.popup = (!this.search_suggestions().is_empty()).then_some(Popup::Search);
-                if this.popup.is_none() {
-                    // The list opens again at its top.
-                    this.search_scroll = ScrollHandle::new();
+                if this.search_suggestions().is_empty() {
+                    this.popup = None;
+                } else {
+                    this.open_search();
                 }
                 this.schedule_filter(cx);
             }
@@ -722,7 +722,7 @@ impl HistoryView {
                 self.search_term = self.search.read(cx).value().to_string();
                 self.search_selected = None;
                 if !self.search_suggestions().is_empty() {
-                    self.popup = Some(Popup::Search);
+                    self.open_search();
                 }
             }
             auto_complete::SuggestKey::Select(selected) => {
@@ -750,9 +750,15 @@ impl HistoryView {
             self.popup = None;
         }
         self.search_selected = None;
-        // The list opens again at its top.
-        self.search_scroll = ScrollHandle::new();
         cx.notify();
+    }
+
+    /// Shows the suggestions, at the top of the list when they were closed.
+    fn open_search(&mut self) {
+        if self.popup != Some(Popup::Search) {
+            self.search_scroll = ScrollHandle::new();
+        }
+        self.popup = Some(Popup::Search);
     }
 
     /// Enter or Esc: the list closes with the caret after the text (`OnAdapterSelectionComplete` clears the
@@ -1592,7 +1598,6 @@ impl Render for HistoryView {
         if self.popup == Some(Popup::Search) && !self.search.read(cx).focus_handle(cx).is_focused(window) {
             self.popup = None;
             self.search_selected = None;
-            self.search_scroll = ScrollHandle::new();
         }
         let title = self.window_title();
         if title != self.title {
