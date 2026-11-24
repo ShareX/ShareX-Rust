@@ -1,4 +1,5 @@
-//! Generates string tables from the RESX catalogs of the ShareX projects (`<Project>/Localization/Strings[.<lang>].resx`).
+//! Generates string tables from the RESX catalogs of the ShareX projects (`<Project>/Localization/Strings[.<lang>].resx`),
+//! plus the English keys that exist only in the Rust app (`resx/<catalog>/Strings.resx` in this crate).
 //!
 //! Each catalog becomes a module of `Key` constants named exactly like the RESX entries, so code can be
 //! cross-referenced with the original ShareX sources. Every language gets a table with one slot per key, and
@@ -60,6 +61,38 @@ fn main() {
                     english.insert(catalog.to_string(), map);
                 }
                 None => {}
+            }
+        }
+    }
+
+    // Keys that exist only in the Rust app, on top of the legacy catalogs: this crate's
+    // `resx/<catalog>/Strings.resx`, in the same RESX format. English only: every other language gets no entry
+    // for them and falls back to the English slot in `tr`.
+    let extra = Path::new(env!("CARGO_MANIFEST_DIR")).join("resx");
+    println!("cargo:rerun-if-changed={}", extra.display());
+    // Fail on anything in `resx/` that would otherwise be ignored without a word: a folder that is not a catalog name
+    // (a typo) or a file that is not `Strings.resx` (a translation, which this source does not read).
+    if let Ok(folders) = std::fs::read_dir(&extra) {
+        for folder in folders.flatten() {
+            let name = folder.file_name().to_string_lossy().into_owned();
+            if !CATALOGS.iter().any(|(catalog, _)| *catalog == name) {
+                panic!("{}: not a catalog name (expected one of the catalogs in CATALOGS)", folder.path().display());
+            }
+            for file in std::fs::read_dir(folder.path()).into_iter().flatten().flatten() {
+                if file.file_name() != "Strings.resx" {
+                    panic!("{}: only Strings.resx (English) is read from resx/<catalog>/", file.path().display());
+                }
+            }
+        }
+    }
+    for (catalog, _) in CATALOGS {
+        let path = extra.join(catalog).join("Strings.resx");
+        if !path.exists() {
+            continue;
+        }
+        for (name, value) in parse(&path) {
+            if english.entry((*catalog).to_string()).or_default().insert(name.clone(), value).is_some() {
+                panic!("{}: key {name:?} already exists in the legacy {catalog} catalog", path.display());
             }
         }
     }

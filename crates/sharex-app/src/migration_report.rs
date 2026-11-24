@@ -4,15 +4,16 @@
 //! There is no selection, no preselected row, no Confirm and no default action: the only things that close the
 //! window are the Close button and Escape.
 //!
-//! First slice: every label is a plain English string literal, because the `sharex_l10n` catalog belongs to
-//! another area and adding keys there is out of scope here. The header, card, button and close helpers mirror the
-//! private ones in `upload_dialogs.rs` so this window matches the other dialogs' layout.
+//! Every label is a `sharex_l10n` string (`MigrationReportWindow_*` in the `main` catalog; a section title's
+//! count fills its `{0}` placeholder in code). The header, card, button and close helpers mirror the private
+//! ones in `upload_dialogs.rs` so this window matches the other dialogs' layout.
 
 use gpui::{
     div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use sharex_icons::app as i;
+use sharex_l10n::{helpers as h, main as m, tr, Key};
 use sharex_theme::Palette;
 use sharex_ui::controls::{button_frame, disabled_foreground};
 use sharex_ui::{content_text, hsla, icon, Theme};
@@ -28,7 +29,7 @@ pub struct MigrationReportSection {
 }
 
 /// The plain data the Migration report window renders, built only from a [`MigrationReport`]: every string it
-/// shows is a literal or one of the report's own strings.
+/// shows is a `sharex_l10n` string or one of the report's own strings.
 ///
 /// Empty state: when all four report lists are empty the view holds no sections and `empty_message` is set to
 /// "Nothing was migrated." instead, so the window shows one line rather than four empty headings. Otherwise the
@@ -50,8 +51,8 @@ impl MigrationReportView {
     /// non-empty, with `attention` set). Each title carries its row count. No data is invented: the rows are the
     /// report's own strings.
     pub fn from_report(report: &MigrationReport) -> Self {
-        let section = |title: &str, rows: &[String], attention: bool| MigrationReportSection {
-            title: format!("{title} ({})", rows.len()),
+        let section = |title: Key, rows: &[String], attention: bool| MigrationReportSection {
+            title: tr(title).replace("{0}", &rows.len().to_string()),
             rows: rows.to_vec(),
             attention,
         };
@@ -63,21 +64,21 @@ impl MigrationReportView {
             Vec::new()
         } else {
             let mut sections = vec![
-                section("Instances created", &report.created_instances, false),
-                section("Routes created", &report.created_routes, false),
+                section(m::MigrationReportWindow_InstancesCreated, &report.created_instances, false),
+                section(m::MigrationReportWindow_RoutesCreated, &report.created_routes, false),
             ];
             if !report.hotkey_overrides.is_empty() {
-                sections.push(section("Hotkey route overrides", &report.hotkey_overrides, false));
+                sections.push(section(m::MigrationReportWindow_HotkeyRouteOverrides, &report.hotkey_overrides, false));
             }
             if !report.unmapped.is_empty() {
-                sections.push(section("Needs attention", &report.unmapped, true));
+                sections.push(section(m::MigrationReportWindow_NeedsAttention, &report.unmapped, true));
             }
             sections
         };
         Self {
-            title: "Migration report".to_string(),
+            title: tr(m::MigrationReportWindow_Title).to_string(),
             sections,
-            empty_message: is_empty.then(|| "Nothing was migrated.".to_string()),
+            empty_message: is_empty.then(|| tr(m::MigrationReportWindow_Empty).to_string()),
         }
     }
 }
@@ -199,7 +200,7 @@ impl MigrationReportWindow {
             .items_center()
             .gap(px(7.0))
             .child(div().flex_1())
-            .child(content_text(dialog_button("close", "Close", 96.0, true, true, p)).on_click(cx.listener(|_, _, window, cx| close(window, cx))))
+            .child(content_text(dialog_button("close", tr(h::OutputBoxWindow_Close), 96.0, true, true, p)).on_click(cx.listener(|_, _, window, cx| close(window, cx))))
     }
 }
 
