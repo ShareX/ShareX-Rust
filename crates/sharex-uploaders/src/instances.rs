@@ -13,7 +13,7 @@ use crate::config::{
 use crate::crypto;
 use crate::custom::{CustomUploaderDestinationType, CustomUploaderItem};
 use crate::oauth::secrets::{SecretError, SecretStore};
-use crate::routes::{FileTypeRouteTable, TEXT_FILE_EXTENSIONS, normalize_extension};
+use crate::routes::{FileTypeRouteTable, is_override_image_ext, is_override_text_ext, normalize_extension};
 pub use crate::instance_secrets::{
     apply_instance_to_config_with_secrets, extract_instance_secrets, instance_secret_key, load_instance_secrets,
     oauth_keys_for, save_instance_secrets, snapshot_with_secrets_from_config, store_settings_secrets,
@@ -38,9 +38,10 @@ pub enum PremadeFileType {
     OtherFiles,
 }
 
-pub const PREMADE_IMAGE_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "png", "gif", "bmp", "ico", "webp", "avif", "heic", "heif", "jxl", "svg", "tif", "tiff",
-];
+/// ShareX 18's image list (`FileHelpers.ImageFileExtensions`), so migrated routes pick the same uploader (R008 §7.7).
+pub const PREMADE_IMAGE_EXTENSIONS: &[&str] = sharex_core::files::IMAGE_EXTENSIONS;
+/// ShareX 18's text list (`FileHelpers.TextFileExtensions`).
+pub const PREMADE_TEXT_EXTENSIONS: &[&str] = sharex_core::files::TEXT_EXTENSIONS;
 
 /// Video extensions (note R008 §8 Q2: `ogv` is here, `ogg` is in Audio so premade types never overlap).
 pub const PREMADE_VIDEO_EXTENSIONS: &[&str] = &[
@@ -114,7 +115,7 @@ impl PremadeFileType {
             Self::Images => PREMADE_IMAGE_EXTENSIONS,
             Self::Videos => PREMADE_VIDEO_EXTENSIONS,
             Self::Audio => PREMADE_AUDIO_EXTENSIONS,
-            Self::Text => TEXT_FILE_EXTENSIONS,
+            Self::Text => PREMADE_TEXT_EXTENSIONS,
             Self::Documents => PREMADE_DOCUMENT_EXTENSIONS,
             Self::Archives => PREMADE_ARCHIVE_EXTENSIONS,
             Self::OtherFiles => &[],
@@ -132,7 +133,10 @@ impl PremadeFileType {
             }
         }
         // Check last segment for multi-part extensions like `notes.bak.txt` -> `txt`.
-        if let Some((_, last)) = norm.rsplit_once('.') {
+        // ShareX 18 keeps `tar.<ext>` whole (`FileHelpers.GetFileNameExtension`), so `archive.tar.txt` is not text.
+        if let Some((head, last)) = norm.rsplit_once('.')
+            && !head.eq_ignore_ascii_case("tar")
+        {
             for kind in [Self::Images, Self::Videos, Self::Audio, Self::Text, Self::Documents, Self::Archives] {
                 if kind.extensions().iter().any(|e| e.eq_ignore_ascii_case(last)) {
                     return kind;
@@ -140,6 +144,28 @@ impl PremadeFileType {
             }
         }
         Self::OtherFiles
+    }
+}
+
+/// The premade type an extension's *uploader compatibility* follows: ShareX 18's lists first, then the extra image
+/// and text formats an Image or Text uploader can take (`svg`, `md`, ...), so a custom type such as
+/// `"Markdown" = md` can still be routed to a Text uploader although `md` is not in a premade list.
+pub fn extension_compatibility_kind(ext: &str) -> PremadeFileType {
+    let kind = PremadeFileType::from_extension(ext);
+    if kind != PremadeFileType::OtherFiles {
+        return kind;
+    }
+    let Some(norm) = normalize_extension(ext) else { return kind };
+    let last = norm.rsplit('.').next().unwrap_or(&norm);
+    // `tar.<ext>` stays whole, as in `from_extension`.
+    if norm.split_once('.').is_some_and(|(head, _)| head == "tar") {
+        kind
+    } else if is_override_image_ext(last) {
+        PremadeFileType::Images
+    } else if is_override_text_ext(last) {
+        PremadeFileType::Text
+    } else {
+        kind
     }
 }
 
@@ -184,7 +210,7 @@ impl CustomFileType {
     pub fn kind(&self) -> Vec<PremadeFileType> {
         let mut set = BTreeSet::new();
         for ext in &self.extensions {
-            set.insert(PremadeFileType::from_extension(ext));
+            set.insert(extension_compatibility_kind(ext));
         }
         if set.is_empty() {
             set.insert(PremadeFileType::OtherFiles);
