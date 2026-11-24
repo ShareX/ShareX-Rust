@@ -364,7 +364,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 t!(MainMenuBuilder_BorderlessWindow, i::BORDERLESS_WINDOW),
                 t!(MainMenuBuilder_ClipboardViewer, i::CLIPBOARD_VIEWER),
                 inspect_window,
-                t!(MainMenuBuilder_MonitorTest, i::MONITOR_TEST),
+                { let mut monitor_test = t!(MainMenuBuilder_MonitorTest, i::MONITOR_TEST); monitor_test.action = Rc::new(job(HotkeyType::MonitorTest)); monitor_test },
                 network_monitor,
             ],
         ),
