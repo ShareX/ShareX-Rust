@@ -349,6 +349,23 @@ fn webp_exif_is_read_and_stripped_in_place() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The in-place strippers open the file as `FileShare.None` does: while another handle holds it locked, the strip
+/// fails and the file is left as it was; once it is let go, the strip works.
+#[test]
+fn a_file_held_elsewhere_is_not_stripped_in_place() {
+    let dir = temp_dir("held");
+    let path = write(&dir, "a.webp", &webp_with_exif());
+    let before = std::fs::read(&path).unwrap();
+    let held = std::fs::File::options().read(true).write(true).open(&path).unwrap();
+    held.lock().unwrap();
+    assert!(matches!(metadata::strip(&path), Err(MetadataError::Other(_))));
+    drop(held);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    metadata::strip(&path).unwrap();
+    assert_eq!(value(&read(&path), "EXIF", "Make"), None);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn avi_info_is_read_and_stripped_in_place() {
     let dir = temp_dir("avi");

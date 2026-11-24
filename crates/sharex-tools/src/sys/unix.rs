@@ -109,8 +109,15 @@ pub fn replace_file(replacement: &std::path::Path, replaced: &std::path::Path) -
     std::fs::rename(replacement, replaced)
 }
 
-/// The in-place metadata strippers' `FileShare.None` open. .NET takes only an advisory lock outside Windows, so this
-/// is a plain read-write open.
+/// The in-place metadata strippers' `FileShare.None` open. Outside Windows .NET takes a non-blocking advisory lock
+/// (`flock(LOCK_EX | LOCK_NB)`): a file another process holds locked fails to open, and where the file system has no
+/// locks the open goes ahead. The lock lasts as long as the returned file.
 pub fn open_exclusive(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    std::fs::File::options().read(true).write(true).open(path)
+    let file = std::fs::File::options().read(true).write(true).open(path)?;
+    match file.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) => {
+            Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "The file is being used by another process."))
+        }
+        Ok(()) | Err(std::fs::TryLockError::Error(_)) => Ok(file),
+    }
 }
