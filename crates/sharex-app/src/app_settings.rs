@@ -79,7 +79,7 @@ const LANGUAGE_NAMES: [&str; 30] = [
     "Tiếng Việt (Vietnamese)",
 ];
 
-fn language_names() -> Vec<SharedString> {
+pub(crate) fn language_names() -> Vec<SharedString> {
     LANGUAGE_NAMES
         .iter()
         .enumerate()

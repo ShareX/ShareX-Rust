@@ -9,6 +9,8 @@
 //!
 //! An icon key is a path such as `app/camera`; its file is `app.camera.svg` in each pack folder.
 //! [`rasterize`] renders an icon at an exact pixel size with resvg, so the UI can draw it pixel-aligned.
+//!
+//! The 4:3 language flags of `ShareX/Resources/Flags` are embedded too ([`flag`]), with [`rasterize_svg`] to draw them.
 
 mod keys;
 
@@ -110,9 +112,49 @@ pub fn rasterize_at(key: &str, pack: IconPack, dark_background: bool, color: [u8
     Some(IconBitmap { width: canvas_w, height: canvas_h, rgba })
 }
 
+/// The 4:3 flag of a country (`LanguageFlags.Get`: `Resources/Flags/<country>.svg`, the lower-case country code).
+pub fn flag(country: &str) -> Option<&'static [u8]> {
+    file("flags", &country.to_ascii_lowercase())
+}
+
+/// Renders an SVG stretched to exactly `width` x `height` pixels (`Stretch="Fill"`), in straight RGBA.
+pub fn rasterize_svg(svg: &[u8], width: u32, height: u32) -> Option<IconBitmap> {
+    let tree = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default()).ok()?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width.max(1), height.max(1))?;
+    let view = tree.size();
+    let transform = resvg::tiny_skia::Transform::from_scale(width as f32 / view.width(), height as f32 / view.height());
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    let (width, height) = (pixmap.width(), pixmap.height());
+    let mut rgba = pixmap.take();
+    for px in rgba.chunks_exact_mut(4) {
+        let a = px[3] as u32;
+        if a > 0 && a < 255 {
+            for c in &mut px[..3] {
+                *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    Some(IconBitmap { width, height, rgba })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flags_are_embedded_and_drawn() {
+        for country in ["us", "ye", "cz", "dk", "br", "tw"] {
+            let svg = flag(country).unwrap_or_else(|| panic!("missing flag {country}"));
+            let bmp = rasterize_svg(svg, 32, 24).unwrap();
+            assert_eq!((bmp.width, bmp.height), (32, 24));
+            // A flag covers its whole rectangle.
+            assert!(bmp.rgba.chunks_exact(4).all(|p| p[3] == 255), "{country} has holes");
+        }
+        assert!(flag("US").is_some());
+        assert!(flag("xx").is_none());
+        // A flag is not an icon key.
+        assert!(!exists("flags/us"));
+    }
 
     #[test]
     fn every_editor_key_exists() {

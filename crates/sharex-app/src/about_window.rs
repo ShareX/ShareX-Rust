@@ -116,7 +116,7 @@ pub fn show(cx: &mut App) {
 const LOGO_SIZE: u32 = 160;
 
 /// `ShareXResources.Logo` (`ShareX.HelpersLib/Resources/ShareX_Logo.png`, 256x256) scaled to `size` device pixels.
-fn logo(size: u32) -> Option<Arc<RenderImage>> {
+pub(crate) fn logo(size: u32) -> Option<Arc<RenderImage>> {
     static PNG: &[u8] = include_bytes!("../../../legacy/ShareX.HelpersLib/Resources/ShareX_Logo.png");
     let image = image::load_from_memory_with_format(PNG, image::ImageFormat::Png).ok()?.into_rgba8();
     let resized = if image.dimensions() == (size, size) {

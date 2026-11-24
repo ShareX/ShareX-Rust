@@ -41,10 +41,11 @@ pub struct Icon {
     size: f32,
     color: Rgba8,
     opacity: f32,
+    pack: Option<IconPack>,
 }
 
 pub fn icon(key: &'static str, size: f32, color: Rgba8) -> Icon {
-    Icon { key, size, color, opacity: 1.0 }
+    Icon { key, size, color, opacity: 1.0, pack: None }
 }
 
 impl Icon {
@@ -52,14 +53,20 @@ impl Icon {
         self.opacity = opacity;
         self
     }
+
+    /// Draws the icon from `pack` instead of the theme's pack (`IconPackScope.Pack`), for previews of a pack.
+    pub fn pack(mut self, pack: IconPack) -> Self {
+        self.pack = Some(pack);
+        self
+    }
 }
 
 impl RenderOnce for Icon {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = Theme::get(cx);
-        let pack = theme.icon_pack;
         let dark = theme.palette.is_dark();
-        let Icon { key, size, color, opacity } = self;
+        let Icon { key, size, color, opacity, pack } = self;
+        let pack = pack.unwrap_or(theme.icon_pack);
         let color = color.with_alpha((color.a as f32 * opacity).round() as u8);
         div().size(px(size)).flex_none().child(
             canvas(

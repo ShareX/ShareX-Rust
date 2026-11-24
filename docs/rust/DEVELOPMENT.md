@@ -14,6 +14,8 @@ cargo test --workspace
 
 Without `-portable` (or `-sandbox`, which saves nothing) ShareX uses the real personal folder (`Documents/ShareX` or the
 path in `PersonalPath.cfg`) and writes its settings there on exit, like the C# ShareX: use `-portable` while developing.
+A new settings folder opens the start screen first, as the C# app does on its first run; it saves its choices when
+closed and does not come back. `-sandbox` never shows it.
 
 Dependencies are optimized in debug builds (`[profile.dev.package."*"]`) because GPUI is slow unoptimized; the
 workspace crates stay fast to compile.
