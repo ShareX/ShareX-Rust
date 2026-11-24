@@ -3,15 +3,17 @@
 //! of rows. Pages are described as data and rebuilt on every render from the live settings, like ShareX's
 //! `TaskSettingsPageBuilder`.
 
+use crate::color_picker::{ColorPicker, ColorPickerEvent};
 use crate::combo::{self, ComboKeys};
 use crate::form::{check_box, combo_box, combo_list, compact_button, hint, section_title, text_box_frame};
-use crate::{accent_gradient, hsla, icon, Theme};
+use crate::{hsla, icon, Theme};
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
     Window,
 };
+use sharex_theme::Rgba8;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -32,6 +34,11 @@ pub enum Row {
     Hint(SharedString),
     /// A button showing the current value that opens a menu (`TaskMenu`, `TaskFlagsMenu`, `DestinationMenu`).
     Menu { label: Option<SharedString>, icon: Get<&'static str>, text: Get<SharedString>, menu: Rc<dyn Fn(&App) -> Vec<crate::flyout::FlyoutEntry>>, min_width: f32, enabled: Option<Get<bool>> },
+    /// A color (`ColorPickerDropdown`): a button with a swatch that opens the color picker under it. Changes apply
+    /// live.
+    Color { label: Option<SharedString>, get: Get<Rgba8>, set: Set<Rgba8> },
+    /// A row shown only while `visible` is true (`IsVisible` bindings).
+    Visible { visible: Get<bool>, row: Box<Row> },
     /// Anything else, built on render.
     Custom(Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>),
 }
@@ -75,6 +82,22 @@ impl Row {
         Row::Menu { label, icon: Rc::new(icon), text: Rc::new(text), menu: Rc::new(menu), min_width, enabled: None }
     }
 
+    pub fn color(label: impl Into<SharedString>, get: impl Fn(&App) -> Rgba8 + 'static, set: impl Fn(Rgba8, &mut App) + 'static) -> Self {
+        Row::Color { label: Some(label.into()), get: Rc::new(get), set: Rc::new(set) }
+    }
+
+    /// Shows the row only while `visible` is true (`IsVisible` bindings).
+    pub fn visible_when(self, visible: impl Fn(&App) -> bool + 'static) -> Self {
+        Row::Visible { visible: Rc::new(visible), row: Box::new(self) }
+    }
+
+    fn is_visible(&self, cx: &App) -> bool {
+        match self {
+            Row::Visible { visible, row } => visible(cx) && row.is_visible(cx),
+            _ => true,
+        }
+    }
+
     /// Enables the row only while `enabled` is true (`IsEnabled` bindings).
     pub fn enabled_when(self, enabled: impl Fn(&App) -> bool + 'static) -> Self {
         match self {
@@ -95,8 +118,9 @@ impl Row {
     fn label(&self) -> Option<&str> {
         match self {
             Row::Check { label, .. } | Row::Number { label, .. } => Some(label),
-            Row::Combo { label, .. } | Row::Text { label, .. } | Row::Menu { label, .. } => label.as_deref(),
+            Row::Combo { label, .. } | Row::Text { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.as_deref(),
             Row::Hint(t) => Some(t),
+            Row::Visible { row, .. } => row.label(),
             _ => None,
         }
     }
@@ -152,6 +176,11 @@ pub struct SettingsView {
     open_combo: Option<String>,
     /// The menu open from a `Row::Menu`, by row key.
     open_menu: Option<(String, Entity<crate::flyout::FlyoutMenu>)>,
+    /// The color picker open from a `Row::Color`, by row key.
+    open_color: Option<(String, Entity<ColorPicker>, Subscription)>,
+    /// Where each `Row::Color` button was last painted, in window coordinates, so its popup can open below it or,
+    /// without room there, above it (Avalonia's `Popup` placement).
+    color_buttons: Rc<std::cell::RefCell<HashMap<String, gpui::Bounds<gpui::Pixels>>>>,
     inputs: HashMap<String, (Entity<InputState>, Subscription)>,
     /// The stored value each `Row::TextButtons` box last showed, by row key.
     synced: HashMap<String, String>,
@@ -181,6 +210,8 @@ impl SettingsView {
             search,
             open_combo: None,
             open_menu: None,
+            open_color: None,
+            color_buttons: Rc::default(),
             inputs: HashMap::new(),
             synced: HashMap::new(),
             focus: crate::focus::initial_focus(window, cx),
@@ -193,7 +224,48 @@ impl SettingsView {
     pub fn select(&mut self, id: &'static str, cx: &mut Context<Self>) {
         self.selected = id;
         self.open_combo = None;
+        self.close_color_picker(cx);
         cx.notify();
+    }
+
+    /// Closes the color picker; the color it closes with becomes a recent color (`ColorPickerPanel.OnHostPopupClosed`).
+    fn close_color_picker(&mut self, cx: &mut App) {
+        if let Some((_, picker, _)) = self.open_color.take() {
+            let (color, original) = {
+                let p = picker.read(cx);
+                (p.color(), p.original())
+            };
+            if color != original {
+                crate::color_picker::add_recent_color(color, cx);
+            }
+        }
+    }
+
+    fn open_color_picker(&mut self, key: String, color: Rgba8, set: Set<Rgba8>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_color_picker(cx);
+        let picker = cx.new(|cx| ColorPicker::new(color, window, cx));
+        let on_change = self.on_change.clone();
+        let sub = cx.subscribe_in(&picker, window, move |v: &mut Self, _, e: &ColorPickerEvent, _, cx| match *e {
+            ColorPickerEvent::Changed(c) => {
+                set(c, cx);
+                on_change(cx);
+                cx.notify();
+            }
+            ColorPickerEvent::PickFromScreen => {
+                v.close_color_picker(cx);
+                cx.notify();
+                let (set, on_change) = (set.clone(), on_change.clone());
+                crate::color_picker::pick_screen_color(cx, move |picked, cx| {
+                    if let Some(c) = picked {
+                        set(c, cx);
+                        on_change(cx);
+                        crate::color_picker::add_recent_color(c, cx);
+                        cx.refresh_windows();
+                    }
+                });
+            }
+        });
+        self.open_color = Some((key, picker, sub));
     }
 
     /// A text input bound to a row, created once and kept while the page shows.
@@ -419,6 +491,80 @@ impl SettingsView {
                 }
                 labeled(label, wrapper.into_any_element())
             }
+            Row::Color { label, get, set } => {
+                let color = get(cx);
+                let open = self.open_color.as_ref().is_some_and(|(k, _, _)| *k == key);
+                let k = key.clone();
+                let (get, set) = (get.clone(), set.clone());
+                // `ColorPickerDropdown`: a 24px swatch (radius 4, 6px gap) and a 10px chevron, 62 x 40 as the C# app
+                // draws it (its `MinWidth="130"` does not reach the button).
+                let button = crate::controls::DropdownButton::new(SharedString::from(format!("{key}-color")), div().mr(px(6.0)).child(crate::controls::color_swatch(color, 24.0, 4.0, false, &p)))
+                    .open(open)
+                    .on_click(cx.listener(move |v, e: &gpui::ClickEvent, window, cx| {
+                        if crate::dismiss::just_closed(&k, e) {
+                            return;
+                        }
+                        if v.open_color.as_ref().is_some_and(|(open, _, _)| *open == k) {
+                            v.close_color_picker(cx);
+                        } else {
+                            v.open_color_picker(k.clone(), get(cx), set.clone(), window, cx);
+                        }
+                        cx.notify();
+                    }));
+                let buttons = self.color_buttons.clone();
+                let k = key.clone();
+                // The popup is placed from the bounds of the last paint, so a button that moved (scrolling,
+                // resizing) with its popup open asks for one more frame to bring the popup along. `refresh` does
+                // nothing while drawing, so the frame is requested for after this one.
+                let tracker = gpui::canvas(move |bounds, window, _| {
+                    if buttons.borrow_mut().insert(k.clone(), bounds) != Some(bounds) && open {
+                        window.request_animation_frame();
+                    }
+                }, |_, _, _, _| {})
+                .absolute()
+                .size_full();
+                let mut wrapper = div().relative().flex().child(button).child(tracker);
+                let anchor = self.color_buttons.borrow().get(&key).copied();
+                if let (Some((open_key, picker, _)), Some(anchor)) = (&self.open_color, anchor)
+                    && *open_key == key
+                {
+                    let entity = cx.entity();
+                    let k = key.clone();
+                    // The `Popup` below the button, or above it without room (`Placement="Bottom"`,
+                    // `VerticalOffset` 4): `Background.Panel`, radius 8, padding 4.
+                    wrapper = wrapper.child(
+                        div().absolute().top_0().left_0().child(
+                            gpui::deferred(
+                                gpui::anchored()
+                                    .attach(anchor, gpui::Anchor::BottomLeft)
+                                    .offset(gpui::point(px(0.0), px(4.0)))
+                                    .snap_to_window_with_margin(px(4.0))
+                                    .child(
+                                    div()
+                                        .id(SharedString::from(format!("{key}-color-popup")))
+                                        .occlude()
+                                        .bg(hsla(p.background_panel))
+                                        .border_1()
+                                        .border_color(hsla(p.border))
+                                        .rounded(px(8.0))
+                                        .p(px(4.0))
+                                        .on_mouse_down_out(move |e, _, cx| {
+                                            crate::dismiss::closed_by_press(k.clone(), e.position);
+                                            entity.update(cx, |v, cx| {
+                                                v.close_color_picker(cx);
+                                                cx.notify();
+                                            });
+                                        })
+                                        .child(picker.clone()),
+                                ),
+                            )
+                            .with_priority(3),
+                        ),
+                    );
+                }
+                labeled(label, wrapper.into_any_element())
+            }
+            Row::Visible { row, .. } => self.row(key, row, label_width, window, cx),
             Row::Hint(text) => hint(text.clone(), &p).into_any_element(),
             Row::Custom(build) => build(window, cx),
         }
@@ -463,15 +609,15 @@ impl Render for SettingsView {
                     .id(SharedString::from(format!("nav-{id}")))
                     .min_h(px(32.0))
                     .my(px(1.0))
-                    .px(px(2.0))
-                    .py(px(3.0))
                     .rounded(px(4.0))
                     .flex()
                     .items_center()
                     .relative()
-                    .when(selected, |d| d.bg(accent_gradient(&p)))
-                    .when(!selected, |d| d.hover(move |s| s.bg(hover)))
-                    .when(is_parent, |d| d.child(div().absolute().left(px(10.0)).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::CHEVRON_DOWN, 16.0, fg))))
+                    // `TreeViewItemBackgroundSelected`: the solid accent fill, not the gradient, outlined inside in
+                    // `Accent.Border` (`ShareX.BoxShadow.Accent.Outline`, which shows when the fill is close to the
+                    // background). The 1px border replaces 1px of padding, so nothing moves.
+                    .map(|d| if selected { d.px(px(1.0)).py(px(2.0)).border_1().border_color(hsla(p.accent_border)).bg(hsla(p.accent_start)) } else { d.px(px(2.0)).py(px(3.0)).hover(move |s| s.bg(hover)) })
+                    .when(is_parent, |d| d.child(div().absolute().left(px(if selected { 9.0 } else { 10.0 })).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::CHEVRON_DOWN, 16.0, fg))))
                     .child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
                     .on_click(cx.listener(move |v, _, _, cx| v.select(id, cx))),
@@ -526,6 +672,14 @@ impl Render for SettingsView {
                 }
                 for (ri, row) in card.rows.iter().enumerate() {
                     let key = format!("{}-{ci}-{ri}", page.id);
+                    if !row.is_visible(cx) {
+                        // A color row hidden while its picker is open (its follow-the-system box was checked)
+                        // closes the picker, so it does not come back with the row.
+                        if self.open_color.as_ref().is_some_and(|(k, _, _)| *k == key) {
+                            self.close_color_picker(cx);
+                        }
+                        continue;
+                    }
                     body = body.child(self.row(key, row, card.label_width, window, cx));
                 }
                 content = content.child(
