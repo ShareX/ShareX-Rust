@@ -504,6 +504,7 @@ fn radio_button(
         .child(ring)
         .child(label)
         .on_click(move |_, window, cx| on_select(window, cx))
+        .map(|d| sharex_ui::focus::tab_stop(d, true, p))
 }
 
 impl Render for IconConverterWindow {
@@ -518,6 +519,7 @@ impl Render for IconConverterWindow {
         div()
             .id("icon-converter")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .font_family(theme.font_family)
             .text_size(px(13.0))

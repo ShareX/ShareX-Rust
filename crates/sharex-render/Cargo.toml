@@ -11,3 +11,8 @@ image.workspace = true
 tiny-skia.workspace = true
 uuid.workspace = true
 cosmic-text = "0.14"
+
+[target.'cfg(windows)'.dependencies]
+# Direct2D and DirectWrite draw Segoe UI Emoji's Fluent color layers, which the text engine cannot.
+windows = { version = "0.62", features = ["Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Imaging", "Win32_System_Com"] }
+windows-numerics = "0.3"

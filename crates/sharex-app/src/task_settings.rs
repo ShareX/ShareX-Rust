@@ -1,6 +1,8 @@
 //! The Task settings window (`TaskSettingsWindow`, pages from `TaskSettingsPageBuilder`), for the default task
 //! settings or a hotkey's own. A hotkey's sections show the default values, disabled, until "Override" is checked.
 
+use crate::destination_menu_model::{destinations_overridden, set_destinations_overridden};
+use crate::menus::{destination_entries, DestinationBinding, DestinationTarget};
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -180,6 +182,36 @@ impl Pages {
         })
     }
 
+    /// The Destinations card: the "Override destinations" check (hotkeys only, as for the other override checks;
+    /// the default page is always on) and the "Destinations..." menu button over THIS target's own settings,
+    /// enabled only while overriding. The menu has no "Destination settings..." item.
+    fn destinations_card(&self) -> Card {
+        let t = self.t;
+        let is_default = t == Target::Default;
+        let overridden = move |cx: &App| destinations_overridden(is_default, t.raw(cx).use_default_destinations);
+        let target = match t {
+            Target::Default => DestinationTarget::Defaults,
+            Target::Hotkey(i) => DestinationTarget::Hotkey(i),
+        };
+        let binding = DestinationBinding::for_target(target);
+        let button = Row::menu(
+            None,
+            |_| i::DESTINATIONS,
+            |_| format!("{}...", tr(m::TaskSettingsWindow_Destinations)).into(),
+            300.0,
+            move |cx| destination_entries(cx, &binding, false),
+        )
+        .enabled_when(overridden);
+        let mut rows = Vec::new();
+        if !is_default {
+            rows.push(Row::check(tr(m::TaskSettingsWindow_OverrideDestinations), overridden, move |v, cx| {
+                t.update(cx, |task, defaults| set_destinations_overridden(task, v, defaults))
+            }));
+        }
+        rows.push(button);
+        Card::new(s(m::TaskSettingsWindow_Destinations), rows)
+    }
+
     fn task_page(&self) -> Page {
         let t = self.t;
         let mut cards = Vec::new();
@@ -246,15 +278,18 @@ impl Pages {
             },
         )
         .enabled_when(move |cx| t.overrides("UseDefaultAfterUploadJob", cx));
+        let destinations = self.destinations_card();
         let flag_check = |label: Key, flag: &'static str| {
             Row::check(tr(label), move |cx| t.overrides(flag, cx), move |v, cx| t.update(cx, |task, _| task.set_path(flag, Value::Bool(!v))))
         };
         if t == Target::Default {
             cards.push(Card::new(s(m::TaskSettingsWindow_AfterCaptureTasks), vec![after_capture]));
             cards.push(Card::new(s(m::TaskSettingsWindow_AfterUploadTasks), vec![after_upload]));
+            cards.push(destinations);
         } else {
             cards.push(Card::new(s(m::TaskSettingsWindow_AfterCaptureTasks), vec![flag_check(m::TaskSettingsWindow_OverrideAfterCaptureTasks, "UseDefaultAfterCaptureJob"), after_capture]));
             cards.push(Card::new(s(m::TaskSettingsWindow_AfterUploadTasks), vec![flag_check(m::TaskSettingsWindow_OverrideAfterUploadTasks, "UseDefaultAfterUploadJob"), after_upload]));
+            cards.push(destinations);
             cards.push(Card::new(
                 s(m::TaskSettingsWindow_ScreenshotsFolder),
                 vec![
@@ -860,6 +895,7 @@ impl Pages {
             let p = Theme::get(cx).palette.clone();
             let input_state = ensure_extensions_input(&editor_ext, window, cx);
             let label_fg = if enabled { p.text } else { disabled_foreground(&p) };
+            sharex_ui::focus::skip_input(&input_state, !enabled, cx);
             let control = text_box_frame(enabled, &p)
                 .min_w(px(300.0))
                 .flex_1()
@@ -1329,6 +1365,7 @@ impl Pages {
                 window,
                 cx,
             );
+            sharex_ui::focus::skip_input(&input_state, !is_enabled, cx);
             let control = text_box_frame(is_enabled, &p)
                 .min_w(px(300.0))
                 .flex_1()
@@ -1559,6 +1596,7 @@ fn number_control(
         }
     };
     let icon_fg = if enabled { p.text } else { disabled_foreground(&p) };
+    sharex_ui::focus::skip_input(&state, !enabled, cx);
     text_box_frame(enabled, &p)
         .w(px(130.0))
         .h(px(40.0))

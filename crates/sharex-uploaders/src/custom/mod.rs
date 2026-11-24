@@ -13,7 +13,7 @@ use sharex_core::{flags_enum, named_enum};
 use sharex_l10n::{tr, uploaders as s};
 use indexmap::IndexMap;
 use std::sync::Arc;
-pub use syntax::{EmailPromptResult, Interaction, NoInteraction, Parser};
+pub use syntax::{EmailPromptResult, InstancePickerOption, InstancePickerPrompt, Interaction, NoInteraction, Parser};
 
 flags_enum! {
     /// What a custom uploader can be used for (`CustomUploaderDestinationType`).

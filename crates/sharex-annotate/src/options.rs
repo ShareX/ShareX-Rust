@@ -177,12 +177,29 @@ pub struct EditorOptions {
 
     pub recent_image_files: Vec<String>,
     pub max_recent_image_files: usize,
+    /// Effect ids of the effect browser's Recent group, newest first (`RecentEffects`).
+    pub recent_effects: Vec<String>,
+    /// Effect ids of the Favorites group, in the order they were added (`FavoriteEffects`).
+    pub favorite_effects: Vec<String>,
 
     /// Settings of ShareX this port does not model yet (toolbar items, effects, ...), kept so saving does not
     /// drop them.
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
 }
+
+/// The effects in Favorites until the user changes them (`ImageEditorOptions.DefaultFavoriteEffects`).
+pub const DEFAULT_FAVORITE_EFFECTS: &[&str] = &[
+    "resize_image",
+    "resize_canvas",
+    "crop_image",
+    "auto_crop_image",
+    "rotate_90_clockwise",
+    "rotate_90_counter_clockwise",
+    "rotate_180",
+    "flip_horizontal",
+    "flip_vertical",
+];
 
 impl Default for EditorOptions {
     fn default() -> Self {
@@ -273,6 +290,8 @@ impl Default for EditorOptions {
             background_image_path: String::new(),
             recent_image_files: Vec::new(),
             max_recent_image_files: 10,
+            recent_effects: Vec::new(),
+            favorite_effects: DEFAULT_FAVORITE_EFFECTS.iter().map(|s| s.to_string()).collect(),
             other: serde_json::Map::new(),
         }
     }

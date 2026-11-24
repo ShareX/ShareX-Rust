@@ -21,6 +21,9 @@ const HEIGHT: f32 = 640.0;
 const TILE: f32 = 52.0;
 const CELL: f32 = TILE + 4.0;
 const PREVIEW: f32 = 48.0;
+/// Previews drawn before the grid shows them, and the threads that draw them.
+const PREVIEW_BATCH: usize = 24;
+const PREVIEW_THREADS: usize = 4;
 /// The group list width (`ColumnDefinitions="*,220"`).
 const GROUP_WIDTH: f32 = 220.0;
 
@@ -110,16 +113,24 @@ impl EmojiPicker {
         }
         let padding = sharex_render::emoji::PREVIEW_PADDING * size as f32 / PREVIEW;
         self._loader = Some(cx.spawn(async move |this, cx| {
-            for chunk in missing.chunks(24) {
-                let chunk = chunk.to_vec();
-                let drawn = cx
-                    .background_spawn(async move {
-                        chunk
-                            .into_iter()
-                            .map(|i| (i, sharex_render::emoji::render(&catalog()[i].unicode, size, padding).map(|p| crate::surface::pixmap_image(&p))))
-                            .collect::<Vec<_>>()
+            for chunk in missing.chunks(PREVIEW_BATCH) {
+                // Split over a few background threads (`PreviewRenderThrottle`): a Windows Fluent emoji takes a few
+                // milliseconds to draw.
+                let parts: Vec<_> = chunk
+                    .chunks(PREVIEW_BATCH.div_ceil(PREVIEW_THREADS))
+                    .map(|part| {
+                        let part = part.to_vec();
+                        cx.background_spawn(async move {
+                            part.into_iter()
+                                .map(|i| (i, sharex_render::emoji::render(&catalog()[i].unicode, size, padding).map(|p| crate::surface::pixmap_image(&p))))
+                                .collect::<Vec<_>>()
+                        })
                     })
-                    .await;
+                    .collect();
+                let mut drawn = Vec::with_capacity(chunk.len());
+                for part in parts {
+                    drawn.extend(part.await);
+                }
                 if let Ok(mut cache) = previews().lock() {
                     for (i, image) in drawn {
                         cache.insert((i, size), image);

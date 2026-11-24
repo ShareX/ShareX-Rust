@@ -251,7 +251,7 @@ pub fn open(cx: &mut App) {
                 open_syntax_menu: None,
                 testing: false,
                 modal: None,
-                focus: cx.focus_handle(),
+                focus: sharex_ui::focus::initial_focus(window, cx),
                 _subs: vec![sub],
             }
         })
@@ -1375,6 +1375,7 @@ impl Render for CustomUploaderSettings {
         div()
             .id("custom-uploader-settings")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
             .font_family(theme.font_family)

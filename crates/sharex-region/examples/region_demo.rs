@@ -7,7 +7,7 @@ use sharex_capture::{PixelRect, Screenshot, WindowInfo};
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = move |a: &str| args.iter().any(|x| x == a);
-    gpui::application().run(move |cx| {
+    sharex_ui::application().run(move |cx| {
         gpui::init(cx);
         sharex_ui::Theme::init(cx, sharex_theme::ThemeKind::Dark);
         if has("transparent") {

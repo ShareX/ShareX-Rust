@@ -10,7 +10,7 @@ use crate::platform;
 use gpui::component::input::{Textarea, TextareaState};
 use gpui::component::Sizable as _;
 use gpui::{
-    canvas, div, fill, img, point, prelude::FluentBuilder, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, CursorStyle,
+    canvas, div, fill, img, point, prelude::FluentBuilder, px, size, AnyWindowHandle, App, AppContext, Bounds, Context,
     DispatchPhase, Entity, FocusHandle, FontWeight, HitboxBehavior, ImageSource, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, Task, TitlebarOptions,
     Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
@@ -475,7 +475,8 @@ impl InspectWindow {
                         .font_weight(FontWeight::NORMAL)
                         .child(sharex_ui::form::switch_pill(top_most, p))
                         .child(tr(t::InspectWindowWindow_Always_on_top))
-                        .on_click(cx.listener(move |this, _, window, cx| this.set_top_most(!top_most, window, cx))),
+                        .on_click(cx.listener(move |this, _, window, cx| this.set_top_most(!top_most, window, cx)))
+                        .map(|d| sharex_ui::focus::tab_stop(d, true, p)),
                 )
                 .child(
                     div()
@@ -610,6 +611,7 @@ impl Render for InspectWindow {
         div()
             .id("inspect-window")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .font_family(theme.font_family)
@@ -707,7 +709,8 @@ impl Render for Picker {
             move |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
                 window.paint_quad(fill(bounds, hsla(Rgba8::BLACK.with_alpha(SHADE_ALPHA))));
-                window.set_cursor_style(CursorStyle::Crosshair, &hitbox);
+                // `StandardCursorType.Cross`: the picker keeps the system crosshair.
+                window.set_cursor_style(sharex_ui::cursor::system_crosshair(), &hitbox);
                 let v = entity.clone();
                 window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble {

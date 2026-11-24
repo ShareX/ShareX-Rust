@@ -193,17 +193,20 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
     let advanced = task.advanced();
     let general = task.general();
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(crate::upload_dialogs::AppInteraction::new(cx));
+    let secrets = AppState::get(cx).secrets.clone();
     let work = cx.background_executor().spawn(async move {
         let started = std::time::Instant::now();
         // A downloaded image, for the task thumbnail.
         let mut downloaded_image = None;
+        let mut routed = None;
         let mut result = match payload {
             Payload::Data(kind, data) => {
-                sharex_uploaders::upload_with_routes_for_task(
+                let r = sharex_uploaders::upload_routed_for_task_with_secrets(
                     &job,
                     &config,
                     &destinations,
                     &routes,
+                    Some(secrets.as_ref()),
                     &task_route_overrides,
                     &upload_settings.uploader_filters,
                     None,
@@ -211,7 +214,9 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
                     data,
                     &file_name,
                     &interaction,
-                )
+                );
+                routed = r.resolution;
+                r.result
             }
             Payload::ShortenUrl(url) => sharex_uploaders::UploadResult { url, ..Default::default() },
             Payload::ShareUrl(url) => sharex_uploaders::UploadResult { url, is_url_expected: false, ..Default::default() },
@@ -222,11 +227,12 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
                         if kind == DataKind::Image {
                             downloaded_image = image::load_from_memory(&data).ok().map(|i| Arc::new(i.to_rgba8()));
                         }
-                        sharex_uploaders::upload_with_routes_for_task(
+                        let r = sharex_uploaders::upload_routed_for_task_with_secrets(
                             &job,
                             &config,
                             &destinations,
                             &routes,
+                            Some(secrets.as_ref()),
                             &task_route_overrides,
                             &upload_settings.uploader_filters,
                             None,
@@ -234,7 +240,9 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
                             Arc::from(data),
                             &file_name,
                             &interaction,
-                        )
+                        );
+                        routed = r.resolution;
+                        r.result
                     }
                     Err(e) => {
                         let message = sharex_l10n::tr(sharex_l10n::main::UploadManager_DownloadAndUploadFile_Download_failed).replace("{0}", &e.to_string());
@@ -275,7 +283,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
             result.errors.extend(shared.errors);
             result.is_url_expected = false;
         }
-        (result, elapsed, job.is_cancelled(), downloaded_image)
+        (result, elapsed, job.is_cancelled(), downloaded_image, routed)
     });
     // Show the progress while uploading.
     let poll = progress.clone();
@@ -303,7 +311,8 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
     })
     .detach();
     cx.spawn(async move |cx| {
-        let (result, elapsed, cancelled, downloaded_image) = work.await;
+        let (result, elapsed, cancelled, downloaded_image, routed) = work.await;
+        let (host, route_tags) = final_route(routed.as_ref(), host, route_tags);
         let _ = cx.update(|cx| {
             if let Some(image) = downloaded_image {
                 if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
@@ -314,6 +323,15 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
         });
     })
     .detach();
+}
+
+/// The Host and Route* tags History records: the destination that actually received the file (it differs from the
+/// routed one after a per-upload picker swap), else the ones computed before the upload.
+fn final_route(routed: Option<&sharex_uploaders::RouteResolution>, host: String, tags: Vec<(String, String)>) -> (String, Vec<(String, String)>) {
+    match routed {
+        Some(r) => (r.target.display_name(), r.history_tags()),
+        None => (host, tags),
+    }
 }
 
 /// `WorkerTask.ReplaceReservedCharacters`-like file names: characters that break URLs become `_`.
@@ -506,6 +524,27 @@ pub fn stop_all(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn final_route_prefers_the_destination_that_received_the_file() {
+        use sharex_uploaders::{RouteResolution, RouteSource, RouteTarget};
+        let routed_tags = vec![("RouteSource".to_string(), "default".to_string())];
+        // Nothing was sent (refused or broken route): keep the pre-upload snapshot.
+        let (host, tags) = final_route(None, "Routed".into(), routed_tags.clone());
+        assert_eq!((host.as_str(), tags), ("Routed", routed_tags.clone()));
+        // A picker swap: the chosen instance's name and a picker source.
+        let res = RouteResolution {
+            target: RouteTarget::Instance { id: "i2".into(), name: "Chosen".into(), uploader: "AmazonS3".into() },
+            source: RouteSource::ExplicitOverride,
+            rule_description: String::new(),
+            route_name: Some("Images".into()),
+            instance_id: Some("i2".into()),
+        };
+        let (host, tags) = final_route(Some(&res), "Routed".into(), routed_tags);
+        assert_eq!(host, "Chosen");
+        assert!(tags.contains(&("RouteSource".to_string(), "picker".to_string())));
+        assert!(tags.contains(&("RouteInstanceId".to_string(), "i2".to_string())));
+    }
 
     /// A real file, like a saved screenshot.
     fn temp_file(name: &str) -> PathBuf {

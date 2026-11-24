@@ -5,7 +5,8 @@ use sharex_uploaders::custom::{CustomUploaderBody, CustomUploaderDestinationType
 use sharex_uploaders::instances::{self, FileTypeRef, PremadeFileType, migrate_from_legacy};
 use sharex_uploaders::oauth::secrets::{MemorySecretStore, SecretStore};
 use sharex_uploaders::routes::{
-    FileTypeRouteTable, RouteOutcome, RouteSource, resolve_upload_route_for_task, upload_with_routes_for_task,
+    FileTypeRouteTable, RouteOutcome, RouteSource, resolve_upload_route_for_task,
+    upload_with_routes_for_task_with_secrets,
 };
 use sharex_uploaders::{DataKind, Destinations, Job, NoInteraction};
 use std::collections::HashSet;
@@ -210,7 +211,7 @@ fn duplicate_instances_upload_independently_and_clone_or_delete_secrets() {
         .unwrap();
     // Attach secret to S3 Media so duplicate copies it and remove deletes it.
     let orig_secret_key = format!("instance:amazons3:{}", s3_media.id);
-    secrets.set(&orig_secret_key, r#"{"secret":"s3-secret-1"}"#).unwrap();
+    secrets.set(&orig_secret_key, r#"{"SecretAccessKey":"s3-secret-1"}"#).unwrap();
     table.instances[0].secret_ref = Some(orig_secret_key.clone());
     s3_media.secret_ref = Some(orig_secret_key.clone());
 
@@ -219,7 +220,7 @@ fn duplicate_instances_upload_independently_and_clone_or_delete_secrets() {
     assert_ne!(backups.id, s3_media.id);
     assert!(backups.secret_ref.is_some());
     assert_ne!(backups.secret_ref, s3_media.secret_ref);
-    assert_eq!(secrets.get(backups.secret_ref.as_deref().unwrap()).unwrap().as_deref(), Some(r#"{"secret":"s3-secret-1"}"#));
+    assert_eq!(secrets.get(backups.secret_ref.as_deref().unwrap()).unwrap().as_deref(), Some(r#"{"SecretAccessKey":"s3-secret-1"}"#));
 
     let s3_backup_settings = AmazonS3Settings {
         endpoint: Some(s3_url_2),
@@ -234,11 +235,12 @@ fn duplicate_instances_upload_independently_and_clone_or_delete_secrets() {
     table.set_destination_route(FileTypeRef::Premade(PremadeFileType::OtherFiles), &backups.id).unwrap();
 
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(NoInteraction);
-    let r_img = upload_with_routes_for_task(
+    let r_img = upload_with_routes_for_task_with_secrets(
         &Job::default(),
         &cfg,
         &dests,
         &table,
+        Some(&secrets),
         &[],
         &[],
         None,
@@ -248,11 +250,12 @@ fn duplicate_instances_upload_independently_and_clone_or_delete_secrets() {
         &interaction,
     );
     assert!(r_img.is_success, "errors: {:?}", r_img.errors);
-    let r_bak = upload_with_routes_for_task(
+    let r_bak = upload_with_routes_for_task_with_secrets(
         &Job::default(),
         &cfg,
         &dests,
         &table,
+        Some(&secrets),
         &[],
         &[],
         None,
@@ -282,7 +285,7 @@ fn duplicate_instances_upload_independently_and_clone_or_delete_secrets() {
 #[test]
 fn legacy_migration_preserves_exact_routing_and_keeps_legacy_json_compatible() {
     // Load the real legacy UploadersConfig.json fixture and verify migration never breaks round-trip compatibility.
-    let legacy_raw = include_str!("fixtures/UploadersConfig.json");
+    let legacy_raw = include_str!("../fixtures/UploadersConfig.json");
     let mut uploaders: UploadersConfig = serde_json::from_str(legacy_raw.trim_start_matches('\u{feff}')).unwrap();
     uploaders.custom_uploaders_list.push(CustomUploaderItem {
         name: "My Custom Image".into(),

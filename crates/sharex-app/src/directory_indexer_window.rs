@@ -656,6 +656,7 @@ impl DirectoryIndexerWindow {
             .child(div().flex_1().font_weight(FontWeight::NORMAL).child(toggle.label()))
             .child(switch_pill(on, enabled, p).mr(px(12.0)))
             .when(enabled, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle, cx))))
+            .map(|d| sharex_ui::focus::tab_stop(d, enabled, p))
     }
 
     /// A `NumericUpDown` (height 40) with its placeholder: the number box, with the two spinner buttons side by side.
@@ -910,6 +911,7 @@ fn text_input(state: &Entity<InputState>, placeholder: &'static str, enabled: bo
     if !enabled {
         frame = frame.bg(hsla(p.control_background_disabled)).text_color(hsla(disabled_foreground(p)));
     }
+    sharex_ui::focus::skip_input(state, !enabled, cx);
     frame
         .child(div().flex_1().min_w_0().child(Input::new(state).appearance(false).px_0().disabled(!enabled)))
         .children(fields::watermark(state, placeholder, 8.0, cx))
@@ -1021,6 +1023,7 @@ impl Render for DirectoryIndexerWindow {
         div()
             .id("directory-indexer")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
             .font_family(theme.font_family)

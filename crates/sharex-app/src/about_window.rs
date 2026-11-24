@@ -6,7 +6,7 @@
 //! the update status when update checks are disabled, which is what this window shows until AS-11 lands.
 
 use gpui::{
-    div, img, px, size, App, AppContext, Bounds, Context, FocusHandle, FontWeight, Global,
+    div, img, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, FocusHandle, FontWeight, Global,
     ImageSource, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, RenderImage, SharedString,
     StatefulInteractiveElement, Styled, TextAlign, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
 };
@@ -116,7 +116,7 @@ pub fn show(cx: &mut App) {
 const LOGO_SIZE: u32 = 160;
 
 /// `ShareXResources.Logo` (`ShareX.HelpersLib/Resources/ShareX_Logo.png`, 256x256) scaled to `size` device pixels.
-fn logo(size: u32) -> Option<Arc<RenderImage>> {
+pub(crate) fn logo(size: u32) -> Option<Arc<RenderImage>> {
     static PNG: &[u8] = include_bytes!("../../../legacy/ShareX.HelpersLib/Resources/ShareX_Logo.png");
     let image = image::load_from_memory_with_format(PNG, image::ImageFormat::Png).ok()?.into_rgba8();
     let resized = if image.dimensions() == (size, size) {
@@ -250,6 +250,7 @@ impl AboutWindow {
                                 .underline()
                                 .cursor_pointer()
                                 .on_click(move |_, _, _| crate::menus::open_url(url))
+                                .map(|d| sharex_ui::focus::tab_stop(d, true, &theme.palette))
                                 .child(url),
                         )
                 }))
@@ -286,6 +287,7 @@ impl Render for AboutWindow {
         div()
             .id("about-window")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .flex()
             .font_family(theme.font_family)

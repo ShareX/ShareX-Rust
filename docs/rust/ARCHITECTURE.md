@@ -10,7 +10,7 @@ for behavior and appearance until the port replaces them.
 | `sharex` | The application binary: startup, command line, wiring of the features. | yes |
 | `sharex-theme` | Theme tokens: the ShareX Dark/Light palettes, fonts, density (`ShareXTheme.axaml`, `ControlStyles.axaml`). | no |
 | `sharex-icons` | The Modern and Legacy SVG icon packs embedded at build time, key constants generated from `AppIcons.cs`, rasterization with resvg. | no |
-| `sharex-l10n` | UI strings generated from the original RESX catalogs at build time, every ShareX language. | no |
+| `sharex-l10n` | UI strings generated at build time from the original RESX catalogs (every ShareX language) plus `resx/<catalog>/Strings.resx` for strings that exist only in the Rust app (English only). | no |
 | `sharex-session` | What system this is (session type, compositor, sandbox, distribution) and the ordered backends per platform feature; `sharex --diagnose`. No I/O except `Environment::from_process`. | no |
 | `sharex-annotate` | The annotation model, geometry, hit testing, tool options (`ImageEditorOptions` JSON) and the editing session (`Editor`: tools, selection, pointer interactions, undo). | no |
 | `sharex-render` | CPU rendering of annotations and effects with tiny-skia; text with cosmic-text. Used for the screen and for export. | no |

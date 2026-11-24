@@ -183,7 +183,7 @@ impl OptionsWindow {
             subscriptions.push(cx.subscribe_in(&state, window, move |this: &mut Self, state, e: &InputEvent, window, cx| this.field_event(field, state, e, window, cx)));
             inputs.push((field, state));
         }
-        Self { options, on_save, inputs, placement_open: false, picker: None, focus: cx.focus_handle(), _subscriptions: subscriptions }
+        Self { options, on_save, inputs, placement_open: false, picker: None, focus: sharex_ui::focus::initial_focus(window, cx), _subscriptions: subscriptions }
     }
 
     fn input(&self, field: Field) -> &Entity<InputState> {
@@ -277,6 +277,7 @@ impl OptionsWindow {
                 .when(enabled, |d| d.hover(move |s| s.bg(hover)).on_click(cx.listener(move |this, _, window, cx| this.step(field, delta, window, cx))))
                 .child(icon(key, 24.0, fg))
         };
+        sharex_ui::focus::skip_input(&state, !enabled, cx);
         form::text_box_frame(enabled, p)
             .flex_1()
             .min_w_0()
@@ -409,6 +410,7 @@ fn switch_row(id: &'static str, label: &'static str, on: bool, p: &Palette, on_t
             on_toggle(this, cx);
             cx.notify();
         }))
+        .map(|d| sharex_ui::focus::tab_stop(d, true, p))
 }
 
 impl Render for OptionsWindow {
@@ -462,6 +464,7 @@ impl Render for OptionsWindow {
         div()
             .id("pin-to-screen-options")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .font_family(theme.font_family)
             .text_size(px(13.0))

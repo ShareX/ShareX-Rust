@@ -1378,17 +1378,20 @@ impl RegionCapture {
             })
             .collect();
 
+        // `RegionCaptureWindow`: the crosshair, the open hand over a resize node and the closed hand while moving or
+        // resizing the selection.
         let cursor = if self.color_pick.is_some() {
             CursorStyle::Crosshair
         } else if self.region_tool {
             match self.interaction {
                 Interaction::Moving | Interaction::Resizing(_) => CursorStyle::ClosedHand,
+                _ if self.cursor.is_some_and(|c| self.resize_node_at(window, map.point(c)).is_some()) => CursorStyle::OpenHand,
                 _ => CursorStyle::Crosshair,
             }
-        } else if annotation_canvas::dragging_shape(&self.editor) {
-            CursorStyle::ClosedHand
         } else {
-            annotation_canvas::tool_cursor(self.editor.tool)
+            let to_window = |p: sharex_annotate::Point| map.point((p.x as f64, p.y as f64));
+            let over_handle = self.cursor.is_some_and(|c| annotation_canvas::handle_at(&self.editor, map.point(c), to_window).is_some());
+            annotation_canvas::canvas_cursor(&self.editor, over_handle, self.annotation_hover().is_some())
         };
         let hover = self.annotation_hover().and_then(|i| HoverOutline::of(&self.editor, i, 1.0 / s, |p| map.point((p.x as f64, p.y as f64))));
 
@@ -1769,8 +1772,8 @@ impl RegionCapture {
             .flex()
             .items_center()
             .justify_center()
-            // `SizeAll`; GPUI has no four-way move cursor, so the open hand stands in for it.
-            .cursor(CursorStyle::OpenHand)
+            // `Cursor="SizeAll"`.
+            .cursor(sharex_ui::cursor::size_all())
             .relative()
             .child(div().group_hover("toolbar-drag-handle", |d| d.invisible()).child(dots(p.text_secondary)))
             .child(div().absolute().inset_0().flex().items_center().justify_center().invisible().group_hover("toolbar-drag-handle", |d| d.visible()).child(dots(p.text)))

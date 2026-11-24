@@ -1,0 +1,15 @@
+﻿{
+  "Version": "18.0.0",
+  "Name": "Example image host",
+  "DestinationType": "ImageUploader, FileUploader",
+  "RequestMethod": "POST",
+  "RequestURL": "https://img.example.invalid/upload",
+  "Headers": {
+    "Authorization": "Bearer FAKE-SXCU-TOKEN"
+  },
+  "Body": "MultipartFormData",
+  "FileFormName": "file",
+  "URL": "{json:data.link}",
+  "ThumbnailURL": "{json:data.thumb}",
+  "DeletionURL": "{json:data.delete}"
+}
