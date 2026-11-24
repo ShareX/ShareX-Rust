@@ -77,10 +77,11 @@ impl ThumbnailList {
             }
             self.selected.extend(from..=to);
         } else if toggle {
+            // Avalonia's `SelectionModel`: selecting a row makes it the anchor, deselecting one leaves the anchor.
             if !self.selected.remove(&index) {
                 self.selected.insert(index);
+                self.anchor = Some(index);
             }
-            self.anchor = Some(index);
         } else {
             self.selected = BTreeSet::from([index]);
             self.anchor = Some(index);
@@ -647,7 +648,10 @@ mod tests {
         assert_eq!(list.selected, BTreeSet::from([0, 2]));
         list.click(2, true, false);
         assert_eq!(list.selected, BTreeSet::from([0]));
-        // Shift extends from the last clicked row (2).
+        // Shift selects the range from the anchor: the last row selected (0), not the row just deselected.
+        list.click(3, false, true);
+        assert_eq!(list.selected, BTreeSet::from([0, 1, 2, 3]));
+        list.click(2, false, false);
         list.click(3, false, true);
         assert_eq!(list.selected, BTreeSet::from([2, 3]));
         list.click(0, false, true);
@@ -660,9 +664,15 @@ mod tests {
         list.click(1, true, false);
         list.click(0, true, true);
         assert_eq!(list.selected, BTreeSet::from([0, 1, 3]));
+        // A Ctrl click that deselects a row leaves the anchor where the last selected row put it (3).
+        list.click(1, false, false);
+        list.click(3, true, false);
+        list.click(1, true, false);
+        list.click(2, true, true);
+        assert_eq!(list.selected, BTreeSet::from([2, 3]));
         // A row past the end is ignored.
         list.click(9, false, false);
-        assert_eq!(list.selected.len(), 3);
+        assert_eq!(list.selected, BTreeSet::from([2, 3]));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
