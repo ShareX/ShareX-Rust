@@ -415,6 +415,9 @@ pub(super) struct ThumbnailView {
     /// Ctrl or Shift was held when the card was pressed, so releasing it runs no click action
     /// (`_suppressThumbnailClickAction`).
     suppress_click: bool,
+    /// The previous click ran no action because Ctrl or Shift was held, so a plain click right after it is not the
+    /// second click of a double-click that already ran.
+    last_click_suppressed: bool,
     /// The card the arrow keys moved the focus to, which shows the focus adorner until a pointer press.
     keyboard_focus: Option<u64>,
     scroll: gpui::UniformListScrollHandle,
@@ -569,7 +572,8 @@ impl MainWindow {
         let decode = cx.background_executor().spawn(async move {
             let rgba = match (&source, image) {
                 (Source::File(path), _) => {
-                    let decoded = image::open(path)?.into_rgba8();
+                    // By its content: a file saved with another extension keeps the encoder's format.
+                    let decoded = sharex_imaging::load_image(path)?;
                     let (w, h) = decode_size(decoded.width(), decoded.height(), max_w, max_h);
                     resized(&decoded, w, h)
                 }
@@ -927,7 +931,9 @@ impl MainWindow {
                 }),
             )
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                if this.thumbnails.suppress_click {
+                let suppressed = this.thumbnails.suppress_click;
+                let after_suppressed = std::mem::replace(&mut this.thumbnails.last_click_suppressed, suppressed);
+                if suppressed {
                     return;
                 }
                 let action = AppState::get(cx).config.thumbnail_click_action;
@@ -936,6 +942,7 @@ impl MainWindow {
                     (ThumbnailViewClickAction::Select, 2) => click_command(ThumbnailViewClickAction::OpenFile, &task_for_click, Path::is_file),
                     (ThumbnailViewClickAction::Select, _) => None,
                     (action, 1) => click_command(action, &task_for_click, Path::is_file),
+                    (action, _) if after_suppressed => click_command(action, &task_for_click, Path::is_file),
                     _ => None,
                 };
                 if let Some(command) = command {
