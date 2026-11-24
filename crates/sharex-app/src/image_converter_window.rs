@@ -420,7 +420,7 @@ impl ImageConverterWindow {
             return;
         }
         let [r, g, b, _] = self.options.background_color.0;
-        let picker = cx.new(|cx| ColorPicker::new(Rgba8 { r, g, b, a: 255 }, window, cx));
+        let picker = cx.new(|cx| ColorPicker::new(Rgba8 { r, g, b, a: 255 }, window, cx).rgb_only());
         let subscription = cx.subscribe_in(&picker, window, |this: &mut Self, _, e: &ColorPickerEvent, window, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 // `IsAlphaEnabled="False"`: the color is always opaque.
@@ -454,7 +454,8 @@ impl ImageConverterWindow {
                     cx.notify();
                 }),
             );
-            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
+            // Kept inside the window, as Avalonia's popup moves to stay on screen.
+            el = el.child(div().absolute().top(px(44.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)));
         }
         el
     }
@@ -567,13 +568,14 @@ impl ImageConverterWindow {
                 .on_click(cx.listener(|this, e, window, cx| this.toggle_picker(e, window, cx))),
         );
         if let Some((picker, _)) = &self.picker {
+            // Kept inside the window, as Avalonia's flyout moves to stay on screen.
             color = color.child(
-                gpui::deferred(
-                    div().absolute().top(px(36.0)).left_0().child(
+                div().absolute().top(px(36.0)).left_0().child(
+                    gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(
                         div().id("convert-background-popup").occlude().bg(hsla(p.control_background)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
-                    ),
-                )
-                .with_priority(3),
+                    ))
+                    .with_priority(3),
+                ),
             );
         }
         color

@@ -8,7 +8,7 @@
 use crate::{hsla, Theme};
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    canvas, div, fill, linear_color_stop, linear_gradient, point, px, size, App, AppContext, Bounds, Context, Corners,
+    canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, Corners,
     DispatchPhase, Edges, Entity, EventEmitter, Global, HitboxBehavior, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Window,
@@ -169,6 +169,8 @@ pub struct ColorPicker {
     drag: Option<Drag>,
     /// True while the hex field is being written by the picker, so its change event is ignored.
     syncing: bool,
+    /// Hides the alpha bar and the eyedropper ([`ColorPicker::rgb_only`]).
+    rgb_only: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -186,7 +188,14 @@ impl ColorPicker {
             InputEvent::Blur | InputEvent::PressEnter { .. } => this.sync_hex(window, cx),
             _ => {}
         });
-        Self { hsv: Hsv::from_rgb(color), alpha: color.a, original: color, hex, drag: None, syncing: false, _subscriptions: vec![sub] }
+        Self { hsv: Hsv::from_rgb(color), alpha: color.a, original: color, hex, drag: None, syncing: false, rgb_only: false, _subscriptions: vec![sub] }
+    }
+
+    /// Avalonia's `ColorPicker` with `IsAlphaEnabled="False"`, as the tool windows use it: no alpha bar and no
+    /// eyedropper (that control has none). The caller keeps the colour opaque.
+    pub fn rgb_only(mut self) -> Self {
+        self.rgb_only = true;
+        self
     }
 
     pub fn color(&self) -> Rgba8 {
@@ -431,8 +440,8 @@ impl Render for ColorPicker {
             .gap(px(10.0))
             .child(self.surface(Drag::Area, AREA_HEIGHT, cx))
             .child(self.surface(Drag::Hue, BAR_HEIGHT, cx))
-            .child(self.surface(Drag::Alpha, BAR_HEIGHT, cx))
-            .child(div().flex().flex_row().gap(px(6.0)).items_center().child(preview).child(hex).child(eyedropper))
+            .when(!self.rgb_only, |d| d.child(self.surface(Drag::Alpha, BAR_HEIGHT, cx)))
+            .child(div().flex().flex_row().gap(px(6.0)).items_center().child(preview).child(hex).when(!self.rgb_only, |d| d.child(eyedropper)))
             .child(grid)
             .child(div().h(px(1.0)).bg(hsla(p.separator)))
             .child(recent_row)
