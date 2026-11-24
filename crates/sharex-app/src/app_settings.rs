@@ -1,5 +1,7 @@
 //! The Application settings window (`ApplicationSettingsWindow.axaml`).
 
+pub mod clipboard_formats;
+
 use crate::state::AppState;
 use gpui::{App, SharedString};
 use sharex_core::text::enum_description;
@@ -460,6 +462,8 @@ pub fn pages(cx: &App) -> Vec<Page> {
             ],
         },
     ];
+    let at = pages.iter().position(|p| p.id == "upload").unwrap_or(pages.len());
+    pages.insert(at, clipboard_formats::page());
     // The Advanced page aligns its controls at 240px.
     if let Some(advanced) = pages.iter_mut().find(|p| p.id == "advanced") {
         for card in &mut advanced.cards {

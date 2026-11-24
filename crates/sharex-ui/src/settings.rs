@@ -101,15 +101,22 @@ pub struct Card {
     pub rows: Vec<Row>,
     /// Width of the label column of labeled rows (`Grid ColumnDefinitions="190,*"`).
     pub label_width: f32,
+    /// Rows straight on the page, without the card's frame (a page's `TextBlock.hint` above its cards).
+    pub bare: bool,
 }
 
 impl Card {
     pub fn new(title: impl Into<SharedString>, rows: Vec<Row>) -> Self {
-        Self { title: Some(title.into()), rows, label_width: 190.0 }
+        Self { title: Some(title.into()), rows, label_width: 190.0, bare: false }
     }
 
     pub fn untitled(rows: Vec<Row>) -> Self {
-        Self { title: None, rows, label_width: 190.0 }
+        Self { title: None, rows, label_width: 190.0, bare: false }
+    }
+
+    /// Rows laid out on the page itself, 8px above the next card, with no card around them.
+    pub fn bare(rows: Vec<Row>) -> Self {
+        Self { bare: true, ..Self::untitled(rows) }
     }
 
     pub fn label_width(mut self, width: f32) -> Self {
@@ -496,9 +503,11 @@ impl Render for SettingsView {
                     let key = format!("{}-{ci}-{ri}", page.id);
                     body = body.child(self.row(key, row, card.label_width, window, cx));
                 }
-                content = content.child(
-                    div().mb(px(8.0)).p(px(12.0)).bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0)).child(body),
-                );
+                content = content.child(if card.bare {
+                    div().mb(px(8.0)).child(body)
+                } else {
+                    div().mb(px(8.0)).p(px(12.0)).bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0)).child(body)
+                });
             }
         }
         // Inputs of other pages are dropped so they rebuild from the settings when shown again.
