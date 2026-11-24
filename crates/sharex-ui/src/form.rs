@@ -81,23 +81,36 @@ pub fn combo_box(id: impl Into<ElementId>, text: impl Into<SharedString>, min_wi
 }
 
 /// The drop-down list of a combo box (`ComboBoxItem`: padding 10,8, radius 4, the selected item in the accent).
+/// `keys` is the keyboard highlight from [`crate::combo::ComboState::list`]: the highlighted item gets Fluent's focus
+/// rectangle once the keyboard has moved it, and is scrolled into view.
 pub fn combo_list(
     id: impl Into<ElementId>,
     items: Vec<SharedString>,
     selected: usize,
     min_width: f32,
+    keys: crate::combo::ListKeys,
     p: &Palette,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let on_select = std::rc::Rc::new(on_select);
     let hover = hsla(p.control_background_hover);
-    let mut list = div().flex().flex_col();
+    // The items are the scrolling element's own children, so `ScrollHandle::scroll_to_item` finds them.
+    let mut list = div()
+        .id(id)
+        .occlude()
+        .track_scroll(&keys.scroll)
+        .flex()
+        .flex_col();
     for (i, item) in items.into_iter().enumerate() {
         let f = on_select.clone();
         let is_selected = i == selected;
+        let ring = keys.ring && keys.highlight == Some(i);
         list = list.child(
             div()
                 .id(i)
+                .relative()
+                // Items keep their height in the scrolling column instead of shrinking to fit it.
+                .flex_none()
                 .px(px(10.0))
                 .py(px(8.0))
                 .mx(px(4.0))
@@ -109,12 +122,11 @@ pub fn combo_list(
                 .when(is_selected, |d| d.bg(accent_gradient(p)))
                 .when(!is_selected, |d| d.hover(move |s| s.bg(hover)))
                 .child(item)
+                .when(ring, |d| d.child(crate::combo::focus_ring(p)))
                 .on_click(move |_, w, cx| f(i, w, cx)),
         );
     }
-    div()
-        .id(id)
-        .occlude()
+    list
         .min_w(px(min_width))
         .max_h(px(400.0))
         .overflow_y_scroll()
@@ -130,7 +142,6 @@ pub fn combo_list(
             spread_radius: px(0.0),
             inset: false,
         }])
-        .child(list)
         .into_any_element()
 }
 

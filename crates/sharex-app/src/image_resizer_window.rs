@@ -17,6 +17,7 @@ use sharex_theme::{Palette, Rgba8};
 use sharex_tools::image_resizer::{self as resizer, ImageResizeMode, ImageResizeOutputFormat};
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::controls::disabled_foreground;
+use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form::combo_list, hsla, icon, slider::Slider, Theme};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -149,19 +150,20 @@ pub fn parse_dimension(text: &str) -> Option<u32> {
 }
 
 /// `ImageComparisonSlider.GetImageBounds` with `StretchDirection="DownOnly"`: the image centred in `bounds`, scaled
-/// down to fit and never up, with its edges rounded to whole pixels. Sizes are in pixels; an image pixel is one
-/// logical pixel, as for a 96 DPI bitmap in Avalonia.
+/// down to fit and never up, with its edges rounded to whole pixels within the control (`Math.Round`, halves to even;
+/// the control's own origin `x`, `y` is added after rounding). Sizes are in pixels; an image pixel is one logical
+/// pixel, as for a 96 DPI bitmap in Avalonia.
 pub fn image_bounds(x: f32, y: f32, width: f32, height: f32, image_width: f32, image_height: f32) -> (f32, f32, f32, f32) {
     if image_width <= 0.0 || image_height <= 0.0 || width <= 0.0 || height <= 0.0 {
         return (x, y, width, height);
     }
     let scale = (width / image_width).min(height / image_height).min(1.0);
     let (w, h) = (image_width * scale, image_height * scale);
-    let left = (x + (width - w) / 2.0).round();
-    let top = (y + (height - h) / 2.0).round();
-    let right = (x + (width + w) / 2.0).round();
-    let bottom = (y + (height + h) / 2.0).round();
-    (left, top, (right - left).max(1.0), (bottom - top).max(1.0))
+    let left = ((width - w) / 2.0).round_ties_even();
+    let top = ((height - h) / 2.0).round_ties_even();
+    let right = ((width + w) / 2.0).round_ties_even();
+    let bottom = ((height + h) / 2.0).round_ties_even();
+    (x + left, y + top, (right - left).max(1.0), (bottom - top).max(1.0))
 }
 
 /// The preview: the image and its size in pixels.
@@ -508,30 +510,37 @@ impl ImageResizerWindow {
             )
     }
 
-    fn combo(&self, combo: Combo, items: Vec<SharedString>, selected: usize, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn combo(&self, combo: Combo, items: Vec<SharedString>, selected: usize, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (id, list_id) = if combo == Combo::Mode { ("resize-mode", "resize-mode-list") } else { ("resize-format", "resize-format-list") };
         let open = self.open_combo == Some(combo);
         let text = items.get(selected).cloned();
+        let select = std::rc::Rc::new(fields::by_value(cx, move |this: &mut Self, index: usize, window, cx| {
+            this.open_combo = None;
+            match combo {
+                Combo::Mode => this.mode = ImageResizeMode::from_index(index as i64),
+                Combo::Format => this.format = ImageResizeOutputFormat::from_index(index as i64),
+            }
+            this.options_changed(window, cx);
+        }));
+        let set_open = fields::by_value(cx, move |this: &mut Self, open: bool, _, cx| {
+            if open {
+                this.picker = None;
+                this.open_combo = Some(combo);
+            } else if this.open_combo == Some(combo) {
+                this.open_combo = None;
+            }
+            cx.notify();
+        });
+        let nav = combo::state(id, window, cx);
+        let keys = ComboKeys::new(open, items.clone(), Some(selected), set_open, {
+            let select = select.clone();
+            move |i, w, cx| select(i, w, cx)
+        });
         // `ComboBox` (padding 8,6, min height 40) keeps its content's width, the selected item in SemiBold.
-        let mut el = div().relative().child(
-            fields::combo(id, text, "", true, p).font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |this, e, _, cx| this.toggle_combo(combo, e, cx))),
-        );
+        let trigger = fields::combo(id, text, "", true, p).font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |this, e, _, cx| this.toggle_combo(combo, e, cx)));
+        let mut el = div().relative().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
         if open {
-            let list = combo_list(
-                list_id,
-                items,
-                selected,
-                180.0,
-                p,
-                fields::by_value(cx, move |this: &mut Self, index: usize, window, cx| {
-                    this.open_combo = None;
-                    match combo {
-                        Combo::Mode => this.mode = ImageResizeMode::from_index(index as i64),
-                        Combo::Format => this.format = ImageResizeOutputFormat::from_index(index as i64),
-                    }
-                    this.options_changed(window, cx);
-                }),
-            );
+            let list = combo_list(list_id, items, selected, 180.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
             el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
         }
         el
@@ -703,7 +712,7 @@ impl ImageResizerWindow {
             .child(section_heading(tr(s::ImageResizerWindow_Resize_image), p))
             .child(row(90.0, tr(s::ImageThumbnailerWindow_Width), self.numeric("resize-width", &self.width_input, self.width, p, window, cx).into_any_element()))
             .child(row(90.0, tr(s::ImageThumbnailerWindow_Height), self.numeric("resize-height", &self.height_input, self.height, p, window, cx).into_any_element()))
-            .child(row(90.0, tr(s::ImageResizerWindow_Resize_mode), self.combo(Combo::Mode, modes, self.mode.index() as usize, p, cx).into_any_element()));
+            .child(row(90.0, tr(s::ImageResizerWindow_Resize_mode), self.combo(Combo::Mode, modes, self.mode.index() as usize, p, window, cx).into_any_element()));
 
         let is_jpeg = self.format == ImageResizeOutputFormat::Jpeg;
         let mut output = tool_panel(p)
@@ -712,7 +721,7 @@ impl ImageResizerWindow {
             .flex_col()
             .gap(px(10.0))
             .child(section_heading(tr(s::ImageThumbnailerWindow_Output), p))
-            .child(row(110.0, tr(s::DirectoryIndexerWindow_Output_format), self.combo(Combo::Format, formats, self.format.index() as usize, p, cx).into_any_element()));
+            .child(row(110.0, tr(s::DirectoryIndexerWindow_Output_format), self.combo(Combo::Format, formats, self.format.index() as usize, p, window, cx).into_any_element()));
         if is_jpeg {
             let quality = Slider::new("resize-quality", f32::from(self.quality), 0.0, 100.0)
                 // The `*` column (136px) and Fluent's horizontal slider height, measured on the reference.
@@ -789,34 +798,34 @@ impl ImageResizerWindow {
 }
 
 /// A `TextBlock` inside a button's `StackPanel`: the TextBlock font in SemiBold, not the Inter of a button's own text.
-fn text_block(text: &'static str, cx: &App) -> gpui::Div {
+pub(crate) fn text_block(text: &'static str, cx: &App) -> gpui::Div {
     let theme = Theme::get(cx);
     div().font_family(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::SEMIBOLD).child(text)
 }
 
 /// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
-fn tool_panel(p: &Palette) -> gpui::Div {
+pub(crate) fn tool_panel(p: &Palette) -> gpui::Div {
     div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
 /// `TextBlock.section-heading`: 15px in the text color.
-fn section_heading(text: &'static str, p: &Palette) -> gpui::Div {
+pub(crate) fn section_heading(text: &'static str, p: &Palette) -> gpui::Div {
     div().text_size(px(15.0)).text_color(hsla(p.text)).child(text)
 }
 
 /// `TextBlock.row-label`: normal weight in the secondary text color.
-fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
+pub(crate) fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
     div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
 }
 
 /// `TextBlock.path-text`: normal weight, the secondary text color, trimmed with an ellipsis.
-fn path_text(text: String, p: &Palette) -> gpui::Div {
+pub(crate) fn path_text(text: String, p: &Palette) -> gpui::Div {
     div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
 }
 
 /// `ImageComparisonSlider.CreateCheckerBrush`: 12px cells of #EBEBEB and #CDCDCD behind the preview, tiled from the
 /// control's top-left corner (`origin`), not the image's.
-fn paint_checkerboard(bounds: Bounds<Pixels>, origin: gpui::Point<Pixels>, window: &mut Window) {
+pub(crate) fn paint_checkerboard(bounds: Bounds<Pixels>, origin: gpui::Point<Pixels>, window: &mut Window) {
     const CELL: f32 = 12.0;
     window.paint_quad(fill(bounds, hsla(Rgba8::rgb(0xEBEBEB))));
     let dark = hsla(Rgba8::rgb(0xCDCDCD));
@@ -1001,7 +1010,10 @@ mod tests {
         // Smaller than the area: drawn at its own size, centred.
         assert_eq!(image_bounds(0.0, 0.0, 400.0, 300.0, 200.0, 100.0), (100.0, 100.0, 200.0, 100.0));
         // Larger: scaled down to fit the narrower side.
-        assert_eq!(image_bounds(10.0, 20.0, 400.0, 300.0, 1600.0, 900.0), (10.0, 58.0, 400.0, 225.0));
+        // Halves round to even within the control, like `Math.Round`: the edges 37.5 and 262.5 go to 38 and 262.
+        assert_eq!(image_bounds(10.0, 20.0, 400.0, 300.0, 1600.0, 900.0), (10.0, 58.0, 400.0, 224.0));
+        // 122.5 rounds down to 122, as the reference draws a 256px image in a 501px tall preview.
+        assert_eq!(image_bounds(0.0, 69.0, 400.0, 501.0, 256.0, 256.0), (72.0, 191.0, 256.0, 256.0));
         // No image: the whole area.
         assert_eq!(image_bounds(0.0, 0.0, 50.0, 40.0, 0.0, 10.0), (0.0, 0.0, 50.0, 40.0));
     }

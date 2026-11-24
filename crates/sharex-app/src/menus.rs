@@ -287,6 +287,10 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     image_resizer.action = Rc::new(job(HotkeyType::ImageResizer));
     let mut image_splitter = t!(MainMenuBuilder_ImageSplitter, i::SPLIT);
     image_splitter.action = Rc::new(job(HotkeyType::ImageSplitter));
+    let mut image_converter = t!(MainMenuBuilder_ImageConverter, i::IMAGE_CONVERTER);
+    image_converter.action = Rc::new(job(HotkeyType::ImageConverter));
+    let mut image_thumbnailer = t!(MainMenuBuilder_ImageThumbnailer, i::IMAGE_THUMBNAILER);
+    image_thumbnailer.action = Rc::new(job(HotkeyType::ImageThumbnailer));
     let mut classic_ruler = t!(MainMenuBuilder_ClassicRuler, i::RULER);
     classic_ruler.action = Rc::new(job(HotkeyType::ClassicRuler));
     let mut inspect_window = t!(MainMenuBuilder_InspectWindow, i::INSPECT_WINDOW);
@@ -295,6 +299,8 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     hash_checker.action = Rc::new(job(HotkeyType::HashCheck));
     let mut pin_to_screen = t!(MainMenuBuilder_PinToScreenDialog, i::PIN);
     pin_to_screen.action = Rc::new(job(HotkeyType::PinToScreen));
+    let mut index_folder = t!(MainMenuBuilder_IndexFolder, i::FOLDER_TREE);
+    index_folder.action = Rc::new(crate::directory_indexer_window::show);
     let mut network_monitor = t!(MainMenuBuilder_NetworkMonitor, i::ACTIVITY);
     network_monitor.action = Rc::new(job(HotkeyType::NetworkMonitor));
     vec![
@@ -317,12 +323,12 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 t!(MainMenuBuilder_ImageBeautifier, i::IMAGE_BEAUTIFIER),
                 t!(MainMenuBuilder_ImageCombiner, i::COMBINE),
                 t!(MainMenuBuilder_ImageComparer, i::IMAGE_COMPARER),
-                t!(MainMenuBuilder_ImageConverter, i::IMAGE_CONVERTER),
+                image_converter,
                 image_editor,
                 t!(MainMenuBuilder_ImageEffects, i::MAGIC_WAND),
                 image_resizer,
                 image_splitter,
-                t!(MainMenuBuilder_ImageThumbnailer, i::IMAGE_THUMBNAILER),
+                image_thumbnailer,
                 new_badge(t!(MainMenuBuilder_PhotoEditor, i::LAYERS)),
                 new_badge(t!(MainMenuBuilder_PixelEditor, i::PIXEL_EDITOR)),
                 t!(MainMenuBuilder_ImageViewer, i::EYE),
@@ -345,7 +351,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
             vec![
                 t!(MainMenuBuilder_AnalyzeImage, i::ROBOT),
                 hash_checker,
-                t!(MainMenuBuilder_IndexFolder, i::FOLDER_TREE),
+                index_folder,
                 t!(MainMenuBuilder_Metadata, i::TAG),
                 t!(MainMenuBuilder_OCR, i::TEXT_RECOGNITION),
                 t!(MainMenuBuilder_QRCode, i::QR_CODE),

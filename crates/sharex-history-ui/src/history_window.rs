@@ -19,6 +19,7 @@ use sharex_history::{History, HistoryFilter, HistoryItem};
 use sharex_icons::app as i;
 use sharex_l10n::{history as s, tr};
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu, Toggle};
+use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -1034,6 +1035,7 @@ impl HistoryView {
             items.clone(),
             usize::MAX,
             250.0,
+            Default::default(),
             &p,
             by_value(cx, move |this, i: usize, window, cx| {
                 if let Some(text) = items.get(i) {
@@ -1206,7 +1208,7 @@ impl HistoryView {
             )
     }
 
-    fn advanced_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn advanced_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         let a = &self.adv;
         let check = |id: &'static str, label: &'static str, checked: bool, cx: &mut Context<Self>, set: fn(&mut Self, bool)| {
@@ -1217,6 +1219,28 @@ impl HistoryView {
             }))
         };
         let date_row = |to: bool, date: NaiveDate, cx: &mut Context<Self>| self.date_picker(to, date, cx);
+        // `TypeFilterComboBox` is a plain `ComboBox`; the host filter is an editable one, which the keyboard does not
+        // drive the same way, and the dates are `DatePicker`s.
+        let type_nav = combo::state("type-combo", window, cx);
+        let type_keys = {
+            let types = self.types.clone();
+            let selected = a.kind.as_ref().and_then(|k| types.iter().position(|t| t == k));
+            let labels: Vec<SharedString> = types.iter().cloned().map(SharedString::from).collect();
+            let set_open = by_value(cx, |this: &mut Self, open: bool, _, cx| {
+                if open {
+                    this.popup = Some(Popup::Type);
+                } else if this.popup == Some(Popup::Type) {
+                    this.popup = None;
+                }
+                cx.notify();
+            });
+            let select = by_value(cx, move |this: &mut Self, i: usize, window, cx| {
+                if let Some(v) = types.get(i) {
+                    this.pick_from_list(Popup::Type, v, window, cx);
+                }
+            });
+            ComboKeys::new(self.popup == Some(Popup::Type), labels, selected, set_open, select)
+        };
         div()
             .p(px(12.0))
             .border_b_1()
@@ -1248,11 +1272,18 @@ impl HistoryView {
                     .child(
                         div()
                             .relative()
-                            .child(combo("type-combo", a.kind.clone().map(SharedString::from), tr(s::HistoryWindows_All_types), true, &p).on_click(cx.listener(|this, _, _, cx| {
-                                this.popup = if this.popup == Some(Popup::Type) { None } else { Some(Popup::Type) };
-                                cx.notify();
-                            })))
-                            .when(self.popup == Some(Popup::Type), |d| d.child(self.list_popup(Popup::Type, cx))),
+                            .child(combo::keyboard(
+                                combo("type-combo", a.kind.clone().map(SharedString::from), tr(s::HistoryWindows_All_types), true, &p).on_click(cx.listener(|this, _, _, cx| {
+                                    this.popup = if this.popup == Some(Popup::Type) { None } else { Some(Popup::Type) };
+                                    cx.notify();
+                                })),
+                                &type_nav,
+                                type_keys,
+                                &p,
+                                window,
+                                cx,
+                            ))
+                            .when(self.popup == Some(Popup::Type), |d| d.child(self.list_popup(Popup::Type, type_nav.read(cx).list(), cx))),
                     ),
             )
             .child(
@@ -1285,7 +1316,7 @@ impl HistoryView {
                                             })),
                                     ),
                             )
-                            .when(self.popup == Some(Popup::Host), |d| d.child(self.list_popup(Popup::Host, cx))),
+                            .when(self.popup == Some(Popup::Host), |d| d.child(self.list_popup(Popup::Host, Default::default(), cx))),
                     ),
             )
             .child(check("filter-date", tr(s::HistoryWindows_Date_range), a.filter_date, cx, |t, v| t.adv.filter_date = v))
@@ -1293,7 +1324,21 @@ impl HistoryView {
             .child(date_row(true, a.to, cx))
     }
 
-    fn list_popup(&self, popup: Popup, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Takes `v` from the Type or Host list and closes it.
+    fn pick_from_list(&mut self, popup: Popup, v: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match popup {
+            Popup::Type => self.adv.kind = Some(v.to_string()),
+            _ => {
+                let host = self.adv.host.clone();
+                self.set_input(&host, v, window, cx);
+            }
+        }
+        self.popup = None;
+        self.schedule_filter(cx);
+        cx.notify();
+    }
+
+    fn list_popup(&self, popup: Popup, keys: sharex_ui::combo::ListKeys, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         let items: Vec<String> = match popup {
             Popup::Type => self.types.clone(),
@@ -1309,20 +1354,15 @@ impl HistoryView {
             labels,
             selected,
             96.0,
+            keys,
             &p,
-            by_value(cx, move |this, i: usize, window, cx| {
-                if let Some(v) = items.get(i) {
-                    match popup {
-                        Popup::Type => this.adv.kind = Some(v.clone()),
-                        _ => {
-                            let host = this.adv.host.clone();
-                            this.set_input(&host, v, window, cx);
-                        }
-                    }
+            by_value(cx, move |this, i: usize, window, cx| match items.get(i) {
+                Some(v) => this.pick_from_list(popup, v, window, cx),
+                None => {
+                    this.popup = None;
+                    this.schedule_filter(cx);
+                    cx.notify();
                 }
-                this.popup = None;
-                this.schedule_filter(cx);
-                cx.notify();
             }),
         );
         gpui::deferred(gpui::anchored().child(div().pt(px(42.0)).child(list))).with_priority(2)
@@ -1400,6 +1440,7 @@ impl HistoryView {
             labels,
             selected,
             80.0,
+            Default::default(),
             &p,
             by_value(cx, move |this, i: usize, _, cx| {
                 if let Some(&v) = values.get(i) {
@@ -1423,7 +1464,7 @@ impl HistoryView {
         gpui::deferred(gpui::anchored().child(div().pt(px(40.0)).child(list))).with_priority(2)
     }
 
-    fn preview_pane(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn preview_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         let item = self.primary_item().is_some();
         let mut pane = div().relative().flex_1().min_h_0();
@@ -1466,7 +1507,7 @@ impl HistoryView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .when(self.advanced_visible, |d| d.child(self.advanced_panel(cx)))
+            .when(self.advanced_visible, |d| d.child(self.advanced_panel(window, cx)))
             .child(pane)
     }
 }
@@ -1496,7 +1537,7 @@ impl Render for HistoryView {
         let list_width = self.list_width;
         let menu = self.menu.as_ref().map(|(pos, m)| (*pos, m.clone()));
         let modal = self.modal.is_some().then(|| self.render_modal(window, cx));
-        let body = if self.grid.is_some() { self.image_layout(window, cx).into_any_element() } else { self.list_layout(list_width, cx).into_any_element() };
+        let body = if self.grid.is_some() { self.image_layout(window, cx).into_any_element() } else { self.list_layout(list_width, window, cx).into_any_element() };
         div()
             .id("history-window")
             .track_focus(&self.focus)
@@ -1534,7 +1575,7 @@ impl Render for HistoryView {
 
 impl HistoryView {
     /// The History window's content: the toolbar, then the list and the preview side by side.
-    fn list_layout(&mut self, list_width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn list_layout(&mut self, list_width: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
             .size_full()
             .px(px(MARGIN))
@@ -1565,7 +1606,7 @@ impl HistoryView {
                                 }),
                             ),
                     )
-                    .child(self.preview_pane(cx)),
+                    .child(self.preview_pane(window, cx)),
             )
     }
 }

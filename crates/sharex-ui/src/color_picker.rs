@@ -8,7 +8,7 @@
 use crate::{hsla, Theme};
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    canvas, div, fill, linear_color_stop, linear_gradient, point, px, size, App, AppContext, Bounds, Context, Corners,
+    canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, Corners,
     DispatchPhase, Edges, Entity, EventEmitter, Global, HitboxBehavior, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Window,
@@ -169,6 +169,8 @@ pub struct ColorPicker {
     drag: Option<Drag>,
     /// True while the hex field is being written by the picker, so its change event is ignored.
     syncing: bool,
+    /// Hides the alpha bar and the eyedropper ([`ColorPicker::rgb_only`]).
+    rgb_only: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -186,7 +188,17 @@ impl ColorPicker {
             InputEvent::Blur | InputEvent::PressEnter { .. } => this.sync_hex(window, cx),
             _ => {}
         });
-        Self { hsv: Hsv::from_rgb(color), alpha: color.a, original: color, hex, drag: None, syncing: false, _subscriptions: vec![sub] }
+        Self { hsv: Hsv::from_rgb(color), alpha: color.a, original: color, hex, drag: None, syncing: false, rgb_only: false, _subscriptions: vec![sub] }
+    }
+
+    /// Avalonia's `ColorPicker` with `IsAlphaEnabled="False"`, as the tool windows use it: no alpha bar and no
+    /// eyedropper (that control has none). Every colour it reports is opaque: a translucent hex is taken at full
+    /// opacity, and the transparent and translucent swatches are left out.
+    pub fn rgb_only(mut self) -> Self {
+        self.rgb_only = true;
+        self.alpha = 255;
+        self.original = self.original.with_alpha(255);
+        self
     }
 
     pub fn color(&self) -> Rgba8 {
@@ -213,7 +225,7 @@ impl ColorPicker {
         let hsv = Hsv::from_rgb(color);
         // Gray and black have no hue or saturation of their own: keep the slider positions instead of jumping.
         self.hsv = Hsv { h: if hsv.s == 0.0 || hsv.v == 0.0 { self.hsv.h } else { hsv.h }, s: if hsv.v == 0.0 { self.hsv.s } else { hsv.s }, v: hsv.v };
-        self.alpha = color.a;
+        self.alpha = if self.rgb_only { 255 } else { color.a };
         if update_hex {
             self.sync_hex(window, cx);
         }
@@ -386,17 +398,26 @@ impl Render for ColorPicker {
                 .tooltip(move |window, cx| crate::tooltip::Tooltip::view(tip.clone(), window, cx))
         };
 
+        let empty = || div().size(px(SWATCH)).flex_none().rounded(px(4.0)).border_1().border_color(hsla(p.border)).opacity(0.6);
         let mut grid = div().flex().flex_wrap().w(px(WIDTH)).gap(px(4.0));
         for (i, c) in palette().into_iter().enumerate() {
-            grid = grid.child(swatch(format!("palette-{i}").into(), c, c == color).on_click(cx.listener(move |this, _, window, cx| this.set_color(c, window, cx))));
+            grid = if self.rgb_only && c.a < 255 {
+                // The transparent swatch keeps its place in the grid, empty.
+                grid.child(empty())
+            } else {
+                grid.child(swatch(format!("palette-{i}").into(), c, c == color).on_click(cx.listener(move |this, _, window, cx| this.set_color(c, window, cx))))
+            };
         }
 
-        let recent = recent_colors(cx);
+        let mut recent = recent_colors(cx);
+        if self.rgb_only {
+            recent.retain(|c| c.a == 255);
+        }
         let mut recent_row = div().flex().flex_row().gap(px(4.0)).items_center();
         for i in 0..RECENT_SHOWN {
             recent_row = match recent.get(i).copied() {
                 Some(c) => recent_row.child(swatch(format!("recent-{i}").into(), c, false).on_click(cx.listener(move |this, _, window, cx| this.set_color(c, window, cx)))),
-                None => recent_row.child(div().size(px(SWATCH)).flex_none().rounded(px(4.0)).border_1().border_color(hsla(p.border)).opacity(0.6)),
+                None => recent_row.child(empty()),
             };
         }
 
@@ -431,8 +452,8 @@ impl Render for ColorPicker {
             .gap(px(10.0))
             .child(self.surface(Drag::Area, AREA_HEIGHT, cx))
             .child(self.surface(Drag::Hue, BAR_HEIGHT, cx))
-            .child(self.surface(Drag::Alpha, BAR_HEIGHT, cx))
-            .child(div().flex().flex_row().gap(px(6.0)).items_center().child(preview).child(hex).child(eyedropper))
+            .when(!self.rgb_only, |d| d.child(self.surface(Drag::Alpha, BAR_HEIGHT, cx)))
+            .child(div().flex().flex_row().gap(px(6.0)).items_center().child(preview).child(hex).when(!self.rgb_only, |d| d.child(eyedropper)))
             .child(grid)
             .child(div().h(px(1.0)).bg(hsla(p.separator)))
             .child(recent_row)

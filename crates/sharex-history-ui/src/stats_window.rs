@@ -14,6 +14,8 @@ use sharex_icons::app as i;
 use sharex_l10n::{history as s, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_ui::controls::button_frame;
+use sharex_ui::combo::{self, ComboKeys};
+use sharex_ui::fields::by_value;
 use sharex_ui::{hsla, icon, Theme};
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -708,7 +710,7 @@ impl StatsView {
             .child(highlight(tr(s::StatsWindow_BusiestDay), busiest, AnyNote::Text(busiest_note)))
     }
 
-    fn calendar_card(&self, stats: &HistoryStats, colors: &StatsColors, width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn calendar_card(&self, stats: &HistoryStats, colors: &StatsColors, width: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         let family = Theme::get(cx).font_family;
         let spans = Self::spans(stats);
@@ -809,25 +811,30 @@ impl StatsView {
                             let index = span_names.iter().position(|(v, _)| *v == span).unwrap_or(0);
                             let names: Vec<SharedString> = span_names.iter().map(|(_, n)| SharedString::from(n.clone())).collect();
                             let values: Vec<i32> = span_names.iter().map(|(v, _)| *v).collect();
-                            d.child(
-                                div()
-                                    .relative()
-                                    .child(sharex_ui::form::combo_box("span-combo", current_name.clone(), 140.0, true, self.span_open, &p).on_click(cx.listener(|this, _, _, cx| {
-                                        this.span_open = !this.span_open;
-                                        cx.notify();
-                                    })))
-                                    .when(self.span_open, |d| {
-                                        let e = cx.entity().downgrade();
-                                        let list = sharex_ui::form::combo_list("span-list", names, index, 140.0, &p, move |i, _, cx| {
-                                            let _ = e.update(cx, |this, cx| {
-                                                this.span = values.get(i).copied().unwrap_or(PAST_YEAR);
-                                                this.span_open = false;
-                                                cx.notify();
-                                            });
-                                        });
-                                        d.child(gpui::deferred(gpui::anchored().child(div().pt(px(34.0)).child(list))).with_priority(2))
-                                    }),
-                            )
+                            let select = Rc::new(by_value(cx, move |this: &mut Self, i: usize, _, cx| {
+                                this.span = values.get(i).copied().unwrap_or(PAST_YEAR);
+                                this.span_open = false;
+                                cx.notify();
+                            }));
+                            let set_open = by_value(cx, |this: &mut Self, open: bool, _, cx| {
+                                this.span_open = open;
+                                cx.notify();
+                            });
+                            let nav = combo::state("span-combo", window, cx);
+                            let keys = ComboKeys::new(self.span_open, names.clone(), Some(index), set_open, {
+                                let select = select.clone();
+                                move |i, w, cx| select(i, w, cx)
+                            });
+                            let trigger = sharex_ui::form::combo_box("span-combo", current_name.clone(), 140.0, true, self.span_open, &p).on_click(cx.listener(|this, _, _, cx| {
+                                this.span_open = !this.span_open;
+                                cx.notify();
+                            }));
+                            let trigger = combo::keyboard(trigger, &nav, keys, &p, window, cx);
+                            let list_keys = nav.read(cx).list();
+                            d.child(div().relative().child(trigger).when(self.span_open, |d| {
+                                let list = sharex_ui::form::combo_list("span-list", names, index, 140.0, list_keys, &p, move |i, w, cx| select(i, w, cx));
+                                d.child(gpui::deferred(gpui::anchored().child(div().pt(px(34.0)).child(list))).with_priority(2))
+                            }))
                         }),
                 )
                 .child(
@@ -1099,7 +1106,7 @@ impl Render for StatsView {
                         .gap(px(8.0))
                         .child(self.total_card(&stats, &colors, &p))
                         .child(self.highlights(&stats, &p))
-                        .child(self.calendar_card(&stats, &colors, chart_width, cx))
+                        .child(self.calendar_card(&stats, &colors, chart_width, window, cx))
                         .child(self.hour_card(&stats, &colors, cx))
                         .child(div().flex().gap(px(8.0)).child(self.weekdays_card(&stats, &colors, &p)).child(self.entries_card("apps", tr(s::StatsWindow_TopApps), &stats.apps, &colors, &p)))
                         .child(

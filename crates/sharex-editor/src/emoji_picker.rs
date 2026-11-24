@@ -205,20 +205,29 @@ impl Render for EmojiPicker {
 
         let groups: Vec<SharedString> = emoji::groups().iter().map(|g| SharedString::from(g.clone())).collect();
         let group_name = groups.get(self.group).cloned().unwrap_or_default();
-        let ge = entity.clone();
-        let mut group_combo = div().relative().w(px(GROUP_WIDTH)).child(
-            sharex_ui::form::combo_box("emoji-group", group_name, GROUP_WIDTH, true, self.group_open, &p)
-                .w_full()
-                .font_weight(gpui::FontWeight::NORMAL)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.group_open = !this.group_open;
-                    cx.notify();
-                })),
-        );
+        let select = {
+            let ge = entity.clone();
+            std::rc::Rc::new(move |i: usize, window: &mut Window, cx: &mut gpui::App| ge.update(cx, |this, cx| this.select_group(i, window, cx)))
+        };
+        let set_open = sharex_ui::fields::by_value(cx, |this: &mut Self, open: bool, _, cx| {
+            this.group_open = open;
+            cx.notify();
+        });
+        let nav = sharex_ui::combo::state("emoji-group", window, cx);
+        let keys = sharex_ui::combo::ComboKeys::new(self.group_open, groups.clone(), Some(self.group), set_open, {
+            let select = select.clone();
+            move |i, w, cx| select(i, w, cx)
+        });
+        let trigger = sharex_ui::form::combo_box("emoji-group", group_name, GROUP_WIDTH, true, self.group_open, &p)
+            .w_full()
+            .font_weight(gpui::FontWeight::NORMAL)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.group_open = !this.group_open;
+                cx.notify();
+            }));
+        let mut group_combo = div().relative().w(px(GROUP_WIDTH)).child(sharex_ui::combo::keyboard(trigger, &nav, keys, &p, window, cx));
         if self.group_open {
-            let list = sharex_ui::form::combo_list("emoji-group-list", groups, self.group, GROUP_WIDTH, &p, move |i, window, cx| {
-                ge.update(cx, |this, cx| this.select_group(i, window, cx))
-            });
+            let list = sharex_ui::form::combo_list("emoji-group-list", groups, self.group, GROUP_WIDTH, nav.read(cx).list(), &p, move |i, w, cx| select(i, w, cx));
             group_combo =
                 group_combo.child(div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)));
         }

@@ -3,6 +3,7 @@
 //! of rows. Pages are described as data and rebuilt on every render from the live settings, like ShareX's
 //! `TaskSettingsPageBuilder`.
 
+use crate::combo::{self, ComboKeys};
 use crate::form::{check_box, combo_box, combo_list, compact_button, hint, section_title, text_box_frame};
 use crate::{accent_gradient, hsla, icon, Theme};
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -236,22 +237,41 @@ impl SettingsView {
                 let open = self.open_combo.as_deref() == Some(key.as_str());
                 let text = options.get(selected).cloned().unwrap_or_default();
                 let k = key.clone();
-                let mut wrapper = div().relative().child(combo_box(SharedString::from(format!("{key}-box")), text, 250.0, enabled, open, &p).when(enabled, |d| {
-                    d.on_click(cx.listener(move |v, _, _, cx| {
-                        v.open_combo = if v.open_combo.as_deref() == Some(k.as_str()) { None } else { Some(k.clone()) };
-                        cx.notify();
-                    }))
-                }));
-                if open {
+                let select = {
                     let set = set.clone();
                     let entity = cx.entity();
-                    let list = combo_list(SharedString::from(format!("{key}-list")), options.clone(), selected, 250.0, &p, move |i, _, cx| {
+                    std::rc::Rc::new(move |i: usize, _: &mut Window, cx: &mut App| {
                         set(i, cx);
                         on_change(cx);
                         entity.update(cx, |v, cx| {
                             v.open_combo = None;
                             cx.notify();
                         });
+                    })
+                };
+                let nav = combo::state(SharedString::from(format!("{key}-box")), window, cx);
+                let set_open = {
+                    let k = key.clone();
+                    crate::fields::by_value(cx, move |v: &mut Self, open: bool, _, cx| {
+                        v.open_combo = open.then(|| k.clone());
+                        cx.notify();
+                    })
+                };
+                let keys = ComboKeys::new(open, options.clone(), Some(selected), set_open, {
+                    let select = select.clone();
+                    move |i, w, cx| select(i, w, cx)
+                })
+                .enabled(enabled);
+                let trigger = combo_box(SharedString::from(format!("{key}-box")), text, 250.0, enabled, open, &p).when(enabled, |d| {
+                    d.on_click(cx.listener(move |v, _, _, cx| {
+                        v.open_combo = if v.open_combo.as_deref() == Some(k.as_str()) { None } else { Some(k.clone()) };
+                        cx.notify();
+                    }))
+                });
+                let mut wrapper = div().relative().child(combo::keyboard(trigger, &nav, keys, &p, window, cx));
+                if open {
+                    let list = combo_list(SharedString::from(format!("{key}-list")), options.clone(), selected, 250.0, nav.read(cx).list(), &p, move |i, w, cx| {
+                        select(i, w, cx)
                     });
                     wrapper = wrapper.child(div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(2)));
                 }
