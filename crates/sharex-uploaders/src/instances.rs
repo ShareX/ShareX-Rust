@@ -775,6 +775,8 @@ pub fn migrate_from_legacy_with_secrets(
         if let Some(store) = secrets
             && let Err(e) = crate::instance_secrets::seal_instance(store, &mut inst, None)
         {
+            // Never leave a credential in the instance when it could not be stored.
+            crate::instance_secrets::strip_secrets(&mut inst.settings);
             report.unmapped.push(format!("Credentials of '{name}' could not be stored securely: {e}"));
         }
         let id = inst.id.clone();
@@ -806,6 +808,8 @@ pub fn migrate_from_legacy_with_secrets(
         if let Some(store) = secrets
             && let Err(e) = crate::instance_secrets::seal_instance(store, &mut inst, None)
         {
+            // Never leave a credential in the instance when it could not be stored.
+            crate::instance_secrets::strip_secrets(&mut inst.settings);
             report.unmapped.push(format!("Credentials of '{name}' could not be stored securely: {e}"));
         }
         let id = inst.id.clone();

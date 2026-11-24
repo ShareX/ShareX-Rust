@@ -413,7 +413,8 @@ fn a_sealed_instance_shows_a_marker_and_editing_can_keep_replace_clear_or_delete
     inst.settings["Headers"].as_object_mut().unwrap().remove("Authorization");
     seal_instance(&store, inst, None).unwrap();
     let sent = apply_headers(&table, &id, &store);
-    assert!(sent["Headers"].get("Authorization").is_none_or(|v| v.as_str() == Some("")), "{sent}");
+    // A deleted header is gone, not put back empty (a custom uploader's settings replace the whole item).
+    assert!(sent["Headers"].get("Authorization").is_none(), "{sent}");
     assert_eq!(sent["Arguments"]["api_key"].as_str().unwrap_or(""), "");
     // With nothing left to protect the instance stays sealed (an empty entry), so it never takes another account's.
     assert!(table.instance_by_id(&id).unwrap().secret_ref.is_some());
@@ -506,4 +507,35 @@ fn a_failing_store_leaves_the_instance_as_it_was() {
     store.delete(sealed.secret_ref.as_deref().unwrap()).unwrap();
     assert!(table.duplicate_instance(&sealed.id, Some("Copy"), Some(&store)).is_err());
     assert!(table.duplicate_instance(&sealed.id, Some("Copy"), None).is_err());
+}
+
+#[test]
+fn a_credential_that_was_empty_when_sealed_and_is_then_deleted_never_takes_the_legacy_value() {
+    // The instance was sealed for account A with no application key; the legacy config holds account B's.
+    let mut a = UploadersConfig::default();
+    a.b2_application_key_id = "KEY-ID-A".into();
+    a.b2_application_key = "B2-ACCOUNT-A-KEY".into();
+    a.b2_bucket_name = "bucket-a".into();
+    let mut legacy = UploadersConfig::default();
+    legacy.b2_application_key = "B2-ACCOUNT-B-KEY".into();
+    let store = MemorySecretStore::new();
+    let mut table = FileTypeRouteTable::default();
+    let inst = table.add_instance_from_config("B2 A", "BackblazeB2", &a, None, Some(&store)).unwrap();
+    let inst = table.instances.iter_mut().find(|i| i.id == inst.id).unwrap();
+    // First the user empties the key (nothing is stored for it any more), then deletes the line.
+    inst.settings["B2ApplicationKey"] = json!("");
+    seal_instance(&store, inst, None).unwrap();
+    inst.settings.as_object_mut().unwrap().remove("B2ApplicationKey");
+    seal_instance(&store, inst, None).unwrap();
+    assert!(inst.secret_ref.is_some());
+    let (applied, _) = try_apply_instance_to_config_with_secrets(&legacy, inst, Some(&store)).unwrap();
+    assert_eq!(applied.b2_application_key, "", "account B's key was sent for account A");
+    assert_eq!(applied.b2_application_key_id, "KEY-ID-A");
+}
+
+#[test]
+fn a_failing_store_during_migration_leaves_no_plaintext_in_any_instance() {
+    let migrated = migrate_from_legacy_with_secrets(&ApplicationConfig::default(), &HotkeysConfig::default(), &legacy_config(), Some(&FailingStore));
+    assert_no_secret_in(&serde_json::to_string(&migrated.table).unwrap());
+    assert!(migrated.table.instances.iter().all(|i| !has_inline_secrets(&i.settings)));
 }

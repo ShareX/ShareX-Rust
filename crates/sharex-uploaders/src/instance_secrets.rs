@@ -287,12 +287,8 @@ pub fn store_settings_secrets(
     let mut all = load_instance_secrets(store, existing_ref)?;
     let mut seen = std::collections::BTreeSet::new();
     seal_walk(settings, "", false, &mut all, &mut seen);
-    // A credential whose key the user deleted: put the key back empty, so the instance blanks that setting instead of
-    // letting the legacy account's value show through the settings merge.
-    let deleted: Vec<String> = all.keys().filter(|p| !seen.contains(*p) && !is_oauth_path(p)).cloned().collect();
-    for path in &deleted {
-        set_path(settings, path, String::new());
-    }
+    // A credential whose key the user deleted is dropped from the store below. Nothing else of the legacy account
+    // may show through: `try_apply_instance_to_config_with_secrets` blanks the flat-merge credentials first.
     all.retain(|path, _| seen.contains(path) || is_oauth_path(path));
     if let Some(extra) = extra {
         all.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -448,6 +444,15 @@ pub fn try_apply_instance_to_config_with_secrets(
         }
     }
     scrub_markers(&mut inst.settings);
+    // A sealed instance on the flat key-by-key merge never inherits a credential from the legacy account: blank them
+    // in the base first, so a key the instance does not carry (deleted, or empty when sealed) stays empty.
+    let blanked;
+    let base = if sealed && uses_flat_merge(&inst.uploader) {
+        blanked = blank_flat_credentials(base);
+        &blanked
+    } else {
+        base
+    };
     let (mut cfg, idx) = crate::instances::apply_instance_settings(base, &inst);
     // The settings merge round-trips the config through JSON, which drops OAuth secrets: restore every account
     // from `base`, then let the instance's own accounts replace the ones it carries.
@@ -518,4 +523,30 @@ pub fn seal_instance(
 pub fn has_inline_secrets(settings: &Value) -> bool {
     let mut copy = settings.clone();
     !extract_instance_secrets(&mut copy).is_empty()
+}
+
+/// Uploaders whose settings merge key by key over the legacy config (see `apply_instance_settings`); every other
+/// uploader replaces its whole settings struct, so nothing of the legacy account can show through.
+const WHOLE_SETTINGS_UPLOADERS: &[&str] = &[
+    "CustomUploader", "AmazonS3", "Lambda", "Pomf", "Pastebin", "PrivateBin", "ImageShack", "Flickr", "ImgFish",
+    "Lithiio", "Plik", "Pushbullet", "SharedFolder",
+];
+
+fn uses_flat_merge(uploader: &str) -> bool {
+    !WHOLE_SETTINGS_UPLOADERS.iter().any(|u| u.eq_ignore_ascii_case(uploader))
+}
+
+/// A copy of `base` with every top-level credential field emptied (OAuth accounts are handled separately).
+fn blank_flat_credentials(base: &UploadersConfig) -> UploadersConfig {
+    if let Ok(Value::Object(mut map)) = serde_json::to_value(base) {
+        for (k, v) in map.iter_mut() {
+            if SECRET_KEYS.contains(&k.as_str()) && v.is_string() {
+                *v = Value::String(String::new());
+            }
+        }
+        if let Ok(cfg) = serde_json::from_value::<UploadersConfig>(Value::Object(map)) {
+            return cfg;
+        }
+    }
+    base.clone()
 }
