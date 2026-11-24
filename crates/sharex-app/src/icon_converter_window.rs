@@ -5,9 +5,10 @@
 //! thread, then the save dialog asks where the icon goes.
 //!
 //! GPUI's file dialogs take neither a title nor file type filters, so Browse shows every file and the save dialog
-//! offers no "Icon file (*.ico)" choice; a name typed without an extension gets `.ico`, as `DefaultExtension="ico"`
-//! adds it. GPUI has no wait cursor either, so while converting the window shows "Creating icon..." with Browse and
-//! Convert disabled, without `StandardCursorType.Wait`.
+//! offers no "Icon file (*.ico)" choice or `DefaultExtension="ico"`: the name starts as the source's name with `.ico`,
+//! and the icon is saved under exactly the name the dialog returns (adding `.ico` afterwards would skip the dialog's
+//! overwrite check). GPUI has no wait cursor either, so while converting the window shows "Creating icon..." with
+//! Browse and Convert disabled, without `StandardCursorType.Wait`.
 
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, Context, Corners,
@@ -57,19 +58,19 @@ pub fn selected_sizes(checked: &[bool]) -> Vec<u32> {
     ic::SUPPORTED_SIZES.iter().zip(checked).filter(|(_, on)| **on).map(|(size, _)| *size).collect()
 }
 
-/// `DefaultExtension="ico"`: a name chosen in the save dialog without an extension gets `.ico`; one with an extension
-/// is kept as it is, as the platform dialogs keep it.
-pub fn with_ico_extension(path: PathBuf) -> PathBuf {
-    if path.extension().is_some_and(|e| !e.is_empty()) {
-        return path;
+/// `Is16Selected` to `Is256Selected` as the window starts: the sizes of `DEFAULT_SIZES` checked.
+pub fn default_sizes() -> [bool; 6] {
+    let mut sizes = [false; 6];
+    for (on, size) in sizes.iter_mut().zip(ic::SUPPORTED_SIZES) {
+        *on = ic::DEFAULT_SIZES.contains(size);
     }
-    let mut name = path.into_os_string();
-    if name.to_string_lossy().ends_with('.') {
-        name.push("ico");
-    } else {
-        name.push(".ico");
-    }
-    PathBuf::from(name)
+    sizes
+}
+
+/// `CanConvert`: an image, a size, and nothing running. A decode still running counts as running, so the icon is never
+/// made from an image that is about to be replaced (legacy decodes on the UI thread, where this cannot happen).
+pub fn convert_enabled(has_image: bool, checked: &[bool], busy: bool, loading: bool) -> bool {
+    !busy && !loading && ic::can_convert(has_image, &selected_sizes(checked))
 }
 
 /// The folder the save dialog starts in: the source image's folder, or the home folder. (Avalonia's picker starts in
@@ -124,15 +125,17 @@ fn decode(path: PathBuf) -> Option<Loaded> {
     if w == 0 || h == 0 {
         return None;
     }
+    let scaled;
     let preview_image = if w.max(h) > PREVIEW_MAX {
         let scale = PREVIEW_MAX as f32 / w.max(h) as f32;
         let (pw, ph) = (((w as f32 * scale).round() as u32).max(1), ((h as f32 * scale).round() as u32).max(1));
-        image::imageops::resize(&source, pw, ph, image::imageops::FilterType::Triangle)
+        scaled = image::imageops::resize(&source, pw, ph, image::imageops::FilterType::Triangle);
+        &scaled
     } else {
-        source.clone()
+        &source
     };
     let (pw, ph) = preview_image.dimensions();
-    let preview = sharex_editor::surface::render_image(&preview_image, 0, 0, pw, ph);
+    let preview = sharex_editor::surface::render_image(preview_image, 0, 0, pw, ph);
     Some(Loaded { path, source: Arc::new(source), preview, preview_size: (w, h) })
 }
 
@@ -155,15 +158,13 @@ pub struct IconConverterWindow {
     bit_depth: IconBitDepth,
     /// Which load is the latest: a slower earlier decode does not replace a newer image.
     load_version: u64,
+    /// The latest load is still decoding.
+    loading: bool,
     focus: FocusHandle,
 }
 
 impl IconConverterWindow {
     fn new(cx: &mut Context<Self>) -> Self {
-        let mut sizes = [false; 6];
-        for (on, size) in sizes.iter_mut().zip(ic::SUPPORTED_SIZES) {
-            *on = ic::DEFAULT_SIZES.contains(size);
-        }
         Self {
             image_path: None,
             source: None,
@@ -171,16 +172,17 @@ impl IconConverterWindow {
             details: tr(s::IconConverterViewModel_Drop_or_choose).to_string(),
             status: String::new(),
             busy: false,
-            sizes,
+            sizes: default_sizes(),
             bit_depth: ic::DEFAULT_BIT_DEPTH,
             load_version: 0,
+            loading: false,
             focus: cx.focus_handle(),
         }
     }
 
     /// `CanConvert`.
     fn can_convert(&self) -> bool {
-        !self.busy && ic::can_convert(self.source.is_some(), &selected_sizes(&self.sizes))
+        convert_enabled(self.source.is_some(), &self.sizes, self.busy, self.loading)
     }
 
     /// `BrowseAsync`: picks one file and loads it.
@@ -192,14 +194,24 @@ impl IconConverterWindow {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(tr(s::IconConverterViewModel_Select_image_dialog).into()),
+            // GPUI shows `prompt` as the accept button's label, not as the title, so the platform's own label stays.
+            prompt: None,
         });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = receiver.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = this.update_in(cx, |this, window, cx| this.load_image(path, window, cx));
+        cx.spawn_in(window, async move |this, cx| match receiver.await {
+            Ok(Ok(Some(paths))) => {
+                if let Some(path) = paths.into_iter().next() {
+                    let _ = this.update_in(cx, |this, window, cx| this.load_image(path, window, cx));
+                }
             }
+            // No file picker (a missing portal on Linux): `Image_picker_unavailable`, as legacy says without one.
+            Ok(Err(e)) => {
+                log::warn!("the image picker failed: {e:#}");
+                let _ = this.update(cx, |this, cx| {
+                    this.status = tr(s::IconConverterViewModel_Image_picker_unavailable).to_string();
+                    cx.notify();
+                });
+            }
+            _ => {}
         })
         .detach();
     }
@@ -211,16 +223,16 @@ impl IconConverterWindow {
             return;
         }
         self.load_version += 1;
+        self.loading = true;
+        cx.notify();
         let version = self.load_version;
         cx.spawn_in(window, async move |this, cx| {
             let loaded = cx.background_executor().spawn(async move { decode(path) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.load_version != version {
-                    if let Some(loaded) = loaded {
-                        let _ = window.drop_image(loaded.preview);
-                    }
                     return;
                 }
+                this.loading = false;
                 match loaded {
                     Some(loaded) => {
                         let (w, h) = loaded.preview_size;
@@ -271,7 +283,7 @@ impl IconConverterWindow {
             };
             let Ok(receiver) = this.update(cx, |_, cx| cx.prompt_for_new_path(&folder, Some(&name))) else { return };
             let path = match receiver.await {
-                Ok(Ok(Some(path))) => with_ico_extension(path),
+                Ok(Ok(Some(path))) => path,
                 Ok(Err(e)) => {
                     log::warn!("the icon save dialog failed: {e:#}");
                     return finish(&this, tr(s::IconConverterViewModel_Save_dialog_unavailable).to_string(), cx);
@@ -560,26 +572,20 @@ mod tests {
     }
 
     #[test]
-    fn the_window_starts_with_every_size_at_32_bits() {
-        let sizes: Vec<bool> = ic::SUPPORTED_SIZES.iter().map(|s| ic::DEFAULT_SIZES.contains(s)).collect();
-        assert_eq!(selected_sizes(&sizes), ic::SUPPORTED_SIZES.to_vec());
-        assert_eq!(ic::DEFAULT_BIT_DEPTH, IconBitDepth::TrueColor32);
+    fn the_window_starts_with_every_size_checked() {
+        assert_eq!(default_sizes(), [true; 6]);
+        assert_eq!(selected_sizes(&default_sizes()), vec![16, 32, 48, 64, 128, 256]);
     }
 
     #[test]
-    fn convert_needs_an_image_and_a_size() {
-        assert!(!ic::can_convert(false, &selected_sizes(&[true; 6])));
-        assert!(!ic::can_convert(true, &selected_sizes(&[false; 6])));
-        assert!(ic::can_convert(true, &selected_sizes(&[false, false, false, false, false, true])));
-    }
-
-    #[test]
-    fn saved_names_get_ico_only_without_an_extension() {
-        assert_eq!(with_ico_extension(PathBuf::from("out/logo")), PathBuf::from("out/logo.ico"));
-        assert_eq!(with_ico_extension(PathBuf::from("out/logo.")), PathBuf::from("out/logo.ico"));
-        assert_eq!(with_ico_extension(PathBuf::from("out/logo.ico")), PathBuf::from("out/logo.ico"));
-        assert_eq!(with_ico_extension(PathBuf::from("out/logo.png")), PathBuf::from("out/logo.png"));
-        assert_eq!(with_ico_extension(PathBuf::from("out.d/logo")), PathBuf::from("out.d/logo.ico"));
+    fn convert_needs_an_image_a_size_and_nothing_running() {
+        let one = [false, false, false, false, false, true];
+        assert!(convert_enabled(true, &one, false, false));
+        assert!(!convert_enabled(false, &[true; 6], false, false));
+        assert!(!convert_enabled(true, &[false; 6], false, false));
+        // Converting, or a newer image still decoding.
+        assert!(!convert_enabled(true, &[true; 6], true, false));
+        assert!(!convert_enabled(true, &[true; 6], false, true));
     }
 
     #[test]
