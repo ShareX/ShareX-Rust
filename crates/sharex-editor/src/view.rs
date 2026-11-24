@@ -365,6 +365,11 @@ impl EditorView {
         annotation_canvas::handle_at(&self.editor, p, |ip| pl.to_window(ip))
     }
 
+    /// Whether the pointer is over a handle of the selected annotation: the open hand.
+    fn over_handle(&self) -> bool {
+        !self.pointer_down && self.hover_point.is_some_and(|ip| self.handle_at(self.placement.to_window(ip)).is_some())
+    }
+
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         if let Some(p) = self.popup {
@@ -513,12 +518,13 @@ impl EditorView {
         let hover = self.placement.host.contains(&e.position).then(|| self.placement.to_image(e.position));
         if hover != self.hover_point {
             let before = self.hovered_outline_id();
+            let handle_before = self.over_handle();
             let handles = self.editor.crop_handles();
             let crop_before = crop_handle_at(&handles, e.position, self.placement);
             let crop_was = self.hover_point.and_then(|ip| crop_handle_at(&handles, self.placement.to_window(ip), self.placement));
             self.hover_point = hover;
-            // The cursor changes over the crop handles.
-            if self.hovered_outline_id() != before || crop_before != crop_was {
+            // The cursor changes over the crop and selection handles.
+            if self.hovered_outline_id() != before || crop_before != crop_was || self.over_handle() != handle_before {
                 cx.notify();
             }
         }
@@ -1291,7 +1297,7 @@ impl EditorView {
         } else if let Some(h) = over_crop_handle {
             crop_cursor(h)
         } else {
-            annotation_canvas::tool_cursor(self.editor.tool)
+            annotation_canvas::canvas_cursor(&self.editor, self.over_handle(), self.hovered_outline_id().is_some())
         };
         CanvasFrame {
             canvas_resize: self.canvas_size_paint(&p),

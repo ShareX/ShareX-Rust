@@ -169,17 +169,36 @@ pub fn replace_image_from_file<H: ToolbarHost + 'static>(id: Uuid, window: &mut 
     });
 }
 
-/// Whether an annotation is being moved, resized or rotated (not drawn): the closed hand cursor.
+/// Whether an annotation is being moved, resized or rotated, or the pending crop dragged: the closed hand cursor
+/// (`BeginInteractionCursorCapture(ClosedHand)`). Drawing a shape or a Crop, Clone or Cut out rectangle keeps the
+/// tool's crosshair.
 pub fn dragging_shape(editor: &Editor) -> bool {
-    editor.is_interacting() && editor.drawing_id().is_none()
+    editor.is_dragging_crop() || (editor.interacting_id().is_some() && editor.drawing_id().is_none())
 }
 
-/// The canvas cursor for the active tool: an arrow for Select, else a crosshair.
+/// The canvas cursor for the active tool (`GetDefaultCanvasCursor`): an arrow for Select, else ShareX's crosshair.
 pub fn tool_cursor(tool: EditorTool) -> CursorStyle {
     if tool == EditorTool::Select {
         CursorStyle::Arrow
     } else {
         CursorStyle::Crosshair
+    }
+}
+
+/// The canvas cursor, shared by the Image editor and Region capture: the closed hand while dragging, the tool's cursor
+/// while drawing, the open hand over a selection handle (`GetSelectionHandleCursor`), the arrow over a shape the
+/// pointer would pick up (`ApplyHoveredShapeCursor`), else the tool's cursor.
+pub fn canvas_cursor(editor: &Editor, over_handle: bool, over_shape: bool) -> CursorStyle {
+    if dragging_shape(editor) {
+        CursorStyle::ClosedHand
+    } else if editor.is_interacting() {
+        tool_cursor(editor.tool)
+    } else if over_handle {
+        CursorStyle::OpenHand
+    } else if over_shape {
+        CursorStyle::Arrow
+    } else {
+        tool_cursor(editor.tool)
     }
 }
 
@@ -314,6 +333,35 @@ mod tests {
         assert_eq!(handle_at(&e, point(px(5.0), px(5.0)), to_window), Some(Handle::TopLeft));
         assert_eq!(handle_at(&e, point(px(55.0), px(45.0)), to_window), Some(Handle::BottomRight));
         assert_eq!(handle_at(&e, point(px(30.0), px(25.0)), to_window), None);
+    }
+
+    #[test]
+    fn canvas_cursor_follows_the_avalonia_editor() {
+        let mut e = editor_with_rectangle();
+        // At rest: the tool's crosshair, the open hand over a handle, the arrow over a shape it would pick up.
+        assert_eq!(canvas_cursor(&e, false, false), CursorStyle::Crosshair);
+        assert_eq!(canvas_cursor(&e, true, false), CursorStyle::OpenHand);
+        assert_eq!(canvas_cursor(&e, true, true), CursorStyle::OpenHand);
+        assert_eq!(canvas_cursor(&e, false, true), CursorStyle::Arrow);
+        // Resizing by a handle: the closed hand.
+        press(&mut e, point(px(55.0), px(45.0)), P::new(110.0, 90.0), Modifiers::default(), to_window);
+        assert_eq!(canvas_cursor(&e, true, false), CursorStyle::ClosedHand);
+        e.release(P::new(110.0, 90.0), Modifiers::default());
+        // Drawing keeps the crosshair, even where a handle was.
+        e.press(P::new(150.0, 10.0), Modifiers::default());
+        e.drag(P::new(190.0, 40.0), Modifiers::default());
+        assert!(e.drawing_id().is_some());
+        assert_eq!(canvas_cursor(&e, true, false), CursorStyle::Crosshair);
+        e.release(P::new(190.0, 40.0), Modifiers::default());
+        // The Select tool shows the arrow.
+        e.set_tool(EditorTool::Select);
+        assert_eq!(canvas_cursor(&e, false, false), CursorStyle::Arrow);
+        // Dragging a Cut out rectangle is drawing, not moving: the crosshair.
+        e.set_tool(EditorTool::CutOut);
+        e.press(P::new(20.0, 20.0), Modifiers::default());
+        e.drag(P::new(60.0, 60.0), Modifiers::default());
+        assert!(!dragging_shape(&e));
+        assert_eq!(canvas_cursor(&e, false, false), CursorStyle::Crosshair);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 
 use crate::state::AppState;
 use gpui::{
-    div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, CursorStyle, ExternalPaths,
+    div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, ExternalPaths,
     FocusHandle, FontWeight, Global, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, WindowBackgroundAppearance, WindowBounds,
     WindowDecorations, WindowHandle, WindowKind,
@@ -180,7 +180,8 @@ impl Render for DragDropUploadWindow {
             .bg(accent_gradient(&p))
             .border(px(border_px))
             .border_color(hsla(p.accent_foreground))
-            .cursor(CursorStyle::OpenHand)
+            // `Cursor="SizeAll"`.
+            .cursor(sharex_ui::cursor::size_all())
             .font_family(theme.font_family)
             .flex()
             .flex_col()

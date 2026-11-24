@@ -6,6 +6,7 @@ pub mod color_picker;
 pub mod combo;
 pub mod date_picker;
 pub mod controls;
+pub mod cursor;
 pub mod dismiss;
 pub mod dialog;
 pub mod edit_combo;
@@ -20,6 +21,9 @@ pub mod icon;
 pub mod menu;
 pub mod tooltip;
 pub mod vector;
+mod sys;
+
+pub use sys::application;
 
 pub use icon::{icon, Icon};
 
