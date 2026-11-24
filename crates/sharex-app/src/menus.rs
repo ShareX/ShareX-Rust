@@ -285,6 +285,8 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     ruler.action = Rc::new(job(HotkeyType::Ruler));
     let mut image_resizer = t!(MainMenuBuilder_ImageResizer, i::RESIZE);
     image_resizer.action = Rc::new(job(HotkeyType::ImageResizer));
+    let mut image_converter = t!(MainMenuBuilder_ImageConverter, i::IMAGE_CONVERTER);
+    image_converter.action = Rc::new(job(HotkeyType::ImageConverter));
     let mut classic_ruler = t!(MainMenuBuilder_ClassicRuler, i::RULER);
     classic_ruler.action = Rc::new(job(HotkeyType::ClassicRuler));
     let mut inspect_window = t!(MainMenuBuilder_InspectWindow, i::INSPECT_WINDOW);
@@ -293,6 +295,8 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     hash_checker.action = Rc::new(job(HotkeyType::HashCheck));
     let mut pin_to_screen = t!(MainMenuBuilder_PinToScreenDialog, i::PIN);
     pin_to_screen.action = Rc::new(job(HotkeyType::PinToScreen));
+    let mut index_folder = t!(MainMenuBuilder_IndexFolder, i::FOLDER_TREE);
+    index_folder.action = Rc::new(crate::directory_indexer_window::show);
     let mut network_monitor = t!(MainMenuBuilder_NetworkMonitor, i::ACTIVITY);
     network_monitor.action = Rc::new(job(HotkeyType::NetworkMonitor));
     vec![
@@ -311,11 +315,11 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
             tr(m::MainMenuBuilder_ToolCategoryImages),
             vec![
                 t!(MainMenuBuilder_BackgroundRemover, i::BACKGROUND_REMOVER),
-                t!(MainMenuBuilder_IconConverter, i::ICON_CONVERTER),
+                ToolEntry { action: Rc::new(job(HotkeyType::IconConverter)), ..t!(MainMenuBuilder_IconConverter, i::ICON_CONVERTER) },
                 t!(MainMenuBuilder_ImageBeautifier, i::IMAGE_BEAUTIFIER),
                 t!(MainMenuBuilder_ImageCombiner, i::COMBINE),
                 t!(MainMenuBuilder_ImageComparer, i::IMAGE_COMPARER),
-                t!(MainMenuBuilder_ImageConverter, i::IMAGE_CONVERTER),
+                image_converter,
                 image_editor,
                 t!(MainMenuBuilder_ImageEffects, i::MAGIC_WAND),
                 image_resizer,
@@ -343,7 +347,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
             vec![
                 t!(MainMenuBuilder_AnalyzeImage, i::ROBOT),
                 hash_checker,
-                t!(MainMenuBuilder_IndexFolder, i::FOLDER_TREE),
+                index_folder,
                 t!(MainMenuBuilder_Metadata, i::TAG),
                 t!(MainMenuBuilder_OCR, i::TEXT_RECOGNITION),
                 t!(MainMenuBuilder_QRCode, i::QR_CODE),

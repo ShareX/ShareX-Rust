@@ -53,6 +53,8 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::OpenHistory => crate::history::open_history(cx),
         HotkeyType::Ruler => crate::ruler::open(cx),
         HotkeyType::ImageResizer => crate::image_resizer_window::show(Vec::new(), cx),
+        HotkeyType::ImageConverter => crate::image_converter_window::show(Vec::new(), cx),
+        HotkeyType::IconConverter => crate::icon_converter_window::show(cx),
         HotkeyType::PinToScreen => match file_path {
             Some(ref path) => crate::pin_to_screen::pin_file(path, &task, cx),
             None => crate::pin_to_screen::show_startup(task, cx),
@@ -71,6 +73,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
             None => crate::upload_jobs::upload_file_dialog(task, cx),
         },
         HotkeyType::FolderUpload => crate::upload_jobs::upload_folder_dialog(task, cx),
+        HotkeyType::IndexFolder => crate::directory_indexer_window::index_folder_dialog(cx),
         HotkeyType::ClipboardUpload => crate::upload_jobs::clipboard_upload(task, cx),
         HotkeyType::ClipboardUploadWithContentViewer => crate::upload_dialogs::show_clipboard_upload(task, cx),
         HotkeyType::UploadText => crate::upload_dialogs::show_text_upload(task, cx),
