@@ -929,6 +929,13 @@ pub fn architecture_name(arch: &str) -> String {
     .to_string()
 }
 
+/// The `PRETTY_NAME` of an os-release file, without its quotes (`Interop.OSReleaseFile.GetPrettyName`).
+pub fn pretty_name(os_release: &str) -> Option<String> {
+    let value = os_release.lines().find_map(|l| l.trim().strip_prefix("PRETTY_NAME="))?.trim();
+    let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\''))).unwrap_or(value);
+    (!value.is_empty()).then(|| value.to_string())
+}
+
 /// `ApplicationInfo.VersionText` from the main window title (`ShareX Rust 22.4 Dev Portable`).
 pub fn version_text(title: &str) -> String {
     title.strip_prefix("ShareX Rust ").unwrap_or(title).to_string()
@@ -1295,6 +1302,11 @@ mod tests {
         assert_eq!(driver_text("32.0.15.6094", "8-14-2024"), "32.0.15.6094 (8-14-2024)");
         assert_eq!(driver_text("1.0", ""), "1.0");
         assert_eq!(edge_name(1), "Top");
+        assert_eq!(pretty_name("NAME=\"Ubuntu\"\nPRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\n").as_deref(), Some("Ubuntu 24.04.1 LTS"));
+        assert_eq!(pretty_name("PRETTY_NAME=Arch Linux").as_deref(), Some("Arch Linux"));
+        assert_eq!(pretty_name("PRETTY_NAME='Fedora Linux 41'").as_deref(), Some("Fedora Linux 41"));
+        assert_eq!(pretty_name("ID=x\nPRETTY_NAME=\"\""), None);
+        assert_eq!(pretty_name("ID=x"), None);
         let now = chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2026, 11, 24, 9, 5, 7).unwrap();
         assert_eq!(suggested_file_name(&now), "ShareX-display-diagnostics-2026-11-24-090507.txt");
         assert_eq!(failed("boom").text, format!("Display diagnostics failed:{NL}boom"));

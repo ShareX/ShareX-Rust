@@ -402,6 +402,11 @@ fn secondary_taskbars() -> Vec<Rect> {
     out
 }
 
+/// `DisplayConfigGetDeviceInfo` on a whole request packet: Windows writes past the header into the packet.
+unsafe fn device_info<T>(packet: &mut T) -> i32 {
+    unsafe { DisplayConfigGetDeviceInfo((packet as *mut T).cast::<DISPLAYCONFIG_DEVICE_INFO_HEADER>()) }
+}
+
 fn header(kind: i32, size: usize, adapter: LUID, id: u32) -> DISPLAYCONFIG_DEVICE_INFO_HEADER {
     DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: kind, size: size as u32, adapterId: adapter, id }
 }
@@ -435,20 +440,20 @@ fn display_targets() -> Vec<DisplayTarget> {
                 path.sourceInfo.adapterId,
                 path.sourceInfo.id,
             );
-            if DisplayConfigGetDeviceInfo(&mut source.header) == 0 {
+            if device_info(&mut source) == 0 {
                 target.source_device_name = from_wide(&source.viewGdiDeviceName);
             }
 
             let mut name: DISPLAYCONFIG_TARGET_DEVICE_NAME = zeroed();
             name.header = header(DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>(), t.adapterId, t.id);
-            if DisplayConfigGetDeviceInfo(&mut name.header) == 0 {
+            if device_info(&mut name) == 0 {
                 target.friendly_name = from_wide(&name.monitorFriendlyDeviceName);
             }
 
             let mut color: DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO = zeroed();
             color.header =
                 header(DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, size_of::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>(), t.adapterId, t.id);
-            if DisplayConfigGetDeviceInfo(&mut color.header) == 0 {
+            if device_info(&mut color) == 0 {
                 let value = color.Anonymous.value;
                 target.advanced_color_supported = value & 0x1 != 0;
                 target.advanced_color_enabled = value & 0x2 != 0;
@@ -457,7 +462,7 @@ fn display_targets() -> Vec<DisplayTarget> {
 
             let mut white: DISPLAYCONFIG_SDR_WHITE_LEVEL = zeroed();
             white.header = header(DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>(), t.adapterId, t.id);
-            if DisplayConfigGetDeviceInfo(&mut white.header) == 0 && white.SDRWhiteLevel > 0 {
+            if device_info(&mut white) == 0 && white.SDRWhiteLevel > 0 {
                 // SDRWhiteLevel is in thousandths of 80 nits.
                 target.sdr_white_level_nits = white.SDRWhiteLevel * 80 / 1000;
             }

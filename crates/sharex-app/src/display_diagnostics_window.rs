@@ -66,7 +66,7 @@ pub struct DisplayDiagnosticsWindow {
 impl DisplayDiagnosticsWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let text = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false));
-        let mut this = Self {
+        let this = Self {
             report: Report::default(),
             text,
             status: SharedString::default(),
@@ -76,7 +76,6 @@ impl DisplayDiagnosticsWindow {
         };
         // `Opened += RefreshReport`: after the window has its handle and scale.
         cx.defer_in(window, |this: &mut Self, window, cx| this.refresh(window, cx));
-        this.report = Report::default();
         this
     }
 
@@ -107,10 +106,9 @@ impl DisplayDiagnosticsWindow {
         if self.report.text.is_empty() {
             return;
         }
-        match crate::tasks::copy_text(&self.report.text) {
-            Ok(()) => self.show_status(tr(m::DisplayDiagnosticsWindow_Copied).into(), cx),
-            Err(e) => log::warn!("copying the display diagnostics failed: {e:#}"),
-        }
+        // `Clipboard.SetTextAsync`: GPUI's clipboard, which the app keeps owning on X11 and Wayland.
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.report.text.clone()));
+        self.show_status(tr(m::DisplayDiagnosticsWindow_Copied).into(), cx);
     }
 
     /// `OnSaveClick`: saves the report where the user picks, as UTF-8 text.
@@ -123,8 +121,18 @@ impl DisplayDiagnosticsWindow {
         let receiver = cx.prompt_for_new_path(&dir, Some(&name));
         let text = self.report.text.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(path))) = receiver.await else { return };
-            let path: PathBuf = path;
+            let mut path: PathBuf = match receiver.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Err(e)) => {
+                    let _ = this.update_in(cx, |_, window, cx| save_failed(&e.to_string(), window, cx));
+                    return;
+                }
+                _ => return,
+            };
+            // `DefaultExtension = "txt"`.
+            if path.extension().is_none() {
+                path.set_extension("txt");
+            }
             let result = cx.background_executor().spawn({
                 let path = path.clone();
                 async move { std::fs::write(&path, text) }
@@ -135,10 +143,7 @@ impl DisplayDiagnosticsWindow {
                     let message = tr(m::DisplayDiagnosticsWindow_Saved0).replace("{0}", &path.to_string_lossy());
                     this.show_status(message.into(), cx);
                 }
-                Err(e) => {
-                    log::warn!("saving the display diagnostics report failed: {e}");
-                    let _ = window.prompt(gpui::PromptLevel::Critical, &e.to_string(), None, &[tr(sharex_l10n::helpers::MyMessageBox_MyMessageBox_OK)], cx);
-                }
+                Err(e) => save_failed(&e.to_string(), window, cx),
             });
         })
         .detach();
@@ -227,6 +232,12 @@ impl DisplayDiagnosticsWindow {
             .child(layout_view(&self.report.monitors, self.report.cursor, width, theme, window))
             .child(legend(p))
     }
+}
+
+/// The error message box when saving fails (`MessageBox.Show(ex.Message, Title, OK, Error)`).
+fn save_failed(message: &str, window: &mut Window, cx: &mut App) {
+    log::warn!("saving the display diagnostics report failed: {message}");
+    let _ = window.prompt(gpui::PromptLevel::Critical, message, None, &[tr(sharex_l10n::helpers::MyMessageBox_MyMessageBox_OK)], cx);
 }
 
 /// What the report needs from the app and GPUI.
@@ -368,6 +379,8 @@ pub enum Edge {
 /// A monitor placed in the view.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacedMonitor {
+    /// The monitor's index in the list placed.
+    pub index: usize,
     pub area: ViewRect,
     pub radius: f32,
     pub strips: Vec<(Edge, ViewRect)>,
@@ -395,13 +408,14 @@ pub fn place(monitors: &[LayoutMonitor], cursor: Option<(i32, i32)>, width: f32,
 
     let placed = monitors
         .iter()
-        .filter_map(|m| {
+        .enumerate()
+        .filter_map(|(index, m)| {
             let area = to_view(&m.bounds).deflate(MONITOR_GAP / 2.0);
             if area.width <= 0.0 || area.height <= 0.0 {
                 return None;
             }
             let radius = CORNER_RADIUS.min(area.width.min(area.height) / 4.0);
-            Some(PlacedMonitor { area, radius, strips: reserved_strips(&area, &to_view(&m.working_area)) })
+            Some(PlacedMonitor { index, area, radius, strips: reserved_strips(&area, &to_view(&m.working_area)) })
         })
         .collect();
     let cursor = cursor
@@ -461,7 +475,8 @@ fn layout_view(monitors: &[LayoutMonitor], cursor: Option<(i32, i32)>, width: f3
     let reserved = with_alpha(hsla(p.text), 0.3);
 
     let mut view = div().relative().w_full().h(px(LAYOUT_HEIGHT));
-    for (monitor, place) in monitors.iter().zip(placed.iter()) {
+    for place in &placed {
+        let monitor = &monitors[place.index];
         let area = place.area;
         let local = ViewRect { x: 0.0, y: 0.0, ..area };
         let shape = if monitor.primary {
@@ -469,9 +484,14 @@ fn layout_view(monitors: &[LayoutMonitor], cursor: Option<(i32, i32)>, width: f3
             let inner = local.deflate(2.0);
             let radius = (place.radius - 2.0).max(0.0);
             let mut fill = absolute(&inner).rounded(px(radius)).bg(background);
+            // The outline is drawn over the strips in ShareX, so only their part inside it shows.
             for (edge, s) in &place.strips {
-                let s = ViewRect { x: s.x - area.x - 2.0, y: s.y - area.y - 2.0, ..*s };
-                fill = fill.child(strip(*edge, &s, radius, reserved));
+                let (l, t) = ((s.x - area.x).max(2.0), (s.y - area.y).max(2.0));
+                let (r, b) = ((s.right() - area.x).min(area.width - 2.0), (s.bottom() - area.y).min(area.height - 2.0));
+                if r > l && b > t {
+                    let s = ViewRect { x: l - 2.0, y: t - 2.0, width: r - l, height: b - t };
+                    fill = fill.child(strip(*edge, &s, radius, reserved));
+                }
             }
             absolute(&area).rounded(px(place.radius)).bg(accent_gradient(p)).child(fill)
         } else {
@@ -716,6 +736,16 @@ mod tests {
         assert!(cursor.is_none());
         assert_eq!(place(&[], None, 400.0, 200.0).0, Vec::new());
         assert_eq!(place(&monitors, None, 10.0, 200.0).0, Vec::new());
+    }
+
+    #[test]
+    fn a_monitor_too_small_to_draw_keeps_the_others_matched_to_their_monitors() {
+        let monitors = [
+            monitor(1, false, Rect::new(0, 0, 10, 10), Rect::new(0, 0, 10, 10)),
+            monitor(2, true, Rect::new(10, 0, 3840, 2160), Rect::new(10, 0, 3840, 2160)),
+        ];
+        let (placed, _) = place(&monitors, None, 400.0, 200.0);
+        assert_eq!(placed.iter().map(|p| p.index).collect::<Vec<_>>(), vec![1]);
     }
 
     #[test]

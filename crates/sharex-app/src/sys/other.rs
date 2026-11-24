@@ -18,16 +18,33 @@ pub fn is_elevated() -> bool {
     false
 }
 
-/// `RuntimeInformation.OSDescription`: the kernel's name, release and version, as `uname -srv` prints them.
-fn os_description() -> String {
-    std::process::Command::new("uname")
-        .arg("-srv")
+fn command(program: &str, args: &[&str]) -> Option<String> {
+    std::process::Command::new(program)
+        .args(args)
         .output()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| std::env::consts::OS.to_string())
+}
+
+/// `RuntimeInformation.OSDescription`: `macOS <version>` on macOS; the os-release `PRETTY_NAME` on Linux; otherwise
+/// the kernel's name, release and version, as `uname -srv` prints them.
+fn os_description() -> String {
+    if cfg!(target_os = "macos") {
+        // `Environment.OSVersion.Version` has three parts: 15.1 is 15.1.0.
+        if let Some(version) = command("sw_vers", &["-productVersion"]) {
+            let parts = version.split('.').count();
+            return format!("macOS {version}{}", ".0".repeat(3usize.saturating_sub(parts)));
+        }
+    }
+    if cfg!(target_os = "linux") {
+        let text = std::fs::read_to_string("/etc/os-release").or_else(|_| std::fs::read_to_string("/usr/lib/os-release")).unwrap_or_default();
+        if let Some(name) = crate::display_diagnostics::pretty_name(&text) {
+            return name;
+        }
+    }
+    command("uname", &["-srv"]).unwrap_or_else(|| std::env::consts::OS.to_string())
 }
 
 fn variable(name: &str) -> Option<String> {
