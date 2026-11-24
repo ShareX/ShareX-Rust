@@ -339,6 +339,7 @@ pub struct DirectoryIndexerWindow {
     error: String,
     output_open: bool,
     index_task: Option<Task<()>>,
+    options_scroll: gpui::ScrollHandle,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -382,6 +383,7 @@ impl DirectoryIndexerWindow {
             error: String::new(),
             output_open: false,
             index_task: None,
+            options_scroll: gpui::ScrollHandle::new(),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -605,22 +607,24 @@ impl DirectoryIndexerWindow {
             .child(div().flex_1().min_w_0().flex().child(control))
     }
 
-    /// A `*,Auto` row (MinHeight 30) of normal text and a `ToggleSwitch` without its On and Off text.
+    /// A `*,Auto` row (MinHeight 30) of normal text and a `ToggleSwitch` without its On and Off text. Fluent's
+    /// switch is 32 tall and keeps its 12px content margin on the right even with empty content (measured on the
+    /// reference).
     fn switch_row(&self, toggle: Toggle, enabled: bool, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let mut settings = self.settings.clone();
         let on = *toggle.value(&mut settings);
         div()
             .id(toggle.id())
-            .min_h(px(30.0))
+            .min_h(px(32.0))
             .flex()
             .items_center()
             .child(div().flex_1().font_weight(FontWeight::NORMAL).child(toggle.label()))
-            .child(switch_pill(on, enabled, p))
+            .child(switch_pill(on, enabled, p).mr(px(12.0)))
             .when(enabled, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle, cx))))
     }
 
     /// A `NumericUpDown` (height 40) with its placeholder: the number box, with the two spinner buttons side by side.
-    fn depth_box(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn depth_box(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hover = hsla(p.control_background_hover);
         let spin = |suffix: &'static str, key: &'static str, delta: i32, last: bool| {
             div()
@@ -637,15 +641,25 @@ impl DirectoryIndexerWindow {
                 .on_click(cx.listener(move |this, _, window, cx| this.step_depth(delta, window, cx)))
                 .child(icon(key, 24.0, p.text))
         };
-        form::text_box_frame(true, p)
+        // `TextAlignment="Center"`: the input is as wide as its text (and the caret), centred in the box.
+        let text = SharedString::from(self.depth_input.read(cx).value().to_string());
+        let run = gpui::TextRun { len: text.len(), font: gpui::font(sharex_ui::fonts::INTER), color: hsla(p.text), background_color: None, underline: None, strikethrough: None };
+        let text_width = f32::from(window.text_system().shape_line(text, px(13.0), &[run], None).width).ceil() + 2.0;
+        fields::text_box(p)
             .flex_1()
             .min_w_0()
             .h(px(40.0))
-            .pl(px(8.0))
-            .flex()
-            .items_center()
+            .pr(px(0.0))
             .relative()
-            .child(div().flex_1().min_w_0().mr(px(6.0)).child(Input::new(&self.depth_input).appearance(false).px_0()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .mr(px(6.0))
+                    .flex()
+                    .justify_center()
+                    .child(div().w(px(text_width)).child(Input::new(&self.depth_input).appearance(false).px_0())),
+            )
             .children(fields::watermark(&self.depth_input, tr(s::DirectoryIndexerWindow_0_is_unlimited), 8.0, cx))
             .child(div().h_full().flex().child(spin("up", i::CHEVRON_UP, 1, false)).child(spin("down", i::CHEVRON_DOWN, -1, true)))
     }
@@ -671,7 +685,8 @@ impl DirectoryIndexerWindow {
                 "indexer-output-list",
                 names,
                 selected,
-                180.0,
+                // The popup is as wide as the box (82px on the reference).
+                80.0,
                 p,
                 fields::by_value(cx, move |this: &mut Self, index: usize, window, cx| {
                     if let Some(choice) = indexer::output_choices().get(index) {
@@ -684,7 +699,7 @@ impl DirectoryIndexerWindow {
         el
     }
 
-    fn options(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn options(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let output = self.settings.output;
         let index_options = tool_panel(p)
             .flex()
@@ -692,7 +707,7 @@ impl DirectoryIndexerWindow {
             .gap(px(8.0))
             .child(section_heading(tr(s::DirectoryIndexerWindow_Index_options), p))
             .child(Self::row(tr(s::DirectoryIndexerWindow_Output_format), self.output_combo(p, cx), p))
-            .child(Self::row(tr(s::DirectoryIndexerWindow_Maximum_depth), self.depth_box(p, cx), p))
+            .child(Self::row(tr(s::DirectoryIndexerWindow_Maximum_depth), self.depth_box(p, window, cx), p))
             .child(self.switch_row(Toggle::SkipHiddenFolders, true, p, cx))
             .child(self.switch_row(Toggle::SkipHiddenFiles, true, p, cx))
             .child(self.switch_row(Toggle::FoldersOnly, true, p, cx))
@@ -748,13 +763,20 @@ impl DirectoryIndexerWindow {
         };
 
         // `ScrollViewer` (vertical only) around a `StackPanel Spacing="12" Margin="0,0,10,0"`.
-        div().w(px(360.0)).flex_none().min_h_0().child(
-            div()
-                .id("indexer-options")
-                .size_full()
-                .overflow_y_scroll()
-                .child(div().mr(px(10.0)).flex().flex_col().gap(px(12.0)).child(index_options).child(format_options)),
-        )
+        div()
+            .w(px(360.0))
+            .flex_none()
+            .min_h_0()
+            .relative()
+            .child(
+                div()
+                    .id("indexer-options")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.options_scroll)
+                    .child(div().mr(px(10.0)).flex().flex_col().gap(px(12.0)).child(index_options).child(format_options)),
+            )
+            .child(gpui::component::scroll::Scrollbar::vertical(&self.options_scroll))
     }
 
     fn output_panel(&self, p: &Palette) -> impl IntoElement {
@@ -781,7 +803,8 @@ impl DirectoryIndexerWindow {
                             .readonly(true)
                             .with_size(gpui::component::Size::XSmall)
                             .text_size(px(13.0))
-                            .line_height(px(15.0))
+                            // Consolas 13 lines are 16.33 apart in the reference's TextBox (10 lines measured).
+                            .line_height(px(16.33))
                             .h_full(),
                     ),
             );
@@ -873,9 +896,10 @@ fn plain_button(id: &'static str, label: &'static str, enabled: bool, p: &Palett
 }
 
 /// A `Button` holding an icon and a `TextBlock` in a `StackPanel Spacing="8"`, drawn disabled when `enabled` is false.
-fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette, cx: &App) -> gpui::Stateful<gpui::Div> {
+/// The text is the button's Inter in normal weight, as measured on the reference.
+fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     let fg = if enabled { p.text } else { disabled_foreground(p) };
-    sharex_ui::controls::button_frame(id, p, false, !enabled)
+    sharex_ui::content_text(sharex_ui::controls::button_frame(id, p, false, !enabled))
         .min_h(px(40.0))
         .px(px(10.0))
         .py(px(6.0))
@@ -885,7 +909,7 @@ fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, en
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(fg))
         .child(icon(icon_key, 12.0, fg))
-        .child(text_block(label, cx))
+        .child(label)
 }
 
 /// The empty and HTML states of the output: a 44px icon above wrapped, centred text, at most 390 wide.
@@ -900,12 +924,6 @@ fn notice(icon_key: &'static str, text: &'static str, p: &Palette) -> gpui::Div 
             .child(icon(icon_key, 44.0, p.text_secondary))
             .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).text_center().child(text)),
     )
-}
-
-/// A `TextBlock` inside a button's `StackPanel`: the TextBlock font in SemiBold, not the Inter of a button's own text.
-fn text_block(text: &'static str, cx: &App) -> gpui::Div {
-    let theme = Theme::get(cx);
-    div().font_family(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::SEMIBOLD).child(text)
 }
 
 /// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
@@ -943,7 +961,7 @@ impl Render for DirectoryIndexerWindow {
                     .when(!self.busy, |d| d.on_click(cx.listener(|this, _, window, cx| this.browse_folder(window, cx)))),
             )
             .child(
-                icon_button("indexer-generate", i::FOLDER_SEARCH, tr(s::DirectoryIndexerWindow_Generate_output), can_index, &p, cx)
+                icon_button("indexer-generate", i::FOLDER_SEARCH, tr(s::DirectoryIndexerWindow_Generate_output), can_index, &p)
                     .when(can_index, |d| d.on_click(cx.listener(|this, _, window, cx| this.index(window, cx)))),
             );
         let actions = div()
@@ -956,11 +974,11 @@ impl Render for DirectoryIndexerWindow {
                 }),
             )
             .child(
-                icon_button("indexer-save", i::SAVE, tr(s::DirectoryIndexerWindow_Save_as), has_source, &p, cx)
+                icon_button("indexer-save", i::SAVE, tr(s::DirectoryIndexerWindow_Save_as), has_source, &p)
                     .when(has_source, |d| d.on_click(cx.listener(|this, _, window, cx| this.save_as(window, cx)))),
             )
             .child(
-                icon_button("indexer-upload", i::UPLOAD, tr(s::DirectoryIndexerWindow_Upload), has_source, &p, cx)
+                icon_button("indexer-upload", i::UPLOAD, tr(s::DirectoryIndexerWindow_Upload), has_source, &p)
                     .when(has_source, |d| d.on_click(cx.listener(|this, _, window, cx| this.upload(window, cx)))),
             );
         div()
@@ -979,7 +997,7 @@ impl Render for DirectoryIndexerWindow {
             .flex_col()
             .gap(px(12.0))
             .child(folder_panel)
-            .child(div().flex_1().min_h_0().flex().gap(px(12.0)).child(self.options(&p, cx)).child(self.output_panel(&p)))
+            .child(div().flex_1().min_h_0().flex().gap(px(12.0)).child(self.options(&p, window, cx)).child(self.output_panel(&p)))
             .child(actions)
             .when(self.output_open, |d| {
                 let e = cx.entity().downgrade();
