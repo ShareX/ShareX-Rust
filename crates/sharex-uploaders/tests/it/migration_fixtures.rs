@@ -115,12 +115,18 @@ fn migration_report_lists_the_expected_instances_and_routes() {
             "Hotkey #7 (UploadText): 1 override(s)",
         ]
     );
-    assert!(report.unmapped.is_empty(), "{:?}", report.unmapped);
+    assert_eq!(report.unmapped, [
+            "Hotkey #7: URL shortener override (YOURLS) is not a destination route; it stays in the hotkey's task settings.",
+            "Hotkey #7: URL sharing service override (Reddit) is not a destination route; it stays in the hotkey's task settings.",
+            "Hotkey #7: FTP account override (account index 0) is not migrated; it keeps using the default.",
+            "Hotkey #7: screenshots folder override is not a destination route; it stays in the hotkey's task settings.",
+        ]);
     let summary = report.format_summary();
     assert!(summary.starts_with("Instances created (7):\n"), "{summary}");
     assert!(summary.contains("Routes created (3):\n  - Images -> Dropbox\n"), "{summary}");
     assert!(summary.contains("Hotkey route overrides (6):\n"), "{summary}");
-    assert!(!summary.contains("Unmapped"), "{summary}");
+    assert!(summary.contains("Hotkey #7: URL shortener override (YOURLS) is not a destination route"), "{summary}");
+    assert!(!summary.contains("C:\\Users"), "{summary}");
     // Every instance holds its credentials in the store, none inline.
     for inst in migrated.table.instances.iter().filter(|i| matches!(i.uploader.as_str(), "AmazonS3" | "Dropbox" | "SharedFolder")) {
         assert!(inst.secret_ref.is_some(), "{} has no secret_ref", inst.name);
@@ -244,13 +250,11 @@ fn per_hotkey_destinations_migrate_to_named_route_overrides() {
 
 #[test]
 fn migration_maps_only_the_three_file_type_destinations_of_a_hotkey() {
-    // Current behaviour, stated as it is today: Hotkey #7 overrides its URL shortener ("YOURLS"
-    // against the default "BITLY"), its sharing service ("Reddit" against "Email"), its FTP
-    // account (OverrideFTP, FTPIndex 0) and its screenshots folder, and its after-upload job
-    // shortens the result URL, so those choices are load-bearing for the hotkey. The routes model
-    // has no shortener, sharing-service, FTP or folder targets, so migration maps only the
-    // Images/Text/OtherFiles destinations: the rest produces no route override and no unmapped
-    // line, and stays in the legacy TaskSettings for the app to keep reading.
+    // Hotkey #7 overrides its URL shortener ("YOURLS" against the default "BITLY"), its sharing
+    // service ("Reddit" against "Email"), its FTP account and its screenshots folder. The routes
+    // model has no such targets and R008 is silent on them, so migration maps only the
+    // Images/Text/OtherFiles destinations, creates no route override for the rest, and reports each
+    // one as unmapped. The legacy TaskSettings keep the values for the app to read.
     let (app, hotkeys, uploaders, _) = load(UPLOADERS[1].1);
     let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
     let hk7 = &hotkeys.hotkeys[7].task_settings;
@@ -268,6 +272,48 @@ fn migration_maps_only_the_three_file_type_destinations_of_a_hotkey() {
     assert!(migrated.hotkey_route_overrides.iter().all(|(_, ovs)| ovs
         .iter()
         .all(|o| matches!(o.file_type.as_str(), "Premade:Images" | "Premade:Text" | "Premade:OtherFiles"))));
+    assert_eq!(
+        migrated.report.unmapped,
+        ["Hotkey #7: URL shortener override (YOURLS) is not a destination route; it stays in the hotkey's task settings.",
+         "Hotkey #7: URL sharing service override (Reddit) is not a destination route; it stays in the hotkey's task settings.",
+         "Hotkey #7: FTP account override (account index 0) is not migrated; it keeps using the default.",
+         "Hotkey #7: screenshots folder override is not a destination route; it stays in the hotkey's task settings."]
+    );
+}
+
+#[test]
+fn a_hotkey_with_only_an_ftp_or_folder_override_is_reported_but_gets_no_route_override() {
+    let (mut app, mut hotkeys, uploaders, _) = load(UPLOADERS[1].1);
+    app.default_task_settings.url_shortener_destination = "BITLY".into();
+    app.default_task_settings.url_sharing_service_destination = "Email".into();
+    hotkeys.hotkeys.truncate(1);
+    {
+        let ts = &mut hotkeys.hotkeys[0].task_settings;
+        ts.use_default_destinations = true;
+        ts.override_custom_uploader = false;
+        // Ignored while UseDefaultDestinations is true (TaskSettings.GetSafeTaskSettings).
+        ts.url_shortener_destination = "YOURLS".into();
+        ts.url_sharing_service_destination = "Reddit".into();
+        ts.override_ftp = true;
+        ts.ftp_index = 2;
+        ts.override_screenshots_folder = true;
+        ts.screenshots_folder = "D:\\Shots".into();
+    }
+    let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
+    assert!(migrated.hotkey_route_overrides.is_empty());
+    assert_eq!(
+        migrated.report.unmapped,
+        ["Hotkey #0: FTP account override (account index 2) is not migrated; it keeps using the default.",
+         "Hotkey #0: screenshots folder override is not a destination route; it stays in the hotkey's task settings."]
+    );
+    // An enabled folder override with an empty path does nothing in ShareX (TaskHelpers.GetScreenshotsFolder).
+    {
+        let ts = &mut hotkeys.hotkeys[0].task_settings;
+        ts.override_ftp = false;
+        ts.screenshots_folder.clear();
+    }
+    let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
+    assert!(migrated.hotkey_route_overrides.is_empty());
     assert!(migrated.report.unmapped.is_empty(), "{:?}", migrated.report.unmapped);
 }
 
@@ -296,4 +342,32 @@ fn per_hotkey_overrides_fall_back_when_the_config_lacks_the_accounts() {
     assert!(lines.contains(&"Hotkey #5: Premade:Images -> Imgur".to_string()));
     assert!(lines.contains(&"Hotkey #5: Premade:Text -> Pastebin".to_string()));
     assert!(lines.contains(&"Hotkey #7: Premade:Text -> Pastebin".to_string()));
+}
+
+#[test]
+fn shortener_and_sharing_service_equal_to_the_default_are_not_reported() {
+    let (app, mut hotkeys, uploaders, _) = load(UPLOADERS[1].1);
+    hotkeys.hotkeys.truncate(1);
+    {
+        let ts = &mut hotkeys.hotkeys[0].task_settings;
+        ts.use_default_destinations = false;
+        ts.url_shortener_destination = app.default_task_settings.url_shortener_destination.clone();
+        ts.url_sharing_service_destination = app.default_task_settings.url_sharing_service_destination.clone();
+    }
+    let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
+    assert!(migrated.report.unmapped.is_empty(), "{:?}", migrated.report.unmapped);
+}
+
+#[test]
+fn a_stale_sharing_service_with_default_destinations_is_not_reported() {
+    let (app, mut hotkeys, uploaders, _) = load(UPLOADERS[1].1);
+    hotkeys.hotkeys.truncate(1);
+    {
+        let ts = &mut hotkeys.hotkeys[0].task_settings;
+        ts.use_default_destinations = true;
+        ts.url_sharing_service_destination = "Reddit".into();
+    }
+    assert_ne!(app.default_task_settings.url_sharing_service_destination, "Reddit");
+    let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
+    assert!(migrated.report.unmapped.is_empty(), "{:?}", migrated.report.unmapped);
 }

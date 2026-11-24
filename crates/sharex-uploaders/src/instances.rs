@@ -694,7 +694,7 @@ impl MigrationReport {
             }
         }
         if !self.unmapped.is_empty() {
-            out.push_str(&format!("Unmapped items routed to Other files ({}):\n", self.unmapped.len()));
+            out.push_str(&format!("Needs attention ({}):\n", self.unmapped.len()));
             for u in &self.unmapped {
                 out.push_str(&format!("  ! {u}\n"));
             }
@@ -719,6 +719,7 @@ pub struct MigrationResult {
 /// - No `Videos` route is created, so videos continue going to `Other files`.
 /// - List indexes (`Custom*Selected`, `LocalhostSelected*`) are turned into stable instance UUIDs once.
 /// - Out-of-bounds indexes or unknown destinations fall back to `Other files` and are explicitly listed in `report.unmapped`.
+///   That list ("Needs attention") also holds hotkey override notes (shortener, sharing service, FTP, screenshots folder) that are not destination routes.
 pub fn migrate_from_legacy(
     app: &ApplicationConfig,
     hotkeys: &HotkeysConfig,
@@ -1025,6 +1026,36 @@ pub fn migrate_from_legacy_with_secrets(
     let mut hotkey_route_overrides = Vec::new();
     for (hk_idx, hk) in hotkeys.hotkeys.iter().enumerate() {
         let ts: &TaskSettings = &hk.task_settings;
+        // R008 does not say what these overrides become, so report them instead of guessing.
+        // Shortener, sharing service and folder stay in the hotkey task settings, which the app reads at run time.
+        if !ts.use_default_destinations {
+            // TaskSettings.cs:204-212: the shortener and sharing service only apply when UseDefaultDestinations is false.
+            if ts.url_shortener_destination != def.url_shortener_destination {
+                report.unmapped.push(format!(
+                    "Hotkey #{hk_idx}: URL shortener override ({}) is not a destination route; it stays in the hotkey's task settings.",
+                    ts.url_shortener_destination
+                ));
+            }
+            if ts.url_sharing_service_destination != def.url_sharing_service_destination {
+                report.unmapped.push(format!(
+                    "Hotkey #{hk_idx}: URL sharing service override ({}) is not a destination route; it stays in the hotkey's task settings.",
+                    ts.url_sharing_service_destination
+                ));
+            }
+        }
+        if ts.override_ftp {
+            // WorkerTask.cs:363-364: OverrideFTP gates FTPIndex.
+            report.unmapped.push(format!(
+                "Hotkey #{hk_idx}: FTP account override (account index {}) is not migrated; it keeps using the default.",
+                ts.ftp_index
+            ));
+        }
+        if ts.override_screenshots_folder && !ts.screenshots_folder.is_empty() {
+            // TaskHelpers.cs:664: the folder applies only with OverrideScreenshotsFolder and a non-empty path.
+            report.unmapped.push(format!(
+                "Hotkey #{hk_idx}: screenshots folder override is not a destination route; it stays in the hotkey's task settings."
+            ));
+        }
         if ts.use_default_destinations && !ts.override_custom_uploader {
             continue;
         }
