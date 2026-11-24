@@ -157,6 +157,13 @@ pub fn month_name(month: u32, abbreviated: bool) -> String {
     })
 }
 
+/// The short date pattern of the user's region (`ShortDatePattern`), in .NET/Win32 picture syntax. Elsewhere it is
+/// the ISO order the short dates above fall back to.
+pub fn short_date_pattern() -> String {
+    // LOCALE_SSHORTDATE.
+    locale_info(0x1F).unwrap_or_else(|| "yyyy-MM-dd".into())
+}
+
 /// The long date pattern of the user's region (`LongDatePattern`), in .NET/Win32 picture syntax.
 pub fn long_date_pattern() -> String {
     locale_info(0x20).unwrap_or_else(|| "dddd, d MMMM yyyy".into())
