@@ -101,7 +101,7 @@ fn copied_text_lists_each_group_with_its_entries() {
     let nl = if cfg!(windows) { "\r\n" } else { "\n" };
     let expected = ["# File", "    File Name: a.png", "    File Size: 1 B", "", "# PNG", "    Bit Depth: 8"].join(nl);
     assert_eq!(metadata::build_text(&entries), expected);
-    assert_eq!(metadata::build_text(&[]), "");
+    assert_eq!(metadata::build_text::<MetadataValue>(&[]), "");
 }
 
 /// `GroupBy(x => x.Group, StringComparer.OrdinalIgnoreCase)`: in order of first appearance, named by the first
