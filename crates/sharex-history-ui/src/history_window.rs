@@ -702,6 +702,10 @@ impl HistoryView {
         if m.control || m.platform {
             return;
         }
+        let key = e.keystroke.key.as_str();
+        if matches!(key, "up" | "down") && !m.shift && edit_combo::collapse_selection(&self.search, key == "up", cx) {
+            return cx.stop_propagation();
+        }
         let open = self.popup == Some(Popup::Search);
         let items = self.search_suggestions();
         let mods = combo::Mods { alt: m.alt, shift: m.shift };
@@ -728,16 +732,9 @@ impl HistoryView {
             auto_complete::SuggestKey::Cancel => {
                 let term = self.search_term.clone();
                 self.set_search_text(&term, window, cx);
-                self.close_search(cx);
+                self.complete_search(cx);
             }
-            auto_complete::SuggestKey::Commit => {
-                // `OnAdapterSelectionComplete` clears the text box's selection, leaving the caret at the end.
-                self.search.update(cx, |s, cx| {
-                    let end = s.value().len();
-                    s.set_selected_range(end..end, cx);
-                });
-                self.close_search(cx);
-            }
+            auto_complete::SuggestKey::Commit => self.complete_search(cx),
             auto_complete::SuggestKey::Close => self.close_search(cx),
         }
         cx.stop_propagation();
@@ -749,7 +746,19 @@ impl HistoryView {
             self.popup = None;
         }
         self.search_selected = None;
+        // The list opens again at its top.
+        self.search_scroll = ScrollHandle::new();
         cx.notify();
+    }
+
+    /// Enter or Esc: the list closes with the caret after the text (`OnAdapterSelectionComplete` clears the
+    /// selection).
+    fn complete_search(&mut self, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| {
+            let end = s.value().len();
+            s.set_selected_range(end..end, cx);
+        });
+        self.close_search(cx);
     }
 
     pub(crate) fn set_input(&mut self, state: &Entity<InputState>, value: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1504,8 +1513,9 @@ impl HistoryView {
             cx.notify();
         });
         let on_accept = by_value(cx, move |this: &mut Self, date: Ymd, _, cx| {
-            if let Some(d) = NaiveDate::from_ymd_opt(date.year, date.month, date.day) {
-                *(if to { &mut this.adv.to } else { &mut this.adv.from }) = d;
+            let field = if to { &mut this.adv.to } else { &mut this.adv.from };
+            if let Some(d) = NaiveDate::from_ymd_opt(date.year, date.month, date.day).filter(|d| d != field) {
+                *field = d;
                 this.schedule_filter(cx);
                 cx.notify();
             }

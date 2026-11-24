@@ -28,6 +28,21 @@ pub fn matching_item(items: &[SharedString], text: &str) -> Option<usize> {
     items.iter().position(|item| item.to_lowercase() == text)
 }
 
+/// Up or Down in a single-line text box with text selected (`TextBox.MoveVertical`): the selection collapses to its
+/// start (Up) or end (Down), and the key is the text box's if that moved the caret. Returns whether it did.
+pub fn collapse_selection(input: &Entity<InputState>, up: bool, cx: &mut App) -> bool {
+    input.update(cx, |s, cx| {
+        let range = s.selected_range();
+        if range.is_empty() {
+            return false;
+        }
+        let to = if up { range.start } else { range.end };
+        let moved = s.cursor() != to;
+        s.set_selected_range(to..to, cx);
+        moved
+    })
+}
+
 /// What a key in the text box does to the combo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BoxKey {
@@ -170,6 +185,10 @@ pub fn keyboard(frame: gpui::Stateful<gpui::Div>, state: &Entity<EditComboState>
                 return;
             }
             let keys = &on_key;
+            let key = e.keystroke.key.as_str();
+            if matches!(key, "up" | "down") && !m.shift && collapse_selection(&keys.input, key == "up", cx) {
+                return cx.stop_propagation();
+            }
             match box_key(e.keystroke.key.as_str(), Mods { alt: m.alt, shift: m.shift }, keys.open, keys.selected(cx), keys.items.len()) {
                 Some(BoxKey::Toggle) => (keys.set_open)(!keys.open, window, cx),
                 Some(BoxKey::Close) => (keys.set_open)(false, window, cx),

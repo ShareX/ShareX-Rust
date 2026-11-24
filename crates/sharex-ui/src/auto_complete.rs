@@ -47,6 +47,7 @@ pub enum SuggestKey {
 /// the text box.
 pub fn key(key: &str, mods: Mods, open: bool, selected: Option<usize>, count: usize) -> Option<SuggestKey> {
     if open {
+        let selected = selected.filter(|&i| i < count);
         return match key {
             "enter" => Some(SuggestKey::Commit),
             // `SelectedIndexDecrement`: from none to the last, and from the first to none.
@@ -58,14 +59,15 @@ pub fn key(key: &str, mods: Mods, open: bool, selected: Option<usize>, count: us
             // `SelectedIndexIncrement`, which leaves Alt+Down alone: from the last to none.
             "down" if !mods.alt => Some(SuggestKey::Select(Some(selected.map_or(0, |i| i + 1)).filter(|&i| i < count))),
             "escape" => Some(SuggestKey::Cancel),
-            "f4" => Some(SuggestKey::Close),
+            "f4" if !mods.alt => Some(SuggestKey::Close),
             _ => None,
         };
     }
     match key {
         // The text box keeps Shift+Down, which selects to the end of its text.
         "down" if !mods.shift => Some(SuggestKey::Open),
-        "f4" => Some(SuggestKey::Open),
+        // Alt+F4 is the window's.
+        "f4" if !mods.alt => Some(SuggestKey::Open),
         _ => None,
     }
 }
@@ -113,6 +115,10 @@ mod tests {
         assert_eq!(key("down", ALT, true, Some(1), 3), None);
         assert_eq!(key("down", NONE, true, None, 0), Some(SuggestKey::Select(None)));
         assert_eq!(key("up", NONE, true, None, 0), Some(SuggestKey::Select(None)));
+        // A selection past suggestions that have since shrunk counts as none.
+        assert_eq!(key("up", NONE, true, Some(7), 3), Some(SuggestKey::Select(Some(2))));
+        assert_eq!(key("f4", ALT, true, Some(1), 3), None);
+        assert_eq!(key("f4", ALT, false, None, 3), None);
     }
 
     #[test]

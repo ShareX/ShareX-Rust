@@ -219,6 +219,9 @@ struct Nav {
     quiet: bool,
     was_open: bool,
     search: TextSearch,
+    /// The item the wheel selected since the call site last drew the combo, so a second step in the same frame
+    /// moves on from it.
+    wheel_selected: Option<usize>,
 }
 
 impl Nav {
@@ -324,6 +327,7 @@ pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, 
         if let Some(i) = s.nav.sync(keys.open, keys.selected, count) {
             s.scroll.scroll_to_item(i);
         }
+        s.nav.wheel_selected = None;
         let focused = s.focus.is_focused(window);
         if !focused {
             s.nav.quiet = false;
@@ -342,7 +346,7 @@ pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, 
     let on_key = state.clone();
     let keys = Rc::new(keys);
     let (next, previous, wheel) = (keys.clone(), keys.clone(), keys.clone());
-    let wheel_focus = focus.clone();
+    let (wheel_focus, wheel_state) = (focus.clone(), state.clone());
     trigger
         .track_focus(&focus)
         .key_context(CONTEXT)
@@ -365,8 +369,10 @@ pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, 
                 ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
                 ScrollDelta::Lines(d) => (d.x, d.y),
             };
-            match wheel_action(dx, dy, e.modifiers.shift, wheel.open, wheel_focus.is_focused(window), wheel.selected, wheel.items.len()) {
+            let selected = wheel_state.read(cx).nav.wheel_selected.or(wheel.selected);
+            match wheel_action(dx, dy, e.modifiers.shift, wheel.open, wheel_focus.is_focused(window), selected, wheel.items.len()) {
                 Some(Action::Select(i)) => {
+                    wheel_state.update(cx, |s, _| s.nav.wheel_selected = Some(i));
                     (wheel.select)(i, window, cx);
                     cx.stop_propagation();
                 }

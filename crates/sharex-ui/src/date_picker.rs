@@ -350,7 +350,7 @@ pub fn date_picker(id: impl Into<ElementId>, picker: DatePicker, p: &Palette, wi
                 .child(text(f)),
         );
     }
-    let (on_click, on_mouse, on_key) = (picker.clone(), state.clone(), (picker.clone(), state.clone()));
+    let (on_click, on_mouse, on_key) = (picker.clone(), state.clone(), picker.clone());
     let button = button
         .when(ring, |d| d.child(combo::focus_ring(p)))
         .on_any_mouse_down(move |_, _, cx| {
@@ -363,7 +363,7 @@ pub fn date_picker(id: impl Into<ElementId>, picker: DatePicker, p: &Palette, wi
         })
         .on_click(move |_, window, cx| (on_click.set_open)(!on_click.open, window, cx))
         .on_key_down(move |e: &KeyDownEvent, window, cx| {
-            let (picker, _) = &on_key;
+            let picker = &on_key;
             let m = e.keystroke.modifiers;
             // The flyout button is a `Button`: Enter and Space click it.
             if !picker.open && !m.control && !m.alt && !m.platform && matches!(e.keystroke.key.as_str(), "enter" | "space") {
