@@ -893,18 +893,6 @@ fn duotone_gradient_map(s: &RgbaImage, v: &Values) -> RgbaImage {
     })
 }
 
-/// `ProceduralEffectHelper.Hash01`.
-fn hash01(x: i32, y: i32, seed: i32) -> f32 {
-    let mut h: u32 = 2_166_136_261;
-    h = (h ^ x as u32).wrapping_mul(16_777_619);
-    h = (h ^ y as u32).wrapping_mul(16_777_619);
-    h = (h ^ seed as u32).wrapping_mul(16_777_619);
-    h ^= h >> 13;
-    h = h.wrapping_mul(1_274_126_177);
-    h ^= h >> 16;
-    (h & 0x00FF_FFFF) as f32 / 16_777_215.0
-}
-
 fn film_emulation(s: &RgbaImage, v: &Values) -> RgbaImage {
     const SEED: i32 = 1977;
     let preset = v.choice("preset");

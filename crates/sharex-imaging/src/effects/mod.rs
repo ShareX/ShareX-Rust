@@ -7,11 +7,7 @@
 
 mod adjustments;
 mod drawings;
-mod filters_a_c;
-mod filters_c_h;
-mod filters_h_o;
-mod filters_o_s;
-mod filters_s_z;
+mod filters;
 mod helpers;
 mod manipulations;
 pub mod skia;
@@ -432,11 +428,7 @@ pub fn catalog() -> &'static [EffectDefinition] {
     CATALOG.get_or_init(|| {
         let mut all: Vec<EffectDefinition> = manipulations::definitions();
         all.extend(adjustments::definitions());
-        all.extend(filters_a_c::definitions());
-        all.extend(filters_c_h::definitions());
-        all.extend(filters_h_o::definitions());
-        all.extend(filters_o_s::definitions());
-        all.extend(filters_s_z::definitions());
+        all.extend(filters::definitions());
         all.extend(drawings::definitions());
         all.sort_by(|a, b| a.category.cmp(&b.category).then_with(|| a.name.to_uppercase().cmp(&b.name.to_uppercase())));
         all

@@ -233,9 +233,108 @@ pub fn over(dst: Px, src: Px) -> Px {
     out
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// `ProceduralEffectHelper` and `AnalogEffectHelper`
+
+/// `source.Pixels` of a premultiplied `SKBitmap`: the straight colors, with no color under zero alpha.
+pub fn skia_pixels(image: &RgbaImage) -> Vec<Px> {
+    Src::new(image).px.iter().map(|&c| if c[3] == 0 { TRANSPARENT } else { c }).collect()
+}
+
+/// `ProceduralEffectHelper.Hash01`.
+pub fn hash01(x: i32, y: i32, seed: i32) -> f32 {
+    let mut h: u32 = 2_166_136_261;
+    h = (h ^ x as u32).wrapping_mul(16_777_619);
+    h = (h ^ y as u32).wrapping_mul(16_777_619);
+    h = (h ^ seed as u32).wrapping_mul(16_777_619);
+    h ^= h >> 13;
+    h = h.wrapping_mul(1_274_126_177);
+    h ^= h >> 16;
+    (h & 0x00FF_FFFF) as f32 / 16_777_215.0
+}
+
+pub fn fade(t: f32) -> f32 {
+    t * t * t * ((t * ((t * 6.0) - 15.0)) + 10.0)
+}
+
+/// `ProceduralEffectHelper.ValueNoise`.
+pub fn value_noise(x: f32, y: f32, seed: i32) -> f32 {
+    let x0 = x.floor() as i32;
+    let y0 = y.floor() as i32;
+    let x1 = x0.wrapping_add(1);
+    let y1 = y0.wrapping_add(1);
+    let tx = fade(x - x0 as f32);
+    let ty = fade(y - y0 as f32);
+    let v00 = hash01(x0, y0, seed);
+    let v10 = hash01(x1, y0, seed);
+    let v01 = hash01(x0, y1, seed);
+    let v11 = hash01(x1, y1, seed);
+    let vx0 = lerp(v00, v10, tx);
+    let vx1 = lerp(v01, v11, tx);
+    lerp(vx0, vx1, ty)
+}
+
+/// `ProceduralEffectHelper.FractalNoise`.
+pub fn fractal_noise(x: f32, y: f32, octaves: i32, lacunarity: f32, gain: f32, seed: i32) -> f32 {
+    let mut value = 0.0;
+    let mut amplitude = 1.0;
+    let mut frequency = 1.0;
+    let mut normalization = 0.0;
+    for i in 0..octaves {
+        value += value_noise(x * frequency, y * frequency, seed.wrapping_add(i.wrapping_mul(1619))) * amplitude;
+        normalization += amplitude;
+        frequency *= lacunarity;
+        amplitude *= gain;
+    }
+    if normalization > 0.0 { value / normalization } else { 0.0 }
+}
+
+/// `AnalogEffectHelper.Luminance` (0..255).
+pub fn luminance(c: Px) -> f32 {
+    (0.2126 * c[0] as f32) + (0.7152 * c[1] as f32) + (0.0722 * c[2] as f32)
+}
+
+/// `AnalogEffectHelper.Luminance01`.
+pub fn luminance01(c: Px) -> f32 {
+    luminance(c) / 255.0
+}
+
+/// `Math.Clamp(int)`.
+pub fn clamp_i(v: i32, min: i32, max: i32) -> i32 {
+    if v < min {
+        min
+    } else if v > max {
+        max
+    } else {
+        v
+    }
+}
+
+/// `AnalogEffectHelper.ApplyContrast`.
+pub fn apply_contrast(value: f32, contrast: f32) -> f32 {
+    clamp01((value - 0.5) * contrast + 0.5)
+}
+
+/// `AnalogEffectHelper.Screen`.
+pub fn screen(base: f32, blend: f32) -> f32 {
+    let (b, s) = (clamp01(base), clamp01(blend));
+    1.0 - (1.0 - b) * (1.0 - s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hash_and_noise_match_the_csharp_helper() {
+        // ProceduralEffectHelper.Hash01, computed with the C# integer math.
+        assert_eq!(hash01(0, 0, 0), 10_206_123.0 / 16_777_215.0);
+        assert_eq!(hash01(3, 4, 5), 2_456_268.0 / 16_777_215.0);
+        assert_eq!(hash01(-7, 12, 6006), 2_914_861.0 / 16_777_215.0);
+        assert!((value_noise(2.0, 3.0, 7) - hash01(2, 3, 7)).abs() < 1e-6, "noise at a lattice point is the hash");
+        let f = fractal_noise(1.3, 2.7, 4, 2.0, 0.5, 42);
+        assert!((0.0..=1.0).contains(&f));
+    }
 
     #[test]
     fn rounding_matches_dotnet() {
