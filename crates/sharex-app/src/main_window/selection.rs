@@ -46,7 +46,6 @@ impl Selection {
     }
 
     /// The selected tasks, in selection order (`GetSelectedItems`).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn selected(&self) -> &[u64] {
         &self.order
     }

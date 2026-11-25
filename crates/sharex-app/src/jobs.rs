@@ -100,6 +100,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
             crate::notification::show_task_tip(&task.general(), tr(text), "ShareX", None, cx);
         }
         HotkeyType::ExitShareX => crate::exit(cx),
+        HotkeyType::ToggleActionsToolbar => crate::actions_toolbar::toggle(cx),
         HotkeyType::ToggleTrayMenu => {
             let p = sharex_capture::cursor_position().unwrap_or((0, 0));
             crate::tray_menu::show(p, cx);
