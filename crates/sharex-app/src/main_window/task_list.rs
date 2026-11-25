@@ -454,8 +454,7 @@ impl MainWindow {
                     .when_some(url_tip, |d, tip| d.tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.clone(), window, cx))),
             );
         // `TaskTile`: a list item named after its file, focused when the arrow keys move to it (`FocusTaskItem`).
-        let row = sharex_ui::a11y::list_item(div().id(("task-row", id as usize)), a11y_name, keyboard_focused, Self::focus_task_listener(id, cx));
-        Self::native_task_drag(row, id)
+        sharex_ui::a11y::list_item(div().id(("task-row", id as usize)), a11y_name, keyboard_focused, Self::focus_task_listener(id, cx))
             .relative()
             .h(px(ROW_HEIGHT))
             .overflow_hidden()
@@ -470,7 +469,8 @@ impl MainWindow {
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.right_press_task(id, window, cx)))
             // List rows select on click and open on double-click, like the ShareX 21 task list (`OnTaskRowDoubleTapped`).
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                if e.click_count() != 2 || this.selection.suppress_click {
+                // A press that became a drag opens nothing.
+                if e.click_count() != 2 || this.selection.suppress_click || this.selection.file_drag.passed() {
                     return;
                 }
                 let command = AppState::get(cx).tasks.iter().find(|t| t.id == id).and_then(try_open_command);

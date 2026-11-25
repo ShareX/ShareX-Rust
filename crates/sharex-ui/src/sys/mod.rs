@@ -7,10 +7,8 @@ mod windows_thumbnail;
 #[cfg(windows)]
 mod windows_drag;
 
-/// Whether GPUI itself hands a drag that leaves the window to the system as a file drag, copy only
-/// ([`crate::file_drag::native_source`]): on macOS (`NSDraggingSession`). GPUI also does it on Wayland, but offers the
-/// move action there too, which the C# app never does; X11 has none.
-pub(crate) const GPUI_FILE_DRAG: bool = cfg!(target_os = "macos");
+/// Whether ShareX can drag files out of a window here ([`crate::file_drag`]): Windows only so far (#422).
+pub(crate) const FILE_DRAG: bool = cfg!(windows);
 
 /// The system's drag rectangle in pixels, as Avalonia's `GetTapSize(PointerType.Mouse)` gives it: `SM_CXDRAG` and
 /// `SM_CYDRAG` on Windows, 4 x 4 elsewhere.

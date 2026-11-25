@@ -3,7 +3,7 @@
 
 use super::MainWindow;
 use crate::state::AppState;
-use gpui::{App, Context, Modifiers, MouseButton, MouseMoveEvent, Pixels, Point, StatefulInteractiveElement, Window};
+use gpui::{App, Context, Modifiers, MouseButton, MouseMoveEvent, Pixels, Point, Window};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -230,11 +230,6 @@ impl MainWindow {
             let files = self.selection.drag_file.clone().filter(|f| f.is_file()).into_iter().collect();
             sharex_ui::file_drag::start(window, cx, files);
         }
-    }
-
-    /// A [`sharex_ui::file_drag::native_source`] for task `id`'s card or row.
-    pub(super) fn native_task_drag<E: StatefulInteractiveElement>(element: E, id: u64) -> E {
-        sharex_ui::file_drag::native_source(element, move |_, cx| task_drag_file(id, cx).into_iter().collect())
     }
 
     /// A right press on a card or row: it keeps a selection that has the task.

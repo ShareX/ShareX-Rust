@@ -425,7 +425,8 @@ impl HistoryView {
                 };
                 let hover_bg = hsla(p.control_background_hover);
                 let accent_border = hsla(p.accent_border);
-                let card = Self::native_drag_source(div().id(("card", index)), cx)
+                let card = div()
+                    .id(("card", index))
                     .m(px(4.0))
                     .p(px(4.0))
                     .rounded(px(6.0))

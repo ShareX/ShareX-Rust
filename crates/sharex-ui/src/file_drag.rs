@@ -5,14 +5,12 @@
 //! the drag with [`start`]. The C# app offers the files and nothing else, with the copy effect only, and does nothing
 //! after the drop. It sets no drag image.
 //!
-//! - Windows: the system's drag loop (`SHDoDragDrop`) with a shell data object of the files (`CF_HDROP`, the shell's
-//!   item list), copy only. The drop target picks the image Windows shows.
-//! - macOS: GPUI's own file drag, which it hands to the system when the pointer leaves the window
-//!   (`NSDraggingSession`, copy only outside the app), with [`native_source`] on the dragged element.
-//! - X11 and Wayland: nothing yet. GPUI has no outbound drag on X11, and its Wayland one also offers the move action,
-//!   which lets a file manager move the file out of ShareX's folder.
+//! - Windows: OLE's drag loop with the files as `CF_HDROP`, copy only, no drag image (`sys/windows_drag.rs`).
+//! - macOS, X11 and Wayland: nothing yet, and the gesture stays disarmed so it never takes a click (#422). GPUI has no
+//!   outbound drag on X11; on Wayland it also offers the move action, which lets a file manager move the file out of
+//!   ShareX's folder; on macOS its drag starts after 2px and takes the click before the files are known.
 
-use gpui::{App, AppContext, Pixels, Point, Size, StatefulInteractiveElement, Window, WindowId};
+use gpui::{App, Pixels, Point, Size, Window, WindowId};
 use std::path::{Path, PathBuf};
 
 /// The history windows' threshold: the drag starts when the pointer has moved 5px or more across or down
@@ -48,17 +46,26 @@ pub fn draggable_files<S: AsRef<str>>(paths: impl IntoIterator<Item = S>, exists
     files
 }
 
-/// The press-and-move that starts a drag (`_dragPointerPressed`, `_dragStart` and `_dragStarted`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// The press-and-move that starts a drag (`_dragPointerPressed`, `_dragStart` and `_dragStarted`). Where ShareX has
+/// no drag source it never arms, so a press that moves stays a click.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Gesture {
+    enabled: bool,
     pressed: Option<Point<Pixels>>,
     passed: bool,
+}
+
+impl Default for Gesture {
+    fn default() -> Self {
+        Gesture { enabled: crate::sys::FILE_DRAG, pressed: None, passed: false }
+    }
 }
 
 impl Gesture {
     /// A left press on a draggable item, at `position`.
     pub fn press(&mut self, position: Point<Pixels>) {
-        *self = Gesture { pressed: Some(position), passed: false };
+        self.pressed = self.enabled.then_some(position);
+        self.passed = false;
     }
 
     /// Forgets the press: the button came up, or the press was not on an item.
@@ -90,7 +97,7 @@ impl Gesture {
 }
 
 /// Starts dragging `files` out of `window` with the copy effect. Does nothing when `files` is empty, and on systems
-/// where ShareX has no drag of its own ([`native_source`] covers macOS).
+/// where ShareX has no drag source.
 pub fn start(window: &Window, cx: &mut App, files: Vec<PathBuf>) {
     if files.is_empty() {
         return;
@@ -102,37 +109,6 @@ pub fn start(window: &Window, cx: &mut App, files: Vec<PathBuf>) {
 /// ignores its own drag, as the main window does while `_thumbnailDragSource` is set.
 pub fn source_window() -> Option<WindowId> {
     crate::sys::file_drag_source()
-}
-
-/// Makes `element` hand its files to the system when a drag of it leaves the window, where GPUI does that itself
-/// (macOS). `files` gives them when the drag leaves. Elsewhere the element is returned as it is, and the view's
-/// [`Gesture`] and [`start`] do the drag.
-pub fn native_source<E: StatefulInteractiveElement>(element: E, files: impl Fn(&mut Window, &mut App) -> Vec<PathBuf> + 'static) -> E {
-    if !crate::sys::GPUI_FILE_DRAG {
-        return element;
-    }
-    element
-        .on_drag(NativeFileDrag(Box::new(files)), |_, _, _, cx| cx.new(|_| NativeFileDragView))
-        .external_drag_payload::<NativeFileDrag>(|drag, window, cx| {
-            let files = (drag.0)(window, cx);
-            (!files.is_empty()).then(|| gpui::ExternalDragPayload::Files(gpui::FileDragPaths::new(files.into_iter().map(|f| (f, false)))))
-        })
-}
-
-/// What gives the files of a drag when it leaves the window.
-type FilesFn = Box<dyn Fn(&mut Window, &mut App) -> Vec<PathBuf>>;
-
-/// The value of a GPUI file drag.
-struct NativeFileDrag(FilesFn);
-
-/// Nothing follows the pointer inside the window: the C# app sets no drag image, and the system draws its own
-/// once the drag leaves.
-struct NativeFileDragView;
-
-impl gpui::Render for NativeFileDragView {
-    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-        gpui::Empty
-    }
 }
 
 #[cfg(test)]
@@ -151,9 +127,13 @@ mod tests {
         assert!(passed_threshold(start, point(px(8.0), px(10.0)), two));
     }
 
+    fn enabled() -> Gesture {
+        Gesture { enabled: true, ..Gesture::default() }
+    }
+
     #[test]
     fn gesture_starts_once_with_the_left_button_down() {
-        let mut g = Gesture::default();
+        let mut g = enabled();
         assert!(!g.moved(point(px(50.0), px(50.0)), true, HISTORY_THRESHOLD), "no press, no drag");
         g.press(point(px(0.0), px(0.0)));
         assert!(!g.moved(point(px(4.0), px(4.0)), true, HISTORY_THRESHOLD));
@@ -167,7 +147,7 @@ mod tests {
 
     #[test]
     fn gesture_forgets_a_press_without_the_button_or_after_cancel() {
-        let mut g = Gesture::default();
+        let mut g = enabled();
         g.press(point(px(0.0), px(0.0)));
         assert!(!g.moved(point(px(9.0), px(0.0)), false, HISTORY_THRESHOLD));
         assert!(!g.moved(point(px(9.0), px(0.0)), true, HISTORY_THRESHOLD), "the release ended it");
@@ -196,8 +176,16 @@ mod tests {
     }
 
     #[test]
+    fn a_disabled_gesture_never_takes_the_click() {
+        let mut g = Gesture { enabled: false, ..Gesture::default() };
+        g.press(point(px(0.0), px(0.0)));
+        assert!(!g.moved(point(px(50.0), px(0.0)), true, HISTORY_THRESHOLD));
+        assert!(!g.passed());
+    }
+
+    #[test]
     fn the_tap_threshold_is_half_the_drag_rectangle() {
-        let t = tap_threshold();
-        assert!(t.width > px(0.0) && t.height > px(0.0));
+        let (w, h) = crate::sys::drag_rectangle();
+        assert_eq!(tap_threshold(), Size { width: px(w / 2.0), height: px(h / 2.0) });
     }
 }

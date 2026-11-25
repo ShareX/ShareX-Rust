@@ -744,8 +744,7 @@ impl MainWindow {
         let hover_border = if keyboard_focused { focus_border } else { hsla(p.accent_border) };
         let task_for_click = task.clone();
         // `TaskTile`: a list item named after its file, focused when the arrow keys move to it (`FocusTaskItem`).
-        let card = sharex_ui::a11y::list_item(div().id(("task", id as usize)), title_text.clone(), keyboard_focused, Self::focus_task_listener(id, cx));
-        Self::native_task_drag(card, id)
+        sharex_ui::a11y::list_item(div().id(("task", id as usize)), title_text.clone(), keyboard_focused, Self::focus_task_listener(id, cx))
             .relative()
             .m(px(CARD_MARGIN))
             .p(px(CARD_PADDING))

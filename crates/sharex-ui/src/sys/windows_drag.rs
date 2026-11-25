@@ -147,8 +147,9 @@ impl IDataObject_Impl for FileData_Impl {
     }
 
     fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, out: *mut FORMATETC) -> HRESULT {
-        if let Some(out) = unsafe { out.as_mut() } {
-            out.ptd = std::ptr::null_mut();
+        // The caller's structure may be uninitialized, so it is written through the pointer, not read.
+        if !out.is_null() {
+            unsafe { std::ptr::addr_of_mut!((*out).ptd).write(std::ptr::null_mut()) };
         }
         E_NOTIMPL
     }

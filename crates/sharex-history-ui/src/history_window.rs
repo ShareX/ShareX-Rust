@@ -9,8 +9,8 @@ use chrono::{Datelike, Local, NaiveDate};
 use gpui::component::input::{InputEvent, InputState};
 use gpui::component::scroll::Scrollbar;
 use gpui::{
-    div, prelude::FluentBuilder, px, uniform_list, AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle,
-    Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    canvas, div, prelude::FluentBuilder, px, uniform_list, AnyElement, AnyWindowHandle, App, AppContext, Context, DispatchPhase, Entity, FocusHandle,
+    Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, RenderImage, ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription,
     Task, UniformListScrollHandle, Window,
 };
@@ -497,12 +497,6 @@ impl HistoryView {
         sharex_ui::file_drag::draggable_files(self.selected_items().iter().map(|i| i.file_path.as_str()), std::path::Path::is_file)
     }
 
-    /// A [`sharex_ui::file_drag::native_source`] for a row or card: the selected files when the drag leaves.
-    pub(crate) fn native_drag_source<E: StatefulInteractiveElement>(element: E, cx: &mut Context<Self>) -> E {
-        let view = cx.entity().downgrade();
-        sharex_ui::file_drag::native_source(element, move |_, cx| view.upgrade().map(|v| v.read(cx).draggable_files()).unwrap_or_default())
-    }
-
     /// The item the actions for a single item use: the focused row when it is selected, otherwise the first
     /// selected item.
     pub(crate) fn primary_item(&self) -> Option<&HistoryItem> {
@@ -981,10 +975,7 @@ impl HistoryView {
         }
     }
 
-    fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_drag.moved(e.position, e.pressed_button == Some(MouseButton::Left), sharex_ui::file_drag::HISTORY_THRESHOLD) {
-            sharex_ui::file_drag::start(window, cx, self.draggable_files());
-        }
+    fn on_mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = &self.drag else { return };
         if e.pressed_button != Some(MouseButton::Left) {
             self.end_drag(cx);
@@ -1255,7 +1246,8 @@ impl HistoryView {
                     });
                 }
                 Some(
-                    Self::native_drag_source(div().id(("history-row", row)), cx)
+                    div()
+                        .id(("history-row", row))
                         .h(px(ROW_HEIGHT))
                         .px(px(10.0))
                         .when(selected, |d| d.bg(accent_gradient(&p)))
@@ -1639,13 +1631,35 @@ impl Render for HistoryView {
             .key_context("HistoryWindow")
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.file_drag.cancel();
-                    this.end_drag(cx);
-                }),
-            )
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_drag(cx)))
+            // A press on a row or card that moves past the threshold drags the selected files out, wherever the
+            // pointer is by then (`OnHistoryPointerMoved`): these listeners see every move and release of the window.
+            .child({
+                let view = cx.entity();
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        let v = view.clone();
+                        window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Bubble {
+                                v.update(cx, |this, cx| {
+                                    if this.file_drag.moved(e.position, e.pressed_button == Some(MouseButton::Left), sharex_ui::file_drag::HISTORY_THRESHOLD) {
+                                        sharex_ui::file_drag::start(window, cx, this.draggable_files());
+                                    }
+                                });
+                            }
+                        });
+                        let v = view.clone();
+                        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
+                                v.update(cx, |this, _| this.file_drag.cancel());
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0()
+            })
             .size_full()
             .relative()
             .font_family(theme.font_family)
