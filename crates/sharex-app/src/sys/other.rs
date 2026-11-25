@@ -29,3 +29,15 @@ pub use no_accent::*;
 
 /// The taskbar button's progress: nothing outside Windows, as in the reference.
 pub fn set_taskbar_progress(_native_handle: isize, _progress: super::TaskbarProgress) {}
+
+/// The monitors' work areas: not read here yet, so callers use the monitor bounds (macOS keeps the menu bar and the
+/// Dock in them; Linux desktops their panels).
+pub fn monitor_work_areas() -> Vec<(super::DesktopRect, super::DesktopRect)> {
+    Vec::new()
+}
+
+/// Showing a popup by its native handle is only done on Windows (see the Windows version); elsewhere windows have no
+/// native handle here and the caller shows them through GPUI.
+pub fn show_popup_at(_native_handle: isize, _rect: Option<super::DesktopRect>, _activate: bool) -> bool {
+    false
+}

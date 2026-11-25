@@ -4,6 +4,49 @@
 mod windows;
 #[cfg(windows)]
 mod windows_thumbnail;
+#[cfg(windows)]
+mod windows_drag;
+
+/// Whether ShareX can drag files out of a window here ([`crate::file_drag`]): Windows only so far (#422).
+pub(crate) const FILE_DRAG: bool = cfg!(windows);
+
+/// The system's drag rectangle in pixels, as Avalonia's `GetTapSize(PointerType.Mouse)` gives it: `SM_CXDRAG` and
+/// `SM_CYDRAG` on Windows, 4 x 4 elsewhere.
+pub(crate) fn drag_rectangle() -> (f32, f32) {
+    #[cfg(windows)]
+    {
+        windows_drag::drag_rectangle()
+    }
+    #[cfg(not(windows))]
+    {
+        (4.0, 4.0)
+    }
+}
+
+/// Starts dragging `files` out of `window` (copy only). Windows has ShareX's own drag; elsewhere this does nothing.
+pub(crate) fn start_file_drag(window: &gpui::Window, cx: &mut gpui::App, files: Vec<std::path::PathBuf>) {
+    #[cfg(windows)]
+    {
+        windows_drag::start_file_drag(window, cx, files);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, cx);
+        log::debug!("dragging {} file(s) out of a window is not supported on this system", files.len());
+    }
+}
+
+/// The window a drag that [`start_file_drag`] began is coming from, while it lasts.
+pub(crate) fn file_drag_source() -> Option<gpui::WindowId> {
+    #[cfg(windows)]
+    {
+        windows_drag::file_drag_source()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
 
 /// The system's thumbnail of a file, asked for at `width` x `height` pixels, keeping its aspect ratio
 /// (`NativeMethods.GetFileThumbnail`). The shell may return it larger than asked (a portrait video asked for at
@@ -23,6 +66,36 @@ pub fn file_thumbnail(path: &std::path::Path, width: u32, height: u32) -> Option
         let _ = (path, width, height);
         None
     }
+}
+
+/// Sets the minimum size (logical pixels) of an open window, as Avalonia's `MinWidth` and `MinHeight` can change at any
+/// time. GPUI takes `window_min_size` only when the window opens. Returns whether the platform took it: Windows does
+/// (the window's `WM_GETMINMAXINFO`); X11 and Wayland keep the size the window opened with, as does macOS.
+pub fn set_min_size(window: &gpui::Window, width: f32, height: f32) -> bool {
+    #[cfg(windows)]
+    {
+        windows::set_min_size(window, width, height)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, width, height);
+        false
+    }
+}
+
+/// The frame around a window's client area (title bar and borders), in device pixels: the window's size minus the
+/// client's, both as `(width, height)` (`WindowBorderOffset::update` in GPUI).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn frame_size(window: (i32, i32), client: (i32, i32)) -> (i32, i32) {
+    (window.0 - client.0, window.1 - client.1)
+}
+
+/// `ptMinTrackSize` for `WM_GETMINMAXINFO`: the size of the whole window, so the content's minimum size scaled to the
+/// window's DPI, truncated as GPUI does, plus the `frame`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn min_track_size(width: f32, height: f32, dpi: u32, frame: (i32, i32)) -> (i32, i32) {
+    let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
+    ((width * scale) as i32 + frame.0, (height * scale) as i32 + frame.1)
 }
 
 /// Top-down 32-bit BGRA pixels as an opaque RGBA image: `WindowsImageInterop.FromHBitmap` without `preserveAlpha`
@@ -83,6 +156,22 @@ pub fn size_all() -> gpui::CursorStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_minimum_size_follows_the_dpi_and_adds_the_frame() {
+        assert_eq!(min_track_size(950.0, 600.0, 96, (0, 0)), (950, 600));
+        assert_eq!(min_track_size(950.0, 600.0, 144, (0, 0)), (1425, 900));
+        // Truncated, not rounded, like GPUI; the frame (16 x 39 at 96 DPI) comes on top.
+        assert_eq!(min_track_size(760.5, 100.0, 120, (16, 39)), (950 + 16, 125 + 39));
+        assert_eq!(min_track_size(100.0, 100.0, 0, (0, 0)), (100, 100));
+        assert_eq!(min_track_size(-5.0, 0.0, 96, (0, 0)), (-5, 0));
+    }
+
+    #[test]
+    fn the_frame_is_the_window_minus_the_client() {
+        assert_eq!(frame_size((966, 639), (950, 600)), (16, 39));
+        assert_eq!(frame_size((800, 600), (800, 600)), (0, 0));
+    }
 
     #[test]
     fn bgra_becomes_opaque_rgba() {

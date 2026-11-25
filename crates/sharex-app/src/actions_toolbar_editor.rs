@@ -1,0 +1,408 @@
+//! The Actions toolbar editor (`ActionsToolbarEditorWindow.axaml`): the toolbar's actions in order, with Add... (a
+//! menu of every action grouped by category, and Separator), Remove, Move up and Move down. Every change goes to
+//! `ActionsToolbarList` at once, rebuilds the toolbar and saves the settings. Escape closes it, Delete removes the
+//! selected action.
+
+use crate::state::AppState;
+use gpui::{
+    div, prelude::FluentBuilder, px, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, Global,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Window, WindowHandle,
+};
+use sharex_core::{HotkeyCategory, HotkeyType};
+use sharex_icons::app as i;
+use sharex_l10n::{main as m, tr};
+use sharex_ui::controls::button_frame;
+use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
+use sharex_ui::{hsla, icon, Theme};
+use std::rc::Rc;
+
+/// The categories of the Add menu, in the order `HotkeyType` first uses them (`Helpers.GetEnums<HotkeyType>()`).
+pub fn menu_categories() -> Vec<HotkeyCategory> {
+    let mut categories = Vec::new();
+    for job in HotkeyType::ALL {
+        let c = job.category();
+        if c != HotkeyCategory::None && !categories.contains(&c) {
+            categories.push(c);
+        }
+    }
+    categories
+}
+
+/// Removes the item at `index` (`OnRemoveClick`); returns the new selection, the item now at that place or the last.
+pub fn remove_at(list: &mut Vec<HotkeyType>, index: usize) -> Option<usize> {
+    if index >= list.len() {
+        return None;
+    }
+    list.remove(index);
+    (!list.is_empty()).then(|| index.min(list.len() - 1))
+}
+
+/// Moves the item at `index` up (-1) or down (1) (`MoveSelected`); returns its new index, or `None` when it cannot move.
+pub fn move_item(list: &mut [HotkeyType], index: usize, offset: isize) -> Option<usize> {
+    let target = index.checked_add_signed(offset)?;
+    if index >= list.len() || target >= list.len() {
+        return None;
+    }
+    list.swap(index, target);
+    Some(target)
+}
+
+pub struct ActionsToolbarEditor {
+    selected: Option<usize>,
+    add_menu: Option<Entity<FlyoutMenu>>,
+    focus: FocusHandle,
+    on_closed: Rc<dyn Fn(&mut App)>,
+}
+
+#[derive(Default)]
+struct OpenEditor(Option<WindowHandle<ActionsToolbarEditor>>);
+impl Global for OpenEditor {}
+
+/// Opens the editor above `owner` (`ShowDialog(toolbar)`), centred on it (`WindowStartupLocation="CenterOwner"`;
+/// `owner_rect` in desktop pixels); `on_closed` runs when it closes.
+pub fn open(owner: Option<crate::platform::Owner>, owner_rect: Option<crate::actions_toolbar::Rect>, on_closed: impl Fn(&mut App) + 'static, cx: &mut App) {
+    cx.default_global::<OpenEditor>();
+    if let Some(handle) = cx.global::<OpenEditor>().0
+        && handle.update(cx, |_, w, _| w.activate_window()).is_ok()
+    {
+        return;
+    }
+    let on_closed: Rc<dyn Fn(&mut App)> = Rc::new(on_closed);
+    let size = gpui::size(px(620.0), px(570.0));
+    // Centred on the toolbar, on its monitor; the exact place, which needs the size of the window frame, follows once
+    // the window exists.
+    let screens = crate::actions_toolbar::screens();
+    let work = owner_rect.and_then(|r| crate::actions_toolbar::screen_at(&screens, (r.x, r.y)).map(|s| (s.work, s.scale)));
+    let (bounds, display_id) = match (owner_rect, work) {
+        (Some(owner), Some((work, scale))) => {
+            let approx = ((620.0 * scale).round() as i32, (570.0 * scale).round() as i32);
+            let at = crate::actions_toolbar::center_on(owner, approx, work);
+            crate::actions_toolbar::placement(at, size, cx).unwrap_or_else(|| (gpui::Bounds::centered(None, size, cx), None))
+        }
+        _ => (gpui::Bounds::centered(None, size, cx), None),
+    };
+    let title = SharedString::from(tr(m::ActionsToolbarEditorWindow_Title));
+    let options = gpui::WindowOptions {
+        window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+        display_id,
+        titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
+        window_min_size: Some(gpui::size(px(520.0), px(430.0))),
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let closed = on_closed.clone();
+    let result = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title);
+        if let Some(owner) = owner {
+            crate::platform::set_owner(window, owner);
+        }
+        window.on_window_should_close(cx, move |_, cx| {
+            cx.default_global::<OpenEditor>().0 = None;
+            closed(cx);
+            true
+        });
+        let empty = AppState::get(cx).config.actions_toolbar_list.is_empty();
+        let view = cx.new(|cx| ActionsToolbarEditor { selected: (!empty).then_some(0), add_menu: None, focus: cx.focus_handle(), on_closed });
+        let focus = view.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        view
+    });
+    match result {
+        Ok(handle) => {
+            cx.global_mut::<OpenEditor>().0 = Some(handle);
+            // The whole window, frame included, centred as Avalonia does it (after this event, like every move).
+            if let (Some(owner), Some((work, _))) = (owner_rect, work) {
+                let _ = handle.update(cx, |_, window, cx| {
+                    if let Some((x, y, w, h)) = crate::platform::window_rect(window) {
+                        let at = crate::actions_toolbar::center_on(owner, (w, h), work);
+                        if at != (x, y) {
+                            crate::platform::set_window_rect(window, (at.0, at.1, w, h), cx);
+                        }
+                    }
+                });
+            }
+        }
+        Err(e) => log::error!("opening the actions toolbar editor failed: {e:#}"),
+    }
+}
+
+/// `NotifyChanged`: rebuilds the toolbar and saves.
+fn changed(cx: &mut App) {
+    crate::actions_toolbar::refresh(cx);
+    AppState::get_mut(cx).save();
+}
+
+fn title(job: HotkeyType) -> &'static str {
+    if job == HotkeyType::None {
+        tr(m::ActionsToolbarEditorWindow_Separator)
+    } else {
+        sharex_core::text::hotkey_type_description(job)
+    }
+}
+
+impl ActionsToolbarEditor {
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.default_global::<OpenEditor>().0 = None;
+        (self.on_closed)(cx);
+        window.remove_window();
+    }
+
+    fn add(&mut self, job: HotkeyType, cx: &mut Context<Self>) {
+        let list = &mut AppState::get_mut(cx).config.actions_toolbar_list;
+        list.push(job);
+        self.selected = Some(list.len() - 1);
+        self.add_menu = None;
+        changed(cx);
+        cx.notify();
+    }
+
+    fn remove(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.selected else { return };
+        self.selected = remove_at(&mut AppState::get_mut(cx).config.actions_toolbar_list, index);
+        changed(cx);
+        cx.notify();
+    }
+
+    fn move_selected(&mut self, offset: isize, cx: &mut Context<Self>) {
+        let Some(index) = self.selected else { return };
+        if let Some(new) = move_item(&mut AppState::get_mut(cx).config.actions_toolbar_list, index, offset) {
+            self.selected = Some(new);
+            changed(cx);
+            cx.notify();
+        }
+    }
+
+    /// `BuildActionMenu`: Separator, then a submenu per category.
+    fn open_add_menu(&mut self, cx: &mut Context<Self>) {
+        let entity = cx.entity();
+        let close = entity.clone();
+        let menu = cx.new(|_| {
+            FlyoutMenu::context(
+                "toolbar-add-menu",
+                move |_| {
+                    let entity = entity.clone();
+                    let item = move |job: HotkeyType| {
+                        let entity = entity.clone();
+                        FlyoutEntry::item(title(job), crate::menus::job_icon(job), move |cx| entity.update(cx, |v, cx| v.add(job, cx)))
+                    };
+                    let mut entries = vec![item(HotkeyType::None)];
+                    for category in menu_categories() {
+                        let jobs: Vec<HotkeyType> = HotkeyType::ALL.iter().copied().filter(|j| j.category() == category).collect();
+                        let item = item.clone();
+                        entries.push(FlyoutEntry::parent(crate::hotkey_settings::category_name(category), "", move |_| jobs.iter().map(|j| item(*j)).collect()));
+                    }
+                    entries
+                },
+                move |_, cx| {
+                    close.update(cx, |v, cx| {
+                        v.add_menu = None;
+                        cx.notify();
+                    })
+                },
+            )
+        });
+        self.add_menu = Some(menu);
+        cx.notify();
+    }
+
+    fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match e.keystroke.key.as_str() {
+            // The first Escape closes the Add menu, the next one the editor.
+            "escape" => {
+                if self.add_menu.take().is_some() {
+                    cx.notify();
+                } else {
+                    self.close(window, cx);
+                }
+            }
+            "delete" => self.remove(cx),
+            _ => {}
+        }
+    }
+
+    fn text_button(&self, id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, cx: &mut Context<Self>, action: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> gpui::Stateful<gpui::Div> {
+        let p = Theme::get(cx).palette.clone();
+        let fg = if enabled { p.text } else { sharex_ui::controls::disabled_foreground(&p) };
+        // `Button.compact`: height 34, padding 9,4, icon and text 7 apart.
+        button_frame(id, &p, false, !enabled)
+            .h(px(34.0))
+            .px(px(9.0))
+            .py(px(4.0))
+            .flex()
+            .items_center()
+            .gap(px(7.0))
+            .child(icon(icon_key, 14.0, fg))
+            .child(div().text_color(hsla(fg)).child(label))
+            .when(enabled, |d| d.on_click(cx.listener(move |v, _, _, cx| action(v, cx))))
+    }
+}
+
+impl Focusable for ActionsToolbarEditor {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for ActionsToolbarEditor {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        let list = AppState::get(cx).config.actions_toolbar_list.clone();
+        let selected = self.selected.filter(|s| *s < list.len());
+        let can_up = selected.is_some_and(|s| s > 0);
+        let can_down = selected.is_some_and(|s| s + 1 < list.len());
+
+        // The Add button with its menu below it (`PlacementMode.BottomEdgeAlignedLeft`).
+        let mut add = div().relative().child(self.text_button("add", i::PLUS, tr(m::ActionsToolbarEditorWindow_Add), true, cx, |v, cx| v.open_add_menu(cx)));
+        if let Some(menu) = &self.add_menu {
+            add = add.child(div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
+        }
+        let entity = cx.entity();
+        let square = |id: &'static str, key: &'static str, tip: &'static str, enabled: bool, offset: isize| {
+            let e = entity.clone();
+            sharex_ui::controls::IconButton::new(id, key).size(34.0).icon_size(16.0).disabled(!enabled).tooltip(tip).on_click(move |_, _, cx| {
+                e.update(cx, |v, cx| v.move_selected(offset, cx));
+            })
+        };
+        // `Border.tool-panel.docked-top-toolbar`: padding 8, border 1,0,1,1, radius 0,0,4,4, column spacing 6.
+        let toolbar = div()
+            .p(px(8.0))
+            .bg(hsla(p.background_panel))
+            .border_l_1()
+            .border_r_1()
+            .border_b_1()
+            .border_color(hsla(p.border))
+            .rounded_bl(px(4.0))
+            .rounded_br(px(4.0))
+            .flex()
+            .gap(px(6.0))
+            .child(add)
+            .child(self.text_button("remove", i::TRASH, tr(m::ActionsToolbarEditorWindow_Remove), selected.is_some(), cx, |v, cx| v.remove(cx)))
+            .child(square("move-up", i::CHEVRON_UP, tr(m::ActionsToolbarEditorWindow_MoveUp), can_up, -1))
+            .child(square("move-down", i::CHEVRON_DOWN, tr(m::ActionsToolbarEditorWindow_MoveDown), can_down, 1));
+
+        let hover = hsla(p.control_background_hover);
+        let mut rows = div().flex().flex_col();
+        for (index, job) in list.iter().copied().enumerate() {
+            let is_selected = selected == Some(index);
+            // `Border.action-row`: at least 36 high, padding 8,4, radius 4, inside the item's padding of 2.
+            let content = if job == HotkeyType::None {
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(div().flex_1().h(px(1.0)).bg(hsla(p.border)))
+                    .child(div().text_size(px(12.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::ActionsToolbarEditorWindow_Separator)))
+                    .child(div().flex_1().h(px(1.0)).bg(hsla(p.border)))
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .child(div().w(px(24.0)).flex().items_center().child(icon(crate::menus::job_icon(job), 16.0, p.accent_icon)))
+                    .child(div().flex_1().min_w_0().font_weight(FontWeight::NORMAL).whitespace_nowrap().overflow_hidden().text_ellipsis().child(title(job)))
+            };
+            rows = rows.child(
+                div().p(px(2.0)).child(
+                    div()
+                        .id(("action-row", index))
+                        .min_h(px(36.0))
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(4.0))
+                        .flex()
+                        .items_center()
+                        .when(is_selected, |d| d.bg(hover))
+                        .hover(move |s| s.bg(hover))
+                        .child(content)
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.selected = Some(index);
+                            cx.notify();
+                        })),
+                ),
+            );
+        }
+        let list_box = div()
+            .id("action-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .bg(hsla(p.background_main))
+            .border_1()
+            .border_color(hsla(p.border))
+            .child(rows);
+
+        let footer = div().flex().justify_end().child(
+            button_frame("close", &p, false, false)
+                .w(px(88.0))
+                .h(px(34.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(tr(m::ActionsToolbarEditorWindow_Close))
+                .on_click(cx.listener(|v, _, window, cx| v.close(window, cx))),
+        );
+
+        let entity = cx.entity();
+        div()
+            .id("actions-toolbar-editor")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .size_full()
+            .relative()
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .line_height(gpui::relative(theme.line_height))
+            .text_color(hsla(p.text))
+            .bg(hsla(p.background_main))
+            .child(div().size_full().px(px(12.0)).pb(px(12.0)).flex().flex_col().gap(px(8.0)).child(toolbar).child(list_box).child(footer))
+            .when(self.add_menu.is_some(), |d| {
+                d.child(dismiss_layer(move |_, cx| {
+                    entity.update(cx, |v, cx| {
+                        v.add_menu = None;
+                        cx.notify();
+                    })
+                }))
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use HotkeyType::*;
+
+    #[test]
+    fn the_add_menu_lists_the_categories_in_enum_order() {
+        assert_eq!(
+            menu_categories(),
+            vec![HotkeyCategory::Upload, HotkeyCategory::ScreenCapture, HotkeyCategory::ScreenRecord, HotkeyCategory::Tools, HotkeyCategory::Other]
+        );
+    }
+
+    #[test]
+    fn removing_selects_the_next_item_or_the_last() {
+        let mut list = vec![PrintScreen, HotkeyType::None, FileUpload];
+        assert_eq!(remove_at(&mut list, 1), Some(1));
+        assert_eq!(list, vec![PrintScreen, FileUpload]);
+        assert_eq!(remove_at(&mut list, 1), Some(0));
+        assert_eq!(remove_at(&mut list, 0), Option::None);
+        assert!(list.is_empty());
+        assert_eq!(remove_at(&mut list, 0), Option::None);
+    }
+
+    #[test]
+    fn moving_stops_at_the_ends() {
+        let mut list = vec![PrintScreen, HotkeyType::None, FileUpload];
+        assert_eq!(move_item(&mut list, 0, -1), Option::None);
+        assert_eq!(move_item(&mut list, 2, 1), Option::None);
+        assert_eq!(move_item(&mut list, 0, 1), Some(1));
+        assert_eq!(list, vec![HotkeyType::None, PrintScreen, FileUpload]);
+        assert_eq!(move_item(&mut list, 2, -1), Some(1));
+        assert_eq!(list, vec![HotkeyType::None, FileUpload, PrintScreen]);
+    }
+}

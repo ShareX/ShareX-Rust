@@ -55,6 +55,16 @@
       ],
       "hash": "a3529effd76bc2ba7a3ba1d06ab13da7c813bd6c",
       "compared": "2026-11-25"
+    },
+    {
+      "id": "HI-04",
+      "name": "Drag files out of the history list",
+      "legacy": [
+        "legacy/ShareX.HistoryLib/Views/HistoryWindow.axaml.cs",
+        "legacy/ShareX.HistoryLib/Views/ImageHistoryWindow.axaml.cs"
+      ],
+      "hash": "a37b1c4dda8d5eeb2152ef4ca3da66dd879f1f8b",
+      "compared": "2026-11-25"
     }
   ]
 }

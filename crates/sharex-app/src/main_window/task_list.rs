@@ -330,7 +330,10 @@ impl MainWindow {
             .flex()
             .flex_col()
             .when(show_columns, |d| d.child(self.list_header(cx)))
-            .child(div().flex_1().min_h_0().relative().child(list).child(Scrollbar::vertical(&self.task_list.scroll)))
+            // The rows are announced as the items of a list.
+            .child(
+                sharex_ui::a11y::list(div().id("task-list")).flex_1().min_h_0().relative().child(list).child(Scrollbar::vertical(&self.task_list.scroll)),
+            )
     }
 
     /// `Border.task-list-header`: the column titles, each with a resize handle on its right edge.
@@ -427,6 +430,7 @@ impl MainWindow {
         };
         let title_text = title(&task);
         let title_tip = SharedString::from(title_text.clone());
+        let a11y_name = title_tip.clone();
         let url_tip = (!cells.url.is_empty()).then(|| SharedString::from(cells.url.clone()));
         let hover_bg = hsla(p.control_background_hover);
         let line = div()
@@ -449,8 +453,8 @@ impl MainWindow {
                     .id(("task-row-url", id as usize))
                     .when_some(url_tip, |d, tip| d.tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.clone(), window, cx))),
             );
-        div()
-            .id(("task-row", id as usize))
+        // `TaskTile`: a list item named after its file, focused when the arrow keys move to it (`FocusTaskItem`).
+        sharex_ui::a11y::list_item(div().id(("task-row", id as usize)), a11y_name, keyboard_focused, Self::focus_task_listener(id, cx))
             .relative()
             .h(px(ROW_HEIGHT))
             .overflow_hidden()
@@ -461,11 +465,12 @@ impl MainWindow {
             .when(!selected, |d| d.hover(move |s| s.bg(hover_bg)))
             .child(line)
             .when(keyboard_focused, |d| d.child(row_focus_adorner(&p)))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.press_task(id, &e.modifiers, window, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.press_task(id, &e.modifiers, e.position, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.right_press_task(id, window, cx)))
             // List rows select on click and open on double-click, like the ShareX 21 task list (`OnTaskRowDoubleTapped`).
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                if e.click_count() != 2 || this.selection.suppress_click {
+                // A press that became a drag opens nothing.
+                if e.click_count() != 2 || this.selection.suppress_click || this.selection.file_drag.passed() {
                     return;
                 }
                 let command = AppState::get(cx).tasks.iter().find(|t| t.id == id).and_then(try_open_command);

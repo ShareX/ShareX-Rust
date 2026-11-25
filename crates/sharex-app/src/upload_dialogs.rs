@@ -88,6 +88,53 @@ pub fn clipboard_upload_main_window(task: TaskSettings, cx: &mut App) {
     }
 }
 
+/// What the Shorten URL, URL upload and Text upload dialogs run when their action button is used.
+#[derive(Debug, PartialEq, Eq)]
+enum Submission {
+    /// `UploadManager.ShortenURL`.
+    Shorten(String),
+    /// `UploadManager.DownloadAndUploadFile`.
+    DownloadAndUpload(String),
+    /// `UploadManager.UploadText(content, taskSettings)`.
+    UploadText(String),
+}
+
+/// The URL the URL dialogs start with: the clipboard text, trimmed, when `URLHelpers.IsValidURL` accepts it.
+fn initial_url(clipboard: Option<&str>) -> Option<String> {
+    clipboard.map(str::trim).filter(|t| crate::upload_jobs::is_url(t)).map(str::to_string)
+}
+
+/// `URLInputValidation.IsSupported` on the trimmed box: whether the action button is enabled.
+fn url_is_submittable(input: &str) -> bool {
+    crate::upload_jobs::is_supported_url(input.trim())
+}
+
+/// The validation message shows for a non-empty, unsupported URL.
+fn url_shows_validation(input: &str) -> bool {
+    let t = input.trim();
+    !t.is_empty() && !crate::upload_jobs::is_supported_url(t)
+}
+
+/// What a dialog submits, or `None` when nothing is run (an invalid URL, empty text). The URL is trimmed; the text
+/// is kept as typed, as `OnUploadClick` does, and only empty text is dropped (`!string.IsNullOrEmpty`). Text from
+/// the dialog skips `TextCustom` (`UploadText(content, taskSettings)` leaves `allowCustomText` false).
+fn submission(kind: Kind, input: &str) -> Option<Submission> {
+    match kind {
+        Kind::ShortenUrl => url_is_submittable(input).then(|| Submission::Shorten(input.trim().to_string())),
+        Kind::UploadUrl => url_is_submittable(input).then(|| Submission::DownloadAndUpload(input.trim().to_string())),
+        Kind::Text => (!input.is_empty()).then(|| Submission::UploadText(input.to_string())),
+        Kind::Clipboard => None,
+    }
+}
+
+fn run_submission(s: Submission, task: TaskSettings, cx: &mut App) {
+    match s {
+        Submission::Shorten(url) => crate::upload_jobs::shorten_url(url, task, cx),
+        Submission::DownloadAndUpload(url) => crate::upload_jobs::download_and_upload_file(url, task, cx),
+        Submission::UploadText(text) => crate::upload_jobs::upload_text(text, task, false, cx),
+    }
+}
+
 fn title(kind: Kind) -> String {
     match kind {
         Kind::ShortenUrl => tr(m::ShortenURLWindow_Title).to_string(),
@@ -167,7 +214,7 @@ impl UploadDialog {
         match kind {
             Kind::ShortenUrl | Kind::UploadUrl => {
                 // `URLHelpers.IsValidURL` decides whether the clipboard text is taken.
-                let initial = clipboard_text().map(|t| t.trim().to_string()).filter(|t| crate::upload_jobs::is_url(t));
+                let initial = initial_url(clipboard_text().as_deref());
                 let state = cx.new(|cx| InputState::new(window, cx).default_value(initial.clone().unwrap_or_default()));
                 subs.push(cx.subscribe_in(&state, window, |this: &mut Self, _, e: &InputEvent, window, cx| match e {
                     InputEvent::Change => cx.notify(),
@@ -237,7 +284,7 @@ impl UploadDialog {
 
     fn can_submit(&self, cx: &App) -> bool {
         match self.kind {
-            Kind::ShortenUrl | Kind::UploadUrl => crate::upload_jobs::is_supported_url(&self.url_value(cx)),
+            Kind::ShortenUrl | Kind::UploadUrl => url_is_submittable(&self.url_value(cx)),
             Kind::Text => true,
             Kind::Clipboard => !matches!(self.clipboard, ClipboardContent::Empty),
         }
@@ -250,18 +297,15 @@ impl UploadDialog {
         }
         let task = self.task.clone();
         match self.kind {
-            Kind::ShortenUrl => {
-                let url = self.url_value(cx);
-                cx.defer(move |cx| crate::upload_jobs::shorten_url(url, task, cx));
-            }
-            Kind::UploadUrl => {
-                let url = self.url_value(cx);
-                cx.defer(move |cx| crate::upload_jobs::download_and_upload_file(url, task, cx));
+            Kind::ShortenUrl | Kind::UploadUrl => {
+                if let Some(sub) = submission(self.kind, &self.url_value(cx)) {
+                    cx.defer(move |cx| run_submission(sub, task, cx));
+                }
             }
             Kind::Text => {
                 let content = self.text.as_ref().map(|s| s.read(cx).value().to_string()).unwrap_or_default();
-                if !content.is_empty() {
-                    cx.defer(move |cx| crate::upload_jobs::upload_text(content, task, true, cx));
+                if let Some(sub) = submission(Kind::Text, &content) {
+                    cx.defer(move |cx| run_submission(sub, task, cx));
                 }
             }
             Kind::Clipboard => match std::mem::replace(&mut self.clipboard, ClipboardContent::Empty) {
@@ -318,7 +362,7 @@ impl UploadDialog {
     fn url_card(&self, p: &Palette, cx: &App) -> AnyElement {
         let Some(state) = &self.url else { return div().into_any_element() };
         let value = self.url_value(cx);
-        let invalid = !value.is_empty() && !crate::upload_jobs::is_supported_url(&value);
+        let invalid = url_shows_validation(&value);
         let (label, validation, placeholder) = if self.kind == Kind::ShortenUrl {
             (tr(m::ShortenURLWindow_URL), tr(m::ShortenURLWindow_Validation), "https://example.com/long-url")
         } else {
@@ -1452,6 +1496,44 @@ impl Render for PromptDialog {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn url_dialogs_start_with_a_valid_clipboard_url_only() {
+        assert_eq!(initial_url(Some("  https://example.com/a  \n")), Some("https://example.com/a".into()));
+        assert_eq!(initial_url(Some("ftp://example.com/a")), Some("ftp://example.com/a".into()));
+        assert_eq!(initial_url(Some("just some text")), None);
+        assert_eq!(initial_url(Some("https://has space.com")), None);
+        assert_eq!(initial_url(Some("")), None);
+        assert_eq!(initial_url(None), None);
+    }
+
+    #[test]
+    fn url_validation_follows_the_trimmed_box() {
+        assert!(url_is_submittable("  https://example.com  "));
+        assert!(!url_shows_validation("  https://example.com  "));
+        assert!(!url_is_submittable("example.com"));
+        assert!(url_shows_validation("example.com"));
+        // An empty box disables the button but shows no message.
+        assert!(!url_is_submittable("   "));
+        assert!(!url_shows_validation("   "));
+    }
+
+    #[test]
+    fn url_dialogs_pick_their_task_and_trim() {
+        assert_eq!(submission(Kind::ShortenUrl, " https://a.io/x "), Some(Submission::Shorten("https://a.io/x".into())));
+        assert_eq!(submission(Kind::UploadUrl, "ftp://a.io/f.zip"), Some(Submission::DownloadAndUpload("ftp://a.io/f.zip".into())));
+        assert_eq!(submission(Kind::ShortenUrl, "nope"), None);
+        assert_eq!(submission(Kind::UploadUrl, ""), None);
+    }
+
+    #[test]
+    fn text_dialog_keeps_the_text_and_drops_only_empty() {
+        assert_eq!(submission(Kind::Text, "  hi\n"), Some(Submission::UploadText("  hi\n".into())));
+        assert_eq!(submission(Kind::Text, ""), None);
+        assert_eq!(submission(Kind::Clipboard, "x"), None);
+    }
+
     use super::*;
 
     #[test]

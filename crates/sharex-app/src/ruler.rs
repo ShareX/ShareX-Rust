@@ -11,10 +11,11 @@ use gpui::{
     canvas, div, point, px, size, AnyWindowHandle, App, AppContext, BorderStyle, Bounds, ClipboardItem, Context,
     DispatchPhase, Entity, FocusHandle, FontWeight, Hitbox, HitboxBehavior, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Render, ScrollDelta, ScrollEvent, SharedString, Styled, TextAlign, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowHandle, WindowId, WindowKind, WindowOptions,
+    Render, ScrollDelta, ScrollEvent, SharedString, Styled, TextAlign, Window,
+    WindowBackgroundAppearance, WindowHandle, WindowId,
 };
 use sharex_capture::MonitorInfo;
+use sharex_region::overlay::{image_scale, layer_shell_unsupported, match_displays, overlay_style, overlay_window_options, session_is_wayland, OverlayStyle};
 use sharex_l10n::{tools as t, tr};
 use sharex_theme::Rgba8;
 use sharex_tools::ruler::layout::{self, RectF};
@@ -39,6 +40,10 @@ struct RulerOverlay {
     status: Option<String>,
     status_generation: u64,
     closing: bool,
+    /// Closes every window when the compositor closes one.
+    close_watch: Option<gpui::Subscription>,
+    /// A Wayland layer surface is in use: window points map to capture pixels through the window's real size.
+    layer: bool,
 }
 
 /// The colors a frame is drawn with.
@@ -142,11 +147,17 @@ impl Geometry {
 
 impl RulerOverlay {
 
+    /// Capture pixels per window point in `window`, which covers `monitor`. A layer surface is sized by the compositor,
+    /// so it is the real viewport that counts, as in Region Capture; elsewhere the monitor's own scale.
+    fn window_scale(&self, window: &Window, monitor: usize) -> f32 {
+        if self.layer { image_scale(window, self.monitors[monitor].bounds.width) } else { pixels_per_point(&self.monitors[monitor]) }
+    }
+
     /// `ToScreen`: the desktop pixel under a window point.
     fn to_screen(&self, window: &Window, p: gpui::Point<Pixels>) -> Option<Point> {
         let (monitor, _) = self.slots.get(&window.window_handle().window_id())?;
         let m = self.monitors[*monitor].bounds;
-        let s = pixels_per_point(&self.monitors[*monitor]);
+        let s = self.window_scale(window, *monitor);
         Some(Point::new(m.x + (f32::from(p.x) * s + 0.001).floor() as i32, m.y + (f32::from(p.y) * s + 0.001).floor() as i32))
     }
 
@@ -165,6 +176,8 @@ impl RulerOverlay {
         if std::mem::replace(&mut self.closing, true) {
             return;
         }
+        // Nothing left to watch: drop the subscription.
+        self.close_watch.take();
         let handles: Vec<AnyWindowHandle> = self.slots.values().map(|(_, h)| *h).collect();
         cx.defer(move |cx| {
             for h in handles {
@@ -206,6 +219,10 @@ impl RulerOverlay {
         // A press the system took away (`OnPointerCaptureLost`) ends without a release.
         if e.pressed_button != Some(MouseButton::Left) {
             self.ruler.cancel_press();
+        }
+        // With several monitors only the pointer's window should take the keys (OnDemand focus follows a click).
+        if !self.focus.is_focused(window) {
+            window.focus(&self.focus, cx);
         }
         if let Some(p) = self.to_screen(window, e.position) {
             if self.ruler.pointer_moved(p) || self.status.is_some() {
@@ -416,7 +433,7 @@ impl Render for RulerOverlay {
             drag: self.ruler.drag_selection(),
             status: self.status.clone().zip(self.ruler.pointer()),
             monitor: self.monitors[*monitor].bounds,
-            scale: pixels_per_point(&self.monitors[*monitor]),
+            scale: self.window_scale(window, *monitor),
             colors: Colors::new(Theme::get(cx).palette.accent_start),
             geometry: self.geometry.clone(),
         });
@@ -478,56 +495,112 @@ fn try_open(cx: &mut App) -> anyhow::Result<()> {
     let monitors = screenshot.monitors;
     let pointer = sharex_capture::cursor_position();
     let focused = pointer.and_then(|(x, y)| monitors.iter().position(|m| m.bounds.contains(x, y))).unwrap_or(0);
+    let mut style = overlay_style(std::env::consts::OS, session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref()));
+    let single_monitor = monitors.len() == 1;
     let state = cx.new(|cx| {
         let mut ruler = Ruler::new(screen);
         // Measure under the pointer straight away, as the first mouse move would.
         if let Some((x, y)) = pointer {
             ruler.pointer_moved(Point::new(x, y));
         }
-        let geometry = Geometry::new(ruler.screen().bounds(), &monitors);
-        RulerOverlay { ruler, monitors: monitors.clone(), geometry, slots: HashMap::new(), focus: cx.focus_handle(), status: None, status_generation: 0, closing: false }
+        let used = monitors_for(style, &monitors);
+        let geometry = Geometry::new(ruler.screen().bounds(), &used);
+        RulerOverlay { ruler, monitors: used, geometry, slots: HashMap::new(), focus: cx.focus_handle(), status: None, status_generation: 0, closing: false, close_watch: None, layer: style == OverlayStyle::LayerShell }
     });
     let displays = cx.displays();
+    let display_rects: Vec<(f32, f32, f32, f32)> = displays
+        .iter()
+        .map(|d| {
+            let b = d.bounds();
+            (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
+        })
+        .collect();
+    let monitor_rects: Vec<(f32, f32, f32, f32)> = monitors.iter().map(|m| m.logical).collect();
+    let matched = match_displays(&monitor_rects, &display_rects);
     let title = tr(t::RulerWindow_ShareX_Ruler);
     for (index, monitor) in monitors.iter().enumerate() {
-        let display = displays.iter().find(|d| {
-            let b = d.bounds();
-            let (x, y, w, h) = monitor.logical;
-            (f32::from(b.origin.x) - x).abs() < 2.0 && (f32::from(b.origin.y) - y).abs() < 2.0 && (f32::from(b.size.width) - w).abs() < 2.0 && (f32::from(b.size.height) - h).abs() < 2.0
-        });
+        let display = matched[index].map(|i| &displays[i]);
         let bounds = display.map(|d| d.bounds()).unwrap_or_else(|| {
             let (x, y, w, h) = monitor.logical;
             Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
         });
-        let options = WindowOptions {
-            window_bounds: Some(crate::platform::overlay_window_bounds(bounds)),
-            titlebar: None::<TitlebarOptions>,
-            focus: index == focused,
-            show: true,
-            kind: WindowKind::PopUp,
-            is_movable: false,
-            is_resizable: false,
-            is_minimizable: false,
-            display_id: display.map(|d| d.id()),
-            window_background: WindowBackgroundAppearance::Transparent,
-            app_id: Some("ShareX".into()),
-            ..Default::default()
+        let display_id = display.map(|d| d.id());
+        let focus = index == focused;
+        let open = |style: OverlayStyle, cx: &mut App| -> anyhow::Result<WindowHandle<RulerOverlay>> {
+            let mut options = overlay_window_options(style, if style == OverlayStyle::LayerShell { layer_bounds(monitor) } else { bounds }, display_id, focus, single_monitor);
+            options.window_background = WindowBackgroundAppearance::Transparent;
+            let s = state.clone();
+            cx.open_window(options, move |window, cx| {
+                window.set_window_title(title);
+                if focus {
+                    let focus = s.read(cx).focus.clone();
+                    window.focus(&focus, cx);
+                }
+                s.clone()
+            })
         };
-        let s = state.clone();
-        let handle: WindowHandle<RulerOverlay> = cx.open_window(options, move |window, cx| {
-            window.set_window_title(title);
-            if index == focused {
-                let focus = s.read(cx).focus.clone();
-                window.focus(&focus, cx);
+        let opened = match open(style, cx) {
+            Err(e) if style == OverlayStyle::LayerShell && index == 0 && layer_shell_unsupported(&e) => {
+                // A compositor without wlr-layer-shell (GNOME): normal windows over each monitor, as before.
+                log::warn!("ruler: layer-shell overlay unavailable ({e}); falling back to normal windows");
+                style = OverlayStyle::Windowed;
+                state.update(cx, |st, _| {
+                    st.monitors = monitors_for(style, &monitors);
+                    st.geometry = Geometry::new(st.ruler.screen().bounds(), &st.monitors);
+                    st.layer = false;
+                });
+                open(style, cx)
             }
-            s.clone()
-        })?;
+            other => other,
+        };
+        let handle = match opened {
+            Ok(h) => h,
+            Err(e) => {
+                let opened: Vec<AnyWindowHandle> = state.update(cx, |st, _| st.slots.drain().map(|(_, (_, h))| h).collect());
+                for h in opened {
+                    let _ = h.update(cx, |_, window, _| window.remove_window());
+                }
+                return Err(e);
+            }
+        };
         let any: AnyWindowHandle = handle.into();
         state.update(cx, |st, _| {
             st.slots.insert(any.window_id(), (index, any));
         });
     }
+    // A compositor can close one layer surface by itself (monitor unplugged, session locked); the other windows would
+    // be left stranded, so the whole ruler closes. `close` sets `closing` first, so its own closes are ignored.
+    let watched = state.downgrade();
+    let subscription = cx.on_window_closed(move |cx, id| {
+        let _ = watched.update(cx, |st, cx| {
+            if !st.closing && st.slots.contains_key(&id) {
+                st.close(cx);
+            }
+        });
+    });
+    state.update(cx, |st, _| st.close_watch = Some(subscription));
     Ok(())
+}
+
+/// The monitors as the overlay measures them. A Wayland layer surface covers the output's logical size and the capture
+/// backend reports pixels in that same size, so there one window point is one pixel: `logical` is the pixel rectangle,
+/// not the capture's `logical` (which divides by the scale a second time). Elsewhere the monitors are as captured.
+fn monitors_for(style: OverlayStyle, monitors: &[MonitorInfo]) -> Vec<MonitorInfo> {
+    monitors
+        .iter()
+        .map(|m| {
+            if style == OverlayStyle::LayerShell {
+                MonitorInfo { scale_factor: 1.0, logical: (m.bounds.x as f32, m.bounds.y as f32, m.bounds.width as f32, m.bounds.height as f32), ..m.clone() }
+            } else {
+                m.clone()
+            }
+        })
+        .collect()
+}
+
+/// The size a layer surface asks for: the monitor's pixel rectangle, which on Wayland is its logical size (never 0x0).
+fn layer_bounds(m: &MonitorInfo) -> Bounds<Pixels> {
+    Bounds::new(point(px(m.bounds.x as f32), px(m.bounds.y as f32)), size(px(m.bounds.width as f32), px(m.bounds.height as f32)))
 }
 
 #[cfg(test)]
@@ -558,5 +631,18 @@ mod tests {
         assert_eq!(pixels_per_point(&monitor(3000, 2000.0, 1.5)), 1.5);
         // macOS captures a 1x display next to a Retina one at 2x.
         assert_eq!(pixels_per_point(&monitor(3840, 1920.0, 1.0)), 2.0);
+    }
+
+    #[test]
+    fn layer_surface_monitors_are_one_point_per_pixel() {
+        let m = MonitorInfo { name: String::new(), primary: true, bounds: sharex_capture::PixelRect { x: 10, y: 20, width: 1536, height: 864 }, scale_factor: 1.25, logical: (10.0, 20.0, 1228.8, 691.2) };
+        let used = monitors_for(OverlayStyle::LayerShell, std::slice::from_ref(&m));
+        assert_eq!(pixels_per_point(&used[0]), 1.0);
+        assert_eq!(used[0].logical, (10.0, 20.0, 1536.0, 864.0));
+        // Other styles keep the capture's own scale.
+        assert_eq!(pixels_per_point(&monitors_for(OverlayStyle::Windowed, std::slice::from_ref(&m))[0]), pixels_per_point(&m));
+        // The requested surface is never 0x0.
+        let b = layer_bounds(&m);
+        assert_eq!((f32::from(b.size.width), f32::from(b.size.height)), (1536.0, 864.0));
     }
 }

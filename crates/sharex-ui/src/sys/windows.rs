@@ -30,7 +30,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject, GetDC,
     ReleaseDC,
@@ -41,7 +41,7 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWi
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, GetCursor, HCURSOR, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP,
     HTTOPLEFT, HTTOPRIGHT, ICONINFO, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
-    IDC_SIZENWSE, IDC_SIZEWE, LoadCursorW, SetCursor, WM_ENTERSIZEMOVE, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCLBUTTONDOWN,
+    IDC_SIZENWSE, IDC_SIZEWE, LoadCursorW, GetClientRect, GetWindowRect, MINMAXINFO, SetCursor, WM_GETMINMAXINFO, WM_ENTERSIZEMOVE, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCLBUTTONDOWN,
     WM_SETCURSOR,
 };
 
@@ -82,6 +82,10 @@ struct State {
     /// The window last under the pointer: its DPI sizes the cursor.
     hwnd: usize,
     cursors: HashMap<(CustomCursor, u32), Option<usize>>,
+    /// Minimum sizes set on open windows (logical pixels), by window; GPUI keeps the one the window opened with.
+    min_sizes: HashMap<usize, (f32, f32)>,
+    /// The windows our subclass is on.
+    subclassed: std::collections::HashSet<usize>,
 }
 
 thread_local! {
@@ -244,7 +248,30 @@ unsafe extern "system" fn subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             }
             return r;
         }
+        WM_GETMINMAXINFO => {
+            // GPUI fills in the minimum size it opened the window with; a size set since replaces it.
+            let r = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+            if let Some((w, h)) = STATE.with_borrow(|s| s.min_sizes.get(&(hwnd as usize)).copied()) {
+                if lparam != 0 {
+                    let (mut window, mut client) = (unsafe { std::mem::zeroed::<RECT>() }, unsafe { std::mem::zeroed::<RECT>() });
+                    let (fw, fh) = if unsafe { GetWindowRect(hwnd, &mut window) != 0 && GetClientRect(hwnd, &mut client) != 0 } {
+                        super::frame_size((window.right - window.left, window.bottom - window.top), (client.right - client.left, client.bottom - client.top))
+                    } else {
+                        (0, 0)
+                    };
+                    let (w, h) = super::min_track_size(w, h, unsafe { GetDpiForWindow(hwnd) }, (fw, fh));
+                    let info = unsafe { &mut *(lparam as *mut MINMAXINFO) };
+                    info.ptMinTrackSize.x = w;
+                    info.ptMinTrackSize.y = h;
+                }
+            }
+            return r;
+        }
         WM_NCDESTROY => {
+            STATE.with_borrow_mut(|s| {
+                s.min_sizes.remove(&(hwnd as usize));
+                s.subclassed.remove(&(hwnd as usize));
+            });
             unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID) };
             STATE.with_borrow_mut(|s| {
                 if s.hwnd == hwnd as usize {
@@ -257,12 +284,31 @@ unsafe extern "system" fn subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
+/// The minimum size of an open window: the next `WM_GETMINMAXINFO` (a resize or a move) uses it. Windows opened through
+/// [`application`] are subclassed.
+pub fn set_min_size(window: &gpui::Window, width: f32, height: f32) -> bool {
+    use raw_window_handle::HasWindowHandle;
+    let Ok(handle) = HasWindowHandle::window_handle(window) else { return false };
+    let RawWindowHandle::Win32(h) = handle.as_raw() else { return false };
+    let hwnd = h.hwnd.get() as usize;
+    STATE.with_borrow_mut(|s| {
+        if s.subclassed.contains(&hwnd) {
+            s.min_sizes.insert(hwnd, (width, height));
+            true
+        } else {
+            false
+        }
+    })
+}
+
 fn subclass(window: &dyn PlatformWindow) {
     let Ok(handle) = window.window_handle() else { return };
     if let RawWindowHandle::Win32(h) = handle.as_raw() {
         let hwnd = h.hwnd.get() as HWND;
         if unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0) } == 0 {
             log::warn!("could not subclass a window for the ShareX cursors");
+        } else {
+            STATE.with_borrow_mut(|s| s.subclassed.insert(hwnd as usize));
         }
     }
 }
