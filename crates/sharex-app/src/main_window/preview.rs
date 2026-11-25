@@ -4,7 +4,7 @@
 //! (`ImagePreviewVisibility`). A 6px handle on its inner edge resizes it, and the size is stored in
 //! `ImagePreviewWidth` or `ImagePreviewHeight`. The thumbnail view has no preview.
 
-use super::thumbnails::{can_be_animated, play_animation, resized, to_render_image, ClickCommand};
+use super::thumbnails::{can_be_animated, play_animation, to_render_image, ClickCommand};
 use super::MainWindow;
 use crate::state::AppState;
 use crate::tasks::TaskItem;
@@ -113,6 +113,11 @@ pub(super) fn dragged_size(start: i32, delta: f32, min: i32, max: i32) -> i32 {
     (start - delta.round() as i32).clamp(min, min.max(max))
 }
 
+/// Whether a press is a further click of the double-click whose earlier press, at `opened_by`, already opened the image.
+pub(super) fn is_repeat_press(opened_by: Option<(Point<Pixels>, usize)>, position: Point<Pixels>, click_count: usize) -> bool {
+    opened_by.is_some_and(|(at, count)| at == position && count + 1 == click_count)
+}
+
 /// The still image resampled for the pane, and the device pixel size it was made for.
 struct Shown {
     image: Arc<RenderImage>,
@@ -148,6 +153,9 @@ pub(super) struct PreviewPane {
     stale: Vec<Arc<RenderImage>>,
     /// The task area's size (`ThumbnailPanel.Bounds`), measured on the last frame.
     area: Option<(f32, f32)>,
+    /// Where and with which click count the last press opened the image, so the next press of the same double-click
+    /// does not open it again.
+    opened_by: Option<(Point<Pixels>, usize)>,
     /// Where the image's box is in the window, measured on the last frame it showed.
     box_origin: Option<(f32, f32)>,
     drag: Option<ResizeDrag>,
@@ -195,7 +203,10 @@ impl MainWindow {
         let (visibility, location) = (config.image_preview, config.image_preview_location);
         let list_view = super::is_list_view(cx);
         let first = self.selection.selection.selected().first().and_then(|id| state.tasks.iter().find(|t| t.id == *id));
-        let path = preview_path(visibility, list_view, first, Path::is_file);
+        // The file shown already passed the check: like `UpdateImagePreview`, which runs when the selection or a task
+        // changes, the disk is not asked again on every frame of an animation or a resize.
+        let shown = self.preview.path.as_deref();
+        let path = preview_path(visibility, list_view, first, |p| shown == Some(p) || p.is_file());
         let visible = is_visible(visibility, list_view, !state.tasks.is_empty(), path.is_some());
 
         if path != self.preview.path {
@@ -260,7 +271,8 @@ impl MainWindow {
     fn resample_preview(&mut self, still: Arc<image::RgbaImage>, target: (u32, u32), cx: &mut Context<Self>) {
         let version = self.preview.version;
         self.preview.resampling = Some(target);
-        let scale = cx.background_executor().spawn(async move { to_render_image(resized(&still, target.0, target.1)) });
+        // On premultiplied colours, so transparent pixels do not darken the edges over the checkered background.
+        let scale = cx.background_executor().spawn(async move { to_render_image(sharex_imaging::effects::resize_image(&still, target.0, target.1)) });
         cx.spawn(async move |this, cx| {
             let image = scale.await;
             let _ = this.update(cx, |this, cx| {
@@ -308,11 +320,12 @@ impl MainWindow {
                 if alive.is_err() {
                     break;
                 }
-                cx.background_executor().timer(std::time::Duration::from_millis(ms as u64)).await;
-                // While the window paints nothing (in the tray or minimized), the next frame waits.
+                // While the window paints nothing (in the tray or minimized), the frame waits to be shown, and then
+                // shows for its whole delay.
                 while !painted.get() {
                     cx.background_executor().timer(std::time::Duration::from_millis(PAUSED_POLL_MS)).await;
                 }
+                cx.background_executor().timer(std::time::Duration::from_millis(ms as u64)).await;
             }
         }));
     }
@@ -447,9 +460,12 @@ impl MainWindow {
                 cx.stop_propagation();
                 match e.button {
                     // Once for a double-click: the image viewer (TL-28) is not ported, so the file opens in its
-                    // application, which a second press would open again.
-                    MouseButton::Left if e.click_count == 1 && this.preview.has_image() => {
-                        if let Some(path) = this.preview.path.clone() {
+                    // application, which a second press would open again. A press that only completes a double-click
+                    // begun elsewhere (the pane appeared under the pointer) still opens it.
+                    MouseButton::Left if this.preview.has_image() => {
+                        let repeat = is_repeat_press(this.preview.opened_by, e.position, e.click_count);
+                        this.preview.opened_by = Some((e.position, e.click_count));
+                        if !repeat && let Some(path) = this.preview.path.clone() {
                             ClickCommand::ShowImage(path).run(cx);
                         }
                     }
@@ -619,6 +635,18 @@ mod tests {
         // At 150% the edges go on device pixels.
         let (start, len) = snap(10.0, 100.0, 50.0, 1.5);
         assert_eq!((((10.0 + start) * 1.5).round(), (len * 1.5).round()), (52.0, 75.0));
+    }
+
+    #[test]
+    fn only_the_press_after_the_one_that_opened_the_image_is_a_repeat() {
+        let at = gpui::point(px(10.0), px(20.0));
+        assert!(!is_repeat_press(None, at, 1));
+        assert!(is_repeat_press(Some((at, 1)), at, 2));
+        assert!(is_repeat_press(Some((at, 2)), at, 3));
+        // The first press of the double-click was on a list row: the pane's press opens the image.
+        assert!(!is_repeat_press(None, at, 2));
+        assert!(!is_repeat_press(Some((gpui::point(px(11.0), px(20.0)), 1)), at, 2));
+        assert!(!is_repeat_press(Some((at, 1)), at, 1));
     }
 
     #[test]

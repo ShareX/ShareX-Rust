@@ -218,7 +218,7 @@ pub(super) fn decode_size(width: u32, height: u32, max_w: u32, max_h: u32) -> (u
 }
 
 /// Resizes an image to `w` x `h` when it isn't that size already.
-pub(super) fn resized(image: &image::RgbaImage, w: u32, h: u32) -> image::RgbaImage {
+fn resized(image: &image::RgbaImage, w: u32, h: u32) -> image::RgbaImage {
     if (w, h) == image.dimensions() {
         image.clone()
     } else {
