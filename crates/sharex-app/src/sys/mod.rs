@@ -1,18 +1,45 @@
-//! Platform code of the app crate (R003 §6 rule 4): one module per system, picked at build time.
+//! Platform code of the app (R003 §6 rule 4): one module per system, picked at build time.
+//!
+//! The system's light or dark preference comes from GPUI on every system (`App::window_appearance`): `UISettings` on
+//! Windows, `NSApp.effectiveAppearance` on macOS, and the XDG desktop portal's `color-scheme` on Linux X11 and
+//! Wayland. This module adds what GPUI does not report: the system accent color and, on Windows, the event that
+//! reports accent changes, and the upload progress on the main window's taskbar button.
 
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub use windows::*;
+
 #[cfg(not(windows))]
 mod other;
+#[cfg(not(windows))]
+pub use other::*;
+
+#[cfg(windows)]
+mod display_windows;
+#[cfg(not(windows))]
+mod display_other;
+
+/// What the main window's taskbar button shows (`TaskbarProgressBarStatus` and the value `TaskbarManager` sets).
+/// [`set_taskbar_progress`] sets it on Windows (`ITaskbarList3`); macOS and Linux do nothing: the Avalonia app's
+/// `TaskbarManager` needs the main window's `HWND`, which .NET only has on Windows, so neither the Dock nor a Linux
+/// launcher shows ShareX's progress there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskbarProgress {
+    /// No progress bar (`TaskbarProgressBarStatus.NoProgress`).
+    None,
+    /// A normal progress bar at this many percent of 100 (`TaskbarManager.SetProgressValue`).
+    Value(u64),
+}
 
 /// Display diagnostics: reads what the system knows about the monitors.
 pub mod display {
     use crate::display_diagnostics::{CaptureSettings, GpuiDisplay, OtherMonitor, Rect};
 
     #[cfg(not(windows))]
-    pub use super::other::{collect, is_elevated};
+    pub use super::display_other::{collect, is_elevated};
     #[cfg(windows)]
-    pub use super::windows::{collect, is_elevated};
+    pub use super::display_windows::{collect, is_elevated};
 
     /// What the window passes in: what GPUI and ShareX's capture code know.
     pub struct Inputs {

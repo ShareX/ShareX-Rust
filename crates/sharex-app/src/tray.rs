@@ -6,7 +6,7 @@
 
 use crate::state::AppState;
 use gpui::{App, Global};
-use sharex_core::{HotkeyType, TaskStatus};
+use sharex_core::HotkeyType;
 use std::time::{Duration, Instant};
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -32,23 +32,6 @@ fn icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
     let image = crate::main_window::app_icon_rgba(32)?;
     let (w, h) = image.dimensions();
     Some((image.into_raw(), w, h))
-}
-
-/// The average upload percentage of the working tasks, or `None` when no task works (`UpdateProgressUI`).
-/// Working tasks without progress yet are not averaged; with none reporting progress it is 0.
-fn average_progress(tasks: impl IntoIterator<Item = (TaskStatus, Option<f64>)>) -> Option<i32> {
-    let mut working = false;
-    let (mut sum, mut count) = (0.0, 0);
-    for (status, percentage) in tasks {
-        if status == TaskStatus::Working {
-            working = true;
-            if let Some(p) = percentage {
-                sum += p;
-                count += 1;
-            }
-        }
-    }
-    working.then(|| if count == 0 { 0 } else { (sum / count as f64) as i32 })
 }
 
 /// The tray icon showing an upload percentage (`Helpers.GetProgressIconBytes` with ShareX's blue).
@@ -99,17 +82,16 @@ fn progress_icon(percentage: i32, (w, h): (u32, u32)) -> Option<(Vec<u8>, u32, u
     Some((rgba.collect(), w, h))
 }
 
-/// Shows the average upload percentage on the tray icon while tasks work, and the ShareX icon again after
-/// (`TaskManager.UpdateTrayIcon`), when `TrayIconProgressEnabled` is on. Called whenever the task list changes.
-pub fn update_progress(cx: &mut App) {
+/// Shows the average upload percentage (`None` when no task works, see [`crate::progress_ui`]) on the tray icon,
+/// and the ShareX icon again after (`TaskManager.UpdateTrayIcon`), when `TrayIconProgressEnabled` is on.
+pub fn update_progress(average: Option<f64>, cx: &mut App) {
     if !cx.has_global::<Tray>() {
         return;
     }
-    let state = AppState::get(cx);
-    let progress = if state.config.tray_icon_progress_enabled {
-        average_progress(state.tasks.iter().map(|t| (t.status, t.progress.map(|p| p.percentage())))).unwrap_or(-1)
-    } else {
-        -1
+    // `(int)averageProgress`.
+    let progress = match average {
+        Some(average) if AppState::get(cx).config.tray_icon_progress_enabled => average as i32,
+        _ => -1,
     };
     let tray = cx.global_mut::<Tray>();
     if tray.progress == progress {
@@ -150,6 +132,22 @@ fn set_icon(rgba: Option<(Vec<u8>, u32, u32)>, cx: &mut App) {
     }
 }
 
+/// Sets the tray icon's tooltip, which follows the main window's title (`MainWindowIntegration.SetTitle` sets
+/// `ToolTipText`). On Linux that is the StatusNotifierItem's title and tooltip.
+pub fn set_tooltip(text: &str, cx: &mut App) {
+    let Some(tray) = cx.try_global::<Tray>() else { return };
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        if let Err(e) = tray.icon.set_tooltip(Some(text)) {
+            log::error!("tray tooltip: {e}");
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        linux::set_title(&tray.handle, text.to_string(), cx);
+    }
+}
+
 /// Whether the tray icon is shown (closing the main window then hides it instead of exiting).
 pub fn is_active(cx: &App) -> bool {
     cx.has_global::<Tray>()
@@ -160,7 +158,7 @@ pub fn init(cx: &mut App) {
     if !AppState::get(cx).config.show_tray {
         return;
     }
-    let title = crate::main_window::title(cx);
+    let title = crate::progress_ui::shown_title(cx);
     #[cfg(any(windows, target_os = "macos"))]
     {
         let Some((rgba, w, h)) = icon_rgba() else { return };
@@ -379,6 +377,11 @@ mod linux {
             self.title.clone()
         }
 
+        /// Avalonia's `SetToolTipText` sets the title and the tooltip, which some hosts show on hover.
+        fn tool_tip(&self) -> ksni::ToolTip {
+            ksni::ToolTip { title: self.title.clone(), ..Default::default() }
+        }
+
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
             self.icon.clone().into_iter().collect()
         }
@@ -419,6 +422,18 @@ mod linux {
         cx.background_executor()
             .spawn(async move {
                 handle.update(|t: &mut ShareXTray| t.icon = LATEST.lock().unwrap_or_else(|e| e.into_inner()).clone());
+            })
+            .detach();
+    }
+
+    /// Sets the tray's title off the main thread, the newest one winning, as [`set_icon`] does.
+    pub fn set_title(handle: &ksni::blocking::Handle<ShareXTray>, title: String, cx: &App) {
+        static LATEST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = title;
+        let handle = handle.clone();
+        cx.background_executor()
+            .spawn(async move {
+                handle.update(|t: &mut ShareXTray| t.title = LATEST.lock().unwrap_or_else(|e| e.into_inner()).clone());
             })
             .detach();
     }
@@ -467,18 +482,6 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn average_progress_follows_update_progress_ui() {
-        use TaskStatus::*;
-        // No working task: the ShareX icon.
-        assert_eq!(average_progress([]), None);
-        assert_eq!(average_progress([(Completed, None), (Failed, Some(40.0))]), None);
-        // Working without progress yet: 0%.
-        assert_eq!(average_progress([(Working, None)]), Some(0));
-        // Only working tasks with progress are averaged, truncated like `(int)averageProgress`.
-        assert_eq!(average_progress([(Working, Some(10.0)), (Working, Some(25.0)), (Working, None), (Completed, Some(100.0))]), Some(17));
-    }
 
     #[test]
     fn progress_icon_fills_from_the_bottom() {

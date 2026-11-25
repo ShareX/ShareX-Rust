@@ -1,0 +1,158 @@
+//! Applies the theme settings (`ThemeManager.ApplyConfiguredSettings`): dark or light, the system's preference
+//! when "Follow system theme" is on, the accent color or the system's when "Follow system accent color" is on, and
+//! the icon pack. Changes apply at once, as in the reference, and so do the system's while either option is on.
+
+use crate::state::AppState;
+use crate::sys;
+use gpui::{App, Global, WindowAppearance};
+use sharex_core::settings::ThemeOptions;
+use sharex_icons::IconPack;
+use sharex_theme::{Palette, ThemeChoice, ThemeKind};
+
+/// The light or dark preference GPUI reads from the system.
+fn system_kind(appearance: WindowAppearance) -> ThemeKind {
+    match appearance {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => ThemeKind::Dark,
+        WindowAppearance::Light | WindowAppearance::VibrantLight => ThemeKind::Light,
+    }
+}
+
+/// Whether the system's colors matter (`ThemeManager.SetPlatformSettings` subscribes only then).
+fn follows_system(o: &ThemeOptions) -> bool {
+    o.use_system_theme || o.use_system_accent_color
+}
+
+/// The palette and icon pack the settings ask for, with the system's colors as reported now.
+fn resolve(o: &ThemeOptions, appearance: impl FnOnce() -> WindowAppearance, accent: impl FnOnce() -> Option<sharex_theme::Rgba8>) -> (Palette, IconPack) {
+    let choice = ThemeChoice {
+        theme: &o.theme,
+        use_system_theme: o.use_system_theme,
+        accent_hex: &o.accent_color_hex,
+        use_system_accent_color: o.use_system_accent_color,
+        system_kind: o.use_system_theme.then(|| system_kind(appearance())),
+        system_accent: if o.use_system_accent_color { accent() } else { None },
+    };
+    let icon_pack = if o.icon_pack.eq_ignore_ascii_case("Legacy") { IconPack::Legacy } else { IconPack::Modern };
+    (choice.palette(), icon_pack)
+}
+
+/// Applies the theme settings to every window. Redraws only when a color or the icon pack changed.
+pub fn apply(cx: &mut App) {
+    let (palette, icon_pack) = resolve(&AppState::get(cx).config.theme_options, || cx.window_appearance(), sys::system_accent_color);
+    if let Some(theme) = cx.try_global::<sharex_ui::Theme>()
+        && theme.palette == palette
+        && theme.icon_pack == icon_pack
+    {
+        return;
+    }
+    if !cx.has_global::<sharex_ui::Theme>() {
+        sharex_ui::Theme::init(cx, palette.kind);
+    }
+    let theme = cx.global_mut::<sharex_ui::Theme>();
+    theme.palette = palette;
+    theme.icon_pack = icon_pack;
+    cx.refresh_windows();
+}
+
+/// Reapplies the theme after the system's colors changed (`OnPlatformColorValuesChanged`), if it follows them.
+pub fn system_colors_changed(cx: &mut App) {
+    if follows_system(&AppState::get(cx).config.theme_options) {
+        apply(cx);
+    }
+}
+
+struct SystemColorWatch(#[allow(dead_code)] Option<sys::ColorWatch>);
+impl Global for SystemColorWatch {}
+
+/// Starts following the system's color changes where the system reports them outside a window (Windows'
+/// `UISettings.ColorValuesChanged`, which also reports accent changes). Light and dark changes also arrive through
+/// the main window's appearance observer, on every system.
+pub fn watch_system(cx: &mut App) {
+    if cx.has_global::<SystemColorWatch>() {
+        return;
+    }
+    // The settings windows and the start screen can open before the main window (a silent start, the first run),
+    // so they observe the system's light or dark preference too.
+    cx.observe_new(|_: &mut sharex_ui::settings::SettingsView, window, cx| observe_appearance(window, cx)).detach();
+    cx.observe_new(|_: &mut crate::start_screen::StartScreen, window, cx| observe_appearance(window, cx)).detach();
+    let (sender, receiver) = async_channel::unbounded::<()>();
+    let watch = sys::watch_system_colors(move || {
+        let _ = sender.try_send(());
+    });
+    if watch.is_some() {
+        cx.spawn(async move |cx| {
+            while receiver.recv().await.is_ok() {
+                // Several changes in a row (Windows sends one per color) apply once.
+                while receiver.try_recv().is_ok() {}
+                let _ = cx.update(system_colors_changed);
+            }
+        })
+        .detach();
+    }
+    cx.set_global(SystemColorWatch(watch));
+}
+
+/// Reapplies the theme when the system's colors change while `window` is open, and once now, as they may have
+/// changed while no window observed them.
+fn observe_appearance<V: 'static>(window: Option<&mut gpui::Window>, cx: &mut gpui::Context<V>) {
+    if let Some(window) = window {
+        cx.observe_window_appearance(window, |_, _, cx| system_colors_changed(cx)).detach();
+    }
+    cx.defer(system_colors_changed);
+}
+
+/// The main window's theme button (`OnThemeToggleClick`): switches to the other theme and stops following the
+/// system's.
+pub fn toggle(cx: &mut App) {
+    let dark = sharex_ui::Theme::get(cx).palette.is_dark();
+    let state = AppState::get_mut(cx);
+    state.config.theme_options.theme = if dark { "Light".into() } else { "Dark".into() };
+    state.config.theme_options.use_system_theme = false;
+    state.save();
+    apply(cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sharex_theme::{Rgba8, DEFAULT_ACCENT};
+
+    fn options() -> ThemeOptions {
+        ThemeOptions::default()
+    }
+
+    #[test]
+    fn defaults_are_dark_with_the_default_accent() {
+        let (p, pack) = resolve(&options(), || panic!("not following the system"), || panic!("not following the system"));
+        assert_eq!(p, Palette::dark());
+        assert_eq!(pack, IconPack::Modern);
+    }
+
+    #[test]
+    fn configured_light_theme_and_accent() {
+        let o = ThemeOptions { theme: "Light".into(), accent_color_hex: "#FFE81123".into(), icon_pack: "Legacy".into(), ..options() };
+        let (p, pack) = resolve(&o, || WindowAppearance::Dark, || None);
+        assert_eq!(p.kind, ThemeKind::Light);
+        assert_eq!(p.accent_icon, Rgba8::rgb(0xE81123));
+        assert_eq!(pack, IconPack::Legacy);
+    }
+
+    #[test]
+    fn follows_the_system_theme_and_accent() {
+        let o = ThemeOptions { use_system_theme: true, use_system_accent_color: true, ..options() };
+        assert!(follows_system(&o));
+        let (p, _) = resolve(&o, || WindowAppearance::VibrantLight, || Some(Rgba8::rgb(0x0078D4)));
+        assert_eq!(p.kind, ThemeKind::Light);
+        assert_eq!(p.accent_icon, Rgba8::rgb(0x0078D4));
+        // No system accent (macOS, Linux): the configured one.
+        let (p, _) = resolve(&o, || WindowAppearance::Dark, || None);
+        assert_eq!(p.kind, ThemeKind::Dark);
+        assert_eq!(p.accent_icon, DEFAULT_ACCENT);
+    }
+
+    #[test]
+    fn system_changes_matter_only_when_followed() {
+        assert!(!follows_system(&options()));
+        assert!(follows_system(&ThemeOptions { use_system_accent_color: true, ..options() }));
+    }
+}

@@ -25,6 +25,7 @@ pub mod inspect_window;
 pub mod jobs;
 pub mod main_window;
 pub mod menus;
+pub mod metadata_window;
 pub mod migration_report;
 pub mod monitor_test_window;
 pub mod notification;
@@ -32,12 +33,14 @@ pub mod network_monitor_window;
 pub mod pin_to_screen;
 pub mod pin_to_screen_options;
 pub(crate) mod platform;
+pub(crate) mod progress_ui;
 pub mod response_window;
 pub mod ruler;
 pub mod start_screen;
 pub mod state;
 mod sys;
 pub mod task_settings;
+pub mod theme;
 pub mod tasks;
 pub mod upload;
 pub mod upload_dialogs;
@@ -520,6 +523,7 @@ pub fn run(options: StartOptions, cx: &mut App) {
     let start_screen = start_screen::should_show(&state.config, state.paths.sandbox);
     cx.set_global(state);
     apply_theme(cx);
+    theme::watch_system(cx);
     init_screen_color_picker(cx);
     apply_language(cx);
     notification::init(cx);
@@ -661,16 +665,9 @@ pub fn apply_language(cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Applies the theme setting (dark or light, icon pack) to every window.
+/// Applies the theme settings (dark or light, accent, icon pack, following the system's) to every window.
 pub fn apply_theme(cx: &mut App) {
-    let options = &AppState::get(cx).config.theme_options;
-    let kind = if options.is_dark() { sharex_theme::ThemeKind::Dark } else { sharex_theme::ThemeKind::Light };
-    let legacy = options.icon_pack.eq_ignore_ascii_case("Legacy");
-    sharex_ui::Theme::init(cx, kind);
-    if legacy {
-        cx.global_mut::<sharex_ui::Theme>().icon_pack = sharex_icons::IconPack::Legacy;
-    }
-    cx.refresh_windows();
+    theme::apply(cx);
 }
 
 #[cfg(test)]

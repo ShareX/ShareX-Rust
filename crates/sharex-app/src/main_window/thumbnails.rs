@@ -3,7 +3,8 @@
 //!
 //! Cards are grouped into rows of as many as fit, and only the rows on screen are built, as in the reference. The
 //! thumbnails are decoded off the UI thread, at the window's pixel density, and an animated GIF or WebP plays while
-//! the pointer is over its thumbnail.
+//! the pointer is over its thumbnail. A video file shows the system's thumbnail of it with a play icon over it, on
+//! Windows, where the shell makes one.
 
 use super::MainWindow;
 use crate::state::AppState;
@@ -41,6 +42,12 @@ const TITLE_HEIGHT: f32 = 18.0;
 /// `AnimatedImagePreview`: frame delays under 20 ms play at 100 ms, as browsers do.
 const MIN_FRAME_MS: u32 = 20;
 const DEFAULT_FRAME_MS: u32 = 100;
+
+/// `ShowPlayIcon`'s circle: 50 x 50, `#B8181818`, corner radius 25, with an 18px `#A9A9A9` play icon in it.
+const PLAY_ICON_SIZE: f32 = 50.0;
+const PLAY_ICON_BACKGROUND: u32 = 0xB8181818;
+const PLAY_GLYPH_SIZE: f32 = 18.0;
+const PLAY_GLYPH_COLOR: u32 = 0xFFA9A9A9;
 
 /// The thumbnail size in layout pixels (`ThumbnailItemViewModel.Width` and `Height`).
 pub(super) fn thumbnail_size(size: DSize) -> (u32, u32) {
@@ -96,6 +103,17 @@ pub(super) fn placeholder_icon(task: &TaskItem) -> &'static str {
     } else {
         i::FILE
     }
+}
+
+/// `ShowPlayIcon`: a video task's thumbnail has a play icon over it, by the file path or, without one, the file name
+/// (`IsVideo`).
+pub(super) fn show_play_icon(task: &TaskItem, has_thumbnail: bool) -> bool {
+    has_thumbnail && is_video_file(task.file_path.as_deref().unwrap_or(Path::new(&task.file_name)))
+}
+
+/// Where the play icon's circle goes in a `tw` x `th` thumbnail: centred on whole device pixels.
+pub(super) fn play_icon_origin(tw: u32, th: u32, scale: f32) -> (f32, f32) {
+    (centered_offset(tw as f32, PLAY_ICON_SIZE, scale), centered_offset(th as f32, PLAY_ICON_SIZE, scale))
 }
 
 /// `WorkerTask.IsWorking`.
@@ -380,11 +398,13 @@ fn to_render_image(mut rgba: image::RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new([image::Frame::new(rgba)]))
 }
 
-/// What a thumbnail is made from: the task's image in memory, or its image file.
+/// What a thumbnail is made from: the task's image in memory, its image file, or the shell's thumbnail of its video
+/// file.
 #[derive(Clone, PartialEq)]
 enum Source {
     Image(usize),
     File(PathBuf),
+    Shell(PathBuf),
 }
 
 enum Thumb {
@@ -539,9 +559,9 @@ impl MainWindow {
     /// The thumbnail of a task, at `pixels` device pixels, starting to decode it when there is none yet.
     fn task_thumbnail(&mut self, task: &TaskItem, pixels: (u32, u32), cx: &mut Context<Self>) -> Option<(Arc<RenderImage>, u32, u32)> {
         let source = match (&task.file_path, &task.image) {
-            // `Refresh`: the image file on disk, once there is one (video files need the shell's thumbnails, which
-            // are not ported).
+            // `Refresh`: the image file on disk, once there is one, or the shell's thumbnail of a video file.
             (Some(path), _) if is_image_file(path) && path.is_file() => Source::File(path.clone()),
+            (Some(path), _) if is_video_file(path) && path.is_file() => Source::Shell(path.clone()),
             // `RefreshFromOwnedImage`: the image in memory until then.
             (_, Some(image)) => Source::Image(Arc::as_ptr(image) as usize),
             _ => {
@@ -579,6 +599,12 @@ impl MainWindow {
                     let decoded = sharex_imaging::load_image(path)?;
                     let (w, h) = decode_size(decoded.width(), decoded.height(), max_w, max_h);
                     resized(&decoded, w, h)
+                }
+                // `GetFileThumbnail` at the box's pixel size, then `CreatePreview` (the shell may return a larger one).
+                (Source::Shell(path), _) => {
+                    let thumbnail = sharex_ui::file_thumbnail(path, max_w, max_h).ok_or_else(|| anyhow::anyhow!("no shell thumbnail"))?;
+                    let (w, h) = preview_size(thumbnail.width(), thumbnail.height(), max_w, max_h);
+                    resized(&thumbnail, w, h)
                 }
                 (Source::Image(_), Some(image)) => {
                     let (w, h) = preview_size(image.width(), image.height(), max_w, max_h);
@@ -773,6 +799,7 @@ impl MainWindow {
         let scale = window.scale_factor().max(1.0);
         let pixels = ((tw as f32 * scale).ceil() as u32, (th as f32 * scale).ceil() as u32);
         let still = self.task_thumbnail(&task, pixels, cx);
+        let play_icon = show_play_icon(&task, still.is_some());
         let hover = self.thumbnails.hover.as_ref().filter(|h| h.id == id);
         let hover_frame = hover.and_then(|h| h.frame.clone());
         let hover_painted = hover.map(|h| h.painted.clone());
@@ -838,6 +865,22 @@ impl MainWindow {
             // `PlaceholderIcon` while there is no thumbnail.
             None => preview.child(icon(placeholder_icon(&task), 42.0, p.text).opacity(0.45)),
         };
+        let (play_x, play_y) = play_icon_origin(tw, th, window.scale_factor());
+        preview = preview.when(play_icon, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .left(px(play_x))
+                    .top(px(play_y))
+                    .size(px(PLAY_ICON_SIZE))
+                    .rounded(px(PLAY_ICON_SIZE / 2.0))
+                    .bg(hsla(Rgba8::argb(PLAY_ICON_BACKGROUND)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(i::PLAY, PLAY_GLYPH_SIZE, Rgba8::argb(PLAY_GLYPH_COLOR))),
+            )
+        });
         preview = preview
             // `IsFailed`: a warning badge in the top-right corner. Its icon has the window's inherited `FontSize`, 14
             // (only text blocks get the theme's 13).
@@ -1078,6 +1121,32 @@ mod tests {
         assert_eq!(placeholder_icon(&t), i::FILE_IMAGE);
         t.file_path = Some(PathBuf::from("a.zip"));
         assert_eq!(placeholder_icon(&t), i::FILE);
+    }
+
+    #[test]
+    fn play_icon_shows_over_a_video_thumbnail() {
+        let mut t = task(1);
+        t.file_name = "clip.mp4".into();
+        assert!(show_play_icon(&t, true));
+        // Only once there is a thumbnail: the placeholder shows without it.
+        assert!(!show_play_icon(&t, false));
+        // The path wins over the file name.
+        t.file_path = Some(PathBuf::from("C:/a/shot.png"));
+        assert!(!show_play_icon(&t, true));
+        t.file_path = Some(PathBuf::from("C:/a/clip.MKV"));
+        assert!(show_play_icon(&t, true));
+        t.file_path = None;
+        t.file_name = "notes.txt".into();
+        assert!(!show_play_icon(&t, true));
+    }
+
+    #[test]
+    fn play_icon_is_centred_on_whole_pixels() {
+        // The default 200 x 150 thumbnail.
+        assert_eq!(play_icon_origin(200, 150, 1.0), (75.0, 50.0));
+        // The minimum size at 150%: 23.5 layout pixels is 35.25 device pixels, placed on 35, and 11 is 16.5, placed on
+        // 16 (half to even).
+        assert_eq!(play_icon_origin(97, 72, 1.5), (35.0 / 1.5, 16.0 / 1.5));
     }
 
     #[test]

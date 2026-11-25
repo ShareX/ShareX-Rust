@@ -86,17 +86,19 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
             return Ok(());
         }
     }
+    // A silent start has no window to observe the system's colors with until now.
+    crate::theme::system_colors_changed(cx);
     let height = navigation_height(cx) + TITLE_BAR_HEIGHT + 2.0;
     let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(height)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions { title: Some(title(cx).into()), appears_transparent: true, traffic_light_position: None }),
+        titlebar: Some(TitlebarOptions { title: Some(crate::progress_ui::shown_title(cx).into()), appears_transparent: true, traffic_light_position: None }),
         window_min_size: Some(size(px(760.0), px(height))),
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
     let handle = cx.open_window(options, |window, cx| {
-        window.set_window_title(&title(cx));
+        window.set_window_title(&crate::progress_ui::shown_title(cx));
         window.on_window_should_close(cx, |window, cx| {
             // With the tray icon the window hides (`FirstTimeMinimizeToTray`); without it ShareX exits.
             if crate::tray::is_active(cx) {
@@ -113,15 +115,19 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 true
             }
         });
-        cx.new(|cx| MainWindow {
-            flyout: None,
-            message: None,
-            message_version: 0,
-            thumbnails: Default::default(),
-            focus: cx.focus_handle(),
-            dragged_files: None,
-            title_icon: None,
-            topmost: false,
+        // The system's light or dark preference, on every system; it changes while the window is hidden too.
+        cx.new(|cx| {
+            cx.observe_window_appearance(window, |_, _, cx| crate::theme::system_colors_changed(cx)).detach();
+            MainWindow {
+                flyout: None,
+                message: None,
+                message_version: 0,
+                thumbnails: Default::default(),
+                focus: cx.focus_handle(),
+                dragged_files: None,
+                title_icon: None,
+                topmost: false,
+            }
         })
     })?;
     cx.global_mut::<MainWindowGlobal>().handle = Some(handle);
@@ -153,10 +159,26 @@ pub fn activate(cx: &mut App) {
 /// Redraws the main window after the tasks or settings changed.
 pub fn refresh(cx: &mut App) {
     // The task list may have changed (`UpdateProgressUI`).
-    crate::tray::update_progress(cx);
+    crate::progress_ui::update(cx);
     if let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) {
         let _ = handle.update(cx, |_, _, cx| cx.notify());
     }
+}
+
+/// Sets the main window's title, in its title bar and for the system (`MainWindow.SetTitle`).
+pub fn set_title(text: &str, cx: &mut App) {
+    if let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) {
+        let _ = handle.update(cx, |_, window, cx| {
+            window.set_window_title(text);
+            cx.notify();
+        });
+    }
+}
+
+/// The main window's native handle (`TaskbarManager.MainWindowHandle`), while it is open, even hidden in the tray.
+pub fn native_handle(cx: &mut App) -> Option<isize> {
+    let handle = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle)?;
+    handle.update(cx, |_, window, _| crate::platform::native_handle(window)).ok().filter(|&h| h != 0)
 }
 
 /// Shows a short message in the main window.
@@ -272,18 +294,13 @@ impl MainWindow {
                     .window_control_area(WindowControlArea::Drag)
                     .children(self.title_icon(window).map(|icon| img(ImageSource::Render(icon)).size(px(20.0))))
                     // GPUI places the centered line 1px lower than Avalonia.
-                    .child(div().mt(px(-1.0)).text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(title(cx))),
+                    .child(div().mt(px(-1.0)).text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(crate::progress_ui::shown_title(cx))),
             )
             .child(
                 caption("theme-toggle", None)
                     .hover(move |s| s.bg(hover))
                     .child(icon(if is_dark { i::CAPTION_MOON } else { i::CAPTION_SUN }, 16.0, p.text))
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        let dark = !Theme::get(cx).palette.is_dark();
-                        sharex_ui::Theme::init(cx, if dark { sharex_theme::ThemeKind::Dark } else { sharex_theme::ThemeKind::Light });
-                        AppState::get_mut(cx).config.theme_options.theme = if dark { "Dark".into() } else { "Light".into() };
-                        window.refresh();
-                    })),
+                    .on_click(cx.listener(|_, _, _, cx| crate::theme::toggle(cx))),
             )
             .child(
                 caption("topmost", None)
