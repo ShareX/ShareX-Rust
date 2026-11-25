@@ -6940,6 +6940,7 @@ dependencies = [
  "sharex-theme",
  "sharex-ui",
  "sharex-uploaders",
+ "windows-sys 0.61.2",
  "winresource",
 ]
 

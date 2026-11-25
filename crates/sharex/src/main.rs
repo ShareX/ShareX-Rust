@@ -11,6 +11,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod cli_routes;
+mod single_instance;
+mod sys;
 
 use sharex_annotate::EditorOptions;
 use sharex_editor::EditorConfig;
@@ -124,6 +126,15 @@ fn main() {
     }
     init_logger();
     let command = parse_args();
+    // The first instance of a data folder keeps the channel a later launch forwards its arguments through.
+    let listener = match &command {
+        Command::App(options) => match claim_single_instance(&raw_args, options) {
+            Some(listener) => listener,
+            None => return,
+        },
+        Command::ImageEditor(_) => None,
+    };
+    let _socket_cleanup = listener.as_ref().map(sys::Listener::cleanup);
 
     sharex_ui::application().run(move |cx| {
         gpui::init(cx);
@@ -148,9 +159,86 @@ fn main() {
                     cx.quit();
                 }
             }
-            Command::App(options) => sharex_app::run(options, cx),
+            Command::App(options) => {
+                if let Some(listener) = listener {
+                    single_instance::serve(listener, std::sync::Arc::new(|args: Vec<String>| {
+                        validate_forwarded(&args)?;
+                        sharex_app::forward_args(args)
+                    }));
+                }
+                sharex_app::run(options, cx)
+            }
         }
     });
+}
+
+/// What a running instance refuses to take from a later launch: options that decide how that instance started, and the
+/// commands and early exits that never reach the app (they run in the launching process, `early_exit`, `cli_routes`).
+/// The arguments are read by `StartOptions::parse`, the parser the app uses, so `-x`, `--x`, `---x` and `/x` all count.
+fn validate_forwarded(args: &[String]) -> Result<(), String> {
+    if early_exit(args).is_some() {
+        return Err("that command runs on its own, not in a running ShareX".to_string());
+    }
+    let parsed = sharex_app::StartOptions::parse(args.to_vec());
+    for cmd in &parsed.commands {
+        let name = cmd.command.as_str();
+        if cmd.is_command
+            && (sharex_app::is_process_setup_flag(name)
+                || ["diagnose", "export-profile", "help", "h", "?", "version"].iter().any(|n| name.eq_ignore_ascii_case(n)))
+        {
+            return Err(format!("-{name} cannot be sent to a running ShareX"));
+        }
+    }
+    // `cli_routes` takes the first argument that is not an option as its verb.
+    if let Some(first) = parsed.commands.iter().find(|c| !c.is_command)
+        && matches!(first.command.as_str(), "instance" | "route" | "upload")
+        && !parsed.commands.iter().any(|c| c.parameter.as_deref() == Some(first.command.as_str()))
+    {
+        return Err(format!("`{}` runs on its own, not in a running ShareX", first.command));
+    }
+    Ok(())
+}
+
+/// Looks for a running instance of this data folder (`SingleInstanceManager`). `Some(listener)` means this is the first
+/// instance (`Some(None)`: run without the channel, as with `-multi` or when it cannot be set up); `None` means the
+/// arguments went to the running instance, or it refused them, and this process has nothing left to do.
+fn claim_single_instance(raw_args: &[String], options: &sharex_app::StartOptions) -> Option<Option<sys::Listener>> {
+    if options.commands.iter().any(|c| c.is_command && (c.check_command("multi") || c.check_command("m"))) {
+        return Some(None);
+    }
+    let paths = sharex_core::AppPaths::detect(raw_args);
+    let user = sys::user_id();
+    let dir = match sys::default_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            log::warn!("single instance is off: {e}");
+            return Some(None);
+        }
+    };
+    let location = single_instance::Location { dir, key: single_instance::instance_key(&user, &paths.personal_folder, paths.sandbox) };
+    // The arguments as typed (`--region` is the one alias `parse_args` maps), with the files relative to this folder made
+    // absolute: the running instance works in another folder.
+    // The data folder flags only chose the channel; the running instance already has its folder (and refuses them).
+    let args = single_instance::strip_location_flags(&options.args);
+    let forwarded = match std::env::current_dir() {
+        Ok(cwd) => single_instance::absolutize_paths(&args, &cwd),
+        Err(_) => args,
+    };
+    match single_instance::acquire(&location, &forwarded) {
+        Ok(single_instance::Outcome::First(listener)) => Some(Some(listener)),
+        Ok(single_instance::Outcome::Forwarded) => {
+            log::info!("ShareX is already running: the arguments went to it");
+            None
+        }
+        Err(single_instance::Error::Unavailable(e)) => {
+            log::warn!("single instance is off: {e}");
+            Some(None)
+        }
+        Err(single_instance::Error::Failed(e)) => {
+            eprintln!("sharex: {e}");
+            std::process::exit(1);
+        }
+    }
 }
 
 /// Logs to the console (`RUST_LOG`, information and up by default) and to the debug log (`DebugHelper`), which the
@@ -233,6 +321,35 @@ mod tests {
 
     fn s(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| (*a).to_string()).collect()
+    }
+
+    #[test]
+    fn a_running_instance_refuses_startup_options_and_standalone_commands() {
+        for args in [
+            &["-multi"][..],
+            &["-m"],
+            &["/multi"],
+            &["-portable"],
+            &["--sandbox"],
+            &["---sandbox"],
+            &["/sandbox"],
+            &["-nohotkeys"],
+            &["-p", "-RectangleRegion"],
+            &["--diagnose"],
+            &["--help"],
+            &["-V"],
+            &["instance", "list"],
+            &["route", "list"],
+            &["upload", "a.png"],
+            &["-silent", "upload", "a.png"],
+            &["-s", "upload", "a.png"],
+            &["/s", "upload", "a.png"],
+        ] {
+            assert!(validate_forwarded(&s(args)).is_err(), "args: {args:?}");
+        }
+        for args in [&[][..], &["-RectangleRegion"], &["-silent"], &["-task", "My task", "a.png"], &["-task", "upload", "a.png"], &["-ImageEditor", "a.png"], &["a.png", "upload.png"], &["-PrintScreen"]] {
+            assert!(validate_forwarded(&s(args)).is_ok(), "args: {args:?}");
+        }
     }
 
     #[test]

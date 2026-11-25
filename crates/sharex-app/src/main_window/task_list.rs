@@ -115,12 +115,16 @@ pub(super) struct RowCells {
 }
 
 /// `TaskInfo.Status`, which the task pipeline doesn't keep, from the task's state: "Preparing" for captures and text
-/// before their upload starts and "Starting" for files and URLs (`Prepare`), "Uploading" once the upload has started
-/// (`DoUploadJob`), then "Stopping", "Stopped", "Error" or "Done" (`Stop`, `OnTaskCompleted`).
+/// before their upload starts and "Starting" for files and URLs (`Prepare`), "Downloading" while a download and
+/// upload task downloads its file (`DownloadFromURL`), "Uploading" once the upload has started (`DoUploadJob`), then
+/// "Stopping", "Stopped", "Error" or "Done" (`Stop`, `OnTaskCompleted`).
 pub(super) fn status_text(task: &TaskItem) -> String {
     let key = match task.status {
         TaskStatus::InQueue => return String::new(),
-        TaskStatus::Preparing | TaskStatus::Working if task.upload_cancel.is_some() => m::UploadTask_DoUploadJob_Uploading,
+        // `upload::start` keeps a download and upload task `Preparing` while it downloads, and only that task has its
+        // stop flag before it is `Working`.
+        TaskStatus::Preparing if task.upload_cancel.is_some() => m::UploadTask_DownloadAndUpload_Downloading,
+        TaskStatus::Working if task.upload_cancel.is_some() => m::UploadTask_DoUploadJob_Uploading,
         // `TaskJob.Job` (a capture, which has its image before it has a file) and `TaskJob.TextUpload`.
         TaskStatus::Preparing | TaskStatus::Working if task.data_kind == DataKind::Text || (task.image.is_some() && task.file_path.is_none()) => {
             m::UploadTask_Prepare_Preparing
@@ -574,6 +578,32 @@ mod tests {
         assert_eq!(status_text(&t), tr(m::UploadTask_Prepare_Preparing));
         t.upload_cancel = Some(Default::default());
         assert_eq!(status_text(&t), tr(m::UploadTask_DoUploadJob_Uploading));
+        // A download and upload task downloads while it is preparing, then uploads.
+        t.status = TaskStatus::Preparing;
+        assert_eq!(status_text(&t), tr(m::UploadTask_DownloadAndUpload_Downloading));
+        t.status = TaskStatus::Stopping;
+        assert_eq!(status_text(&t), tr(m::UploadTask_Stop_Stopping));
+    }
+
+    #[test]
+    fn a_download_shows_downloading_without_progress() {
+        let mut t = task(1);
+        t.file_path = Some(PathBuf::from("a.png"));
+        t.status = TaskStatus::Preparing;
+        t.upload_cancel = Some(Default::default());
+        let mut cells = RowCells::default();
+        refresh_cells(&mut cells, &t, false);
+        assert_eq!(cells.status_icon, i::UPLOAD);
+        assert_eq!(cells.status, tr(m::UploadTask_DownloadAndUpload_Downloading));
+        assert_eq!((cells.progress.as_str(), cells.speed.as_str(), cells.elapsed.as_str(), cells.remaining.as_str()), ("", "", "", ""));
+        // The upload's first report replaces it once the task is working.
+        t.status = TaskStatus::Working;
+        refresh_cells(&mut cells, &t, false);
+        assert_eq!(cells.status, tr(m::UploadTask_DoUploadJob_Uploading));
+        t.progress = Some(Progress { position: 1, length: 4, speed: 0.0, elapsed: Duration::from_millis(300) });
+        refresh_cells(&mut cells, &t, false);
+        assert_eq!(cells.status, r("25.0%"));
+        assert_eq!(cells.speed, "");
     }
 
     #[test]
