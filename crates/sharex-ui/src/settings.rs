@@ -21,6 +21,7 @@ use std::rc::Rc;
 type Get<T> = Rc<dyn Fn(&App) -> T>;
 type Set<T> = Rc<dyn Fn(T, &mut App)>;
 type Action = Rc<dyn Fn(&mut Window, &mut App)>;
+type OnSelect = Rc<dyn Fn(&'static str, &mut App)>;
 
 /// One row of a card.
 pub enum Row {
@@ -224,6 +225,11 @@ pub struct SettingsView {
     on_change: Rc<dyn Fn(&mut App)>,
     /// Top margin of section titles: 4 in Application settings, 1 in Task settings.
     pub section_title_top: f32,
+    /// Runs when a page is picked in the navigation, with its id (`SelectedNavigationItem`'s setter).
+    pub on_select: Option<OnSelect>,
+    /// The page a search picked, and the search: it stays listed while the search is the same, as the C# window
+    /// matches a search once, even if the hook changed the text that matched (`SettingsSearch.Apply`).
+    search_pick: Option<(String, &'static str)>,
 }
 
 impl SettingsView {
@@ -253,6 +259,8 @@ impl SettingsView {
             _search_subscription: sub,
             on_change: Rc::new(on_change),
             section_title_top: 4.0,
+            on_select: None,
+            search_pick: None,
         }
     }
 
@@ -260,6 +268,12 @@ impl SettingsView {
         self.selected = id;
         self.open_combo = None;
         self.close_color_picker(cx);
+        // A page clicked during a search stays listed as a searched one does, whatever the hook changes.
+        let query = self.search.read(cx).value().trim().to_string();
+        self.search_pick = (!query.is_empty()).then_some((query, id));
+        if let Some(on_select) = self.on_select.clone() {
+            on_select(id, cx);
+        }
         cx.notify();
     }
 
@@ -346,9 +360,12 @@ impl SettingsView {
                 let checked = get(cx);
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
                 let set = set.clone();
-                check_box(SharedString::from(key), label.clone(), checked, enabled, &p, move |v, _, cx| {
+                check_box(SharedString::from(key), label.clone(), checked, enabled, &p, move |v, window, cx| {
                     set(v, cx);
                     on_change(cx);
+                    // Space clicks the box without an event that redraws the window, and a row may keep its state
+                    // outside the settings (the startup entry).
+                    window.refresh();
                 })
                 .min_h(px(d.settings_check_box_min_height))
                 .into_any_element()
@@ -641,13 +658,25 @@ impl Render for SettingsView {
         let p = theme.palette.clone();
         let d = theme.density.clone();
         let search = self.search.read(cx).value().to_string();
-        let pages = (self.pages)(cx);
-        let visible: Vec<&Page> = pages.iter().filter(|pg| search.trim().is_empty() || pg.matches(search.trim())).collect();
-        if !visible.iter().any(|pg| pg.id == self.selected) {
-            if let Some(first) = visible.first() {
-                self.selected = first.id;
+        let query = search.trim().to_string();
+        let shown = |pg: &Page, pick: &Option<(String, &'static str)>| {
+            query.is_empty() || pg.matches(&query) || pick.as_ref().is_some_and(|(q, id)| *q == query && *id == pg.id)
+        };
+        let mut pages = (self.pages)(cx);
+        let picked = {
+            let visible: Vec<&Page> = pages.iter().filter(|pg| shown(pg, &self.search_pick)).collect();
+            if visible.iter().any(|pg| pg.id == self.selected) { None } else { visible.first().map(|pg| pg.id) }
+        };
+        if let Some(id) = picked {
+            self.selected = id;
+            self.search_pick = Some((query.clone(), id));
+            // A search picked the page: it is picked as a click picks it, and built again with what the hook read.
+            if let Some(on_select) = self.on_select.clone() {
+                on_select(id, cx);
+                pages = (self.pages)(cx);
             }
         }
+        let visible: Vec<&Page> = pages.iter().filter(|pg| shown(pg, &self.search_pick)).collect();
 
         // Sidebar: `Border` padding 8 on `Background.Toolbar`; the search box, `NavSpacing` (10px), then the pages.
         // Items are `NavItemMinHeight` (32) tall with `NavItemMargin` (2,3) around their contents.

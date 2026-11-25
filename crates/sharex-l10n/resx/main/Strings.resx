@@ -81,4 +81,10 @@
   <data name="StartScreen_RunAtLogin" xml:space="preserve">
     <value>Run ShareX when you log in</value>
   </data>
+  <data name="ApplicationSettingsWindow_System" xml:space="preserve">
+    <value>System</value>
+  </data>
+  <data name="ApplicationSettingsWindow_StartupDisabledInSystemSettings" xml:space="preserve">
+    <value>Startup has been disabled in the system settings</value>
+  </data>
 </root>

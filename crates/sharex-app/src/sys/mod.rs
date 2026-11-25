@@ -18,6 +18,8 @@ mod xdg_desktop_portal;
 #[cfg(not(windows))]
 pub use other::*;
 
+pub mod startup;
+
 /// Desktop notifications with the app's own icon: the Linux sender; Windows and macOS show the notification window.
 #[cfg(all(unix, not(target_os = "macos")))]
 #[path = "notify_linux.rs"]

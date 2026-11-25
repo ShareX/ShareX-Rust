@@ -1,6 +1,6 @@
-//! The Application settings window's Integration page (`integration` in `ApplicationSettingsWindow.axaml`): the
-//! Windows card's Explorer context menu and Send To options (`WindowsIntegrationVisible`), and on Linux the file
-//! manager entries (#399, D007).
+//! The Application settings window's Integration page (`integration` in `ApplicationSettingsWindow.axaml`): start with
+//! the system (AS-02, on every system), the Windows card's Explorer context menu and Send To options
+//! (`WindowsIntegrationVisible`), and on Linux the file manager entries (#399, D007).
 //!
 //! The states are read once when the window opens (`RefreshIntegrations`) and kept here; a click sets the state and
 //! then writes the entries, and the box keeps the new state even if writing failed, as in the C# app.
@@ -59,6 +59,12 @@ fn menu_row(label: sharex_l10n::Key, menu: ShellMenu, get: fn(&States) -> bool, 
         set(cx.default_global::<States>(), on);
         integration::set_shell_menu(menu, on);
     })
+}
+
+/// `StartWithWindows`: the first row of the first card. Its text says who turned the entry off or on when ShareX
+/// does not own it (`StartWithWindowsText`), and the state is read again when the page is picked (`crate::startup`).
+fn startup_row(cx: &App) -> Row {
+    Row::check(crate::startup::get(cx).text, |cx| crate::startup::get(cx).checked, crate::startup::set).enabled_when(|cx| crate::startup::get(cx).enabled)
 }
 
 /// The Windows card's shell options, in the C# page's order after "Run ShareX when Windows starts" (AS-02).
@@ -127,24 +133,18 @@ fn show_error(window: Option<gpui::AnyWindowHandle>, message: String, cx: &mut A
     });
 }
 
-/// The Integration page, where the system has these options: Windows, and Linux for its file managers; `None` on
-/// macOS, as the C# app runs on Windows only.
-pub(super) fn page() -> Option<Page> {
+/// The Integration page. Its first card holds start with the system: "Windows" on Windows, with the shell options
+/// after it as in the C# page, and "System" elsewhere. Linux adds its file managers' card.
+pub(super) fn page(cx: &App) -> Page {
+    let mut first = vec![startup_row(cx)];
+    if crate::sys::shell::AVAILABLE {
+        first.extend(windows_rows());
+    }
+    #[allow(unused_mut)]
+    let mut cards = vec![Card::new(crate::startup::section_title(), first)];
     #[cfg(not(windows))]
     if crate::sys::shell::FILE_MANAGER_AVAILABLE {
-        return Some(Page {
-            id: "integration",
-            level: 0,
-            icon: i::PLUG,
-            title: tr(m::ApplicationSettingsWindow_Integration).into(),
-            cards: vec![Card::new("File managers", linux_rows())],
-        });
+        cards.push(Card::new("File managers", linux_rows()));
     }
-    crate::sys::shell::AVAILABLE.then(|| Page {
-        id: "integration",
-        level: 0,
-        icon: i::PLUG,
-        title: tr(m::ApplicationSettingsWindow_Integration).into(),
-        cards: vec![Card::new(tr(m::ApplicationSettingsWindow_Windows), windows_rows())],
-    })
+    Page { id: "integration", level: 0, icon: i::PLUG, title: tr(m::ApplicationSettingsWindow_Integration).into(), cards }
 }
