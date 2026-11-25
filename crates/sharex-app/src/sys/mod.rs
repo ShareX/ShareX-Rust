@@ -18,6 +18,8 @@ mod xdg_desktop_portal;
 #[cfg(not(windows))]
 pub use other::*;
 
+pub mod startup;
+
 /// Desktop notifications with the app's own icon: the Linux sender; Windows and macOS show the notification window.
 #[cfg(all(unix, not(target_os = "macos")))]
 #[path = "notify_linux.rs"]
@@ -46,6 +48,14 @@ pub mod shell;
 #[cfg(not(windows))]
 #[path = "shell_other.rs"]
 pub mod shell;
+
+/// Sending a file to the Recycle Bin or the trash (`FileHelpers.DeleteFile` with `sendToRecycleBin`).
+#[cfg(windows)]
+#[path = "recycle_windows.rs"]
+pub mod recycle;
+#[cfg(not(windows))]
+#[path = "recycle_other.rs"]
+pub mod recycle;
 
 /// A rectangle in desktop pixels: x, y, width, height.
 pub type DesktopRect = (i32, i32, i32, i32);

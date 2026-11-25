@@ -339,32 +339,67 @@ fn run_route(
         }
         "migrate" => {
             let apply = args.iter().any(|a| a == "--apply");
+            let repair = args.iter().any(|a| a == "--repair-hotkeys");
             let backup = paths.backup_folder();
             let hotkeys_path = paths.hotkeys_config_file(app_config.custom_hotkeys_config_path.as_deref().unwrap_or(""));
-            let hotkeys: HotkeysConfig = settings::load(&hotkeys_path, Some(&backup));
+            if (apply || repair) && paths.sandbox {
+                eprintln!("Sandbox mode does not save settings, so nothing was written.");
+                return 1;
+            }
+            // Writes need the file as it is now; an unreadable one is an error, never replaced by defaults.
+            let mut hotkeys: HotkeysConfig = if apply || repair {
+                match instances::read_hotkeys_strict(&hotkeys_path) {
+                    Ok(h) => h,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return 1;
+                    }
+                }
+            } else {
+                settings::load(&hotkeys_path, Some(&backup))
+            };
+            if repair {
+                // A table migrated before hotkey overrides were written: run the migration like the preview (no
+                // secrets stored) and put its overrides on the existing instances.
+                let migrated = instances::migrate_from_legacy_with_secrets(app_config, &hotkeys, uploaders, None);
+                return match instances::repair_hotkeys_file(paths.sandbox, &hotkeys_path, Some(&backup), &mut hotkeys, &migrated, &store.snapshot()) {
+                    Ok(out) => {
+                        for line in &out.unmatched {
+                            println!("{line}");
+                        }
+                        println!("Repaired the route overrides of {} hotkey(s) in {}.", out.changed, hotkeys_path.display());
+                        0
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        1
+                    }
+                };
+            }
+            if apply && let Err(e) = instances::check_table_is_unmigrated(&store.snapshot()) {
+                eprintln!("{e} If an earlier migration left your hotkeys without their destinations, run `sharex route migrate --repair-hotkeys`.");
+                return 1;
+            }
             // A dry run stores nothing: only --apply moves credentials into the secret store.
             let migrated = instances::migrate_from_legacy_with_secrets(app_config, &hotkeys, uploaders, apply.then_some(secret_store as &dyn SecretStore));
             print!("{}", migrated.report.format_summary());
             if apply {
-                let res = store.update(|t| {
-                    // Preserve any existing direct extension overrides alongside migrated instances and routes.
-                    let existing_overrides = t.file_type_overrides.clone();
-                    *t = migrated.table;
-                    t.file_type_overrides = existing_overrides;
-                    Ok(())
-                });
-                match res {
-                    Ok(()) => {
-                        println!("Wrote migrated instances and routes to {} (UploadersConfig.json unchanged).", store.path().display());
+                match instances::apply_migration(store, paths.sandbox, &hotkeys_path, Some(&backup), &mut hotkeys, &migrated, secret_store) {
+                    Ok(changed) => {
+                        println!(
+                            "Wrote migrated instances and routes to {} and the route overrides of {changed} hotkey(s) to {} (UploadersConfig.json unchanged).",
+                            store.path().display(),
+                            hotkeys_path.display()
+                        );
                         0
                     }
                     Err(e) => {
-                        eprintln!("Failed to save migrated routes: {e}");
+                        eprintln!("Failed to apply the migration, nothing was changed. {e}");
                         1
                     }
                 }
             } else {
-                println!("Dry run only. Pass --apply to write FileTypeRoutes.json (UploadersConfig.json is never modified).");
+                println!("Dry run only. Pass --apply to write FileTypeRoutes.json and the hotkeys' route overrides (UploadersConfig.json is never modified).");
                 0
             }
         }

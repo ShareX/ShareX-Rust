@@ -121,9 +121,9 @@ pub(super) struct RowCells {
 pub(super) fn status_text(task: &TaskItem) -> String {
     let key = match task.status {
         TaskStatus::InQueue => return String::new(),
-        // `upload::start` keeps a download and upload task `Preparing` while it downloads, and only that task has its
-        // stop flag before it is `Working`.
-        TaskStatus::Preparing if task.upload_cancel.is_some() => m::UploadTask_DownloadAndUpload_Downloading,
+        // `upload::start` keeps a download and upload task `Preparing` while it downloads. Only that task has a stop
+        // flag before it is `Working`, and it has its file once the server has named it: before that it is "Starting".
+        TaskStatus::Preparing if task.upload_cancel.is_some() && task.file_path.is_some() => m::UploadTask_DownloadAndUpload_Downloading,
         TaskStatus::Working if task.upload_cancel.is_some() => m::UploadTask_DoUploadJob_Uploading,
         // `TaskJob.Job` (a capture, which has its image before it has a file) and `TaskJob.TextUpload`.
         TaskStatus::Preparing | TaskStatus::Working if task.data_kind == DataKind::Text || (task.image.is_some() && task.file_path.is_none()) => {
@@ -467,6 +467,7 @@ impl MainWindow {
             .when(keyboard_focused, |d| d.child(row_focus_adorner(&p)))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.press_task(id, &e.modifiers, e.position, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.right_press_task(id, window, cx)))
+            .on_mouse_up(MouseButton::Right, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| this.release_task_right(e.position, window, cx)))
             // List rows select on click and open on double-click, like the ShareX 21 task list (`OnTaskRowDoubleTapped`).
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
                 // A press that became a drag opens nothing.
@@ -581,9 +582,32 @@ mod tests {
         assert_eq!(status_text(&t), tr(m::UploadTask_DoUploadJob_Uploading));
         // A download and upload task downloads while it is preparing, then uploads.
         t.status = TaskStatus::Preparing;
+        t.file_path = Some(PathBuf::from("a.png"));
         assert_eq!(status_text(&t), tr(m::UploadTask_DownloadAndUpload_Downloading));
         t.status = TaskStatus::Stopping;
         assert_eq!(status_text(&t), tr(m::UploadTask_Stop_Stopping));
+    }
+
+    #[test]
+    fn a_download_task_is_starting_while_the_server_names_the_file() {
+        // `CreateDownloadTask` lists the task before `DownloadFromURL` asks for the name: preparing, with a stop flag
+        // and no file; it reads "Starting" until the file is named, then "Downloading".
+        let mut t = task(1);
+        t.file_name = "from-url.png".into();
+        let cancel = crate::upload_jobs::begin_download_row(&mut t);
+        assert_eq!(status_text(&t), tr(m::UploadTask_Prepare_Starting));
+        let mut cells = RowCells::default();
+        refresh_cells(&mut cells, &t, false);
+        assert_eq!((cells.progress.as_str(), cells.speed.as_str()), ("", ""));
+        assert!(crate::upload_jobs::finish_head(&mut t, "a.png".into(), Some(PathBuf::from("/s/a.png")), DataKind::Image));
+        assert_eq!(status_text(&t), tr(m::UploadTask_DownloadAndUpload_Downloading));
+        // A stop during the request ends it Stopped.
+        let mut stopped = task(2);
+        let flag = crate::upload_jobs::begin_download_row(&mut stopped);
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(!crate::upload_jobs::finish_head(&mut stopped, "a.png".into(), Some(PathBuf::from("/s/a.png")), DataKind::Image));
+        assert_eq!(status_text(&stopped), tr(m::UploadTask_OnUploadCompleted_Stopped));
+        drop(cancel);
     }
 
     #[test]

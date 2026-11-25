@@ -363,7 +363,7 @@ pub fn upload_with_segment_size_at(
         } else {
             Vec::new()
         };
-        let body = Body::Stream { data: chunk, content_type: Some(content_type.clone()) };
+        let body = Body::StreamRange { data: chunk, content_type: Some(content_type.clone()), position: position as u64, total: total as u64 };
         let resp = http::request(job, &mut result.errors, Method::Put, &session_url, &headers, body);
         match resp {
             Some(r) if r.is_success() => {

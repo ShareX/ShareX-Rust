@@ -1,5 +1,6 @@
 //! The Application settings window (`ApplicationSettingsWindow.axaml`).
 
+mod backup;
 pub mod clipboard_formats;
 mod integration;
 pub mod spacing;
@@ -414,14 +415,17 @@ pub fn pages(cx: &App) -> Vec<Page> {
             level: 0,
             icon: i::DATABASE_BACKUP,
             title: tr(m::ApplicationSettingsWindow_Settings).into(),
-            cards: vec![Card::new(
-                tr(m::ApplicationSettingsWindow_AutomaticCleanup),
-                vec![
-                    other_check(m::ApplicationSettingsWindow_AutomaticallyCleanupOldBackupFiles, "AutoCleanupBackupFiles", false),
-                    other_check(m::ApplicationSettingsWindow_AutomaticallyCleanupOldLogFiles, "AutoCleanupLogFiles", false),
-                    other_number(m::ApplicationSettingsWindow_NumberOfFilesToKeepLabel, "CleanupKeepFileCount", 1.0, 10000.0, 10),
-                ],
-            )],
+            cards: vec![
+                backup::card(),
+                Card::new(
+                    tr(m::ApplicationSettingsWindow_AutomaticCleanup),
+                    vec![
+                        other_check(m::ApplicationSettingsWindow_AutomaticallyCleanupOldBackupFiles, "AutoCleanupBackupFiles", false),
+                        other_check(m::ApplicationSettingsWindow_AutomaticallyCleanupOldLogFiles, "AutoCleanupLogFiles", false),
+                        other_number(m::ApplicationSettingsWindow_NumberOfFilesToKeepLabel, "CleanupKeepFileCount", 1.0, 10000.0, 10),
+                    ],
+                ),
+            ],
         },
         Page {
             id: "main-window",
@@ -646,10 +650,8 @@ pub fn pages(cx: &App) -> Vec<Page> {
     let at = pages.iter().position(|p| p.id == "upload").unwrap_or(pages.len());
     pages.insert(at, clipboard_formats::page());
     // Integration comes after Theme (`CreateNavigationItems`).
-    if let Some(page) = integration::page() {
-        let at = pages.iter().position(|p| p.id == "theme").map_or(pages.len(), |i| i + 1);
-        pages.insert(at, page);
-    }
+    let at = pages.iter().position(|p| p.id == "theme").map_or(pages.len(), |i| i + 1);
+    pages.insert(at, integration::page(cx));
     // The Advanced page aligns its controls at 240px.
     if let Some(advanced) = pages.iter_mut().find(|p| p.id == "advanced") {
         for card in &mut advanced.cards {
@@ -677,7 +679,14 @@ pub fn open(cx: &mut App) {
     match sharex_ui::settings::open_settings_window(tr(m::ApplicationSettingsWindow_WindowTitle), pages, |cx| crate::main_window::refresh(cx), cx) {
         Ok(handle) => {
             cx.set_global(OpenWindow(Some(handle)));
-            let _ = handle.update(cx, |_, window, cx| {
+            // `Reload` and opening the Integration page read the startup state again (`RefreshStartWithWindows`).
+            crate::startup::refresh(cx);
+            let _ = handle.update(cx, |view, window, cx| {
+                view.on_select = Some(std::rc::Rc::new(|id, cx| {
+                    if id == "integration" {
+                        crate::startup::refresh(cx);
+                    }
+                }));
                 window.on_window_should_close(cx, move |window, cx| {
                     AppState::get_mut(cx).save();
                     crate::hotkeys::register_all(cx);
