@@ -47,6 +47,8 @@ pub(crate) struct Grid {
     thumbs: HashMap<i64, Thumb>,
     queue: VecDeque<(i64, PathBuf, Source, u32, u32)>,
     in_flight: usize,
+    /// Bumped when the shown items are replaced, so a load started before then is dropped.
+    generation: u64,
     visible: HashSet<i64>,
     /// Ctrl or Shift was held when the card was pressed, so releasing it does not open the item.
     suppress_open: bool,
@@ -172,6 +174,7 @@ impl HistoryView {
                 }
             }
             grid.queue.clear();
+            grid.generation += 1;
             grid.loaded_count = 0;
         }
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -190,15 +193,14 @@ impl HistoryView {
         }
     }
 
-    /// Queues the thumbnail of an item and starts loading if fewer than `MAX_LOADS` are loading.
-    fn request_thumbnail(&mut self, item: &HistoryItem, source: Source, width: u32, height: u32, cx: &mut Context<Self>) {
+    /// Queues the thumbnail of an item; `cards` starts the loads once it knows which items are in view.
+    fn request_thumbnail(&mut self, item: &HistoryItem, source: Source, width: u32, height: u32) {
         let Some(grid) = self.grid.as_mut() else { return };
         if grid.thumbs.contains_key(&item.id) {
             return;
         }
         grid.thumbs.insert(item.id, Thumb::Loading);
         grid.queue.push_back((item.id, PathBuf::from(&item.file_path), source, width, height));
-        self.pump_thumbnails(cx);
     }
 
     fn pump_thumbnails(&mut self, cx: &mut Context<Self>) {
@@ -211,6 +213,7 @@ impl HistoryView {
                 continue;
             }
             grid.in_flight += 1;
+            let generation = grid.generation;
             // Off the UI thread: the shell reads a video file it has not seen before to make its thumbnail.
             let task = cx.background_executor().spawn(async move {
                 match source {
@@ -223,12 +226,17 @@ impl HistoryView {
                 let _ = this.update(cx, |this, cx| {
                     if let Some(grid) = this.grid.as_mut() {
                         grid.in_flight -= 1;
-                        if grid.thumbs.contains_key(&id) {
-                            let thumb = match result {
-                                Ok((img, w, h)) => Thumb::Ready(img, w as f32, h as f32),
-                                Err(_) => Thumb::Failed,
-                            };
-                            grid.thumbs.insert(id, thumb);
+                        // Only the load the item is still waiting for; a stale one releases its image.
+                        let wanted = grid.generation == generation && matches!(grid.thumbs.get(&id), Some(Thumb::Loading));
+                        match result {
+                            Ok((img, w, h)) if wanted => {
+                                grid.thumbs.insert(id, Thumb::Ready(img, w as f32, h as f32));
+                            }
+                            Ok((img, _, _)) => this.stale_images.push(img),
+                            Err(_) if wanted => {
+                                grid.thumbs.insert(id, Thumb::Failed);
+                            }
+                            Err(_) => {}
                         }
                     }
                     this.pump_thumbnails(cx);
@@ -342,7 +350,7 @@ impl HistoryView {
                 visible.insert(item.id);
                 if let Some(source) = thumbnail_source(&item.file_path, file_exists) {
                     let (w, h) = load_size(tw, th, scale);
-                    self.request_thumbnail(&item, source, w, h, cx);
+                    self.request_thumbnail(&item, source, w, h);
                 }
                 let selected = self.selection.contains(&item.id);
                 let thumb = self.grid.as_ref().and_then(|g| g.thumbs.get(&item.id));
@@ -351,9 +359,9 @@ impl HistoryView {
                 let mut frame = div().w(px(tw)).h(px(th)).relative().overflow_hidden().rounded(px(4.0)).bg(hsla(p.background_panel)).flex().items_center().justify_center();
                 frame = match thumb {
                     // `Stretch="Uniform" StretchDirection="DownOnly"`, centred on whole device pixels: a 199px wide
-                    // thumbnail in a 250px box starts at 26, not 25.
+                    // thumbnail in a 250px box starts at 26, not 25. The reference's bitmaps are 96 DPI, so a pixel
+                    // of the thumbnail is a layout unit before it is fitted, at any scaling.
                     Some(Thumb::Ready(img, w, h)) => {
-                        let (w, h) = (w / scale, h / scale);
                         let fit = (tw / w).min(th / h).min(1.0);
                         let (w, h) = (w * fit, h * fit);
                         frame.child(
@@ -462,6 +470,8 @@ impl HistoryView {
         if let Some(grid) = self.grid.as_mut() {
             grid.visible = visible;
         }
+        // After `visible` is this pass's: GPUI lays out the first row alone to measure it before the rows in view.
+        self.pump_thumbnails(cx);
         self.trim_thumbnails();
         out
     }
