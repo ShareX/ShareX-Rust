@@ -2,10 +2,16 @@
 //! filled in `Accent.Border` up to the value, and a 20px thumb in `Accent.Border` with a 4px `Control.Background` ring
 //! that thins to 3px when hovered.
 
+//!
+//! Like Avalonia's `Slider` it takes keyboard focus (Tab, or a click) and answers the keys it handles in
+//! `Slider.OnKeyDown`: the arrow keys move by `SmallChange`, Page Up and Page Down by `LargeChange`, Home and End go
+//! to the ends. See [`key_value`].
+
 use crate::{hsla, Theme};
 use gpui::{
-    canvas, point, px, size, App, Bounds, Corners, DispatchPhase, Edges, ElementId, HitboxBehavior, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderOnce, Styled, Window,
+    canvas, div, point, prelude::FluentBuilder, px, size, App, Bounds, Corners, DispatchPhase, Edges, ElementId, FocusHandle, HitboxBehavior,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce,
+    Styled, Window,
 };
 use sharex_theme::Rgba8;
 use std::rc::Rc;
@@ -22,16 +28,20 @@ pub struct Slider {
     min: f32,
     max: f32,
     step: f32,
+    small_change: f32,
+    large_change: f32,
     width: f32,
     height: f32,
     track: Option<Rgba8>,
     track_height: f32,
+    /// Takes the width of its column (`*`) instead of `width`.
+    fill: bool,
     on_change: Option<OnChange>,
 }
 
 impl Slider {
     pub fn new(id: impl Into<ElementId>, value: f32, min: f32, max: f32) -> Self {
-        Self { id: id.into(), value, min, max, step: 1.0, width: 120.0, height: 32.0, track: None, track_height: TRACK, on_change: None }
+        Self { id: id.into(), value, min, max, step: 1.0, small_change: 1.0, large_change: 10.0, width: 120.0, height: 32.0, track: None, track_height: TRACK, fill: false, on_change: None }
     }
 
     /// The values snap to multiples of `step` (`TickFrequency` with `IsSnapToTickEnabled`); 0 does not snap.
@@ -40,8 +50,26 @@ impl Slider {
         self
     }
 
+    /// The arrow keys' step (`SmallChange`, 1 by default).
+    pub fn small_change(mut self, v: f32) -> Self {
+        self.small_change = v;
+        self
+    }
+
+    /// Page Up and Page Down's step (`LargeChange`, 10 by default).
+    pub fn large_change(mut self, v: f32) -> Self {
+        self.large_change = v;
+        self
+    }
+
     pub fn width(mut self, w: f32) -> Self {
         self.width = w;
+        self
+    }
+
+    /// Stretches over the space its row leaves it (a `*` grid column).
+    pub fn fill(mut self) -> Self {
+        self.fill = true;
         self
     }
 
@@ -77,21 +105,100 @@ pub fn value_at(x: f32, left: f32, width: f32, min: f32, max: f32, step: f32) ->
     v.clamp(min.min(max), max.max(min))
 }
 
+const TOLERANCE: f32 = 0.0001;
+
+/// `Slider.SnapToTick` with `IsSnapToTickEnabled` and `TickFrequency` = `step`: the closest tick, a tie going up. A
+/// `step` of 0 does not snap.
+fn snap_to_tick(value: f32, min: f32, max: f32, step: f32) -> f32 {
+    if step <= 0.0 {
+        return value;
+    }
+    let previous = min + ((value - min) / step).round() * step;
+    let next = max.min(previous + step);
+    if value >= (previous + next) * 0.5 - 1e-6 {
+        next
+    } else {
+        previous
+    }
+}
+
+/// `Slider.MoveToNextTick`: moves `direction` from `value`, snapped and clamped; when snapping brings it back to
+/// where it was, goes on to the next tick instead (stopping at the ends). `None` when the value does not change.
+pub fn move_to_next_tick(value: f32, min: f32, max: f32, step: f32, direction: f32) -> Option<f32> {
+    if direction == 0.0 {
+        return None;
+    }
+    if !(value.is_finite() && min.is_finite() && max.is_finite() && step.is_finite() && direction.is_finite()) || min > max {
+        return None;
+    }
+    let up = direction > 0.0;
+    let mut next = snap_to_tick((value + direction).clamp(min, max), min, max, step);
+    if (next - value).abs() < TOLERANCE && !(up && (value - max).abs() < TOLERANCE) && !(!up && (value - min).abs() < TOLERANCE) && step > 0.0 {
+        let tick = ((value - min) / step).round() + if up { 1.0 } else { -1.0 };
+        next = min + tick * step;
+    }
+    let next = next.clamp(min, max);
+    ((next - value).abs() > TOLERANCE).then_some(next)
+}
+
+/// A slider's range and steps.
+#[derive(Clone, Copy, Debug)]
+pub struct Range {
+    pub min: f32,
+    pub max: f32,
+    /// `TickFrequency`: the values snap to it; 0 does not snap.
+    pub step: f32,
+    /// `SmallChange`.
+    pub small: f32,
+    /// `LargeChange`.
+    pub large: f32,
+}
+
+/// The value a key sets (`Slider.OnKeyDown`, left to right): Left and Down move by `small` down, Right and Up up,
+/// Page Down and Page Up by `large`, Home and End go to `min` and `max`. `None` for a key the slider does not handle,
+/// or one that does not change the value. Keys with a modifier are not handled.
+pub fn key_value(key: &str, modified: bool, value: f32, r: Range) -> Option<f32> {
+    let Range { min, max, step, small, large } = r;
+    if modified {
+        return None;
+    }
+    match key {
+        "left" | "down" => move_to_next_tick(value, min, max, step, -small),
+        "right" | "up" => move_to_next_tick(value, min, max, step, small),
+        "pageup" => move_to_next_tick(value, min, max, step, large),
+        "pagedown" => move_to_next_tick(value, min, max, step, -large),
+        "home" => ((min - value).abs() > TOLERANCE).then_some(min),
+        "end" => ((max - value).abs() > TOLERANCE).then_some(max),
+        _ => None,
+    }
+}
+
+/// Whether the slider handles `key`, even when the value does not change (the key is then not passed on).
+fn handles_key(key: &str) -> bool {
+    matches!(key, "left" | "down" | "right" | "up" | "pageup" | "pagedown" | "home" | "end")
+}
+
 struct DragState {
     dragging: bool,
+    focus: FocusHandle,
 }
 
 impl RenderOnce for Slider {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = Theme::get(cx).palette.clone();
-        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| DragState { dragging: false });
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| DragState { dragging: false, focus: cx.focus_handle().tab_stop(true) });
+        let focus = state.read(cx).focus.clone();
+        let (primary, secondary) = crate::focus::focus_colors(&p);
+        let (small, large) = (self.small_change, self.large_change);
         let (value, min, max, step) = (self.value, self.min, self.max, self.step);
         let accent = p.accent_border;
         let track = self.track.unwrap_or(p.control_background_disabled);
         let ring = p.control_background;
         let on_change = self.on_change.clone();
         let track_height = self.track_height;
-        canvas(
+        let (fill, width) = (self.fill, self.width);
+        let key_change = on_change.clone();
+        let canvas = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds: Bounds<Pixels>, hitbox, window, cx| {
                 let w = f32::from(bounds.size.width);
@@ -121,10 +228,12 @@ impl RenderOnce for Slider {
                 };
                 let hb = hitbox.clone();
                 let st = state.clone();
+                let focus = state.read(cx).focus.clone();
                 let set_down = set.clone();
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble && e.button == MouseButton::Left && hb.is_hovered(window) {
                         st.update(cx, |s, _| s.dragging = true);
+                        window.focus(&focus, cx);
                         set_down(f32::from(e.position.x), window, cx);
                         cx.stop_propagation();
                     }
@@ -149,14 +258,84 @@ impl RenderOnce for Slider {
                 });
             },
         )
-        .w(px(self.width))
-        .h(px(self.height))
+        .size_full();
+        div()
+            .id(self.id.clone())
+            .track_focus(&focus)
+            .focus_visible(move |s| crate::focus::adorner(s, primary, secondary))
+            .on_key_down(move |e: &KeyDownEvent, window, cx| {
+                let key = e.keystroke.key.as_str();
+                if e.keystroke.modifiers.modified() || !handles_key(key) {
+                    return;
+                }
+                cx.stop_propagation();
+                if let (Some(v), Some(f)) = (key_value(key, false, value, Range { min, max, step, small, large }), &key_change) {
+                    f(v, window, cx);
+                }
+            })
+            .map(|d| if fill { d.flex_1().min_w_0() } else { d.w(px(width)) })
+            .h(px(self.height))
+            .child(canvas)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::value_at;
+    use super::{key_value, move_to_next_tick, value_at, Range};
+
+    fn key(k: &str, v: f32, min: f32, max: f32, step: f32, small: f32, large: f32) -> Option<f32> {
+        key_value(k, false, v, Range { min, max, step, small, large })
+    }
+
+    #[test]
+    fn arrows_move_by_the_small_change_and_stop_at_the_ends() {
+        // The spacing sliders: 50 to 100 (a made up range), SmallChange 5, LargeChange 25, snapping to whole numbers.
+        assert_eq!(key("right", 60.0, 50.0, 100.0, 1.0, 5.0, 25.0), Some(65.0));
+        assert_eq!(key("up", 60.0, 50.0, 100.0, 1.0, 5.0, 25.0), Some(65.0));
+        assert_eq!(key("left", 60.0, 50.0, 100.0, 1.0, 5.0, 25.0), Some(55.0));
+        assert_eq!(key("down", 60.0, 50.0, 100.0, 1.0, 5.0, 25.0), Some(55.0));
+        assert_eq!(key("right", 98.0, 50.0, 100.0, 1.0, 5.0, 25.0), Some(100.0));
+        assert_eq!(key("right", 100.0, 50.0, 100.0, 1.0, 5.0, 25.0), None);
+        assert_eq!(key("left", 50.0, 50.0, 100.0, 1.0, 5.0, 25.0), None);
+        assert_eq!(key("left", 52.0, 50.0, 100.0, 1.0, 5.0, 25.0), Some(50.0));
+    }
+
+    #[test]
+    fn pages_move_by_the_large_change_and_home_end_go_to_the_ends() {
+        assert_eq!(key("pageup", 60.0, 50.0, 100.0, 1.0, 5.0, 25.0), Some(85.0));
+        assert_eq!(key("pagedown", 60.0, 50.0, 100.0, 1.0, 5.0, 25.0), Some(50.0));
+        assert_eq!(key("pageup", 90.0, 50.0, 100.0, 1.0, 5.0, 25.0), Some(100.0));
+        assert_eq!(key("home", 60.0, 50.0, 100.0, 1.0, 5.0, 25.0), Some(50.0));
+        assert_eq!(key("end", 60.0, 50.0, 100.0, 1.0, 5.0, 25.0), Some(100.0));
+        assert_eq!(key("home", 50.0, 50.0, 100.0, 1.0, 5.0, 25.0), None);
+        assert_eq!(key("end", 100.0, 50.0, 100.0, 1.0, 5.0, 25.0), None);
+    }
+
+    #[test]
+    fn other_keys_and_modified_keys_are_not_handled() {
+        assert_eq!(key("a", 60.0, 0.0, 100.0, 1.0, 1.0, 10.0), None);
+        assert_eq!(key("enter", 60.0, 0.0, 100.0, 1.0, 1.0, 10.0), None);
+        assert_eq!(key_value("right", true, 60.0, Range { min: 0.0, max: 100.0, step: 1.0, small: 1.0, large: 10.0 }), None);
+    }
+
+    #[test]
+    fn reversed_or_non_finite_bounds_do_not_panic() {
+        assert_eq!(move_to_next_tick(5.0, 10.0, 0.0, 1.0, 1.0), None);
+        assert_eq!(move_to_next_tick(5.0, f32::NAN, 10.0, 1.0, 1.0), None);
+        assert_eq!(move_to_next_tick(5.0, 0.0, f32::NAN, 1.0, 1.0), None);
+        assert_eq!(move_to_next_tick(f32::NAN, 0.0, 10.0, 1.0, 1.0), None);
+    }
+
+    #[test]
+    fn a_step_larger_than_the_change_still_moves_to_the_next_tick() {
+        // Snapping to 10 would bring 50 + 1 back to 50: the next tick is taken (`MoveToNextTick`).
+        assert_eq!(move_to_next_tick(50.0, 10.0, 100.0, 10.0, 1.0), Some(60.0));
+        assert_eq!(move_to_next_tick(50.0, 10.0, 100.0, 10.0, -1.0), Some(40.0));
+        assert_eq!(move_to_next_tick(100.0, 10.0, 100.0, 10.0, 1.0), None);
+        // Without snapping the change is taken as it is.
+        assert_eq!(move_to_next_tick(0.5, 0.0, 1.0, 0.0, 0.25), Some(0.75));
+        assert_eq!(move_to_next_tick(0.9, 0.0, 1.0, 0.0, 0.25), Some(1.0));
+    }
 
     #[test]
     fn values_follow_the_thumb_travel_and_snap() {

@@ -75,7 +75,7 @@ pub fn open(cx: &mut App) {
 }
 
 /// `HotkeyType` category names (`EnumExtensions.HotkeyType_Category_*`).
-fn category_name(c: HotkeyCategory) -> &'static str {
+pub(crate) fn category_name(c: HotkeyCategory) -> &'static str {
     match c {
         HotkeyCategory::Upload => tr(h::HotkeyType_Category_Upload),
         HotkeyCategory::ScreenCapture => tr(h::HotkeyType_Category_ScreenCapture),

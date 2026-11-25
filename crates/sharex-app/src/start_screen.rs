@@ -8,9 +8,8 @@
 //! smaller theme previews, closer sections and shorter rows (about 680px of content instead of 850). The controls,
 //! their order and what they write are the same.
 //!
-//! The settings are written as the C# app writes them, so its settings file stays compatible. What the Rust theme
-//! does not apply yet: the accent color, following the system theme or accent, and compact spacing (AS-07, #33);
-//! they take effect when it does. Start with the system reads and changes the system's startup entry at once
+//! The settings are written as the C# app writes them, so its settings file stays compatible, and each applies at
+//! once, compact spacing included. Start with the system reads and changes the system's startup entry at once
 //! (`crate::startup`), as the Integration page does.
 
 use crate::state::AppState;
@@ -149,10 +148,7 @@ pub fn set_compact(o: &mut ThemeOptions, compact: bool) -> bool {
     if o.compact_mode == compact {
         return false;
     }
-    o.sidebar_spacing = None;
-    o.menu_spacing = None;
-    o.tool_menu_spacing = None;
-    o.settings_spacing = None;
+    crate::theme::reset_spacing(o);
     o.compact_mode = compact;
     true
 }

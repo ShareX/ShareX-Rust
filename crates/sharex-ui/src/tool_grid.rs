@@ -3,9 +3,10 @@
 //! switches to choosing which tools are shown. It opens from Tools in the main window navigation (a
 //! `Flyout.tool-grid-flyout`) and as the Tools submenu of the tray menu.
 //!
-//! Sizes are `ShareX.Density.ToolGrid.*` (normal density) and the `tool-grid-*` styles in `ControlStyles.axaml`:
-//! padding 10, 34px buttons with padding 8,4 and 8px between icon, label and badge, 16px headers with margins
-//! 7,1,7,3 (first) and 7,3,7,3, separators with margins 7,9,7,7. All columns are as wide as the widest button.
+//! Sizes are `ShareX.Density.ToolGrid.*` and the `tool-grid-*` styles in `ControlStyles.axaml`. At the default
+//! spacing: padding 10, 34px buttons with padding 8,4 and 8px between icon, label and badge, 16px headers with
+//! margins 7,1,7,3 (first) and 7,3,7,3, separators with margins 7,9,7,7. They follow the Tool menus spacing slider
+//! (`Theme::density`). All columns are as wide as the widest button.
 
 use crate::form::switch_pill;
 use crate::{hsla, icon, Theme};
@@ -15,11 +16,6 @@ use gpui::{
 };
 use std::rc::Rc;
 
-const PADDING: f32 = 10.0;
-const BUTTON_HEIGHT: f32 = 34.0;
-const BUTTON_PADDING_X: f32 = 8.0;
-const ITEM_SPACING: f32 = 8.0;
-const HEADER_SIZE: f32 = 16.0;
 const COLUMNS: usize = 3;
 
 /// A tool of the grid.
@@ -65,12 +61,22 @@ pub struct ToolGrid {
     scroll: gpui::ScrollHandle,
     /// The column width measured with shaped text (kerning included) in the last frame.
     column: std::cell::Cell<Option<f32>>,
+    /// The spacing preview: the categories alone (no Edit button), drawn only, so the pointer and the wheel go
+    /// through it.
+    preview: bool,
 }
 
 impl ToolGrid {
     /// `radius` is the corner radius of the frame: 8 for the navigation flyout, 6 as a menu's submenu.
     pub fn new(source: ToolGridSource, radius: f32, on_close: Rc<dyn Fn(&mut Window, &mut App)>) -> Self {
-        Self { source, editing: false, radius, on_close, scroll: gpui::ScrollHandle::new(), column: Default::default() }
+        Self { source, editing: false, radius, on_close, scroll: gpui::ScrollHandle::new(), column: Default::default(), preview: false }
+    }
+
+    /// The grid as the spacing preview draws it: `MainWindow.PopulateGridMenuCategories` alone, without the Edit
+    /// button, taking no pointer input and not scrolling.
+    pub fn preview(mut self) -> Self {
+        self.preview = true;
+        self
     }
 
     /// The categories with the tools shown: all of them while editing, otherwise the visible ones.
@@ -87,22 +93,26 @@ impl ToolGrid {
     pub fn size(&self, cx: &App) -> gpui::Size<Pixels> {
         let categories = self.shown(cx);
         let column = self.column.get().unwrap_or_else(|| column_width(&categories, self.editing, |s, size, weight| char_width(s, size, weight, cx), cx));
+        let d = &Theme::get(cx).density;
         let header = header_height(cx);
         let mut height = 0.0;
         for (index, category) in categories.iter().enumerate() {
             if index > 0 {
-                height += 9.0 + 1.0 + 7.0;
+                height += d.tool_grid_separator_margin.top + 1.0 + d.tool_grid_separator_margin.bottom;
             }
-            height += if index == 0 { 1.0 } else { 3.0 } + header + 3.0;
-            height += category.entries.len().div_ceil(COLUMNS) as f32 * BUTTON_HEIGHT;
+            let margin = if index == 0 { d.tool_grid_first_header_margin } else { d.tool_grid_header_margin };
+            height += margin.top + header + margin.bottom;
+            height += category.entries.len().div_ceil(COLUMNS) as f32 * d.tool_grid_button_height;
         }
-        let frame = 2.0 + PADDING * 2.0;
-        gpui::size(px(column * COLUMNS as f32 + frame), px(height + frame))
+        let padding = d.tool_grid_padding;
+        let frame = (2.0 + padding.left + padding.right, 2.0 + padding.top + padding.bottom);
+        gpui::size(px(column * COLUMNS as f32 + frame.0), px(height + frame.1))
     }
 }
 
 fn header_height(cx: &App) -> f32 {
-    (HEADER_SIZE * Theme::get(cx).line_height).ceil()
+    let theme = Theme::get(cx);
+    (theme.density.tool_grid_header_font_size * theme.line_height).ceil()
 }
 
 /// A text's width from its characters' advances (without kerning), before the grid is laid out.
@@ -121,14 +131,16 @@ fn shaped_width(s: &str, size: f32, weight: FontWeight, window: &Window, cx: &Ap
 }
 
 /// The width of a column: the widest button (`UniformGrid` makes every cell as wide as its widest child).
-fn column_width(categories: &[ToolCategory], editing: bool, width_of: impl Fn(&str, f32, FontWeight) -> f32, _cx: &App) -> f32 {
+fn column_width(categories: &[ToolCategory], editing: bool, width_of: impl Fn(&str, f32, FontWeight) -> f32, cx: &App) -> f32 {
+    let d = &Theme::get(cx).density;
+    let (spacing, padding) = (d.tool_grid_item_spacing, d.tool_grid_button_padding.left + d.tool_grid_button_padding.right);
     categories
         .iter()
         .flat_map(|c| c.entries.iter())
         .map(|e| {
-            let badge = e.badge.as_ref().map(|b| ITEM_SPACING + 12.0 + width_of(b, 10.0, FontWeight::SEMIBOLD)).unwrap_or(0.0);
+            let badge = e.badge.as_ref().map(|b| spacing + 12.0 + width_of(b, 10.0, FontWeight::SEMIBOLD)).unwrap_or(0.0);
             let switch = if editing { 40.0 + 2.0 } else { 0.0 };
-            BUTTON_PADDING_X * 2.0 + switch + 16.0 + ITEM_SPACING + width_of(&e.label, 13.0, FontWeight::NORMAL) + badge
+            padding + switch + 16.0 + spacing + width_of(&e.label, 13.0, FontWeight::NORMAL) + badge
         })
         .fold(0.0f32, f32::max)
 }
@@ -137,6 +149,7 @@ impl Render for ToolGrid {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
+        let d = theme.density.clone();
         let categories = self.shown(cx);
         let column = column_width(&categories, self.editing, |s, size, weight| shaped_width(s, size, weight, window, cx), cx);
         self.column.set(Some(column));
@@ -147,15 +160,18 @@ impl Render for ToolGrid {
         let mut content = div().flex().flex_col();
         for (index, category) in categories.into_iter().enumerate() {
             if index > 0 {
-                content = content.child(div().mx(px(7.0)).mt(px(9.0)).mb(px(7.0)).h(px(1.0)).bg(hsla(p.separator)));
+                let m = d.tool_grid_separator_margin;
+                content = content.child(div().ml(px(m.left)).mr(px(m.right)).mt(px(m.top)).mb(px(m.bottom)).h(px(1.0)).bg(hsla(p.separator)));
             }
+            let m = if index == 0 { d.tool_grid_first_header_margin } else { d.tool_grid_header_margin };
             content = content.child(
                 div()
-                    .mx(px(7.0))
-                    .mt(px(if index == 0 { 1.0 } else { 3.0 }))
-                    .mb(px(3.0))
+                    .ml(px(m.left))
+                    .mr(px(m.right))
+                    .mt(px(m.top))
+                    .mb(px(m.bottom))
                     .h(px(header_h))
-                    .text_size(px(HEADER_SIZE))
+                    .text_size(px(d.tool_grid_header_font_size))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(hsla(p.accent_text))
                     .text_center()
@@ -167,8 +183,8 @@ impl Render for ToolGrid {
                 let mut cell = div()
                     .id(SharedString::from(format!("tool-{index}-{n}")))
                     .w(px(column))
-                    .h(px(BUTTON_HEIGHT))
-                    .px(px(BUTTON_PADDING_X))
+                    .h(px(d.tool_grid_button_height))
+                    .map(|c| crate::flyout::thickness_padding(c, d.tool_grid_button_padding))
                     .rounded(px(5.0))
                     .flex()
                     .items_center()
@@ -178,12 +194,12 @@ impl Render for ToolGrid {
                     cell = cell.child(div().mr(px(2.0)).child(switch_pill(entry.visible, &p)));
                 }
                 cell = cell
-                    .child(div().flex_none().mr(px(ITEM_SPACING)).child(icon(entry.icon, 16.0, p.accent_icon)))
+                    .child(div().flex_none().mr(px(d.tool_grid_item_spacing)).child(icon(entry.icon, 16.0, p.accent_icon)))
                     .child(div().min_w_0().flex_shrink(1.0).whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(hsla(fg)).child(entry.label.clone()))
                     .children(entry.badge.clone().map(|b| {
                         div()
                             .flex_none()
-                            .ml(px(ITEM_SPACING))
+                            .ml(px(d.tool_grid_item_spacing))
                             .px(px(6.0))
                             .py(px(1.0))
                             .rounded_full()
@@ -241,7 +257,7 @@ impl Render for ToolGrid {
 
         div()
             .id("tool-grid")
-            .occlude()
+            .when(!self.preview, |d| d.occlude())
             .font_family(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
@@ -251,7 +267,7 @@ impl Render for ToolGrid {
             .border_1()
             .border_color(hsla(p.border))
             .rounded(px(self.radius))
-            .p(px(PADDING))
+            .map(|g| crate::flyout::thickness_padding(g, d.tool_grid_padding))
             .shadow(vec![gpui::BoxShadow {
                 color: hsla(sharex_theme::Rgba8::argb(0x40000000)),
                 offset: gpui::point(px(0.0), px(8.0)),
@@ -271,7 +287,15 @@ impl Render for ToolGrid {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .child(div().id("tool-grid-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(div().relative().child(content).child(edit)))
+                    .child(
+                        div()
+                            .id("tool-grid-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .when(!self.preview, |d| d.overflow_y_scroll())
+                            .track_scroll(&self.scroll)
+                            .child(div().relative().child(content).when(!self.preview, |d| d.child(edit))),
+                    )
                     .child(gpui::component::scroll::Scrollbar::vertical(&self.scroll)),
             )
     }

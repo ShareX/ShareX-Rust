@@ -51,15 +51,13 @@ pub fn agent(target: &Path) -> String {
     )
 }
 
-/// The program an agent starts: the first string of its `ProgramArguments`, else its `Program`.
+/// The program an agent starts: the first string of its `ProgramArguments`, which is where `agent` writes it.
 fn program(plist: &str) -> Option<String> {
-    let first_string_after = |key: &str| -> Option<String> {
-        let rest = &plist[plist.find(key)? + key.len()..];
-        let start = rest.find("<string>")? + "<string>".len();
-        let end = rest[start..].find("</string>")? + start;
-        Some(unescape(rest[start..end].trim()))
-    };
-    first_string_after("<key>ProgramArguments</key>").or_else(|| first_string_after("<key>Program</key>")).filter(|p| !p.is_empty())
+    let key = "<key>ProgramArguments</key>";
+    let rest = &plist[plist.find(key)? + key.len()..];
+    let start = rest.find("<string>")? + "<string>".len();
+    let end = rest[start..].find("</string>")? + start;
+    Some(unescape(rest[start..end].trim())).filter(|p| !p.is_empty())
 }
 
 /// `StartupManager.State` read from `folder`: enabled while the agent starts `target`, disabled otherwise. An agent
@@ -117,7 +115,6 @@ mod tests {
         let plist = agent(Path::new(path));
         assert!(plist.contains("/Users/a &amp; b/&lt;x&gt;/sharex"), "{plist}");
         assert_eq!(program(&plist).as_deref(), Some(path));
-        assert_eq!(program("<dict><key>Program</key><string>/bin/x</string></dict>").as_deref(), Some("/bin/x"));
         assert_eq!(program("<dict></dict>"), None);
     }
 

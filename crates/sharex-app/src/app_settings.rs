@@ -1,6 +1,8 @@
 //! The Application settings window (`ApplicationSettingsWindow.axaml`).
 
 pub mod clipboard_formats;
+mod integration;
+pub mod spacing;
 
 use crate::state::AppState;
 use gpui::{App, SharedString};
@@ -139,18 +141,59 @@ fn personal_folder_preview(cx: &App) -> std::path::PathBuf {
 
 /// `OnBrowsePersonalFolderClick`: picks a folder and puts it in the text box.
 fn browse_personal_folder(cx: &mut App) {
+    browse_folder(set_personal_path_text, cx);
+}
+
+/// `PickFolderAsync`: asks for a folder and hands its path to `set`.
+fn browse_folder(set: fn(String, &mut App), cx: &mut App) {
     let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await {
             if let Some(folder) = paths.into_iter().next() {
                 let _ = cx.update(|cx| {
-                    set_personal_path_text(folder.display().to_string(), cx);
+                    set(folder.display().to_string(), cx);
                     cx.refresh_windows();
                 });
             }
         }
     })
     .detach();
+}
+
+/// `UpdateScreenshotsFolderPreview`: `TaskHelpers.GetScreenshotsFolder()` with no task and no capture, so the screenshots
+/// folder with the sub folder pattern (`...\\Screenshots\\2026-11` with the default `%y-%mo`), or the error prefix and
+/// the message when the path cannot be built.
+fn screenshots_folder_preview(paths: &sharex_core::paths::AppPaths, config: &sharex_core::settings::ApplicationConfig, error_prefix: &str) -> String {
+    let folder = sharex_core::task_helpers::get_screenshots_folder(
+        paths,
+        config,
+        &sharex_core::settings::TaskSettings::default(),
+        &sharex_core::task_helpers::TaskMetadata::default(),
+    );
+    // `Path.GetFullPath` throws on a null character, which the preview shows instead of a path.
+    if folder.to_string_lossy().contains('\0') {
+        return format!("{error_prefix} Null character in path.");
+    }
+    folder.display().to_string()
+}
+
+/// The screenshots folder preview with the Open button at its right end (`Grid ColumnDefinitions="*,Auto"`).
+fn preview_with_open(preview: String) -> Row {
+    let preview = SharedString::from(preview);
+    Row::Custom(std::rc::Rc::new(move |_window, cx| {
+        use gpui::{div, px, IntoElement, ParentElement, Styled};
+        let theme = sharex_ui::Theme::get(cx);
+        let (p, d) = (theme.palette.clone(), theme.density.clone());
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(sharex_ui::form::hint(preview.clone(), &p).flex_1())
+            .child(sharex_ui::settings::settings_button("screenshots-folder-open", tr(m::ApplicationSettingsWindow_Open), &p, &d, |_, cx| {
+                crate::jobs::execute_job(HotkeyType::OpenScreenshotsFolder, None, cx)
+            }))
+            .into_any_element()
+    }))
 }
 
 /// `OpenPersonalFolder` (`FileHelpers.OpenFolder`): opens the previewed folder, or says it does not exist.
@@ -201,7 +244,10 @@ pub fn pages(cx: &App) -> Vec<Page> {
     let config = &AppState::get(cx).config;
     let binary = config.binary_units;
     let personal = personal_folder_preview(cx).display().to_string();
-    let screenshots = AppState::get(cx).screenshots_folder().display().to_string();
+    let screenshots = {
+        let state = AppState::get(cx);
+        screenshots_folder_preview(&state.paths, &state.config, tr(m::ApplicationSettingsWindow_ErrorPrefix))
+    };
     let mut pages = vec![
         Page {
             id: "general",
@@ -269,11 +315,13 @@ pub fn pages(cx: &App) -> Vec<Page> {
                                 crate::apply_theme(cx);
                             },
                         )
+                        .min_width(130.0)
                         .visible_when(|cx| !AppState::get(cx).config.theme_options.use_system_theme),
                         check!(m::ApplicationSettingsWindow_AlwaysExpandScrollBars, theme_options.always_expand_scroll_bars),
                     ],
-                ),
-                Card::new(tr(m::ApplicationSettingsWindow_Spacing), vec![check!(m::ApplicationSettingsWindow_CompactMode, theme_options.compact_mode)]),
+                )
+                .spacing(6.0),
+                spacing::card(),
                 Card::new(
                     tr(m::ApplicationSettingsWindow_Icons),
                     vec![Row::combo(
@@ -284,8 +332,10 @@ pub fn pages(cx: &App) -> Vec<Page> {
                             AppState::get_mut(cx).config.theme_options.icon_pack = if i == 1 { "Legacy".into() } else { "Modern".into() };
                             crate::apply_theme(cx);
                         },
-                    )],
-                ),
+                    )
+                    .min_width(130.0)],
+                )
+                .spacing(6.0),
                 Card::new(
                     tr(m::ApplicationSettingsWindow_AccentColor),
                     vec![
@@ -308,21 +358,9 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         )
                         .visible_when(|cx| !AppState::get(cx).config.theme_options.use_system_accent_color),
                     ],
-                ),
+                )
+                .spacing(6.0),
             ],
-        },
-        // Only start with the system so far: the shell menu, Send to, browser extension and Steam rows are AS-03 to
-        // AS-05 (#29, #30, #31).
-        Page {
-            id: "integration",
-            level: 0,
-            icon: i::PLUG,
-            title: tr(m::ApplicationSettingsWindow_Integration).into(),
-            cards: vec![Card::new(
-                crate::startup::section_title(),
-                vec![Row::check(crate::startup::get(cx).text, |cx| crate::startup::get(cx).checked, crate::startup::set)
-                    .enabled_when(|cx| crate::startup::get(cx).enabled)],
-            )],
         },
         Page {
             id: "paths",
@@ -344,28 +382,31 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         Row::hint(personal),
                         Row::hint(tr(m::ApplicationSettingsWindow_ChangesToThePersonalFolderAreStoredImmediatelyAndTakeEffectAfterRestart)),
                     ],
-                ),
+                )
+                .spacing(6.0),
                 Card::new(
                     tr(m::ApplicationSettingsWindow_ScreenshotsFolder),
                     vec![
                         check!(m::ApplicationSettingsWindow_UseCustomScreenshotsFolder, use_custom_screenshots_path),
-                        Row::Text {
-                            label: None,
-                            get: std::rc::Rc::new(|cx| AppState::get(cx).config.custom_screenshots_path.clone()),
-                            set: std::rc::Rc::new(|v, cx| AppState::get_mut(cx).config.custom_screenshots_path = v),
-                            password: false,
-                        },
+                        Row::text_buttons(
+                            |cx| AppState::get(cx).config.custom_screenshots_path.clone(),
+                            |v, cx| AppState::get_mut(cx).config.custom_screenshots_path = v,
+                            vec![(
+                                tr(m::ApplicationSettingsWindow_Browse).into(),
+                                std::rc::Rc::new(|_, cx| browse_folder(|v, cx| AppState::get_mut(cx).config.custom_screenshots_path = v, cx)),
+                            )],
+                        ),
                         Row::text(tr(m::ApplicationSettingsWindow_SubFolderPatternLabel), |cx| AppState::get(cx).config.save_image_sub_folder_pattern.clone(), |v, cx| {
                             AppState::get_mut(cx).config.save_image_sub_folder_pattern = v
                         }),
                         Row::text(tr(m::ApplicationSettingsWindow_SubFolderPatternForWindowLabel), |cx| AppState::get(cx).config.save_image_sub_folder_pattern_window.clone(), |v, cx| {
                             AppState::get_mut(cx).config.save_image_sub_folder_pattern_window = v
                         }),
-                        Row::hint(screenshots),
-                        Row::button(tr(m::ApplicationSettingsWindow_Open), |_, cx| crate::jobs::execute_job(HotkeyType::OpenScreenshotsFolder, None, cx)),
+                        preview_with_open(screenshots),
                     ],
                 )
-                .label_width(210.0),
+                .label_width(210.0)
+                .spacing(6.0),
             ],
         },
         Page {
@@ -604,6 +645,9 @@ pub fn pages(cx: &App) -> Vec<Page> {
     ];
     let at = pages.iter().position(|p| p.id == "upload").unwrap_or(pages.len());
     pages.insert(at, clipboard_formats::page());
+    // Integration comes after Theme (`CreateNavigationItems`).
+    let at = pages.iter().position(|p| p.id == "theme").map_or(pages.len(), |i| i + 1);
+    pages.insert(at, integration::page(cx));
     // The Advanced page aligns its controls at 240px.
     if let Some(advanced) = pages.iter_mut().find(|p| p.id == "advanced") {
         for card in &mut advanced.cards {
@@ -626,6 +670,7 @@ pub fn open(cx: &mut App) {
             return;
         }
     }
+    integration::refresh(cx);
     cx.set_global(PersonalPathEdit { text: sharex_core::paths::read_personal_path_config(&sharex_core::paths::personal_path_config_file()), dirty: false });
     match sharex_ui::settings::open_settings_window(tr(m::ApplicationSettingsWindow_WindowTitle), pages, |cx| crate::main_window::refresh(cx), cx) {
         Ok(handle) => {
@@ -656,5 +701,51 @@ pub fn open(cx: &mut App) {
             });
         }
         Err(e) => log::error!("{e:#}"),
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use sharex_core::paths::{expand_folder_variables, AppPaths};
+
+    fn paths() -> AppPaths {
+        AppPaths { personal_folder: std::path::PathBuf::from("/personal/ShareX"), portable: false, sandbox: false }
+    }
+
+    #[test]
+    fn the_preview_has_the_sub_folder_pattern() {
+        let mut config = sharex_core::settings::ApplicationConfig::default();
+        config.save_image_sub_folder_pattern = "fixed".into();
+        let preview = std::path::PathBuf::from(screenshots_folder_preview(&paths(), &config, "Error:"));
+        assert_eq!(preview, std::path::Path::new("/personal/ShareX/Screenshots/fixed"));
+        // The default pattern names a year and a month: `2026-11`.
+        config.save_image_sub_folder_pattern = "%y-%mo".into();
+        let preview = std::path::PathBuf::from(screenshots_folder_preview(&paths(), &config, "Error:"));
+        let last = preview.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(last.len(), 7, "{last}");
+        assert_eq!(last.as_bytes()[4], b'-');
+        assert_eq!(preview.parent().unwrap(), std::path::Path::new("/personal/ShareX/Screenshots"));
+    }
+
+    #[test]
+    fn the_preview_follows_a_custom_folder_with_variables() {
+        let mut config = sharex_core::settings::ApplicationConfig::default();
+        config.use_custom_screenshots_path = true;
+        config.custom_screenshots_path = "%UserProfile%/Shots".into();
+        config.custom_screenshots_path2 = None;
+        config.save_image_sub_folder_pattern = "sub".into();
+        let expected = std::path::Path::new(&expand_folder_variables("%UserProfile%")).join("Shots").join("sub");
+        let preview = std::path::PathBuf::from(screenshots_folder_preview(&paths(), &config, "Error:"));
+        assert_eq!(preview, expected);
+        assert!(!preview.to_string_lossy().contains('%'));
+    }
+
+    #[test]
+    fn an_unusable_path_shows_the_error_prefix_and_the_message() {
+        let mut config = sharex_core::settings::ApplicationConfig::default();
+        config.use_custom_screenshots_path = true;
+        config.custom_screenshots_path = "/shots/a\0b".into();
+        assert_eq!(screenshots_folder_preview(&paths(), &config, "Error:"), "Error: Null character in path.");
     }
 }

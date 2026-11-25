@@ -8,7 +8,8 @@ How we work together (branches, ownership, what makes a PR done) is in [AGENTS.m
 cargo build -p sharex
 cargo run -p sharex -- -portable                           # ShareX; settings and screenshots in target/debug/ShareX
 cargo run -p sharex -- -portable -RectangleRegion          # ShareX, starting a region capture
-cargo run -p sharex -- -ImageEditor path/to/image.png      # the standalone Image Editor
+cargo run -p sharex -- -portable -ImageEditor path/to/image.png   # ShareX's Image editor job
+cargo run -p sharex -- --image-editor path/to/image.png    # the standalone Image Editor
 cargo test --workspace
 ```
 

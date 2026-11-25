@@ -6,19 +6,20 @@
 //! which works in image pixels of the composed virtual screen; each window maps its own monitor's slice.
 
 mod magnifier;
+pub mod overlay;
 mod paint;
 pub mod selection;
 mod transparent;
 
 pub use transparent::select_transparent_region;
+pub use overlay::{image_scale, layer_shell_unsupported, match_displays, overlay_style, overlay_window_kind, overlay_window_options, session_is_wayland, OverlayStyle};
 
 use gpui::{
     canvas, div, point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Corners, CursorStyle,
     DispatchPhase, Entity, FocusHandle, HitboxBehavior, InteractiveElement, IntoElement, KeyDownEvent,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection,
     ParentElement, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled,
-    TitlebarOptions, Window,
-    WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions,
+    Window, WindowHandle, WindowId,
 };
 use image::RgbaImage;
 use paint::{Frame, Mapping, Overlay};
@@ -289,6 +290,8 @@ pub struct RegionCapture {
     emoji_picker: Option<(Entity<sharex_editor::emoji_picker::EmojiPicker>, gpui::Subscription, gpui::WindowId)>,
     popup: Option<Popup>,
     completion: Option<Completion>,
+    /// Cancels the capture when a compositor closes one overlay by itself.
+    close_watch: Option<gpui::Subscription>,
     magnifier: magnifier::Magnifier,
     toolbar_layout: ToolbarLayout,
     color_picker: Option<toolbar::OpenColorPicker>,
@@ -313,6 +316,14 @@ impl RegionCapture {
         self.monitors[index].bounds.offset(-self.origin.0, -self.origin.1)
     }
 
+    /// Image pixels per logical pixel of `window` (see [`image_scale`]).
+    fn window_image_scale(&self, window: &Window) -> f32 {
+        match self.slot(window) {
+            Some(slot) => image_scale(window, self.monitor_rect(slot.monitor).width),
+            None => window.scale_factor(),
+        }
+    }
+
     fn slot(&self, window: &Window) -> Option<&Slot> {
         self.slots.get(&window.window_handle().window_id())
     }
@@ -321,7 +332,7 @@ impl RegionCapture {
     fn to_image(&self, window: &Window, p: Point<Pixels>) -> Option<PointD> {
         let slot = self.slot(window)?;
         let m = self.monitor_rect(slot.monitor);
-        let s = window.scale_factor() as f64;
+        let s = image_scale(window, m.width) as f64;
         let (w, h) = self.image_size_f();
         Some(((m.x as f64 + f32::from(p.x) as f64 * s).clamp(0.0, w), (m.y as f64 + f32::from(p.y) as f64 * s).clamp(0.0, h)))
     }
@@ -467,6 +478,8 @@ impl RegionCapture {
         }
         let mut options = self.options.clone();
         options.editor_options = Some(self.editor.options.clone());
+        // Nothing left to watch: drop the window-closed subscription (it holds this entity's weak handle only).
+        self.close_watch.take();
         if let Some(done) = self.completion.take() {
             cx.defer(move |cx| {
                 for h in handles {
@@ -800,7 +813,7 @@ impl RegionCapture {
     /// Image pixels to this window's logical pixels.
     fn window_mapping(&self, window: &Window) -> Option<Mapping> {
         let m = self.monitor_rect(self.slot(window)?.monitor);
-        Some(Mapping { origin: (m.x as f64, m.y as f64), scale: window.scale_factor() })
+        Some(Mapping { origin: (m.x as f64, m.y as f64), scale: image_scale(window, m.width) })
     }
 
     /// The annotation with the hover outline: the one under the pointer while an annotation tool is active.
@@ -1044,7 +1057,7 @@ impl RegionCapture {
         if e.modifiers.control {
             action = if action == MagnifierScrollAction::Zoom { MagnifierScrollAction::Resize } else { MagnifierScrollAction::Zoom };
         }
-        let scale = window.scale_factor();
+        let scale = self.window_image_scale(window);
         match action {
             MagnifierScrollAction::Resize => match selection::resize_magnifier(self.options.magnifier_size, selection::normalize_magnifier_pixel_count(self.options.magnifier_pixel_count as i32, self.options.magnifier_size, scale), up) {
                 MagnifierChange::Set { size, pixel_count } => {
@@ -1259,7 +1272,7 @@ impl RegionCapture {
         } else {
             // The layers cover this monitor at one device pixel per image pixel, as in the Image Editor.
             let view = View::new(1.0, monitor.x as f32, monitor.y as f32);
-            let target = LayerTarget { width: monitor.width, height: monitor.height, view, origin: point(px(0.0), px(0.0)), scale: window.scale_factor() };
+            let target = LayerTarget { width: monitor.width, height: monitor.height, view, origin: point(px(0.0), px(0.0)), scale: image_scale(window, monitor.width) };
             slot.layers.update(&mut self.renderer, &self.editor, &mut self.effect_textures, &target, &mut slot.stale);
         }
         // Every window may have painted a texture that is no longer used.
@@ -1357,7 +1370,7 @@ impl RegionCapture {
         self.ensure_layer(window);
         let id = window.window_handle().window_id();
         let monitor = self.monitor_rect(self.slots.get(&id)?.monitor);
-        let s = window.scale_factor();
+        let s = image_scale(window, monitor.width);
         let map = Mapping { origin: (monitor.x as f64, monitor.y as f64), scale: s };
         let surface = RectD::from_pixel(monitor);
 
@@ -1564,7 +1577,7 @@ impl Render for RegionCapture {
 
         // HUD: magnifier with the pointer label below it, near the pointer; the selection size label below (or
         // above) the selection. Hidden while an annotation tool is active.
-        let s = window.scale_factor();
+        let s = self.window_image_scale(window);
         let monitor_size = window.viewport_size();
         let mut hud = div().absolute().inset_0();
         let hud_tool = self.region_tool || self.color_pick.is_some();
@@ -1658,7 +1671,7 @@ fn frame_cursor(this: &RegionCapture, window: &Window) -> Option<Point<Pixels>> 
     if !m.contains(x, y) {
         return None;
     }
-    let s = window.scale_factor();
+    let s = image_scale(window, m.width);
     Some(point(px((x - m.x) as f32 / s), px((y - m.y) as f32 / s)))
 }
 
@@ -1699,7 +1712,7 @@ impl RegionCapture {
         if !m.contains(r.x.floor() as i32, bottom.floor() as i32) {
             return None;
         }
-        let map = Mapping { origin: (m.x as f64, m.y as f64), scale: window.scale_factor() };
+        let map = Mapping { origin: (m.x as f64, m.y as f64), scale: image_scale(window, m.width) };
         let width = (r.width.round() as i32).max(1);
         let height = (r.height.round() as i32).max(1);
         let text = if self.ruler {
@@ -1716,7 +1729,7 @@ impl RegionCapture {
 
     /// The magnifier and the pointer label (`MagnifierPanel`: spacing 10).
     fn magnifier_view(&mut self, window: &Window, p: &sharex_theme::Palette) -> (gpui::AnyElement, (f32, f32)) {
-        let s = window.scale_factor();
+        let s = self.window_image_scale(window);
         let cursor = self.cursor;
         let mut col = div().flex().flex_col().items_center().gap(px(10.0));
         let mut w: f32 = 0.0;
@@ -2010,6 +2023,7 @@ fn start_with(
             emoji_picker: None,
             popup: None,
             completion: Some(Box::new(done)),
+            close_watch: None,
             magnifier: magnifier::Magnifier::default(),
             toolbar_layout,
             color_picker: None,
@@ -2034,44 +2048,84 @@ fn start_with(
     });
 
     let displays = cx.displays();
-    for (index, monitor) in monitors.iter().enumerate() {
-        let display = displays.iter().find(|d| {
+    let display_rects: Vec<(f32, f32, f32, f32)> = displays
+        .iter()
+        .map(|d| {
             let b = d.bounds();
-            let (x, y, w, h) = monitor.logical;
-            (f32::from(b.origin.x) - x).abs() < 2.0 && (f32::from(b.origin.y) - y).abs() < 2.0 && (f32::from(b.size.width) - w).abs() < 2.0 && (f32::from(b.size.height) - h).abs() < 2.0
-        });
+            (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
+        })
+        .collect();
+    let monitor_rects: Vec<(f32, f32, f32, f32)> = monitors.iter().map(|m| m.logical).collect();
+    let matched = match_displays(&monitor_rects, &display_rects);
+    let mut style = overlay_style(std::env::consts::OS, session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref()));
+    let single_monitor = monitors.len() == 1;
+    for (index, monitor) in monitors.iter().enumerate() {
+        let display = matched[index].map(|i| &displays[i]);
         let bounds = display.map(|d| d.bounds()).unwrap_or_else(|| {
             let (x, y, w, h) = monitor.logical;
             Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
         });
-        let options = WindowOptions {
-            // Windows: fullscreen windows are frameless popups covering the monitor exactly. Other platforms get
-            // a borderless window over the display (a macOS fullscreen window would open a new Space).
-            window_bounds: Some(if cfg!(target_os = "windows") { WindowBounds::Fullscreen(bounds) } else { WindowBounds::Windowed(bounds) }),
-            titlebar: None::<TitlebarOptions>,
-            focus: index == cursor_monitor,
-            show: true,
-            kind: WindowKind::PopUp,
-            is_movable: false,
-            is_resizable: false,
-            is_minimizable: false,
-            display_id: display.map(|d| d.id()),
-            app_id: Some("ShareX".into()),
-            ..Default::default()
+        // Layer surfaces: the output's logical size. On Wayland the capture backend already reports monitors in
+        // logical (xdg-output) coordinates, and capture pixels equal them on Linux, so `bounds` is the logical rect;
+        // `logical` divides by the scale a second time, and the wl_output bounds GPUI reports use the integer scale.
+        let layer_bounds = {
+            let b = monitor.bounds;
+            Bounds::new(point(px(b.x as f32), px(b.y as f32)), size(px(b.width as f32), px(b.height as f32)))
         };
-        let state_for_window = state.clone();
-        let handle: WindowHandle<RegionCapture> = cx.open_window(options, move |window, cx| {
-            if index == cursor_monitor {
-                let focus = state_for_window.read(cx).focus.clone();
-                window.focus(&focus, cx);
+        let display_id = display.map(|d| d.id());
+        let focus = index == cursor_monitor;
+        let open = |style: OverlayStyle, cx: &mut App| -> anyhow::Result<WindowHandle<RegionCapture>> {
+            let options = overlay_window_options(style, if style == OverlayStyle::LayerShell { layer_bounds } else { bounds }, display_id, focus, single_monitor);
+            let state_for_window = state.clone();
+            cx.open_window(options, move |window, cx| {
+                if focus {
+                    let focus = state_for_window.read(cx).focus.clone();
+                    window.focus(&focus, cx);
+                }
+                state_for_window.clone()
+            })
+        };
+        let opened = match open(style, cx) {
+            Err(e) if style == OverlayStyle::LayerShell && index == 0 && layer_shell_unsupported(&e) => {
+                // A compositor without wlr-layer-shell (GNOME): every overlay becomes a normal window, so the
+                // capture is never half layer-shell and half toplevel.
+                eprintln!("layer-shell overlay unavailable ({e}); falling back to normal windows");
+                style = OverlayStyle::Windowed;
+                open(style, cx)
             }
-            state_for_window.clone()
-        })?;
+            other => other,
+        };
+        let handle = match opened {
+            Ok(h) => h,
+            Err(e) => {
+                let opened: Vec<AnyWindowHandle> = state.update(cx, |s, _| s.slots.drain().map(|(_, slot)| slot.handle).collect());
+                for h in opened {
+                    let _ = h.update(cx, |_, window, _| window.remove_window());
+                }
+                if state.read(cx).options.active_monitor_mode {
+                    sharex_capture::clip_cursor(None);
+                }
+                return Err(e);
+            }
+        };
         let any: AnyWindowHandle = handle.into();
         state.update(cx, |s, _| {
             s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layers: AnnotationLayers::default(), layer_dirty: true, dim: None, stale: Vec::new(), toolbar_bounds: Default::default() });
         });
     }
+    // A compositor can close one overlay by itself (layer surface `closed`: monitor unplugged, session locked).
+    // That would strand the other overlays and never call `done`, so it cancels the whole capture. Registered after
+    // the windows are open so that the cleanup above does not trigger it; `finish` takes `completion` first, so
+    // the closes it causes itself are ignored.
+    let watched = state.downgrade();
+    let subscription = cx.on_window_closed(move |cx, id| {
+        let _ = watched.update(cx, |s, cx| {
+            if s.completion.is_some() && s.slots.contains_key(&id) {
+                s.cancel(cx);
+            }
+        });
+    });
+    state.update(cx, |s, _| s.close_watch = Some(subscription));
     Ok(())
 }
 
@@ -2104,7 +2158,7 @@ impl RegionCapture {
         if !inside {
             return None;
         }
-        let s = window.scale_factor();
+        let s = image_scale(window, m.width);
         let (mx, my) = (m.x as f32, m.y as f32);
         sharex_editor::text_box::text_box_element(self, move |p| gpui::point(px((p.x - mx) / s), px((p.y - my) / s)), 1.0 / s)
     }
@@ -2197,4 +2251,3 @@ impl RegionCapture {
         )
     }
 }
-
