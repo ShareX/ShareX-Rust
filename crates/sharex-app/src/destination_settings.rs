@@ -998,35 +998,51 @@ impl DestinationSettingsWindow {
     }
 
     fn apply_legacy_migration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let migrated = {
+        // Refuse before anything is stored: a migration moves credentials into the secret store.
+        if let Err(e) = instances::check_table_is_unmigrated(&AppState::get(cx).routes.snapshot()) {
+            // A table migrated by an older build has no hotkey overrides: say so when some are missing.
+            let s = AppState::get(cx);
+            let preview = instances::migrate_from_legacy(&s.config, &s.hotkeys, &s.uploaders);
+            let mut probe = s.hotkeys.clone();
+            let missing = instances::repair_hotkey_overrides(&mut probe, &preview, &s.routes.snapshot()).changed;
+            let hint = if missing > 0 {
+                format!(" {missing} hotkey(s) are missing their own destinations: run `sharex route migrate --repair-hotkeys` to add them.")
+            } else {
+                String::new()
+            };
+            self.set_status(StatusKind::Error, format!("{e}{hint}"), cx);
+            return;
+        }
+        // Sandbox saves nothing: refuse before the migration stores credentials in the real keyring.
+        if AppState::get(cx).paths.sandbox {
+            self.set_status(StatusKind::Error, "Sandbox mode does not save settings, so the migration was not applied.", cx);
+            return;
+        }
+        let (migrated, mut hotkeys, hotkeys_path, backup, sandbox, secrets) = {
             let s = AppState::get(cx);
             // Credentials go to the secret store; UploadersConfig.json is not changed.
-            instances::migrate_from_legacy_with_secrets(&s.config, &s.hotkeys, &s.uploaders, Some(s.secrets.as_ref()))
+            let migrated = instances::migrate_from_legacy_with_secrets(&s.config, &s.hotkeys, &s.uploaders, Some(s.secrets.as_ref()));
+            let path = s.paths.hotkeys_config_file(s.config.custom_hotkeys_config_path.as_deref().unwrap_or(""));
+            // The in-memory hotkeys: stale if another process saved HotkeysConfig.json since this app loaded it.
+            (migrated, s.hotkeys.clone(), path, s.paths.backup_folder(), s.paths.sandbox, s.secrets.clone())
         };
         let report = migrated.report.clone();
-        let new_table = migrated.table;
-        let res = AppState::get(cx).routes.update(|table| {
-            // Preserve existing direct extension overrides while installing migrated instances and routes.
-            let existing_overrides = table.file_type_overrides.clone();
-            let existing_custom_types = table.custom_file_types.clone();
-            *table = new_table;
-            table.file_type_overrides = existing_overrides;
-            for ct in existing_custom_types {
-                if !table.custom_file_types.iter().any(|c| c.id == ct.id || c.name.eq_ignore_ascii_case(&ct.name)) {
-                    table.custom_file_types.push(ct);
-                }
-            }
-            Ok::<(), String>(())
-        });
+        // Only HotkeysConfig.json and the table are written (SC-01): not AppState::save(), which rewrites every
+        // settings file and runs TaskSettings::cleanup() on all hotkeys. A failure undoes the table, the hotkeys file
+        // and the stored secrets.
+        let res = instances::apply_migration(&AppState::get(cx).routes, sandbox, &hotkeys_path, Some(&backup), &mut hotkeys, &migrated, secrets.as_ref());
+        if res.is_ok() {
+            AppState::get_mut(cx).hotkeys = hotkeys;
+        }
         match res {
-            Ok(()) => {
+            Ok(changed) => {
                 let first_id = AppState::get(cx).routes.snapshot().instances.first().map(|i| i.id.clone());
                 self.migration_preview = Some(report.clone());
                 self.select_instance(first_id, window, cx);
                 self.set_status(
                     StatusKind::Success,
                     format!(
-                        "Applied migration to FileTypeRoutes.json ({} instance(s), {} route(s)). Legacy UploadersConfig.json was not modified.",
+                        "Applied migration to FileTypeRoutes.json ({} instance(s), {} route(s)) and the route overrides of {changed} hotkey(s) to HotkeysConfig.json. Legacy UploadersConfig.json was not modified.",
                         report.created_instances.len(),
                         report.created_routes.len()
                     ),
@@ -1036,7 +1052,7 @@ impl DestinationSettingsWindow {
                 // window (#134, R008 §3.7). The preview above stays inline; a failed apply never gets here.
                 crate::migration_report::show_migration_report(&report, cx);
             }
-            Err(e) => self.set_status(StatusKind::Error, e, cx),
+            Err(e) => self.set_status(StatusKind::Error, format!("The migration was not applied, nothing was changed. {e}"), cx),
         }
     }
 }
