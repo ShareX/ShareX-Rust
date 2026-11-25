@@ -63,7 +63,7 @@ pub(super) fn definitions() -> Vec<EffectDefinition> {
     ]
 }
 
-const INV_SQRT2: f32 = 0.707_106_78;
+const INV_SQRT2: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Vignette

@@ -173,6 +173,8 @@ fn is_line(value: f32, spacing: f32, thickness: f32) -> bool {
     m.min(spacing - m) <= thickness * 0.5
 }
 
+// The diagonals use the C# code's 0.7071, not the exact 1 / sqrt(2), so the lines fall where they do there.
+#[allow(clippy::approx_constant)]
 fn crosshatch(s: &RgbaImage, v: &Values) -> RgbaImage {
     let spacing = v.int("lineSpacing").clamp(4, 24) as f32;
     let thickness = v.f32("lineThickness").clamp(0.5, 4.0);

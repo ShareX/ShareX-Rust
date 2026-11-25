@@ -173,7 +173,7 @@ fn chromatic_aberration(source: &RgbaImage, v: &Values) -> RgbaImage {
     let cy = (h as f32 - 1.0) * 0.5;
     let inv_cx = if cx > 0.0 { 1.0 / cx } else { 0.0 };
     let inv_cy = if cy > 0.0 { 1.0 / cy } else { 0.0 };
-    const INV_SQRT2: f32 = 0.707_106_8;
+    const INV_SQRT2: f32 = std::f32::consts::FRAC_1_SQRT_2;
     par_rows(w, h, |y, row| {
         let dyn_ = (y as f32 - cy) * inv_cy;
         for (x, d) in row.iter_mut().enumerate() {
@@ -223,7 +223,7 @@ fn crt(source: &RgbaImage, v: &Values) -> RgbaImage {
     let cy = (h as f32 - 1.0) * 0.5;
     let inv_cx = if cx > 0.0 { 1.0 / cx } else { 1.0 };
     let inv_cy = if cy > 0.0 { 1.0 / cy } else { 1.0 };
-    const INV_SQRT2: f32 = 0.707_106_8;
+    const INV_SQRT2: f32 = std::f32::consts::FRAC_1_SQRT_2;
     let px = skia_pixels(source);
     let seed = 1337u32.wrapping_mul(747_796_405);
     let clamp = |v: i32| v.clamp(0, 255) as u8;

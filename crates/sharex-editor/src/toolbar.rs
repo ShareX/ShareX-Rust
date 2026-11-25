@@ -458,11 +458,13 @@ pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_
             }
             kind => {
                 let active = host.is_item_active(kind);
-                let button = m
-                    .icon_button(IconButton::new(SharedString::from(format!("tool-{index}")), item.icon))
-                    .active(active)
-                    .tooltip(item.tooltip())
-                    .on_click(cx.listener(move |host: &mut H, _, window, cx| host.execute_item(kind, window, cx)));
+                let mut button = m.icon_button(IconButton::new(SharedString::from(format!("tool-{index}")), item.icon)).active(active);
+                // No tooltip over the favorites menu, as the other dropdowns hide theirs while open.
+                let menu_open = kind == ItemKind::Builtin(ToolbarItem::ImageEffects) && host.popup() == Some(Popup::FavoriteEffects);
+                if !menu_open {
+                    button = button.tooltip(item.tooltip());
+                }
+                let button = button.on_click(cx.listener(move |host: &mut H, _, window, cx| host.execute_item(kind, window, cx)));
                 if kind == ItemKind::Builtin(ToolbarItem::ImageEffects) {
                     // A right click opens the favorite effects under the button (`FavoriteEffectsMenuRequested`).
                     let mut wrapper = div().relative().child(button).on_mouse_down(
