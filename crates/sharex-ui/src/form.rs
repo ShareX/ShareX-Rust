@@ -6,10 +6,20 @@ use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window,
 };
-use sharex_theme::Palette;
+use sharex_theme::{Palette, Rgba8, ThemeKind};
 
 /// A `CheckBox` (Fluent): a 20px box with radius 4 (`Control.Background` and a 1px border, the accent with a white
 /// check mark when checked) and an 8px gap to the label. `min_height` is 32 in settings (`CheckBox.setting`).
+/// `TextFillColorDisabled`: the Fluent `CheckBox` template paints a disabled check box's label in it, over the
+/// `ShareX.Brush.Text.Secondary` foreground ShareX's style sets. Avalonia draws the dark `#5DFFFFFF` as 124 on a
+/// settings card (measured), which white at 0x66 gives here; the light value is Fluent's, not measured.
+fn check_box_text_disabled(p: &Palette) -> Rgba8 {
+    match p.kind {
+        ThemeKind::Dark => Rgba8::argb(0x66FFFFFF),
+        ThemeKind::Light => Rgba8::argb(0x5C000000),
+    }
+}
+
 pub fn check_box(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -20,8 +30,16 @@ pub fn check_box(
 ) -> gpui::Stateful<gpui::Div> {
     let hover = hsla(p.control_background_hover);
     let mut boxed = div().size(px(20.0)).flex_none().rounded(px(4.0)).border_1().flex().items_center().justify_center();
-    boxed = if checked {
+    boxed = if checked && enabled {
         boxed.bg(accent_gradient(p)).border_color(hsla(p.accent_border)).child(icon(sharex_icons::app::CHECK, 14.0, p.accent_foreground))
+    } else if checked {
+        // `^:disabled /template/ Border#NormalRectangle`: the disabled background, with the check still shown in
+        // Fluent's `TextOnAccentFillColorDisabled` (ShareX's style leaves the glyph alone).
+        let glyph = match p.kind {
+            ThemeKind::Dark => Rgba8::argb(0x87FFFFFF),
+            ThemeKind::Light => Rgba8::argb(0xFFFFFFFF),
+        };
+        boxed.bg(hsla(p.control_background_disabled)).border_color(hsla(p.border)).child(icon(sharex_icons::app::CHECK, 14.0, glyph))
     } else {
         boxed.bg(hsla(if enabled { p.control_background } else { p.control_background_disabled })).border_color(hsla(p.border))
     };
@@ -36,7 +54,7 @@ pub fn check_box(
         .gap(px(8.0))
         // `CheckBox` asks for SemiBold, which the reference draws with Inter Regular's widths (`fonts::INTER`).
         .font_weight(FontWeight::NORMAL)
-        .text_color(hsla(if enabled { p.text } else { p.text_secondary }))
+        .text_color(hsla(if enabled { p.text } else { check_box_text_disabled(p) }))
         .child(boxed.when(!checked && enabled, |b| b.group_hover("check", move |s| s.bg(hover))))
         .child(label.into())
         .when(enabled, |d| d.cursor_pointer().on_click(move |_, w, cx| on_toggle(!checked, w, cx)))
