@@ -31,7 +31,12 @@ pub fn try_run(args: &[String]) -> Option<i32> {
         return None;
     }
 
-    let paths = AppPaths::detect(args);
+    // No window here, so the startup errors the app shows in message boxes go to stderr.
+    let startup = AppPaths::detect_startup(args);
+    for error in &startup.errors {
+        eprintln!("{}: {}", error.caption(), error.message());
+    }
+    let paths = startup.paths;
     let backup = paths.backup_folder();
     let app_config: ApplicationConfig = settings::load(&paths.application_config_file(), Some(&backup));
     let custom_dir = app_config.custom_uploaders_config_path.as_deref().unwrap_or("");
