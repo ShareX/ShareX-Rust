@@ -11,7 +11,7 @@ use gpui::{
     ParentElement, Pixels, Point, Render, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
     WindowOptions,
 };
-use sharex_ui::flyout::{dismiss_layer, FlyoutMenu};
+use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
 use std::time::Duration;
 
 struct TrayMenuWindow {
@@ -68,7 +68,8 @@ pub fn close(cx: &mut App) {
     });
 }
 
-fn is_open(cx: &mut App) -> bool {
+/// Whether the tray menu or a context menu from [`show_context_menu`] is open.
+pub(crate) fn is_open(cx: &mut App) -> bool {
     cx.default_global::<TrayMenuGlobal>().open
 }
 
@@ -125,32 +126,82 @@ pub fn show(physical: (i32, i32), cx: &mut App) {
         close(cx);
         return;
     }
-    // Desktop pixels to the logical coordinates of the monitor under the pointer.
+    let menu = cx.new(|_| FlyoutMenu::new("tray-menu", crate::menus::tray_menu, |_, cx| close(cx)));
+    if let Some(place) = place_at(physical) {
+        open_menu(place, menu, cx);
+    }
+}
+
+/// Opens a `ContextMenu` style menu in the same popup window, for windows too small to hold their own context menu
+/// (the Actions toolbar), at a desktop pixel position, or where the monitors cannot be read (Wayland without
+/// XWayland) at `fallback`: a GPUI display's bounds and the position in them. It closes like the tray menu.
+pub fn show_context_menu(
+    physical: Option<(i32, i32)>,
+    fallback: Option<(Bounds<Pixels>, Point<Pixels>)>,
+    source: impl Fn(&App) -> Vec<FlyoutEntry> + 'static,
+    cx: &mut App,
+) {
+    let place = physical.and_then(place_at).or_else(|| fallback.map(|(bounds, local)| (bounds, local, None)));
+    let menu = cx.new(|_| FlyoutMenu::context("context-menu", source, |_, cx| close(cx)));
+    if let Some(place) = place {
+        open_menu(place, menu, cx);
+    }
+}
+
+/// Where the menu window goes: its logical bounds, the menu position in them, and the monitor in desktop pixels.
+type MenuPlace = (Bounds<Pixels>, Point<Pixels>, Option<crate::sys::DesktopRect>);
+
+/// The menu window over the monitor under a desktop pixel position: its logical bounds, the position in them, and
+/// the monitor in desktop pixels.
+fn place_at(physical: (i32, i32)) -> Option<MenuPlace> {
     let monitors = sharex_capture::monitors().unwrap_or_default();
-    let Some(monitor) = monitors.iter().find(|m| m.bounds.contains(physical.0, physical.1)).or(monitors.first()) else { return };
+    let monitor = monitors.iter().find(|m| m.bounds.contains(physical.0, physical.1)).or(monitors.first())?;
     let (lx, ly, lw, lh) = monitor.logical;
     let physical_rect = (monitor.bounds.x, monitor.bounds.y, monitor.bounds.width as i32, monitor.bounds.height as i32);
     let scale = monitor.scale_factor.max(0.1);
     let local = point(px((physical.0 - monitor.bounds.x) as f32 / scale), px((physical.1 - monitor.bounds.y) as f32 / scale));
-    let bounds = Bounds::new(point(px(lx), px(ly)), size(px(lw), px(lh)));
+    Some((Bounds::new(point(px(lx), px(ly)), size(px(lw), px(lh))), local, Some(physical_rect)))
+}
+
+fn open_menu((bounds, local, physical_rect): MenuPlace, menu: Entity<FlyoutMenu>, cx: &mut App) {
     let existing = cx.default_global::<TrayMenuGlobal>().window;
     let Some(handle) = existing.or_else(|| create_window(bounds, cx)) else { return };
-    let menu = cx.new(|_| FlyoutMenu::new("tray-menu", crate::menus::tray_menu, |_, cx| close(cx)));
     let shown = handle.update(cx, |view, window, cx| {
         view.menu = Some(menu);
         view.position = local;
         cx.notify();
-        // Over the monitor under the pointer, in front, with the keyboard focus for Escape.
-        crate::platform::show_popup(window, physical_rect);
+        // Over the monitor under the pointer, in front, with the keyboard focus for Escape; without desktop pixels,
+        // where it is. On Windows that happens after this event (below).
+        let native = crate::platform::native_handle(window);
+        if native == 0 {
+            match physical_rect {
+                Some(rect) => crate::platform::show_popup(window, rect),
+                None => {
+                    crate::platform::set_window_visible(window, true);
+                    window.activate_window();
+                }
+            }
+        }
         let focus = view.focus.clone();
         window.focus(&focus, cx);
+        native
     });
-    if shown.is_err() {
+    let Ok(native) = shown else {
         // The window is gone (closed by the system); make a new one next time.
         cx.default_global::<TrayMenuGlobal>().window = None;
         return;
-    }
+    };
     cx.default_global::<TrayMenuGlobal>().open = true;
+    if native != 0 {
+        // Moving the window onto another monitor waits until this event is done (`sys::show_popup_at`), and is
+        // skipped when the menu was closed meanwhile.
+        cx.spawn(async move |cx| {
+            if cx.update(is_open) {
+                crate::sys::show_popup_at(native, physical_rect, true);
+            }
+        })
+        .detach();
+    }
     watch_outside_clicks(bounds, cx);
 }
 

@@ -204,7 +204,7 @@ fn is_activation_key(e: &KeyDownEvent) -> bool {
 /// The adorner on a focused element's own style: the element's square corners (the adorner has no corner radius
 /// and is opaque over the control's corners), its border in the primary brush, and two inset rings inside it.
 /// Nothing changes size, so the layout stays put.
-fn adorner(s: gpui::StyleRefinement, primary: Rgba8, secondary: Rgba8) -> gpui::StyleRefinement {
+pub(crate) fn adorner(s: gpui::StyleRefinement, primary: Rgba8, secondary: Rgba8) -> gpui::StyleRefinement {
     let ring = |color: Rgba8, width: f32| BoxShadow { color: hsla(color), offset: gpui::point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(width), inset: true };
     s.rounded(px(0.0)).border_color(hsla(primary)).shadow(vec![ring(secondary, 3.0), ring(primary, 2.0)])
 }

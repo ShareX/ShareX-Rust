@@ -237,7 +237,7 @@ pub(super) fn uniform_size(image_w: u32, image_h: u32, width: f32, height: f32) 
 }
 
 /// An RGBA image as a GPUI image (GPUI takes BGRA).
-fn to_render_image(mut rgba: image::RgbaImage) -> Arc<RenderImage> {
+pub(super) fn to_render_image(mut rgba: image::RgbaImage) -> Arc<RenderImage> {
     for px in rgba.pixels_mut() {
         px.0.swap(0, 2);
     }
@@ -312,7 +312,7 @@ struct Hover {
 }
 
 /// Whether the file is in a format that can be animated, by extension (`AnimatedImagePreview.CanBeAnimated`).
-fn can_be_animated(path: &Path) -> bool {
+pub(super) fn can_be_animated(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif") || e.eq_ignore_ascii_case("webp"))
 }
 
@@ -353,7 +353,7 @@ fn frame_duration(frame: &image::Frame) -> u32 {
 /// Decodes the frames of an animated image one at a time, scaled to fit `max_size`, and sends each with how long it
 /// shows, looping, until the receiver is dropped. The channel queues one frame and a blocked send holds the next, so
 /// this decodes at most two frames ahead, and a send that finds the channel closed ends it as soon as the hover does. A file with a single frame sends nothing (`AnimatedImagePreview.PlayAsync`).
-fn play_animation(path: PathBuf, max_size: u32, tx: async_channel::Sender<(Arc<RenderImage>, u32)>) {
+pub(super) fn play_animation(path: PathBuf, max_size: u32, tx: async_channel::Sender<(Arc<RenderImage>, u32)>) {
     let send = |image: image::RgbaImage, ms: u32| {
         let (w, h) = preview_size(image.width(), image.height(), max_size, max_size);
         let image = if (w, h) == image.dimensions() { image } else { image::imageops::resize(&image, w, h, image::imageops::FilterType::Triangle) };
@@ -547,7 +547,7 @@ impl MainWindow {
         let (tw, _) = thumbnail_size(config.thumbnail_size);
         let scale = window.scale_factor();
         // Until the view has been measured, the window less the navigation panel's minimum width.
-        let width = self.thumbnails.width.unwrap_or_else(|| f32::from(window.viewport_size().width) - super::NAV_MIN_WIDTH - 3.0);
+        let width = self.thumbnails.width.unwrap_or_else(|| f32::from(window.viewport_size().width) - sharex_ui::Theme::get(cx).density.nav_min_width - 3.0);
         self.thumbnails.columns = columns(width - 2.0 * LIST_MARGIN, tw, scale);
         let count = AppState::get(cx).tasks.len();
         let rows = count.div_ceil(self.thumbnails.columns);
@@ -556,7 +556,8 @@ impl MainWindow {
             .track_scroll(&self.thumbnails.scroll)
             .p(px(LIST_MARGIN))
             .size_full();
-        div()
+        // `ThumbnailList`: the cards are announced as the items of a list.
+        sharex_ui::a11y::list(div().id("thumbnail-list"))
             .size_full()
             .relative()
             .child(list)
@@ -742,8 +743,8 @@ impl MainWindow {
         let focus_border = hsla(focus_brushes(&p).0);
         let hover_border = if keyboard_focused { focus_border } else { hsla(p.accent_border) };
         let task_for_click = task.clone();
-        div()
-            .id(("task", id as usize))
+        // `TaskTile`: a list item named after its file, focused when the arrow keys move to it (`FocusTaskItem`).
+        sharex_ui::a11y::list_item(div().id(("task", id as usize)), title_text.clone(), keyboard_focused, Self::focus_task_listener(id, cx))
             .relative()
             .m(px(CARD_MARGIN))
             .p(px(CARD_PADDING))
@@ -761,10 +762,11 @@ impl MainWindow {
             .child(preview)
             .when(show_title && title_location == ThumbnailTitleLocation::Bottom, |d| d.child(title_row("title-bottom")))
             .when(keyboard_focused, |d| d.child(focus_adorner(&p)))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.press_task(id, &e.modifiers, window, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.press_task(id, &e.modifiers, e.position, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.right_press_task(id, window, cx)))
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                let suppressed = this.selection.suppress_click;
+                // A press that became a drag runs no click action (`wasDragging`).
+                let suppressed = this.selection.suppress_click || this.selection.file_drag.passed();
                 let after_suppressed = std::mem::replace(&mut this.selection.last_click_suppressed, suppressed);
                 if suppressed {
                     return;
