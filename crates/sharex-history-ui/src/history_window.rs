@@ -133,6 +133,8 @@ pub struct HistoryView {
     pub(crate) stale_images: Vec<Arc<RenderImage>>,
     pub(crate) scale_factor: f32,
     drag: Option<Drag>,
+    /// A press on a row or card that may become a drag of the selected files out of the window (HI-04).
+    pub(crate) file_drag: sharex_ui::file_drag::Gesture,
     filter_task: Option<Task<()>>,
     suppress_filter: bool,
     title: String,
@@ -362,6 +364,7 @@ impl HistoryView {
             stale_images: Vec::new(),
             scale_factor: 1.0,
             drag: None,
+            file_drag: Default::default(),
             filter_task: None,
             suppress_filter: false,
             title: String::new(),
@@ -487,6 +490,17 @@ impl HistoryView {
     /// The selected items in list order.
     pub(crate) fn selected_items(&self) -> Vec<&HistoryItem> {
         self.filtered.iter().map(|&i| &self.items[i]).filter(|i| self.selection.contains(&i.id)).collect()
+    }
+
+    /// The selected files that a drag out of the window carries (`OnHistoryPointerMoved`).
+    pub(crate) fn draggable_files(&self) -> Vec<PathBuf> {
+        sharex_ui::file_drag::draggable_files(self.selected_items().iter().map(|i| i.file_path.as_str()), std::path::Path::is_file)
+    }
+
+    /// A [`sharex_ui::file_drag::native_source`] for a row or card: the selected files when the drag leaves.
+    pub(crate) fn native_drag_source<E: StatefulInteractiveElement>(element: E, cx: &mut Context<Self>) -> E {
+        let view = cx.entity().downgrade();
+        sharex_ui::file_drag::native_source(element, move |_, cx| view.upgrade().map(|v| v.read(cx).draggable_files()).unwrap_or_default())
     }
 
     /// The item the actions for a single item use: the focused row when it is selected, otherwise the first
@@ -967,7 +981,10 @@ impl HistoryView {
         }
     }
 
-    fn on_mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_drag.moved(e.position, e.pressed_button == Some(MouseButton::Left), sharex_ui::file_drag::HISTORY_THRESHOLD) {
+            sharex_ui::file_drag::start(window, cx, self.draggable_files());
+        }
         let Some(drag) = &self.drag else { return };
         if e.pressed_button != Some(MouseButton::Left) {
             self.end_drag(cx);
@@ -1238,8 +1255,7 @@ impl HistoryView {
                     });
                 }
                 Some(
-                    div()
-                        .id(("history-row", row))
+                    Self::native_drag_source(div().id(("history-row", row)), cx)
                         .h(px(ROW_HEIGHT))
                         .px(px(10.0))
                         .when(selected, |d| d.bg(accent_gradient(&p)))
@@ -1255,6 +1271,7 @@ impl HistoryView {
                                 } else {
                                     this.select_row(row, e.modifiers, cx);
                                 }
+                                this.file_drag.press(e.position);
                             }),
                         )
                         .on_mouse_down(
@@ -1622,7 +1639,13 @@ impl Render for HistoryView {
             .key_context("HistoryWindow")
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_drag(cx)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.file_drag.cancel();
+                    this.end_drag(cx);
+                }),
+            )
             .size_full()
             .relative()
             .font_family(theme.font_family)

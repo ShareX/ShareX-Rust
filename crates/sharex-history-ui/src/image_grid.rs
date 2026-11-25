@@ -313,8 +313,7 @@ impl HistoryView {
                 };
                 let hover_bg = hsla(p.control_background_hover);
                 let accent_border = hsla(p.accent_border);
-                let card = div()
-                    .id(("card", index))
+                let card = Self::native_drag_source(div().id(("card", index)), cx)
                     .m(px(4.0))
                     .p(px(4.0))
                     .rounded(px(6.0))
@@ -338,10 +337,12 @@ impl HistoryView {
                                 g.suppress_open = e.modifiers.control || e.modifiers.shift || e.modifiers.platform;
                             }
                             this.select_card(index, e.modifiers, cx);
+                            this.file_drag.press(e.position);
                         }),
                     )
                     .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
-                        let suppress = this.grid.as_ref().is_some_and(|g| g.suppress_open);
+                        // A press that became a drag is not a click (`wasDragging`).
+                        let suppress = this.grid.as_ref().is_some_and(|g| g.suppress_open) || this.file_drag.passed();
                         if !suppress && e.click_count() == 1 {
                             this.open_selected_item(window, cx);
                         }
