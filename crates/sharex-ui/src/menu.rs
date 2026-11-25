@@ -87,14 +87,14 @@ impl RenderOnce for Menu {
         let theme = Theme::get(cx);
         let p = theme.palette.clone();
         // Flyout menus (`MenuFlyoutPresenter`): radius 8, padding 0,2 (`FlyoutBorderThemePadding`, which the Menus
-        // spacing does not move), items with 6,2 margins and separators 6,4. Their submenus (`MenuItem`'s popup) are
-        // padded with `MenuFlyoutPresenterThemePadding` (6,2) instead, so their items and separators have no side
-        // margins. Context menus (`ContextMenu`): radius 6, padding `ShareX.Density.Menu.Padding` (6,2), items and
+        // spacing does not move), items with 6,2 margins (`MenuFlyoutPresenter MenuItem`) and separators 6,4. Their
+        // submenus (`MenuItem`'s popup) are padded with `MenuFlyoutPresenterThemePadding` (6,2) instead; their items
+        // are still the flyout's logical descendants, so they keep the 6,2 margins. Context menus (`ContextMenu`): radius 6, padding `ShareX.Density.Menu.Padding` (6,2), items and
         // separators without margins. The two density paddings follow the Menus spacing slider.
         let d = theme.density.clone();
         let (radius, padding, item_mx, item_my, sep_mx, sep_my) = match self.style {
             MenuStyle::Flyout if self.depth == 0 => (8.0, sharex_theme::Thickness::hv(0.0, 2.0), 6.0, 2.0, 6.0, 4.0),
-            MenuStyle::Flyout => (8.0, d.menu_flyout_padding, 0.0, 2.0, 0.0, 4.0),
+            MenuStyle::Flyout => (8.0, d.menu_flyout_padding, 6.0, 2.0, 6.0, 4.0),
             MenuStyle::Context => (6.0, d.menu_padding, 0.0, 0.0, 0.0, 0.0),
         };
         // Where a submenu starts, from its row's right edge: 4px back over a context menu's row; a flyout's
