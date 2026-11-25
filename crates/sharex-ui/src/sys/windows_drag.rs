@@ -1,21 +1,26 @@
-//! Dragging files out of a window on Windows: the system's drag loop with the files, copy only, as Avalonia's
-//! `DoDragDrop` runs it for `DataTransferItem.CreateFile`.
-//!
-//! The data object is the shell's for the files (`SHCreateDataObject`), as Explorer offers when files are dragged
-//! from it: `CF_HDROP` and the shell's item list, so every app that takes dropped files gets them. `SHDoDragDrop`
-//! supplies the drop source, the default cursors and the drag image the drop target asks for.
+//! Dragging files out of a window on Windows, as Avalonia's `DoDragDrop` does it for `DataTransferItem.CreateFile`:
+//! OLE's drag loop with a drop source that allows the copy effect only, and a data object with the files as
+//! `CF_HDROP` and nothing else. There is no drag image: the C# app sets none, so only the cursor shows the drag.
 
 use gpui::{App, Window, WindowId};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::Cell;
+use std::mem::ManuallyDrop;
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::IDataObject;
-use windows::Win32::System::Ole::{IDropSource, DROPEFFECT_COPY};
-use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHCreateDataObject, SHDoDragDrop};
+use windows::core::{implement, Ref, BOOL, HRESULT};
+use windows::Win32::Foundation::{
+    GlobalFree, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC, E_NOTIMPL, HGLOBAL,
+    OLE_E_ADVISENOTSUPPORTED, S_OK,
+};
+use windows::Win32::System::Com::{
+    IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, DATADIR_GET, DVASPECT_CONTENT, FORMATETC,
+    STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
+};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Ole::{DoDragDrop, IDropSource, IDropSource_Impl, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY};
+use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
+use windows::Win32::UI::Shell::SHCreateStdEnumFmtEtc;
 
 thread_local! {
     /// The window a drag is coming from, until its drag loop returns.
@@ -38,14 +43,12 @@ pub fn file_drag_source() -> Option<WindowId> {
 /// windows. One drag runs at a time.
 pub fn start_file_drag(window: &Window, cx: &mut App, files: Vec<PathBuf>) {
     let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
-    let RawWindowHandle::Win32(handle) = handle.as_raw() else { return };
-    let hwnd = HWND(handle.hwnd.get() as *mut core::ffi::c_void);
-    if SOURCE.get().is_some() {
+    if !matches!(handle.as_raw(), RawWindowHandle::Win32(_)) || SOURCE.get().is_some() {
         return;
     }
     SOURCE.set(Some(window.window_handle().window_id()));
     cx.spawn(async move |_| {
-        if let Err(e) = drag_files(hwnd, &files) {
+        if let Err(e) = drag_files(&files) {
             log::warn!("cannot drag {} file(s) out: {e}", files.len());
         }
         SOURCE.set(None);
@@ -53,34 +56,146 @@ pub fn start_file_drag(window: &Window, cx: &mut App, files: Vec<PathBuf>) {
     .detach();
 }
 
-/// Item ID lists that are freed when dropped.
-struct ItemIdLists(Vec<*mut ITEMIDLIST>);
+/// Avalonia's `OleDragSource`: the drag goes on while the left button is down, drops when it comes up, and Esc
+/// cancels it. Windows shows its own cursors.
+#[implement(IDropSource)]
+struct DropSource;
 
-impl Drop for ItemIdLists {
-    fn drop(&mut self) {
-        for &pidl in &self.0 {
-            unsafe { ILFree(Some(pidl)) };
+impl IDropSource_Impl for DropSource_Impl {
+    fn QueryContinueDrag(&self, escape_pressed: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
+        if escape_pressed.as_bool() {
+            DRAGDROP_S_CANCEL
+        } else if (keys & MK_LBUTTON).0 == 0 {
+            DRAGDROP_S_DROP
+        } else {
+            S_OK
         }
+    }
+
+    fn GiveFeedback(&self, _effect: DROPEFFECT) -> HRESULT {
+        DRAGDROP_S_USEDEFAULTCURSORS
     }
 }
 
-fn drag_files(hwnd: HWND, files: &[PathBuf]) -> windows::core::Result<()> {
-    let pidls = ItemIdLists(
-        files
-            .iter()
-            .map(|file| {
-                let wide: Vec<u16> = file.as_os_str().encode_wide().chain(Some(0)).collect();
-                unsafe { ILCreateFromPathW(PCWSTR(wide.as_ptr())) }
-            })
-            .filter(|pidl| !pidl.is_null())
-            .collect(),
-    );
-    if pidls.0.is_empty() {
-        return Ok(());
+/// The `CF_HDROP` block for `files`: a `DROPFILES` header (20 bytes: the offset of the list, a point and two flags,
+/// the last one saying the names are UTF-16), then each path ending in a nul, then one more nul.
+fn hdrop_bytes(files: &[PathBuf]) -> Vec<u8> {
+    const HEADER: u32 = 20;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&HEADER.to_le_bytes()); // pFiles
+    bytes.extend_from_slice(&[0; 8]); // pt
+    bytes.extend_from_slice(&0u32.to_le_bytes()); // fNC
+    bytes.extend_from_slice(&1u32.to_le_bytes()); // fWide
+    for file in files {
+        for unit in file.as_os_str().encode_wide().chain(Some(0)) {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
     }
-    // Absolute item ID lists, so relative to the desktop: the files may be in different folders.
-    let items: Vec<*const ITEMIDLIST> = pidls.0.iter().map(|&pidl| pidl as *const _).collect();
-    let data: IDataObject = unsafe { SHCreateDataObject(None, Some(&items), None::<&IDataObject>)? };
-    unsafe { SHDoDragDrop(Some(hwnd), &data, None::<&IDropSource>, DROPEFFECT_COPY)? };
-    Ok(())
+    bytes.extend_from_slice(&[0, 0]);
+    bytes
+}
+
+fn global(bytes: &[u8]) -> windows::core::Result<HGLOBAL> {
+    unsafe {
+        let handle = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
+        let target = GlobalLock(handle) as *mut u8;
+        if target.is_null() {
+            let _ = GlobalFree(Some(handle));
+            return Err(windows::core::Error::from_thread());
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), target, bytes.len());
+        let _ = GlobalUnlock(handle);
+        Ok(handle)
+    }
+}
+
+/// The one format the data object offers.
+fn hdrop_format() -> FORMATETC {
+    FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 }
+}
+
+/// Avalonia's `DataObject` with one file item: it gives the files as `CF_HDROP` and keeps nothing a drop target
+/// tries to set on it.
+#[implement(IDataObject)]
+struct FileData {
+    hdrop: Vec<u8>,
+}
+
+impl FileData {
+    fn offers(format: *const FORMATETC) -> bool {
+        let Some(f) = (unsafe { format.as_ref() }) else { return false };
+        f.cfFormat == CF_HDROP.0 && f.dwAspect == DVASPECT_CONTENT.0 && f.tymed & TYMED_HGLOBAL.0 as u32 != 0
+    }
+}
+
+impl IDataObject_Impl for FileData_Impl {
+    fn GetData(&self, format: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
+        if !FileData::offers(format) {
+            return Err(DV_E_FORMATETC.into());
+        }
+        // A new copy each time: the receiver frees it (`ReleaseStgMedium`).
+        let handle = global(&self.hdrop)?;
+        Ok(STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: handle }, pUnkForRelease: ManuallyDrop::new(None) })
+    }
+
+    fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn QueryGetData(&self, format: *const FORMATETC) -> HRESULT {
+        if FileData::offers(format) { S_OK } else { DV_E_FORMATETC }
+    }
+
+    fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, out: *mut FORMATETC) -> HRESULT {
+        if let Some(out) = unsafe { out.as_mut() } {
+            out.ptd = std::ptr::null_mut();
+        }
+        E_NOTIMPL
+    }
+
+    fn SetData(&self, _: *const FORMATETC, _: *const STGMEDIUM, _: BOOL) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn EnumFormatEtc(&self, direction: u32) -> windows::core::Result<IEnumFORMATETC> {
+        if direction != DATADIR_GET.0 as u32 {
+            return Err(E_NOTIMPL.into());
+        }
+        unsafe { SHCreateStdEnumFmtEtc(&[hdrop_format()]) }
+    }
+
+    fn DAdvise(&self, _: *const FORMATETC, _: u32, _: Ref<IAdviseSink>) -> windows::core::Result<u32> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+
+    fn DUnadvise(&self, _: u32) -> windows::core::Result<()> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+
+    fn EnumDAdvise(&self) -> windows::core::Result<IEnumSTATDATA> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+}
+
+fn drag_files(files: &[PathBuf]) -> windows::core::Result<()> {
+    let data: IDataObject = FileData { hdrop: hdrop_bytes(files) }.into();
+    let source: IDropSource = DropSource.into();
+    let mut effect = DROPEFFECT::default();
+    unsafe { DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect) }.ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hdrop_lists_wide_paths_after_the_header() {
+        let bytes = hdrop_bytes(&[PathBuf::from(r"C:\a\one.png"), PathBuf::from(r"D:\b\two.txt")]);
+        assert_eq!(&bytes[0..4], &20u32.to_le_bytes(), "the list starts after the 20-byte header");
+        assert_eq!(&bytes[16..20], &1u32.to_le_bytes(), "the names are UTF-16");
+        let units: Vec<u16> = bytes[20..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let text = String::from_utf16(&units).unwrap();
+        assert_eq!(text, "C:\\a\\one.png\0D:\\b\\two.txt\0\0");
+        assert_eq!(std::mem::size_of::<windows::Win32::UI::Shell::DROPFILES>(), 20);
+    }
 }
