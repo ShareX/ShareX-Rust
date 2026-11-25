@@ -1,11 +1,12 @@
 //! Settings windows (`ApplicationSettingsWindow`, `TaskSettingsWindow`, ...): a 220px sidebar with a search box
 //! and the pages (`SettingsNavigation`), and the selected page: an accent title and cards (`Border.section-card`)
 //! of rows. Pages are described as data and rebuilt on every render from the live settings, like ShareX's
-//! `TaskSettingsPageBuilder`.
+//! `TaskSettingsPageBuilder`. Margins, paddings, control heights and title sizes are the
+//! `ShareX.Density.Settings.*` values of `Theme::density`, so they follow the Settings windows spacing slider.
 
 use crate::color_picker::{ColorPicker, ColorPickerEvent};
 use crate::combo::{self, ComboKeys};
-use crate::form::{check_box, combo_box, combo_list, compact_button, hint, section_title, text_box_frame};
+use crate::form::{check_box, combo_box, combo_list, compact_button, frame_input, hint, section_title, settings_text_box, text_box_frame};
 use crate::{hsla, icon, Theme};
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -134,15 +135,17 @@ pub struct Card {
     pub label_width: f32,
     /// Rows straight on the page, without the card's frame (a page's `TextBlock.hint` above its cards).
     pub bare: bool,
+    /// Space between the rows (the card's `StackPanel Spacing`, 4 unless the card sets its own).
+    pub spacing: f32,
 }
 
 impl Card {
     pub fn new(title: impl Into<SharedString>, rows: Vec<Row>) -> Self {
-        Self { title: Some(title.into()), rows, label_width: 190.0, bare: false }
+        Self { title: Some(title.into()), rows, label_width: 190.0, bare: false, spacing: 4.0 }
     }
 
     pub fn untitled(rows: Vec<Row>) -> Self {
-        Self { title: None, rows, label_width: 190.0, bare: false }
+        Self { title: None, rows, label_width: 190.0, bare: false, spacing: 4.0 }
     }
 
     /// Rows laid out on the page itself, 8px above the next card, with no card around them.
@@ -152,6 +155,12 @@ impl Card {
 
     pub fn label_width(mut self, width: f32) -> Self {
         self.label_width = width;
+        self
+    }
+
+    /// The space between the rows (`StackPanel Spacing`).
+    pub fn spacing(mut self, spacing: f32) -> Self {
+        self.spacing = spacing;
         self
     }
 }
@@ -297,6 +306,8 @@ impl SettingsView {
 
     fn row(&mut self, key: String, row: &Row, label_width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Theme::get(cx).palette.clone();
+        let d = Theme::get(cx).density.clone();
+        let control_h = d.settings_control_min_height;
         let on_change = self.on_change.clone();
         let labeled = |label: &Option<SharedString>, control: AnyElement| -> AnyElement {
             match label {
@@ -320,6 +331,7 @@ impl SettingsView {
                     set(v, cx);
                     on_change(cx);
                 })
+                .min_h(px(d.settings_check_box_min_height))
                 .into_any_element()
             }
             Row::Combo { label, options, get, set, enabled } => {
@@ -353,7 +365,11 @@ impl SettingsView {
                     move |i, w, cx| select(i, w, cx)
                 })
                 .enabled(enabled);
-                let trigger = combo_box(SharedString::from(format!("{key}-box")), text, 250.0, enabled, open, &p).when(enabled, |d| {
+                let trigger = combo_box(SharedString::from(format!("{key}-box")), text, 250.0, enabled, open, &p)
+                    .h(px(control_h))
+                    .pl(px(d.settings_control_padding.left))
+                    .pr(px(d.settings_control_padding.right))
+                    .when(enabled, |d| {
                     d.on_click(cx.listener(move |v, _, _, cx| {
                         v.open_combo = if v.open_combo.as_deref() == Some(k.as_str()) { None } else { Some(k.clone()) };
                         cx.notify();
@@ -364,14 +380,14 @@ impl SettingsView {
                     let list = combo_list(SharedString::from(format!("{key}-list")), options.clone(), selected, 250.0, nav.read(cx).list(), &p, move |i, w, cx| {
                         select(i, w, cx)
                     });
-                    wrapper = wrapper.child(div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(2)));
+                    wrapper = wrapper.child(div().absolute().top(px(control_h + 2.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(2)));
                 }
                 labeled(label, wrapper.into_any_element())
             }
             Row::Text { label, get, set, password } => {
                 let value = get(cx);
                 let state = self.input(&key, value, set.clone(), *password, window, cx);
-                let control = text_box_frame(true, &p).min_w(px(300.0)).flex_1().child(Input::new(&state).appearance(false)).into_any_element();
+                let control = settings_text_box(true, &p, &d).min_w(px(300.0)).flex_1().child(frame_input(&state)).into_any_element();
                 labeled(label, div().flex_1().flex().child(control).into_any_element())
             }
             Row::Number { label, min, max, get, set, suffix } => {
@@ -398,17 +414,17 @@ impl SettingsView {
                         state.update(cx, |s, cx| s.set_value(format_number(v), window, cx));
                     }
                 };
-                // `NumericUpDown.form-control`: width 130, height 40, centered text and a spinner on the right.
+                // `NumericUpDown.form-control`: width 130, height `NumberBoxHeight` (40), a spinner on the right.
                 let control = div()
                     .flex()
                     .items_center()
                     .gap(px(8.0))
                     .child(
-                        text_box_frame(true, &p)
+                        settings_text_box(true, &p, &d)
                             .w(px(130.0))
-                            .h(px(40.0))
+                            .h(px(d.settings_number_box_height))
                             .pr(px(0.0))
-                            .child(div().flex_1().child(Input::new(&state).appearance(false)))
+                            .child(div().flex_1().child(frame_input(&state)))
                             // `ButtonSpinner` on the right: two 34px buttons side by side, separated by the border color.
                             .child(
                                 div()
@@ -426,7 +442,7 @@ impl SettingsView {
                 let mut row = div().flex().gap(px(8.0));
                 for (i, (label, action)) in buttons.iter().enumerate() {
                     let action = action.clone();
-                    row = row.child(compact_button(SharedString::from(format!("{key}-{i}")), label.clone(), true, &p, move |w, cx| action(w, cx)));
+                    row = row.child(settings_button(SharedString::from(format!("{key}-{i}")), label.clone(), &p, &d, move |w, cx| action(w, cx)));
                 }
                 row.into_any_element()
             }
@@ -443,10 +459,10 @@ impl SettingsView {
                         state.update(cx, |s, cx| s.set_value(value, window, cx));
                     }
                 }
-                let mut row = div().flex().items_center().gap(px(8.0)).child(text_box_frame(true, &p).min_w(px(300.0)).flex_1().child(Input::new(&state).appearance(false)));
+                let mut row = div().flex().items_center().gap(px(8.0)).child(settings_text_box(true, &p, &d).min_w(px(300.0)).flex_1().child(frame_input(&state)));
                 for (i, (label, action)) in buttons.iter().enumerate() {
                     let action = action.clone();
-                    row = row.child(compact_button(SharedString::from(format!("{key}-{i}")), label.clone(), true, &p, move |w, cx| action(w, cx)));
+                    row = row.child(settings_button(SharedString::from(format!("{key}-{i}")), label.clone(), &p, &d, move |w, cx| action(w, cx)));
                 }
                 row.into_any_element()
             }
@@ -578,6 +594,17 @@ impl SettingsView {
     }
 }
 
+/// A `Button.compact` in a settings window: height `ControlMinHeight` (32), padding `ButtonPadding` (10,4).
+pub fn settings_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    p: &sharex_theme::Palette,
+    d: &sharex_theme::Density,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    crate::flyout::thickness_padding(compact_button(id, label, true, p, on_click).h(px(d.settings_control_min_height)), d.settings_button_padding)
+}
+
 fn format_number(v: f64) -> String {
     if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") }
 }
@@ -592,6 +619,7 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
+        let d = theme.density.clone();
         let search = self.search.read(cx).value().to_string();
         let pages = (self.pages)(cx);
         let visible: Vec<&Page> = pages.iter().filter(|pg| search.trim().is_empty() || pg.matches(search.trim())).collect();
@@ -601,7 +629,9 @@ impl Render for SettingsView {
             }
         }
 
-        // Sidebar: `Border` padding 8 on `Background.Toolbar`; the search box, 10px, then the pages.
+        // Sidebar: `Border` padding 8 on `Background.Toolbar`; the search box, `NavSpacing` (10px), then the pages.
+        // Items are `NavItemMinHeight` (32) tall with `NavItemMargin` (2,3) around their contents.
+        let item = d.settings_nav_item_margin;
         let mut nav = div().flex().flex_col();
         let hover = hsla(p.control_background_hover);
         for (n, page) in visible.iter().enumerate() {
@@ -614,7 +644,7 @@ impl Render for SettingsView {
             nav = nav.child(
                 div()
                     .id(SharedString::from(format!("nav-{id}")))
-                    .min_h(px(32.0))
+                    .min_h(px(d.settings_nav_item_min_height))
                     .my(px(1.0))
                     .rounded(px(4.0))
                     .flex()
@@ -623,7 +653,14 @@ impl Render for SettingsView {
                     // `TreeViewItemBackgroundSelected`: the solid accent fill, not the gradient, outlined inside in
                     // `Accent.Border` (`ShareX.BoxShadow.Accent.Outline`, which shows when the fill is close to the
                     // background). The 1px border replaces 1px of padding, so nothing moves.
-                    .map(|d| if selected { d.px(px(1.0)).py(px(2.0)).border_1().border_color(hsla(p.accent_border)).bg(hsla(p.accent_start)) } else { d.px(px(2.0)).py(px(3.0)).hover(move |s| s.bg(hover)) })
+                    .map(|d| {
+                        if selected {
+                            let inner = sharex_theme::Thickness::ltrb(item.left - 1.0, item.top - 1.0, item.right - 1.0, item.bottom - 1.0);
+                            crate::flyout::thickness_padding(d, inner).border_1().border_color(hsla(p.accent_border)).bg(hsla(p.accent_start))
+                        } else {
+                            crate::flyout::thickness_padding(d, item).hover(move |s| s.bg(hover))
+                        }
+                    })
                     .when(is_parent, |d| d.child(div().absolute().left(px(if selected { 9.0 } else { 10.0 })).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::CHEVRON_DOWN, 16.0, fg))))
                     .child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
@@ -640,12 +677,13 @@ impl Render for SettingsView {
             .border_color(hsla(p.border))
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            // The search icon sits 8px in, over the text box whose text starts 30px in (`SearchPadding` 30,8,8,8).
+            .gap(px(d.settings_nav_spacing))
+            // The search icon sits 8px in, over the text box whose text starts 30px in (`SearchPadding` 30,8,8,8). Its
+            // height follows the padding's top and bottom: 40 at the default spacing.
             .child(
                 text_box_frame(true, &p)
                     .relative()
-                    .h(px(40.0))
+                    .h(px(24.0 + d.settings_search_padding.top + d.settings_search_padding.bottom))
                     .pl(px(21.0))
                     .font_weight(FontWeight::NORMAL)
                     .child(div().absolute().left(px(7.0)).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::SEARCH, 16.0, p.text)))
@@ -660,22 +698,23 @@ impl Render for SettingsView {
             )
             .child(div().id("settings-nav").flex_1().overflow_y_scroll().child(nav));
 
-        // The page: margin 28,24,28,32; the title (24px SemiBold accent, 22px icon, spacing 9) then 14px.
-        let mut content = div().flex().flex_col().pt(px(24.0)).px(px(28.0)).pb(px(32.0));
+        // The page: `PageMargin` (28,24,28,32); the title (`PageTitleFontSize` 24px SemiBold accent, `PageTitleIconSize`
+        // 22px icon, spacing 9) then `PageTitleMargin` (14px).
+        let mut content = div().flex().flex_col().map(|c| crate::flyout::thickness_padding(c, d.settings_page_margin));
         if let Some(page) = pages.iter().find(|pg| pg.id == self.selected) {
             content = content.child(
                 div()
-                    .mb(px(14.0))
+                    .mb(px(d.settings_page_title_margin.bottom))
                     .flex()
                     .items_center()
                     .gap(px(9.0))
-                    .child(icon(page.icon, 22.0, p.accent_icon))
-                    .child(div().text_size(px(24.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.accent_text)).child(page.title.clone())),
+                    .child(icon(page.icon, d.settings_page_title_icon_size, p.accent_icon))
+                    .child(div().text_size(px(d.settings_page_title_font_size)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.accent_text)).child(page.title.clone())),
             );
             for (ci, card) in page.cards.iter().enumerate() {
-                let mut body = div().flex().flex_col().gap(px(4.0));
+                let mut body = div().flex().flex_col().gap(px(card.spacing));
                 if let Some(t) = &card.title {
-                    body = body.child(section_title(t.clone(), &p).mt(px(self.section_title_top)));
+                    body = body.child(section_title(t.clone(), &p).mt(px(self.section_title_top)).text_size(px(d.settings_section_title_font_size)));
                 }
                 for (ri, row) in card.rows.iter().enumerate() {
                     let key = format!("{}-{ci}-{ri}", page.id);
@@ -692,7 +731,7 @@ impl Render for SettingsView {
                 content = content.child(if card.bare {
                     div().mb(px(8.0)).child(body)
                 } else {
-                    div().mb(px(8.0)).p(px(12.0)).bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0)).child(body)
+                    crate::flyout::thickness_padding(div().mb(px(d.settings_card_margin.bottom)), d.settings_card_padding).bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0)).child(body)
                 });
             }
         }
@@ -730,19 +769,21 @@ impl Render for SettingsView {
     }
 }
 
-/// Opens a settings window (`WindowStartupLocation.CenterScreen`, 950x720, normal title bar).
+/// Opens a settings window (`WindowStartupLocation.CenterScreen`, 950x720, normal title bar). Its width, and its
+/// minimum width, is `ShareX.Density.Settings.WindowWidth` (950 at the default spacing).
 pub fn open_settings_window(
     title: &str,
     pages: impl Fn(&App) -> Vec<Page> + 'static,
     on_change: impl Fn(&mut App) + 'static,
     cx: &mut App,
 ) -> anyhow::Result<gpui::WindowHandle<SettingsView>> {
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(950.0), px(720.0)), cx);
+    let width = Theme::get(cx).density.settings_window_width;
+    let bounds = gpui::Bounds::centered(None, gpui::size(px(width), px(720.0)), cx);
     let title = SharedString::from(title.to_string());
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
-        window_min_size: Some(gpui::size(px(950.0), px(600.0))),
+        window_min_size: Some(gpui::size(px(width), px(600.0))),
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
@@ -751,4 +792,20 @@ pub fn open_settings_window(
         cx.new(|cx| SettingsView::new(pages, on_change, window, cx))
     })?;
     Ok(handle)
+}
+
+/// Follows a change of the settings windows spacing in an open settings window (`Width` and `MinWidth` are
+/// `DynamicResource ShareX.Density.Settings.WindowWidth`): its width moves to the new value. GPUI keeps the minimum
+/// width the window opened with, so it cannot shrink below that until it is opened again.
+pub fn follow_window_width(handle: gpui::WindowHandle<SettingsView>, old: &sharex_theme::Density, cx: &mut App) {
+    let width = Theme::get(cx).density.settings_window_width;
+    if width == old.settings_window_width {
+        return;
+    }
+    let _ = handle.update(cx, |_, window, _| {
+        if !window.is_maximized() && !window.is_fullscreen() {
+            let viewport = window.viewport_size();
+            window.resize(gpui::size(px(width), viewport.height));
+        }
+    });
 }
