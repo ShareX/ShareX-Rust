@@ -227,16 +227,19 @@ impl DisplayDiagnosticsWindow {
 }
 
 /// `File.WriteAllTextAsync` on the picked path, with `DefaultExtension = "txt"` added to a new file without one. The
-/// `.txt` file is only ever created, never replaced, as the dialog did not ask about it.
+/// `.txt` file, and a picked file that did not exist, are only ever created, never replaced, as the dialog did not ask
+/// about them.
 fn write_report(path: PathBuf, text: &str) -> std::io::Result<PathBuf> {
     use std::io::Write as _;
+    let create = |path: PathBuf| {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+        file.write_all(text.as_bytes()).map(|()| path)
+    };
     if path.extension().is_none() && !path.exists() {
-        let txt = path.with_extension("txt");
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&txt) {
-            Ok(mut file) => return file.write_all(text.as_bytes()).map(|()| txt),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
+        return match create(path.with_extension("txt")) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => create(path),
+            result => result,
+        };
     }
     std::fs::write(&path, text).map(|()| path)
 }
