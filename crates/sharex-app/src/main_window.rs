@@ -93,6 +93,9 @@ fn navigation_height(d: &sharex_theme::Density, cx: &App) -> f32 {
     d.nav_panel_margin.top + d.nav_panel_margin.bottom + n as f32 * d.nav_button_height + 4.0 * 5.0 + 8.0
 }
 
+/// `MinWidth` of the main window.
+const MIN_WIDTH: f32 = 760.0;
+
 /// The window's content height that fits the navigation (its `MinHeight`).
 fn fitting_height(d: &sharex_theme::Density, cx: &App) -> f32 {
     navigation_height(d, cx) + TITLE_BAR_HEIGHT + 2.0
@@ -109,6 +112,8 @@ pub fn spacing_changed(old: &sharex_theme::Density, cx: &mut App) {
     let _ = handle.update(cx, |_, window, _| {
         let viewport = window.viewport_size();
         let height = f32::from(viewport.height);
+        // `MinHeight` follows the spacing too; before the resize, which the old minimum would clamp.
+        sharex_ui::set_min_size(window, MIN_WIDTH, after);
         if !window.is_maximized() && ((height - before).abs() < 1.0 || height < after) {
             window.resize(size(viewport.width, px(after)));
         }
@@ -165,7 +170,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some(crate::progress_ui::shown_title(cx).into()), appears_transparent: true, traffic_light_position: None }),
-        window_min_size: Some(size(px(760.0), px(height))),
+        window_min_size: Some(size(px(MIN_WIDTH), px(height))),
         app_id: Some("ShareX".into()),
         ..Default::default()
     };

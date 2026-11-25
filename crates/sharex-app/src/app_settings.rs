@@ -160,6 +160,23 @@ fn browse_folder(set: fn(String, &mut App), cx: &mut App) {
     .detach();
 }
 
+/// `UpdateScreenshotsFolderPreview`: `TaskHelpers.GetScreenshotsFolder()` with no task and no capture, so the screenshots
+/// folder with the sub folder pattern (`...\\Screenshots\\2026-11` with the default `%y-%mo`), or the error prefix and
+/// the message when the path cannot be built.
+fn screenshots_folder_preview(paths: &sharex_core::paths::AppPaths, config: &sharex_core::settings::ApplicationConfig, error_prefix: &str) -> String {
+    let folder = sharex_core::task_helpers::get_screenshots_folder(
+        paths,
+        config,
+        &sharex_core::settings::TaskSettings::default(),
+        &sharex_core::task_helpers::TaskMetadata::default(),
+    );
+    // `Path.GetFullPath` throws on a null character, which the preview shows instead of a path.
+    if folder.to_string_lossy().contains('\0') {
+        return format!("{error_prefix} Null character in path.");
+    }
+    folder.display().to_string()
+}
+
 /// The screenshots folder preview with the Open button at its right end (`Grid ColumnDefinitions="*,Auto"`).
 fn preview_with_open(preview: String) -> Row {
     let preview = SharedString::from(preview);
@@ -227,7 +244,10 @@ pub fn pages(cx: &App) -> Vec<Page> {
     let config = &AppState::get(cx).config;
     let binary = config.binary_units;
     let personal = personal_folder_preview(cx).display().to_string();
-    let screenshots = AppState::get(cx).screenshots_folder().display().to_string();
+    let screenshots = {
+        let state = AppState::get(cx);
+        screenshots_folder_preview(&state.paths, &state.config, tr(m::ApplicationSettingsWindow_ErrorPrefix))
+    };
     let mut pages = vec![
         Page {
             id: "general",
@@ -676,5 +696,51 @@ pub fn open(cx: &mut App) {
             });
         }
         Err(e) => log::error!("{e:#}"),
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use sharex_core::paths::{expand_folder_variables, AppPaths};
+
+    fn paths() -> AppPaths {
+        AppPaths { personal_folder: std::path::PathBuf::from("/personal/ShareX"), portable: false, sandbox: false }
+    }
+
+    #[test]
+    fn the_preview_has_the_sub_folder_pattern() {
+        let mut config = sharex_core::settings::ApplicationConfig::default();
+        config.save_image_sub_folder_pattern = "fixed".into();
+        let preview = std::path::PathBuf::from(screenshots_folder_preview(&paths(), &config, "Error:"));
+        assert_eq!(preview, std::path::Path::new("/personal/ShareX/Screenshots/fixed"));
+        // The default pattern names a year and a month: `2026-11`.
+        config.save_image_sub_folder_pattern = "%y-%mo".into();
+        let preview = std::path::PathBuf::from(screenshots_folder_preview(&paths(), &config, "Error:"));
+        let last = preview.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(last.len(), 7, "{last}");
+        assert_eq!(last.as_bytes()[4], b'-');
+        assert_eq!(preview.parent().unwrap(), std::path::Path::new("/personal/ShareX/Screenshots"));
+    }
+
+    #[test]
+    fn the_preview_follows_a_custom_folder_with_variables() {
+        let mut config = sharex_core::settings::ApplicationConfig::default();
+        config.use_custom_screenshots_path = true;
+        config.custom_screenshots_path = "%UserProfile%/Shots".into();
+        config.custom_screenshots_path2 = None;
+        config.save_image_sub_folder_pattern = "sub".into();
+        let expected = std::path::Path::new(&expand_folder_variables("%UserProfile%")).join("Shots").join("sub");
+        let preview = std::path::PathBuf::from(screenshots_folder_preview(&paths(), &config, "Error:"));
+        assert_eq!(preview, expected);
+        assert!(!preview.to_string_lossy().contains('%'));
+    }
+
+    #[test]
+    fn an_unusable_path_shows_the_error_prefix_and_the_message() {
+        let mut config = sharex_core::settings::ApplicationConfig::default();
+        config.use_custom_screenshots_path = true;
+        config.custom_screenshots_path = "/shots/a\0b".into();
+        assert_eq!(screenshots_folder_preview(&paths(), &config, "Error:"), "Error: Null character in path.");
     }
 }
