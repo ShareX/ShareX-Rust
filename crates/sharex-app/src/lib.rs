@@ -8,6 +8,7 @@ pub mod debug_log_window;
 pub mod destination_form;
 pub mod destination_menu_model;
 pub mod destination_settings;
+mod destination_s3_view;
 mod destination_settings_form_view;
 pub mod display_diagnostics;
 pub mod display_diagnostics_window;

@@ -6,6 +6,7 @@
 //! All changes persist immediately to the sidecar `FileTypeRoutes.json` through [`sharex_uploaders::RouteStore`]
 //! under its cross-process lock, leaving legacy `UploadersConfig.json` strictly untouched.
 
+use crate::destination_s3_view::{self as s3_view, S3Combo, S3Hooks};
 use crate::destination_settings_form_view::SettingsForm;
 use crate::state::AppState;
 use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
@@ -70,6 +71,8 @@ enum OpenCombo {
     RouteRow(String),
     NewInstanceUploader,
     RemoveReplacement,
+    S3Endpoints,
+    S3StorageClass,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -344,7 +347,7 @@ impl DestinationSettingsWindow {
         let rename_input = make_input("", false, window, cx, &mut subs);
         let settings_json_input = cx.new(|cx| TextareaState::new(window, cx).default_value("{}".to_string()));
 
-        let (initial_target, first_inst_id, first_inst_name, first_inst_json) = {
+        let (initial_target, first_inst_id, first_inst_name, first_inst_json, first_inst_uploader) = {
             let state = AppState::get(cx);
             let table = state.routes.snapshot();
             let options = build_target_options(&table, &state.uploaders);
@@ -357,6 +360,7 @@ impl DestinationSettingsWindow {
                 first
                     .and_then(|i| serde_json::to_string_pretty(&i.settings).ok())
                     .unwrap_or_else(|| "{}".into()),
+                first.map(|i| i.uploader.clone()).unwrap_or_default(),
             )
         };
 
@@ -371,7 +375,7 @@ impl DestinationSettingsWindow {
             None
         } else {
             match parse_instance_settings_json(settings_json_input.read(cx).value().as_ref()) {
-                Ok(v) => Some(SettingsForm::build(&v, window, cx)),
+                Ok(v) => Some(SettingsForm::build(&v, &first_inst_uploader, window, cx)),
                 Err(e) => {
                     initial_error = Some(e);
                     None
@@ -453,7 +457,12 @@ impl DestinationSettingsWindow {
         let raw = self.settings_json_input.read(cx).value().to_string();
         match parse_instance_settings_json(&raw) {
             Ok(parsed) => {
-                self.form = Some(SettingsForm::build(&parsed, window, cx));
+                let uploader = self
+                    .selected_instance_id
+                    .as_deref()
+                    .and_then(|id| AppState::get(cx).routes.snapshot().instance_by_id(id).map(|i| i.uploader.clone()))
+                    .unwrap_or_default();
+                self.form = Some(SettingsForm::build(&parsed, &uploader, window, cx));
                 Ok(())
             }
             Err(e) => {
@@ -1807,7 +1816,41 @@ impl DestinationSettingsWindow {
                                 ),
                         )
                 } else {
+                    let s3_open = match self.open_combo {
+                        Some(OpenCombo::S3Endpoints) => Some(S3Combo::Endpoints),
+                        Some(OpenCombo::S3StorageClass) => Some(S3Combo::StorageClass),
+                        _ => None,
+                    };
+                    let s3_page = self.form.as_ref().is_some_and(|f| f.is_s3_page());
                     let body = match &self.form {
+                        Some(form) if s3_page => s3_view::render(
+                            form,
+                            &p,
+                            "inst-field",
+                            s3_open,
+                            S3Hooks {
+                                on_check: |this: &mut Self, index, on, cx| {
+                                    if let Some(form) = this.form.as_mut() {
+                                        form.set_check(index, on);
+                                    }
+                                    cx.notify();
+                                },
+                                set_open: |this: &mut Self, which, open, cx| {
+                                    let combo = match which {
+                                        S3Combo::Endpoints => OpenCombo::S3Endpoints,
+                                        S3Combo::StorageClass => OpenCombo::S3StorageClass,
+                                    };
+                                    if open {
+                                        this.open_combo = Some(combo);
+                                    } else if this.open_combo.as_ref() == Some(&combo) {
+                                        this.open_combo = None;
+                                    }
+                                    cx.notify();
+                                },
+                            },
+                            window,
+                            cx,
+                        ),
                         Some(form) => form.render(&p, "inst-field", cx, |this: &mut Self, index, on, cx| {
                             if let Some(form) = this.form.as_mut() {
                                 form.set_check(index, on);
@@ -1817,9 +1860,13 @@ impl DestinationSettingsWindow {
                         None => div(),
                     };
                     // The rows scroll inside the card; the action bar below stays on screen.
-                    card(&p).flex_1().min_h_0().gap(px(8.0)).child(card_title("Settings", &p)).child(
-                        div().id("inst-settings-scroll").flex_1().min_h_0().overflow_y_scroll().child(body),
-                    )
+                    let scroll = div().id("inst-settings-scroll").flex_1().min_h_0().overflow_y_scroll().child(body);
+                    if s3_page {
+                        // The S3 page brings its own title and cards.
+                        div().flex_1().min_h_0().flex().flex_col().child(scroll)
+                    } else {
+                        card(&p).flex_1().min_h_0().gap(px(8.0)).child(card_title("Settings", &p)).child(scroll)
+                    }
                 };
                 card(&p)
                     .flex_1()
