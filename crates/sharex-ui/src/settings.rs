@@ -651,18 +651,21 @@ impl Render for SettingsView {
         let p = theme.palette.clone();
         let d = theme.density.clone();
         let search = self.search.read(cx).value().to_string();
-        let pages = (self.pages)(cx);
-        let visible: Vec<&Page> = pages.iter().filter(|pg| search.trim().is_empty() || pg.matches(search.trim())).collect();
-        if !visible.iter().any(|pg| pg.id == self.selected) {
-            if let Some(first) = visible.first() {
-                self.selected = first.id;
-                // A search picked the page: it is picked as a click picks it, and drawn again with what the hook read.
-                if let Some(on_select) = self.on_select.clone() {
-                    on_select(first.id, cx);
-                    cx.notify();
-                }
+        let shown = |pg: &Page| search.trim().is_empty() || pg.matches(search.trim());
+        let mut pages = (self.pages)(cx);
+        let picked = {
+            let visible: Vec<&Page> = pages.iter().filter(|pg| shown(pg)).collect();
+            if visible.iter().any(|pg| pg.id == self.selected) { None } else { visible.first().map(|pg| pg.id) }
+        };
+        if let Some(id) = picked {
+            self.selected = id;
+            // A search picked the page: it is picked as a click picks it, and built again with what the hook read.
+            if let Some(on_select) = self.on_select.clone() {
+                on_select(id, cx);
+                pages = (self.pages)(cx);
             }
         }
+        let visible: Vec<&Page> = pages.iter().filter(|pg| shown(pg)).collect();
 
         // Sidebar: `Border` padding 8 on `Background.Toolbar`; the search box, `NavSpacing` (10px), then the pages.
         // Items are `NavItemMinHeight` (32) tall with `NavItemMargin` (2,3) around their contents.
