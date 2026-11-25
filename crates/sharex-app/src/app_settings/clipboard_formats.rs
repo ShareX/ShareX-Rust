@@ -1,9 +1,7 @@
 //! The Application settings window's Clipboard formats page (`clipboard-formats` in
-//! `ApplicationSettingsWindow.axaml`) and its editor (`ClipboardFormatEditorOverlay`), and what a custom format
-//! copies (`UploadInfoManager.CopyCustomFormat`).
+//! `ApplicationSettingsWindow.axaml`) and its editor (`ClipboardFormatEditorOverlay`).
 
 use crate::state::AppState;
-use crate::tasks::TaskItem;
 use gpui::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui::component::Sizable as _;
 use gpui::{
@@ -18,7 +16,6 @@ use sharex_ui::flyout::{FlyoutEntry, FlyoutMenu};
 use sharex_ui::form::{compact_button, hint, text_box_frame};
 use sharex_ui::settings::{Card, Page, Row};
 use sharex_ui::{hsla, icon, Theme};
-use sharex_uploaders::UploadResult;
 use std::rc::Rc;
 
 /// The upload variables (`ApplicationSettingsWindow.ClipboardResultTokens`), in the editor's hint and the
@@ -112,19 +109,6 @@ pub fn remove(formats: &mut Vec<ClipboardFormat>, selected: Option<usize>) -> Op
     (!formats.is_empty()).then(|| index.min(formats.len() - 1))
 }
 
-/// What a custom format copies for the selected tasks (`CopyCustomFormat` and `CopyTexts`): the format parsed for
-/// each task that has a URL, joined by `\r\n`. `None` when there is nothing to copy. Each task comes with its
-/// upload result and upload time in milliseconds (`$uploadtime`).
-pub fn copy_text<'a>(format: &str, tasks: impl IntoIterator<Item = (&'a TaskItem, &'a UploadResult, u128)>) -> Option<String> {
-    if format.is_empty() {
-        return None;
-    }
-    let texts: Vec<String> =
-        tasks.into_iter().filter(|(_, result, _)| !result.url.is_empty()).map(|(item, result, ms)| crate::upload::parse_upload_info(format, item, result, ms)).collect();
-    let text = texts.join("\r\n");
-    (!text.is_empty()).then_some(text)
-}
-
 /// The page, placed after Main window.
 pub fn page() -> Page {
     Page {
@@ -188,8 +172,10 @@ impl ClipboardFormatsPage {
         cx.notify();
     }
 
-    fn close_editor(&mut self, cx: &mut Context<Self>) {
+    /// Closes the editor and gives the keyboard back to the list, since the focused field goes with the editor.
+    fn close_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor = None;
+        window.focus(&self.list_focus, cx);
         cx.notify();
     }
 
@@ -216,7 +202,7 @@ impl ClipboardFormatsPage {
         let editing = editor.editing;
         let selected = save(&mut AppState::get_mut(cx).config.clipboard_content_formats, editing, ClipboardFormat::new(description, format));
         self.selected = Some(selected);
-        self.close_editor(cx);
+        self.close_editor(window, cx);
     }
 
     fn remove_selected(&mut self, cx: &mut Context<Self>) {
@@ -293,7 +279,7 @@ impl ClipboardFormatsPage {
         cx.notify();
     }
 
-    fn on_editor_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_editor_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if e.keystroke.key != "escape" {
             return;
         }
@@ -301,7 +287,7 @@ impl ClipboardFormatsPage {
         if self.editor.as_ref().is_some_and(|ed| ed.menu.is_some()) {
             self.close_menu(cx);
         } else {
-            self.close_editor(cx);
+            self.close_editor(window, cx);
         }
         cx.stop_propagation();
     }
@@ -316,7 +302,7 @@ impl ClipboardFormatsPage {
             let (fg, secondary) = if is_selected { (p.accent_foreground, p.accent_foreground) } else { (p.text_secondary, p.text_secondary) };
             rows = rows.child(
                 // `ListBoxItem` (padding 12,9,12,12) with the template's `Margin="4,2"`: the description, then the
-                // format as a hint cut off with an ellipsis.
+                // format as a hint, which wraps and keeps its line breaks.
                 div()
                     .id(("clipboard-format", index))
                     .pl(px(16.0))
@@ -335,10 +321,7 @@ impl ClipboardFormatsPage {
                             .text_size(px(12.0))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(hsla(secondary))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(format.format.replace(['\r', '\n'], " ")),
+                            .child(format.format.replace("\r\n", "\n")),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         window.focus(&this.list_focus, cx);
@@ -482,7 +465,7 @@ impl ClipboardFormatsPage {
                     .justify_end()
                     .gap(px(8.0))
                     .child(compact_button("clipboard-format-save", tr(m::ApplicationSettingsWindow_Save), true, &p, move |w, cx| save.update(cx, |this, cx| this.save_editor(w, cx))).min_w(px(84.0)))
-                    .child(compact_button("clipboard-format-cancel", tr(m::ApplicationSettingsWindow_Cancel), true, &p, move |_, cx| cancel.update(cx, |this, cx| this.close_editor(cx))).min_w(px(84.0))),
+                    .child(compact_button("clipboard-format-cancel", tr(m::ApplicationSettingsWindow_Cancel), true, &p, move |w, cx| cancel.update(cx, |this, cx| this.close_editor(w, cx))).min_w(px(84.0))),
             );
         let viewport = window.viewport_size();
         let menu = editor.menu.clone();
@@ -580,48 +563,5 @@ mod tests {
         assert!(text.contains("$result, $url, $shorturl"), "{text}");
         assert!(text.contains("%y, %mo, %d"), "{text}");
         assert!(!text.contains("{0}") && !text.contains("{1}"), "{text}");
-    }
-
-    fn task(name: &str) -> TaskItem {
-        TaskItem {
-            id: 1,
-            file_name: name.into(),
-            file_path: Some(std::path::PathBuf::from("dir").join(name)),
-            url: None,
-            status: sharex_core::TaskStatus::Completed,
-            error: None,
-            image: None,
-            thumbnail_file: None,
-            started: chrono::Local::now(),
-            data_kind: sharex_uploaders::DataKind::Image,
-            host: String::new(),
-            thumbnail_url: None,
-            deletion_url: None,
-            shortened_url: None,
-            progress: None,
-            upload_cancel: None,
-            upload_result: None,
-        }
-    }
-
-    fn result(url: &str) -> UploadResult {
-        UploadResult { url: url.into(), ..Default::default() }
-    }
-
-    #[test]
-    fn copy_text_parses_each_task_with_a_url_and_joins_them_with_crlf() {
-        let (a, b, c) = (task("a.png"), task("b.png"), task("c.png"));
-        let (ra, rb, rc) = (result("https://x/a"), result(""), result("https://x/c"));
-        let text = copy_text("[$filename]($url) $uploadtime", [(&a, &ra, 5), (&b, &rb, 6), (&c, &rc, 7)]);
-        assert_eq!(text.as_deref(), Some("[a.png](https://x/a) 5\r\n[c.png](https://x/c) 7"));
-    }
-
-    #[test]
-    fn copy_text_copies_nothing_without_a_format_or_a_url() {
-        let a = task("a.png");
-        let (with_url, without) = (result("https://x/a"), result(""));
-        assert_eq!(copy_text("", [(&a, &with_url, 0)]), None);
-        assert_eq!(copy_text("$url", [(&a, &without, 0)]), None);
-        assert_eq!(copy_text("$url", std::iter::empty()), None);
     }
 }
