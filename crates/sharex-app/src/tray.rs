@@ -133,7 +133,7 @@ fn set_icon(rgba: Option<(Vec<u8>, u32, u32)>, cx: &mut App) {
 }
 
 /// Sets the tray icon's tooltip, which follows the main window's title (`MainWindowIntegration.SetTitle` sets
-/// `ToolTipText`). On Linux that is the StatusNotifierItem's title.
+/// `ToolTipText`). On Linux that is the StatusNotifierItem's title and tooltip.
 pub fn set_tooltip(text: &str, cx: &mut App) {
     let Some(tray) = cx.try_global::<Tray>() else { return };
     #[cfg(any(windows, target_os = "macos"))]
@@ -375,6 +375,11 @@ mod linux {
 
         fn title(&self) -> String {
             self.title.clone()
+        }
+
+        /// Avalonia's `SetToolTipText` sets the title and the tooltip, which some hosts show on hover.
+        fn tool_tip(&self) -> ksni::ToolTip {
+            ksni::ToolTip { title: self.title.clone(), ..Default::default() }
         }
 
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {

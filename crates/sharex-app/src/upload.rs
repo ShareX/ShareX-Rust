@@ -302,16 +302,18 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
                 .update(|cx| {
                     let state = AppState::get_mut(cx);
                     let Some(t) = state.tasks.iter_mut().find(|t| t.id == item_id) else { return false };
-                    if t.status == TaskStatus::Preparing && uploading.load(std::sync::atomic::Ordering::Relaxed) {
+                    let started = t.status == TaskStatus::Preparing && uploading.load(std::sync::atomic::Ordering::Relaxed);
+                    if started {
                         t.status = TaskStatus::Working;
-                        crate::main_window::refresh(cx);
-                        return true;
                     }
                     if t.status != TaskStatus::Working {
                         return t.status == TaskStatus::Preparing;
                     }
-                    if p.is_some() && t.progress.map(|x| x.position) != p.map(|x| x.position) {
+                    let moved = p.is_some() && t.progress.map(|x| x.position) != p.map(|x| x.position);
+                    if moved {
                         t.progress = p;
+                    }
+                    if started || moved {
                         crate::main_window::refresh(cx);
                     }
                     true
