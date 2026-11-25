@@ -1,0 +1,365 @@
+//! SFTP uploads (`SFTP.cs`), on `russh` and `russh-sftp` (pure Rust, no C library). Each call runs on its own
+//! single-threaded `tokio` runtime, so the upload API stays blocking like the other uploaders.
+//!
+//! Host keys: the first key a host presents is remembered in the known hosts file the caller names (trust on first
+//! use), a later connection must present the same key, and a changed key is refused. A connection without a known hosts
+//! file is refused too, so a key is never accepted without being remembered.
+
+use crate::ftp::{directory_path, directory_prefixes, FtpAccount};
+use crate::http::{Job, ProgressManager};
+use crate::remote::{check_account, failure, redact, ConnectionTest, HostKeyInfo, Plan, RemoteTransfer, TransferOptions};
+use crate::result::UploadResult;
+use russh::client::{self, Handle};
+use russh::keys::{Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh_sftp::client::error::Error as SftpError;
+use russh_sftp::client::SftpSession;
+use russh_sftp::protocol::StatusCode;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::io::AsyncWriteExt;
+
+const CHUNK: usize = 32 * 1024;
+
+pub struct SftpTransfer {
+    account: FtpAccount,
+    options: TransferOptions,
+}
+
+impl SftpTransfer {
+    pub fn new(account: FtpAccount, options: TransferOptions) -> Self {
+        Self { account, options }
+    }
+}
+
+/// What a connection found out about the host key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HostKeyCheck {
+    Trusted,
+    /// Not known: remembered now.
+    New,
+    /// The host presents another key than the one remembered.
+    Changed { remembered: String },
+}
+
+/// The name a host is remembered by: `[host]:port`, the host in lower case.
+pub(crate) fn host_id(host: &str, port: u16) -> String {
+    format!("[{}]:{port}", host.to_ascii_lowercase())
+}
+
+/// The algorithm family of a host key: every RSA signature algorithm is one key.
+fn family(algorithm: &str) -> &str {
+    if algorithm.contains("rsa") { "rsa" } else { algorithm }
+}
+
+/// The remembered `(algorithm, fingerprint)` pairs of a host. A line is `host algorithm fingerprint`; a missing file
+/// is an empty list.
+pub(crate) fn remembered(path: &Path, id: &str) -> std::io::Result<Vec<(String, String)>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    Ok(text
+        .lines()
+        .filter_map(|l| {
+            let mut p = l.split_whitespace();
+            let (h, a, f) = (p.next()?, p.next()?, p.next()?);
+            (h == id).then(|| (a.to_string(), f.to_string()))
+        })
+        .collect())
+}
+
+/// Checks the key a host presented against the file, and remembers it when the host is new.
+pub(crate) fn check_host_key(path: &Path, id: &str, algorithm: &str, fingerprint: &str) -> std::io::Result<HostKeyCheck> {
+    let known = remembered(path, id)?;
+    if known.is_empty() {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        // Readable by the user only: the file says which servers the user connects to.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut f = options.open(path)?;
+        writeln!(f, "{id} {algorithm} {fingerprint}")?;
+        return Ok(HostKeyCheck::New);
+    }
+    match known.iter().find(|(a, _)| family(a) == family(algorithm)) {
+        Some((_, f)) if f == fingerprint => Ok(HostKeyCheck::Trusted),
+        Some((_, f)) => Ok(HostKeyCheck::Changed { remembered: f.clone() }),
+        // The host is known by another key type: refuse, the server must present the remembered kind.
+        None => Ok(HostKeyCheck::Changed { remembered: known[0].1.clone() }),
+    }
+}
+
+/// Shared between the connection and the key check, which runs inside `russh`.
+#[derive(Default)]
+struct KeyOutcome {
+    info: Option<HostKeyInfo>,
+    changed: Option<(String, String)>,
+    problem: Option<String>,
+}
+
+struct Client {
+    id: String,
+    store: Option<PathBuf>,
+    outcome: Arc<Mutex<KeyOutcome>>,
+}
+
+impl client::Handler for Client {
+    type Error = russh::Error;
+
+    async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> Result<bool, Self::Error> {
+        let mut out = self.outcome.lock().unwrap();
+        let PublicKeyOrCertificate::PublicKey { key, .. } = key else {
+            out.problem = Some("The server presented a host certificate, which is not supported.".into());
+            return Ok(false);
+        };
+        let algorithm = key.algorithm().to_string();
+        let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
+        let Some(store) = &self.store else {
+            out.problem = Some("There is no place to remember host keys, so the connection is refused.".into());
+            return Ok(false);
+        };
+        match check_host_key(store, &self.id, &algorithm, &fingerprint) {
+            Ok(HostKeyCheck::Trusted) => {
+                out.info = Some(HostKeyInfo { algorithm, fingerprint, newly_trusted: false });
+                Ok(true)
+            }
+            Ok(HostKeyCheck::New) => {
+                log::info!("SFTP host key of {} remembered: {fingerprint}", self.id);
+                out.info = Some(HostKeyInfo { algorithm, fingerprint, newly_trusted: true });
+                Ok(true)
+            }
+            Ok(HostKeyCheck::Changed { remembered }) => {
+                out.changed = Some((remembered, fingerprint));
+                Ok(false)
+            }
+            Err(e) => {
+                out.problem = Some(format!("The known hosts file could not be used: {e}"));
+                Ok(false)
+            }
+        }
+    }
+}
+
+/// Runs a future on its own runtime and polls the job's cancel flag, so a cancel ends it. `None` is a cancel.
+fn run<T>(job: &Job, fut: impl Future<Output = T>) -> Result<Option<T>, String> {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return Err("An SFTP transfer cannot run inside an async runtime: start it on its own thread.".into());
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| format!("The SFTP runtime could not start: {e}"))?;
+    rt.block_on(async {
+        let mut fut = std::pin::pin!(fut);
+        loop {
+            match tokio::time::timeout(Duration::from_millis(50), fut.as_mut()).await {
+                Ok(v) => return Ok(Some(v)),
+                Err(_) if job.is_cancelled() => return Ok(None),
+                Err(_) => {}
+            }
+        }
+    })
+}
+
+struct Connected {
+    handle: Handle<Client>,
+    host_key: Option<HostKeyInfo>,
+}
+
+/// Connects, checks the host key and logs in.
+async fn connect(account: &FtpAccount, options: &TransferOptions) -> Result<Connected, String> {
+    let port = u16::try_from(account.port).ok().filter(|p| *p > 0).ok_or_else(|| format!("The port {} is not valid.", account.port))?;
+    check_account(account)?;
+    let user = account.username.as_deref().filter(|u| !u.trim().is_empty()).ok_or("The SFTP account has no user name.")?;
+    let id = host_id(account.host(), port);
+    let timeout = options.timeout;
+
+    // A key file is read first so a wrong path or passphrase fails before anything is sent.
+    let key = match account.keypath.as_deref().filter(|k| !k.trim().is_empty()) {
+        Some(path) => {
+            if !Path::new(path).exists() {
+                return Err(format!("The key file '{path}' was not found."));
+            }
+            let pass = account.passphrase.as_deref().filter(|p| !p.is_empty());
+            Some(russh::keys::load_secret_key(path, pass).map_err(|e| key_error(&e))?)
+        }
+        None => None,
+    };
+    if key.is_none() && account.password.as_deref().is_none_or(str::is_empty) {
+        return Err("The SFTP account does not contain valid authentication credentials.".into());
+    }
+
+    // A host that is known must present a key of the kind remembered.
+    let mut preferred = russh::Preferred::DEFAULT;
+    if let Some(store) = &options.known_hosts
+        && let Ok(known) = remembered(store, &id)
+        && let Some((algo, _)) = known.first()
+    {
+        let keep: Vec<Algorithm> = russh::Preferred::DEFAULT.key.iter().filter(|a| family(a.as_str()) == family(algo)).cloned().collect();
+        if !keep.is_empty() {
+            preferred.key = keep.into();
+        }
+    }
+    let config = Arc::new(client::Config { preferred, inactivity_timeout: Some(timeout.max(Duration::from_secs(60))), ..Default::default() });
+    let outcome = Arc::new(Mutex::new(KeyOutcome::default()));
+    let handler = Client { id: id.clone(), store: options.known_hosts.clone(), outcome: outcome.clone() };
+    let attempt = tokio::time::timeout(timeout, client::connect(config, (account.host(), port), handler)).await;
+    let mut handle = match attempt {
+        Err(_) => return Err(format!("Connecting to {}:{port} timed out.", account.host())),
+        Ok(Ok(h)) => h,
+        Ok(Err(e)) => {
+            let out = outcome.lock().unwrap();
+            if let Some((was, now)) = &out.changed {
+                return Err(format!("The host key of {} has changed (remembered {was}, now {now}). The connection was refused: if the server was reinstalled, remove its line from the known hosts file.", account.host()));
+            }
+            if let Some(p) = &out.problem {
+                return Err(p.clone());
+            }
+            return Err(format!("Could not connect to {}:{port}: {e}", account.host()));
+        }
+    };
+    let host_key = outcome.lock().unwrap().info.clone();
+
+    let authenticated = match key {
+        Some(key) => {
+            let hash = if key.algorithm().is_rsa() { handle.best_supported_rsa_hash().await.ok().flatten().flatten() } else { None };
+            tokio::time::timeout(timeout, handle.authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))).await
+        }
+        None => tokio::time::timeout(timeout, handle.authenticate_password(user, account.password.clone().unwrap_or_default())).await,
+    };
+    match authenticated {
+        Err(_) => Err("The login timed out.".into()),
+        Ok(Err(e)) => Err(format!("The login failed: {e}")),
+        Ok(Ok(r)) if !r.success() => Err("The server did not accept the login.".into()),
+        Ok(Ok(_)) => Ok(Connected { handle, host_key }),
+    }
+}
+
+async fn open_sftp(handle: &Handle<Client>, timeout: Duration) -> Result<SftpSession, String> {
+    let channel = handle.channel_open_session().await.map_err(|e| format!("The server refused a session: {e}"))?;
+    channel.request_subsystem(true, "sftp").await.map_err(|e| format!("The server has no SFTP subsystem: {e}"))?;
+    let cfg = russh_sftp::client::Config { request_timeout_secs: timeout.as_secs().max(1), ..Default::default() };
+    SftpSession::new_with_config(channel.into_stream(), cfg).await.map_err(|e| format!("The SFTP session could not start: {e}"))
+}
+
+/// What went wrong with a key file, without the key or the passphrase.
+fn key_error(e: &russh::keys::Error) -> String {
+    use russh::keys::Error as E;
+    match e {
+        E::UnsupportedKeyType { key_type_string, .. } => format!("The key type '{key_type_string}' is not supported."),
+        E::UnknownAlgorithm(_) => "The key uses an algorithm that is not supported.".into(),
+        E::KeyIsEncrypted => "The key is encrypted: enter its passphrase in the account's settings.".into(),
+        E::IO(_) => "The key file could not be read.".into(),
+        _ => "The key could not be used: check that the file is a private key (OpenSSH or PEM) and that the passphrase is right.".into(),
+    }
+}
+
+fn is_missing(e: &SftpError) -> bool {
+    matches!(e, SftpError::Status(s) if s.status_code == StatusCode::NoSuchFile)
+}
+
+impl SftpTransfer {
+    async fn upload_async(&self, job: &Job, data: &[u8], plan: &Plan) -> Result<(), String> {
+        let c = connect(&self.account, &self.options).await?;
+        let sftp = open_sftp(&c.handle, self.options.timeout).await?;
+        let mut file = match sftp.create(plan.remote_path.clone()).await {
+            Ok(f) => f,
+            Err(e) if is_missing(&e) => {
+                // The directory is not there: create every directory of the path (those that exist are skipped).
+                if plan.remote_path.contains('/') {
+                    for dir in directory_prefixes(directory_path(&plan.remote_path)) {
+                        if !sftp.try_exists(dir.clone()).await.unwrap_or(false) {
+                            match sftp.create_dir(dir.clone()).await {
+                                Ok(()) => log::debug!("SFTP directory created: {dir}"),
+                                Err(e) => log::debug!("SFTP directory {dir} not created: {e}"),
+                            }
+                        }
+                    }
+                }
+                sftp.create(plan.remote_path.clone()).await.map_err(|e| format!("The file could not be created: {e}"))?
+            }
+            Err(e) => return Err(format!("The file could not be created: {e}")),
+        };
+        let mut progress = ProgressManager::new(data.len() as u64, Instant::now());
+        for chunk in data.chunks(CHUNK) {
+            if job.is_cancelled() {
+                return Ok(());
+            }
+            file.write_all(chunk).await.map_err(|e| format!("The upload failed: {e}"))?;
+            progress.report(job, chunk.len() as u64);
+        }
+        file.flush().await.map_err(|e| format!("The upload failed: {e}"))?;
+        file.close().await.map_err(|e| format!("The upload could not be completed: {e}"))?;
+        let _ = c.handle.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+        Ok(())
+    }
+}
+
+impl RemoteTransfer for SftpTransfer {
+    fn test_connection(&self, job: &Job) -> ConnectionTest {
+        let a = &self.account;
+        let work = async {
+            let c = connect(a, &self.options).await?;
+            let sftp = open_sftp(&c.handle, self.options.timeout).await?;
+            let _ = sftp.close().await;
+            let _ = c.handle.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+            Ok::<_, String>(c.host_key)
+        };
+        match run(job, work) {
+            Ok(Some(Ok(host_key))) => {
+                let mut message = format!("Connected to {} over SFTP.", a.host());
+                if let Some(k) = &host_key {
+                    message.push_str(&format!(" Host key {} ({}){}.", k.fingerprint, k.algorithm, if k.newly_trusted { ", remembered now" } else { "" }));
+                }
+                ConnectionTest { ok: true, message, host_key }
+            }
+            Ok(Some(Err(e))) | Err(e) => ConnectionTest { ok: false, message: redact(a, &e), host_key: None },
+            Ok(None) => ConnectionTest { ok: false, message: "Cancelled.".into(), host_key: None },
+        }
+    }
+
+    fn upload(&self, job: &Job, data: &[u8], file_name: &str) -> UploadResult {
+        let plan = match Plan::new(&self.account, file_name) {
+            Ok(p) => p,
+            Err(e) => return failure(&self.account, &e),
+        };
+        match run(job, self.upload_async(job, data, &plan)) {
+            Ok(Some(Ok(()))) if job.is_cancelled() => UploadResult::default(),
+            Ok(Some(Ok(()))) => UploadResult { url: plan.url, is_success: true, ..Default::default() },
+            Ok(Some(Err(e))) | Err(e) => failure(&self.account, &e),
+            Ok(None) => UploadResult::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sharex-sftp-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_file(&d);
+        d
+    }
+
+    #[test]
+    fn a_new_host_is_remembered_the_same_key_is_trusted_and_a_changed_key_is_refused() {
+        let path = temp("hosts");
+        let id = host_id("Example.COM", 22);
+        assert_eq!(id, "[example.com]:22");
+        assert_eq!(check_host_key(&path, &id, "ssh-ed25519", "SHA256:aaa").unwrap(), HostKeyCheck::New);
+        assert_eq!(check_host_key(&path, &id, "ssh-ed25519", "SHA256:aaa").unwrap(), HostKeyCheck::Trusted);
+        assert_eq!(check_host_key(&path, &id, "ssh-ed25519", "SHA256:bbb").unwrap(), HostKeyCheck::Changed { remembered: "SHA256:aaa".into() });
+        // Another key type for a known host is refused too.
+        assert!(matches!(check_host_key(&path, &id, "ecdsa-sha2-nistp256", "SHA256:ccc").unwrap(), HostKeyCheck::Changed { .. }));
+        // Another host, and another port, are other hosts.
+        assert_eq!(check_host_key(&path, &host_id("example.com", 2222), "ssh-ed25519", "SHA256:bbb").unwrap(), HostKeyCheck::New);
+        // The file never held a password: only host, algorithm and fingerprint.
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().next().unwrap(), "[example.com]:22 ssh-ed25519 SHA256:aaa");
+        let _ = std::fs::remove_file(path);
+    }
+}

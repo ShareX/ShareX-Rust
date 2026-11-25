@@ -619,6 +619,14 @@ pub struct UploadersConfig {
     pub dropbox_upload_path: String,
     pub dropbox_auto_create_shareable_link: bool,
     pub dropbox_use_direct_link: bool,
+    #[serde(rename = "FTPAccountList")]
+    pub ftp_account_list: Vec<crate::ftp::FtpAccount>,
+    #[serde(rename = "FTPSelectedImage")]
+    pub ftp_selected_image: i32,
+    #[serde(rename = "FTPSelectedText")]
+    pub ftp_selected_text: i32,
+    #[serde(rename = "FTPSelectedFile")]
+    pub ftp_selected_file: i32,
     #[serde(rename = "OneDriveV2OAuth2Info")]
     pub onedrive_v2_oauth2_info: Option<OAuth2Info>,
     #[serde(rename = "OneDriveV2SelectedFolder")]
@@ -888,6 +896,10 @@ impl Default for UploadersConfig {
             dropbox_upload_path: "ShareX/%y/%mo".into(),
             dropbox_auto_create_shareable_link: true,
             dropbox_use_direct_link: false,
+            ftp_account_list: Vec::new(),
+            ftp_selected_image: 0,
+            ftp_selected_text: 0,
+            ftp_selected_file: 0,
             onedrive_v2_oauth2_info: None,
             onedrive_v2_selected_folder: OneDriveFileInfo::default(),
             onedrive_auto_create_shareable_link: true,

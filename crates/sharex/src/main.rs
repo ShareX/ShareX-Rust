@@ -245,6 +245,25 @@ fn claim_single_instance(raw_args: &[String], options: &sharex_app::StartOptions
     }
 }
 
+/// What may be logged of a record: `None` drops it, `Some` is the text to log. The FTP library logs every control line at
+/// trace, `PASS <password>` included, and a specific `RUST_LOG` directive can reach it past the module filter, so its
+/// records below info are dropped here and a `PASS` or `ACCT` line is redacted wherever it comes from.
+fn guard_record(target: &str, level: log::Level, message: &str) -> Option<String> {
+    if target.starts_with("suppaftp") && level > log::Level::Info {
+        return None;
+    }
+    let (prefix, line) = match message.find("OUT: ") {
+        Some(i) if message[..i].trim_start_matches(|c: char| c.is_ascii_uppercase() || c == ' ').is_empty() => message.split_at(i + 5),
+        _ => ("", message),
+    };
+    for command in ["PASS ", "ACCT "] {
+        if line.trim_start().to_ascii_uppercase().starts_with(command) {
+            return Some(format!("{prefix}{command}***"));
+        }
+    }
+    Some(message.to_string())
+}
+
 /// Logs to the console (`RUST_LOG`, information and up by default) and to the debug log (`DebugHelper`), which the
 /// Debug log window shows and the app writes to its log file.
 fn init_logger() {
@@ -254,16 +273,33 @@ fn init_logger() {
             self.0.enabled(metadata)
         }
         fn log(&self, record: &log::Record) {
-            if self.0.matches(record) {
-                self.0.log(record);
-                sharex_core::debug_log::write_line(&sharex_core::debug_log::record_message(record));
+            if !self.0.matches(record) {
+                return;
+            }
+            let message = record.args().to_string();
+            match guard_record(record.target(), record.level(), &message) {
+                None => {}
+                Some(text) if text == message => {
+                    self.0.log(record);
+                    sharex_core::debug_log::write_line(&sharex_core::debug_log::record_message(record));
+                }
+                Some(text) => {
+                    let args = format_args!("{text}");
+                    let safe = log::Record::builder().args(args).level(record.level()).target(record.target()).build();
+                    self.0.log(&safe);
+                    sharex_core::debug_log::write_line(&sharex_core::debug_log::record_message(&safe));
+                }
             }
         }
         fn flush(&self) {
             self.0.flush();
         }
     }
-    let console = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).build();
+    let mut builder = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
+    // suppaftp logs every control line at trace, `PASS <password>` included: its logs never go below info, whatever
+    // RUST_LOG says.
+    builder.filter_module("suppaftp", log::LevelFilter::Info);
+    let console = builder.build();
     log::set_max_level(console.filter());
     if let Err(e) = log::set_boxed_logger(Box::new(Logger(console))) {
         eprintln!("cannot start logging: {e}");
@@ -321,6 +357,22 @@ fn attach_parent_console() {}
 
 #[cfg(test)]
 mod tests {
+    use super::guard_record;
+    use log::Level;
+
+    #[test]
+    fn ftp_library_records_below_info_are_dropped_and_password_lines_are_redacted() {
+        assert_eq!(guard_record("suppaftp::sync_ftp::control", Level::Trace, "CC OUT: PASS hunter2"), None);
+        assert_eq!(guard_record("suppaftp", Level::Debug, "anything"), None);
+        assert_eq!(guard_record("suppaftp", Level::Info, "welcome").as_deref(), Some("welcome"));
+        // Whatever the target: a PASS or ACCT line never reaches a log with its secret.
+        assert_eq!(guard_record("other", Level::Debug, "CC OUT: PASS hunter2").as_deref(), Some("CC OUT: PASS ***"));
+        assert_eq!(guard_record("other", Level::Info, "PASS hunter2").as_deref(), Some("PASS ***"));
+        assert_eq!(guard_record("other", Level::Info, "acct hunter2").as_deref(), Some("ACCT ***"));
+        assert_eq!(guard_record("other", Level::Info, "Passing the test").as_deref(), Some("Passing the test"));
+        assert_eq!(guard_record("other", Level::Info, "USER bob").as_deref(), Some("USER bob"));
+    }
+
     use super::*;
 
     fn s(args: &[&str]) -> Vec<String> {
