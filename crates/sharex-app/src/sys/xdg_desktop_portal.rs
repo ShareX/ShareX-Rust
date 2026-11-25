@@ -11,7 +11,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 /// `PlatformColorValues.DefaultAccent`: the accent Avalonia reports when the portal reports none (no session bus, no
-/// portal, a portal without `accent-color`, or an unset accent), so the C# app follows this color then.
+/// portal, a portal without `accent-color`, or an unset accent), so the C# app follows this color then (#398).
 const AVALONIA_DEFAULT_ACCENT: Rgba8 = Rgba8 { r: 0, g: 120, b: 215, a: 255 };
 
 /// How long [`watch_system_colors`] waits for the portal's first answer, so the first windows open in the system's
