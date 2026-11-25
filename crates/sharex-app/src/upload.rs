@@ -327,10 +327,16 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
     cx.spawn(async move |cx| {
         let (result, elapsed, cancelled, downloaded_image, routed) = work.await;
         let (host, route_tags) = final_route(routed.as_ref(), host, route_tags);
+        let last_progress = *progress.lock().unwrap();
         let _ = cx.update(|cx| {
-            if let Some(image) = downloaded_image {
-                if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
+            if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
+                if let Some(image) = downloaded_image {
                     t.image.get_or_insert(image);
+                }
+                // The last progress reported, which the poll may not have seen yet (`TaskInfo.Progress` stays after the
+                // upload).
+                if last_progress.is_some() {
+                    t.progress = last_progress;
                 }
             }
             finish(item_id, result, elapsed, cancelled, after, advanced, general, task_job, delete_file, host, route_tags, metadata, cx)
@@ -447,7 +453,7 @@ fn finish(
     cx: &mut App,
 ) {
     let Some(item) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) else { return };
-    item.progress = None;
+    // The progress stays for the task list's transfer columns; only a working task shows it as progress.
     item.upload_cancel = None;
     let url = result.best_url().to_string();
     if cancelled {
