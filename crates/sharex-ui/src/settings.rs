@@ -25,7 +25,8 @@ type Action = Rc<dyn Fn(&mut Window, &mut App)>;
 /// One row of a card.
 pub enum Row {
     Check { label: SharedString, get: Get<bool>, set: Set<bool>, enabled: Option<Get<bool>> },
-    Combo { label: Option<SharedString>, options: Vec<SharedString>, get: Get<usize>, set: Set<usize>, enabled: Option<Get<bool>> },
+    /// `min_width` is `ComboBox.form-control`'s 250 unless the combo box sets its own `MinWidth`.
+    Combo { label: Option<SharedString>, options: Vec<SharedString>, get: Get<usize>, set: Set<usize>, enabled: Option<Get<bool>>, min_width: f32 },
     Text { label: Option<SharedString>, get: Get<String>, set: Set<String>, password: bool },
     Number { label: SharedString, min: f64, max: f64, get: Get<f64>, set: Set<f64>, suffix: Option<SharedString> },
     Buttons(Vec<(SharedString, Action)>),
@@ -50,7 +51,15 @@ impl Row {
     }
 
     pub fn combo(label: impl Into<SharedString>, options: Vec<SharedString>, get: impl Fn(&App) -> usize + 'static, set: impl Fn(usize, &mut App) + 'static) -> Self {
-        Row::Combo { label: Some(label.into()), options, get: Rc::new(get), set: Rc::new(set), enabled: None }
+        Row::Combo { label: Some(label.into()), options, get: Rc::new(get), set: Rc::new(set), enabled: None, min_width: 250.0 }
+    }
+
+    /// A combo box's own `MinWidth` (130 on the Theme page) instead of the form's 250.
+    pub fn min_width(self, width: f32) -> Self {
+        match self {
+            Row::Combo { label, options, get, set, enabled, .. } => Row::Combo { label, options, get, set, enabled, min_width: width },
+            r => r,
+        }
     }
 
     pub fn text(label: impl Into<SharedString>, get: impl Fn(&App) -> String + 'static, set: impl Fn(String, &mut App) + 'static) -> Self {
@@ -103,7 +112,7 @@ impl Row {
     pub fn enabled_when(self, enabled: impl Fn(&App) -> bool + 'static) -> Self {
         match self {
             Row::Check { label, get, set, .. } => Row::Check { label, get, set, enabled: Some(Rc::new(enabled)) },
-            Row::Combo { label, options, get, set, .. } => Row::Combo { label, options, get, set, enabled: Some(Rc::new(enabled)) },
+            Row::Combo { label, options, get, set, min_width, .. } => Row::Combo { label, options, get, set, enabled: Some(Rc::new(enabled)), min_width },
             Row::Menu { label, icon, text, menu, min_width, .. } => Row::Menu { label, icon, text, menu, min_width, enabled: Some(Rc::new(enabled)) },
             r => r,
         }
@@ -334,7 +343,7 @@ impl SettingsView {
                 .min_h(px(d.settings_check_box_min_height))
                 .into_any_element()
             }
-            Row::Combo { label, options, get, set, enabled } => {
+            Row::Combo { label, options, get, set, enabled, min_width } => {
                 let selected = get(cx).min(options.len().saturating_sub(1));
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
                 let open = self.open_combo.as_deref() == Some(key.as_str());
@@ -365,7 +374,7 @@ impl SettingsView {
                     move |i, w, cx| select(i, w, cx)
                 })
                 .enabled(enabled);
-                let trigger = combo_box(SharedString::from(format!("{key}-box")), text, 250.0, enabled, open, &p)
+                let trigger = combo_box(SharedString::from(format!("{key}-box")), text, *min_width, enabled, open, &p)
                     .h(px(control_h))
                     .pl(px(d.settings_control_padding.left))
                     .pr(px(d.settings_control_padding.right))
@@ -377,7 +386,7 @@ impl SettingsView {
                 });
                 let mut wrapper = div().relative().child(combo::keyboard(trigger, &nav, keys, &p, window, cx));
                 if open {
-                    let list = combo_list(SharedString::from(format!("{key}-list")), options.clone(), selected, 250.0, nav.read(cx).list(), &p, move |i, w, cx| {
+                    let list = combo_list(SharedString::from(format!("{key}-list")), options.clone(), selected, *min_width, nav.read(cx).list(), &p, move |i, w, cx| {
                         select(i, w, cx)
                     });
                     wrapper = wrapper.child(div().absolute().top(px(control_h + 2.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(2)));

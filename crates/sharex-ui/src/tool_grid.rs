@@ -61,12 +61,20 @@ pub struct ToolGrid {
     scroll: gpui::ScrollHandle,
     /// The column width measured with shaped text (kerning included) in the last frame.
     column: std::cell::Cell<Option<f32>>,
+    /// Shows the Edit button (not in the spacing preview, which draws the categories alone).
+    show_edit: bool,
 }
 
 impl ToolGrid {
     /// `radius` is the corner radius of the frame: 8 for the navigation flyout, 6 as a menu's submenu.
     pub fn new(source: ToolGridSource, radius: f32, on_close: Rc<dyn Fn(&mut Window, &mut App)>) -> Self {
-        Self { source, editing: false, radius, on_close, scroll: gpui::ScrollHandle::new(), column: Default::default() }
+        Self { source, editing: false, radius, on_close, scroll: gpui::ScrollHandle::new(), column: Default::default(), show_edit: true }
+    }
+
+    /// The grid without its Edit button (`MainWindow.PopulateGridMenuCategories` alone, as the spacing preview draws it).
+    pub fn without_edit_button(mut self) -> Self {
+        self.show_edit = false;
+        self
     }
 
     /// The categories with the tools shown: all of them while editing, otherwise the visible ones.
@@ -277,7 +285,7 @@ impl Render for ToolGrid {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .child(div().id("tool-grid-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(div().relative().child(content).child(edit)))
+                    .child(div().id("tool-grid-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(div().relative().child(content).when(self.show_edit, |d| d.child(edit))))
                     .child(gpui::component::scroll::Scrollbar::vertical(&self.scroll)),
             )
     }

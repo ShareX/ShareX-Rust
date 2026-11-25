@@ -1,6 +1,7 @@
 //! The Application settings window (`ApplicationSettingsWindow.axaml`).
 
 pub mod clipboard_formats;
+pub mod spacing;
 
 use crate::state::AppState;
 use gpui::{App, SharedString};
@@ -269,11 +270,13 @@ pub fn pages(cx: &App) -> Vec<Page> {
                                 crate::apply_theme(cx);
                             },
                         )
+                        .min_width(130.0)
                         .visible_when(|cx| !AppState::get(cx).config.theme_options.use_system_theme),
                         check!(m::ApplicationSettingsWindow_AlwaysExpandScrollBars, theme_options.always_expand_scroll_bars),
                     ],
-                ),
-                Card::new(tr(m::ApplicationSettingsWindow_Spacing), vec![check!(m::ApplicationSettingsWindow_CompactMode, theme_options.compact_mode)]),
+                )
+                .spacing(6.0),
+                spacing::card(),
                 Card::new(
                     tr(m::ApplicationSettingsWindow_Icons),
                     vec![Row::combo(
@@ -284,8 +287,10 @@ pub fn pages(cx: &App) -> Vec<Page> {
                             AppState::get_mut(cx).config.theme_options.icon_pack = if i == 1 { "Legacy".into() } else { "Modern".into() };
                             crate::apply_theme(cx);
                         },
-                    )],
-                ),
+                    )
+                    .min_width(130.0)],
+                )
+                .spacing(6.0),
                 Card::new(
                     tr(m::ApplicationSettingsWindow_AccentColor),
                     vec![
@@ -308,7 +313,8 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         )
                         .visible_when(|cx| !AppState::get(cx).config.theme_options.use_system_accent_color),
                     ],
-                ),
+                )
+                .spacing(6.0),
             ],
         },
         Page {
