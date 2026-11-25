@@ -182,7 +182,7 @@ impl Command {
     pub(super) fn available(self) -> bool {
         !matches!(
             self,
-            // The error window, downloading without uploading, the photo and pixel editors (PE-02, PE-05), the video
+            // The error window (#440), downloading without uploading (#441), the photo and pixel editors (PE-02, PE-05), the video
             // and GIF trimmers (TL-35, TL-32), the image beautifier (TL-09), image effects (TL-19), deleting from
             // Amazon S3 (UP-18), analyze image (TL-23), the QR code (TL-20) and OCR (TL-24).
             Command::ShowErrors
