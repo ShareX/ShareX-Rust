@@ -23,6 +23,14 @@ pub mod notify;
 #[path = "notify_other.rs"]
 pub mod notify;
 
+/// The notification card as a layer-shell surface: Linux only (GPUI has the window kind there only).
+#[cfg(target_os = "linux")]
+#[path = "layer_toast_linux.rs"]
+pub mod layer_toast;
+#[cfg(not(target_os = "linux"))]
+#[path = "layer_toast_other.rs"]
+pub mod layer_toast;
+
 #[cfg(windows)]
 mod display_windows;
 #[cfg(not(windows))]
