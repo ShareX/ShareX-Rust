@@ -5,8 +5,16 @@
 //! `ImageEffectBase.Parameters` (`SchemaDrivenEffectDialog`). Effects are pure: they read the source image and
 //! return a new one, so the editor can preview them on a copy and apply the last preview.
 
+mod adjustments;
+mod drawings;
+mod filters_a_c;
+mod filters_c_h;
+mod filters_h_o;
+mod filters_o_s;
+mod filters_s_z;
 mod helpers;
 mod manipulations;
+pub mod skia;
 
 pub use manipulations::{
     auto_crop, crop, flip, resize_canvas, resize_image, resize_target_size, rotate, rotate_180, rotate_90_clockwise,
@@ -42,8 +50,9 @@ impl EffectCategory {
 /// The editor control of a parameter and its range (`EffectParameter` and its subclasses).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ParamKind {
-    /// `SliderEffectParameter`: dragged in steps of `tick` when `snap` is on.
-    Slider { min: f64, max: f64, default: f64, tick: f64, snap: bool },
+    /// `SliderEffectParameter`: dragged in steps of `tick` when `snap` is on; its value shown with `format`, a .NET
+    /// composite format such as `{0:0.0}` or `{0:0}%` (`ValueStringFormat` without its leading `{}`).
+    Slider { min: f64, max: f64, default: f64, tick: f64, snap: bool, format: &'static str },
     /// `CheckboxEffectParameter`, shown as a toggle switch.
     Toggle { default: bool },
     /// `EnumEffectParameter`: the option labels and the default index.
@@ -75,12 +84,59 @@ impl Param {
 
     /// `EffectParameters.IntSlider`: whole numbers, ticks of one.
     pub const fn int_slider(key: &'static str, label: &'static str, min: i32, max: i32, default: i32) -> Self {
-        Self::new(key, label, ParamKind::Slider { min: min as f64, max: max as f64, default: default as f64, tick: 1.0, snap: true })
+        Self::new(key, label, ParamKind::Slider { min: min as f64, max: max as f64, default: default as f64, tick: 1.0, snap: true, format: "{0:0}" })
     }
 
-    /// `EffectParameters.FloatSlider` with its defaults: ticks of one, snapped.
+    /// `EffectParameters.FloatSlider` with its defaults: ticks of one, snapped, shown as a whole number.
     pub const fn slider(key: &'static str, label: &'static str, min: f64, max: f64, default: f64) -> Self {
-        Self::new(key, label, ParamKind::Slider { min, max, default, tick: 1.0, snap: true })
+        Self::new(key, label, ParamKind::Slider { min, max, default, tick: 1.0, snap: true, format: "{0:0}" })
+    }
+
+    /// A slider's `tickFrequency` and `isSnapToTickEnabled`.
+    pub const fn ticks(self, tick: f64, snap: bool) -> Self {
+        match self.kind {
+            ParamKind::Slider { min, max, default, format, .. } => Self { kind: ParamKind::Slider { min, max, default, tick, snap, format }, ..self },
+            _ => self,
+        }
+    }
+
+    /// A slider's `valueStringFormat`, without the leading `{}` (`"{0:0.0}"`).
+    pub const fn format(self, format: &'static str) -> Self {
+        match self.kind {
+            ParamKind::Slider { min, max, default, tick, snap, .. } => Self { kind: ParamKind::Slider { min, max, default, tick, snap, format }, ..self },
+            _ => self,
+        }
+    }
+
+    /// A number box's `increment`.
+    pub const fn increment(self, increment: f64) -> Self {
+        match self.kind {
+            ParamKind::Number { min, max, default, decimals, .. } => Self { kind: ParamKind::Number { min, max, default, increment, decimals }, ..self },
+            _ => self,
+        }
+    }
+
+    /// `EffectParameters.DoubleNumeric`: a number box with `decimals` decimals (its `formatString`, `"0.0"` by
+    /// default) stepping by `increment`.
+    pub const fn number(key: &'static str, label: &'static str, min: f64, max: f64, default: f64, increment: f64, decimals: u8) -> Self {
+        Self::new(key, label, ParamKind::Number { min, max, default, increment, decimals })
+    }
+
+    /// `EffectParameters.Text`.
+    pub const fn text(key: &'static str, label: &'static str, default: &'static str) -> Self {
+        Self::new(key, label, ParamKind::Text { default })
+    }
+
+    /// How the editor shows `value`: a slider's value with its format, a number box's with its decimals.
+    pub fn display(&self, value: f64) -> String {
+        match self.kind {
+            ParamKind::Slider { format, .. } => format_dotnet(format, value),
+            ParamKind::Number { decimals, .. } => {
+                let pattern = if decimals == 0 { "0".to_string() } else { format!("0.{}", "0".repeat(decimals as usize)) };
+                format_custom(&pattern, value)
+            }
+            _ => format_custom("0.##", value),
+        }
     }
 
     pub const fn toggle(key: &'static str, label: &'static str, default: bool) -> Self {
@@ -129,6 +185,44 @@ impl Param {
             _ => self.default_value(),
         }
     }
+}
+
+/// `string.Format(format, value)` for the composite formats the effect sliders use: literal text around one `{0:pattern}`
+/// (or `{0}`), the pattern a .NET custom numeric format of `0`, `.`, `0` and `#` digits and an optional `%`.
+pub fn format_dotnet(format: &str, value: f64) -> String {
+    let format = format.strip_prefix("{}").unwrap_or(format);
+    let Some(open) = format.find("{0") else { return format.to_string() };
+    let Some(close) = format[open..].find('}').map(|c| open + c) else { return format.to_string() };
+    let inner = &format[open + 2..close];
+    let pattern = inner.strip_prefix(':').unwrap_or("");
+    let body = if pattern.is_empty() { format!("{value}") } else { format_custom(pattern, value) };
+    format!("{}{}{}", &format[..open], body, &format[close + 1..])
+}
+
+/// A .NET custom numeric format such as `0`, `0.0`, `0.##` or `0%`: rounded half away from zero, `-` kept on a
+/// negative value that rounds to zero, as .NET Core does.
+pub fn format_custom(pattern: &str, value: f64) -> String {
+    let percent = pattern.contains('%');
+    let v = if percent { value * 100.0 } else { value };
+    let decimals_part = pattern.split_once('.').map_or("", |(_, d)| d);
+    let required = decimals_part.chars().filter(|c| *c == '0').count();
+    let optional = decimals_part.chars().filter(|c| *c == '#').count();
+    let total = required + optional;
+    let scale = 10f64.powi(total as i32);
+    let rounded = (v.abs() * scale).round() / scale;
+    let mut text = format!("{rounded:.total$}");
+    if optional > 0 {
+        let mut trimmed = 0;
+        while trimmed < optional && text.ends_with('0') {
+            text.pop();
+            trimmed += 1;
+        }
+        if text.ends_with('.') {
+            text.pop();
+        }
+    }
+    let sign = if v < 0.0 { "-" } else { "" };
+    format!("{sign}{text}{}", if percent { "%" } else { "" })
 }
 
 /// A parameter value.
@@ -309,11 +403,41 @@ impl std::fmt::Debug for EffectDefinition {
     }
 }
 
+/// A parameter list as a `'static` slice.
+macro_rules! params {
+    ($($p:expr),* $(,)?) => {{
+        const P: &[Param] = &[$($p),*];
+        P
+    }};
+}
+pub(crate) use params;
+
+/// An effect that changes only the image ([`EffectKind::Image`]): applied at once from the browser when it has no
+/// parameters (`EffectExecutionMode.Immediate`), else through its panel.
+pub(crate) fn effect(
+    id: &'static str,
+    name: &'static str,
+    description: &'static str,
+    icon: &'static str,
+    category: EffectCategory,
+    params: &'static [Param],
+    apply: fn(&RgbaImage, &Values) -> RgbaImage,
+) -> EffectDefinition {
+    EffectDefinition { id, name, description, icon, category, immediate: params.is_empty(), kind: EffectKind::Image, params, apply }
+}
+
 /// Every effect, by category, then by English name ignoring case (`DiscoveredEffectRegistry`, `OrdinalIgnoreCase`).
 pub fn catalog() -> &'static [EffectDefinition] {
     static CATALOG: OnceLock<Vec<EffectDefinition>> = OnceLock::new();
     CATALOG.get_or_init(|| {
         let mut all: Vec<EffectDefinition> = manipulations::definitions();
+        all.extend(adjustments::definitions());
+        all.extend(filters_a_c::definitions());
+        all.extend(filters_c_h::definitions());
+        all.extend(filters_h_o::definitions());
+        all.extend(filters_o_s::definitions());
+        all.extend(filters_s_z::definitions());
+        all.extend(drawings::definitions());
         all.sort_by(|a, b| a.category.cmp(&b.category).then_with(|| a.name.to_uppercase().cmp(&b.name.to_uppercase())));
         all
     })
@@ -406,6 +530,18 @@ mod tests {
         assert_eq!(find("editor_auto_crop").map(|d| d.id), Some("auto_crop_image"));
         assert_eq!(find("TWIRL").map(|d| d.id), Some("twirl"));
         assert!(find("nope").is_none());
+    }
+
+    #[test]
+    fn slider_values_show_with_their_dotnet_format() {
+        assert_eq!(format_dotnet("{0:0}", 2.5), "3");
+        assert_eq!(format_dotnet("{0:0}", -0.4), "-0");
+        assert_eq!(format_dotnet("{}{0:0.0}", 1.25), "1.3");
+        assert_eq!(format_dotnet("{0:0.00}", 1.5), "1.50");
+        assert_eq!(format_dotnet("{0:0.#}", 1.0), "1");
+        assert_eq!(format_dotnet("{0:0.#}", 1.25), "1.3");
+        assert_eq!(format_dotnet("{0:0}%", 40.0), "40%");
+        assert_eq!(Param::number("n", "N", 0.0, 5.0, 1.0, 0.1, 1).display(2.0), "2.0");
     }
 
     #[test]

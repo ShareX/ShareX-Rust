@@ -1,0 +1,163 @@
+//! Compares an image effect with the C# Image Editor's output for the same input and values.
+//!
+//! cargo run -p sharex-imaging --example effect_parity -- gen <out.png>
+//!     writes the test image: gradients, hard edges, noise, text-like strokes and a half transparent corner.
+//!     `gen <out.png> <width> <height>` writes it at another size (the shapes stay where they are).
+//! cargo run -p sharex-imaging --example effect_parity --release -- time <in.png>
+//!     times every effect at its defaults.
+//! cargo run -p sharex-imaging --example effect_parity -- run <effect id> <in.png> <out.png> [key=value ...]
+//!     runs the Rust effect.
+//! cargo run -p sharex-imaging --example effect_parity -- diff <a.png> <b.png> [diff.png]
+//!     prints how far apart two images are, and writes the difference amplified 8 times.
+//! cargo run -p sharex-imaging --example effect_parity -- list
+//!     prints the catalog in the C# runner's `list` format, to compare the two.
+//! cargo run -p sharex-imaging --example effect_parity -- impulse <out.png>
+//!     writes a 41 x 41 transparent image with one white pixel in the middle, to measure a kernel.
+//! cargo run -p sharex-imaging --example effect_parity -- row <in.png> <y>
+//!     prints the pixels of row `y`.
+//!
+//! Values: numbers for sliders and number boxes, true/false for toggles, the option index for lists, #AARRGGBB or
+//! #RRGGBB for colors, text as is.
+
+use image::{Rgba, RgbaImage};
+use sharex_imaging::effects::{self, ParamKind, Value};
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("gen") => {
+            let size = |i: usize, d: u32| args.get(i).and_then(|v| v.parse().ok()).unwrap_or(d);
+            test_image(size(2, 320), size(3, 240)).save(&args[1]).expect("write the test image")
+        }
+        Some("time") => {
+            // Every effect at its defaults on the image, one line each: id and milliseconds.
+            let src = image::open(&args[1]).expect("read the input").to_rgba8();
+            for d in effects::catalog() {
+                let start = std::time::Instant::now();
+                let _ = d.apply(&src, &d.defaults());
+                println!("{}	{}", d.id, start.elapsed().as_millis());
+            }
+        }
+        Some("run") => run(&args[1], &args[2], &args[3], &args[4..]),
+        Some("diff") => diff(&args[1], &args[2], args.get(3).map(String::as_str)),
+        Some("list") => {
+            for d in effects::catalog() {
+                println!("{:?}	{}	{}	{}	{}	{}	{}", d.category, d.id, d.name, if d.immediate { "Immediate" } else { "Previewable" }, d.icon, d.params.len(), d.description);
+            }
+        }
+        Some("impulse") => {
+            let mut im = RgbaImage::new(41, 41);
+            im.put_pixel(20, 20, Rgba([255, 255, 255, 255]));
+            im.save(&args[1]).expect("write the impulse");
+        }
+        Some("col") => {
+            let im = image::open(&args[1]).expect("read").to_rgba8();
+            let x: u32 = args[2].parse().expect("x");
+            let col: Vec<String> = (0..im.height()).map(|y| format!("{y}:{:?}", &im.get_pixel(x, y).0[..3])).collect();
+            println!("{}", col.join(" "));
+        }
+        Some("row") => {
+            let im = image::open(&args[1]).expect("read").to_rgba8();
+            let y: u32 = args[2].parse().expect("y");
+            let row: Vec<String> = (0..im.width()).map(|x| format!("{:?}", im.get_pixel(x, y).0)).collect();
+            println!("{}", row.join(" "));
+        }
+        _ => eprintln!("usage: gen <out> | run <id> <in> <out> [k=v ...] | diff <a> <b> [diff]"),
+    }
+}
+
+fn test_image(w: u32, h: u32) -> RgbaImage {
+    let mut seed = 12345u32;
+    let mut noise = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed % 41) as i32 - 20
+    };
+    RgbaImage::from_fn(w, h, |x, y| {
+        let fx = x as f32 / w as f32;
+        let fy = y as f32 / h as f32;
+        let mut r = (fx * 255.0) as i32;
+        let mut g = (fy * 255.0) as i32;
+        let mut b = ((1.0 - fx) * 180.0 + 40.0) as i32;
+        // A dark disc and a white bar: hard edges.
+        let (dx, dy) = (x as f32 - 90.0, y as f32 - 110.0);
+        if dx * dx + dy * dy < 45.0 * 45.0 {
+            (r, g, b) = (30, 30, 40);
+        }
+        if (180..290).contains(&x) && (60..80).contains(&y) {
+            (r, g, b) = (250, 250, 250);
+        }
+        // Thin strokes, like text.
+        if (200..300).contains(&x) && (120..200).contains(&y) && (x % 9 < 2 || y % 13 < 2) {
+            (r, g, b) = (20, 20, 20);
+        }
+        let n = noise();
+        let c = |v: i32| (v + n / 2).clamp(0, 255) as u8;
+        let a = if x > 260 && y > 190 { 128 } else { 255 };
+        Rgba([c(r), c(g), c(b), a])
+    })
+}
+
+fn parse_value(kind: ParamKind, text: &str) -> Value {
+    match kind {
+        ParamKind::Slider { .. } | ParamKind::Number { .. } => Value::Number(text.parse().expect("a number")),
+        ParamKind::Toggle { .. } => Value::Bool(text.eq_ignore_ascii_case("true")),
+        ParamKind::Choice { .. } => Value::Choice(text.parse().expect("an option index")),
+        ParamKind::Color { .. } => {
+            let hex = text.trim_start_matches('#');
+            let v = u32::from_str_radix(hex, 16).expect("a hex color");
+            let argb = if hex.len() == 6 { 0xFF00_0000 | v } else { v };
+            Value::Color([(argb >> 16) as u8, (argb >> 8) as u8, argb as u8, (argb >> 24) as u8])
+        }
+        ParamKind::Text { .. } | ParamKind::FilePath { .. } => Value::Text(text.to_string()),
+    }
+}
+
+fn run(id: &str, input: &str, output: &str, values: &[String]) {
+    let def = effects::find(id).unwrap_or_else(|| panic!("no effect {id}"));
+    let mut v = def.defaults();
+    for kv in values {
+        let (k, text) = kv.split_once('=').expect("key=value");
+        let i = v.index_of(k).unwrap_or_else(|| panic!("{id} has no parameter {k}"));
+        v.set(i, parse_value(def.params[i].kind, text));
+    }
+    let src = image::open(input).expect("read the input").to_rgba8();
+    let start = std::time::Instant::now();
+    let out = def.apply(&src, &v);
+    eprintln!("{id}: {} ms", start.elapsed().as_millis());
+    out.save(output).expect("write the output");
+}
+
+fn diff(a: &str, b: &str, out: Option<&str>) {
+    let a = image::open(a).expect("read a").to_rgba8();
+    let b = image::open(b).expect("read b").to_rgba8();
+    if a.dimensions() != b.dimensions() {
+        println!("SIZE {:?} vs {:?}", a.dimensions(), b.dimensions());
+        return;
+    }
+    let (mut max, mut sum, mut over2, mut over16) = (0u8, 0u64, 0u64, 0u64);
+    let mut d = RgbaImage::new(a.width(), a.height());
+    for ((pa, pb), pd) in a.pixels().zip(b.pixels()).zip(d.pixels_mut()) {
+        // Compared premultiplied, as they are seen: the color of a nearly transparent pixel barely counts.
+        let pm = |p: &Rgba<u8>| [0usize, 1, 2].map(|i| ((p[i] as u32 * p[3] as u32 + 127) / 255) as u8);
+        let (pa, pb) = ({ let c = pm(pa); Rgba([c[0], c[1], c[2], pa[3]]) }, { let c = pm(pb); Rgba([c[0], c[1], c[2], pb[3]]) });
+        let m = (0..4).map(|i| pa[i].abs_diff(pb[i])).max().unwrap();
+        max = max.max(m);
+        sum += (0..4).map(|i| pa[i].abs_diff(pb[i]) as u64).sum::<u64>();
+        over2 += (m > 2) as u64;
+        over16 += (m > 16) as u64;
+        let amp = (m as u32 * 8).min(255) as u8;
+        *pd = Rgba([amp, amp, amp, 255]);
+    }
+    let n = (a.width() * a.height()) as f64;
+    println!(
+        "max {max}  mean {:.3}  >2: {:.2}%  >16: {:.2}%",
+        sum as f64 / (n * 4.0),
+        over2 as f64 * 100.0 / n,
+        over16 as f64 * 100.0 / n
+    );
+    if let Some(out) = out {
+        d.save(out).expect("write the difference");
+    }
+}

@@ -21,6 +21,12 @@ type OnChange = Rc<dyn Fn(f32, &mut Window, &mut App)>;
 const THUMB: f32 = 20.0;
 const TRACK: f32 = 4.0;
 
+/// The unfilled track of Fluent's own slider template (`SliderTrackFill`): white at 40% on dark themes, black at 40% on
+/// light ones.
+pub fn fluent_track(p: &sharex_theme::Palette) -> sharex_theme::Rgba8 {
+    if p.is_dark() { sharex_theme::Rgba8::argb(0x66FFFFFF) } else { sharex_theme::Rgba8::argb(0x66000000) }
+}
+
 #[derive(IntoElement)]
 pub struct Slider {
     id: ElementId,
