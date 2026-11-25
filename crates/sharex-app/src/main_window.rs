@@ -4,6 +4,7 @@
 mod preview;
 mod selection;
 mod task_list;
+mod task_menu;
 mod thumbnails;
 
 use crate::menus::{self, NavAction};
@@ -17,7 +18,7 @@ use gpui::{
 use sharex_core::TaskViewMode;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
-use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
+use sharex_ui::flyout::{dismiss_layer, FlyoutMenu};
 use sharex_ui::tool_grid::ToolGrid;
 use std::rc::Rc;
 
@@ -63,8 +64,10 @@ pub struct MainWindow {
     selection: selection::TaskSelection,
     /// The image preview beside the list view.
     preview: preview::PreviewPane,
-    /// The menu of the area beside the tasks, where it was opened.
+    /// The open context menu (of the tasks or of the area beside them), where it was opened.
     task_area_menu: Option<(Point<Pixels>, Entity<FlyoutMenu>)>,
+    /// What the task menu keeps between uses.
+    task_menu: task_menu::TaskMenuState,
     /// The right button went down beside the tasks, so its release opens the area's menu.
     task_area_right_press: bool,
     /// The keyboard focus of the task area (`ThumbnailPanel`).
@@ -205,6 +208,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 selection: Default::default(),
                 preview: Default::default(),
                 task_area_menu: None,
+                task_menu: Default::default(),
                 task_area_right_press: false,
                 focus: cx.focus_handle(),
                 dragged_files: None,
@@ -646,44 +650,11 @@ fn clear_tasks(cx: &mut App) {
 }
 
 impl MainWindow {
-    /// The menu of the area beside the tasks (`OnMainContentPointerReleased`): clear the tasks, or switch the view.
-    fn open_task_area_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let list = is_list_view(cx);
-        let clear = tr(if list { m::MainWindow_ClearTaskList } else { m::MainWindow_ClearThumbnailView });
-        // `CreateSwitchTaskViewModeItem`.
-        let switch = if list {
-            FlyoutEntry::item(tr(m::MainWindow_SwitchToThumbnailView), i::GRID, switch_task_view_mode)
-        } else {
-            FlyoutEntry::item(tr(m::MainWindow_SwitchToListView), i::LIST_VIEW, switch_task_view_mode)
-        };
-        // Clear is only listed while there are tasks (`Item(..., visible: ThumbnailItems.Count > 0)`).
-        let mut entries = Vec::new();
-        if !AppState::get(cx).tasks.is_empty() {
-            entries.push(FlyoutEntry::item(clear, i::CLEAR_LIST, clear_tasks));
-        }
-        entries.push(switch);
-        let view = cx.entity().downgrade();
-        let menu = cx.new(|_| {
-            FlyoutMenu::context(
-                "task-area-menu",
-                move |_| entries.clone(),
-                move |_, cx| {
-                    let _ = view.update(cx, |v, cx| {
-                        v.task_area_menu = None;
-                        cx.notify();
-                    });
-                },
-            )
-        });
-        self.task_area_menu = Some((position, menu));
-        cx.notify();
-    }
-
     /// Arrow keys, Home and End with the keyboard focus in the task area (`OnThumbnailPanelKeyDown`).
     fn task_area_key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
         let k = &e.keystroke;
-        // Cmd on macOS, as Ctrl elsewhere.
-        if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
+        // Cmd on macOS, as Ctrl elsewhere. An open menu takes the keys.
+        if k.modifiers.control || k.modifiers.alt || k.modifiers.platform || self.task_area_menu.is_some() {
             return;
         }
         let Some(key) = selection::NavKey::from_key(&k.key) else { return };
@@ -733,9 +704,9 @@ impl MainWindow {
             )
             .on_mouse_up(
                 MouseButton::Right,
-                cx.listener(|this, e: &MouseUpEvent, _, cx| {
+                cx.listener(|this, e: &MouseUpEvent, window, cx| {
                     if std::mem::take(&mut this.task_area_right_press) {
-                        this.open_task_area_menu(e.position, cx);
+                        this.open_task_area_menu(e.position, window, cx);
                     }
                 }),
             )
@@ -784,6 +755,7 @@ impl Render for MainWindow {
         let entity = cx.entity();
         div()
             .id("main-window")
+            .on_key_down(cx.listener(|v, e: &KeyDownEvent, window, cx| v.window_key_down(e, window, cx)))
             .size_full()
             .relative()
             .flex()
@@ -866,8 +838,15 @@ impl Render for MainWindow {
             }))
             // A file drag never presses a button, so a press while one seems to be over the window means it is stale (X11
             // can start one from a file list that arrives after the drag left). Drop it so the release uploads nothing.
-            .capture_any_mouse_down(cx.listener(|v, _, window, cx| {
+            .capture_any_mouse_down(cx.listener(|v, e: &MouseDownEvent, window, cx| {
                 v.preview_window_press();
+                // A context menu closes on a press outside it, and the press goes on to what is under it, as the
+                // `ContextMenu`'s light dismiss passes it through: a right press on another task selects it and its
+                // release opens that task's menu.
+                if v.task_area_menu.as_ref().is_some_and(|(_, menu)| !menu.read(cx).contains(e.position, cx)) {
+                    v.task_area_menu = None;
+                    cx.notify();
+                }
                 if v.dragged_files.take().is_some() {
                     cx.stop_active_drag(window);
                     cx.notify();
@@ -907,14 +886,7 @@ impl Render for MainWindow {
             })
             // `PlacementMode.Pointer`: the menu's top-left at the pointer.
             .when_some(task_area_menu, |d, (position, menu)| {
-                let view = cx.entity().downgrade();
-                d.child(dismiss_layer(move |_, cx| {
-                    let _ = view.update(cx, |v, cx| {
-                        v.task_area_menu = None;
-                        cx.notify();
-                    });
-                }))
-                .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
+                d.child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
             })
             .children(self.message.clone().map(|text| {
                 div().absolute().bottom(px(20.0)).left_0().right_0().flex().justify_center().child(

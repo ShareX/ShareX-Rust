@@ -467,6 +467,7 @@ impl MainWindow {
             .when(keyboard_focused, |d| d.child(row_focus_adorner(&p)))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.press_task(id, &e.modifiers, e.position, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.right_press_task(id, window, cx)))
+            .on_mouse_up(MouseButton::Right, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| this.release_task_right(e.position, window, cx)))
             // List rows select on click and open on double-click, like the ShareX 21 task list (`OnTaskRowDoubleTapped`).
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
                 // A press that became a drag opens nothing.
