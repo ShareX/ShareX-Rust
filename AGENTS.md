@@ -50,7 +50,8 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
    before anything else.
 3. **One task, one branch, one PR.** Branch off `rust` as `<who>/<area>-<topic>`, where `<who>` is your GitHub
    username in lower case (`jaex/region-layer-shell`). Keep it
-   to one area and to days, not weeks. Merge by squash. Rebase on `rust` instead of merging it in.
+   to one area and to days, not weeks. **Never squash-merge** (Michael, 26 Nov 2026): merge PRs with a regular merge
+   commit (`gh pr merge --merge`) so commit history is preserved. Rebase on `rust` instead of merging it in.
    **Pull, commit and push on your own, regularly, without being asked** (agents too):
    - Start every session with `git pull --rebase`, and pull again before each push, so you work on what the others
      pushed.
@@ -117,11 +118,12 @@ tie, and speed (P1) comes first (R001 §8 question 1 is still open).
 Agents: before you open a PR, review your own diff for bugs with a second model if you have one, and fix what it
 confirms. Say in the PR what you ran and what you did not.
 
-**Merge your own green pull requests, and delete the branch, without waiting to be asked** (Michael, 20 Nov 2026). When
-CI is green and the review found nothing blocking, squash-merge the PR, delete its branch (remote and local), pull
-`rust`, and say in one line what merged. Update the next PR on `rust` first if it conflicts. Do not
-leave green PRs open. Do not merge a red PR, one with a blocking finding, or one that needs a product decision (open a
-`spec-gap` issue and merge the safe default, as in #135).
+**Merge your own green pull requests, and delete the branch, without waiting to be asked** (Michael, 20 Nov 2026;
+updated 26 Nov 2026). When CI is green and the review found nothing blocking, merge the PR with a regular merge commit
+(`gh pr merge --merge`, never squash-merge), delete its branch (remote and local), pull `rust`, and say in one line what
+merged. Update the next PR on `rust` first if it conflicts. Do not leave green PRs open. Do not merge a red PR, one with
+a blocking finding, or one that needs a product decision (open a `spec-gap` issue and merge the safe default, as in
+#135).
 
 ## 5. Tracking
 
