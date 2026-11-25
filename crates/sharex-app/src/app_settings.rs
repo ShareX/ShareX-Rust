@@ -5,7 +5,7 @@ use gpui::{App, SharedString};
 use sharex_core::text::enum_description;
 use sharex_core::*;
 use sharex_icons::app as i;
-use sharex_l10n::{main as m, tr};
+use sharex_l10n::{helpers as h, main as m, tr};
 use sharex_ui::settings::{Card, Page, Row};
 use serde_json::Value;
 
@@ -108,10 +108,97 @@ fn tray_action(label: sharex_l10n::Key, get: fn(&settings::ApplicationConfig) ->
     Row::combo(tr(label), hotkey_type_names(), move |cx| get(&AppState::get(cx).config).index(), move |i, cx| set(&mut AppState::get_mut(cx).config, HotkeyType::ALL[i]))
 }
 
+/// The personal folder path being edited on the Paths page (`PersonalFolderPath`), read from `PersonalPath.cfg`
+/// when the window opens and written back when it closes, if it changed.
+#[derive(Default)]
+struct PersonalPathEdit {
+    text: String,
+    dirty: bool,
+}
+
+impl gpui::Global for PersonalPathEdit {}
+
+fn personal_path_text(cx: &App) -> String {
+    cx.try_global::<PersonalPathEdit>().map(|e| e.text.clone()).unwrap_or_default()
+}
+
+fn set_personal_path_text(text: String, cx: &mut App) {
+    let edit = cx.default_global::<PersonalPathEdit>();
+    if edit.text != text {
+        edit.text = text;
+        edit.dirty = true;
+    }
+}
+
+/// `PersonalFolderPreview`: the folder the typed path stands for.
+fn personal_folder_preview(cx: &App) -> std::path::PathBuf {
+    sharex_core::paths::personal_folder_preview(&personal_path_text(cx), AppState::get(cx).paths.portable)
+}
+
+/// `OnBrowsePersonalFolderClick`: picks a folder and puts it in the text box.
+fn browse_personal_folder(cx: &mut App) {
+    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+    cx.spawn(async move |cx| {
+        if let Ok(Ok(Some(paths))) = receiver.await {
+            if let Some(folder) = paths.into_iter().next() {
+                let _ = cx.update(|cx| {
+                    set_personal_path_text(folder.display().to_string(), cx);
+                    cx.refresh_windows();
+                });
+            }
+        }
+    })
+    .detach();
+}
+
+/// `OpenPersonalFolder` (`FileHelpers.OpenFolder`): opens the previewed folder, or says it does not exist.
+fn open_personal_folder(window: &mut gpui::Window, cx: &mut App) {
+    let folder = personal_folder_preview(cx);
+    if folder.is_dir() {
+        sharex_core::shell::open_path(&folder);
+    } else {
+        let message = format!("{}\n{}", tr(h::Helpers_OpenFolder_Folder_not_exist_), folder.display());
+        // Dropping the answer would close the dialog at once.
+        let answer = window.prompt(gpui::PromptLevel::Info, &message, None, &[tr(h::MyMessageBox_MyMessageBox_OK)], cx);
+        cx.spawn(async move |_| {
+            let _ = answer.await;
+        })
+        .detach();
+    }
+}
+
+/// `FlushPersonalPath`: writes a changed personal folder path to `PersonalPath.cfg`. The new folder is used from
+/// the next start; the settings and history in the old folder stay where they are. Returns the message to show
+/// when the file cannot be written.
+fn flush_personal_path(cx: &mut App) -> Option<String> {
+    let edit = cx.default_global::<PersonalPathEdit>();
+    if !std::mem::take(&mut edit.dirty) {
+        return None;
+    }
+    let text = sharex_core::paths::sanitize_personal_path(&edit.text);
+    let file = sharex_core::paths::personal_path_config_file();
+    match sharex_core::paths::write_personal_path_config(&file, &text) {
+        Ok(changed) => {
+            if changed {
+                log::info!("personal folder path \"{text}\" stored in {}; it takes effect after a restart", file.display());
+            }
+            None
+        }
+        Err(e) => {
+            log::error!("cannot write {}: {e}", file.display());
+            Some(if e.kind() == std::io::ErrorKind::PermissionDenied {
+                tr(m::Program_WritePersonalPathConfig_Cant_access_to_file).replace("{0}", &file.display().to_string())
+            } else {
+                e.to_string()
+            })
+        }
+    }
+}
+
 pub fn pages(cx: &App) -> Vec<Page> {
     let config = &AppState::get(cx).config;
     let binary = config.binary_units;
-    let personal = AppState::get(cx).paths.personal_folder.display().to_string();
+    let personal = personal_folder_preview(cx).display().to_string();
     let screenshots = AppState::get(cx).screenshots_folder().display().to_string();
     let mut pages = vec![
         Page {
@@ -230,7 +317,18 @@ pub fn pages(cx: &App) -> Vec<Page> {
             cards: vec![
                 Card::new(
                     tr(m::ApplicationSettingsWindow_ShareXPersonalFolder),
-                    vec![Row::hint(personal), Row::hint(tr(m::ApplicationSettingsWindow_ChangesToThePersonalFolderAreStoredImmediatelyAndTakeEffectAfterRestart))],
+                    vec![
+                        Row::text_buttons(
+                            |cx| personal_path_text(cx),
+                            |v, cx| set_personal_path_text(v, cx),
+                            vec![
+                                (tr(m::ApplicationSettingsWindow_Browse).into(), std::rc::Rc::new(|_, cx| browse_personal_folder(cx))),
+                                (tr(m::ApplicationSettingsWindow_Open).into(), std::rc::Rc::new(|window, cx| open_personal_folder(window, cx))),
+                            ],
+                        ),
+                        Row::hint(personal),
+                        Row::hint(tr(m::ApplicationSettingsWindow_ChangesToThePersonalFolderAreStoredImmediatelyAndTakeEffectAfterRestart)),
+                    ],
                 ),
                 Card::new(
                     tr(m::ApplicationSettingsWindow_ScreenshotsFolder),
@@ -498,14 +596,37 @@ pub fn pages(cx: &App) -> Vec<Page> {
     pages
 }
 
+/// The open Application settings window: opening it again brings it to the front (`ApplicationSettingsIntegration.Show`).
+#[derive(Default)]
+struct OpenWindow(Option<gpui::WindowHandle<sharex_ui::settings::SettingsView>>);
+
+impl gpui::Global for OpenWindow {}
+
 /// Opens the Application settings window; settings are saved when it closes.
 pub fn open(cx: &mut App) {
+    if let Some(handle) = cx.default_global::<OpenWindow>().0 {
+        if handle.update(cx, |_, window, _| window.activate_window()).is_ok() {
+            return;
+        }
+    }
+    cx.set_global(PersonalPathEdit { text: sharex_core::paths::read_personal_path_config(&sharex_core::paths::personal_path_config_file()), dirty: false });
     match sharex_ui::settings::open_settings_window(tr(m::ApplicationSettingsWindow_WindowTitle), pages, |cx| crate::main_window::refresh(cx), cx) {
         Ok(handle) => {
+            cx.set_global(OpenWindow(Some(handle)));
             let _ = handle.update(cx, |_, window, cx| {
-                window.on_window_should_close(cx, |_, cx| {
+                window.on_window_should_close(cx, move |window, cx| {
                     AppState::get_mut(cx).save();
                     crate::hotkeys::register_all(cx);
+                    // `PersonalPathManager.WriteConfig` shows a message box and the window still closes.
+                    if let Some(message) = flush_personal_path(cx) {
+                        let answer = window.prompt(gpui::PromptLevel::Warning, &message, None, &[tr(h::MyMessageBox_MyMessageBox_OK)], cx);
+                        cx.spawn(async move |cx| {
+                            let _ = answer.await;
+                            let _ = handle.update(cx, |_, window, _| window.remove_window());
+                        })
+                        .detach();
+                        return false;
+                    }
                     true
                 });
             });
