@@ -40,6 +40,7 @@ pub(crate) mod progress_ui;
 pub mod response_window;
 pub mod ruler;
 pub mod start_screen;
+pub(crate) mod startup;
 pub mod state;
 mod sys;
 pub mod task_settings;

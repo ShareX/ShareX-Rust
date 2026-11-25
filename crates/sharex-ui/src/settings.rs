@@ -196,6 +196,8 @@ pub struct SettingsView {
     on_change: Rc<dyn Fn(&mut App)>,
     /// Top margin of section titles: 4 in Application settings, 1 in Task settings.
     pub section_title_top: f32,
+    /// Runs when a page is picked in the navigation, with its id (`SelectedNavigationItem`'s setter).
+    pub on_select: Option<Rc<dyn Fn(&'static str, &mut App)>>,
 }
 
 impl SettingsView {
@@ -225,6 +227,7 @@ impl SettingsView {
             _search_subscription: sub,
             on_change: Rc::new(on_change),
             section_title_top: 4.0,
+            on_select: None,
         }
     }
 
@@ -232,6 +235,9 @@ impl SettingsView {
         self.selected = id;
         self.open_combo = None;
         self.close_color_picker(cx);
+        if let Some(on_select) = self.on_select.clone() {
+            on_select(id, cx);
+        }
         cx.notify();
     }
 

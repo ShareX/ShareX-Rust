@@ -311,6 +311,19 @@ pub fn pages(cx: &App) -> Vec<Page> {
                 ),
             ],
         },
+        // Only start with the system so far: the shell menu, Send to, browser extension and Steam rows are AS-03 to
+        // AS-05 (#29, #30, #31).
+        Page {
+            id: "integration",
+            level: 0,
+            icon: i::PLUG,
+            title: tr(m::ApplicationSettingsWindow_Integration).into(),
+            cards: vec![Card::new(
+                crate::startup::section_title(),
+                vec![Row::check(crate::startup::get(cx).text, |cx| crate::startup::get(cx).checked, |v, cx| crate::startup::set(v, cx))
+                    .enabled_when(|cx| crate::startup::get(cx).enabled)],
+            )],
+        },
         Page {
             id: "paths",
             level: 0,
@@ -617,7 +630,14 @@ pub fn open(cx: &mut App) {
     match sharex_ui::settings::open_settings_window(tr(m::ApplicationSettingsWindow_WindowTitle), pages, |cx| crate::main_window::refresh(cx), cx) {
         Ok(handle) => {
             cx.set_global(OpenWindow(Some(handle)));
-            let _ = handle.update(cx, |_, window, cx| {
+            // `Reload` and opening the Integration page read the startup state again (`RefreshStartWithWindows`).
+            crate::startup::refresh(cx);
+            let _ = handle.update(cx, |view, window, cx| {
+                view.on_select = Some(std::rc::Rc::new(|id, cx| {
+                    if id == "integration" {
+                        crate::startup::refresh(cx);
+                    }
+                }));
                 window.on_window_should_close(cx, move |window, cx| {
                     AppState::get_mut(cx).save();
                     crate::hotkeys::register_all(cx);

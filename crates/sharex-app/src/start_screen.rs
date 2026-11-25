@@ -10,8 +10,8 @@
 //!
 //! The settings are written as the C# app writes them, so its settings file stays compatible. What the Rust theme
 //! does not apply yet: the accent color, following the system theme or accent, and compact spacing (AS-07, #33);
-//! they take effect when it does. Start with the system (AS-02, #28) is not ported, so its row is disabled, as the C#
-//! row is when `StartupManager` fails.
+//! they take effect when it does. Start with the system reads and changes the system's startup entry at once
+//! (`crate::startup`), as the Integration page does.
 
 use crate::state::AppState;
 use gpui::{
@@ -38,16 +38,6 @@ use std::sync::Arc;
 // ---------------------------------------------------------------------------------------------------------------
 
 /// Whether the start screen opens on this run (`Program.cs`: `ShowStartScreen && !StartupOptions.Sandbox`).
-/// The label of the "run at startup" option. The reference text names Windows, which is right on Windows only, so
-/// elsewhere the option says it runs when the user logs in.
-fn startup_label() -> String {
-    if std::env::consts::OS == "windows" {
-        tr(m::ApplicationSettingsForm_cbStartWithWindows_Text).to_string()
-    } else {
-        tr(m::StartScreen_RunAtLogin).to_string()
-    }
-}
-
 pub fn should_show(config: &ApplicationConfig, sandbox: bool) -> bool {
     config.show_start_screen && !sandbox
 }
@@ -437,6 +427,8 @@ pub struct StartScreen {
 impl StartScreen {
     fn new(on_closed: Rc<RefCell<Option<OnClosed>>>, cx: &mut Context<Self>) -> Self {
         let lists = ["theme", "accent", "icon-pack", "spacing"].into_iter().map(|k| (k, cx.focus_handle().tab_stop(true))).collect();
+        // `Reload` calls `RefreshStartWithWindows`.
+        crate::startup::refresh(cx);
         Self {
             focus: cx.focus_handle(),
             lists,
@@ -1059,10 +1051,23 @@ impl StartScreen {
     fn general(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let lh = Theme::get(cx).line_height;
         let language = self.language_row(p, window, cx);
-        // Start with the system is not ported yet (AS-02, #28): the row stays disabled and off, as the C# row is
-        // when `StartupManager` cannot read the state.
+        // `StartWithWindows`: the switch takes clicks only while ShareX owns the state, and the title says who turned
+        // it off or on otherwise (`StartWithWindowsText`).
         // The Fluent `ToggleSwitch` keeps 12px after the switch even without its On and Off text (measured).
-        let startup = div().flex_none().mr(px(12.0)).opacity(0.4).child(form::switch_pill(false, p));
+        let option = crate::startup::get(cx);
+        let checked = option.checked;
+        let startup = div()
+            .id("start-with-system")
+            .flex_none()
+            .mr(px(12.0))
+            .child(form::switch_pill(checked, p))
+            .when(!option.enabled, |d| d.opacity(0.4))
+            .when(option.enabled, |d| {
+                d.cursor_pointer().on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    crate::startup::set(!checked, cx);
+                    cx.notify();
+                }))
+            });
         div()
             .mt(px(20.0))
             .bg(hsla(p.background_panel))
@@ -1073,7 +1078,7 @@ impl StartScreen {
             .flex_col()
             .child(Self::setting_row(i::LANGUAGE, remove_trailing_colon(tr(m::ApplicationSettingsWindow_LanguageLabel)).to_string().into(), language, lh, p))
             .child(div().h(px(1.0)).bg(hsla(p.border)))
-            .child(Self::setting_row(i::ROCKET, startup_label().into(), startup.into_any_element(), lh, p))
+            .child(Self::setting_row(i::ROCKET, option.text.into(), startup.into_any_element(), lh, p))
             .into_any_element()
     }
 }
@@ -1238,13 +1243,6 @@ pub(crate) fn primary_button(id: &'static str, label: &'static str, radius: f32,
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_startup_option_names_windows_only_on_windows() {
-        let label = startup_label();
-        assert_eq!(label.contains("Windows"), std::env::consts::OS == "windows", "{label}");
-        assert!(label.starts_with("Run ShareX when"), "{label}");
-    }
 
     fn config() -> ApplicationConfig {
         ApplicationConfig::default()

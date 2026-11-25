@@ -1,0 +1,137 @@
+//! macOS: a per-user launch agent, `com.getsharex.ShareX.plist` in `~/Library/LaunchAgents`, in place of the C# app's
+//! `ShareX.lnk` in the Startup folder. launchd runs it when the user logs in (`RunAtLoad`), starting the ShareX
+//! executable with `-silent`, and it counts as ShareX's only while it starts this executable, as
+//! `ShortcutHelpers.CheckShortcut` compares the shortcut's target. A launch agent works for a plain executable as well as
+//! an app bundle, where a login item (`SMAppService`) needs a signed bundle.
+//!
+//! Compiled on every system so the agent is tested everywhere; only macOS uses it.
+
+use super::{StartupState, StartupTarget, SILENT_ARGUMENT};
+use std::path::{Path, PathBuf};
+
+/// The agent's label, and its file name with `.plist`.
+pub const LABEL: &str = "com.getsharex.ShareX";
+
+/// `~/Library/LaunchAgents`.
+pub fn folder() -> Option<PathBuf> {
+    dirs::home_dir().map(|home| home.join("Library").join("LaunchAgents"))
+}
+
+fn file_name() -> String {
+    format!("{LABEL}.plist")
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+/// The property list `set` writes.
+pub fn agent(target: &Path) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<plist version=\"1.0\">\n\
+<dict>\n\
+\t<key>Label</key>\n\
+\t<string>{LABEL}</string>\n\
+\t<key>ProgramArguments</key>\n\
+\t<array>\n\
+\t\t<string>{}</string>\n\
+\t\t<string>{SILENT_ARGUMENT}</string>\n\
+\t</array>\n\
+\t<key>RunAtLoad</key>\n\
+\t<true/>\n\
+</dict>\n\
+</plist>\n",
+        escape(&target.to_string_lossy())
+    )
+}
+
+/// The program an agent starts: the first string of its `ProgramArguments`, else its `Program`.
+fn program(plist: &str) -> Option<String> {
+    let first_string_after = |key: &str| -> Option<String> {
+        let rest = &plist[plist.find(key)? + key.len()..];
+        let start = rest.find("<string>")? + "<string>".len();
+        let end = rest[start..].find("</string>")? + start;
+        Some(unescape(rest[start..end].trim()))
+    };
+    first_string_after("<key>ProgramArguments</key>").or_else(|| first_string_after("<key>Program</key>")).filter(|p| !p.is_empty())
+}
+
+/// `StartupManager.State` read from `folder`: enabled while the agent starts `target`, disabled otherwise. An agent
+/// that cannot be read counts as missing, as a shortcut `CheckShortcut` cannot read does.
+pub fn state_in(folder: &Path, target: &StartupTarget) -> StartupState {
+    match std::fs::read_to_string(folder.join(file_name())).ok().as_deref().and_then(program) {
+        Some(program) if target.matches(Path::new(&program)) => StartupState::Enabled,
+        _ => StartupState::Disabled,
+    }
+}
+
+/// `StartupManager.State = Enabled or Disabled` in `folder`: enabling replaces any agent with one that starts
+/// `target`, disabling deletes the agent whatever it starts.
+pub fn set_in(folder: &Path, target: &StartupTarget, enable: bool) -> std::io::Result<()> {
+    let file = folder.join(file_name());
+    if enable {
+        std::fs::create_dir_all(folder)?;
+        std::fs::write(&file, agent(&target.path))
+    } else {
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(path: &str) -> StartupTarget {
+        StartupTarget { path: PathBuf::from(path), case_insensitive: false }
+    }
+
+    fn temp_folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("sharex-startup-launchd-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        folder
+    }
+
+    #[test]
+    fn the_launch_agent_starts_sharex_silently_at_login() {
+        let plist = agent(Path::new("/Applications/ShareX.app/Contents/MacOS/sharex"));
+        assert!(plist.contains("<key>Label</key>\n\t<string>com.getsharex.ShareX</string>"), "{plist}");
+        assert!(
+            plist.contains("<array>\n\t\t<string>/Applications/ShareX.app/Contents/MacOS/sharex</string>\n\t\t<string>-silent</string>\n\t</array>"),
+            "{plist}"
+        );
+        assert!(plist.contains("<key>RunAtLoad</key>\n\t<true/>"), "{plist}");
+    }
+
+    #[test]
+    fn the_program_path_is_escaped_and_read_back() {
+        let path = "/Users/a & b/<x>/sharex";
+        let plist = agent(Path::new(path));
+        assert!(plist.contains("/Users/a &amp; b/&lt;x&gt;/sharex"), "{plist}");
+        assert_eq!(program(&plist).as_deref(), Some(path));
+        assert_eq!(program("<dict><key>Program</key><string>/bin/x</string></dict>").as_deref(), Some("/bin/x"));
+        assert_eq!(program("<dict></dict>"), None);
+    }
+
+    #[test]
+    fn the_agent_round_trips_through_the_folder() {
+        let folder = temp_folder("round-trip");
+        let sharex = target("/Applications/ShareX.app/Contents/MacOS/sharex");
+        assert_eq!(state_in(&folder, &sharex), StartupState::Disabled);
+        set_in(&folder, &sharex, true).unwrap();
+        assert_eq!(state_in(&folder, &sharex), StartupState::Enabled);
+        assert_eq!(state_in(&folder, &target("/elsewhere/sharex")), StartupState::Disabled, "another executable's agent");
+        set_in(&folder, &target("/elsewhere/sharex"), false).unwrap();
+        assert!(!folder.join(file_name()).exists());
+        set_in(&folder, &sharex, false).unwrap();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}

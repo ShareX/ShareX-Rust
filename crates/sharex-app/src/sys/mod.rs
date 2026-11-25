@@ -15,6 +15,8 @@ mod other;
 #[cfg(not(windows))]
 pub use other::*;
 
+pub mod startup;
+
 #[cfg(windows)]
 mod display_windows;
 #[cfg(not(windows))]
