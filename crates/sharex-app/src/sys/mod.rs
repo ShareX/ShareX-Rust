@@ -15,6 +15,14 @@ mod other;
 #[cfg(not(windows))]
 pub use other::*;
 
+/// Desktop notifications with the app's own icon: the Linux sender; Windows and macOS show the notification window.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[path = "notify_linux.rs"]
+pub mod notify;
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+#[path = "notify_other.rs"]
+pub mod notify;
+
 #[cfg(windows)]
 mod display_windows;
 #[cfg(not(windows))]
@@ -27,9 +35,6 @@ pub mod shell;
 #[cfg(not(windows))]
 #[path = "shell_other.rs"]
 pub mod shell;
-
-/// A rectangle in desktop pixels: x, y, width, height.
-pub type DesktopRect = (i32, i32, i32, i32);
 
 /// What the main window's taskbar button shows (`TaskbarProgressBarStatus` and the value `TaskbarManager` sets).
 /// [`set_taskbar_progress`] sets it on Windows (`ITaskbarList3`); macOS and Linux do nothing: the Avalonia app's
