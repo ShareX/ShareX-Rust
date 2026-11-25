@@ -7001,6 +7001,7 @@ dependencies = [
  "indexmap",
  "ksni",
  "log",
+ "notify-rust",
  "raw-window-handle",
  "serde_json",
  "sharex-annotate",

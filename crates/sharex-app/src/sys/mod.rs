@@ -15,6 +15,14 @@ mod other;
 #[cfg(not(windows))]
 pub use other::*;
 
+/// Desktop notifications with the app's own icon: the Linux sender; Windows and macOS show the notification window.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[path = "notify_linux.rs"]
+pub mod notify;
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+#[path = "notify_other.rs"]
+pub mod notify;
+
 #[cfg(windows)]
 mod display_windows;
 #[cfg(not(windows))]
