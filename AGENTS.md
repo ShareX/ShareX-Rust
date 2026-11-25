@@ -109,6 +109,8 @@ tie, and speed (P1) comes first (R001 §8 question 1 is still open).
 - UI work was compared with the C# app at the same size and scaling (`docs/rust/DEVELOPMENT.md`, `parity compare`), and the
   result is in the PR.
 - The spec or issue it implements is linked, and `docs/rust/STATUS.md` shows the new state.
+- A difference from the C# app that you chose on purpose (a platform's own convention, wording, paths) has a row in
+  `docs/rust/DIFFERENCES.md`, and `scripts/check-differences.sh` passes.
 - Someone other than the author has looked at it. A lead may merge a PR in their own area once CI is green and one
   other member has approved. Agents' PRs are approved by the human they work for.
 
