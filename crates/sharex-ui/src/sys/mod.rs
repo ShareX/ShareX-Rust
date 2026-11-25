@@ -4,6 +4,49 @@
 mod windows;
 #[cfg(windows)]
 mod windows_thumbnail;
+#[cfg(windows)]
+mod windows_drag;
+
+/// Whether ShareX can drag files out of a window here ([`crate::file_drag`]): Windows only so far (#422).
+pub(crate) const FILE_DRAG: bool = cfg!(windows);
+
+/// The system's drag rectangle in pixels, as Avalonia's `GetTapSize(PointerType.Mouse)` gives it: `SM_CXDRAG` and
+/// `SM_CYDRAG` on Windows, 4 x 4 elsewhere.
+pub(crate) fn drag_rectangle() -> (f32, f32) {
+    #[cfg(windows)]
+    {
+        windows_drag::drag_rectangle()
+    }
+    #[cfg(not(windows))]
+    {
+        (4.0, 4.0)
+    }
+}
+
+/// Starts dragging `files` out of `window` (copy only). Windows has ShareX's own drag; elsewhere this does nothing.
+pub(crate) fn start_file_drag(window: &gpui::Window, cx: &mut gpui::App, files: Vec<std::path::PathBuf>) {
+    #[cfg(windows)]
+    {
+        windows_drag::start_file_drag(window, cx, files);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, cx);
+        log::debug!("dragging {} file(s) out of a window is not supported on this system", files.len());
+    }
+}
+
+/// The window a drag that [`start_file_drag`] began is coming from, while it lasts.
+pub(crate) fn file_drag_source() -> Option<gpui::WindowId> {
+    #[cfg(windows)]
+    {
+        windows_drag::file_drag_source()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
 
 /// The system's thumbnail of a file, asked for at `width` x `height` pixels, keeping its aspect ratio
 /// (`NativeMethods.GetFileThumbnail`). The shell may return it larger than asked (a portrait video asked for at

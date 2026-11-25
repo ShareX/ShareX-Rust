@@ -465,11 +465,12 @@ impl MainWindow {
             .when(!selected, |d| d.hover(move |s| s.bg(hover_bg)))
             .child(line)
             .when(keyboard_focused, |d| d.child(row_focus_adorner(&p)))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.press_task(id, &e.modifiers, window, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.press_task(id, &e.modifiers, e.position, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.right_press_task(id, window, cx)))
             // List rows select on click and open on double-click, like the ShareX 21 task list (`OnTaskRowDoubleTapped`).
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                if e.click_count() != 2 || this.selection.suppress_click {
+                // A press that became a drag opens nothing.
+                if e.click_count() != 2 || this.selection.suppress_click || this.selection.file_drag.passed() {
                     return;
                 }
                 let command = AppState::get(cx).tasks.iter().find(|t| t.id == id).and_then(try_open_command);

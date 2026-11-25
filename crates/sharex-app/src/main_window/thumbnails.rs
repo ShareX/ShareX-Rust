@@ -762,10 +762,11 @@ impl MainWindow {
             .child(preview)
             .when(show_title && title_location == ThumbnailTitleLocation::Bottom, |d| d.child(title_row("title-bottom")))
             .when(keyboard_focused, |d| d.child(focus_adorner(&p)))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.press_task(id, &e.modifiers, window, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.press_task(id, &e.modifiers, e.position, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.right_press_task(id, window, cx)))
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                let suppressed = this.selection.suppress_click;
+                // A press that became a drag runs no click action (`wasDragging`).
+                let suppressed = this.selection.suppress_click || this.selection.file_drag.passed();
                 let after_suppressed = std::mem::replace(&mut this.selection.last_click_suppressed, suppressed);
                 if suppressed {
                     return;
