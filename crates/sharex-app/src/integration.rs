@@ -1,0 +1,583 @@
+//! Shell integration (`IntegrationHelpers`): the Explorer context menu entries, the "Send to" shortcut and the
+//! `.sxcu` and `.sxie` file associations.
+//!
+//! The keys, values and command lines are worked out here, without touching the system, so they are tested on every
+//! platform. They are written through a [`Registry`]: the current user's hive on Windows (`sys::shell`), a map in
+//! the tests. The C# app runs on Windows only, so on macOS and Linux [`sys::shell::AVAILABLE`] is false and the
+//! Integration page shows none of these options.
+
+use crate::sys::shell as sys;
+use sharex_l10n::{main as m, tr};
+use std::path::{Path, PathBuf};
+
+/// Reads and writes `REG_SZ` values under one root (`RegistryHelpers` on `HKEY_CURRENT_USER`). `name` is `None`
+/// for a key's default value.
+pub trait Registry {
+    /// The string value, or `None` when the key or value is missing or is not a string (`GetValueString`).
+    fn get_string(&self, path: &str, name: Option<&str>) -> Option<String>;
+    /// Creates the key and any missing parents and sets a `REG_SZ` value (`CreateRegistry`).
+    fn set_string(&mut self, path: &str, name: Option<&str>, value: &str) -> std::io::Result<()>;
+    /// Deletes the key and everything under it; a missing key is not an error (`DeleteSubKeyTree(path, false)`).
+    fn delete_tree(&mut self, path: &str) -> std::io::Result<()>;
+}
+
+/// The options of the Integration page's Windows card that write registry keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellMenu {
+    /// "Upload with ShareX" on every file and folder (`ShellContextMenu`).
+    Upload,
+    /// "Edit with ShareX Image editor" on images (`EditWithShareX`).
+    ImageEditor,
+    /// "Edit with ShareX Photo editor" on images (`EditWithShareXPhotoEditor`).
+    PhotoEditor,
+}
+
+/// The file types ShareX opens itself, registered at startup (`FileTypeRegistration.RegisterMissingExtensions`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileType {
+    /// `.sxcu`, imported with `-CustomUploader`.
+    CustomUploader,
+    /// `.sxie`, imported with `-ImageEffect`. Not registered at startup yet (`STARTUP_FILE_TYPES`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    ImageEffect,
+}
+
+/// The executable the entries start, as the C# app writes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppLocation {
+    /// `ApplicationPath`: the executable's path in quotes.
+    pub application: String,
+    /// `FileIconPath`: `ShareX_File_Icon.ico` in the executable's folder, in quotes.
+    pub file_icon: String,
+}
+
+impl AppLocation {
+    pub fn new(exe: &Path) -> Self {
+        // Split on either separator, so the Windows values are the same when the tests run elsewhere.
+        let exe = exe.to_string_lossy();
+        let icon = match exe.rfind(['\\', '/']) {
+            Some(i) => format!("{}ShareX_File_Icon.ico", &exe[..=i]),
+            None => "ShareX_File_Icon.ico".to_string(),
+        };
+        AppLocation { application: format!("\"{exe}\""), file_icon: format!("\"{icon}\"") }
+    }
+
+    /// The running executable (`Environment.ProcessPath`).
+    pub fn current() -> Option<Self> {
+        std::env::current_exe().ok().map(|exe| Self::new(&exe))
+    }
+}
+
+/// One value to write: the key, the value name (`None` for the default value) and the data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Value {
+    pub path: String,
+    pub name: Option<&'static str>,
+    pub data: String,
+}
+
+impl Value {
+    fn default(path: impl Into<String>, data: impl Into<String>) -> Self {
+        Value { path: path.into(), name: None, data: data.into() }
+    }
+
+    fn named(path: impl Into<String>, name: &'static str, data: impl Into<String>) -> Self {
+        Value { path: path.into(), name: Some(name), data: data.into() }
+    }
+}
+
+/// What one option writes, removes and checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Written in this order when the option is turned on.
+    pub values: Vec<Value>,
+    /// Deleted, with everything under them, when the option is turned off and before it is written again.
+    pub keys: Vec<String>,
+    /// The option is on when each of these default values equals its data, ignoring case (`CheckStringValue`).
+    pub checks: Vec<Value>,
+    /// Tell the shell that file associations changed after writing (`SHChangeNotify(SHCNE_ASSOCCHANGED)`).
+    pub notify_associations: bool,
+}
+
+const SHELL_EXT_MENU_FILES: &str = r"Software\Classes\*\shell\ShareX";
+const SHELL_EXT_MENU_DIRECTORY: &str = r"Software\Classes\Directory\shell\ShareX";
+const SHELL_EXT_EDIT_IMAGE: &str = r"Software\Classes\SystemFileAssociations\image\shell\ShareXImageEditor";
+const SHELL_EXT_PHOTO_EDITOR_IMAGE: &str = r"Software\Classes\SystemFileAssociations\image\shell\ShareXPhotoEditor";
+
+/// The registry entries of a context menu option. `description` is the menu text in the current language.
+pub fn shell_menu_entry(menu: ShellMenu, app: &AppLocation, description: &str) -> Entry {
+    let icon = format!("{},0", app.application);
+    let verb = |key: &str, command: String| {
+        let command_key = format!(r"{key}\command");
+        (
+            vec![Value::default(key, description), Value::named(key, "Icon", icon.clone()), Value::default(&command_key, command.clone())],
+            Value::default(command_key, command),
+        )
+    };
+    match menu {
+        ShellMenu::Upload => {
+            // `ShellExtPath`: the file or folder alone, which the command line uploads.
+            let command = format!("{} \"%1\"", app.application);
+            let (mut values, files_check) = verb(SHELL_EXT_MENU_FILES, command.clone());
+            let (directory_values, directory_check) = verb(SHELL_EXT_MENU_DIRECTORY, command);
+            values.extend(directory_values);
+            Entry {
+                values,
+                keys: vec![SHELL_EXT_MENU_FILES.into(), SHELL_EXT_MENU_DIRECTORY.into()],
+                checks: vec![files_check, directory_check],
+                notify_associations: false,
+            }
+        }
+        ShellMenu::ImageEditor => {
+            let (values, check) = verb(SHELL_EXT_EDIT_IMAGE, format!("{} -ImageEditor \"%1\"", app.application));
+            Entry { values, keys: vec![SHELL_EXT_EDIT_IMAGE.into()], checks: vec![check], notify_associations: false }
+        }
+        ShellMenu::PhotoEditor => {
+            let (values, check) = verb(SHELL_EXT_PHOTO_EDITOR_IMAGE, format!("{} -PhotoEditor \"%1\"", app.application));
+            Entry { values, keys: vec![SHELL_EXT_PHOTO_EDITOR_IMAGE.into()], checks: vec![check], notify_associations: false }
+        }
+    }
+}
+
+/// The registry entries of a file type: the extension's class, its name, icon and open command.
+pub fn file_type_entry(file_type: FileType, app: &AppLocation) -> Entry {
+    let (extension, class, name, switch) = match file_type {
+        FileType::CustomUploader => (".sxcu", "ShareX.sxcu", "ShareX custom uploader", "-CustomUploader"),
+        FileType::ImageEffect => (".sxie", "ShareX.sxie", "ShareX image effect", "-ImageEffect"),
+    };
+    let extension_key = format!(r"Software\Classes\{extension}");
+    let class_key = format!(r"Software\Classes\{class}");
+    let command_key = format!(r"{class_key}\shell\open\command");
+    let command = format!("{} {switch} \"%1\"", app.application);
+    Entry {
+        values: vec![
+            Value::default(&extension_key, class),
+            Value::default(&class_key, name),
+            Value::default(format!(r"{class_key}\DefaultIcon"), app.file_icon.clone()),
+            Value::default(&command_key, command.clone()),
+        ],
+        keys: vec![extension_key.clone(), class_key],
+        checks: vec![Value::default(extension_key, class), Value::default(command_key, command)],
+        notify_associations: true,
+    }
+}
+
+/// `string.Equals(a, b, StringComparison.OrdinalIgnoreCase)`: each character compared by its simple uppercase form.
+pub fn eq_ordinal_ignore_case(a: &str, b: &str) -> bool {
+    fn upper(c: char) -> char {
+        let mut it = c.to_uppercase();
+        match (it.next(), it.next()) {
+            (Some(u), None) => u,
+            _ => c,
+        }
+    }
+    a.chars().count() == b.chars().count() && a.chars().zip(b.chars()).all(|(x, y)| x == y || upper(x) == upper(y))
+}
+
+/// Whether the option is on: every checked value is there and points at this executable.
+pub fn is_registered(registry: &dyn Registry, entry: &Entry) -> bool {
+    entry.checks.iter().all(|c| registry.get_string(&c.path, c.name).is_some_and(|v| eq_ordinal_ignore_case(&v, &c.data)))
+}
+
+/// Turns an option on or off. Its keys are always deleted first, so turning it on also replaces entries that
+/// point at another executable (`Unregister...` then `Register...`). Stops at the first error, as the C# app's
+/// `try` block does. Returns whether the caller should tell the shell that associations changed.
+pub fn set_registered(registry: &mut dyn Registry, entry: &Entry, on: bool) -> std::io::Result<bool> {
+    for key in &entry.keys {
+        registry.delete_tree(key)?;
+    }
+    if !on {
+        return Ok(false);
+    }
+    for v in &entry.values {
+        registry.set_string(&v.path, v.name, &v.data)?;
+    }
+    Ok(entry.notify_associations)
+}
+
+/// The Send To shortcut: `ShareX.lnk` in the Send To folder (`ShortcutHelpers.GetShortcutPath`).
+pub fn send_to_shortcut(send_to_folder: &Path) -> PathBuf {
+    send_to_folder.join("ShareX.lnk")
+}
+
+/// `ShortcutHelpers.CheckShortcut`: the shortcut's target is this executable.
+pub fn shortcut_points_at(target: Option<&str>, exe: &Path) -> bool {
+    let exe = exe.to_string_lossy();
+    !exe.is_empty() && target.is_some_and(|t| !t.is_empty() && eq_ordinal_ignore_case(t, &exe))
+}
+
+/// The menu text of a context menu option, in the current language (`IntegrationHelpers.ShellExt*Desc`).
+pub fn shell_menu_description(menu: ShellMenu) -> String {
+    tr(match menu {
+        ShellMenu::Upload => m::IntegrationHelpers_UploadWithShareX,
+        ShellMenu::ImageEditor => m::IntegrationHelpers_EditWithShareX,
+        ShellMenu::PhotoEditor => m::IntegrationHelpers_EditWithShareXPhotoEditor,
+    })
+    .to_string()
+}
+
+/// `IntegrationHelpers.Check*ShellContextMenuButton`. False where the system has no registry.
+pub fn shell_menu_enabled(menu: ShellMenu) -> bool {
+    let Some(app) = AppLocation::current() else { return false };
+    let entry = shell_menu_entry(menu, &app, &shell_menu_description(menu));
+    sys::with_registry(|registry| is_registered(registry, &entry)).unwrap_or(false)
+}
+
+/// `IntegrationHelpers.Create*ShellContextMenuButton`: errors are logged, as the C# app writes them to the debug log.
+pub fn set_shell_menu(menu: ShellMenu, on: bool) {
+    let Some(app) = AppLocation::current() else { return };
+    let entry = shell_menu_entry(menu, &app, &shell_menu_description(menu));
+    apply(&entry, on, &format!("{menu:?} context menu"));
+}
+
+fn apply(entry: &Entry, on: bool, what: &str) {
+    match sys::with_registry(|registry| set_registered(registry, entry, on)) {
+        Some(Ok(true)) => sys::notify_associations_changed(),
+        Some(Ok(false)) | None => {}
+        Some(Err(e)) => log::error!("{what}: {e}"),
+    }
+}
+
+/// `IntegrationHelpers.CheckSendToMenuButton`.
+pub fn send_to_enabled() -> bool {
+    let (Some(folder), Ok(exe)) = (sys::send_to_folder(), std::env::current_exe()) else { return false };
+    let shortcut = send_to_shortcut(&folder);
+    shortcut.is_file() && shortcut_points_at(sys::shortcut_target(&shortcut).as_deref(), &exe)
+}
+
+/// `IntegrationHelpers.CreateSendToMenuButton` (`ShortcutHelpers.SetShortcut`): creates the shortcut, replacing an
+/// old one, or deletes it. Returns the error to show, as `SetShortcut` shows it in a message box.
+pub fn set_send_to(on: bool) -> Result<(), String> {
+    let Some(folder) = sys::send_to_folder() else { return Err("The Send To folder could not be found.".into()) };
+    let shortcut = send_to_shortcut(&folder);
+    let result = if on {
+        match std::env::current_exe() {
+            // `CreateShortcut` does nothing when the target does not exist.
+            Ok(exe) if exe.is_file() => {
+                remove_file_if_present(&shortcut).map_err(|e| e.to_string()).and_then(|()| sys::create_shortcut(&shortcut, &exe, ""))
+            }
+            _ => Ok(()),
+        }
+    } else {
+        remove_file_if_present(&shortcut).map_err(|e| e.to_string())
+    };
+    if let Err(e) = &result {
+        log::error!("Send to shortcut {}: {e}", shortcut.display());
+    }
+    result
+}
+
+fn remove_file_if_present(path: &Path) -> std::io::Result<()> {
+    if path.is_file() { std::fs::remove_file(path) } else { Ok(()) }
+}
+
+/// The file types registered at startup. `.sxie` waits until `-ImageEffect` imports the file: registering it now
+/// would take a working association away from an installed ShareX.
+const STARTUP_FILE_TYPES: [FileType; 1] = [FileType::CustomUploader];
+
+/// Whether startup registers the file types: not in portable mode, as in the C# app, and not in sandbox mode or
+/// in debug builds (D006), which would take the file types over from an installed ShareX.
+fn registers_file_types_at_startup(portable: bool, sandbox: bool, debug_build: bool) -> bool {
+    !portable && !sandbox && !debug_build
+}
+
+/// `FileTypeRegistration.RegisterMissingExtensions`: at startup, registers the file types that do not already open
+/// with this executable.
+pub fn register_missing_file_types(portable: bool, sandbox: bool) {
+    if !sys::AVAILABLE || !registers_file_types_at_startup(portable, sandbox, cfg!(debug_assertions)) {
+        return;
+    }
+    let Some(app) = AppLocation::current() else { return };
+    for file_type in STARTUP_FILE_TYPES {
+        let entry = file_type_entry(file_type, &app);
+        if !sys::with_registry(|registry| is_registered(registry, &entry)).unwrap_or(true) {
+            apply(&entry, true, &format!("{file_type:?} file type"));
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    /// A registry in memory: keys by lowercase path (the registry ignores case), each with its values.
+    #[derive(Default)]
+    pub(crate) struct MemoryRegistry {
+        pub keys: BTreeMap<String, BTreeMap<String, String>>,
+    }
+
+    impl Registry for MemoryRegistry {
+        fn get_string(&self, path: &str, name: Option<&str>) -> Option<String> {
+            self.keys.get(&path.to_lowercase())?.get(&name.unwrap_or("").to_lowercase()).cloned()
+        }
+        fn set_string(&mut self, path: &str, name: Option<&str>, value: &str) -> std::io::Result<()> {
+            // Creating a key creates its parents too.
+            let lower = path.to_lowercase();
+            let mut prefix = String::new();
+            for part in lower.split('\\') {
+                if !prefix.is_empty() {
+                    prefix.push('\\');
+                }
+                prefix.push_str(part);
+                self.keys.entry(prefix.clone()).or_default();
+            }
+            self.keys.entry(lower).or_default().insert(name.unwrap_or("").to_lowercase(), value.to_string());
+            Ok(())
+        }
+        fn delete_tree(&mut self, path: &str) -> std::io::Result<()> {
+            let lower = path.to_lowercase();
+            let below = format!("{lower}\\");
+            self.keys.retain(|k, _| *k != lower && !k.starts_with(&below));
+            Ok(())
+        }
+    }
+
+    fn app() -> AppLocation {
+        AppLocation::new(Path::new(r"C:\Program Files\ShareX\ShareX.exe"))
+    }
+
+    fn written(entry: &Entry) -> Vec<(String, Option<&'static str>, String)> {
+        entry.values.iter().map(|v| (v.path.clone(), v.name, v.data.clone())).collect()
+    }
+
+    #[test]
+    fn app_location_quotes_the_executable_and_puts_the_file_icon_beside_it() {
+        let app = app();
+        assert_eq!(app.application, r#""C:\Program Files\ShareX\ShareX.exe""#);
+        assert_eq!(app.file_icon, r#""C:\Program Files\ShareX\ShareX_File_Icon.ico""#);
+    }
+
+    #[test]
+    fn upload_entry_writes_the_file_and_folder_verbs_as_the_csharp_app_does() {
+        let entry = shell_menu_entry(ShellMenu::Upload, &app(), "Upload with ShareX");
+        let exe = r#""C:\Program Files\ShareX\ShareX.exe""#;
+        let command = format!(r#"{exe} "%1""#);
+        assert_eq!(
+            written(&entry),
+            vec![
+                (r"Software\Classes\*\shell\ShareX".into(), None, "Upload with ShareX".into()),
+                (r"Software\Classes\*\shell\ShareX".into(), Some("Icon"), format!("{exe},0")),
+                (r"Software\Classes\*\shell\ShareX\command".into(), None, command.clone()),
+                (r"Software\Classes\Directory\shell\ShareX".into(), None, "Upload with ShareX".into()),
+                (r"Software\Classes\Directory\shell\ShareX".into(), Some("Icon"), format!("{exe},0")),
+                (r"Software\Classes\Directory\shell\ShareX\command".into(), None, command),
+            ]
+        );
+        assert_eq!(entry.keys, vec![r"Software\Classes\*\shell\ShareX".to_string(), r"Software\Classes\Directory\shell\ShareX".to_string()]);
+        assert!(!entry.notify_associations);
+    }
+
+    #[test]
+    fn editor_entries_write_the_image_verbs_with_their_switches() {
+        let exe = r#""C:\Program Files\ShareX\ShareX.exe""#;
+        let image = shell_menu_entry(ShellMenu::ImageEditor, &app(), "Edit with ShareX Image editor");
+        assert_eq!(
+            written(&image),
+            vec![
+                (r"Software\Classes\SystemFileAssociations\image\shell\ShareXImageEditor".into(), None, "Edit with ShareX Image editor".into()),
+                (r"Software\Classes\SystemFileAssociations\image\shell\ShareXImageEditor".into(), Some("Icon"), format!("{exe},0")),
+                (r"Software\Classes\SystemFileAssociations\image\shell\ShareXImageEditor\command".into(), None, format!(r#"{exe} -ImageEditor "%1""#)),
+            ]
+        );
+        assert_eq!(image.keys, vec![r"Software\Classes\SystemFileAssociations\image\shell\ShareXImageEditor".to_string()]);
+
+        let photo = shell_menu_entry(ShellMenu::PhotoEditor, &app(), "Edit with ShareX Photo editor");
+        assert_eq!(
+            written(&photo),
+            vec![
+                (r"Software\Classes\SystemFileAssociations\image\shell\ShareXPhotoEditor".into(), None, "Edit with ShareX Photo editor".into()),
+                (r"Software\Classes\SystemFileAssociations\image\shell\ShareXPhotoEditor".into(), Some("Icon"), format!("{exe},0")),
+                (r"Software\Classes\SystemFileAssociations\image\shell\ShareXPhotoEditor\command".into(), None, format!(r#"{exe} -PhotoEditor "%1""#)),
+            ]
+        );
+        assert_eq!(photo.keys, vec![r"Software\Classes\SystemFileAssociations\image\shell\ShareXPhotoEditor".to_string()]);
+    }
+
+    #[test]
+    fn file_type_entries_write_the_class_icon_and_open_command() {
+        let exe = r#""C:\Program Files\ShareX\ShareX.exe""#;
+        let icon = r#""C:\Program Files\ShareX\ShareX_File_Icon.ico""#;
+        let sxcu = file_type_entry(FileType::CustomUploader, &app());
+        assert_eq!(
+            written(&sxcu),
+            vec![
+                (r"Software\Classes\.sxcu".into(), None, "ShareX.sxcu".into()),
+                (r"Software\Classes\ShareX.sxcu".into(), None, "ShareX custom uploader".into()),
+                (r"Software\Classes\ShareX.sxcu\DefaultIcon".into(), None, icon.into()),
+                (r"Software\Classes\ShareX.sxcu\shell\open\command".into(), None, format!(r#"{exe} -CustomUploader "%1""#)),
+            ]
+        );
+        assert_eq!(sxcu.keys, vec![r"Software\Classes\.sxcu".to_string(), r"Software\Classes\ShareX.sxcu".to_string()]);
+        assert!(sxcu.notify_associations);
+
+        let sxie = file_type_entry(FileType::ImageEffect, &app());
+        assert_eq!(
+            written(&sxie),
+            vec![
+                (r"Software\Classes\.sxie".into(), None, "ShareX.sxie".into()),
+                (r"Software\Classes\ShareX.sxie".into(), None, "ShareX image effect".into()),
+                (r"Software\Classes\ShareX.sxie\DefaultIcon".into(), None, icon.into()),
+                (r"Software\Classes\ShareX.sxie\shell\open\command".into(), None, format!(r#"{exe} -ImageEffect "%1""#)),
+            ]
+        );
+        assert_eq!(sxie.keys, vec![r"Software\Classes\.sxie".to_string(), r"Software\Classes\ShareX.sxie".to_string()]);
+    }
+
+    #[test]
+    fn turning_an_option_on_and_off_leaves_nothing_behind() {
+        let mut registry = MemoryRegistry::default();
+        for entry in [
+            shell_menu_entry(ShellMenu::Upload, &app(), "Upload with ShareX"),
+            shell_menu_entry(ShellMenu::ImageEditor, &app(), "Edit"),
+            shell_menu_entry(ShellMenu::PhotoEditor, &app(), "Photo"),
+            file_type_entry(FileType::CustomUploader, &app()),
+            file_type_entry(FileType::ImageEffect, &app()),
+        ] {
+            assert!(!is_registered(&registry, &entry));
+            assert_eq!(set_registered(&mut registry, &entry, true).unwrap(), entry.notify_associations);
+            assert!(is_registered(&registry, &entry));
+            assert!(!set_registered(&mut registry, &entry, false).unwrap());
+            assert!(!is_registered(&registry, &entry));
+            for key in &entry.keys {
+                let lower = key.to_lowercase();
+                assert!(!registry.keys.keys().any(|k| *k == lower || k.starts_with(&format!("{lower}\\"))), "{key} left behind");
+            }
+        }
+    }
+
+    #[test]
+    fn an_entry_for_another_executable_reads_as_off_and_is_replaced_when_turned_on() {
+        let mut registry = MemoryRegistry::default();
+        let old = shell_menu_entry(ShellMenu::Upload, &AppLocation::new(Path::new(r"D:\Old\ShareX.exe")), "Upload with ShareX");
+        set_registered(&mut registry, &old, true).unwrap();
+        // Something else the user put under the key goes with it, as `DeleteSubKeyTree` removes it.
+        registry.set_string(r"Software\Classes\*\shell\ShareX\extra", None, "x").unwrap();
+
+        let current = shell_menu_entry(ShellMenu::Upload, &app(), "Upload with ShareX");
+        assert!(!is_registered(&registry, &current));
+        set_registered(&mut registry, &current, true).unwrap();
+        assert!(is_registered(&registry, &current));
+        assert!(!is_registered(&registry, &old));
+        assert_eq!(registry.get_string(r"Software\Classes\*\shell\ShareX\extra", None), None);
+    }
+
+    #[test]
+    fn the_check_ignores_case_and_the_menu_text() {
+        let mut registry = MemoryRegistry::default();
+        let entry = shell_menu_entry(ShellMenu::ImageEditor, &app(), "Edit with ShareX Image editor");
+        set_registered(&mut registry, &entry, true).unwrap();
+        let key = r"Software\Classes\SystemFileAssociations\image\shell\ShareXImageEditor";
+        registry.set_string(&format!(r"{key}\command"), None, r#""c:\PROGRAM FILES\sharex\sharex.EXE" -imageeditor "%1""#).unwrap();
+        // The menu text in another language does not matter: only the command is checked.
+        assert!(is_registered(&registry, &shell_menu_entry(ShellMenu::ImageEditor, &app(), "Mit ShareX bearbeiten")));
+    }
+
+    #[test]
+    fn upload_is_on_only_when_both_the_file_and_folder_verbs_are_there() {
+        let mut registry = MemoryRegistry::default();
+        let entry = shell_menu_entry(ShellMenu::Upload, &app(), "Upload with ShareX");
+        set_registered(&mut registry, &entry, true).unwrap();
+        registry.delete_tree(r"Software\Classes\Directory\shell\ShareX").unwrap();
+        assert!(!is_registered(&registry, &entry));
+    }
+
+    #[test]
+    fn a_file_type_is_on_only_when_the_extension_points_at_the_class_and_the_command_at_this_executable() {
+        let mut registry = MemoryRegistry::default();
+        let entry = file_type_entry(FileType::CustomUploader, &app());
+        set_registered(&mut registry, &entry, true).unwrap();
+        registry.set_string(r"Software\Classes\.sxcu", None, "Other.sxcu").unwrap();
+        assert!(!is_registered(&registry, &entry));
+    }
+
+    /// Splits a registered command as Windows does for these simple lines (quoted parts, no escapes), with `%1`
+    /// replaced by `file`, and drops the executable.
+    fn arguments(command: &str, file: &Path) -> Vec<String> {
+        let line = command.replace("%1", &file.display().to_string());
+        let mut args = Vec::new();
+        let (mut current, mut quoted, mut any) = (String::new(), false, false);
+        for c in line.chars() {
+            match c {
+                '"' => (quoted, any) = (!quoted, true),
+                ' ' if !quoted => {
+                    if any || !current.is_empty() {
+                        args.push(std::mem::take(&mut current));
+                    }
+                    any = false;
+                }
+                c => current.push(c),
+            }
+        }
+        if any || !current.is_empty() {
+            args.push(current);
+        }
+        args.remove(0);
+        args
+    }
+
+    #[test]
+    fn the_registered_command_lines_parse_as_the_jobs_they_name() {
+        use crate::StartOptions;
+        use sharex_core::HotkeyType;
+        let dir = std::env::temp_dir().join(format!("sharex integration args {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("shot one.png");
+        let uploader = dir.join("my uploader.sxcu");
+        let effect = dir.join("my effect.sxie");
+        for f in [&image, &uploader, &effect] {
+            std::fs::write(f, b"x").unwrap();
+        }
+        let command = |entry: Entry| entry.checks.last().unwrap().data.clone();
+        let app = app();
+
+        // "Upload with ShareX" on a file and on a folder: the path alone, which ShareX uploads.
+        let upload = command(shell_menu_entry(ShellMenu::Upload, &app, "Upload"));
+        assert_eq!(StartOptions::parse(arguments(&upload, &image)).files, vec![image.clone()]);
+        assert_eq!(StartOptions::parse(arguments(&upload, &dir)).files, vec![dir.clone()]);
+
+        // "-ImageEditor FILE" is caught by the `sharex` binary before `StartOptions` (WF-02, #400); "-PhotoEditor FILE"
+        // runs the Photo editor job with the file.
+        let photo = StartOptions::parse(arguments(&command(shell_menu_entry(ShellMenu::PhotoEditor, &app, "Photo")), &image));
+        assert_eq!(photo.hotkey_jobs, vec![(HotkeyType::PhotoEditor, Some(image.clone()))]);
+        let edit = arguments(&command(shell_menu_entry(ShellMenu::ImageEditor, &app, "Edit")), &image);
+        assert_eq!(edit, vec!["-ImageEditor".to_string(), image.display().to_string()]);
+
+        // Opening a `.sxcu` or `.sxie` file imports it.
+        let sxcu = StartOptions::parse(arguments(&command(file_type_entry(FileType::CustomUploader, &app)), &uploader));
+        assert_eq!(sxcu.custom_uploaders, vec![uploader.clone()]);
+        let sxie = StartOptions::parse(arguments(&command(file_type_entry(FileType::ImageEffect, &app)), &effect));
+        assert_eq!(sxie.image_effects, vec![effect.clone()]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_registers_only_sxcu_and_not_when_portable_sandboxed_or_a_debug_build() {
+        assert_eq!(STARTUP_FILE_TYPES, [FileType::CustomUploader]);
+        assert!(registers_file_types_at_startup(false, false, false));
+        assert!(!registers_file_types_at_startup(true, false, false));
+        assert!(!registers_file_types_at_startup(false, true, false));
+        assert!(!registers_file_types_at_startup(false, false, true));
+    }
+
+    #[test]
+    fn ordinal_ignore_case_compares_simple_uppercase_forms() {
+        assert!(eq_ordinal_ignore_case(r"C:\Users\Émile\ShareX.exe", r"c:\users\émile\sharex.EXE"));
+        assert!(!eq_ordinal_ignore_case("a", "ab"));
+        // `ß` has no single uppercase character, so it matches only itself, as in .NET.
+        assert!(!eq_ordinal_ignore_case("straße", "STRASSE"));
+        assert!(eq_ordinal_ignore_case("straße", "STRAßE"));
+    }
+
+    #[test]
+    fn send_to_shortcut_is_sharex_lnk_and_must_point_at_this_executable() {
+        let folder = Path::new(r"C:\Users\me\AppData\Roaming\Microsoft\Windows\SendTo");
+        assert_eq!(send_to_shortcut(folder), folder.join("ShareX.lnk"));
+        let exe = Path::new(r"C:\Program Files\ShareX\ShareX.exe");
+        assert!(shortcut_points_at(Some(r"c:\program files\sharex\SHAREX.exe"), exe));
+        assert!(!shortcut_points_at(Some(r"D:\Old\ShareX.exe"), exe));
+        assert!(!shortcut_points_at(Some(""), exe));
+        assert!(!shortcut_points_at(None, exe));
+    }
+}

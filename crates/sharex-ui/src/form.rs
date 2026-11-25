@@ -163,6 +163,21 @@ pub fn text_box_frame(enabled: bool, p: &Palette) -> gpui::Div {
         .text_color(hsla(if enabled { p.text } else { p.text_secondary }))
 }
 
+/// The text input inside a text box frame. The frame's padding places the text, so the input adds none of its own
+/// (`TextBox.form-control`: the text starts 1px border + 8px padding in, not GPUI's own 10px more).
+pub fn frame_input(state: &gpui::Entity<gpui::component::input::InputState>) -> gpui::component::input::Input {
+    gpui::component::input::Input::new(state).appearance(false).px_0().py_0()
+}
+
+/// A `TextBox.form-control` in a settings window: [`text_box_frame`] with the settings window spacing
+/// (`ShareX.Density.Settings.ControlMinHeight` and `ControlPadding`).
+pub fn settings_text_box(enabled: bool, p: &Palette, d: &sharex_theme::Density) -> gpui::Div {
+    text_box_frame(enabled, p)
+        .h(px(d.settings_control_min_height))
+        .pl(px(d.settings_control_padding.left))
+        .pr(px(d.settings_control_padding.right))
+}
+
 /// A section title in a settings card (`TextBlock.section-title`: 15px SemiBold, margin 0,4,0,3).
 pub fn section_title(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
     div().mt(px(4.0)).mb(px(3.0)).text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(text.into())

@@ -20,6 +20,14 @@ mod display_windows;
 #[cfg(not(windows))]
 mod display_other;
 
+/// Shell integration: the registry, the Send To shortcut and the association change notice (`IntegrationHelpers`).
+#[cfg(windows)]
+#[path = "shell_windows.rs"]
+pub mod shell;
+#[cfg(not(windows))]
+#[path = "shell_other.rs"]
+pub mod shell;
+
 /// A rectangle in desktop pixels: x, y, width, height.
 pub type DesktopRect = (i32, i32, i32, i32);
 
