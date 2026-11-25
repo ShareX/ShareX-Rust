@@ -192,9 +192,38 @@ fn to_physical(p: gpui::Point<Pixels>) -> Option<(i32, i32)> {
     Some((m.bounds.x + ((x - m.logical.0) * scale).round() as i32, m.bounds.y + ((y - m.logical.1) * scale).round() as i32))
 }
 
+/// Where a window of `size` (logical pixels) opens with its top left corner at the desktop pixel `physical`: the GPUI
+/// display of the monitor there, and bounds in that display's logical pixels. GPUI then creates the window on that
+/// monitor; a window created elsewhere and moved there by hand while GPUI is busy makes it panic (its display changed
+/// in the middle of an event).
+fn placement(physical: (i32, i32), size: gpui::Size<Pixels>, cx: &App) -> Option<(Bounds<Pixels>, Option<gpui::DisplayId>)> {
+    let monitors = sharex_capture::monitors().unwrap_or_default();
+    let m = monitors.iter().find(|m| m.bounds.contains(physical.0, physical.1)).or(monitors.first())?;
+    let scale = m.scale_factor.max(0.1);
+    let displays = cx.displays();
+    let all: Vec<Bounds<Pixels>> = displays.iter().map(|d| d.bounds()).collect();
+    let display = crate::notification::match_display(m.logical, &all).map(|i| displays[i].clone());
+    let base = display.as_ref().map_or(point(px(m.logical.0), px(m.logical.1)), |d| d.bounds().origin);
+    let origin = point(base.x + px((physical.0 - m.bounds.x) as f32 / scale), base.y + px((physical.1 - m.bounds.y) as f32 / scale));
+    Some((Bounds::new(origin, size), display.map(|d| d.id())))
+}
+
+/// The open toolbar, and the window its tooltips show in. On Windows that window is kept while the toolbar is open and
+/// moved, shown and hidden for each tooltip: GPUI keeps drawing a closed window for a moment and logs an error for each
+/// frame, and creating a window is slow (about 15 ms in a release build, measured for the tray menu).
 #[derive(Default)]
-struct OpenToolbar(Option<WindowHandle<ActionsToolbarWindow>>);
+struct OpenToolbar {
+    bar: Option<WindowHandle<ActionsToolbarWindow>>,
+    tooltip: Option<WindowHandle<TooltipWindow>>,
+}
 impl Global for OpenToolbar {}
+
+/// Closes the tooltip window, when the toolbar closes.
+fn remove_tooltip_window(cx: &mut App) {
+    if let Some(t) = cx.default_global::<OpenToolbar>().tooltip.take() {
+        let _ = t.update(cx, |_, window, _| window.remove_window());
+    }
+}
 
 pub struct ActionsToolbarWindow {
     focus: FocusHandle,
@@ -207,13 +236,14 @@ pub struct ActionsToolbarWindow {
     /// The item under the pointer and a counter that cancels pending tooltips.
     hovered: Option<usize>,
     hover_epoch: u64,
-    tooltip: Option<WindowHandle<TooltipWindow>>,
+    /// A tooltip is showing.
+    tooltip_shown: bool,
     tooltip_closed: Option<Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
 fn handle(cx: &mut App) -> Option<WindowHandle<ActionsToolbarWindow>> {
-    cx.default_global::<OpenToolbar>().0
+    cx.default_global::<OpenToolbar>().bar
 }
 
 /// Whether the toolbar is open.
@@ -226,10 +256,10 @@ pub fn is_open(cx: &mut App) -> bool {
 
 /// Opens the toolbar, or activates it when it is open (`ActionsToolbarWindowIntegration.Show`).
 pub fn show(cx: &mut App) {
-    if let Some(h) = handle(cx) {
-        if h.update(cx, |_, window, _| window.activate_window()).is_ok() {
-            return;
-        }
+    if let Some(h) = handle(cx)
+        && h.update(cx, |_, window, _| window.activate_window()).is_ok()
+    {
+        return;
     }
     open(cx);
 }
@@ -245,12 +275,10 @@ pub fn toggle(cx: &mut App) {
 
 /// Closes the toolbar and saves the settings (`Closed += SaveApplicationConfigAsync`).
 pub fn close(cx: &mut App) {
-    if let Some(h) = cx.default_global::<OpenToolbar>().0.take() {
-        let _ = h.update(cx, |view, window, cx| {
-            view.close_tooltip(cx);
-            window.remove_window();
-        });
+    if let Some(h) = cx.default_global::<OpenToolbar>().bar.take() {
+        let _ = h.update(cx, |_, window, _| window.remove_window());
     }
+    remove_tooltip_window(cx);
     AppState::get_mut(cx).save();
 }
 
@@ -297,9 +325,7 @@ fn open(cx: &mut App) {
     let cursor = sharex_capture::cursor_position().unwrap_or((0, 0));
     let position = restore_position(saved, logical, &screens, cursor).and_then(|p| clamp_position(p, logical, &screens).or(Some(p)));
     let bar_size = size(px(logical.0), px(logical.1));
-    let bounds = position
-        .and_then(|p| crate::tray_menu::to_logical(p).map(|o| Bounds::new(o, bar_size)))
-        .unwrap_or_else(|| Bounds::centered(None, bar_size, cx));
+    let (bounds, display_id) = position.and_then(|p| placement(p, bar_size, cx)).unwrap_or_else(|| (Bounds::centered(None, bar_size, cx), None));
     let physical = position.map(|p| {
         let scale = screen_at(&screens, p).map_or(1.0, |s| s.scale);
         let (w, h) = physical_size(logical, scale);
@@ -308,6 +334,7 @@ fn open(cx: &mut App) {
     let title = SharedString::from(tr(m::ActionsToolbarWindow_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id,
         titlebar: None,
         window_decorations: Some(WindowDecorations::Client),
         is_resizable: false,
@@ -319,13 +346,14 @@ fn open(cx: &mut App) {
     };
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
-        // A plain popup at exactly these desktop pixels, without Windows 11's frame, activated (`Activate()`).
-        crate::platform::make_menu_popup(window, true, physical);
+        // A plain popup without Windows 11's frame, activated (`Activate()`), where GPUI placed it.
+        crate::platform::make_menu_popup(window, true, None);
         if !topmost {
             crate::platform::set_topmost(window, false);
         }
         window.on_window_should_close(cx, |_, cx| {
-            cx.default_global::<OpenToolbar>().0 = None;
+            cx.default_global::<OpenToolbar>().bar = None;
+            remove_tooltip_window(cx);
             AppState::get_mut(cx).save();
             true
         });
@@ -340,7 +368,7 @@ fn open(cx: &mut App) {
                 position_ready: false,
                 hovered: None,
                 hover_epoch: 0,
-                tooltip: None,
+                tooltip_shown: false,
                 tooltip_closed: None,
                 _subscriptions: vec![moved],
             }
@@ -348,11 +376,18 @@ fn open(cx: &mut App) {
     });
     match opened {
         Ok(h) => {
-            cx.default_global::<OpenToolbar>().0 = Some(h);
-            // `OnOpened`: placed, so moves are clamped and saved from now on.
+            cx.default_global::<OpenToolbar>().bar = Some(h);
+            // `OnOpened`: placed at exactly these desktop pixels (after this event, like every move), so moves are
+            // clamped and saved from now on.
             let _ = h.update(cx, |view, window, cx| {
                 view.position_ready = true;
-                view.clamp_and_save(window, cx);
+                match physical {
+                    Some(rect) => {
+                        AppState::get_mut(cx).config.actions_toolbar_position = DPoint { x: rect.0, y: rect.1 };
+                        crate::platform::set_window_rect(window, rect, cx);
+                    }
+                    None => view.clamp_and_save(window, cx),
+                }
             });
         }
         Err(e) => log::error!("opening the actions toolbar failed: {e:#}"),
@@ -397,10 +432,35 @@ impl ActionsToolbarWindow {
     }
 
     fn close_tooltip(&mut self, cx: &mut App) {
-        if let Some(t) = self.tooltip.take() {
-            let _ = t.update(cx, |_, window, _| window.remove_window());
-            self.tooltip_closed = Some(Instant::now());
+        if !std::mem::take(&mut self.tooltip_shown) {
+            return;
         }
+        self.tooltip_closed = Some(Instant::now());
+        let Some(t) = cx.default_global::<OpenToolbar>().tooltip else { return };
+        let kept = t
+            .update(cx, |view, window, cx| {
+                // Windows keeps the window for the next tooltip; elsewhere a window cannot be moved, so each tooltip
+                // gets its own. It draws one empty frame before it is hidden, so it never shows the old text again.
+                if crate::platform::window_rect(window).is_some() {
+                    view.content = None;
+                    cx.notify();
+                    crate::platform::hide_window_now(window);
+                    true
+                } else {
+                    window.remove_window();
+                    false
+                }
+            })
+            .unwrap_or(false);
+        if !kept {
+            cx.default_global::<OpenToolbar>().tooltip = None;
+        }
+    }
+
+    /// A press hides the tooltip and cancels a pending one; it comes back only after the pointer leaves and returns.
+    fn dismiss_tooltip(&mut self, cx: &mut App) {
+        self.hover_epoch += 1;
+        self.close_tooltip(cx);
     }
 
     /// Shows the item's tooltip after the delay while the pointer stays on it, and hides it when the pointer leaves.
@@ -418,7 +478,8 @@ impl ActionsToolbarWindow {
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(delay).await;
                 let _ = this.update_in(cx, |view, window, cx| {
-                    if view.hover_epoch == epoch && view.tooltip.is_none() {
+                    // No tooltip over the open toolbar menu.
+                    if view.hover_epoch == epoch && !view.tooltip_shown && !crate::tray_menu::is_open(cx) {
                         view.open_tooltip(text, anchor_x, anchor_w, window, cx);
                     }
                 });
@@ -440,7 +501,7 @@ impl ActionsToolbarWindow {
         // The tooltip style: 12px text, padding 8,5,8,7, a 1px border, at most 320 wide.
         let tip = ((text_width + 18.0).min(320.0), (12.0 * theme.line_height).ceil() + 14.0);
         let anchor_y = FRAME_BORDER + FRAME_PADDING;
-        let (bounds, physical) = match crate::platform::window_rect(window) {
+        let (bounds, physical, display_id) = match crate::platform::window_rect(window) {
             Some((wx, wy, _, _)) => {
                 let s = window.scale_factor();
                 let anchor = (wx as f32 + anchor_x * s, wy as f32 + anchor_y * s, anchor_w * s, BUTTON * s);
@@ -450,8 +511,12 @@ impl ActionsToolbarWindow {
                 });
                 let (x, y) = tooltip_origin(anchor, tip_px, area);
                 let rect = (x.round() as i32, y.round() as i32, tip_px.0.ceil() as i32, tip_px.1.ceil() as i32);
-                let origin = crate::tray_menu::to_logical((rect.0, rect.1)).unwrap_or_else(|| point(px(0.0), px(0.0)));
-                (Bounds::new(origin, size(px(tip.0), px(tip.1))), Some(rect))
+                // On the toolbar's monitor, which the tooltip was kept inside, so placing it exactly does not move it
+                // to another monitor.
+                let (bounds, display) = placement((wx, wy), size(px(tip.0), px(tip.1)), cx)
+                    .map(|(b, d)| (Bounds::new(point(b.origin.x + px((rect.0 - wx) as f32 / s), b.origin.y + px((rect.1 - wy) as f32 / s)), b.size), d))
+                    .unwrap_or((Bounds::new(point(px(0.0), px(0.0)), size(px(tip.0), px(tip.1))), None));
+                (bounds, Some(rect), display)
             }
             None => {
                 let o = window.bounds().origin;
@@ -463,13 +528,29 @@ impl ActionsToolbarWindow {
                         (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
                     });
                 let (x, y) = tooltip_origin(anchor, tip, area);
-                (Bounds::new(point(px(x), px(y)), size(px(tip.0), px(tip.1))), None)
+                (Bounds::new(point(px(x), px(y)), size(px(tip.0), px(tip.1))), None, window.display(cx).map(|d| d.id()))
             }
         };
+        // The kept window: new text, then moved and shown after this event (it may go to another monitor).
+        if let (Some(rect), Some(t)) = (physical, cx.default_global::<OpenToolbar>().tooltip) {
+            let shown = t.update(cx, |view, window, cx| {
+                view.content = Some(sharex_ui::tooltip::Tooltip::view(text.clone(), window, cx));
+                cx.notify();
+                crate::sys::show_popup_later(crate::platform::native_handle(window), rect, false, cx)
+            });
+            if let Ok(shown) = shown {
+                self.tooltip_shown = shown;
+                return;
+            }
+            cx.default_global::<OpenToolbar>().tooltip = None;
+        }
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id,
             titlebar: None,
             focus: false,
+            // On Windows it is created hidden and shown at its exact place below.
+            show: physical.is_none(),
             kind: WindowKind::PopUp,
             is_movable: false,
             is_resizable: false,
@@ -479,21 +560,28 @@ impl ActionsToolbarWindow {
             ..Default::default()
         };
         let opened = cx.open_window(options, move |window, cx| {
-            if let Some(rect) = physical {
-                crate::platform::make_notification_window(window, rect);
-            }
-            let content = sharex_ui::tooltip::Tooltip::view(text, window, cx);
+            // A plain popup without the Windows 11 frame; it never takes the focus.
+            crate::platform::make_menu_popup(window, false, None);
+            let content = Some(sharex_ui::tooltip::Tooltip::view(text, window, cx));
             cx.new(|_| TooltipWindow { content })
         });
         match opened {
-            Ok(t) => self.tooltip = Some(t),
+            Ok(t) => {
+                cx.default_global::<OpenToolbar>().tooltip = Some(t);
+                self.tooltip_shown = match physical {
+                    Some(rect) => t
+                        .update(cx, |_, window, cx| crate::sys::show_popup_later(crate::platform::native_handle(window), rect, false, cx))
+                        .unwrap_or(false),
+                    None => true,
+                };
+            }
             Err(e) => log::warn!("opening a toolbar tooltip failed: {e:#}"),
         }
     }
 
     /// Opens the toolbar menu at the pointer (`TitleHandle.ContextMenu`).
     fn open_menu(&mut self, cx: &mut Context<Self>) {
-        self.close_tooltip(cx);
+        self.dismiss_tooltip(cx);
         let Some(p) = sharex_capture::cursor_position() else { return };
         cx.defer(move |cx| crate::tray_menu::show_context_menu(p, toolbar_menu, cx));
     }
@@ -553,12 +641,12 @@ fn run(job: HotkeyType, cx: &mut App) {
 
 /// A tooltip in its own window.
 pub struct TooltipWindow {
-    content: AnyView,
+    content: Option<AnyView>,
 }
 
 impl Render for TooltipWindow {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(self.content.clone())
+        div().size_full().children(self.content.clone())
     }
 }
 
@@ -597,7 +685,7 @@ impl Render for ActionsToolbarWindow {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
-                    this.close_tooltip(cx);
+                    this.dismiss_tooltip(cx);
                     if !AppState::get(cx).config.actions_toolbar_lock_position {
                         crate::platform::begin_move_drag(window);
                     }
@@ -627,7 +715,7 @@ impl Render for ActionsToolbarWindow {
                     // Icons sit on the toolbar surface, so they use the accent icon color.
                     .child(icon(crate::menus::job_icon(job), ICON, p.accent_icon))
                     .on_hover(cx.listener(move |this, hovered: &bool, window, cx| this.on_hover(index, *hovered, tip.clone(), x, BUTTON, window, cx)))
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_tooltip(cx)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.dismiss_tooltip(cx)))
                     .on_click(move |_, _, cx| run(job, cx)),
             );
         }

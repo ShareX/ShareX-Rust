@@ -62,10 +62,10 @@ impl Global for OpenEditor {}
 /// Opens the editor above `owner` (`ShowDialog(toolbar)`); `on_closed` runs when it closes.
 pub fn open(owner: Option<crate::platform::Owner>, on_closed: impl Fn(&mut App) + 'static, cx: &mut App) {
     cx.default_global::<OpenEditor>();
-    if let Some(handle) = cx.global::<OpenEditor>().0 {
-        if handle.update(cx, |_, w, _| w.activate_window()).is_ok() {
-            return;
-        }
+    if let Some(handle) = cx.global::<OpenEditor>().0
+        && handle.update(cx, |_, w, _| w.activate_window()).is_ok()
+    {
+        return;
     }
     let on_closed: Rc<dyn Fn(&mut App)> = Rc::new(on_closed);
     let bounds = gpui::Bounds::centered(None, gpui::size(px(620.0), px(570.0)), cx);

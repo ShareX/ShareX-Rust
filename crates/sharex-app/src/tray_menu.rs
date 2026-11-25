@@ -68,7 +68,8 @@ pub fn close(cx: &mut App) {
     });
 }
 
-fn is_open(cx: &mut App) -> bool {
+/// Whether the tray menu or a context menu from [`show_context_menu`] is open.
+pub(crate) fn is_open(cx: &mut App) -> bool {
     cx.default_global::<TrayMenuGlobal>().open
 }
 
@@ -151,8 +152,11 @@ fn open_menu(physical: (i32, i32), menu: Entity<FlyoutMenu>, cx: &mut App) {
         view.menu = Some(menu);
         view.position = local;
         cx.notify();
-        // Over the monitor under the pointer, in front, with the keyboard focus for Escape.
-        crate::platform::show_popup(window, physical_rect);
+        // Over the monitor under the pointer, in front, with the keyboard focus for Escape. Moving the window
+        // onto another monitor waits until this event is done (see `sys::show_popup_later`).
+        if !crate::sys::show_popup_later(crate::platform::native_handle(window), physical_rect, true, cx) {
+            crate::platform::show_popup(window, physical_rect);
+        }
         let focus = view.focus.clone();
         window.focus(&focus, cx);
     });
@@ -190,7 +194,7 @@ fn watch_outside_clicks(bounds: Bounds<Pixels>, cx: &mut App) {
 }
 
 /// Desktop pixels to global logical coordinates through the monitor under the point.
-pub(crate) fn to_logical(physical: (i32, i32)) -> Option<Point<Pixels>> {
+fn to_logical(physical: (i32, i32)) -> Option<Point<Pixels>> {
     let monitors = sharex_capture::monitors().unwrap_or_default();
     let monitor = monitors.iter().find(|m| m.bounds.contains(physical.0, physical.1)).or(monitors.first())?;
     let (lx, ly, _, _) = monitor.logical;

@@ -126,3 +126,27 @@ pub fn monitor_work_areas() -> Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))>
     }
     list
 }
+
+/// Moves a popup over `rect` (desktop pixels: x, y, width, height) and shows it in front of everything, activated or
+/// not, after the current event (`platform::show_popup` does it at once). GPUI updates the app from inside
+/// `SetWindowPos` when a window lands on another monitor (its display changed), which panics while the app is busy
+/// with an event, so a popup that can open on any monitor moves here, outside it. Returns whether it was handled.
+pub fn show_popup_later(native_handle: isize, rect: (i32, i32, i32, i32), activate: bool, cx: &mut gpui::App) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW};
+    if native_handle == 0 {
+        return false;
+    }
+    let h = native_handle as windows_sys::Win32::Foundation::HWND;
+    cx.foreground_executor()
+        .spawn(async move {
+            unsafe {
+                let flags = if activate { SWP_SHOWWINDOW } else { SWP_SHOWWINDOW | SWP_NOACTIVATE };
+                SetWindowPos(h, HWND_TOPMOST, rect.0, rect.1, rect.2, rect.3, flags);
+                if activate {
+                    SetForegroundWindow(h);
+                }
+            }
+        })
+        .detach();
+    true
+}
