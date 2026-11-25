@@ -6,6 +6,8 @@ mod windows;
 mod windows_thumbnail;
 #[cfg(windows)]
 mod windows_drag;
+#[cfg(windows)]
+mod windows_drop;
 
 /// Whether ShareX can drag files out of a window here ([`crate::file_drag`]): Windows only so far (#422).
 pub(crate) const FILE_DRAG: bool = cfg!(windows);
@@ -33,6 +35,24 @@ pub(crate) fn start_file_drag(window: &gpui::Window, cx: &mut gpui::App, files: 
     {
         let _ = (window, cx);
         log::debug!("dragging {} file(s) out of a window is not supported on this system", files.len());
+    }
+}
+
+/// Puts ShareX's drop target, which reads text as well as files, on `window` ([`crate::drop_target::register`]).
+/// Windows only; elsewhere GPUI's file drops stay and this returns `false`.
+pub(crate) fn register_drop_target(
+    window: &gpui::Window,
+    cx: &mut gpui::App,
+    on_event: Box<dyn Fn(crate::drop_target::DropEvent, &mut gpui::App)>,
+) -> bool {
+    #[cfg(windows)]
+    {
+        windows_drop::register_drop_target(window, cx, on_event)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, cx, on_event);
+        false
     }
 }
 

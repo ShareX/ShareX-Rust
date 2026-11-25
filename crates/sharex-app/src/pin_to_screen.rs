@@ -562,6 +562,11 @@ pub fn pin_file(path: &Path, task: &TaskSettings, cx: &mut App) {
 
 /// `TaskHelpers.PinToScreenFromScreen`: the selected region, pinned where it was.
 pub fn pin_from_screen(task: TaskSettings, cx: &mut App) {
+    pin_from_screen_until(task, None, cx);
+}
+
+/// [`pin_from_screen`], holding `done` until the region is pinned or the capture ends without one (the job's await).
+pub fn pin_from_screen_until(task: TaskSettings, done: Option<crate::jobs::JobDone>, cx: &mut App) {
     let region_task = task.clone();
     crate::jobs::select_region(
         &region_task,
@@ -569,6 +574,7 @@ pub fn pin_from_screen(task: TaskSettings, cx: &mut App) {
             if let Some((image, location)) = selection {
                 pin(image, Some(location), &task, cx);
             }
+            drop(done);
         }),
         cx,
     );

@@ -127,6 +127,17 @@ pub fn open(owner: Option<crate::platform::Owner>, owner_rect: Option<crate::act
     }
 }
 
+/// Whether the editor is open.
+pub fn is_open(cx: &App) -> bool {
+    cx.try_global::<OpenEditor>().is_some_and(|e| e.0.is_some())
+}
+
+/// Closes the editor when it is open, as Avalonia closes a window's dialogs when the window closes.
+pub fn close(cx: &mut App) {
+    let Some(handle) = cx.default_global::<OpenEditor>().0 else { return };
+    let _ = handle.update(cx, |view, window, cx| view.close(window, cx));
+}
+
 /// `NotifyChanged`: rebuilds the toolbar and saves.
 fn changed(cx: &mut App) {
     crate::actions_toolbar::refresh(cx);
