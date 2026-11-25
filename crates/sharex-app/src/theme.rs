@@ -107,8 +107,8 @@ struct SystemColorWatch(#[allow(dead_code)] Option<sys::ColorWatch>);
 impl Global for SystemColorWatch {}
 
 /// Starts following the system's color changes where the system reports them outside a window (Windows'
-/// `UISettings.ColorValuesChanged`, which also reports accent changes). Light and dark changes also arrive through
-/// the main window's appearance observer, on every system.
+/// `UISettings.ColorValuesChanged`, which also reports accent changes, and the XDG desktop portal's accent color on
+/// Linux). Light and dark changes also arrive through the main window's appearance observer, on every system.
 pub fn watch_system(cx: &mut App) {
     if cx.has_global::<SystemColorWatch>() {
         return;
@@ -186,7 +186,7 @@ mod tests {
         let (p, _) = resolve(&o, || WindowAppearance::VibrantLight, || Some(Rgba8::rgb(0x0078D4)));
         assert_eq!(p.kind, ThemeKind::Light);
         assert_eq!(p.accent_icon, Rgba8::rgb(0x0078D4));
-        // No system accent (macOS, Linux): the configured one.
+        // No system accent (macOS): the configured one.
         let (p, _) = resolve(&o, || WindowAppearance::Dark, || None);
         assert_eq!(p.kind, ThemeKind::Dark);
         assert_eq!(p.accent_icon, DEFAULT_ACCENT);
