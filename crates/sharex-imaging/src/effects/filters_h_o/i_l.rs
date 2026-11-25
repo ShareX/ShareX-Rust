@@ -1,5 +1,6 @@
 //! InkSplatterDrips to LightLeak.
 
+use crate::effects::skia::*;
 use super::*;
 use crate::effects::Values;
 use image::RgbaImage;
@@ -345,7 +346,7 @@ pub(super) fn lava_molten_border(source: &RgbaImage, v: &Values) -> RgbaImage {
                 to_byte(40.0 * brightness),
                 to_byte(150.0 + brightness * 100.0),
             ];
-            if let Some(path) = tiny_skia::PathBuilder::from_circle(sx, sy, 1.0 + brightness * 2.0) {
+            if let Some(path) = circle_path(sx, sy, 1.0 + brightness * 2.0) {
                 fill_blurred(&mut canvas, &path, None, color, 2.0);
             }
         }

@@ -1216,12 +1216,6 @@ fn bilinear_skia(s: &Src, x: f32, y: f32) -> Px {
     })
 }
 
-/// `SKCanvas.DrawCircle(cx, cy, r, paint)` filled.
-fn fill_circle(canvas: &mut tiny_skia::Pixmap, cx: f32, cy: f32, r: f32, paint: &tiny_skia::Paint) {
-    if let Some(path) = tiny_skia::PathBuilder::from_circle(cx, cy, r) {
-        canvas.fill_path(&path, paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
-    }
-}
 
 /// Fills `path` (under `transform`) with an antialiased solid `color` through `SKMaskFilter.CreateBlur(Normal, sigma)`:
 /// the coverage mask is blurred, then the color is drawn through it, source over.

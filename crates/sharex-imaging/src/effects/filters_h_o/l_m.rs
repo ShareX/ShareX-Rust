@@ -1,5 +1,6 @@
 //! LiquidGlass to MarbleBorder.
 
+use crate::effects::skia::*;
 use super::i_l::fill_blurred;
 use super::*;
 use crate::effects::Values;
@@ -239,7 +240,7 @@ pub(super) fn macos_window(source: &RgbaImage, v: &Values) -> RgbaImage {
     let by = wy + TITLE_BAR as f32 / 2.0;
     let bx = wx + BUTTON_LEFT + BUTTON_RADIUS;
     for (i, c) in [[255u8, 95, 87, 255], [255, 189, 46, 255], [39, 201, 63, 255]].into_iter().enumerate() {
-        if let Some(circle) = tiny_skia::PathBuilder::from_circle(bx + BUTTON_SPACING * i as f32, by, BUTTON_RADIUS) {
+        if let Some(circle) = circle_path(bx + BUTTON_SPACING * i as f32, by, BUTTON_RADIUS) {
             canvas.fill_path(&circle, &paint(c), tiny_skia::FillRule::Winding, id, clip);
             let edge = [(c[0] as f32 * 0.8) as u8, (c[1] as f32 * 0.8) as u8, (c[2] as f32 * 0.8) as u8, 200];
             canvas.stroke_path(&circle, &paint(edge), &tiny_skia::Stroke { width: 0.5, ..Default::default() }, id, clip);

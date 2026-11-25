@@ -477,6 +477,92 @@ pub fn with_alpha(c: Px, a: u8) -> Px {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Paths flattened as Skia flattens them
+
+/// The quarter arcs of a circle of radius `r` about the origin as Skia flattens its conics into quads: from the
+/// right point clockwise (y down), the bottom-right, bottom-left, top-left and top-right quarters. Skia keeps one
+/// quad per quarter when that is within a quarter pixel of the arc (`SkConic::computeQuadPOW2`), which tiny-skia
+/// never does (it splits every conic at least once), so small circles there are rounder and slightly smaller.
+pub fn circle_quarters(r: f32) -> [Vec<(tiny_skia::Point, tiny_skia::Point)>; 4] {
+    let mut quarters: [Vec<(tiny_skia::Point, tiny_skia::Point)>; 4] = Default::default();
+    let a = std::f32::consts::FRAC_1_SQRT_2 - 1.0;
+    let k = a / (4.0 * (2.0 + a));
+    let error = ((k * -r) * (k * -r) * 2.0).sqrt();
+    if error <= 0.25 {
+        let p = |x: f32, y: f32| tiny_skia::Point::from_xy(x, y);
+        quarters[0].push((p(r, r), p(0.0, r)));
+        quarters[1].push((p(-r, r), p(-r, 0.0)));
+        quarters[2].push((p(-r, -r), p(0.0, -r)));
+        quarters[3].push((p(r, -r), p(r, 0.0)));
+        return quarters;
+    }
+    let Some(oval) = tiny_skia::PathBuilder::from_circle(0.0, 0.0, r) else { return quarters };
+    let mut quarter = 0;
+    for seg in oval.segments() {
+        if let tiny_skia::PathSegment::QuadTo(c, p) = seg {
+            quarters[quarter.min(3)].push((c, p));
+            if (p.x.abs() < 1e-4 && p.y.abs() > 0.0) || (p.y.abs() < 1e-4 && p.x.abs() > 0.0) {
+                quarter += 1;
+            }
+        }
+    }
+    quarters
+}
+
+/// Adds a circle (`SKPath.AddCircle`, `canvas.DrawCircle`) flattened as Skia does.
+pub fn push_circle(pb: &mut tiny_skia::PathBuilder, cx: f32, cy: f32, r: f32) {
+    if !(r > 0.0) {
+        return;
+    }
+    pb.move_to(cx + r, cy);
+    for q in circle_quarters(r) {
+        for (c, p) in q {
+            pb.quad_to(c.x + cx, c.y + cy, p.x + cx, p.y + cy);
+        }
+    }
+    pb.close();
+}
+
+/// Adds a rounded rectangle (`SKPath.AddRoundRect`, `canvas.DrawRoundRect`) with circular corners of `r`, flattened
+/// as Skia does.
+pub fn push_round_rect(pb: &mut tiny_skia::PathBuilder, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    let r = r.min(w * 0.5).min(h * 0.5);
+    let Some(rect) = tiny_skia::Rect::from_xywh(x, y, w, h) else { return };
+    if !(r > 0.0) {
+        pb.push_rect(rect);
+        return;
+    }
+    let quarters = circle_quarters(r);
+    let (l, t, rt, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+    let centers = [(rt - r, b - r), (l + r, b - r), (l + r, t + r), (rt - r, t + r)];
+    let starts = [(rt, b - r), (l + r, b), (l, t + r), (rt - r, t)];
+    pb.move_to(rt, t + r);
+    for (i, q) in quarters.iter().enumerate() {
+        pb.line_to(starts[i].0, starts[i].1);
+        let (cx, cy) = centers[i];
+        for (c, p) in q {
+            pb.quad_to(c.x + cx, c.y + cy, p.x + cx, p.y + cy);
+        }
+    }
+    pb.close();
+}
+
+/// A circle path (`SKPath.AddCircle`), flattened as Skia flattens it: use it instead of `PathBuilder::from_circle`,
+/// whose small circles come out rounder and smaller than Skia's.
+pub fn circle_path(cx: f32, cy: f32, r: f32) -> Option<tiny_skia::Path> {
+    let mut pb = tiny_skia::PathBuilder::new();
+    push_circle(&mut pb, cx, cy, r);
+    pb.finish()
+}
+
+/// `canvas.DrawCircle(cx, cy, r, paint)` filled.
+pub fn fill_circle(pm: &mut Pixmap, cx: f32, cy: f32, r: f32, paint: &tiny_skia::Paint) {
+    if let Some(path) = circle_path(cx, cy, r) {
+        pm.fill_path(&path, paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Text (`SKFont`, `SKCanvas.DrawText`)
 
 /// Laid-out text as glyph outlines, from the editor's text engine (system fonts with fallback).

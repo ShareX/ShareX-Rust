@@ -10,6 +10,7 @@
 
 use crate::view::EditorView;
 use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, AnyElement, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
@@ -63,8 +64,27 @@ fn effect_name(def: &EffectDefinition) -> &'static str {
     sharex_l10n::tr_name(s::CATALOG, &format!("EffectBrowserPanel_Effect_{}", def.id)).unwrap_or(def.name)
 }
 
+/// The favorite effects menu: the favorites by browser label, ignoring case, each with its icon; choosing one runs
+/// it as choosing it in the browser does.
+pub(crate) fn favorite_effects_menu(view: &Entity<EditorView>, favorites: &[String]) -> Vec<sharex_ui::menu::MenuEntry> {
+    let mut defs: Vec<&'static EffectDefinition> = favorites.iter().filter_map(|id| sharex_imaging::effects::find(id)).collect();
+    defs.sort_by_key(|d| browser_label(d).to_lowercase());
+    defs.dedup_by_key(|d| d.id);
+    defs.into_iter()
+        .map(|def| {
+            let view = view.clone();
+            sharex_ui::menu::MenuEntry::item(Some(def.icon), browser_label(def), None, move |window, cx| {
+                view.update(cx, |v, cx| {
+                    v.popup = None;
+                    v.choose_effect(def, window, cx);
+                })
+            })
+        })
+        .collect()
+}
+
 /// The browser label: the name, with "..." when it opens the effect panel.
-fn browser_label(def: &EffectDefinition) -> String {
+pub(crate) fn browser_label(def: &EffectDefinition) -> String {
     let name = effect_name(def);
     if def.opens_panel() { format!("{name}...") } else { name.to_string() }
 }
@@ -214,15 +234,15 @@ impl EditorView {
 
     pub(crate) fn close_effect_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.effects.browser_open {
+            // The search box stays until the next opening, so the closing browser keeps its list.
             self.effects.browser_open = false;
-            self.effects.search = None;
             window.focus(&self.focus, cx);
             cx.notify();
         }
     }
 
     /// An effect was chosen in the browser: applied at once, or opened in the effect panel.
-    fn choose_effect(&mut self, def: &'static EffectDefinition, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn choose_effect(&mut self, def: &'static EffectDefinition, window: &mut Window, cx: &mut Context<Self>) {
         push_recent(&mut self.editor.options.recent_effects, def.id);
         self.close_effect_browser(window, cx);
         if def.immediate {
@@ -520,9 +540,12 @@ impl EditorView {
 
     /// The effect browser over the editor, with a scrim that closes it when clicked.
     pub(crate) fn effect_browser(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.effects.browser_open {
+        let open = self.effects.browser_open;
+        if !open && !self.anim.browser.visible() {
             return None;
         }
+        let shown = self.anim.browser.value(crate::transition::FLOATING_PANEL);
+        let scrim = self.anim.browser.value(crate::transition::SIDEBAR_FADE);
         let (search, query) = match &self.effects.search {
             Some((state, _)) => (Some(state.clone()), state.read(cx).value().to_string()),
             None => (None, String::new()),
@@ -610,34 +633,49 @@ impl EditorView {
             .border_1()
             .border_color(hsla(p.border))
             .rounded(px(8.0))
+            // `floating-panel`: the shadow, the fade and the 24px rise follow the transition.
             .shadow(vec![gpui::BoxShadow {
-                color: hsla(Rgba8::argb(0x66000000)),
-                offset: gpui::point(px(0.0), px(22.0)),
-                blur_radius: px(40.0),
-                spread_radius: px(-22.0),
+                color: hsla(Rgba8::argb(0x66000000)).opacity(shown),
+                offset: gpui::point(px(0.0), px(22.0 * shown)),
+                blur_radius: px(40.0 * shown),
+                spread_radius: px(-22.0 * shown),
                 inset: false,
             }])
+            .opacity(shown)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(search_box)
             .child(list);
 
+        // Closing, it no longer takes the pointer (`IsHitTestVisible`).
+        let overlay = div().id("effect-browser-overlay").absolute().inset_0().flex().justify_center();
+        let overlay = if open {
+            overlay.occlude().on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_effect_browser(window, cx)))
+        } else {
+            overlay
+        };
         Some(
-            div()
-                .id("effect-browser-overlay")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(hsla(p.overlay_soft))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_effect_browser(window, cx)))
-                .flex()
-                .justify_center()
-                .child(div().mt(px(125.0)).child(panel))
+            overlay
+                .child(div().absolute().inset_0().bg(hsla(p.overlay_soft)).opacity(scrim))
+                .child(div().mt(px(125.0 - crate::transition::FLOATING_RISE * (1.0 - shown))).child(panel))
                 .into_any_element(),
         )
     }
 
     /// The effect panel on the right (`SchemaDrivenEffectDialog` in the right sidebar).
+    /// The effect panel, opening and closing with its transition. Closing, it is empty: the C# editor clears its
+    /// content (`EffectsPanelContent = null`) as the sidebar closes.
     pub(crate) fn effect_panel(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.anim.effect_panel.visible() {
+            return None;
+        }
+        let panel = match self.effect_panel_content(p, window, cx) {
+            Some(panel) => panel,
+            None => div().absolute().left_0().top_0().bottom_0().w(px(SIDEBAR_WIDTH)).bg(hsla(p.background_panel)).into_any_element(),
+        };
+        Some(crate::transition::sidebar(&self.anim.effect_panel, true, SIDEBAR_WIDTH, panel))
+    }
+
+    fn effect_panel_content(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let session = self.effects.session.as_ref()?;
         let def = session.def;
         let entity = cx.entity();
@@ -835,12 +873,13 @@ impl EditorView {
                 .id("effect-panel")
                 .occlude()
                 .absolute()
-                .right_0()
+                .left_0()
                 .top_0()
                 .bottom_0()
                 .w(px(SIDEBAR_WIDTH))
                 .bg(hsla(p.background_panel))
-                .border_l_1()
+                // `.right.open`: the border shows only while it is open.
+                .when(self.anim.effect_panel.is_open(), |d| d.border_l_1())
                 .border_color(hsla(p.border))
                 .overflow_y_scroll()
                 .child(
@@ -888,7 +927,7 @@ mod tests {
         assert_eq!(g[0].effects[0].id, "twirl");
         assert!(g.iter().all(|g| !g.effects.is_empty()), "empty groups are hidden");
         let manipulations = g.iter().find(|g| !g.pinned).unwrap();
-        assert_eq!(manipulations.effects.len(), 32);
+        assert_eq!(manipulations.effects.len(), 33, "the C# Manipulations group, Remove background included");
     }
 
     #[test]

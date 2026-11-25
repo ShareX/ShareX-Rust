@@ -1,6 +1,7 @@
 //! `CloudsImageEffect`, `ColorHalftoneImageEffect`.
 
 use super::super::helpers::*;
+use super::super::skia::*;
 use super::super::{effect, params, EffectCategory::*, EffectDefinition, Param, Values};
 use super::common::*;
 use image::RgbaImage;
@@ -152,35 +153,6 @@ fn clouds(source: &RgbaImage, v: &Values) -> RgbaImage {
     })
 }
 
-/// The share of the pixel whose top-left is (`px`, `py`) that a circle at (`cx`, `cy`) of `r` covers, by exact
-/// horizontal extents on 16 sub-rows (Skia's antialiased `DrawCircle`).
-fn circle_coverage(px: f32, py: f32, cx: f32, cy: f32, r: f32) -> f32 {
-    let (dx, dy) = (px + 0.5 - cx, py + 0.5 - cy);
-    let d = (dx * dx + dy * dy).sqrt();
-    if d <= r - 0.7072 {
-        return 1.0;
-    }
-    if d >= r + 0.7072 {
-        return 0.0;
-    }
-    const ROWS: usize = 16;
-    let mut sum = 0.0;
-    for i in 0..ROWS {
-        let sy = py + (i as f32 + 0.5) / ROWS as f32 - cy;
-        let k = r * r - sy * sy;
-        if k <= 0.0 {
-            continue;
-        }
-        let half = k.sqrt();
-        let l = (cx - half).max(px);
-        let rr = (cx + half).min(px + 1.0);
-        if rr > l {
-            sum += rr - l;
-        }
-    }
-    sum / ROWS as f32
-}
-
 fn color_halftone(source: &RgbaImage, v: &Values) -> RgbaImage {
     let size = v.int("size").max(4);
     let (w, h) = (source.width() as i32, source.height() as i32);
@@ -208,59 +180,33 @@ fn color_halftone(source: &RgbaImage, v: &Values) -> RgbaImage {
             }
         }
     }
-    // Multiply with cyan, magenta, yellow and black darkens red, green, blue, and all three.
-    const DARKENS: [[bool; 3]; 4] = [[true, false, false], [false, true, false], [false, false, true], [true, true, true]];
-    par_rows(w as usize, h as usize, |y, row| {
-        let fy = y as f32;
-        let j0 = ((y as i32 + size) / size).max(0) as usize;
-        for (x, d) in row.iter_mut().enumerate() {
-            let fx = x as f32;
-            let i0 = ((x as i32 + size) / size).max(0) as usize;
-            let mut c = [255f32; 3];
-            for ch in 0..4 {
-                for j in [j0, j0 + 1] {
-                    if j >= gh {
-                        continue;
-                    }
-                    let gy = (-size + j as i32 * size) as f32;
-                    for i in [i0, i0 + 1] {
-                        if i >= gw {
-                            continue;
-                        }
-                        let r = radii[j * gw + i][ch];
-                        if r <= 0.0 {
-                            continue;
-                        }
-                        let gx = (-size + i as i32 * size) as f32;
-                        let cov = circle_coverage(fx, fy, gx, gy, r);
-                        if cov <= 0.0 {
-                            continue;
-                        }
-                        for k in 0..3 {
-                            if DARKENS[ch][k] {
-                                c[k] = round_half_even(c[k] * (1.0 - cov));
-                            }
-                        }
-                    }
+    // Each channel's dots drawn antialiased with Multiply onto white, channel after channel, as Skia draws them. The
+    // dots of one channel are at most as wide as the grid step, so they never overlap and go in one path.
+    const COLORS: [Px; 4] = [[0, 255, 255, 255], [255, 0, 255, 255], [255, 255, 0, 255], [0, 0, 0, 255]];
+    let mut canvas = filled_pixmap(w as u32, h as u32, [255, 255, 255, 255]);
+    for (ch, color) in COLORS.iter().enumerate() {
+        let mut pb = tiny_skia::PathBuilder::new();
+        for j in 0..gh {
+            let gy = (-size + j as i32 * size) as f32;
+            for i in 0..gw {
+                let r = radii[j * gw + i][ch];
+                if r > 0.0 {
+                    push_circle(&mut pb, (-size + i as i32 * size) as f32, gy, r);
                 }
             }
-            *d = [c[0] as u8, c[1] as u8, c[2] as u8, 255];
         }
-    })
+        if let Some(path) = pb.finish() {
+            let mut p = paint(*color);
+            p.blend_mode = tiny_skia::BlendMode::Multiply;
+            canvas.fill_path(&path, &p, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+        }
+    }
+    from_pixmap(&canvas)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn circle_coverage_is_exact_inside_and_outside_and_close_on_edges() {
-        assert_eq!(circle_coverage(0.0, 0.0, 0.5, 0.5, 3.0), 1.0);
-        assert_eq!(circle_coverage(10.0, 0.0, 0.5, 0.5, 3.0), 0.0);
-        // A circle of radius 1 at a pixel corner covers a quarter of its area of each of the four pixels.
-        let q = circle_coverage(0.0, 0.0, 1.0, 1.0, 1.0);
-        assert!((q - std::f32::consts::PI / 4.0).abs() < 0.02, "{q}");
-    }
 
     #[test]
     fn halftone_of_white_is_white_and_of_black_is_dark() {

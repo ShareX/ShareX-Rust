@@ -219,7 +219,7 @@ pub(super) fn draw_line_px(canvas: &mut Pixmap, from: (f32, f32), to: (f32, f32)
     let p = solid(color, true);
     if from == to {
         if s.line_cap == LineCap::Round {
-            if let Some(dot) = PathBuilder::from_circle(from.0, from.1, s.width / 2.0) {
+            if let Some(dot) = circle_path(from.0, from.1, s.width / 2.0) {
                 canvas.fill_path(&dot, &p, FillRule::Winding, ts, None);
             }
         } else if s.line_cap == LineCap::Square {

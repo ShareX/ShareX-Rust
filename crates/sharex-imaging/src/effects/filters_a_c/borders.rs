@@ -1,5 +1,6 @@
 //! The border effects of this module: `ArtDecoBorderImageEffect`, `BorderImageEffect`, `BrickWallBorderImageEffect`.
 
+use crate::effects::skia::*;
 use super::super::helpers::*;
 use super::super::{effect, params, EffectCategory::*, EffectDefinition, Param, Values};
 use super::common::*;
@@ -128,7 +129,7 @@ fn circuit_board_border(source: &RgbaImage, v: &Values) -> RgbaImage {
         let cross_len = if horizontal { rh } else { rw };
         let num = (primary / grid_step as f32 * density) as i32 + 1;
         let circle = |canvas: &mut Pixmap, x: f32, y: f32, r: f32, paint: &tiny_skia::Paint| {
-            if let Some(p) = PathBuilder::from_circle(x, y, r) {
+            if let Some(p) = circle_path(x, y, r) {
                 canvas.fill_path(&p, paint, tiny_skia::FillRule::Winding, id, mask.as_ref());
             }
         };

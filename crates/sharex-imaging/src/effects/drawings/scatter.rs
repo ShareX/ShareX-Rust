@@ -192,7 +192,7 @@ fn draw_snowflake(canvas: &mut Pixmap, cx: f32, cy: f32, size: f32, alpha: f32, 
         }
     }
 
-    if let Some(dot) = PathBuilder::from_circle(cx, cy, 1f32.max(size * 0.08)) {
+    if let Some(dot) = circle_path(cx, cy, 1f32.max(size * 0.08)) {
         canvas.fill_path(&dot, &solid([255, 255, 255, a], true), FillRule::Winding, ts, None);
     }
 }
@@ -207,7 +207,7 @@ fn draw_blurred_circle(canvas: &mut Pixmap, cx: f32, cy: f32, radius: f32, sigma
     let (ox, oy) = (cx.floor() as i32 - half, cy.floor() as i32 - half);
     let side = (half * 2 + 1) as u32;
     let Some(mut mask_pixmap) = Pixmap::new(side, side) else { return };
-    let Some(circle) = PathBuilder::from_circle(cx - ox as f32, cy - oy as f32, radius) else { return };
+    let Some(circle) = circle_path(cx - ox as f32, cy - oy as f32, radius) else { return };
     mask_pixmap.fill_path(&circle, &solid([255, 255, 255, 255], true), FillRule::Winding, Transform::identity(), None);
     let mut mask: Vec<u8> = mask_pixmap.pixels().iter().map(|p| p.alpha()).collect();
     blur_alpha(&mut mask, side as usize, side as usize, sigma, sigma);

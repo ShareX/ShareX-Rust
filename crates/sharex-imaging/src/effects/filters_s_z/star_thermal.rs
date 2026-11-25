@@ -1,8 +1,9 @@
 //! Starfield border, Stripe overlay, Surface blur, TV static, Thermal vision.
 
+use crate::effects::skia::*;
 use super::draw::*;
 use super::prelude::*;
-use tiny_skia::{PathBuilder, Pixmap, Rect, Transform};
+use tiny_skia::{Pixmap, Rect, Transform};
 
 pub(super) fn definitions() -> Vec<EffectDefinition> {
     vec![
@@ -135,10 +136,10 @@ fn starfield_border(source: &RgbaImage, v: &Values) -> RgbaImage {
             let sg = to_byte(190.0 + 55.0 * brightness * (0.9 + temp * 0.1));
             let sb = to_byte(180.0 + 75.0 * brightness * (0.5 + temp * 0.5));
             let alpha = to_byte(160.0 + 95.0 * brightness);
-            if let Some(glow) = PathBuilder::from_circle(sx, sy, size * 2.5) {
+            if let Some(glow) = circle_path(sx, sy, size * 2.5) {
                 fill_path_blurred(&mut canvas, &glow, [sr, sg, sb, alpha / 2], 3.0, Transform::identity());
             }
-            if let Some(star) = PathBuilder::from_circle(sx, sy, size) {
+            if let Some(star) = circle_path(sx, sy, size) {
                 canvas.fill_path(&star, &paint([sr, sg, sb, alpha]), tiny_skia::FillRule::Winding, Transform::identity(), None);
             }
         }

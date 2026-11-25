@@ -41,6 +41,8 @@ pub enum Popup {
     /// The shadow options, opened by right clicking the shadow button.
     Shadow,
     Zoom,
+    /// The favorite image effects, opened by right clicking the Image effects button.
+    FavoriteEffects,
 }
 
 /// The toolbar's density and size: Region Capture's compact toolbar (`AnnotationToolbar:compact`) and its custom
@@ -145,6 +147,11 @@ pub trait ToolbarHost: 'static + Sized {
     fn set_popup(&mut self, popup: Option<Popup>, cx: &mut Context<Self>);
     /// File menu entries, when the host has a File menu.
     fn file_menu(&self, _cx: &mut Context<Self>) -> Vec<MenuEntry> {
+        Vec::new()
+    }
+    /// The favorite image effects menu of the Image effects button (`CreateFavoriteMenuItems`); empty when there are
+    /// none, and then a right click does nothing.
+    fn favorite_effects_menu(&self, _cx: &mut Context<Self>) -> Vec<MenuEntry> {
         Vec::new()
     }
     /// A host-specific action for toolbar items that are not tools (canvas size, background, effects).
@@ -451,12 +458,37 @@ pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_
             }
             kind => {
                 let active = host.is_item_active(kind);
-                row = row.child(
-                    m.icon_button(IconButton::new(SharedString::from(format!("tool-{index}")), item.icon))
-                        .active(active)
-                        .tooltip(item.tooltip())
-                        .on_click(cx.listener(move |host: &mut H, _, window, cx| host.execute_item(kind, window, cx))),
-                );
+                let button = m
+                    .icon_button(IconButton::new(SharedString::from(format!("tool-{index}")), item.icon))
+                    .active(active)
+                    .tooltip(item.tooltip())
+                    .on_click(cx.listener(move |host: &mut H, _, window, cx| host.execute_item(kind, window, cx)));
+                if kind == ItemKind::Builtin(ToolbarItem::ImageEffects) {
+                    // A right click opens the favorite effects under the button (`FavoriteEffectsMenuRequested`).
+                    let mut wrapper = div().relative().child(button).on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(|host: &mut H, _, _, cx| {
+                            cx.stop_propagation();
+                            if !host.favorite_effects_menu(cx).is_empty() {
+                                host.set_popup(Some(Popup::FavoriteEffects), cx);
+                            }
+                        }),
+                    );
+                    if host.popup() == Some(Popup::FavoriteEffects) {
+                        let entity = cx.entity();
+                        let entries = host.favorite_effects_menu(cx);
+                        wrapper = wrapper.child(deferred(
+                            div().absolute().top(px(m.button() + 4.0)).left_0().occlude().child(
+                                Menu::new("favorite-effects-menu", entries, MenuStyle::Context).on_dismiss(move |_, cx| {
+                                    entity.update(cx, |h, cx| h.set_popup(None, cx));
+                                }),
+                            ),
+                        ));
+                    }
+                    row = row.child(wrapper);
+                } else {
+                    row = row.child(button);
+                }
             }
         }
     }

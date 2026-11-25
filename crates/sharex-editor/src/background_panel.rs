@@ -255,10 +255,16 @@ impl EditorView {
     }
 
     /// The panel on the left of the canvas.
+    /// The Background panel, opening and closing with its transition.
     pub(crate) fn background_panel(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.background.open {
+        if !self.anim.background.visible() {
             return None;
         }
+        let panel = self.background_panel_content(p, window, cx)?;
+        Some(crate::transition::sidebar(&self.anim.background, false, PANEL_WIDTH, panel))
+    }
+
+    fn background_panel_content(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let _ = window;
         let o = self.editor.options.clone();
         let can_smart = self.can_smart_pad();
@@ -499,7 +505,8 @@ impl EditorView {
                 .bottom_0()
                 .w(px(PANEL_WIDTH))
                 .bg(hsla(p.background_panel))
-                .border_r_1()
+                // `.left.open`: the border shows only while it is open.
+                .when(self.anim.background.is_open(), |d| d.border_r_1())
                 .border_color(hsla(p.border))
                 .overflow_y_scroll()
                 .child(
