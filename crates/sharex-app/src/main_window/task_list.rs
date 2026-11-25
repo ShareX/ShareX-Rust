@@ -115,12 +115,16 @@ pub(super) struct RowCells {
 }
 
 /// `TaskInfo.Status`, which the task pipeline doesn't keep, from the task's state: "Preparing" for captures and text
-/// before their upload starts and "Starting" for files and URLs (`Prepare`), "Uploading" once the upload has started
-/// (`DoUploadJob`), then "Stopping", "Stopped", "Error" or "Done" (`Stop`, `OnTaskCompleted`).
+/// before their upload starts and "Starting" for files and URLs (`Prepare`), "Downloading" while a download and
+/// upload task downloads its file (`DownloadFromURL`), "Uploading" once the upload has started (`DoUploadJob`), then
+/// "Stopping", "Stopped", "Error" or "Done" (`Stop`, `OnTaskCompleted`).
 pub(super) fn status_text(task: &TaskItem) -> String {
     let key = match task.status {
         TaskStatus::InQueue => return String::new(),
-        TaskStatus::Preparing | TaskStatus::Working if task.upload_cancel.is_some() => m::UploadTask_DoUploadJob_Uploading,
+        // `upload::start` keeps a download and upload task `Preparing` while it downloads, and only that task has its
+        // stop flag before it is `Working`.
+        TaskStatus::Preparing if task.upload_cancel.is_some() => m::UploadTask_DownloadAndUpload_Downloading,
+        TaskStatus::Working if task.upload_cancel.is_some() => m::UploadTask_DoUploadJob_Uploading,
         // `TaskJob.Job` (a capture, which has its image before it has a file) and `TaskJob.TextUpload`.
         TaskStatus::Preparing | TaskStatus::Working if task.data_kind == DataKind::Text || (task.image.is_some() && task.file_path.is_none()) => {
             m::UploadTask_Prepare_Preparing
@@ -326,7 +330,10 @@ impl MainWindow {
             .flex()
             .flex_col()
             .when(show_columns, |d| d.child(self.list_header(cx)))
-            .child(div().flex_1().min_h_0().relative().child(list).child(Scrollbar::vertical(&self.task_list.scroll)))
+            // The rows are announced as the items of a list.
+            .child(
+                sharex_ui::a11y::list(div().id("task-list")).flex_1().min_h_0().relative().child(list).child(Scrollbar::vertical(&self.task_list.scroll)),
+            )
     }
 
     /// `Border.task-list-header`: the column titles, each with a resize handle on its right edge.
@@ -423,6 +430,7 @@ impl MainWindow {
         };
         let title_text = title(&task);
         let title_tip = SharedString::from(title_text.clone());
+        let a11y_name = title_tip.clone();
         let url_tip = (!cells.url.is_empty()).then(|| SharedString::from(cells.url.clone()));
         let hover_bg = hsla(p.control_background_hover);
         let line = div()
@@ -445,8 +453,8 @@ impl MainWindow {
                     .id(("task-row-url", id as usize))
                     .when_some(url_tip, |d, tip| d.tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.clone(), window, cx))),
             );
-        div()
-            .id(("task-row", id as usize))
+        // `TaskTile`: a list item named after its file, focused when the arrow keys move to it (`FocusTaskItem`).
+        sharex_ui::a11y::list_item(div().id(("task-row", id as usize)), a11y_name, keyboard_focused, Self::focus_task_listener(id, cx))
             .relative()
             .h(px(ROW_HEIGHT))
             .overflow_hidden()
@@ -570,6 +578,32 @@ mod tests {
         assert_eq!(status_text(&t), tr(m::UploadTask_Prepare_Preparing));
         t.upload_cancel = Some(Default::default());
         assert_eq!(status_text(&t), tr(m::UploadTask_DoUploadJob_Uploading));
+        // A download and upload task downloads while it is preparing, then uploads.
+        t.status = TaskStatus::Preparing;
+        assert_eq!(status_text(&t), tr(m::UploadTask_DownloadAndUpload_Downloading));
+        t.status = TaskStatus::Stopping;
+        assert_eq!(status_text(&t), tr(m::UploadTask_Stop_Stopping));
+    }
+
+    #[test]
+    fn a_download_shows_downloading_without_progress() {
+        let mut t = task(1);
+        t.file_path = Some(PathBuf::from("a.png"));
+        t.status = TaskStatus::Preparing;
+        t.upload_cancel = Some(Default::default());
+        let mut cells = RowCells::default();
+        refresh_cells(&mut cells, &t, false);
+        assert_eq!(cells.status_icon, i::UPLOAD);
+        assert_eq!(cells.status, tr(m::UploadTask_DownloadAndUpload_Downloading));
+        assert_eq!((cells.progress.as_str(), cells.speed.as_str(), cells.elapsed.as_str(), cells.remaining.as_str()), ("", "", "", ""));
+        // The upload's first report replaces it once the task is working.
+        t.status = TaskStatus::Working;
+        refresh_cells(&mut cells, &t, false);
+        assert_eq!(cells.status, tr(m::UploadTask_DoUploadJob_Uploading));
+        t.progress = Some(Progress { position: 1, length: 4, speed: 0.0, elapsed: Duration::from_millis(300) });
+        refresh_cells(&mut cells, &t, false);
+        assert_eq!(cells.status, r("25.0%"));
+        assert_eq!(cells.speed, "");
     }
 
     #[test]

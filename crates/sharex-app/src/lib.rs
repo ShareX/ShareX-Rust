@@ -170,6 +170,12 @@ fn is_parameterless_startup_flag(name: &str) -> bool {
         .any(|flag| name.eq_ignore_ascii_case(flag))
 }
 
+/// A start option that decides how the process is set up (data folder, sandbox, hotkeys, single instance), as
+/// `StartOptions::parse` names it: a running ShareX cannot change these, so it refuses them from a later launch.
+pub fn is_process_setup_flag(name: &str) -> bool {
+    is_parameterless_startup_flag(name) && !name.eq_ignore_ascii_case("silent") && !name.eq_ignore_ascii_case("s")
+}
+
 fn is_slash_startup_flag(arg: &str) -> bool {
     let Some(name) = arg.strip_prefix('/') else { return false };
     is_parameterless_startup_flag(name) && !Path::new(arg).exists()
@@ -559,6 +565,38 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
     if AppState::get(cx).config.actions_toolbar_run_at_startup {
         actions_toolbar::show(cx);
     }
+    // From here on a second launch's arguments run in this instance (`SingleInstanceCommandRouter.MarkReady`).
+    let receiver = FORWARDED_ARGS.1.clone();
+    cx.spawn(async move |cx| {
+        while let Ok(args) = receiver.recv().await {
+            let _ = cx.update(|cx| handle_forwarded_args(args, cx));
+        }
+    })
+    .detach();
+}
+
+/// Arguments of a second launch waiting for the running instance to start up and pick them up.
+static FORWARDED_ARGS: std::sync::LazyLock<(async_channel::Sender<Vec<String>>, async_channel::Receiver<Vec<String>>)> =
+    std::sync::LazyLock::new(|| async_channel::bounded(32));
+
+/// Hands the command line of a second launch to the running instance. Callable from any thread: the arguments are run on
+/// the UI thread once startup is done. Fails when too many are waiting.
+pub fn forward_args(args: Vec<String>) -> Result<(), String> {
+    FORWARDED_ARGS.0.try_send(args).map_err(|_| "ShareX is busy, try again".to_string())
+}
+
+/// What the running instance does with a second launch (`ApplicationCommandLine.ExecuteReceivedAsync`): no arguments
+/// bring the main window to the front, otherwise the same code path as the start options runs them. Unlike the C# app
+/// it does not raise the main window for a job, so `-RectangleRegion` from a key binding does not pop it up first.
+fn handle_forwarded_args(args: Vec<String>, cx: &mut App) {
+    log::info!("arguments received: {args:?}");
+    if args.is_empty() {
+        if let Err(e) = main_window::show(cx) {
+            log::error!("opening the main window failed: {e:#}");
+        }
+        return;
+    }
+    use_command_line_args(&StartOptions::parse(args), cx);
 }
 
 /// Saves the settings and quits (`ApplicationLifecycle.ForceClose`).

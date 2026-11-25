@@ -1,0 +1,530 @@
+//! Single instance (`SingleInstanceManager`, `SingleInstanceCommandRouter`): the first ShareX of a data folder listens on a
+//! small local channel; a later launch sends its command line to it and exits, so `sharex -RectangleRegion` from a key
+//! binding runs in the running instance instead of starting a second one.
+//!
+//! Protocol: one line of JSON per message. Request `{"args":["-RectangleRegion"]}` (the arguments as typed, with paths
+//! that exist relative to the caller's folder made absolute), reply `{"ok":true}` or `{"error":"..."}`, two seconds for the
+//! whole exchange. The channel is private to the user (socket 0600 in a 0700 directory, a pipe with a DACL for the user's
+//! SID) and named after the user and the personal folder, so a portable install and a normal install run side by side.
+
+use crate::sys;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// How long the whole exchange may take, for either side.
+pub const TIMEOUT: Duration = Duration::from_secs(2);
+/// A message larger than this is refused.
+const MAX_MESSAGE: usize = 64 * 1024;
+/// Requests handled at the same time; further connections are closed at once.
+const MAX_HANDLERS: usize = 4;
+
+/// Where the channel of one instance lives.
+#[derive(Clone, Debug)]
+pub struct Location {
+    /// The private directory of the socket and lock (Unix); not used on Windows.
+    pub dir: PathBuf,
+    /// [`instance_key`].
+    pub key: String,
+}
+
+impl Location {
+    fn describe(&self) -> String {
+        if self.dir.as_os_str().is_empty() { format!("pipe ShareX-{}", self.key) } else { format!("{}/{}", self.dir.display(), self.key) }
+    }
+}
+
+/// Names the channel after the user and the data folder, so another user, a portable install and a sandboxed run each get
+/// their own. `user` is [`sys::user_id`] (the effective uid, the token's SID). FNV-1a 64 bit: stable across Rust versions,
+/// short enough for a socket path.
+pub fn instance_key(user: &str, personal_folder: &Path, sandbox: bool) -> String {
+    let folder = personal_folder.to_string_lossy();
+    // Windows paths do not differ by case.
+    let folder = if cfg!(windows) { folder.to_lowercase() } else { folder.into_owned() };
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in user.bytes().chain([0]).chain(folder.bytes()).chain([0, sandbox as u8]) {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Drops the flags that choose the data folder (`-portable`, `-p`, `-sandbox`, with any `-` or `/` prefix, as
+/// `AppPaths::detect` reads them). They pick the channel; the running instance already has its folder and refuses them.
+pub fn strip_location_flags(args: &[String]) -> Vec<String> {
+    args.iter()
+        .filter(|a| {
+            let name = a.trim_start_matches(['-', '/']);
+            !(name.len() < a.len() && ["portable", "p", "sandbox"].iter().any(|n| name.eq_ignore_ascii_case(n)))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Makes the arguments that name an existing file or folder relative to `cwd` absolute, so the running instance, which has
+/// another working folder, reads the same file. Options, URLs, names that are no path here and the value of `-task` and
+/// `-workflow` (a name, even when a file of that name exists) stay as typed. A Windows drive-relative path (`C:shot.png`)
+/// is resolved with this process's folder on that drive.
+pub fn absolutize_paths(args: &[String], cwd: &Path) -> Vec<String> {
+    let mut name_follows = false;
+    args.iter()
+        .map(|arg| {
+            let is_name = std::mem::take(&mut name_follows);
+            let option = arg.starts_with('-');
+            if option {
+                let name = arg.trim_start_matches('-');
+                name_follows = name.eq_ignore_ascii_case("task") || name.eq_ignore_ascii_case("workflow");
+            }
+            let path = Path::new(arg);
+            if is_name || option || arg.is_empty() || arg.contains("://") || path.is_absolute() {
+                return arg.clone();
+            }
+            let drive_relative = matches!(path.components().next(), Some(std::path::Component::Prefix(_)));
+            let resolved = if drive_relative { std::path::absolute(path).ok() } else { Some(cwd.join(path)) };
+            // A `%VAR%` name that is no file here stays as typed, for the running instance to expand.
+            match resolved {
+                Some(full) if full.exists() => full.to_string_lossy().into_owned(),
+                _ => arg.clone(),
+            }
+        })
+        .collect()
+}
+
+/// The request line for these arguments, with its newline.
+pub fn encode_request(args: &[String]) -> String {
+    let mut line = serde_json::json!({ "args": args }).to_string();
+    line.push('\n');
+    line
+}
+
+pub fn parse_request(line: &str) -> Result<Vec<String>, String> {
+    let value: serde_json::Value = serde_json::from_str(line.trim()).map_err(|e| format!("bad request: {e}"))?;
+    let list = value.get("args").and_then(|a| a.as_array()).ok_or("bad request: no \"args\" list")?;
+    list.iter().map(|a| a.as_str().map(str::to_string).ok_or_else(|| "bad request: an argument is not a string".to_string())).collect()
+}
+
+pub fn encode_reply(result: &Result<(), String>) -> String {
+    let mut line = match result {
+        Ok(()) => serde_json::json!({ "ok": true }),
+        Err(message) => serde_json::json!({ "error": message }),
+    }
+    .to_string();
+    line.push('\n');
+    line
+}
+
+pub fn parse_reply(line: &str) -> Result<(), String> {
+    let value: serde_json::Value = serde_json::from_str(line.trim()).map_err(|e| format!("unrecognized reply from the running ShareX: {e}"))?;
+    if let Some(message) = value.get("error").and_then(|e| e.as_str()) {
+        return Err(message.to_string());
+    }
+    if value.get("ok").and_then(|o| o.as_bool()) == Some(true) {
+        return Ok(());
+    }
+    Err("unrecognized reply from the running ShareX".to_string())
+}
+
+/// What a launch does after looking for a running instance.
+pub enum Outcome {
+    /// This is the first instance: start the app and [`serve`] the listener.
+    First(sys::Listener),
+    /// The running instance took the arguments: exit 0.
+    Forwarded,
+}
+
+pub enum Error {
+    /// The channel cannot be used here (no usable directory, one that belongs to somebody else): run without single instance.
+    Unavailable(String),
+    /// An instance is running but did not take the arguments: exit 1 with this on stderr.
+    Failed(String),
+}
+
+/// Takes the instance lock, or sends `args` to the instance that holds it. Gives a starting first instance (lock taken, not
+/// listening yet, or its socket not closed to others yet) up to [`TIMEOUT`] to come up.
+pub fn acquire(loc: &Location, args: &[String]) -> Result<Outcome, Error> {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound, PermissionDenied, WouldBlock};
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        match sys::Listener::bind(loc) {
+            Ok(Some(listener)) => return Ok(Outcome::First(listener)),
+            Ok(None) => {}
+            Err(e) => return Err(Error::Unavailable(e.to_string())),
+        }
+        match sys::connect(loc) {
+            Ok(stream) => return forward(stream, args).map(|()| Outcome::Forwarded).map_err(Error::Failed),
+            Err(e) if matches!(e.kind(), NotFound | ConnectionRefused | WouldBlock) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) if e.kind() == PermissionDenied => return Err(Error::Unavailable(format!("the channel at {} is not ours: {e}", loc.describe()))),
+            Err(e) => return Err(Error::Failed(format!("the running ShareX is not answering ({}): {e}", loc.describe()))),
+        }
+    }
+}
+
+/// Reads one line, within `deadline` as a whole and at most [`MAX_MESSAGE`] bytes.
+fn read_line(stream: &mut sys::Stream, deadline: Instant) -> Result<String, String> {
+    let mut data = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("timed out".to_string());
+        }
+        let _ = stream.set_timeout(left);
+        let read = match stream.read(&mut chunk) {
+            Ok(read) => read,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.to_string()),
+        };
+        if read == 0 {
+            break;
+        }
+        data.extend_from_slice(&chunk[..read]);
+        if let Some(end) = data.iter().position(|&b| b == b'\n') {
+            data.truncate(end);
+            return String::from_utf8(data).map_err(|_| "not UTF-8".to_string());
+        }
+        if data.len() > MAX_MESSAGE {
+            return Err("message too large".to_string());
+        }
+    }
+    if data.is_empty() { Err("closed without a message".to_string()) } else { String::from_utf8(data).map_err(|_| "not UTF-8".to_string()) }
+}
+
+/// Sends the request and waits for the reply, at most [`TIMEOUT`] in all.
+fn forward(mut stream: sys::Stream, args: &[String]) -> Result<(), String> {
+    let line = encode_request(args);
+    if line.len() > MAX_MESSAGE {
+        return Err("the command line is too long to forward".to_string());
+    }
+    let deadline = Instant::now() + TIMEOUT;
+    let (done, result) = mpsc::channel();
+    // A thread, so the limit holds whatever the transport does.
+    std::thread::spawn(move || {
+        let _ = stream.set_timeout(TIMEOUT);
+        let outcome = stream
+            .write_all(line.as_bytes())
+            .and_then(|()| stream.flush())
+            .map_err(|e| format!("cannot send to the running ShareX: {e}"))
+            .and_then(|()| read_line(&mut stream, deadline).map_err(|e| format!("the running ShareX did not answer: {e}")))
+            .and_then(|reply| parse_reply(&reply));
+        // The client closes as soon as it has the reply; the server waits for that before it closes its end.
+        drop(stream);
+        let _ = done.send(outcome);
+    });
+    result.recv_timeout(TIMEOUT + Duration::from_millis(200)).unwrap_or_else(|_| Err("the running ShareX did not answer in time".to_string()))
+}
+
+/// What the first instance does with the arguments of a later launch.
+pub type Handler = Arc<dyn Fn(Vec<String>) -> Result<(), String> + Send + Sync>;
+
+/// Answers launches on a background thread for the life of the process. A listener that keeps failing is given up with one
+/// message, and ShareX goes on without forwarding.
+pub fn serve(mut listener: sys::Listener, handler: Handler) {
+    let active = Arc::new(AtomicUsize::new(0));
+    let spawned = std::thread::Builder::new().name("single-instance".into()).spawn(move || {
+        let mut failures = 0u32;
+        loop {
+            match listener.accept() {
+                Ok(stream) => {
+                    failures = 0;
+                    if active.fetch_add(1, Ordering::SeqCst) >= MAX_HANDLERS {
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        log::warn!("single instance: too many requests at once, one was dropped");
+                        continue;
+                    }
+                    let (handler, active) = (handler.clone(), active.clone());
+                    std::thread::spawn(move || {
+                        answer(stream, &handler);
+                        active.fetch_sub(1, Ordering::SeqCst);
+                    });
+                }
+                Err(e) => {
+                    failures += 1;
+                    if failures >= 10 {
+                        log::error!("single instance: giving up listening after {failures} failures, the last: {e}");
+                        return;
+                    }
+                    if failures == 1 {
+                        log::warn!("single instance: accept failed: {e}");
+                    }
+                    std::thread::sleep(Duration::from_millis(100 << failures.min(5)));
+                }
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        log::warn!("single instance: cannot start the listener thread: {e}");
+    }
+}
+
+fn answer(mut stream: sys::Stream, handler: &Handler) {
+    let result = match read_line(&mut stream, Instant::now() + TIMEOUT) {
+        Ok(line) => parse_request(&line).and_then(|args| handler(args)),
+        Err(e) => Err(format!("cannot read the request: {e}")),
+    };
+    if let Err(e) = &result {
+        log::warn!("single instance: {e}");
+    }
+    let _ = stream.write_all(encode_reply(&result).as_bytes());
+    let _ = stream.flush();
+    stream.finish();
+}
+
+/// A temporary directory for a test, removed when dropped.
+#[cfg(test)]
+pub(crate) struct TestDir(PathBuf);
+
+#[cfg(test)]
+impl TestDir {
+    pub(crate) fn path(&self) -> PathBuf {
+        self.0.clone()
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_dir(name: &str) -> TestDir {
+    use std::sync::atomic::AtomicU32;
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!("sharex-si-test-{}-{}-{name}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&dir);
+    TestDir(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::BufRead;
+    use std::sync::Mutex;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|a| a.to_string()).collect()
+    }
+
+    /// A channel in a temp directory (kept alive by the guard) with a key unique to the test.
+    fn loc(name: &str) -> (Location, TestDir) {
+        let dir = test_dir(name);
+        let key = instance_key("tester", &PathBuf::from(format!("/tmp/{name}-{}", std::process::id())), false);
+        (Location { dir: dir.path().join("sharex"), key }, dir)
+    }
+
+    fn recording() -> (Handler, Arc<Mutex<Vec<Vec<String>>>>) {
+        let received: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+        let sink = received.clone();
+        (
+            Arc::new(move |a| {
+                sink.lock().unwrap().push(a);
+                Ok(())
+            }),
+            received,
+        )
+    }
+
+    #[test]
+    fn key_depends_on_user_folder_and_sandbox_and_is_stable() {
+        let a = instance_key("1000", Path::new("/home/mike/.config/ShareX"), false);
+        assert_eq!(a.len(), 16);
+        assert_eq!(a, instance_key("1000", Path::new("/home/mike/.config/ShareX"), false));
+        assert_ne!(a, instance_key("1000", Path::new("/opt/ShareX/ShareX"), false), "portable differs");
+        assert_ne!(a, instance_key("1001", Path::new("/home/mike/.config/ShareX"), false));
+        assert_ne!(a, instance_key("1000", Path::new("/home/mike/.config/ShareX"), true));
+        // Pinned (FNV-1a of "\0\0\0" for empty inputs), so the name does not change between releases by accident. The inputs
+        // are the effective uid (Unix) or the token's SID (Windows), not $USER, so a renamed or spoofed name changes nothing.
+        assert_eq!(instance_key("", Path::new(""), false), "d94d12186c0f2fb7");
+    }
+
+    #[test]
+    fn request_round_trips_the_arguments_as_typed() {
+        let typed = args(&["-RectangleRegion", "-task", "My \"quoted\" task", "C:\\a b\\c.png", ""]);
+        let line = encode_request(&typed);
+        assert!(line.ends_with('\n') && line.matches('\n').count() == 1);
+        assert_eq!(line, "{\"args\":[\"-RectangleRegion\",\"-task\",\"My \\\"quoted\\\" task\",\"C:\\\\a b\\\\c.png\",\"\"]}\n");
+        assert_eq!(parse_request(&line).unwrap(), typed);
+        assert_eq!(parse_request("{\"args\":[]}").unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn bad_requests_are_rejected() {
+        for bad in ["", "not json", "{}", "{\"args\":\"-x\"}", "{\"args\":[1]}", "[\"-x\"]"] {
+            assert!(parse_request(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn replies_have_the_documented_shape() {
+        assert_eq!(encode_reply(&Ok(())), "{\"ok\":true}\n");
+        assert_eq!(encode_reply(&Err("busy".into())), "{\"error\":\"busy\"}\n");
+        assert_eq!(parse_reply("{\"ok\":true}\n"), Ok(()));
+        assert_eq!(parse_reply("{\"error\":\"busy\"}"), Err("busy".to_string()));
+        assert!(parse_reply("{\"ok\":false}").is_err());
+        assert!(parse_reply("{}").is_err());
+        assert!(parse_reply("garbage").is_err());
+    }
+
+    #[test]
+    fn relative_paths_become_absolute_and_everything_else_stays() {
+        let dir = test_dir("cwd");
+        std::fs::create_dir_all(dir.path()).unwrap();
+        std::fs::write(dir.path().join("shot.png"), b"x").unwrap();
+        std::fs::write(dir.path().join("My task"), b"x").unwrap();
+        let cwd = dir.path();
+        let shot = cwd.join("shot.png").to_string_lossy().into_owned();
+        std::fs::write(dir.path().join("100%.png"), b"x").unwrap();
+        let percent = cwd.join("100%.png").to_string_lossy().into_owned();
+        let typed = args(&["-RectangleRegion", "shot.png", "missing.png", "https://example.com/shot.png", "-task", "My task", "-silent", "/abs/shot.png", "%USERPROFILE%/shot.png", "100%.png"]);
+        let sent = absolutize_paths(&typed, &cwd);
+        assert_eq!(sent, vec!["-RectangleRegion", &shot, "missing.png", "https://example.com/shot.png", "-task", "My task", "-silent", "/abs/shot.png", "%USERPROFILE%/shot.png", &percent]);
+        // A parameter of a job is a path too (`-NativeMessagingInput file.json` deletes the file it reads).
+        let sent = absolutize_paths(&args(&["-NativeMessagingInput", "shot.png"]), &cwd);
+        assert_eq!(sent[1], shot);
+    }
+
+    /// `C:shot.png` is relative to the folder this process has on drive C:, which `std::path::absolute` knows.
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_relative_path_is_resolved_on_its_drive() {
+        let dir = test_dir("drive");
+        std::fs::create_dir_all(dir.path()).unwrap();
+        std::fs::write(dir.path().join("shot.png"), b"x").unwrap();
+        let before = std::env::current_dir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let drive = dir.path().to_string_lossy()[..2].to_string();
+        let typed = format!("{drive}shot.png");
+        let sent = absolutize_paths(&[typed], Path::new("Z:\\elsewhere"));
+        std::env::set_current_dir(before).unwrap();
+        assert_eq!(Path::new(&sent[0]), dir.path().join("shot.png"));
+    }
+
+    #[test]
+    fn location_flags_are_not_forwarded() {
+        assert_eq!(strip_location_flags(&args(&["-portable"])), Vec::<String>::new(), "a bare `sharex -portable` shows the main window");
+        assert_eq!(strip_location_flags(&args(&["--sandbox", "/p", "-P", "/portable", "-RectangleRegion", "p", "portable.png"])), args(&["-RectangleRegion", "p", "portable.png"]));
+        assert_eq!(strip_location_flags(&args(&["-silent", "-task", "x"])), args(&["-silent", "-task", "x"]));
+    }
+
+    #[test]
+    fn second_launch_forwards_to_the_first() {
+        let (loc, _guard) = loc("forward");
+        let Ok(Outcome::First(listener)) = acquire(&loc, &args(&["-silent"])) else { panic!("the first launch must become the first instance") };
+        let (handler, received) = recording();
+        serve(listener, handler);
+
+        let started = Instant::now();
+        match acquire(&loc, &args(&["-RectangleRegion"])) {
+            Ok(Outcome::Forwarded) => {}
+            _ => panic!("the second launch must forward"),
+        }
+        assert!(started.elapsed() < TIMEOUT);
+        // An empty list means "show the main window".
+        assert!(matches!(acquire(&loc, &[]), Ok(Outcome::Forwarded)));
+        assert_eq!(*received.lock().unwrap(), vec![args(&["-RectangleRegion"]), Vec::<String>::new()]);
+    }
+
+    #[test]
+    fn a_rejection_by_the_first_instance_is_reported() {
+        let (loc, _guard) = loc("reject");
+        let Ok(Outcome::First(listener)) = acquire(&loc, &[]) else { panic!("first") };
+        serve(listener, Arc::new(|_| Err("ShareX is busy".to_string())));
+        match acquire(&loc, &args(&["-PrintScreen"])) {
+            Err(Error::Failed(message)) => assert_eq!(message, "ShareX is busy"),
+            _ => panic!("the rejection must come back"),
+        }
+    }
+
+    #[test]
+    fn garbage_from_a_client_gets_an_error_reply_and_oversized_ones_are_refused() {
+        let (loc, _guard) = loc("garbage");
+        let Ok(Outcome::First(listener)) = acquire(&loc, &[]) else { panic!("first") };
+        let (handler, received) = recording();
+        serve(listener, handler);
+        let exchange = |bytes: &[u8]| {
+            let mut stream = sys::connect(&loc).unwrap();
+            stream.set_timeout(TIMEOUT).unwrap();
+            let _ = stream.write_all(bytes);
+            let mut reply = String::new();
+            std::io::BufReader::new(&mut stream).read_line(&mut reply).unwrap();
+            reply
+        };
+        assert!(parse_reply(&exchange(b"not json\n")).unwrap_err().starts_with("bad request"));
+        let mut big = vec![b'a'; MAX_MESSAGE + 4096];
+        big.push(b'\n');
+        assert!(parse_reply(&exchange(&big)).unwrap_err().contains("too large"));
+        assert!(received.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_a_few_requests_are_handled_at_once() {
+        let (loc, _guard) = loc("cap");
+        let Ok(Outcome::First(listener)) = acquire(&loc, &[]) else { panic!("first") };
+        let (handler, received) = recording();
+        serve(listener, handler);
+        // MAX_HANDLERS connections that say nothing hold every slot; the next one is closed at once.
+        let silent: Vec<_> = (0..MAX_HANDLERS).map(|_| sys::connect(&loc).unwrap()).collect();
+        std::thread::sleep(Duration::from_millis(200));
+        let started = Instant::now();
+        assert!(matches!(acquire(&loc, &args(&["-x"])), Err(Error::Failed(_))));
+        assert!(started.elapsed() < Duration::from_millis(500), "refused at once, took {:?}", started.elapsed());
+        assert!(received.lock().unwrap().is_empty());
+        drop(silent);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(matches!(acquire(&loc, &args(&["-x"])), Ok(Outcome::Forwarded)));
+    }
+
+    /// A crash leaves the socket file with nobody listening; the next launch replaces it and becomes the first instance.
+    #[cfg(unix)]
+    #[test]
+    fn a_dead_listener_is_replaced() {
+        let (loc, _guard) = loc("dead");
+        let Ok(Outcome::First(first)) = acquire(&loc, &[]) else { panic!("first") };
+        let socket = loc.dir.join(format!("{}.sock", loc.key));
+        // The process dies: its lock goes, the socket file stays. (Dropping the listener removes the file, so put one back.)
+        drop(first);
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        std::fs::set_permissions(&socket, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        assert!(socket.exists());
+        let Ok(Outcome::First(second)) = acquire(&loc, &args(&["-x"])) else { panic!("the dead listener must be replaced, not forwarded to") };
+        let (handler, received) = recording();
+        serve(second, handler);
+        assert!(matches!(acquire(&loc, &args(&["-RectangleRegion"])), Ok(Outcome::Forwarded)));
+        assert_eq!(*received.lock().unwrap(), vec![args(&["-RectangleRegion"])]);
+    }
+
+    /// A socket that is not closed to others yet is waited for, not treated as an error.
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_that_is_not_ready_yet_is_retried() {
+        use std::os::unix::fs::PermissionsExt;
+        let (loc, _guard) = loc("notready");
+        let Ok(Outcome::First(listener)) = acquire(&loc, &[]) else { panic!("first") };
+        let (handler, received) = recording();
+        serve(listener, handler);
+        let socket = loc.dir.join(format!("{}.sock", loc.key));
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let fixer = std::thread::spawn({
+            let socket = socket.clone();
+            move || {
+                std::thread::sleep(Duration::from_millis(300));
+                std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        });
+        let started = Instant::now();
+        assert!(matches!(acquire(&loc, &args(&["-RectangleRegion"])), Ok(Outcome::Forwarded)));
+        assert!(started.elapsed() >= Duration::from_millis(250), "it waited for the permissions");
+        fixer.join().unwrap();
+        assert_eq!(*received.lock().unwrap(), vec![args(&["-RectangleRegion"])]);
+
+        // Never fixed: gives up at the deadline with an error.
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(matches!(acquire(&loc, &args(&["-x"])), Err(Error::Failed(_))));
+    }
+}
