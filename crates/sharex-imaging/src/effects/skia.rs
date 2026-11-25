@@ -851,6 +851,27 @@ impl DotNetRandom {
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Drawing on a canvas (`SKCanvas.DrawBitmap`, `DrawPath` with a stroke)
+
+/// `SKCanvas.DrawPath` with a stroke paint of `width` (butt caps, miter joins: Skia's defaults).
+pub fn stroke_path_color(pixmap: &mut tiny_skia::Pixmap, path: &tiny_skia::Path, color: Px, width: f32) {
+    let s = tiny_skia::Stroke { width, ..Default::default() };
+    pixmap.stroke_path(path, &paint(color), &s, tiny_skia::Transform::identity(), None);
+}
+
+/// `SKCanvas.DrawBitmap(source, x, y)`: the source drawn source-over at a whole-pixel offset.
+pub fn draw_bitmap(pixmap: &mut tiny_skia::Pixmap, source: &RgbaImage, x: i32, y: i32) {
+    let src = to_pixmap(source);
+    pixmap.draw_pixmap(x, y, src.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+}
+
+/// A stroke of `path` with `width` and Skia's defaults (miter join, butt cap).
+pub fn stroke_path(pm: &mut Pixmap, path: &tiny_skia::Path, width: f32, paint: &tiny_skia::Paint) {
+    let stroke = tiny_skia::Stroke { width, ..Default::default() };
+    pm.stroke_path(path, paint, &stroke, tiny_skia::Transform::identity(), None);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
