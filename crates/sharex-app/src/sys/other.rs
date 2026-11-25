@@ -29,6 +29,6 @@ pub fn monitor_work_areas() -> Vec<(super::DesktopRect, super::DesktopRect)> {
 
 /// Showing a popup by its native handle is only done on Windows (see the Windows version); elsewhere windows have no
 /// native handle here and the caller shows them through GPUI.
-pub fn show_popup_at(_native_handle: isize, _rect: (i32, i32, i32, i32), _activate: bool) -> bool {
+pub fn show_popup_at(_native_handle: isize, _rect: Option<super::DesktopRect>, _activate: bool) -> bool {
     false
 }

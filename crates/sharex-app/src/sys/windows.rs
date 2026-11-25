@@ -127,19 +127,25 @@ pub fn monitor_work_areas() -> Vec<(super::DesktopRect, super::DesktopRect)> {
     list
 }
 
-/// Moves a popup over `rect` (desktop pixels: x, y, width, height) and shows it in front of everything, activated or
-/// not, by its native handle. Call it outside GPUI's updates (from a spawned task): GPUI updates the app from inside
+/// Moves a popup over `rect` (desktop pixels: x, y, width, height; where it is when `None`) and shows it in front of
+/// everything, activated or not, by its native handle. Call it outside GPUI's updates (from a spawned task): GPUI updates the app from inside
 /// `SetWindowPos` when a window lands on another monitor (its display changed), which panics while the app is busy
 /// with an event. Returns whether it was handled.
-pub fn show_popup_at(native_handle: isize, rect: (i32, i32, i32, i32), activate: bool) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW};
+pub fn show_popup_at(native_handle: isize, rect: Option<super::DesktopRect>, activate: bool) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetForegroundWindow, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    };
     if native_handle == 0 {
         return false;
     }
     let h = native_handle as windows_sys::Win32::Foundation::HWND;
-    let flags = if activate { SWP_SHOWWINDOW } else { SWP_SHOWWINDOW | SWP_NOACTIVATE };
+    let mut flags = if activate { SWP_SHOWWINDOW } else { SWP_SHOWWINDOW | SWP_NOACTIVATE };
+    let (x, y, w, hgt) = rect.unwrap_or_else(|| {
+        flags |= SWP_NOMOVE | SWP_NOSIZE;
+        (0, 0, 0, 0)
+    });
     unsafe {
-        SetWindowPos(h, HWND_TOPMOST, rect.0, rect.1, rect.2, rect.3, flags);
+        SetWindowPos(h, HWND_TOPMOST, x, y, w, hgt, flags);
         if activate {
             SetForegroundWindow(h);
         }

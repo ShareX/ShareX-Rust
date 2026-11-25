@@ -602,7 +602,7 @@ impl ActionsToolbarWindow {
         let epoch = self.hover_epoch;
         cx.spawn(async move |this, cx| {
             if this.update(cx, |view, _| view.tooltip_shown && view.hover_epoch == epoch).unwrap_or(false) {
-                crate::sys::show_popup_at(native, rect, false);
+                crate::sys::show_popup_at(native, Some(rect), false);
             }
         })
         .detach();

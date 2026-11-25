@@ -170,15 +170,16 @@ fn open_menu((bounds, local, physical_rect): MenuPlace, menu: Entity<FlyoutMenu>
         view.menu = Some(menu);
         view.position = local;
         cx.notify();
-        // Over the monitor under the pointer, in front, with the keyboard focus for Escape. Without desktop pixels
-        // it is shown where it is.
+        // Over the monitor under the pointer, in front, with the keyboard focus for Escape; without desktop pixels,
+        // where it is. On Windows that happens after this event (below).
         let native = crate::platform::native_handle(window);
-        match physical_rect {
-            Some(rect) if native == 0 => crate::platform::show_popup(window, rect),
-            Some(_) => {}
-            None => {
-                crate::platform::set_window_visible(window, true);
-                window.activate_window();
+        if native == 0 {
+            match physical_rect {
+                Some(rect) => crate::platform::show_popup(window, rect),
+                None => {
+                    crate::platform::set_window_visible(window, true);
+                    window.activate_window();
+                }
             }
         }
         let focus = view.focus.clone();
@@ -191,7 +192,7 @@ fn open_menu((bounds, local, physical_rect): MenuPlace, menu: Entity<FlyoutMenu>
         return;
     };
     cx.default_global::<TrayMenuGlobal>().open = true;
-    if let (Some(physical_rect), true) = (physical_rect, native != 0) {
+    if native != 0 {
         // Moving the window onto another monitor waits until this event is done (`sys::show_popup_at`), and is
         // skipped when the menu was closed meanwhile.
         cx.spawn(async move |cx| {
