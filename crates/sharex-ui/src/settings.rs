@@ -227,6 +227,9 @@ pub struct SettingsView {
     pub section_title_top: f32,
     /// Runs when a page is picked in the navigation, with its id (`SelectedNavigationItem`'s setter).
     pub on_select: Option<OnSelect>,
+    /// The page a search picked, and the search: it stays listed while the search is the same, as the C# window
+    /// matches a search once, even if the hook changed the text that matched (`SettingsSearch.Apply`).
+    search_pick: Option<(String, &'static str)>,
 }
 
 impl SettingsView {
@@ -257,6 +260,7 @@ impl SettingsView {
             on_change: Rc::new(on_change),
             section_title_top: 4.0,
             on_select: None,
+            search_pick: None,
         }
     }
 
@@ -651,21 +655,25 @@ impl Render for SettingsView {
         let p = theme.palette.clone();
         let d = theme.density.clone();
         let search = self.search.read(cx).value().to_string();
-        let shown = |pg: &Page| search.trim().is_empty() || pg.matches(search.trim());
+        let query = search.trim().to_string();
+        let shown = |pg: &Page, pick: &Option<(String, &'static str)>| {
+            query.is_empty() || pg.matches(&query) || pick.as_ref().is_some_and(|(q, id)| *q == query && *id == pg.id)
+        };
         let mut pages = (self.pages)(cx);
         let picked = {
-            let visible: Vec<&Page> = pages.iter().filter(|pg| shown(pg)).collect();
+            let visible: Vec<&Page> = pages.iter().filter(|pg| shown(pg, &self.search_pick)).collect();
             if visible.iter().any(|pg| pg.id == self.selected) { None } else { visible.first().map(|pg| pg.id) }
         };
         if let Some(id) = picked {
             self.selected = id;
+            self.search_pick = Some((query.clone(), id));
             // A search picked the page: it is picked as a click picks it, and built again with what the hook read.
             if let Some(on_select) = self.on_select.clone() {
                 on_select(id, cx);
                 pages = (self.pages)(cx);
             }
         }
-        let visible: Vec<&Page> = pages.iter().filter(|pg| shown(pg)).collect();
+        let visible: Vec<&Page> = pages.iter().filter(|pg| shown(pg, &self.search_pick)).collect();
 
         // Sidebar: `Border` padding 8 on `Background.Toolbar`; the search box, `NavSpacing` (10px), then the pages.
         // Items are `NavItemMinHeight` (32) tall with `NavItemMargin` (2,3) around their contents.
