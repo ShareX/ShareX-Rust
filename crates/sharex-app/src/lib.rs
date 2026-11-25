@@ -2,6 +2,8 @@
 //! tasks.
 
 pub mod about_window;
+pub mod actions_toolbar;
+pub mod actions_toolbar_editor;
 pub mod app_settings;
 pub mod custom_uploader_settings;
 pub mod debug_log_window;
@@ -562,6 +564,9 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
     }
     icon_pack_prompt::show_once_with_main_window(cx);
     use_command_line_args(&options, cx);
+    if AppState::get(cx).config.actions_toolbar_run_at_startup {
+        actions_toolbar::show(cx);
+    }
     // From here on a second launch's arguments run in this instance (`SingleInstanceCommandRouter.MarkReady`).
     let receiver = FORWARDED_ARGS.1.clone();
     cx.spawn(async move |cx| {
