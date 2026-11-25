@@ -323,7 +323,13 @@ impl EditorView {
         let (cw, ch) = self.content_size();
         let (hw, hh) = (f32::from(host.size.width), f32::from(host.size.height));
         let scale = window.scale_factor();
-        let snap = |v: f32| (v * scale).round() / scale;
+        // Avalonia's layout rounding (`Math.Round`) takes a half to the even pixel.
+        let snap = |v: f32| {
+            let d = v * scale;
+            let r = d.round();
+            let r = if (d - d.trunc()).abs() == 0.5 && r % 2.0 != 0.0 { r - d.signum() } else { r };
+            r / scale
+        };
         let place = |content: f32, available: f32, scroll: &mut f32| -> f32 {
             if content <= available {
                 *scroll = 0.0;

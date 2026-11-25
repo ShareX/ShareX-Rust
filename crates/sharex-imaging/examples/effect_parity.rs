@@ -50,6 +50,12 @@ fn main() {
             im.put_pixel(20, 20, Rgba([255, 255, 255, 255]));
             im.save(&args[1]).expect("write the impulse");
         }
+        Some("col") => {
+            let im = image::open(&args[1]).expect("read").to_rgba8();
+            let x: u32 = args[2].parse().expect("x");
+            let col: Vec<String> = (0..im.height()).map(|y| format!("{y}:{:?}", &im.get_pixel(x, y).0[..3])).collect();
+            println!("{}", col.join(" "));
+        }
         Some("row") => {
             let im = image::open(&args[1]).expect("read").to_rgba8();
             let y: u32 = args[2].parse().expect("y");

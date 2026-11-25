@@ -269,7 +269,8 @@ impl EditorView {
         let o = self.editor.options.clone();
         let can_smart = self.can_smart_pad();
         let capsule = |text: String| {
-            div().px(px(6.0)).py(px(3.0)).rounded(px(4.0)).bg(hsla(p.accent_start)).text_color(hsla(p.accent_foreground)).child(text)
+            // `Border.capsule`: the accent gradient.
+            div().px(px(6.0)).py(px(3.0)).rounded(px(4.0)).bg(sharex_ui::accent_gradient(p)).text_color(hsla(p.accent_foreground)).child(text)
         };
         let slider = |id: &'static str, label: sharex_l10n::Key, value: f64, max: f32, set: fn(&mut sharex_annotate::EditorOptions, f64), cx: &mut Context<Self>| {
             let entity = cx.entity();
@@ -277,7 +278,7 @@ impl EditorView {
                 .flex()
                 .flex_col()
                 .child(div().flex().items_center().child(div().flex_1().child(tr(label))).child(capsule(format!("{:.0} px", value))))
-                .child(sharex_ui::slider::Slider::new(id, value as f32, 0.0, max).step(1.0).width(250.0).height(52.0).track(p.control_background_disabled).on_change(move |v, _, cx| {
+                .child(sharex_ui::slider::Slider::new(id, value as f32, 0.0, max).step(1.0).width(250.0).height(52.0).track_height(2.0).track(sharex_ui::slider::fluent_track(p)).on_change(move |v, _, cx| {
                     entity.update(cx, |this, cx| {
                         set(&mut this.editor.options, v.round() as f64);
                         this.background_changed(cx);
