@@ -575,17 +575,22 @@ impl ActionsToolbarWindow {
             ..Default::default()
         };
         let opened = cx.open_window(options, move |window, cx| {
-            // A plain popup without the Windows 11 frame, at its exact place; it never takes the focus. GPUI created
-            // it on its display already (a hidden window would still be wherever Windows put it), so this does not
-            // move it to another monitor.
-            crate::platform::make_menu_popup(window, false, physical);
+            // A plain popup without the Windows 11 frame, where GPUI placed it; it never takes the focus. Its exact
+            // place and size follow after this event.
+            crate::platform::make_menu_popup(window, false, None);
             let content = Some(sharex_ui::tooltip::Tooltip::view(text, window, cx));
             cx.new(|_| TooltipWindow { content })
         });
         match opened {
             Ok(t) => {
                 cx.default_global::<OpenToolbar>().tooltip = Some(t);
-                self.tooltip_shown = true;
+                match physical {
+                    Some(rect) => {
+                        let native = t.update(cx, |_, window, _| crate::platform::native_handle(window)).unwrap_or(0);
+                        self.show_tooltip_later(native, rect, cx);
+                    }
+                    None => self.tooltip_shown = true,
+                }
             }
             Err(e) => log::warn!("opening a toolbar tooltip failed: {e:#}"),
         }
@@ -609,7 +614,12 @@ impl ActionsToolbarWindow {
         self.dismiss_tooltip(cx);
         let logical = window.bounds().origin + position;
         let physical = sharex_capture::cursor_position().or_else(|| to_physical(logical));
-        cx.defer(move |cx| crate::tray_menu::show_context_menu(physical, logical, toolbar_menu, cx));
+        // Without monitors (Wayland without XWayland): on the toolbar's display, at the click.
+        let fallback = window.display(cx).map(|d| {
+            let b = d.bounds();
+            (b, if b.contains(&logical) { logical - b.origin } else { position })
+        });
+        cx.defer(move |cx| crate::tray_menu::show_context_menu(physical, fallback, toolbar_menu, cx));
     }
 }
 
