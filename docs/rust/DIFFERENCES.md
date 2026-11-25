@@ -17,12 +17,8 @@ does. A bug or a missing feature is not a difference: those go in `docs/rust/FEA
 | D002 | Upload proxy | windows | The automatic proxy method reads the Windows system proxy (and the macOS one on macOS). | The automatic method reads only the proxy environment variables (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, either case). The Windows and macOS system proxy settings are not read. | Reading them needs per-platform code. Recorded as a gap in issue #136. | 41340db03 | proxy_settings_automatic_environment_variables_by_scheme |
 | D003 | Upload proxy | all | An https or socks proxy URL is passed to the HTTP stack. | An `https://` or `socks://` proxy URL is refused with a logged warning and the upload goes direct. | The HTTP client speaks http proxies only, so refusing is better than failing every request. Issue #136 tracks it. | 41340db03 | client_proxy_rejects_what_it_cannot_use |
 | D004 | Custom uploaders | all | `SettingsBase.Save` writes `null` for a key that was absent on load. | A key that was absent in the input JSON stays absent on save. Keys that were `null` stay `null`. | C# reads a missing key and `null` the same, and keeping them absent avoids churn on files that omit them. | #387 | missing_keys_stay_missing_on_save |
+| D005 | Paths | all | A special folder token that .NET cannot resolve on this system (for example `%CommonDocuments%` on Linux) is replaced with an empty string. | The token stays as literal text, so a wrong path is visible instead of silently pointing somewhere else. | Linux and macOS have no equivalent for many Windows folders, and an empty replacement turns `%CommonDocuments%/ShareX` into `/ShareX`. | #362 | a_token_no_resolver_knows_stays_literal |
 
 ## Untested differences
 
 None yet. A difference with no test pins nothing, so it is listed here with the reason until its test exists.
-
-## To add when merged
-
-- Special folder names with no cross-platform equivalent stay as literal text (`crates/sharex-core/src/paths.rs`).
-  Still in review, so it has no row and no test yet.
