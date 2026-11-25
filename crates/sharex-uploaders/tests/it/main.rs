@@ -21,6 +21,7 @@ mod instances;
 mod migration_fixtures;
 mod oauth;
 mod oauth_null_roundtrip;
+mod oauth_signin;
 mod proxy;
 mod routes;
 mod s3;

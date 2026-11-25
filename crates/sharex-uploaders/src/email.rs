@@ -7,7 +7,7 @@
 
 use crate::config::UploadersConfig;
 use crate::custom::Interaction;
-use crate::http::{Job, Progress};
+use crate::http::Job;
 use crate::result::UploadResult;
 use base64::Engine;
 use rustls::pki_types::ServerName;
@@ -15,7 +15,7 @@ use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REPLY_LINES: usize = 64;
@@ -333,7 +333,7 @@ pub fn send_email(job: &Job, config: &SmtpConfig, message: &EmailMessage<'_>) ->
     expect_code(&reply, &[354], "DATA")?;
 
     let stuffed = dot_stuff(&raw_message);
-    write_data_with_progress(job, &mut stream, &stuffed)?;
+    write_data(job, &mut stream, &stuffed)?;
     if job.is_cancelled() {
         return Ok(());
     }
@@ -889,11 +889,9 @@ fn authenticate_login(stream: &mut SmtpStream, username: &str, password: &str) -
     expect_code(&r3, &[235], "SMTP AUTH LOGIN password")
 }
 
-fn write_data_with_progress(job: &Job, stream: &mut SmtpStream, payload: &[u8]) -> Result<(), String> {
-    let total = payload.len() as u64;
-    let started = Instant::now();
-    let mut sent: u64 = 0;
-
+/// `SmtpClient.Send` reports no progress (the C# email sender has no `ProgressManager`), so the message is written in
+/// chunks only to stop when the job is cancelled.
+fn write_data(job: &Job, stream: &mut SmtpStream, payload: &[u8]) -> Result<(), String> {
     for chunk in payload.chunks(DATA_CHUNK_SIZE) {
         if job.is_cancelled() {
             return Ok(());
@@ -901,17 +899,6 @@ fn write_data_with_progress(job: &Job, stream: &mut SmtpStream, payload: &[u8]) 
         stream
             .write_all(chunk)
             .map_err(|e| format!("Failed to send email data: {e}"))?;
-        sent += chunk.len() as u64;
-        if let Some(progress) = &job.progress {
-            let elapsed = started.elapsed();
-            let secs = elapsed.as_secs_f64();
-            progress(Progress {
-                position: sent,
-                length: total,
-                speed: if secs > 0.0 { sent as f64 / secs } else { 0.0 },
-                elapsed,
-            });
-        }
     }
 
     stream.flush().map_err(|e| format!("Failed to flush email data: {e}"))

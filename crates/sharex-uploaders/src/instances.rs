@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sharex_core::settings::{ApplicationConfig, HotkeysConfig, TaskRouteOverride, TaskSettings};
 use std::collections::BTreeSet;
+use std::path::Path;
 
 /// Premade file type categories (ShareX#8868 §2, R008 §3.2). Non-overlapping; `OtherFiles` always sorts last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -782,7 +783,9 @@ pub struct MigrationResult {
 /// (`TaskHelpers.FindDataType`), not from a list tied to a version. Run-time routing of a premade type follows the
 /// 22.4.0 lists, so every extension the saved lists send somewhere else gets a custom file type, with its own route to
 /// that destination (and a `tar.<ext>` entry in the Other files type, as ShareX keeps `tar.<ext>` whole). A saved list
-/// that is missing counts as the premade list; an explicit empty list stays empty, as in C#. A table that already exists is not touched.
+/// that is missing counts as the premade list; an explicit empty list stays empty, as in C#. This function only builds the
+/// result and changes nothing; [`install_migrated_table`] and [`apply_hotkey_overrides`] write it, and the former refuses
+/// a table that already holds instances or routes.
 ///
 /// Guarantees:
 /// - Existing configurations route every image, text, and file upload identically to before.
@@ -796,6 +799,246 @@ pub fn migrate_from_legacy(
     uploaders: &UploadersConfig,
 ) -> MigrationResult {
     migrate_from_legacy_with_secrets(app, hotkeys, uploaders, None)
+}
+
+/// Fails when `table` already holds instances or routes. Check it before running a migration that moves credentials
+/// into the secret store, so a refused apply leaves no orphaned secrets.
+pub fn check_table_is_unmigrated(table: &FileTypeRouteTable) -> Result<(), String> {
+    if !table.instances.is_empty() || !table.routes.is_empty() {
+        return Err("Destinations or routes already exist, so the migration was not applied. Remove them first to migrate again.".into());
+    }
+    Ok(())
+}
+
+/// Installs a migration's instances and routes into `table`. Instances and routes carry fresh ids on every run, so a
+/// table that already holds any would end up with duplicates or lose what the user added: it is refused and left as it
+/// was. The table's direct extension overrides and its custom file types are kept (a migrated type of the same id or
+/// name wins).
+pub fn install_migrated_table(table: &mut FileTypeRouteTable, migrated: &MigrationResult) -> Result<(), String> {
+    check_table_is_unmigrated(table)?;
+    let existing_overrides = std::mem::take(&mut table.file_type_overrides);
+    let existing_custom_types = std::mem::take(&mut table.custom_file_types);
+    *table = migrated.table.clone();
+    table.file_type_overrides = existing_overrides;
+    for ct in existing_custom_types {
+        if !table.custom_file_types.iter().any(|c| c.id == ct.id || c.name.eq_ignore_ascii_case(&ct.name)) {
+            table.custom_file_types.push(ct);
+        }
+    }
+    Ok(())
+}
+
+/// Writes a migration's per-hotkey route overrides into the matching hotkeys (`hotkey_route_overrides` holds indexes
+/// into `HotkeysConfig.hotkeys`, the same ones the report names). Only `route_overrides` of those hotkeys change: an
+/// override for a file type the hotkey already has replaces it, any other entry stays, and applying twice gives the same
+/// result. Returns how many hotkeys were changed.
+pub fn apply_hotkey_overrides(hotkeys: &mut HotkeysConfig, migrated: &MigrationResult) -> usize {
+    let mut changed = 0;
+    for (idx, overrides) in &migrated.hotkey_route_overrides {
+        let Some(hk) = hotkeys.hotkeys.get_mut(*idx) else { continue };
+        let before = hk.task_settings.route_overrides.clone();
+        for o in overrides {
+            let list = &mut hk.task_settings.route_overrides;
+            match list.iter_mut().find(|e| e.file_type.eq_ignore_ascii_case(&o.file_type)) {
+                Some(existing) => *existing = o.clone(),
+                None => list.push(o.clone()),
+            }
+        }
+        if hk.task_settings.route_overrides != before {
+            changed += 1;
+        }
+    }
+    changed
+}
+
+impl MigrationResult {
+    /// The secret-store keys this migration stored (one per instance whose credentials were sealed). A failed apply
+    /// deletes them again.
+    pub fn secret_refs(&self) -> Vec<String> {
+        self.table.instances.iter().filter_map(|i| i.secret_ref.clone()).collect()
+    }
+}
+
+/// Reads `HotkeysConfig.json` for a write: a missing file gives `HotkeysConfig::default()` (the default hotkeys, which
+/// carry no overrides, so nothing is written back), but a file that exists and cannot be read or parsed is an error, so
+/// defaults are never written over it.
+pub fn read_hotkeys_strict(path: &Path) -> Result<HotkeysConfig, String> {
+    if !path.exists() {
+        return Ok(HotkeysConfig::default());
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("could not parse {}: {e}", path.display()))
+}
+
+/// Saved like every settings save does: re-serialised (2-space pretty JSON, no BOM), the previous file copied to Backup.
+/// Only `route_overrides` of the hotkeys differ from what was read.
+fn save_hotkeys(path: &Path, backup: Option<&Path>, hotkeys: &HotkeysConfig) -> Result<(), String> {
+    sharex_core::settings::save(hotkeys, path, backup).map_err(|e| format!("could not save {}: {e:#}", path.display()))
+}
+
+/// Applies a migration: the table into `store` and the hotkeys' route overrides into `hotkeys` (and
+/// `HotkeysConfig.json` at `hotkeys_path`). Only `route_overrides` of hotkeys change, and the file is written only when
+/// one did. The hotkeys file is written first, inside the table update, so a failure at either step puts the table, the
+/// hotkeys file and the secrets the migration stored back as they were. `hotkeys` is updated only on success.
+/// Refused in sandbox mode (nothing is written there). `hotkeys` is the caller's copy: the GUI's may be stale if
+/// another process saved the file meanwhile, the CLI re-reads it. Returns how many hotkeys changed.
+pub fn apply_migration(
+    store: &crate::routes::RouteStore,
+    sandbox: bool,
+    hotkeys_path: &Path,
+    backup: Option<&Path>,
+    hotkeys: &mut HotkeysConfig,
+    migrated: &MigrationResult,
+    secrets: &dyn SecretStore,
+) -> Result<usize, String> {
+    let refs = migrated.secret_refs();
+    let delete_secrets = || {
+        for key in &refs {
+            let _ = secrets.delete(key);
+        }
+    };
+    if sandbox {
+        // The migration may already have stored credentials: take them out again.
+        delete_secrets();
+        return Err("Sandbox mode does not save settings, so the migration was not applied.".into());
+    }
+    let mut updated = hotkeys.clone();
+    let changed = apply_hotkey_overrides(&mut updated, migrated);
+    let write_hotkeys = changed > 0;
+    // The file as it is now, byte for byte (None: it does not exist), for a rollback that is not a re-serialisation.
+    let original_bytes = if write_hotkeys { std::fs::read(hotkeys_path).ok() } else { None };
+    let restore_failure = std::cell::RefCell::new(None::<String>);
+    let result = store.update_or_undo(
+        |table| {
+            install_migrated_table(table, migrated)?;
+            if write_hotkeys {
+                save_hotkeys(hotkeys_path, backup, &updated)?;
+            }
+            Ok(())
+        },
+        || {
+            delete_secrets();
+            if write_hotkeys && let Err(e) = restore_file(hotkeys_path, original_bytes.as_deref()) {
+                *restore_failure.borrow_mut() = Some(e);
+            }
+        },
+    );
+    if let Err(e) = result {
+        // The undo does not run when the store cannot even be locked: delete the secrets again (idempotent).
+        delete_secrets();
+        return Err(match restore_failure.into_inner() {
+            Some(r) => format!("{e}. The hotkeys file could not be put back as it was: {r}"),
+            None => e,
+        });
+    }
+    *hotkeys = updated;
+    Ok(changed)
+}
+
+/// Puts a file back as the bytes it had (a temp file, then a rename), or removes it when it did not exist. The Backup
+/// copy made by the first save is left alone, so the original survives.
+fn restore_file(path: &Path, bytes: Option<&[u8]>) -> Result<(), String> {
+    match bytes {
+        Some(b) => {
+            let temp = path.with_extension("json.restore");
+            std::fs::write(&temp, b).map_err(|e| e.to_string())?;
+            std::fs::rename(&temp, path).map_err(|e| e.to_string())
+        }
+        None => match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        },
+    }
+}
+
+/// What [`repair_hotkey_overrides`] did.
+#[derive(Clone, Debug, Default)]
+pub struct RepairOutcome {
+    pub changed: usize,
+    /// Overrides that could not be placed on an existing instance or custom file type, one line each.
+    pub unmatched: Vec<String>,
+    /// Overrides the hotkey already had, left as they were.
+    pub kept: Vec<String>,
+}
+
+/// For a table migrated before the hotkeys' overrides were written: runs the overrides of `migrated` (made without a
+/// secret store, like the preview) against the `existing` instances, matching each by uploader and name (custom file
+/// types by name), and writes only `route_overrides` of the hotkeys. Nothing else is touched; an override that finds
+/// no instance is reported in `unmatched`.
+pub fn repair_hotkey_overrides(hotkeys: &mut HotkeysConfig, migrated: &MigrationResult, existing: &FileTypeRouteTable) -> RepairOutcome {
+    let mut out = RepairOutcome::default();
+    let mut mapped = MigrationResult { table: FileTypeRouteTable::default(), hotkey_route_overrides: Vec::new(), report: MigrationReport::default() };
+    for (idx, overrides) in &migrated.hotkey_route_overrides {
+        let mut list = Vec::new();
+        for o in overrides {
+            let inst = o.instance_id.as_deref().and_then(|id| migrated.table.instances.iter().find(|i| i.id == id));
+            let target = inst.and_then(|m| unique_existing_match(m, &existing.instances));
+            let key = match o.file_type.strip_prefix("Custom:") {
+                Some(id) => migrated
+                    .table
+                    .custom_file_types
+                    .iter()
+                    .find(|c| c.id == id)
+                    .and_then(|c| existing.custom_file_types.iter().find(|e| e.name.eq_ignore_ascii_case(&c.name)))
+                    .map(|e| FileTypeRef::Custom(e.id.clone()).to_key()),
+                None => Some(o.file_type.clone()),
+            };
+            let has_own = |key: &str| hotkeys.hotkeys.get(*idx).is_some_and(|h| h.task_settings.route_overrides.iter().any(|e| e.file_type.eq_ignore_ascii_case(key)));
+            match (target, key) {
+                (Some(_), Some(key)) if has_own(&key) => out.kept.push(format!("Hotkey #{idx}: {key} already has its own destination; kept.")),
+                (Some(t), Some(key)) => list.push(TaskRouteOverride { file_type: key, instance_id: Some(t.id.clone()) }),
+                _ => out.unmatched.push(format!(
+                    "Hotkey #{idx}: {} -> {} has no matching destination in the table.",
+                    o.file_type,
+                    inst.map(|i| i.name.as_str()).unwrap_or("?")
+                )),
+            }
+        }
+        if !list.is_empty() {
+            mapped.hotkey_route_overrides.push((*idx, list));
+        }
+    }
+    out.changed = apply_hotkey_overrides(hotkeys, &mapped);
+    out
+}
+
+/// The one existing instance that is the migrated `m`: same uploader and name, and (for uploaders whose accounts are
+/// positional list entries) the same non-secret identifying settings. None when no instance or more than one matches.
+fn unique_existing_match<'a>(m: &DestinationInstance, existing: &'a [DestinationInstance]) -> Option<&'a DestinationInstance> {
+    let identity_keys: &[&str] = match m.uploader.as_str() {
+        "CustomUploader" => &["RequestURL", "RequestUrl", "DestinationType"],
+        "SharedFolder" => &["LocalhostRoot", "SubFolderPath", "HttpHomePath", "Port"],
+        _ => &[],
+    };
+    let field = |v: &Value, key: &str| v.as_object().and_then(|o| o.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.clone()));
+    let mut found = existing.iter().filter(|e| {
+        e.uploader == m.uploader
+            && e.name.eq_ignore_ascii_case(&m.name)
+            && identity_keys.iter().all(|k| field(&e.settings, k) == field(&m.settings, k))
+    });
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
+}
+
+/// [`repair_hotkey_overrides`] on `HotkeysConfig.json`, written only when a hotkey changed. Refused in sandbox mode.
+pub fn repair_hotkeys_file(
+    sandbox: bool,
+    hotkeys_path: &Path,
+    backup: Option<&Path>,
+    hotkeys: &mut HotkeysConfig,
+    migrated: &MigrationResult,
+    existing: &FileTypeRouteTable,
+) -> Result<RepairOutcome, String> {
+    if sandbox {
+        return Err("Sandbox mode does not save settings, so nothing was repaired.".into());
+    }
+    let mut updated = hotkeys.clone();
+    let out = repair_hotkey_overrides(&mut updated, migrated, existing);
+    if out.changed > 0 {
+        save_hotkeys(hotkeys_path, backup, &updated)?;
+        *hotkeys = updated;
+    }
+    Ok(out)
 }
 
 /// [`migrate_from_legacy`], moving every credential into `secrets` (R008 §3.9). The instances never hold a credential
@@ -1210,7 +1453,7 @@ pub fn migrate_from_legacy_with_secrets(
         if ts.override_ftp {
             // WorkerTask.cs:363-364: OverrideFTP gates FTPIndex.
             report.unmapped.push(format!(
-                "Hotkey #{hk_idx}: FTP account override (account index {}) is not migrated; it keeps using the default.",
+                "Hotkey #{hk_idx}: FTP account override (account index {}) is not used yet because FTP uploads are not available; it stays in the hotkey's task settings.",
                 ts.ftp_index
             ));
         }
