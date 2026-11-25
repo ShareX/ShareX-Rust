@@ -315,6 +315,14 @@ impl RegionCapture {
         self.monitors[index].bounds.offset(-self.origin.0, -self.origin.1)
     }
 
+    /// Image pixels per logical pixel of `window` (see [`image_scale`]).
+    fn window_image_scale(&self, window: &Window) -> f32 {
+        match self.slot(window) {
+            Some(slot) => image_scale(window, self.monitor_rect(slot.monitor).width),
+            None => window.scale_factor(),
+        }
+    }
+
     fn slot(&self, window: &Window) -> Option<&Slot> {
         self.slots.get(&window.window_handle().window_id())
     }
@@ -323,7 +331,7 @@ impl RegionCapture {
     fn to_image(&self, window: &Window, p: Point<Pixels>) -> Option<PointD> {
         let slot = self.slot(window)?;
         let m = self.monitor_rect(slot.monitor);
-        let s = window.scale_factor() as f64;
+        let s = image_scale(window, m.width) as f64;
         let (w, h) = self.image_size_f();
         Some(((m.x as f64 + f32::from(p.x) as f64 * s).clamp(0.0, w), (m.y as f64 + f32::from(p.y) as f64 * s).clamp(0.0, h)))
     }
@@ -802,7 +810,7 @@ impl RegionCapture {
     /// Image pixels to this window's logical pixels.
     fn window_mapping(&self, window: &Window) -> Option<Mapping> {
         let m = self.monitor_rect(self.slot(window)?.monitor);
-        Some(Mapping { origin: (m.x as f64, m.y as f64), scale: window.scale_factor() })
+        Some(Mapping { origin: (m.x as f64, m.y as f64), scale: image_scale(window, m.width) })
     }
 
     /// The annotation with the hover outline: the one under the pointer while an annotation tool is active.
@@ -1046,7 +1054,7 @@ impl RegionCapture {
         if e.modifiers.control {
             action = if action == MagnifierScrollAction::Zoom { MagnifierScrollAction::Resize } else { MagnifierScrollAction::Zoom };
         }
-        let scale = window.scale_factor();
+        let scale = self.window_image_scale(window);
         match action {
             MagnifierScrollAction::Resize => match selection::resize_magnifier(self.options.magnifier_size, selection::normalize_magnifier_pixel_count(self.options.magnifier_pixel_count as i32, self.options.magnifier_size, scale), up) {
                 MagnifierChange::Set { size, pixel_count } => {
@@ -1261,7 +1269,7 @@ impl RegionCapture {
         } else {
             // The layers cover this monitor at one device pixel per image pixel, as in the Image Editor.
             let view = View::new(1.0, monitor.x as f32, monitor.y as f32);
-            let target = LayerTarget { width: monitor.width, height: monitor.height, view, origin: point(px(0.0), px(0.0)), scale: window.scale_factor() };
+            let target = LayerTarget { width: monitor.width, height: monitor.height, view, origin: point(px(0.0), px(0.0)), scale: image_scale(window, monitor.width) };
             slot.layers.update(&mut self.renderer, &self.editor, &mut self.effect_textures, &target, &mut slot.stale);
         }
         // Every window may have painted a texture that is no longer used.
@@ -1359,7 +1367,7 @@ impl RegionCapture {
         self.ensure_layer(window);
         let id = window.window_handle().window_id();
         let monitor = self.monitor_rect(self.slots.get(&id)?.monitor);
-        let s = window.scale_factor();
+        let s = image_scale(window, monitor.width);
         let map = Mapping { origin: (monitor.x as f64, monitor.y as f64), scale: s };
         let surface = RectD::from_pixel(monitor);
 
@@ -1566,7 +1574,7 @@ impl Render for RegionCapture {
 
         // HUD: magnifier with the pointer label below it, near the pointer; the selection size label below (or
         // above) the selection. Hidden while an annotation tool is active.
-        let s = window.scale_factor();
+        let s = self.window_image_scale(window);
         let monitor_size = window.viewport_size();
         let mut hud = div().absolute().inset_0();
         let hud_tool = self.region_tool || self.color_pick.is_some();
@@ -1660,7 +1668,7 @@ fn frame_cursor(this: &RegionCapture, window: &Window) -> Option<Point<Pixels>> 
     if !m.contains(x, y) {
         return None;
     }
-    let s = window.scale_factor();
+    let s = image_scale(window, m.width);
     Some(point(px((x - m.x) as f32 / s), px((y - m.y) as f32 / s)))
 }
 
@@ -1701,7 +1709,7 @@ impl RegionCapture {
         if !m.contains(r.x.floor() as i32, bottom.floor() as i32) {
             return None;
         }
-        let map = Mapping { origin: (m.x as f64, m.y as f64), scale: window.scale_factor() };
+        let map = Mapping { origin: (m.x as f64, m.y as f64), scale: image_scale(window, m.width) };
         let width = (r.width.round() as i32).max(1);
         let height = (r.height.round() as i32).max(1);
         let text = if self.ruler {
@@ -1718,7 +1726,7 @@ impl RegionCapture {
 
     /// The magnifier and the pointer label (`MagnifierPanel`: spacing 10).
     fn magnifier_view(&mut self, window: &Window, p: &sharex_theme::Palette) -> (gpui::AnyElement, (f32, f32)) {
-        let s = window.scale_factor();
+        let s = self.window_image_scale(window);
         let cursor = self.cursor;
         let mut col = div().flex().flex_col().items_center().gap(px(10.0));
         let mut w: f32 = 0.0;
@@ -2054,10 +2062,17 @@ fn start_with(
             let (x, y, w, h) = monitor.logical;
             Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
         });
+        // Layer surfaces: the output's logical size. On Wayland the capture backend already reports monitors in
+        // logical (xdg-output) coordinates, and capture pixels equal them on Linux, so `bounds` is the logical rect;
+        // `logical` divides by the scale a second time, and the wl_output bounds GPUI reports use the integer scale.
+        let layer_bounds = {
+            let b = monitor.bounds;
+            Bounds::new(point(px(b.x as f32), px(b.y as f32)), size(px(b.width as f32), px(b.height as f32)))
+        };
         let display_id = display.map(|d| d.id());
         let focus = index == cursor_monitor;
         let open = |style: OverlayStyle, cx: &mut App| -> anyhow::Result<WindowHandle<RegionCapture>> {
-            let options = overlay_window_options(style, bounds, display_id, focus, single_monitor);
+            let options = overlay_window_options(style, if style == OverlayStyle::LayerShell { layer_bounds } else { bounds }, display_id, focus, single_monitor);
             let state_for_window = state.clone();
             cx.open_window(options, move |window, cx| {
                 if focus {
@@ -2227,9 +2242,8 @@ fn overlay_window_kind(_style: OverlayStyle, _single_monitor: bool) -> WindowKin
 }
 
 fn overlay_window_options(style: OverlayStyle, bounds: Bounds<Pixels>, display_id: Option<gpui::DisplayId>, focus: bool, single_monitor: bool) -> WindowOptions {
-    // A layer surface anchored on all four edges is sized by the compositor when it asks for 0x0; a requested size
-    // would be honoured by wlroots compositors and fight the output size (fractional scale makes them differ).
-    let bounds = if style == OverlayStyle::LayerShell { Bounds::new(bounds.origin, size(px(0.0), px(0.0))) } else { bounds };
+    // A layer surface gets a real size: GPUI also sizes its wp_viewport from it, and a 0x0 viewport is a protocol
+    // error that drops the Wayland connection. The caller passes the output's logical size for layer surfaces.
     WindowOptions {
         window_bounds: Some(if style == OverlayStyle::Fullscreen { WindowBounds::Fullscreen(bounds) } else { WindowBounds::Windowed(bounds) }),
         titlebar: None::<TitlebarOptions>,
@@ -2317,14 +2331,15 @@ mod overlay_style_tests {
     }
 
     #[test]
-    fn layer_shell_requests_no_size() {
-        let b = Bounds::new(point(px(5.0), px(6.0)), size(px(1920.0), px(1080.0)));
+    fn layer_shell_requests_a_real_size() {
+        // A 0x0 request becomes a 0x0 wp_viewport, which is a Wayland protocol error.
+        let b = Bounds::new(point(px(5.0), px(6.0)), size(px(3072.0), px(1728.0)));
         match overlay_window_options(OverlayStyle::LayerShell, b, None, true, true).window_bounds {
-            Some(WindowBounds::Windowed(w)) => assert_eq!((f32::from(w.size.width), f32::from(w.size.height)), (0.0, 0.0)),
+            Some(WindowBounds::Windowed(w)) => assert_eq!((f32::from(w.size.width), f32::from(w.size.height)), (3072.0, 1728.0)),
             _ => panic!("expected windowed bounds"),
         }
         match overlay_window_options(OverlayStyle::Windowed, b, None, true, true).window_bounds {
-            Some(WindowBounds::Windowed(w)) => assert_eq!(f32::from(w.size.width), 1920.0),
+            Some(WindowBounds::Windowed(w)) => assert_eq!(f32::from(w.size.width), 3072.0),
             _ => panic!("expected windowed bounds"),
         }
     }
@@ -2370,7 +2385,7 @@ impl RegionCapture {
         if !inside {
             return None;
         }
-        let s = window.scale_factor();
+        let s = image_scale(window, m.width);
         let (mx, my) = (m.x as f32, m.y as f32);
         sharex_editor::text_box::text_box_element(self, move |p| gpui::point(px((p.x - mx) / s), px((p.y - my) / s)), 1.0 / s)
     }
@@ -2464,3 +2479,12 @@ impl RegionCapture {
     }
 }
 
+
+/// Image pixels per logical pixel of an overlay window that shows `image_width` pixels of the capture across its
+/// width. Usually the window's scale factor; on Wayland with a fractional scale the capture backend returns images
+/// in logical size, so the window's scale factor would shrink the frozen screen. Falls back to the scale factor
+/// before the window has a size.
+fn image_scale(window: &Window, image_width: u32) -> f32 {
+    let width = f32::from(window.viewport_size().width);
+    if width > 0.0 && image_width > 0 { image_width as f32 / width } else { window.scale_factor() }
+}
