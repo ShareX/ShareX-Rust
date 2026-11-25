@@ -469,7 +469,19 @@ mod tests {
         let (handler, received) = recording();
         serve(listener, handler);
         // MAX_HANDLERS connections that say nothing hold every slot; the next one is closed at once.
-        let silent: Vec<_> = (0..MAX_HANDLERS).map(|_| sys::connect(&loc).unwrap()).collect();
+        // On Windows only one pipe instance listens at a time, so a connect that lands before the server has made the next
+        // one gets "busy" (ConnectionRefused), as `acquire` retries it: do the same here.
+        let silent: Vec<_> = (0..MAX_HANDLERS)
+            .map(|_| {
+                let deadline = Instant::now() + TIMEOUT;
+                loop {
+                    match sys::connect(&loc) {
+                        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                        other => break other.unwrap(),
+                    }
+                }
+            })
+            .collect();
         std::thread::sleep(Duration::from_millis(200));
         let started = Instant::now();
         assert!(matches!(acquire(&loc, &args(&["-x"])), Err(Error::Failed(_))));

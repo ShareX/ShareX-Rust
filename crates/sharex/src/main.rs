@@ -2,7 +2,8 @@
 //!
 //! Usage:
 //!   sharex [-portable|-p] [-sandbox] [-silent] [-<Job>]   Start ShareX; `-RectangleRegion`, `-PrintScreen`, ... run a job.
-//!   sharex -ImageEditor [FILE]                             Open only the Image Editor (an empty 800x600 image without FILE).
+//!   sharex -ImageEditor [FILE]                             Run the Image editor job in ShareX (the app's task settings; Upload and Pin work).
+//!   sharex --image-editor [FILE]                           Open only the standalone Image Editor (`ShareX.ImageEditor.App`).
 //!   sharex instance list|add|duplicate|rename|remove ...   Manage named destination instances (R008, ShareX#8868).
 //!   sharex route list|set|remove|explain|migrate ...       Manage, explain, or migrate file type routes (R008 §3.10).
 //!   sharex upload [--as-file] [--explain] [--instance X] F Upload a file or explain its route without uploading.
@@ -30,7 +31,8 @@ fn parse_args() -> Command {
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         let name = arg.trim_start_matches(['-', '/']);
-        if name.eq_ignore_ascii_case("image-editor") || name.eq_ignore_ascii_case("imageeditor") {
+        // Only the hyphenated switch: `-ImageEditor` is ShareX's own job (`StartOptions`), as in the C# app.
+        if name.eq_ignore_ascii_case("image-editor") {
             return Command::ImageEditor(iter.next().map(PathBuf::from));
         }
     }
@@ -86,6 +88,7 @@ const HELP_HEAD: &str = "ShareX: screen capture, file sharing and productivity t
 Usage:
   sharex [-portable|-p] [-sandbox] [-silent] [-<Job>]
   sharex -ImageEditor [FILE]
+  sharex --image-editor [FILE]
   sharex --diagnose [--export-profile]
   sharex <command> [args...]
 
@@ -94,7 +97,8 @@ Options:
   -sandbox             Do not write settings or data files
   -silent              Start without showing the main window
   -<Job>               Run a job (for example -RectangleRegion, -PrintScreen)
-  -ImageEditor [FILE]  Open only the Image Editor (empty image without FILE)
+  -ImageEditor [FILE]  Open the Image editor job (the start screen without FILE)
+  --image-editor [FILE]  Open only the standalone Image Editor (empty image without FILE)
   --diagnose           Print the session profile and capture backend plan
   --export-profile     With --diagnose, print a desktop profile as JSON
   -h, --help, help     Print this help and exit
