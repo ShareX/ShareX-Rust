@@ -321,7 +321,7 @@ impl ClipboardFormatsPage {
                             .text_size(px(12.0))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(hsla(secondary))
-                            .child(format.format.replace("\r\n", "\n")),
+                            .child(format.format.replace("\r\n", "\n").replace('\r', "\n")),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         window.focus(&this.list_focus, cx);
@@ -486,10 +486,20 @@ impl ClipboardFormatsPage {
             .justify_center()
             .child(dialog)
             .when_some(menu, |d, (position, menu)| {
+                // A press of either button outside the menu closes it, as an Avalonia popup does.
+                let close_right = close_menu.clone();
                 d.child(
-                    div().id("clipboard-format-menu-dismiss").absolute().inset_0().occlude().on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
-                        let _ = close_menu.update(cx, |this, cx| this.close_menu(cx));
-                    }),
+                    div()
+                        .id("clipboard-format-menu-dismiss")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                            let _ = close_menu.update(cx, |this, cx| this.close_menu(cx));
+                        })
+                        .on_mouse_down(gpui::MouseButton::Right, move |_, _, cx| {
+                            let _ = close_right.update(cx, |this, cx| this.close_menu(cx));
+                        }),
                 )
                 .child(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu))
             });
