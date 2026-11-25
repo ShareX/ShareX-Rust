@@ -3,8 +3,9 @@
 
 use super::MainWindow;
 use crate::state::AppState;
-use gpui::{Context, Modifiers, Window};
+use gpui::{App, Context, Modifiers, MouseButton, MouseMoveEvent, Pixels, Point, StatefulInteractiveElement, Window};
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 /// The keys that move the selection (`TryMoveListSelection`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,6 +175,22 @@ pub(super) struct TaskSelection {
     pub(super) last_click_suppressed: bool,
     /// The task the arrow keys moved the focus to, which shows the focus adorner until a pointer press.
     pub(super) keyboard_focus: Option<u64>,
+    /// A press on a task with a file, which may become a drag of that file out of the window (`_thumbnailDragStart`).
+    pub(super) file_drag: sharex_ui::file_drag::Gesture,
+    /// The pressed task's file (`PrepareThumbnailDrag`).
+    pub(super) drag_file: Option<PathBuf>,
+}
+
+/// The file a drag of task `id` carries: its file, when it exists (`PrepareThumbnailDrag`). Only the pressed task is
+/// dragged, not the whole selection.
+fn task_drag_file(id: u64, cx: &App) -> Option<PathBuf> {
+    AppState::get(cx).tasks.iter().find(|t| t.id == id)?.file_path.clone().filter(|p| p.is_file())
+}
+
+/// Whether the file drag over `window` is the one it started itself, which it does not take (`OnDrop` returns while
+/// `_thumbnailDragSource` is set).
+pub(super) fn own_file_drag(window: &Window) -> bool {
+    sharex_ui::file_drag::source_window() == Some(window.window_handle().window_id())
 }
 
 impl MainWindow {
@@ -183,7 +200,7 @@ impl MainWindow {
     }
 
     /// A left press on a card or row (`OnThumbnailPointerPressed`).
-    pub(super) fn press_task(&mut self, id: u64, modifiers: &Modifiers, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn press_task(&mut self, id: u64, modifiers: &Modifiers, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         // Cmd on macOS, as Ctrl elsewhere.
         let ctrl = modifiers.control || modifiers.platform;
@@ -195,8 +212,29 @@ impl MainWindow {
         if let Some(index) = ids.iter().position(|&x| x == id) {
             self.selection.selection.press(&ids, index, ctrl, modifiers.shift);
         }
+        self.selection.drag_file = task_drag_file(id, cx);
+        if self.selection.drag_file.is_some() {
+            self.selection.file_drag.press(position);
+        } else {
+            self.selection.file_drag = Default::default();
+        }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// A pointer move anywhere in the window: past the threshold, the pressed task's file is dragged out
+    /// (`OnThumbnailPointerMoved`).
+    pub(super) fn task_file_drag(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selection.file_drag.moved(e.position, e.pressed_button == Some(MouseButton::Left), sharex_ui::file_drag::tap_threshold()) {
+            // The file may have gone since the press.
+            let files = self.selection.drag_file.clone().filter(|f| f.is_file()).into_iter().collect();
+            sharex_ui::file_drag::start(window, cx, files);
+        }
+    }
+
+    /// A [`sharex_ui::file_drag::native_source`] for task `id`'s card or row.
+    pub(super) fn native_task_drag<E: StatefulInteractiveElement>(element: E, id: u64) -> E {
+        sharex_ui::file_drag::native_source(element, move |_, cx| task_drag_file(id, cx).into_iter().collect())
     }
 
     /// A right press on a card or row: it keeps a selection that has the task.

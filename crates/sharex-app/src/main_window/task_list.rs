@@ -445,8 +445,7 @@ impl MainWindow {
                     .id(("task-row-url", id as usize))
                     .when_some(url_tip, |d, tip| d.tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.clone(), window, cx))),
             );
-        div()
-            .id(("task-row", id as usize))
+        Self::native_task_drag(div().id(("task-row", id as usize)), id)
             .relative()
             .h(px(ROW_HEIGHT))
             .overflow_hidden()
@@ -457,7 +456,7 @@ impl MainWindow {
             .when(!selected, |d| d.hover(move |s| s.bg(hover_bg)))
             .child(line)
             .when(keyboard_focused, |d| d.child(row_focus_adorner(&p)))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.press_task(id, &e.modifiers, window, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.press_task(id, &e.modifiers, e.position, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.right_press_task(id, window, cx)))
             // List rows select on click and open on double-click, like the ShareX 21 task list (`OnTaskRowDoubleTapped`).
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {

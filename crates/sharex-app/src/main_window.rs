@@ -725,15 +725,21 @@ impl Render for MainWindow {
                     |_, _, _| {},
                     move |_, _, window, _| {
                         let v = list_drag.clone();
-                        window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                        window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                             if phase == DispatchPhase::Bubble {
-                                v.update(cx, |v, cx| v.list_column_drag(e, cx));
+                                v.update(cx, |v, cx| {
+                                    v.list_column_drag(e, cx);
+                                    v.task_file_drag(e, window, cx);
+                                });
                             }
                         });
                         let v = list_drag.clone();
                         window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
                             if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
-                                v.update(cx, |v, cx| v.end_list_column_drag(cx));
+                                v.update(cx, |v, cx| {
+                                    v.end_list_column_drag(cx);
+                                    v.selection.file_drag.cancel();
+                                });
                             }
                         });
                     },
@@ -750,7 +756,7 @@ impl Render for MainWindow {
             // window shows a prompt, which ShareX's modal dialogs block.
             .on_drag_move::<ExternalPaths>(cx.listener(|v, e: &DragMoveEvent<ExternalPaths>, window, cx| {
                 let paths = e.drag(cx);
-                let files = (!paths.paths().is_empty() && !window.has_active_prompt()).then_some(paths);
+                let files = (!paths.paths().is_empty() && !window.has_active_prompt() && !selection::own_file_drag(window)).then_some(paths);
                 if v.dragged_files.as_ref() == files {
                     return;
                 }
@@ -773,7 +779,7 @@ impl Render for MainWindow {
             }))
             .on_drop(cx.listener(|v, paths: &ExternalPaths, window, cx| {
                 v.dragged_files = None;
-                if !window.has_active_prompt() {
+                if !window.has_active_prompt() && !selection::own_file_drag(window) {
                     upload_dropped(paths, cx);
                 }
                 cx.notify();
