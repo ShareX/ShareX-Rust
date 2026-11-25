@@ -6960,10 +6960,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "ashpd 0.13.13",
  "async-channel",
  "chrono",
  "dirs 6.0.0",
  "fancy-regex",
+ "futures-lite",
  "global-hotkey",
  "gpui-kit",
  "image",
