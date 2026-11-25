@@ -314,6 +314,7 @@ impl Render for FlyoutMenu {
         let full = self.full;
         let any_toggles = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle != Toggle::None));
         let any_icons = has_icons(&entries);
+        let gesture_width = gesture_column_width(&entries, full, cx);
 
         let mut list = div().flex().flex_col().py(px(4.0));
         for (index, entry) in entries.into_iter().enumerate() {
@@ -399,8 +400,18 @@ impl Render for FlyoutMenu {
                         })
                         .when(any_icons, |d| d.child(div().w(px(16.0)).mr(px(icon_gap)).flex().justify_center().child(icon_el)))
                         .child(label)
-                        // The input gesture TextBlock keeps its 24px margin even when empty.
-                        .child(div().ml(px(24.0)).text_color(hsla(p.text_secondary)).when(full, |d| d.font_weight(FontWeight::SEMIBOLD)).children(item.gesture.clone()))
+                        // The input gesture TextBlock keeps its 24px margin even when empty. Its column is as wide as the
+                        // menu's widest gesture (`SharedSizeGroup="MenuItemIGT"`), the text on the right.
+                        .child(
+                            div()
+                                .ml(px(24.0))
+                                .min_w(px(gesture_width))
+                                .flex()
+                                .justify_end()
+                                .text_color(hsla(p.text_secondary))
+                                .when(full, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                .children(item.gesture.clone()),
+                        )
                         .when(any_children, |d| {
                             d.child(div().ml(px(12.0)).w(px(8.0)).flex().justify_center().children(item.children.is_some().then(|| {
                                 icon(sharex_icons::app::CHEVRON_RIGHT, 16.0, fg)
@@ -551,6 +562,22 @@ fn entry_height(entry: &FlyoutEntry, full: bool, d: &sharex_theme::Density) -> f
 }
 
 
+/// The width of the menu's input gesture column: its widest gesture.
+fn gesture_column_width(entries: &[FlyoutEntry], full: bool, cx: &App) -> f32 {
+    let theme = Theme::get(cx);
+    let text = cx.text_system();
+    let font = gpui::Font { weight: if full { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }, ..gpui::font(theme.font_family) };
+    let id = text.resolve_font(&font);
+    entries
+        .iter()
+        .filter_map(|e| match e {
+            FlyoutEntry::Item(i) => i.gesture.as_ref(),
+            FlyoutEntry::Separator => None,
+        })
+        .map(|g| g.chars().map(|c| text.advance(id, px(13.0), c).map(|a| f32::from(a.width)).unwrap_or(0.0)).sum::<f32>())
+        .fold(0.0, f32::max)
+}
+
 /// The size a menu takes, measured with the theme's font: the widest item and the height of all rows.
 pub fn measure(entries: &[FlyoutEntry], full: bool, trim_toggle: bool, cx: &App) -> gpui::Size<gpui::Pixels> {
     let theme = Theme::get(cx);
@@ -568,19 +595,21 @@ pub fn measure(entries: &[FlyoutEntry], full: bool, trim_toggle: bool, cx: &App)
     };
     let any_children = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.children.is_some()));
     let any_toggles = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle != Toggle::None));
-    let content = entries
+    // The header column is as wide as the widest header, and the input gesture column, which the items share
+    // (`SharedSizeGroup="MenuItemIGT"`), as wide as the widest gesture.
+    let header = entries
         .iter()
         .filter_map(|e| match e {
             FlyoutEntry::Item(i) => {
                 let weight = if i.bold_when_checked && i.toggle.checked() { FontWeight::BOLD } else { FontWeight::NORMAL };
                 let badge = i.badge.as_ref().map(|b| 8.0 + 10.0 + width_of(b, 10.0, FontWeight::NORMAL)).unwrap_or(0.0);
-                let gesture = i.gesture.as_ref().map(|g| width_of(g, 13.0, if full { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })).unwrap_or(0.0);
                 let label = if i.has_accent_header() { width_of(&i.label, 13.0, FontWeight::SEMIBOLD) } else { content_width_of(&i.label, 13.0, weight) };
-                Some(label + badge + gesture)
+                Some(label + badge)
             }
             FlyoutEntry::Separator => None,
         })
         .fold(0.0f32, f32::max);
+    let content = header + gesture_column_width(entries, full, cx);
     let padding = if full { 24.0 } else { d.menu_item_padding.left + d.menu_item_padding.right };
     let column = 16.0 + d.menu_icon_margin.right;
     let toggle = if (!full && !trim_toggle) || any_toggles { column } else { 0.0 };

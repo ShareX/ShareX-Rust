@@ -240,6 +240,24 @@ fn menu(submenu: Submenu, label: &str, icon: &'static str, children: Vec<Node>) 
     Node::Menu { submenu, label: label.to_string(), icon, enabled: submenu.available(), children }
 }
 
+/// Leaves out the separators that would come first, last or right after another one, as the reference's menus do.
+fn tidy(nodes: Vec<Node>) -> Vec<Node> {
+    let mut out: Vec<Node> = Vec::new();
+    let mut pending = false;
+    for node in nodes {
+        match node {
+            Node::Separator => pending = !out.is_empty(),
+            node => {
+                if std::mem::take(&mut pending) {
+                    out.push(Node::Separator);
+                }
+                out.push(node);
+            }
+        }
+    }
+    out
+}
+
 /// What the menu is built from.
 pub(super) struct MenuInput<'a> {
     /// The selected tasks, in selection order (`UploadInfoManager.SelectedItems`).
@@ -282,11 +300,8 @@ pub(super) fn area_menu(list_view: bool, task_count: usize) -> Vec<Node> {
 pub(super) fn task_menu(input: &MenuInput) -> Vec<Node> {
     let all = input.selected;
     let Some(&s) = all.first() else {
-        // Nothing selected (a right release on a task after a press beside the tasks): only the separator and the
-        // view entries are visible.
-        let mut entries = vec![Node::Separator];
-        entries.extend(view_entries(input.list_view, input.task_count));
-        return entries;
+        // Nothing selected (a right release on a task after a press beside the tasks): only the view entries.
+        return view_entries(input.list_view, input.task_count);
     };
     let working = all.iter().any(|x| x.working);
     let idle = !working;
@@ -328,7 +343,7 @@ pub(super) fn task_menu(input: &MenuInput) -> Vec<Node> {
     add(idle && s.response, item(Command::ShowResponse, tr(m::MainWindow_ShowResponse), i::FILE_TEXT));
     v.push(Node::Separator);
     v.extend(view_entries(input.list_view, input.task_count));
-    v
+    tidy(v)
 }
 
 /// `BuildOpenTaskMenu`: the first selected task's URLs and files.
@@ -339,7 +354,7 @@ fn open_menu(s: Status) -> Vec<Node> {
             v.push(node);
         }
     };
-    add(s.url, keyed(Command::Open(OpenItem::Url), tr(m::MainWindow_Url), i::LINK, "Enter"));
+    add(s.url, keyed(Command::Open(OpenItem::Url), tr(m::MainWindow_Url), i::LINK, "Return"));
     add(s.shortened_url, item(Command::Open(OpenItem::ShortenedUrl), tr(m::MainWindow_ShortenedUrl), i::SHORT_LINK));
     add(s.thumbnail_url, item(Command::Open(OpenItem::ThumbnailUrl), tr(m::MainWindow_ThumbnailUrl), i::IMAGE));
     add(s.deletion_url, item(Command::Open(OpenItem::DeletionUrl), tr(m::MainWindow_DeletionUrl), i::TRASH));
@@ -349,10 +364,10 @@ fn open_menu(s: Status) -> Vec<Node> {
             v.push(node);
         }
     };
-    add(s.file_exists, keyed(Command::Open(OpenItem::File), tr(m::MainWindow_File), i::FILE, "Ctrl+Enter"));
-    add(s.file_exists, keyed(Command::Open(OpenItem::Folder), tr(m::MainWindow_Folder), i::FOLDER_OPEN, "Shift+Enter"));
+    add(s.file_exists, keyed(Command::Open(OpenItem::File), tr(m::MainWindow_File), i::FILE, "Ctrl+Return"));
+    add(s.file_exists, keyed(Command::Open(OpenItem::Folder), tr(m::MainWindow_Folder), i::FOLDER_OPEN, "Shift+Return"));
     add(s.thumbnail_file_exists, item(Command::Open(OpenItem::ThumbnailFile), tr(m::MainWindow_ThumbnailFile), i::FILE_IMAGE));
-    v
+    tidy(v)
 }
 
 /// `BuildCopyTaskMenu`: the URLs of every selected task, the first one's file, the formatted links, the paths, and the
@@ -398,7 +413,7 @@ fn copy_menu(s: Status, all: &[Status], formats: &[String]) -> Vec<Node> {
             v.push(item(c(CopyItem::Custom(index)), description.clone(), i::CLIPBOARD_COPY));
         }
     }
-    v
+    tidy(v)
 }
 
 /// `BuildUrlShortenerMenu`: every `UrlShortenerType`.
@@ -1011,9 +1026,9 @@ mod tests {
         let s = Status { error: true, file_path_valid: true, file_exists: true, text_file: true, ..Default::default() };
         let nodes = task_menu(&input(&[s]));
         assert_eq!(shape(&nodes), ["!ShowErrors", "Open>", "Copy>", "Upload", "DeleteItem", "DeleteFile", "-", "ClearTasks", "SwitchView"]);
-        assert_eq!(shape(&children(&nodes, Submenu::Copy)), ["-", "Copy(File)", "Copy(Text)", "-", "-", "Copy(FilePath)", "Copy(FileName)", "Copy(FileNameWithExtension)", "Copy(Folder)"]);
-        // The Open submenu keeps its separator with no URL.
-        assert_eq!(shape(&children(&nodes, Submenu::Open)), ["-", "Open(File)", "Open(Folder)"]);
+        // The separators of the empty URL and link groups go, as in the reference.
+        assert_eq!(shape(&children(&nodes, Submenu::Copy)), ["Copy(File)", "Copy(Text)", "-", "Copy(FilePath)", "Copy(FileName)", "Copy(FileNameWithExtension)", "Copy(Folder)"]);
+        assert_eq!(shape(&children(&nodes, Submenu::Open)), ["Open(File)", "Open(Folder)"]);
     }
 
     #[test]
@@ -1075,12 +1090,13 @@ mod tests {
         let Node::Item { label, .. } = &area_menu(true, 2)[0] else { panic!() };
         assert_eq!(label, tr(m::MainWindow_ClearTaskList));
         // A right release on a task with nothing selected.
-        assert_eq!(shape(&task_menu(&input(&[]))), ["-", "ClearTasks", "SwitchView"]);
+        assert_eq!(shape(&task_menu(&input(&[]))), ["ClearTasks", "SwitchView"]);
     }
 
     #[test]
     fn shortcuts_in_the_reference_order() {
         assert_eq!(shortcut("enter", false, false, false), Some(Command::TryOpen));
+        assert_eq!(tidy(vec![Node::Separator, Node::Separator]), vec![]);
         assert_eq!(shortcut("enter", true, true, false), Some(Command::Open(OpenItem::File)));
         assert_eq!(shortcut("enter", false, true, false), Some(Command::Open(OpenItem::Folder)));
         assert_eq!(shortcut("c", true, true, false), Some(Command::Copy(CopyItem::FilePath)));
