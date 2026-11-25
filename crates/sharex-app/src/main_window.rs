@@ -809,6 +809,7 @@ impl Render for MainWindow {
             // A file drag never presses a button, so a press while one seems to be over the window means it is stale (X11
             // can start one from a file list that arrives after the drag left). Drop it so the release uploads nothing.
             .capture_any_mouse_down(cx.listener(|v, _, window, cx| {
+                v.preview_window_press();
                 if v.dragged_files.take().is_some() {
                     cx.stop_active_drag(window);
                     cx.notify();

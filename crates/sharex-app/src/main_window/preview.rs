@@ -15,9 +15,8 @@ use gpui::{
 use sharex_core::files::is_image_file;
 use sharex_core::{ImagePreviewLocation, ImagePreviewVisibility};
 use sharex_ui::{fields::checkered, hsla, Theme};
-use std::cell::Cell;
+use sharex_core::TaskStatus;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 
 /// `MinImagePreviewWidth` and `MinImagePreviewHeight`.
@@ -35,12 +34,10 @@ const IMAGE_MARGIN: f32 = 6.0;
 const IMAGE_BORDER: f32 = 1.0;
 /// `Thumb.preview-resizer`: 6px across, centred on the pane's inner edge.
 const RESIZER_SIZE: f32 = 6.0;
-/// How often a paused animation checks whether the window paints again.
-const PAUSED_POLL_MS: u64 = 100;
 
 /// The file the preview shows for the selection (`UpdateImagePreview`): the first selected task's file, in selection
 /// order, when it is an image file that exists, in the list view with the preview not hidden.
-pub(super) fn preview_path(visibility: ImagePreviewVisibility, list_view: bool, first_selected: Option<&TaskItem>, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+pub(super) fn preview_path(visibility: ImagePreviewVisibility, list_view: bool, first_selected: Option<&TaskItem>, mut exists: impl FnMut(&Path) -> bool) -> Option<PathBuf> {
     if !list_view || visibility == ImagePreviewVisibility::Hide {
         return None;
     }
@@ -113,9 +110,9 @@ pub(super) fn dragged_size(start: i32, delta: f32, min: i32, max: i32) -> i32 {
     (start - delta.round() as i32).clamp(min, min.max(max))
 }
 
-/// Whether a press is a further click of the double-click whose earlier press, at `opened_by`, already opened the image.
-pub(super) fn is_repeat_press(opened_by: Option<(Point<Pixels>, usize)>, position: Point<Pixels>, click_count: usize) -> bool {
-    opened_by.is_some_and(|(at, count)| at == position && count + 1 == click_count)
+/// Whether a press only continues a double-click whose previous press, in the window, already opened the image.
+pub(super) fn is_repeat_press(previous_press_opened: bool, click_count: usize) -> bool {
+    previous_press_opened && click_count > 1
 }
 
 /// The still image resampled for the pane, and the device pixel size it was made for.
@@ -146,16 +143,19 @@ pub(super) struct PreviewPane {
     /// The frame of an animated GIF or WebP playing in the pane, which replaces the still image.
     frame: Option<Arc<RenderImage>>,
     animation: Option<gpui::Task<()>>,
-    /// Set when the animation's frame is painted, so frames nobody sees (the window is hidden or minimized) are not
-    /// decoded.
-    painted: Rc<Cell<bool>>,
+    /// Told when the animation's frame is painted, so the frame's delay starts when it shows, and frames nobody sees
+    /// (the window is hidden or minimized) are not decoded.
+    painted: Option<async_channel::Sender<()>>,
     /// The GPU images no longer shown, released on the next frame.
     stale: Vec<Arc<RenderImage>>,
     /// The task area's size (`ThumbnailPanel.Bounds`), measured on the last frame.
     area: Option<(f32, f32)>,
-    /// Where and with which click count the last press opened the image, so the next press of the same double-click
-    /// does not open it again.
-    opened_by: Option<(Point<Pixels>, usize)>,
+    /// Whether the window's latest press opened the image, and whether the one before it did, so the next press of
+    /// the same double-click does not open it again.
+    press_opened: bool,
+    previous_press_opened: bool,
+    /// The selected task's id, state and file when its file was last looked for, and whether it was there.
+    checked: Option<(u64, TaskStatus, PathBuf, bool)>,
     /// Where the image's box is in the window, measured on the last frame it showed.
     box_origin: Option<(f32, f32)>,
     drag: Option<ResizeDrag>,
@@ -169,6 +169,7 @@ impl PreviewPane {
         self.still = None;
         self.resampling = None;
         self.animation = None;
+        self.painted = None;
         if let Some(shown) = self.shown.take() {
             self.stale.push(shown.image);
         }
@@ -184,6 +185,12 @@ impl PreviewPane {
 }
 
 impl MainWindow {
+    /// A press anywhere in the window, before the element under it handles it: whether the previous press opened the
+    /// image.
+    pub(super) fn preview_window_press(&mut self) {
+        self.preview.previous_press_opened = std::mem::take(&mut self.preview.press_opened);
+    }
+
     /// The size the pane takes across the list, from the stored setting and the task area's size.
     fn preview_pane_size(&self, location: ImagePreviewLocation, cx: &gpui::App) -> i32 {
         let config = &AppState::get(cx).config;
@@ -203,10 +210,20 @@ impl MainWindow {
         let (visibility, location) = (config.image_preview, config.image_preview_location);
         let list_view = super::is_list_view(cx);
         let first = self.selection.selection.selected().first().and_then(|id| state.tasks.iter().find(|t| t.id == *id));
-        // The file shown already passed the check: like `UpdateImagePreview`, which runs when the selection or a task
-        // changes, the disk is not asked again on every frame of an animation or a resize.
-        let shown = self.preview.path.as_deref();
-        let path = preview_path(visibility, list_view, first, |p| shown == Some(p) || p.is_file());
+        // `UpdateImagePreview` looks for the file when the selection or a task changes, so the disk is asked again only
+        // when the selected task, its state or its file did, not on every frame of an animation or a resize.
+        let checked = &mut self.preview.checked;
+        let path = preview_path(visibility, list_view, first, |p| {
+            let Some(task) = first else { return false };
+            match checked {
+                Some((id, status, path, exists)) if *id == task.id && *status == task.status && path.as_path() == p => *exists,
+                _ => {
+                    let exists = p.is_file();
+                    *checked = Some((task.id, task.status, p.to_path_buf(), exists));
+                    exists
+                }
+            }
+        });
         let visible = is_visible(visibility, list_view, !state.tasks.is_empty(), path.is_some());
 
         if path != self.preview.path {
@@ -242,8 +259,14 @@ impl MainWindow {
     fn load_preview(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let version = self.preview.version;
         if can_be_animated(&path) {
-            self.play_preview(path.clone(), version, cx);
+            self.play_preview(path, version, cx);
+        } else {
+            self.decode_still(path, version, cx);
         }
+    }
+
+    /// Decodes the file as a still image off the UI thread.
+    fn decode_still(&mut self, path: PathBuf, version: u64, cx: &mut Context<Self>) {
         let decode = cx.background_executor().spawn({
             let path = path.clone();
             // By its content: a file saved with another extension keeps the encoder's format.
@@ -256,9 +279,7 @@ impl MainWindow {
                     return;
                 }
                 match result {
-                    // An animation that already shows a frame needs no still image.
-                    Ok(image) if this.preview.frame.is_none() => this.preview.still = Some(Arc::new(image)),
-                    Ok(_) => {}
+                    Ok(image) => this.preview.still = Some(Arc::new(image)),
                     Err(e) => log::debug!("image preview: {e:#}"),
                 }
                 cx.notify();
@@ -293,14 +314,19 @@ impl MainWindow {
     }
 
     /// Plays an animated GIF or WebP in the pane until another file is selected (`AnimatedImagePreview.PlayAsync`).
-    /// A file with one frame sends none, and the still image shows.
+    /// A file with one frame, or one that cannot be played, sends none, and is decoded as a still image instead.
     fn play_preview(&mut self, path: PathBuf, version: u64, cx: &mut Context<Self>) {
         let (tx, rx) = async_channel::bounded(1);
-        std::thread::spawn(move || play_animation(path, MAX_ANIMATED_SIZE, tx));
-        let painted = self.preview.painted.clone();
+        let (painted_tx, painted) = async_channel::bounded::<()>(1);
+        self.preview.painted = Some(painted_tx);
+        std::thread::spawn({
+            let path = path.clone();
+            move || play_animation(path, MAX_ANIMATED_SIZE, tx)
+        });
         self.preview.animation = Some(cx.spawn(async move |this, cx| {
+            let mut played = false;
             while let Ok((frame, ms)) = rx.recv().await {
-                painted.set(false);
+                played = true;
                 let alive = this.update(cx, |this, cx| {
                     let preview = &mut this.preview;
                     if preview.version != version {
@@ -318,14 +344,22 @@ impl MainWindow {
                     cx.notify();
                 });
                 if alive.is_err() {
-                    break;
+                    return;
                 }
-                // While the window paints nothing (in the tray or minimized), the frame waits to be shown, and then
-                // shows for its whole delay.
-                while !painted.get() {
-                    cx.background_executor().timer(std::time::Duration::from_millis(PAUSED_POLL_MS)).await;
+                // Forget the paints of the previous frame: the frame just set paints on the next one. While the window
+                // paints nothing (in the tray or minimized), the frame waits to be shown, then shows for its delay.
+                while painted.try_recv().is_ok() {}
+                if painted.recv().await.is_err() {
+                    return;
                 }
                 cx.background_executor().timer(std::time::Duration::from_millis(ms as u64)).await;
+            }
+            if !played {
+                let _ = this.update(cx, |this, cx| {
+                    if this.preview.version == version {
+                        this.decode_still(path, version, cx);
+                    }
+                });
             }
         }));
     }
@@ -439,7 +473,9 @@ impl MainWindow {
                     let (y, h) = snap(f32::from(bounds.origin.y), f32::from(bounds.size.height), fh, scale);
                     let target = Bounds::new(bounds.origin + point(px(x), px(y)), gpui::size(px(w), px(h)));
                     let _ = window.paint_image(target, target, Corners::default(), image.clone(), 0, false);
-                    painted.set(true);
+                    if let Some(painted) = &painted {
+                        let _ = painted.try_send(());
+                    }
                 },
             )
             .absolute()
@@ -463,8 +499,8 @@ impl MainWindow {
                     // application, which a second press would open again. A press that only completes a double-click
                     // begun elsewhere (the pane appeared under the pointer) still opens it.
                     MouseButton::Left if this.preview.has_image() => {
-                        let repeat = is_repeat_press(this.preview.opened_by, e.position, e.click_count);
-                        this.preview.opened_by = Some((e.position, e.click_count));
+                        let repeat = is_repeat_press(this.preview.previous_press_opened, e.click_count);
+                        this.preview.press_opened = true;
                         if !repeat && let Some(path) = this.preview.path.clone() {
                             ClickCommand::ShowImage(path).run(cx);
                         }
@@ -639,14 +675,13 @@ mod tests {
 
     #[test]
     fn only_the_press_after_the_one_that_opened_the_image_is_a_repeat() {
-        let at = gpui::point(px(10.0), px(20.0));
-        assert!(!is_repeat_press(None, at, 1));
-        assert!(is_repeat_press(Some((at, 1)), at, 2));
-        assert!(is_repeat_press(Some((at, 2)), at, 3));
+        assert!(!is_repeat_press(false, 1));
+        assert!(is_repeat_press(true, 2));
+        assert!(is_repeat_press(true, 3));
         // The first press of the double-click was on a list row: the pane's press opens the image.
-        assert!(!is_repeat_press(None, at, 2));
-        assert!(!is_repeat_press(Some((gpui::point(px(11.0), px(20.0)), 1)), at, 2));
-        assert!(!is_repeat_press(Some((at, 1)), at, 1));
+        assert!(!is_repeat_press(false, 2));
+        // A new click after one that opened the image opens it again.
+        assert!(!is_repeat_press(true, 1));
     }
 
     #[test]
