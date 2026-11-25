@@ -8,10 +8,11 @@
 use gpui::{
     canvas, div, fill, point, prelude::FluentBuilder, px, relative, size, AnyElement, App, AppContext, Bounds, Context, Corners, Entity,
     FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Pixels, Render,
-    RenderImage, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window, WindowKind, WindowOptions,
+    RenderImage, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
 use sharex_capture::MonitorInfo;
 use sharex_icons::app as i;
+use sharex_region::overlay::{layer_shell_unsupported, overlay_style, overlay_window_options, session_is_wayland, OverlayStyle};
 use sharex_l10n::{tools as s, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_tools::monitor_test::{self as mt, GradientDirection, ImageKey, Mode, MonitorTest, MotionDirection, Pattern};
@@ -42,21 +43,32 @@ pub fn pick_monitor(monitors: &[MonitorInfo], pointer: Option<(i32, i32)>) -> Op
         .or_else(|| (!monitors.is_empty()).then_some(0))
 }
 
+/// The display for monitor `index`. All monitors are matched together so that, with a fractional scale on Wayland
+/// (where `wl_output` bounds differ from the logical rectangles), the pairing by origin and rank still picks this
+/// monitor's own output.
+fn display_index(monitors: &[MonitorInfo], index: usize, displays: &[(f32, f32, f32, f32)]) -> Option<usize> {
+    let rects: Vec<(f32, f32, f32, f32)> = monitors.iter().map(|m| m.logical).collect();
+    sharex_region::overlay::match_displays(&rects, displays).get(index).copied().flatten()
+}
+
 /// `ToolsIntegration.ShowMonitorTestWindow`: opens the window over the monitor under the pointer.
 pub fn show(cx: &mut App) {
     let monitors = sharex_capture::monitors().unwrap_or_default();
-    let monitor = pick_monitor(&monitors, sharex_capture::cursor_position()).map(|index| &monitors[index]);
+    let picked = pick_monitor(&monitors, sharex_capture::cursor_position());
+    let monitor = picked.map(|index| &monitors[index]);
     let displays = cx.displays();
     // A monitor no display matches keeps its own bounds; with no monitor at all, the primary display.
     let display = match monitor {
-        Some(monitor) => displays
-            .iter()
-            .find(|d| {
-                let b = d.bounds();
-                let (x, y, w, h) = monitor.logical;
-                (f32::from(b.origin.x) - x).abs() < 2.0 && (f32::from(b.origin.y) - y).abs() < 2.0 && (f32::from(b.size.width) - w).abs() < 2.0 && (f32::from(b.size.height) - h).abs() < 2.0
-            })
-            .cloned(),
+        Some(_) => {
+            let display_rects: Vec<(f32, f32, f32, f32)> = displays
+                .iter()
+                .map(|d| {
+                    let b = d.bounds();
+                    (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
+                })
+                .collect();
+            display_index(&monitors, picked.unwrap_or(0), &display_rects).map(|i| displays[i].clone())
+        }
         None => cx.primary_display(),
     };
     let bounds = match (&display, monitor) {
@@ -67,30 +79,36 @@ pub fn show(cx: &mut App) {
         }
         (None, None) => Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(720.0))),
     };
+    let style = overlay_style(std::env::consts::OS, session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref()));
+    // A layer surface covers the output's logical size, which on Wayland is the capture's pixel size; the window never
+    // asks for 0x0. Without a monitor the display's own bounds stand in.
+    let layer_bounds = monitor.map_or(bounds, |m| Bounds::new(point(px(m.bounds.x as f32), px(m.bounds.y as f32)), size(px(m.bounds.width as f32), px(m.bounds.height as f32))));
     let title = SharedString::from(tr(s::MonitorTestWindow_ShareX_Monitor_Test));
+    let display_id = display.map(|d| d.id());
     // `WindowDecorations="None"`, `ShowInTaskbar="False"`, `CanResize="False"`, `Topmost="True"`, sized to the monitor.
-    let options = WindowOptions {
-        window_bounds: Some(crate::platform::overlay_window_bounds(bounds)),
-        titlebar: None::<TitlebarOptions>,
-        focus: true,
-        show: true,
-        kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        display_id: display.map(|d| d.id()),
-        app_id: Some("ShareX".into()),
-        ..Default::default()
+    // On Wayland a layer-shell surface (exclusive keyboard: it is the only window); elsewhere, and where the compositor
+    // has no layer-shell, the same popup as before.
+    let open = |style: OverlayStyle, cx: &mut App| {
+        let options = overlay_window_options(style, if style == OverlayStyle::LayerShell { layer_bounds } else { bounds }, display_id, true, true);
+        let title = title.clone();
+        cx.open_window(options, move |window, cx| {
+            window.set_window_title(&title);
+            let view = cx.new(|cx| MonitorTestWindow::new(window, cx));
+            // `Activate(); Focus();`
+            window.activate_window();
+            let focus = view.read(cx).focus.clone();
+            window.focus(&focus, cx);
+            view
+        })
     };
-    let opened = cx.open_window(options, move |window, cx| {
-        window.set_window_title(&title);
-        let view = cx.new(|cx| MonitorTestWindow::new(window, cx));
-        // `Activate(); Focus();`
-        window.activate_window();
-        let focus = view.read(cx).focus.clone();
-        window.focus(&focus, cx);
-        view
-    });
+    let opened = match open(style, cx) {
+        Err(e) if style == OverlayStyle::LayerShell && layer_shell_unsupported(&e) => {
+            log::warn!("Monitor test: layer-shell overlay unavailable ({e}); falling back to a normal window");
+            open(OverlayStyle::Windowed, cx)
+        }
+        other => other,
+    };
+    // The only window: if the compositor closes the layer surface, the view and its subscriptions drop with it.
     if let Err(e) = opened {
         log::error!("opening the Monitor test window failed: {e:#}");
     }
@@ -761,6 +779,19 @@ mod tests {
 
     fn monitor(x: i32, primary: bool) -> MonitorInfo {
         MonitorInfo { name: String::new(), primary, bounds: PixelRect { x, y: 0, width: 100, height: 100 }, scale_factor: 1.0, logical: (x as f32, 0.0, 100.0, 100.0) }
+    }
+
+    #[test]
+    fn a_fractional_scale_monitor_gets_its_own_display() {
+        // Two monitors at 1.25: logical 1536x864 and 2048x1152, but wl_output reports 1920x1080 and 2560x1440 at
+        // other origins. The second monitor must get the second display, not the first one that is closer in size.
+        let mut a = monitor(0, false);
+        a.logical = (0.0, 0.0, 1536.0, 864.0);
+        let mut b = monitor(1536, true);
+        b.logical = (1536.0, 0.0, 2048.0, 1152.0);
+        let displays = [(0.0, 0.0, 1920.0, 1080.0), (1920.0, 0.0, 2560.0, 1440.0)];
+        assert_eq!(display_index(&[a.clone(), b.clone()], 0, &displays), Some(0));
+        assert_eq!(display_index(&[a, b], 1, &displays), Some(1));
     }
 
     #[test]
