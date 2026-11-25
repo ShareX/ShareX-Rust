@@ -163,6 +163,71 @@ pub fn mime_type(file_name: &str) -> String {
     mime_guess::from_path(file_name).first_raw().unwrap_or("application/octet-stream").to_string()
 }
 
+/// `ProgressManager`: the upload position, and a speed that is the average of the last ten samples, each the bytes sent
+/// over more than 250 ms. An upload that ends within its first 250 ms has no speed. The time to every update is passed
+/// in, so the sampling is tested without a clock.
+#[derive(Clone, Debug)]
+struct ProgressManager {
+    position: u64,
+    length: u64,
+    speed: f64,
+    started: Instant,
+    /// `startTimer` stops when the position reaches the length.
+    stopped: Option<Duration>,
+    /// `smoothTimer` and `speedTest`: when the current sample started and the bytes sent since.
+    sample_started: Instant,
+    sample_bytes: u64,
+    /// `FixedSizedQueue<double>(10)`.
+    samples: std::collections::VecDeque<f64>,
+}
+
+impl ProgressManager {
+    /// `smoothTime`.
+    const SAMPLE_TIME: Duration = Duration::from_millis(250);
+    const AVERAGED_SAMPLES: usize = 10;
+
+    fn new(length: u64, now: Instant) -> Self {
+        Self {
+            position: 0,
+            length,
+            speed: 0.0,
+            started: now,
+            stopped: None,
+            sample_started: now,
+            sample_bytes: 0,
+            samples: std::collections::VecDeque::with_capacity(Self::AVERAGED_SAMPLES),
+        }
+    }
+
+    /// `UpdateProgress`: whether to report the progress, which is when the upload reaches its length and when a sample
+    /// ends (`ElapsedMilliseconds > smoothTime`, in whole milliseconds).
+    fn update(&mut self, bytes: u64, now: Instant) -> bool {
+        self.position += bytes;
+        self.sample_bytes += bytes;
+        if self.position >= self.length {
+            self.position = self.length;
+            self.stopped.get_or_insert(now - self.started);
+            return true;
+        }
+        let sample = now - self.sample_started;
+        if sample.as_millis() > Self::SAMPLE_TIME.as_millis() {
+            if self.samples.len() == Self::AVERAGED_SAMPLES {
+                self.samples.pop_front();
+            }
+            self.samples.push_back(self.sample_bytes as f64 / sample.as_secs_f64());
+            self.speed = self.samples.iter().sum::<f64>() / self.samples.len() as f64;
+            self.sample_bytes = 0;
+            self.sample_started = now;
+            return true;
+        }
+        false
+    }
+
+    fn progress(&self, now: Instant) -> Progress {
+        Progress { position: self.position, length: self.length, speed: self.speed, elapsed: self.stopped.unwrap_or(now - self.started) }
+    }
+}
+
 /// A reader that reports progress and stops when the job is cancelled.
 struct ProgressReader<R> {
     inner: R,
@@ -170,9 +235,13 @@ struct ProgressReader<R> {
     /// Only the file part counts toward progress.
     counted: (u64, u64),
     position: u64,
-    progress: Progress,
-    started: Instant,
-    last_report: Instant,
+    progress: ProgressManager,
+}
+
+impl<R> ProgressReader<R> {
+    fn new(inner: R, job: &Job, counted: (u64, u64)) -> Self {
+        Self { inner, job: job.clone(), counted, position: 0, progress: ProgressManager::new(counted.1 - counted.0, Instant::now()) }
+    }
 }
 
 impl<R: Read> Read for ProgressReader<R> {
@@ -186,19 +255,11 @@ impl<R: Read> Read for ProgressReader<R> {
         let (from, to) = self.counted;
         let counted = self.position.min(to).saturating_sub(start.max(from));
         if counted > 0 {
-            self.progress.position += counted;
             let now = Instant::now();
-            self.progress.elapsed = now - self.started;
-            let secs = self.progress.elapsed.as_secs_f64();
-            if secs > 0.0 {
-                self.progress.speed = self.progress.position as f64 / secs;
-            }
-            // Report at most every 100 ms, and at the end.
-            if now - self.last_report >= Duration::from_millis(100) || self.progress.position >= self.progress.length {
-                self.last_report = now;
-                if let Some(f) = &self.job.progress {
-                    f(self.progress);
-                }
+            if self.progress.update(counted, now)
+                && let Some(f) = &self.job.progress
+            {
+                f(self.progress.progress(now));
             }
         }
         Ok(n)
@@ -747,16 +808,7 @@ fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)],
     if is_http(url) && let Some(auth) = proxy_url.as_deref().and_then(proxy_authorization) {
         request = request.set("Proxy-Authorization", &auth);
     }
-    let make = |inner: Box<dyn Read + Send>, length: u64, counted: (u64, u64)| ProgressReader {
-        inner,
-        job: job.clone(),
-        counted,
-        position: 0,
-        progress: Progress { length: counted.1 - counted.0, ..Default::default() },
-        started: Instant::now(),
-        last_report: Instant::now() - Duration::from_secs(1),
-    }
-    .take(length);
+    let make = |inner: Box<dyn Read + Send>, length: u64, counted: (u64, u64)| ProgressReader::new(inner, job, counted).take(length);
     let result = match body {
         Body::None => request.call(),
         Body::Bytes(bytes, content_type) => {
@@ -852,15 +904,9 @@ fn open_download(job: &Job, url: &str) -> anyhow::Result<(ProgressReader<Box<dyn
         Err(e) => return Err(e.into()),
     };
     let length = response.header("Content-Length").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-    let reader = ProgressReader {
-        inner: response.into_reader(),
-        job: job.clone(),
-        counted: (0, if length > 0 { length } else { u64::MAX }),
-        position: 0,
-        progress: Progress { length, ..Default::default() },
-        started: Instant::now(),
-        last_report: Instant::now() - Duration::from_secs(1),
-    };
+    // `WebHelpers.DownloadFileAsync` reports no progress: the job's progress is an upload's, so a download that runs
+    // before the upload (`TaskJob.DownloadUpload`) never shows in it. The reader still stops when the job is cancelled.
+    let reader = ProgressReader::new(response.into_reader(), &Job { progress: None, ..job.clone() }, (0, 0));
     Ok((reader, length))
 }
 
@@ -967,6 +1013,72 @@ mod tests {
         assert_eq!(p(29, 100) as i32, 28);
         assert_eq!(p(50, 100), 50.0);
         assert_eq!(p(1, 0), 0.0);
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn progress_manager_samples_over_250_ms() {
+        let t0 = Instant::now();
+        let mut m = ProgressManager::new(1_000_000, t0);
+        // No report and no speed until a sample is more than 250 whole milliseconds long.
+        assert!(!m.update(1000, t0 + ms(100)));
+        assert!(!m.update(1000, t0 + ms(250)));
+        assert!(!m.update(1000, t0 + ms(250) + Duration::from_micros(999)));
+        assert_eq!(m.progress(t0 + ms(250)).speed, 0.0);
+        assert!(m.update(1000, t0 + ms(251)));
+        let p = m.progress(t0 + ms(251));
+        assert_eq!(p.position, 4000);
+        assert_eq!(p.speed, 4000.0 / 0.251);
+        assert_eq!(p.elapsed, ms(251));
+        // The next sample starts from the report, with only its own bytes.
+        assert!(!m.update(500, t0 + ms(400)));
+        assert!(m.update(500, t0 + ms(752)));
+        assert_eq!(m.progress(t0 + ms(752)).speed, (4000.0 / 0.251 + 1000.0 / 0.501) / 2.0);
+    }
+
+    #[test]
+    fn progress_manager_averages_the_last_ten_samples() {
+        let t0 = Instant::now();
+        let mut m = ProgressManager::new(u64::MAX, t0);
+        let mut now = t0;
+        // Twelve samples of 1 s, at 1000, 2000 ... 12000 bytes a second: the first two drop out.
+        for i in 1..=12u64 {
+            now += ms(1000);
+            assert!(m.update(i * 1000, now));
+        }
+        let expected = (3..=12).map(|i| (i * 1000) as f64).sum::<f64>() / 10.0;
+        assert_eq!(m.progress(now).speed, expected);
+    }
+
+    #[test]
+    fn progress_manager_short_upload_has_no_speed_and_stops_the_clock() {
+        let t0 = Instant::now();
+        let mut m = ProgressManager::new(5000, t0);
+        assert!(!m.update(3000, t0 + ms(50)));
+        // Reaching the length always reports, and the position never passes it.
+        assert!(m.update(4000, t0 + ms(120)));
+        let p = m.progress(t0 + ms(900));
+        assert_eq!((p.position, p.length), (5000, 5000));
+        assert_eq!(p.speed, 0.0);
+        assert_eq!(p.remaining(), None);
+        // `startTimer` stopped when the upload reached its length.
+        assert_eq!(p.elapsed, ms(120));
+    }
+
+    #[test]
+    fn progress_manager_completion_keeps_the_last_average() {
+        let t0 = Instant::now();
+        let mut m = ProgressManager::new(10_000, t0);
+        assert!(m.update(5000, t0 + ms(500)));
+        // The last bytes end the upload without a sample of their own.
+        assert!(m.update(5000, t0 + ms(2000)));
+        let p = m.progress(t0 + ms(2000));
+        assert_eq!(p.speed, 10_000.0);
+        assert_eq!(p.remaining(), Some(Duration::ZERO));
+        assert_eq!(p.elapsed, ms(2000));
     }
 
     #[test]
@@ -1189,27 +1301,35 @@ mod tests {
     }
 
     #[test]
-    fn download_file_cancels_promptly_during_transfer() {
+    fn download_file_cancels_promptly_during_transfer_and_reports_no_progress() {
         use std::io::Write;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
+        let job = Job::default();
+        let cancel = job.cancel.clone();
         let handle = std::thread::spawn(move || {
             if let Ok((mut stream, _)) = listener.accept() {
                 let mut buf = [0u8; 1024];
                 let _ = stream.read(&mut buf);
-                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n12345");
+                let _ = stream.write_all(b"HTTP/1.1 200 OK
+Content-Length: 100
+Connection: close
+
+12345");
+                let _ = stream.flush();
+                // Stopped mid-transfer: the next read after these bytes sees it, while the connection stays open.
+                cancel.store(true, Ordering::SeqCst);
+                let _ = stream.write_all(b"67890");
                 let _ = stream.flush();
                 let _ = rx.recv_timeout(Duration::from_secs(5));
             }
         });
 
-        let job = Job::default();
-        let cancel_on_progress = job.cancel.clone();
-        let job = Job {
-            progress: Some(Arc::new(move |_| cancel_on_progress.store(true, Ordering::Relaxed))),
-            ..job
-        };
+        // `WebHelpers.DownloadFileAsync` reports no progress, so the job's upload progress never sees the download.
+        let reports = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = reports.clone();
+        let job = Job { progress: Some(Arc::new(move |_| _ = counted.fetch_add(1, Ordering::SeqCst))), ..job };
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let path = std::env::temp_dir().join(format!("sharex-http-cancel-test-{}-{nonce}.tmp", std::process::id()));
         let url = format!("http://127.0.0.1:{}/file.bin", addr.port());
@@ -1218,6 +1338,7 @@ mod tests {
         let _ = handle.join();
         assert!(err.to_string().contains("cancelled"));
         assert!(!path.exists());
+        assert_eq!(reports.load(Ordering::SeqCst), 0);
     }
 
     #[test]
