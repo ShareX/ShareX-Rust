@@ -81,7 +81,7 @@ impl Status {
             image_url: file_url && url.is_some_and(is_image_url),
             file_path_valid: path.is_some(),
             file_exists: existing.is_some(),
-            thumbnail_file_exists: thumbnail.is_some_and(|p| exists(p)),
+            thumbnail_file_exists: thumbnail.is_some_and(exists),
             image_file: existing.is_some_and(is_image_file),
             video_file: existing.is_some_and(is_video_file),
             text_file: existing.is_some_and(is_text_file),
@@ -558,7 +558,7 @@ impl MainWindow {
     fn show_menu(&mut self, id: &'static str, nodes: Vec<Node>, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let tasks = Rc::new(self.selected_tasks(cx));
         let handle = window.window_handle();
-        let run: Rc<dyn Fn(Command, &mut App)> = Rc::new(move |command, cx| {
+        let run: Runner = Rc::new(move |command, cx| {
             let tasks = tasks.clone();
             // After the menu's click: the command may open a prompt in this window, which GPUI cannot do while it
             // dispatches the window's event.
@@ -862,15 +862,18 @@ impl MainWindow {
         let answer = window.prompt(gpui::PromptLevel::Info, question, None, &[tr(h::MyMessageBox_MyMessageBox_Yes), tr(h::MyMessageBox_MyMessageBox_No)], cx);
         cx.spawn(async move |_, cx| {
             if let Ok(0) = answer.await {
-                let _ = cx.update(delete);
+                cx.update(delete);
             }
         })
         .detach();
     }
 }
 
+/// What a menu entry runs: a command, for the selection when the menu opened.
+type Runner = Rc<dyn Fn(Command, &mut App)>;
+
 /// The menu's entries as flyout entries that run `run`.
-fn flyout_entries(nodes: Vec<Node>, run: &Rc<dyn Fn(Command, &mut App)>) -> Vec<FlyoutEntry> {
+fn flyout_entries(nodes: Vec<Node>, run: &Runner) -> Vec<FlyoutEntry> {
     nodes
         .into_iter()
         .map(|node| match node {
