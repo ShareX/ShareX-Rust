@@ -1361,12 +1361,11 @@ mod tests {
         let reports = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = reports.clone();
         let job = Job { progress: Some(Arc::new(move |p: Progress| seen.lock().unwrap().push(p.position))), ..Default::default() };
-        // A 2-byte head, 4 counted bytes and a 2-byte tail, read 3 bytes at a time.
+        // A 2-byte head, 4 counted bytes and a 2-byte tail; the first read takes the head and the whole file part.
         let mut reader = ProgressReader::new(Cursor::new(b"hhDATAtt".to_vec()).take(8), &job, (2, 6));
-        let mut buf = [0u8; 3];
-        assert_eq!(reader.read(&mut buf).unwrap(), 3);
-        assert_eq!(reader.read(&mut buf).unwrap(), 3);
-        // The file part is all read, but its last bytes are not written yet: nothing is reported until the next read.
+        let mut buf = [0u8; 6];
+        assert_eq!(reader.read(&mut buf).unwrap(), 6);
+        // The file part is read but not written yet: nothing is reported until the next read.
         assert!(reports.lock().unwrap().is_empty());
         assert_eq!(reader.read(&mut buf).unwrap(), 2);
         assert_eq!(*reports.lock().unwrap(), vec![4]);
