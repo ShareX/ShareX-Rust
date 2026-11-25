@@ -248,7 +248,7 @@ pub fn send_to_enabled() -> bool {
 /// `IntegrationHelpers.CreateSendToMenuButton` (`ShortcutHelpers.SetShortcut`): creates the shortcut, replacing an
 /// old one, or deletes it. Returns the error to show, as `SetShortcut` shows it in a message box.
 pub fn set_send_to(on: bool) -> Result<(), String> {
-    let Some(folder) = sys::send_to_folder() else { return Ok(()) };
+    let Some(folder) = sys::send_to_folder() else { return Err("The Send To folder could not be found.".into()) };
     let shortcut = send_to_shortcut(&folder);
     let result = if on {
         match std::env::current_exe() {
