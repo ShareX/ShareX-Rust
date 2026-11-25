@@ -1,12 +1,17 @@
 //! macOS and Linux: the C# app's shell integration is Windows-only (Explorer verbs, the registry, the Send To
-//! folder), so there is nothing to write and the Integration page hides these options. A file manager design for
-//! Linux (Nautilus scripts, Dolphin service menus, Thunar custom actions, `.desktop` actions) is open in #399.
+//! folder), so there is no registry and no Send To folder. Linux has file manager entries instead ([`file_manager`],
+//! #399, D007); macOS has none (Finder Quick Actions need a bundle) and the Integration page hides the options.
 
 use crate::integration::Registry;
 use std::path::{Path, PathBuf};
 
-/// The options do not exist here.
+pub mod file_manager;
+
+/// The Windows options do not exist here.
 pub const AVAILABLE: bool = false;
+
+/// The file manager entries exist on Linux only.
+pub const FILE_MANAGER_AVAILABLE: bool = cfg!(target_os = "linux");
 
 /// There is no registry.
 pub fn with_registry<R>(_f: impl FnOnce(&mut dyn Registry) -> R) -> Option<R> {
