@@ -350,11 +350,21 @@ impl HistoryView {
                 let play_icon = show_play_icon(&item.file_path, matches!(thumb, Some(Thumb::Ready(..))));
                 let mut frame = div().w(px(tw)).h(px(th)).relative().overflow_hidden().rounded(px(4.0)).bg(hsla(p.background_panel)).flex().items_center().justify_center();
                 frame = match thumb {
-                    // `Stretch="Uniform" StretchDirection="DownOnly"`.
+                    // `Stretch="Uniform" StretchDirection="DownOnly"`, centred on whole device pixels: a 199px wide
+                    // thumbnail in a 250px box starts at 26, not 25.
                     Some(Thumb::Ready(img, w, h)) => {
                         let (w, h) = (w / scale, h / scale);
                         let fit = (tw / w).min(th / h).min(1.0);
-                        frame.child(gpui::img(gpui::ImageSource::Render(img.clone())).w(px(w * fit)).h(px(h * fit)).object_fit(gpui::ObjectFit::Fill))
+                        let (w, h) = (w * fit, h * fit);
+                        frame.child(
+                            gpui::img(gpui::ImageSource::Render(img.clone()))
+                                .absolute()
+                                .left(px(centered_offset(tw, w, self.scale_factor)))
+                                .top(px(centered_offset(th, h, self.scale_factor)))
+                                .w(px(w))
+                                .h(px(h))
+                                .object_fit(gpui::ObjectFit::Fill),
+                        )
                     }
                     other => {
                         let loading = matches!(other, Some(Thumb::Loading));
@@ -558,11 +568,15 @@ mod tests {
     }
 
     #[test]
-    fn play_icon_is_centred_on_whole_pixels() {
+    fn thumbnails_and_the_play_icon_are_centred_on_whole_pixels() {
         assert_eq!(centered_offset(200.0, PLAY_ICON_SIZE, 1.0), 75.0);
         assert_eq!(centered_offset(150.0, PLAY_ICON_SIZE, 1.0), 50.0);
         // 23.5 rounds half to even.
         assert_eq!(centered_offset(97.0, PLAY_ICON_SIZE, 1.0), 24.0);
         assert!((centered_offset(97.0, PLAY_ICON_SIZE, 1.5) - 35.0 / 1.5).abs() < 1e-4);
+        // A 4:3 video's shell thumbnail (250 x 188, fitted to 199 x 150) in the 250 x 150 box, as the reference
+        // places it.
+        assert_eq!(centered_offset(250.0, 199.0, 1.0), 26.0);
+        assert_eq!(centered_offset(250.0, 85.0, 1.0), 82.0);
     }
 }
