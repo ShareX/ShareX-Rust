@@ -6,6 +6,8 @@
 //! All changes persist immediately to the sidecar `FileTypeRoutes.json` through [`sharex_uploaders::RouteStore`]
 //! under its cross-process lock, leaving legacy `UploadersConfig.json` strictly untouched.
 
+use crate::destination_s3_view::{self as s3_view, S3Combo, S3Hooks};
+use crate::destination_settings_form_view::SettingsForm;
 use crate::state::AppState;
 use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui::{
@@ -69,6 +71,8 @@ enum OpenCombo {
     RouteRow(String),
     NewInstanceUploader,
     RemoveReplacement,
+    S3Endpoints,
+    S3StorageClass,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +106,10 @@ pub struct DestinationSettingsWindow {
     new_inst_uploader: String,
     rename_input: Entity<InputState>,
     settings_json_input: Entity<TextareaState>,
+    /// The Settings form of the selected instance (built from the settings JSON text), shown unless `json_view`.
+    form: Option<SettingsForm>,
+    /// Whether the raw JSON editor replaces the form.
+    json_view: bool,
     replacement_inst_id: Option<String>,
     migration_preview: Option<MigrationReport>,
     /// A browser sign-in in progress: the instance and the flag that cancels it.
@@ -339,7 +347,7 @@ impl DestinationSettingsWindow {
         let rename_input = make_input("", false, window, cx, &mut subs);
         let settings_json_input = cx.new(|cx| TextareaState::new(window, cx).default_value("{}".to_string()));
 
-        let (initial_target, first_inst_id, first_inst_name, first_inst_json) = {
+        let (initial_target, first_inst_id, first_inst_name, first_inst_json, first_inst_uploader) = {
             let state = AppState::get(cx);
             let table = state.routes.snapshot();
             let options = build_target_options(&table, &state.uploaders);
@@ -352,6 +360,7 @@ impl DestinationSettingsWindow {
                 first
                     .and_then(|i| serde_json::to_string_pretty(&i.settings).ok())
                     .unwrap_or_else(|| "{}".into()),
+                first.map(|i| i.uploader.clone()).unwrap_or_default(),
             )
         };
 
@@ -360,13 +369,32 @@ impl DestinationSettingsWindow {
             settings_json_input.update(cx, |s, cx| s.set_value(first_inst_json, window, cx));
         }
 
-        Self {
-            tab,
-            open_combo: None,
-            status: (
+        // Same fallback as `select_instance`: settings that are not an object open in the JSON editor.
+        let mut initial_error = None;
+        let form = if first_inst_id.is_none() {
+            None
+        } else {
+            match parse_instance_settings_json(settings_json_input.read(cx).value().as_ref()) {
+                Ok(v) => Some(SettingsForm::build(&v, &first_inst_uploader, window, cx)),
+                Err(e) => {
+                    initial_error = Some(e);
+                    None
+                }
+            }
+        };
+        let status = match initial_error {
+            Some(e) => (StatusKind::Error, e),
+            None => (
                 StatusKind::Info,
                 "Changes save immediately to FileTypeRoutes.json (UploadersConfig.json is never modified).".into(),
             ),
+        };
+        let json_view = status.0 == StatusKind::Error;
+
+        Self {
+            tab,
+            open_combo: None,
+            status,
             focus: sharex_ui::focus::initial_focus(window, cx),
             ext_input,
             ext_target_key: initial_target,
@@ -381,6 +409,8 @@ impl DestinationSettingsWindow {
             new_inst_uploader: "AmazonS3".into(),
             rename_input,
             settings_json_input,
+            form,
+            json_view,
             replacement_inst_id: None,
             migration_preview: None,
             sign_in: None,
@@ -409,7 +439,105 @@ impl DestinationSettingsWindow {
             self.rename_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
             self.settings_json_input.update(cx, |s, cx| s.set_value("{}".to_string(), window, cx));
         }
+        // Settings the form cannot show (not an object) fall back to the JSON editor, never a stale form.
+        if let Err(e) = self.rebuild_form(window, cx) {
+            self.set_status(StatusKind::Error, e, cx);
+        }
         cx.notify();
+    }
+
+    /// Rebuilds the Settings form from the settings JSON text (no form when no instance is selected). Invalid JSON
+    /// is an `Err` with the same message the JSON Apply button gives; the old form is dropped and the JSON editor
+    /// takes over (`json_view`), so a form of another instance is never shown or applied.
+    fn rebuild_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.selected_instance_id.is_none() {
+            self.form = None;
+            return Ok(());
+        }
+        let raw = self.settings_json_input.read(cx).value().to_string();
+        match parse_instance_settings_json(&raw) {
+            Ok(parsed) => {
+                let uploader = self
+                    .selected_instance_id
+                    .as_deref()
+                    .and_then(|id| AppState::get(cx).routes.snapshot().instance_by_id(id).map(|i| i.uploader.clone()))
+                    .unwrap_or_default();
+                self.form = Some(SettingsForm::build(&parsed, &uploader, window, cx));
+                Ok(())
+            }
+            Err(e) => {
+                self.form = None;
+                self.json_view = true;
+                Err(e)
+            }
+        }
+    }
+
+    /// Switches between the Settings form and the raw JSON editor. Form to JSON writes the form's edits into the JSON
+    /// text first (a number box holding no number stays in the form with its error). A credential typed into a
+    /// password box and not applied yet is never written into the unmasked JSON text: the switch is refused with a
+    /// message asking to Apply first. JSON to form re-reads the text (invalid JSON shows its error and stays in the
+    /// JSON view).
+    fn toggle_json_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.json_view {
+            match self.rebuild_form(window, cx) {
+                Ok(()) => {
+                    self.json_view = false;
+                    cx.notify();
+                }
+                Err(e) => self.set_status(StatusKind::Error, e, cx),
+            }
+        } else {
+            if let Some(form) = &self.form {
+                if form.has_unapplied_secret(cx) {
+                    return self.set_status(
+                        StatusKind::Error,
+                        "A credential was typed but not applied. Click Apply settings before switching to JSON.",
+                        cx,
+                    );
+                }
+                match form.edited_settings(cx) {
+                    Ok(v) => {
+                        let json = serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".into());
+                        self.settings_json_input.update(cx, |s, cx| s.set_value(json, window, cx));
+                    }
+                    Err(e) => return self.set_status(StatusKind::Error, e, cx),
+                }
+            }
+            self.json_view = true;
+            cx.notify();
+        }
+    }
+
+    /// Whether the selected instance's editor (form or JSON text) differs from the settings stored for it (the
+    /// stored value, sealed markers included, not whatever the editor was last rebuilt from).
+    fn settings_editor_dirty(&self, stored: &Value, cx: &App) -> bool {
+        if self.json_view || self.form.is_none() {
+            match parse_instance_settings_json(self.settings_json_input.read(cx).value().as_ref()) {
+                Ok(v) => v != *stored,
+                Err(_) => true,
+            }
+        } else {
+            self.form
+                .as_ref()
+                .is_some_and(|f| f.edited_settings(cx).map_or(true, |v| v != *stored))
+        }
+    }
+
+    /// Apply in the form view: the form's edits go through the same path as the JSON Apply button, then the form is
+    /// rebuilt from what was stored (a typed credential shows as the sealed marker).
+    fn save_selected_instance_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &self.form else { return };
+        let edited = match form.edited_settings(cx) {
+            Ok(v) => v,
+            Err(e) => return self.set_status(StatusKind::Error, e, cx),
+        };
+        if !self.commit_instance_settings(edited, cx) {
+            return;
+        }
+        if let Some(id) = self.selected_instance_id.clone() {
+            self.select_instance(Some(id), window, cx);
+        }
     }
 
     // ---- Tab 0 actions: Extension routes ----
@@ -614,8 +742,12 @@ impl DestinationSettingsWindow {
         }
     }
 
-    fn save_selected_instance_settings(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.selected_instance_id.clone() else { return };
+    /// Apply in the JSON view. After a save the editor is reloaded from the sealed instance, like the form path, so a
+    /// credential typed into the text never stays in the unmasked box.
+    fn save_selected_instance_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_instance_id.is_none() {
+            return;
+        }
         let raw = self.settings_json_input.read(cx).value().to_string();
         let parsed = match parse_instance_settings_json(&raw) {
             Ok(v) => v,
@@ -624,6 +756,25 @@ impl DestinationSettingsWindow {
                 return;
             }
         };
+        if self.commit_instance_settings(parsed, cx)
+            && let Some(id) = self.selected_instance_id.clone()
+        {
+            self.select_instance(Some(id), window, cx);
+        }
+    }
+
+    /// Stores `parsed` as the selected instance's settings: credentials typed in go to the secret store, a sealed
+    /// marker keeps the stored one. Returns whether it was saved. Shared by the JSON and form Apply buttons.
+    fn commit_instance_settings(&mut self, parsed: Value, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.selected_instance_id.clone() else { return false };
+        // Settings the upload path could not read are refused here, not silently ignored at upload time.
+        let uploader = AppState::get(cx).routes.snapshot().instance_by_id(&id).map(|i| i.uploader.clone());
+        if let Some(uploader) = uploader
+            && let Err(e) = sharex_uploaders::instances::validate_instance_settings(&uploader, &parsed)
+        {
+            self.set_status(StatusKind::Error, format!("Settings not saved. {e}"), cx);
+            return false;
+        }
         let secrets = AppState::get(cx).secrets.clone();
         let res = AppState::get(cx).routes.update(|table| {
             let Some(inst) = table.instances.iter_mut().find(|i| i.id == id) else {
@@ -642,8 +793,14 @@ impl DestinationSettingsWindow {
         });
         self.account_cache = None;
         match res {
-            Ok(msg) => self.set_status(StatusKind::Success, msg, cx),
-            Err(e) => self.set_status(StatusKind::Error, e, cx),
+            Ok(msg) => {
+                self.set_status(StatusKind::Success, msg, cx);
+                true
+            }
+            Err(e) => {
+                self.set_status(StatusKind::Error, e, cx);
+                false
+            }
         }
     }
 
@@ -697,10 +854,7 @@ impl DestinationSettingsWindow {
         };
         let secrets = AppState::get(cx).secrets.clone();
         let table_before = AppState::get(cx).routes.snapshot();
-        let shown_json = table_before
-            .instance_by_id(&id)
-            .and_then(|i| serde_json::to_string_pretty(&i.settings).ok())
-            .unwrap_or_default();
+        let stored_before = table_before.instance_by_id(&id).map(|i| i.settings.clone()).unwrap_or(Value::Null);
         let snapshot = table_before.instance_by_id(&id).and_then(|i| instance_oauth::snapshot_entry(secrets.as_ref(), i).ok());
         let res = AppState::get(cx).routes.update_or_undo(
             |table| {
@@ -722,7 +876,7 @@ impl DestinationSettingsWindow {
             Ok(name) => {
                 let mut note = String::new();
                 if self.selected_instance_id.as_deref() == Some(id.as_str()) {
-                    let edited = *self.settings_json_input.read(cx).value() != *shown_json;
+                    let edited = self.settings_editor_dirty(&stored_before, cx);
                     if edited {
                         // Keep what the user typed; Apply settings with the old text would drop the stored account.
                         note = " The settings editor has unsaved edits and still shows the old account settings: reselect the instance before applying.".into();
@@ -1637,9 +1791,87 @@ impl DestinationSettingsWindow {
 
                 let can_remove = referencing.is_empty() || !replacements.is_empty();
                 let account_row = instance_oauth::account_key_for(&inst.uploader).is_some().then(|| self.account_row(inst, &p, cx));
+                let settings_editor = if self.json_view || self.form.is_none() {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(field_label("Per-instance uploader settings JSON (independent from other instances and UploadersConfig.json):", &p))
+                        .child(
+                            text_box(&p)
+                                .flex_1()
+                                .min_h(px(120.0))
+                                .p(px(6.0))
+                                .items_start()
+                                .font_family("Cascadia Mono")
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .h_full()
+                                        .relative()
+                                        .child(Textarea::new(&self.settings_json_input).appearance(false))
+                                        .children(textarea_watermark(&self.settings_json_input, "{ }", 0.0, 0.0, cx)),
+                                ),
+                        )
+                } else {
+                    let s3_open = match self.open_combo {
+                        Some(OpenCombo::S3Endpoints) => Some(S3Combo::Endpoints),
+                        Some(OpenCombo::S3StorageClass) => Some(S3Combo::StorageClass),
+                        _ => None,
+                    };
+                    let s3_page = self.form.as_ref().is_some_and(|f| f.is_s3_page());
+                    let body = match &self.form {
+                        Some(form) if s3_page => s3_view::render(
+                            form,
+                            &p,
+                            "inst-field",
+                            s3_open,
+                            S3Hooks {
+                                on_check: |this: &mut Self, index, on, cx| {
+                                    if let Some(form) = this.form.as_mut() {
+                                        form.set_check(index, on);
+                                    }
+                                    cx.notify();
+                                },
+                                set_open: |this: &mut Self, which, open, cx| {
+                                    let combo = match which {
+                                        S3Combo::Endpoints => OpenCombo::S3Endpoints,
+                                        S3Combo::StorageClass => OpenCombo::S3StorageClass,
+                                    };
+                                    if open {
+                                        this.open_combo = Some(combo);
+                                    } else if this.open_combo.as_ref() == Some(&combo) {
+                                        this.open_combo = None;
+                                    }
+                                    cx.notify();
+                                },
+                            },
+                            window,
+                            cx,
+                        ),
+                        Some(form) => form.render(&p, "inst-field", cx, |this: &mut Self, index, on, cx| {
+                            if let Some(form) = this.form.as_mut() {
+                                form.set_check(index, on);
+                            }
+                            cx.notify();
+                        }),
+                        None => div(),
+                    };
+                    // The rows scroll inside the card; the action bar below stays on screen.
+                    let scroll = div().id("inst-settings-scroll").flex_1().min_h_0().overflow_y_scroll().child(body);
+                    if s3_page {
+                        // The S3 page brings its own title and cards.
+                        div().flex_1().min_h_0().flex().flex_col().child(scroll)
+                    } else {
+                        card(&p).flex_1().min_h_0().gap(px(8.0)).child(card_title("Settings", &p)).child(scroll)
+                    }
+                };
                 card(&p)
                     .flex_1()
                     .min_w_0()
+                    .min_h_0()
                     .gap(px(8.0))
                     .child(
                         div()
@@ -1670,23 +1902,7 @@ impl DestinationSettingsWindow {
                     .child(field_label("Accepted file types (narrow-only within what this uploader supports):", &p))
                     .child(accepts_row)
                     .children(account_row)
-                    .child(field_label("Per-instance uploader settings JSON (independent from other instances and UploadersConfig.json):", &p))
-                    .child(
-                        text_box(&p)
-                            .flex_1()
-                            .min_h(px(120.0))
-                            .p(px(6.0))
-                            .items_start()
-                            .font_family("Cascadia Mono")
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .h_full()
-                                    .relative()
-                                    .child(Textarea::new(&self.settings_json_input).appearance(false))
-                                    .children(textarea_watermark(&self.settings_json_input, "{ }", 0.0, 0.0, cx)),
-                            ),
-                    )
+                    .child(settings_editor)
                     .child(
                         div()
                             .flex()
@@ -1696,7 +1912,18 @@ impl DestinationSettingsWindow {
                                 compact_btn("save-inst-json", true, true, &p)
                                     .child(icon(i::SAVE, 14.0, p.accent_foreground))
                                     .child("Apply settings")
-                                    .on_click(cx.listener(|this, _, _, cx| this.save_selected_instance_settings(cx))),
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        if this.json_view {
+                                            this.save_selected_instance_settings(w, cx)
+                                        } else {
+                                            this.save_selected_instance_form(w, cx)
+                                        }
+                                    })),
+                            )
+                            .child(
+                                compact_btn("toggle-inst-json", false, true, &p)
+                                    .child(if self.json_view { "Edit as form" } else { "Edit as JSON" })
+                                    .on_click(cx.listener(|this, _, w, cx| this.toggle_json_view(w, cx))),
                             )
                             .child(div().flex_1())
                             .when(!referencing.is_empty(), |d| d.child(field_label("Replace routes with:", &p)).child(rep_combo))

@@ -30,7 +30,8 @@ pub struct TaskItem {
     pub thumbnail_url: Option<String>,
     pub deletion_url: Option<String>,
     pub shortened_url: Option<String>,
-    /// Upload progress while uploading, and the flag that stops the upload.
+    /// The last upload progress reported (it stays after the upload, as `TaskInfo.Progress` does), and the flag that
+    /// stops the upload while it runs.
     pub progress: Option<sharex_uploaders::Progress>,
     pub upload_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// The full upload response (`TaskInfo.Result`), for inspecting in the Response window.
@@ -198,7 +199,13 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
             };
             let chosen = save_with_dialog(ask, report, bytes).await;
             let delete_path = dialog_settled(&mut item, chosen, saved_path);
-            cx.update(|cx| finish_capture_task(item, encoded, delete_path, metadata, task, cx));
+            cx.update(|cx| {
+                // Cleared from the main window while the dialog was open: the task was stopped and removed
+                // (`TaskManager.Remove`), so it neither comes back nor uploads.
+                if AppState::get(cx).tasks.iter().any(|t| t.id == item.id) {
+                    finish_capture_task(item, encoded, delete_path, metadata, task, cx);
+                }
+            });
         })
         .detach();
     } else {

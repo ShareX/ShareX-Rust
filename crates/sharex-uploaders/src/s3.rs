@@ -21,6 +21,54 @@ const MINIMUM_PART_SIZE: usize = 5 * 1024 * 1024;
 const MAXIMUM_PART_COUNT: usize = 10_000;
 const LAMBDA_UPLOAD_ENDPOINT: &str = "https://lbda.net/api/upload";
 
+/// One entry of the settings page's endpoint combo (`AmazonS3Endpoint`): the display name the combo shows
+/// (`ToString` returns `Name`), the endpoint it fills in and the region it fills in. C#'s two-argument
+/// constructor leaves `Region` null, so `DreamObjects` and `Wasabi` carry an empty `region`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct S3Endpoint {
+    pub name: &'static str,
+    pub endpoint: &'static str,
+    pub region: &'static str,
+}
+
+/// The endpoints the settings page offers (`AmazonS3.Endpoints`): same entries, order and display names.
+pub const S3_ENDPOINTS: &[S3Endpoint] = &[
+    S3Endpoint { name: "Asia Pacific (Hong Kong)", endpoint: "s3.ap-east-1.amazonaws.com", region: "ap-east-1" },
+    S3Endpoint { name: "Asia Pacific (Mumbai)", endpoint: "s3.ap-south-1.amazonaws.com", region: "ap-south-1" },
+    S3Endpoint { name: "Asia Pacific (Seoul)", endpoint: "s3.ap-northeast-2.amazonaws.com", region: "ap-northeast-2" },
+    S3Endpoint { name: "Asia Pacific (Singapore)", endpoint: "s3.ap-southeast-1.amazonaws.com", region: "ap-southeast-1" },
+    S3Endpoint { name: "Asia Pacific (Sydney)", endpoint: "s3.ap-southeast-2.amazonaws.com", region: "ap-southeast-2" },
+    S3Endpoint { name: "Asia Pacific (Tokyo)", endpoint: "s3.ap-northeast-1.amazonaws.com", region: "ap-northeast-1" },
+    S3Endpoint { name: "Canada (Central)", endpoint: "s3.ca-central-1.amazonaws.com", region: "ca-central-1" },
+    S3Endpoint { name: "China (Beijing)", endpoint: "s3.cn-north-1.amazonaws.com.cn", region: "cn-north-1" },
+    S3Endpoint { name: "China (Ningxia)", endpoint: "s3.cn-northwest-1.amazonaws.com.cn", region: "cn-northwest-1" },
+    S3Endpoint { name: "EU (Frankfurt)", endpoint: "s3.eu-central-1.amazonaws.com", region: "eu-central-1" },
+    S3Endpoint { name: "EU (Ireland)", endpoint: "s3.eu-west-1.amazonaws.com", region: "eu-west-1" },
+    S3Endpoint { name: "EU (London)", endpoint: "s3.eu-west-2.amazonaws.com", region: "eu-west-2" },
+    S3Endpoint { name: "EU (Paris)", endpoint: "s3.eu-west-3.amazonaws.com", region: "eu-west-3" },
+    S3Endpoint { name: "EU (Stockholm)", endpoint: "s3.eu-north-1.amazonaws.com", region: "eu-north-1" },
+    S3Endpoint { name: "Middle East (Bahrain)", endpoint: "s3.me-south-1.amazonaws.com", region: "me-south-1" },
+    S3Endpoint { name: "South America (São Paulo)", endpoint: "s3.sa-east-1.amazonaws.com", region: "sa-east-1" },
+    S3Endpoint { name: "US East (N. Virginia)", endpoint: "s3.amazonaws.com", region: "us-east-1" },
+    S3Endpoint { name: "US East (Ohio)", endpoint: "s3.us-east-2.amazonaws.com", region: "us-east-2" },
+    S3Endpoint { name: "US West (N. California)", endpoint: "s3.us-west-1.amazonaws.com", region: "us-west-1" },
+    S3Endpoint { name: "US West (Oregon)", endpoint: "s3.us-west-2.amazonaws.com", region: "us-west-2" },
+    S3Endpoint { name: "DreamObjects", endpoint: "objects-us-east-1.dream.io", region: "" },
+    S3Endpoint { name: "DigitalOcean (Amsterdam)", endpoint: "ams3.digitaloceanspaces.com", region: "ams3" },
+    S3Endpoint { name: "DigitalOcean (New York)", endpoint: "nyc3.digitaloceanspaces.com", region: "nyc3" },
+    S3Endpoint { name: "DigitalOcean (San Francisco)", endpoint: "sfo2.digitaloceanspaces.com", region: "sfo2" },
+    S3Endpoint { name: "DigitalOcean (Singapore)", endpoint: "sgp1.digitaloceanspaces.com", region: "sgp1" },
+    S3Endpoint { name: "Wasabi", endpoint: "s3.wasabisys.com", region: "" },
+];
+
+/// Finds the combo entry for a stored endpoint (`DestinationSettingsPageBuilder.BuildAmazonS3Cards`: the
+/// combo preselects the entry whose `Endpoint` equals the setting, ignoring case). The match is on the
+/// endpoint host, so a scheme prefix or a trailing slash still selects the entry.
+pub fn s3_endpoint_for(endpoint: &str) -> Option<&'static S3Endpoint> {
+    let (_, host) = endpoint_scheme_and_host(endpoint);
+    S3_ENDPOINTS.iter().find(|e| e.endpoint.eq_ignore_ascii_case(host))
+}
+
 /// Request host/URI decomposition (`AmazonS3RequestData`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestData {
@@ -88,10 +136,12 @@ fn request_url(data: &RequestData, canonical_query: &str) -> String {
     if canonical_query.is_empty() { base } else { format!("{base}?{canonical_query}") }
 }
 
-/// Builds the object key for `file_name` (`AmazonS3.GetUploadPath`).
-pub fn get_upload_path(settings: &AmazonS3Settings, file_name: &str) -> String {
+/// Builds the object key for `file_name` with the prefix's naming entries at `instant`
+/// (`AmazonS3.GetUploadPath`), so the preview can be pinned to a date.
+pub fn get_upload_path_at(settings: &AmazonS3Settings, file_name: &str, instant: chrono::DateTime<chrono::Local>) -> String {
     let prefix = settings.object_prefix.as_deref().unwrap_or("").trim_matches('/');
-    let parsed_prefix = NameParser::parse_with(NameParserType::FilePath, prefix);
+    let mut parser = NameParser::new(NameParserType::FilePath);
+    let parsed_prefix = parser.parse_at(prefix, instant);
     let p = Path::new(file_name);
     let strip_ext = (settings.remove_extension_image && sharex_core::files::is_image_file(p))
         || (settings.remove_extension_text && sharex_core::files::is_text_file(p))
@@ -102,6 +152,11 @@ pub fn get_upload_path(settings: &AmazonS3Settings, file_name: &str) -> String {
         file_name.to_string()
     };
     url::combine(&parsed_prefix, &final_name)
+}
+
+/// Builds the object key for `file_name` at the current time (`AmazonS3.GetUploadPath`).
+pub fn get_upload_path(settings: &AmazonS3Settings, file_name: &str) -> String {
+    get_upload_path_at(settings, file_name, chrono::Local::now())
 }
 
 /// Builds the public URL for `upload_path` (`AmazonS3.GenerateURL`).
@@ -122,6 +177,19 @@ pub fn generate_url(settings: &AmazonS3Settings, upload_path: &str) -> String {
         url::fix_prefix(&url::combine(endpoint, bucket))
     };
     url::combine(&base, &encoded_path)
+}
+
+/// Builds the settings page preview URL at `instant` (`AmazonS3.GetPreviewURL`): [`get_upload_path_at`] for
+/// the sample name `example.png`, through [`generate_url`]. `instant` pins the prefix's naming entries so
+/// the preview does not depend on today's date.
+pub fn s3_preview_url_at(settings: &AmazonS3Settings, instant: chrono::DateTime<chrono::Local>) -> String {
+    let upload_path = get_upload_path_at(settings, "example.png", instant);
+    generate_url(settings, &upload_path)
+}
+
+/// Builds the settings page preview URL (`AmazonS3.GetPreviewURL`) at the current time.
+pub fn s3_preview_url(settings: &AmazonS3Settings) -> String {
+    s3_preview_url_at(settings, chrono::Local::now())
 }
 
 /// Computes AWS Signature Version 4 headers at `utc_secs` (`AmazonS3.CreateSignedRequestHeaders`).
@@ -606,3 +674,157 @@ pub fn lambda_upload_to(job: &Job, settings: &LambdaSettings, data: Arc<[u8]>, f
 
 /// Ensures `MINIMUM_PART_SIZE` constant matches S3's 5 MiB minimum.
 pub const S3_MIN_PART_SIZE: usize = MINIMUM_PART_SIZE;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone as _;
+
+    /// Endpoint and bucket filled in, no object prefix, everything else default: the preview row before the
+    /// user personalises anything.
+    fn settings() -> AmazonS3Settings {
+        AmazonS3Settings {
+            endpoint: Some("s3.amazonaws.com".into()),
+            bucket: Some("mybucket".into()),
+            object_prefix: None,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn endpoints_match_the_legacy_list() {
+        // AmazonS3.cs:112-140: 26 entries, in the same order; the combo shows `ToString()` = Name
+        // (AmazonS3Endpoint.cs:47-50), which the page never rebuilds from parts.
+        assert_eq!(S3_ENDPOINTS.len(), 26);
+        assert_eq!(S3_ENDPOINTS[0].name, "Asia Pacific (Hong Kong)");
+        assert_eq!(S3_ENDPOINTS[0].endpoint, "s3.ap-east-1.amazonaws.com");
+        assert_eq!(S3_ENDPOINTS[0].region, "ap-east-1");
+        assert_eq!(S3_ENDPOINTS[16].name, "US East (N. Virginia)");
+        assert_eq!(S3_ENDPOINTS[16].endpoint, "s3.amazonaws.com");
+        assert_eq!(S3_ENDPOINTS[16].region, "us-east-1");
+        assert_eq!(S3_ENDPOINTS[15].name, "South America (São Paulo)");
+        // Every entry has a name and endpoint. DreamObjects and Wasabi are built with the two-argument
+        // constructor, which leaves Region null (AmazonS3Endpoint.cs:34-38): exactly these two carry an
+        // empty region, every other entry fills one.
+        for e in S3_ENDPOINTS {
+            assert!(!e.name.is_empty());
+            assert!(!e.endpoint.is_empty());
+        }
+        let regionless: Vec<&str> = S3_ENDPOINTS.iter().filter(|e| e.region.is_empty()).map(|e| e.name).collect();
+        assert_eq!(regionless, ["DreamObjects", "Wasabi"]);
+    }
+
+    #[test]
+    fn endpoint_lookup_is_case_insensitive() {
+        // DestinationSettingsPageBuilder.cs:232-233: the combo preselects the entry whose Endpoint equals
+        // the setting with StringComparison.OrdinalIgnoreCase.
+        assert_eq!(s3_endpoint_for("s3.ap-east-1.amazonaws.com").map(|e| e.name), Some("Asia Pacific (Hong Kong)"));
+        assert_eq!(s3_endpoint_for("S3.AP-EAST-1.AMAZONAWS.COM").map(|e| e.name), Some("Asia Pacific (Hong Kong)"));
+        // Matching on the endpoint host also finds the entry for a stored endpoint that carries a scheme.
+        assert_eq!(s3_endpoint_for("https://s3.ap-east-1.amazonaws.com").map(|e| e.name), Some("Asia Pacific (Hong Kong)"));
+    }
+
+    #[test]
+    fn endpoint_lookup_returns_none_for_unknown_host() {
+        // DestinationSettingsPageBuilder.cs:232: FirstOrDefault finds nothing for an endpoint that is not
+        // in the list, and the combo opens without a selection.
+        assert!(s3_endpoint_for("minio.example.com").is_none());
+        assert!(s3_endpoint_for("").is_none());
+    }
+
+    #[test]
+    fn preview_url_default_amazon() {
+        // AmazonS3.cs:993 `GetUploadPath("example.png")` with an empty prefix (URLHelpers.cs:242-245:
+        // CombineURL with an empty first part returns the second), then GenerateURL 935-936 URLEncodes the
+        // path, a no-op for `example.png` (all URLPathCharacters), and combines it with GetObjectBaseURL,
+        // whose non-CNAME branch (985) is `CombineURL(Endpoint, Bucket)` with FixPrefix adding `https://`.
+        assert_eq!(s3_preview_url(&settings()), "https://s3.amazonaws.com/mybucket/example.png");
+    }
+
+    #[test]
+    fn preview_url_ignores_path_style() {
+        // AmazonS3.cs:974-989: GetObjectBaseURL never reads UsePathStyle (only CreateRequestData:628
+        // does, for the request host), and the page's UsePathStyle checkbox has no UpdatePreview callback
+        // (DestinationSettingsPageBuilder.cs:269-270), so toggling it leaves the preview unchanged.
+        let mut s = settings();
+        s.use_path_style = true;
+        assert_eq!(s3_preview_url(&s), "https://s3.amazonaws.com/mybucket/example.png");
+    }
+
+    #[test]
+    fn preview_url_custom_cname_domain() {
+        // AmazonS3.cs:978-982: with UseCustomCNAME and a non-empty CustomDomain the base URL is the domain
+        // parsed by ShareXCustomUploaderSyntaxParser, which returns a token-free domain unchanged
+        // (ShareXSyntaxParser.cs:39-47), and FixPrefix adds the scheme; the bucket is not in the URL.
+        let mut s = settings();
+        s.use_custom_cname = true;
+        s.custom_domain = Some("cdn.example.com".into());
+        assert_eq!(s3_preview_url(&s), "https://cdn.example.com/example.png");
+    }
+
+    #[test]
+    fn preview_url_custom_cname_empty_domain() {
+        // AmazonS3.cs:978: the CNAME branch needs a non-empty CustomDomain; an empty one falls through to
+        // the else branch (985), `CombineURL(Endpoint, Bucket)`, like the non-CNAME case.
+        let mut s = settings();
+        s.use_custom_cname = true;
+        s.custom_domain = None;
+        assert_eq!(s3_preview_url(&s), "https://s3.amazonaws.com/mybucket/example.png");
+        // IsNullOrEmpty treats an empty-string domain the same way.
+        s.custom_domain = Some(String::new());
+        assert_eq!(s3_preview_url(&s), "https://s3.amazonaws.com/mybucket/example.png");
+    }
+
+    #[test]
+    fn preview_url_empty_bucket_or_endpoint() {
+        // AmazonS3.cs:933: GenerateURL returns "" (939) when Endpoint or Bucket is empty, so the preview
+        // row stays blank until both are filled in.
+        let mut s = settings();
+        s.bucket = None;
+        assert_eq!(s3_preview_url(&s), "");
+        s.bucket = Some(String::new());
+        assert_eq!(s3_preview_url(&s), "");
+        let mut s = settings();
+        s.endpoint = None;
+        assert_eq!(s3_preview_url(&s), "");
+    }
+
+    #[test]
+    fn preview_url_non_amazon_endpoint() {
+        // AmazonS3.cs:985: GetObjectBaseURL combines whatever endpoint is set (no `.amazonaws.com`
+        // special case), so a MinIO-style endpoint with scheme and port goes in verbatim, and FixPrefix
+        // (URLHelpers.cs:434-442) keeps the existing `http://` prefix instead of adding `https://`.
+        let mut s = settings();
+        s.endpoint = Some("http://minio.example.com:9000".into());
+        assert_eq!(s3_preview_url(&s), "http://minio.example.com:9000/mybucket/example.png");
+    }
+
+    #[test]
+    fn preview_url_object_prefix_name_parser_tokens() {
+        // AmazonS3.cs:919: the prefix is parsed through NameParser (FilePath); %y is the year
+        // (NameParser.cs:130) and %mo the zero-padded month (131), so `ShareX/%y/%mo` at a pinned instant
+        // becomes `ShareX/2026/11`, and URLEncode (AmazonS3.cs:935) keeps the `/` separators (isPath).
+        let mut s = settings();
+        s.object_prefix = Some("ShareX/%y/%mo".into());
+        let instant = chrono::Local.with_ymd_and_hms(2026, 11, 25, 10, 30, 0).unwrap();
+        assert_eq!(
+            s3_preview_url_at(&s, instant),
+            "https://s3.amazonaws.com/mybucket/ShareX/2026/11/example.png"
+        );
+    }
+
+    #[test]
+    fn preview_url_remove_extension_image() {
+        // AmazonS3.cs:921-925: `example.png` is an image file, so RemoveExtensionImage strips the extension
+        // (Path.GetFileNameWithoutExtension) and the preview ends in `example`.
+        let mut s = settings();
+        s.remove_extension_image = true;
+        assert_eq!(s3_preview_url(&s), "https://s3.amazonaws.com/mybucket/example");
+        // RemoveExtensionText and RemoveExtensionVideo leave the image name alone (922-923: png is
+        // neither a text nor a video file).
+        let mut s = settings();
+        s.remove_extension_text = true;
+        s.remove_extension_video = true;
+        assert_eq!(s3_preview_url(&s), "https://s3.amazonaws.com/mybucket/example.png");
+    }
+}

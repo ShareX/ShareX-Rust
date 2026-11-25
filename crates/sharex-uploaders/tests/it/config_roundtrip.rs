@@ -73,6 +73,9 @@ fn assert_same(name: &str, original: &Value, written: &Value) {
     }
 }
 
+// `RecentEffects` and `FavoriteEffects` were added to the fixture's `ImageEditorOptions` to match
+// the current legacy C# writer (legacy/ShareX.ImageEditor/Integration/ImageEditorOptions.cs),
+// which the Rust `EditorOptions` port mirrors.
 #[test]
 fn application_config_fixture_round_trips_with_unknown_fields() {
     let original = value(APPLICATION_CONFIG);

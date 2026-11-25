@@ -437,6 +437,68 @@ pub(crate) fn apply_instance_settings(base: &UploadersConfig, instance: &Destina
     (cfg, None)
 }
 
+/// Checks that `settings` deserialize into what the upload path ([`apply_instance_settings`]) reads for `uploader`:
+/// the uploader's own settings type for the ones that have one, otherwise a flat merge into [`UploadersConfig`].
+/// The upload path silently ignores settings that do not fit; Apply uses this to refuse them instead. The error
+/// names the offending members only, never a value (serde's own messages echo the input).
+pub fn validate_instance_settings(uploader: &str, settings: &Value) -> Result<(), String> {
+    fn check<T: Default + Serialize + serde::de::DeserializeOwned>(settings: &Value) -> Result<(), String> {
+        if serde_json::from_value::<T>(settings.clone()).is_ok() {
+            return Ok(());
+        }
+        // Find the members that fail on their own, on top of the defaults.
+        let mut bad = Vec::new();
+        if let (Value::Object(patch), Ok(Value::Object(base))) = (settings, serde_json::to_value(T::default())) {
+            for (k, v) in patch {
+                let mut one = base.clone();
+                one.insert(k.clone(), v.clone());
+                if serde_json::from_value::<T>(Value::Object(one)).is_err() {
+                    bad.push(k.as_str());
+                }
+            }
+        }
+        if bad.is_empty() {
+            Err("The settings do not match what this uploader expects.".to_string())
+        } else {
+            Err(format!("Invalid value for: {}.", bad.join(", ")))
+        }
+    }
+
+    if !settings.is_object() {
+        return Err("Instance settings must be a JSON object.".to_string());
+    }
+    let is = |name: &str| uploader.eq_ignore_ascii_case(name);
+    if is("CustomUploader") {
+        check::<CustomUploaderItem>(settings)
+    } else if is("AmazonS3") {
+        check::<AmazonS3Settings>(settings)
+    } else if is("Lambda") {
+        check::<LambdaSettings>(settings)
+    } else if is("Pomf") {
+        check::<PomfUploader>(settings)
+    } else if is("Pastebin") {
+        check::<PastebinSettings>(settings)
+    } else if is("PrivateBin") {
+        check::<PrivateBinSettings>(settings)
+    } else if is("ImageShack") {
+        check::<ImageShackOptions>(settings)
+    } else if is("Flickr") {
+        check::<FlickrSettings>(settings)
+    } else if is("ImgFish") {
+        check::<ImgFishSettings>(settings)
+    } else if is("Lithiio") {
+        check::<LobFileSettings>(settings)
+    } else if is("Plik") {
+        check::<PlikSettings>(settings)
+    } else if is("Pushbullet") {
+        check::<PushbulletSettings>(settings)
+    } else if is("SharedFolder") {
+        check::<LocalhostAccount>(settings)
+    } else {
+        check::<UploadersConfig>(settings)
+    }
+}
+
 /// Extracts the current legacy settings snapshot for a built-in uploader from `UploadersConfig`, with every
 /// credential inline. Use [`snapshot_with_secrets_from_config`] to keep credentials out of the snapshot.
 pub fn snapshot_settings_from_config(uploader: &str, config: &UploadersConfig) -> Value {
@@ -1273,4 +1335,39 @@ pub(crate) fn clone_instance_secret(
     let new_key = format!("instance:{}:{new_instance_id}", uploader.to_ascii_lowercase());
     store.set(&new_key, &secret_val)?;
     Ok(Some(new_key))
+}
+
+#[cfg(test)]
+mod validate_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn s3_enum_and_range_are_checked() {
+        assert!(validate_instance_settings("AmazonS3", &json!({"StorageClass": "STANDARD_IA"})).is_ok());
+        // Enum members deserialize by name ignoring case, and an unknown name falls back to the default (the
+        // shared `named_enum!` rule), so "Standard" is accepted; it is not an error the uploader can report.
+        assert!(validate_instance_settings("AmazonS3", &json!({"StorageClass": "Standard"})).is_ok());
+        assert!(validate_instance_settings("AmazonS3", &json!({"StorageClass": 5})).is_ok());
+        let err = validate_instance_settings("AmazonS3", &json!({"MultipartConcurrency": 3000000000u64})).unwrap_err();
+        assert!(err.contains("MultipartConcurrency") && !err.contains("3000000000"), "{err}");
+    }
+
+    #[test]
+    fn flat_uploader_member_types_are_checked_without_echoing_values() {
+        let err = validate_instance_settings("GoogleDrive", &json!({"GoogleDriveUserInfo": "hunter2-secret"})).unwrap_err();
+        assert!(err.contains("GoogleDriveUserInfo") && !err.contains("hunter2"), "{err}");
+        assert!(validate_instance_settings("Dropbox", &json!([1])).is_err());
+    }
+
+    #[test]
+    fn default_settings_of_every_uploader_validate() {
+        let config = UploadersConfig::default();
+        let mut ids: Vec<&str> = crate::UploaderService::all().into_iter().map(|s| s.identifier()).collect();
+        ids.extend(["AmazonS3", "Lambda", "Pomf", "Pastebin", "PrivateBin", "ImageShack", "Flickr", "ImgFish", "Lithiio", "Plik", "Pushbullet", "SharedFolder", "CustomUploader"]);
+        for id in ids {
+            let settings = snapshot_settings_from_config(id, &config);
+            assert!(validate_instance_settings(id, &settings).is_ok(), "{id}: {:?}", validate_instance_settings(id, &settings));
+        }
+    }
 }

@@ -6,13 +6,14 @@
 //! the pointer is over its thumbnail. A video file shows the system's thumbnail of it with a play icon over it, on
 //! Windows, where the shell makes one.
 
+use super::selection::NavKey;
 use super::MainWindow;
 use crate::state::AppState;
 use crate::tasks::TaskItem;
 use gpui::component::scroll::Scrollbar;
 use gpui::{
     canvas, div, img, prelude::FluentBuilder, px, uniform_list, AnyElement, App, Context, ImageSource, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, ParentElement, RenderImage, ScrollStrategy, StatefulInteractiveElement, Styled,
+    MouseButton, MouseDownEvent, ObjectFit, ParentElement, RenderImage, ScrollStrategy, StatefulInteractiveElement, Styled,
     StyledImage, Window,
 };
 use sharex_core::drawing::DSize;
@@ -76,7 +77,7 @@ pub(super) fn title(task: &TaskItem) -> String {
 }
 
 /// `UploadResult.ToString`: the shortened URL, else the URL.
-fn result_url(task: &TaskItem) -> Option<&str> {
+pub(super) fn result_url(task: &TaskItem) -> Option<&str> {
     [&task.shortened_url, &task.url].into_iter().flatten().map(String::as_str).find(|u| !u.is_empty())
 }
 
@@ -191,161 +192,6 @@ pub(super) fn title_command(task: &TaskItem) -> Option<ClickCommand> {
     }
 }
 
-/// The keys that move the selection in the thumbnail view (`TryMoveListSelection`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum NavKey {
-    Left,
-    Right,
-    Up,
-    Down,
-    Home,
-    End,
-}
-
-impl NavKey {
-    fn from_key(key: &str) -> Option<NavKey> {
-        Some(match key {
-            "left" => NavKey::Left,
-            "right" => NavKey::Right,
-            "up" => NavKey::Up,
-            "down" => NavKey::Down,
-            "home" => NavKey::Home,
-            "end" => NavKey::End,
-            _ => return None,
-        })
-    }
-}
-
-/// The selected tasks, in the order they were selected (`_selectionOrder`), and the anchor of Shift ranges
-/// (`_selectionAnchor`). The last selected task is the focused one.
-#[derive(Default, Debug)]
-struct Selection {
-    order: Vec<u64>,
-    anchor: Option<u64>,
-}
-
-impl Selection {
-    pub(super) fn is_selected(&self, id: u64) -> bool {
-        self.order.contains(&id)
-    }
-
-    /// The selected tasks, in selection order (`GetSelectedItems`).
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) fn selected(&self) -> &[u64] {
-        &self.order
-    }
-
-    /// Forgets the tasks that are no longer listed (`OnTaskRemoved`).
-    pub(super) fn retain(&mut self, ids: &HashSet<u64>) {
-        self.order.retain(|id| ids.contains(id));
-        if self.anchor.is_some_and(|a| !ids.contains(&a)) {
-            self.anchor = None;
-        }
-    }
-
-    fn set(&mut self, id: u64, selected: bool) {
-        self.order.retain(|&x| x != id);
-        if selected {
-            self.order.push(id);
-        }
-    }
-
-    /// `ClearSelection`: the anchor stays.
-    fn clear(&mut self) {
-        self.order.clear();
-    }
-
-    fn select_only(&mut self, id: u64) {
-        self.clear();
-        self.set(id, true);
-        self.anchor = Some(id);
-    }
-
-    /// Selects `from` to `to` in display order, keeping what is already selected in its place.
-    fn select_range(&mut self, items: &[u64], from: usize, to: usize) {
-        let step: isize = if to >= from { 1 } else { -1 };
-        let mut i = from as isize;
-        loop {
-            let id = items[i as usize];
-            if !self.is_selected(id) {
-                self.order.push(id);
-            }
-            if i == to as isize {
-                break;
-            }
-            i += step;
-        }
-    }
-
-    /// A left press on the card at `index` (`OnThumbnailPointerPressed`): Shift selects from the anchor (adding to
-    /// the selection with Ctrl), Ctrl toggles the card, and a plain press selects only it.
-    pub(super) fn press(&mut self, items: &[u64], index: usize, ctrl: bool, shift: bool) {
-        let Some(&id) = items.get(index) else { return };
-        let anchor = self.anchor.and_then(|a| items.iter().position(|&x| x == a));
-        match anchor {
-            Some(anchor) if shift => {
-                if !ctrl {
-                    self.clear();
-                }
-                self.select_range(items, anchor, index);
-            }
-            _ if ctrl => {
-                let selected = self.is_selected(id);
-                self.set(id, !selected);
-                self.anchor = Some(id);
-            }
-            _ => self.select_only(id),
-        }
-    }
-
-    /// A right press on a card keeps the selection when the card is in it, else selects only the card.
-    pub(super) fn right_press(&mut self, id: u64) {
-        if !self.is_selected(id) {
-            self.select_only(id);
-        }
-    }
-
-    /// A press on the empty area clears the selection and the anchor (`OnMainContentPointerPressed`).
-    pub(super) fn press_empty(&mut self) {
-        self.clear();
-        self.anchor = None;
-    }
-
-    /// Moves the selection with a key (`TryMoveListSelection` in the thumbnail view, where Up and Down move by one
-    /// like Left and Right); Shift extends it from the anchor. Returns the index of the newly focused card.
-    pub(super) fn move_key(&mut self, items: &[u64], key: NavKey, extend: bool) -> Option<usize> {
-        let count = items.len() as isize;
-        if count == 0 {
-            return None;
-        }
-        let current = self.order.last().and_then(|f| items.iter().position(|x| x == f)).map_or(-1, |i| i as isize);
-        let target = match key {
-            NavKey::Up | NavKey::Left => {
-                if current < 0 {
-                    count - 1
-                } else {
-                    current - 1
-                }
-            }
-            NavKey::Down | NavKey::Right => current + 1,
-            NavKey::Home => 0,
-            NavKey::End => count - 1,
-        }
-        .clamp(0, count - 1) as usize;
-        let anchor = self.anchor.and_then(|a| items.iter().position(|&x| x == a));
-        match anchor {
-            Some(anchor) if extend => {
-                self.clear();
-                self.select_range(items, anchor, target);
-                // Keep the moving end last so the next key press continues from it.
-                self.set(items[target], true);
-            }
-            _ => self.select_only(items[target]),
-        }
-        Some(target)
-    }
-}
-
 /// The size `BitmapConversionHelpers.CreatePreview` makes of an image in memory: within `max_w` x `max_h` with the
 /// image's aspect ratio, never larger than the image, rounded half to even as .NET's `Math.Round`.
 pub(super) fn preview_size(width: u32, height: u32, max_w: u32, max_h: u32) -> (u32, u32) {
@@ -430,16 +276,7 @@ struct Thumbnails {
 #[derive(Default)]
 pub(super) struct ThumbnailView {
     images: Thumbnails,
-    selection: Selection,
     hover: Option<Hover>,
-    /// Ctrl or Shift was held when the card was pressed, so releasing it runs no click action
-    /// (`_suppressThumbnailClickAction`).
-    suppress_click: bool,
-    /// The previous click ran no action because Ctrl or Shift was held, so a plain click right after it is not the
-    /// second click of a double-click that already ran.
-    last_click_suppressed: bool,
-    /// The card the arrow keys moved the focus to, which shows the focus adorner until a pointer press.
-    keyboard_focus: Option<u64>,
     scroll: gpui::UniformListScrollHandle,
     /// The view's width, measured on the last frame.
     width: Option<f32>,
@@ -551,11 +388,6 @@ fn play_animation(path: PathBuf, max_size: u32, tx: async_channel::Sender<(Arc<R
 }
 
 impl MainWindow {
-    /// The task ids in display order: the most recent first, as `AddTask` inserts each new task at the top.
-    fn ordered_ids(cx: &App) -> Vec<u64> {
-        AppState::get(cx).tasks.iter().rev().map(|t| t.id).collect()
-    }
-
     /// The thumbnail of a task, at `pixels` device pixels, starting to decode it when there is none yet.
     fn task_thumbnail(&mut self, task: &TaskItem, pixels: (u32, u32), cx: &mut Context<Self>) -> Option<(Arc<RenderImage>, u32, u32)> {
         let source = match (&task.file_path, &task.image) {
@@ -684,7 +516,7 @@ impl MainWindow {
     /// Drops what belonged to tasks that are no longer listed, and releases the GPU images no longer shown.
     pub(super) fn sync_tasks(&mut self, window: &mut Window, cx: &App) {
         let ids: HashSet<u64> = AppState::get(cx).tasks.iter().map(|t| t.id).collect();
-        self.thumbnails.selection.retain(&ids);
+        self.selection.selection.retain(&ids);
         self.thumbnails.images.retain(&ids);
         // Gone from the list, or not painted in the last frame (scrolled away).
         if self.thumbnails.hover.as_ref().is_some_and(|h| !ids.contains(&h.id) || !h.painted.replace(false)) {
@@ -693,21 +525,19 @@ impl MainWindow {
         sharex_editor::surface::drop_images(window, self.thumbnails.images.stale.drain(..));
     }
 
-    /// Arrow keys, Home and End while the thumbnail view has focus (`OnThumbnailPanelKeyDown`).
-    fn thumbnail_key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
-        let k = &e.keystroke;
-        // Cmd on macOS, as Ctrl elsewhere.
-        if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
-            return;
+    /// Releases every decoded thumbnail: the list view shows none (`RefreshSettings` in the list view).
+    pub(super) fn release_thumbnails(&mut self) {
+        self.stop_hover();
+        let images = &mut self.thumbnails.images;
+        for (_, entry) in std::mem::take(&mut images.entries) {
+            images.release(entry);
         }
-        let Some(key) = NavKey::from_key(&k.key) else { return };
-        let ids = Self::ordered_ids(cx);
-        if let Some(index) = self.thumbnails.selection.move_key(&ids, key, k.modifiers.shift) {
-            // `FocusTaskItem`: the card takes the keyboard focus, which shows its focus adorner.
-            self.thumbnails.keyboard_focus = Some(ids[index]);
+    }
+
+    /// Arrow keys, Home and End while the thumbnail view has focus (`OnThumbnailPanelKeyDown`).
+    pub(super) fn thumbnail_key(&mut self, key: NavKey, extend: bool, cx: &mut Context<Self>) {
+        if let Some(index) = self.move_selection(key, extend, cx) {
             self.thumbnails.scroll.scroll_to_item(index / self.thumbnails.columns.max(1), ScrollStrategy::Nearest);
-            cx.stop_propagation();
-            cx.notify();
         }
     }
 
@@ -727,29 +557,8 @@ impl MainWindow {
             .p(px(LIST_MARGIN))
             .size_full();
         div()
-            .id("thumbnail-panel")
             .size_full()
             .relative()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| this.thumbnail_key_down(e, cx)))
-            // `OnMainContentPointerPressed`: a press beside the cards clears the selection.
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    window.focus(&this.focus, cx);
-                    this.thumbnails.selection.press_empty();
-                    this.thumbnails.keyboard_focus = None;
-                    cx.notify();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, _, window, cx| {
-                    window.focus(&this.focus, cx);
-                    this.thumbnails.keyboard_focus = None;
-                    cx.notify();
-                }),
-            )
             .child(list)
             .child(Scrollbar::vertical(&self.thumbnails.scroll))
             // Measures the view, for the number of cards in a row (`OnThumbnailListSizeChanged`).
@@ -803,8 +612,8 @@ impl MainWindow {
         let hover = self.thumbnails.hover.as_ref().filter(|h| h.id == id);
         let hover_frame = hover.and_then(|h| h.frame.clone());
         let hover_painted = hover.map(|h| h.painted.clone());
-        let selected = self.thumbnails.selection.is_selected(id);
-        let keyboard_focused = self.thumbnails.keyboard_focus == Some(id) && self.focus.is_focused(window);
+        let selected = self.selection.selection.is_selected(id);
+        let keyboard_focused = self.selection.keyboard_focus == Some(id) && self.focus.is_focused(window);
         let clickable = is_clickable(action, &task, Path::is_file);
         let details = details(&task);
         let title_text = title(&task);
@@ -952,36 +761,11 @@ impl MainWindow {
             .child(preview)
             .when(show_title && title_location == ThumbnailTitleLocation::Bottom, |d| d.child(title_row("title-bottom")))
             .when(keyboard_focused, |d| d.child(focus_adorner(&p)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                    window.focus(&this.focus, cx);
-                    // Cmd on macOS, as Ctrl elsewhere.
-                    let ctrl = e.modifiers.control || e.modifiers.platform;
-                    this.thumbnails.suppress_click = ctrl || e.modifiers.shift;
-                    this.thumbnails.keyboard_focus = None;
-                    // The card's place now: a task may have been added since the last frame.
-                    let ids = Self::ordered_ids(cx);
-                    if let Some(index) = ids.iter().position(|&x| x == id) {
-                        this.thumbnails.selection.press(&ids, index, ctrl, e.modifiers.shift);
-                    }
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                    window.focus(&this.focus, cx);
-                    this.thumbnails.keyboard_focus = None;
-                    this.thumbnails.selection.right_press(id);
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            )
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.press_task(id, &e.modifiers, window, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.right_press_task(id, window, cx)))
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                let suppressed = this.thumbnails.suppress_click;
-                let after_suppressed = std::mem::replace(&mut this.thumbnails.last_click_suppressed, suppressed);
+                let suppressed = this.selection.suppress_click;
+                let after_suppressed = std::mem::replace(&mut this.selection.last_click_suppressed, suppressed);
                 if suppressed {
                     return;
                 }
@@ -1004,7 +788,7 @@ impl MainWindow {
 
 /// `SystemControlFocusVisualPrimaryBrush` and `SystemControlFocusVisualSecondaryBrush`, measured on the C# app in the
 /// dark theme; the light ones are Fluent's light resources.
-fn focus_brushes(p: &sharex_theme::Palette) -> (Rgba8, Rgba8) {
+pub(super) fn focus_brushes(p: &sharex_theme::Palette) -> (Rgba8, Rgba8) {
     if p.is_dark() {
         (Rgba8::rgb(0xFFFFFF), Rgba8::argb(0x99000000))
     } else {
@@ -1213,82 +997,6 @@ mod tests {
         assert_eq!(title_command(&t), Some(ClickCommand::OpenFile("a.png".into())));
         t.url = Some("https://x".into());
         assert_eq!(title_command(&t), Some(ClickCommand::OpenUrl("https://x".into())));
-    }
-
-    #[test]
-    fn plain_ctrl_and_shift_presses() {
-        let items = [10, 11, 12, 13, 14];
-        let mut s = Selection::default();
-        s.press(&items, 1, false, false);
-        assert_eq!(s.selected(), &[11]);
-        // Shift selects from the anchor.
-        s.press(&items, 3, false, true);
-        assert_eq!(s.selected(), &[11, 12, 13]);
-        // Shift backwards from the same anchor replaces the range.
-        s.press(&items, 0, false, true);
-        assert_eq!(s.selected(), &[11, 10]);
-        // Ctrl toggles and moves the anchor.
-        s.press(&items, 4, true, false);
-        assert_eq!(s.selected(), &[11, 10, 14]);
-        s.press(&items, 10, true, false);
-        s.press(&items, 0, true, false);
-        assert_eq!(s.selected(), &[11, 14]);
-        // Ctrl+Shift adds the range from the anchor (now 10) to the existing selection.
-        s.press(&items, 2, true, true);
-        assert_eq!(s.selected(), &[11, 14, 10, 12]);
-        // Shift without an anchor selects only the card.
-        s.press_empty();
-        assert!(s.selected().is_empty());
-        s.press(&items, 2, false, true);
-        assert_eq!(s.selected(), &[12]);
-    }
-
-    #[test]
-    fn right_press_keeps_a_selection_that_has_the_card() {
-        let items = [1, 2, 3];
-        let mut s = Selection::default();
-        s.press(&items, 0, false, false);
-        s.press(&items, 2, false, true);
-        s.right_press(2);
-        assert_eq!(s.selected(), &[1, 2, 3]);
-        s.right_press(9);
-        assert_eq!(s.selected(), &[9]);
-    }
-
-    #[test]
-    fn keys_move_and_extend_the_selection() {
-        let items = [1, 2, 3, 4];
-        let mut s = Selection::default();
-        // With nothing selected, Left and Up start from the last card, Right and Down from the first.
-        assert_eq!(s.move_key(&items, NavKey::Up, false), Some(3));
-        assert_eq!(s.selected(), &[4]);
-        s.press_empty();
-        assert_eq!(s.move_key(&items, NavKey::Right, false), Some(0));
-        assert_eq!(s.move_key(&items, NavKey::Down, false), Some(1));
-        assert_eq!(s.move_key(&items, NavKey::Left, false), Some(0));
-        assert_eq!(s.move_key(&items, NavKey::Left, false), Some(0));
-        assert_eq!(s.move_key(&items, NavKey::End, false), Some(3));
-        assert_eq!(s.move_key(&items, NavKey::Down, false), Some(3));
-        // Shift extends from the anchor and keeps the moving end last.
-        assert_eq!(s.move_key(&items, NavKey::Home, false), Some(0));
-        assert_eq!(s.move_key(&items, NavKey::Right, true), Some(1));
-        assert_eq!(s.selected(), &[1, 2]);
-        assert_eq!(s.move_key(&items, NavKey::Right, true), Some(2));
-        assert_eq!(s.selected(), &[1, 2, 3]);
-        assert_eq!(s.move_key(&items, NavKey::Left, true), Some(1));
-        assert_eq!(s.selected(), &[1, 2]);
-        assert_eq!(s.move_key(&[], NavKey::Left, false), None);
-    }
-
-    #[test]
-    fn retain_drops_removed_tasks_and_the_anchor() {
-        let items = [1, 2, 3];
-        let mut s = Selection::default();
-        s.press(&items, 1, false, false);
-        s.press(&items, 2, true, false);
-        s.retain(&HashSet::from([1, 2]));
-        assert_eq!(s.selected(), &[2]);
-        assert_eq!(s.anchor, None);
     }
 
     #[test]

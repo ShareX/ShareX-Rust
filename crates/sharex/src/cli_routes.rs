@@ -401,7 +401,7 @@ fn run_upload(args: &[String], app_config: &ApplicationConfig, uploaders: &Uploa
     }
 
     let Some(file_str) = file else {
-        eprintln!("Usage: sharex upload [--as-file] [--explain] [--instance <name-or-id> | --uploader <target>] <file>");
+        eprintln!("Usage: {UPLOAD_USAGE}");
         return 1;
     };
 
@@ -492,21 +492,46 @@ fn explain_file(
     }
 }
 
+const INSTANCE_USAGE_LINES: &[&str] = &[
+    "  sharex instance list",
+    "  sharex instance add <uploader> <name>",
+    "  sharex instance duplicate <source> [new-name]",
+    "  sharex instance rename <source> <new-name>",
+    "  sharex instance remove <instance> [--replace-with <other>]",
+];
+
+const ROUTE_USAGE_LINES: &[&str] = &[
+    "  sharex route list",
+    "  sharex route set <extension|file-type> <uploader|instance>",
+    "  sharex route remove <extension|file-type>",
+    "  sharex route explain [--as-file] <file>",
+    "  sharex route migrate [--apply]",
+];
+
+const UPLOAD_USAGE: &str = "sharex upload [--as-file] [--explain] [--instance <name-or-id> | --uploader <target>] <file>";
+
+pub(crate) fn usage_text() -> String {
+    let mut out = String::new();
+    for line in INSTANCE_USAGE_LINES.iter().chain(ROUTE_USAGE_LINES.iter()) {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str("  ");
+    out.push_str(UPLOAD_USAGE);
+    out
+}
+
 fn print_instance_usage() {
     eprintln!("Usage:");
-    eprintln!("  sharex instance list");
-    eprintln!("  sharex instance add <uploader> <name>");
-    eprintln!("  sharex instance duplicate <source> [new-name]");
-    eprintln!("  sharex instance rename <source> <new-name>");
-    eprintln!("  sharex instance remove <instance> [--replace-with <other>]");
+    for line in INSTANCE_USAGE_LINES {
+        eprintln!("{line}");
+    }
 }
 
 fn print_route_usage() {
     eprintln!("Usage:");
-    eprintln!("  sharex route list");
-    eprintln!("  sharex route set <extension|file-type> <uploader|instance>");
-    eprintln!("  sharex route remove <extension|file-type>");
-    eprintln!("  sharex route explain [--as-file] <file>");
-    eprintln!("  sharex route migrate [--apply]");
+    for line in ROUTE_USAGE_LINES {
+        eprintln!("{line}");
+    }
     let _ = (FileTypeRef::Premade(PremadeFileType::OtherFiles), PremadeFileType::ALL);
 }

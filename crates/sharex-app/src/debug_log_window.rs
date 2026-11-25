@@ -249,7 +249,7 @@ impl Drop for DebugLogWindow {
 
 /// `Button.compact` (height 34, padding 10,4) with an icon and its label 7 apart; the icon takes the button's 13px
 /// font size.
-fn compact_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn compact_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     let fg = if enabled { p.text } else { disabled_foreground(p) };
     button_frame(id, p, false, !enabled)
         .h(px(34.0))

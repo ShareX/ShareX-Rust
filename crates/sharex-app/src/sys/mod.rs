@@ -15,6 +15,11 @@ mod other;
 #[cfg(not(windows))]
 pub use other::*;
 
+#[cfg(windows)]
+mod display_windows;
+#[cfg(not(windows))]
+mod display_other;
+
 /// What the main window's taskbar button shows (`TaskbarProgressBarStatus` and the value `TaskbarManager` sets).
 /// [`set_taskbar_progress`] sets it on Windows (`ITaskbarList3`); macOS and Linux do nothing: the Avalonia app's
 /// `TaskbarManager` needs the main window's `HWND`, which .NET only has on Windows, so neither the Dock nor a Linux
@@ -25,4 +30,30 @@ pub enum TaskbarProgress {
     None,
     /// A normal progress bar at this many percent of 100 (`TaskbarManager.SetProgressValue`).
     Value(u64),
+}
+
+/// Display diagnostics: reads what the system knows about the monitors.
+pub mod display {
+    use crate::display_diagnostics::{CaptureSettings, GpuiDisplay, OtherMonitor, Rect};
+
+    #[cfg(not(windows))]
+    pub use super::display_other::{collect, is_elevated};
+    #[cfg(windows)]
+    pub use super::display_windows::{collect, is_elevated};
+
+    /// What the window passes in: what GPUI and ShareX's capture code know.
+    pub struct Inputs {
+        /// The diagnostics window's native handle (`HWND` on Windows), 0 when unknown.
+        pub window: isize,
+        /// The window's GPUI scale factor.
+        pub scale_factor: f32,
+        pub gpui_displays: Vec<GpuiDisplay>,
+        /// The index in `gpui_displays` of GPUI's primary display.
+        pub gpui_primary: Option<usize>,
+        /// The monitors ShareX captures (`sharex_capture::monitors`), as the report lists them on other systems.
+        pub capture_monitors: Vec<OtherMonitor>,
+        /// The union of the captured monitors.
+        pub capture_bounds: Rect,
+        pub capture: Option<CaptureSettings>,
+    }
 }

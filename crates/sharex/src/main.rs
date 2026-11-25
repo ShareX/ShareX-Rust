@@ -36,12 +36,89 @@ fn parse_args() -> Command {
     Command::App(sharex_app::StartOptions::parse(args))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EarlyExit {
+    Help,
+    Version,
+}
+
+fn is_leading_start_option(arg: &str) -> bool {
+    let Some(name) = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')).or_else(|| arg.strip_prefix('/')) else {
+        return false;
+    };
+    name.eq_ignore_ascii_case("portable")
+        || name.eq_ignore_ascii_case("p")
+        || name.eq_ignore_ascii_case("sandbox")
+        || name.eq_ignore_ascii_case("silent")
+}
+
+fn is_help_request(arg: &str) -> bool {
+    matches!(arg, "--help" | "-help" | "-h" | "-?" | "/?" | "/h" | "/help" | "help")
+}
+
+fn is_version_request(arg: &str) -> bool {
+    matches!(arg, "--version" | "-version" | "-V" | "/version")
+}
+
+fn early_exit(args: &[String]) -> Option<EarlyExit> {
+    let rest = match args.iter().position(|a| !is_leading_start_option(a)) {
+        Some(idx) => &args[idx..],
+        None => return None,
+    };
+    let first = rest[0].as_str();
+    if is_help_request(first) {
+        return Some(EarlyExit::Help);
+    }
+    if is_version_request(first) {
+        return Some(EarlyExit::Version);
+    }
+    if matches!(first, "instance" | "route" | "upload") && rest.get(1).is_some_and(|next| is_help_request(next)) {
+        return Some(EarlyExit::Help);
+    }
+    None
+}
+
+/// The text of `sharex --help`. A plain multi-line literal (no `\` continuations, which would strip the indent).
+const HELP_HEAD: &str = "ShareX: screen capture, file sharing and productivity tool.
+
+Usage:
+  sharex [-portable|-p] [-sandbox] [-silent] [-<Job>]
+  sharex -ImageEditor [FILE]
+  sharex --diagnose [--export-profile]
+  sharex <command> [args...]
+
+Options:
+  -portable, -p        Keep all data next to the executable
+  -sandbox             Do not write settings or data files
+  -silent              Start without showing the main window
+  -<Job>               Run a job (for example -RectangleRegion, -PrintScreen)
+  -ImageEditor [FILE]  Open only the Image Editor (empty image without FILE)
+  --diagnose           Print the session profile and capture backend plan
+  --export-profile     With --diagnose, print a desktop profile as JSON
+  -h, --help, help     Print this help and exit
+  -V, --version        Print the version and exit
+
+Commands:
+";
+
+fn usage_text() -> String {
+    format!("{HELP_HEAD}{}", cli_routes::usage_text())
+}
+
 fn main() {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(exit) = early_exit(&raw_args) {
+        attach_parent_console();
+        match exit {
+            EarlyExit::Help => println!("{}", usage_text()),
+            EarlyExit::Version => println!("sharex {}", env!("CARGO_PKG_VERSION")),
+        }
+        return;
+    }
     attach_parent_console();
     if diagnose() {
         return;
     }
-    let raw_args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(code) = cli_routes::try_run(&raw_args) {
         std::process::exit(code);
     }
@@ -149,4 +226,100 @@ fn attach_parent_console() {
 
 #[cfg(not(target_os = "windows"))]
 fn attach_parent_console() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| (*a).to_string()).collect()
+    }
+
+    #[test]
+    fn help_requests_trigger_help() {
+        for args in [
+            &["--help"][..],
+            &["-h"],
+            &["-help"],
+            &["-?"],
+            &["/?"],
+            &["/h"],
+            &["/help"],
+            &["help"],
+            &["-portable", "--help"],
+            &["-sandbox", "-p", "-h"],
+            &["--PORTABLE", "/silent", "-help"],
+            &["upload", "--help"],
+            &["route", "-h"],
+            &["instance", "help"],
+            &["-portable", "upload", "-h"],
+        ] {
+            assert_eq!(early_exit(&s(args)), Some(EarlyExit::Help), "args: {args:?}");
+        }
+    }
+
+    #[test]
+    fn version_requests_trigger_version() {
+        for args in [
+            &["--version"][..],
+            &["-V"],
+            &["-version"],
+            &["/version"],
+            &["-portable", "--version"],
+            &["--sandbox", "/P", "-V"],
+        ] {
+            assert_eq!(early_exit(&s(args)), Some(EarlyExit::Version), "args: {args:?}");
+        }
+    }
+
+    #[test]
+    fn non_early_exit_arguments_return_none() {
+        for args in [
+            &[][..],
+            &["-v"],
+            &["-portable"],
+            &["-ImageEditor", "-h"],
+            &["-ImageEditor", "/h"],
+            &["-ImageEditor", "-V"],
+            &["route", "explain", "/h"],
+            &["instance", "rename", "x", "-h"],
+            &["instance", "add", "Imgur", "-V"],
+            &["-task", "upload", "--help"],
+            &["upload", "help.txt"],
+            &["upload", "-h.png"],
+            &["route", "set", "png", "help"],
+            &["-portable", "-RectangleRegion"],
+            &["route", "list"],
+        ] {
+            assert_eq!(early_exit(&s(args)), None, "args: {args:?}");
+        }
+    }
+
+    #[test]
+    fn usage_text_preserves_indentation_and_reuses_cli_routes() {
+        let text = usage_text();
+        assert!(text.contains(&cli_routes::usage_text()));
+        assert!(text.contains("next to the executable"));
+        assert!(text.contains("-RectangleRegion"));
+        assert!(text.contains("-PrintScreen"));
+
+        let lines: Vec<&str> = text.lines().collect();
+        let options_start = lines.iter().position(|&l| l == "Options:").expect("Options section") + 1;
+        let options_end = lines[options_start..].iter().position(|&l| l.is_empty()).expect("end of Options") + options_start;
+        assert!(options_end > options_start);
+        for line in &lines[options_start..options_end] {
+            assert!(line.starts_with("  ") && !line.starts_with("   "), "expected two-space indent on option line: {line:?}");
+        }
+
+        assert!(lines.iter().any(|l| l.starts_with("  -portable, -p")));
+        assert!(lines.iter().any(|l| l.starts_with("  -sandbox")));
+        assert!(lines.iter().any(|l| l.starts_with("  -silent")));
+        assert!(lines.iter().any(|l| l.starts_with("  -ImageEditor [FILE]")));
+        assert!(lines.iter().any(|l| l.starts_with("  --diagnose")));
+        assert!(lines.iter().any(|l| l.starts_with("  --export-profile")));
+        assert!(lines.iter().any(|l| l.starts_with("  sharex instance list")));
+        assert!(lines.iter().any(|l| l.starts_with("  sharex route list")));
+        assert!(lines.iter().any(|l| l.starts_with("  sharex upload ")));
+    }
+}
 
