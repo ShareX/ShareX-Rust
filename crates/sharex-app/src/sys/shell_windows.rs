@@ -21,6 +21,9 @@ use windows_sys::Win32::System::Registry::{
 /// The options exist on Windows.
 pub const AVAILABLE: bool = true;
 
+/// The file manager entries are for Linux.
+pub const FILE_MANAGER_AVAILABLE: bool = false;
+
 fn wide(s: &str) -> Vec<u16> {
     std::ffi::OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
 }

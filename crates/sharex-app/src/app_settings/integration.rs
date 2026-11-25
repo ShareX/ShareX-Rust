@@ -1,5 +1,6 @@
 //! The Application settings window's Integration page (`integration` in `ApplicationSettingsWindow.axaml`): the
-//! Windows card's Explorer context menu and Send To options (`WindowsIntegrationVisible`).
+//! Windows card's Explorer context menu and Send To options (`WindowsIntegrationVisible`), and on Linux the file
+//! manager entries (#399, D007).
 //!
 //! The states are read once when the window opens (`RefreshIntegrations`) and kept here; a click sets the state and
 //! then writes the entries, and the box keeps the new state even if writing failed, as in the C# app.
@@ -17,12 +18,26 @@ struct States {
     image_editor: bool,
     photo_editor: bool,
     send_to: bool,
+    #[cfg_attr(windows, allow(dead_code))]
+    fm_upload: bool,
+    #[cfg_attr(windows, allow(dead_code))]
+    fm_edit_image: bool,
 }
 
 impl gpui::Global for States {}
 
 /// Reads the states from the system (`RefreshIntegrations`); called when the window opens.
 pub(super) fn refresh(cx: &mut App) {
+    #[cfg(not(windows))]
+    if crate::sys::shell::FILE_MANAGER_AVAILABLE {
+        use crate::sys::shell::file_manager::Action;
+        cx.set_global(States {
+            fm_upload: integration::file_manager::enabled(Action::Upload),
+            fm_edit_image: integration::file_manager::enabled(Action::EditImage),
+            ..States::default()
+        });
+        return;
+    }
     if !crate::sys::shell::AVAILABLE {
         return;
     }
@@ -31,6 +46,7 @@ pub(super) fn refresh(cx: &mut App) {
         image_editor: integration::shell_menu_enabled(ShellMenu::ImageEditor),
         photo_editor: integration::shell_menu_enabled(ShellMenu::PhotoEditor),
         send_to: integration::send_to_enabled(),
+        ..States::default()
     });
 }
 
@@ -71,6 +87,33 @@ pub(super) fn windows_rows() -> Vec<Row> {
     ]
 }
 
+/// The Linux card: the file manager entries. Errors (a foreign file in the way, a read-only folder) show in an error box.
+#[cfg(not(windows))]
+fn linux_rows() -> Vec<Row> {
+    use crate::sys::shell::file_manager::Action;
+    fn row(label: String, action: Action, get: fn(&States) -> bool, set: fn(&mut States, bool)) -> Row {
+        Row::check(label, move |cx| get(&state(cx)), move |on, cx| {
+            set(cx.default_global::<States>(), on);
+            if let Err(e) = integration::file_manager::set(action, on) {
+                // Nothing was turned on (no file manager, a foreign file in the way): the box goes back to off.
+                if on {
+                    set(cx.default_global::<States>(), false);
+                }
+                let window = cx.active_window();
+                cx.defer(move |cx| {
+                    cx.refresh_windows();
+                    show_error(window, e, cx);
+                });
+            }
+        })
+    }
+    let labels = integration::file_manager::labels();
+    vec![
+        row(labels.upload, Action::Upload, |s| s.fm_upload, |s, v| s.fm_upload = v),
+        row(labels.edit_image, Action::EditImage, |s| s.fm_edit_image, |s, v| s.fm_edit_image = v),
+    ]
+}
+
 /// `Exception.ShowError`, as `ShortcutHelpers.SetShortcut` shows a failure: an error box over the settings window.
 fn show_error(window: Option<gpui::AnyWindowHandle>, message: String, cx: &mut App) {
     let Some(handle) = window else { return };
@@ -84,8 +127,19 @@ fn show_error(window: Option<gpui::AnyWindowHandle>, message: String, cx: &mut A
     });
 }
 
-/// The Integration page, where the system has these options; `None` elsewhere, as the C# app runs on Windows only.
+/// The Integration page, where the system has these options: Windows, and Linux for its file managers; `None` on
+/// macOS, as the C# app runs on Windows only.
 pub(super) fn page() -> Option<Page> {
+    #[cfg(not(windows))]
+    if crate::sys::shell::FILE_MANAGER_AVAILABLE {
+        return Some(Page {
+            id: "integration",
+            level: 0,
+            icon: i::PLUG,
+            title: tr(m::ApplicationSettingsWindow_Integration).into(),
+            cards: vec![Card::new("File managers", linux_rows())],
+        });
+    }
     crate::sys::shell::AVAILABLE.then(|| Page {
         id: "integration",
         level: 0,
