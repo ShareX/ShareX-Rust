@@ -32,3 +32,8 @@ pub fn monitor_work_areas() -> Vec<(super::DesktopRect, super::DesktopRect)> {
 pub fn show_popup_at(_native_handle: isize, _rect: Option<super::DesktopRect>, _activate: bool) -> bool {
     false
 }
+
+/// Disabling a window for its dialog is Windows only; elsewhere the window ignores input itself.
+pub fn set_window_enabled(_native_handle: isize, _enabled: bool) -> bool {
+    false
+}
