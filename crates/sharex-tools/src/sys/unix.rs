@@ -96,3 +96,28 @@ mod tests {
         assert_eq!(reply_time("PING 1.1.1.1 (1.1.1.1): 56 data bytes"), None);
     }
 }
+
+/// The Metadata stripper's `File.SetAttributes` after it replaced a file: the original's permissions. A creation time
+/// cannot be set on macOS or Linux through the standard library, and .NET does not set it there either.
+pub fn restore_file_times_and_attributes(path: &std::path::Path, _created: Option<std::time::SystemTime>, meta: &std::fs::Metadata) -> std::io::Result<()> {
+    std::fs::set_permissions(path, meta.permissions())
+}
+
+/// The Metadata stripper's `File.Replace(temporary, path, null, true)`: a rename over the original, which .NET also
+/// does outside Windows.
+pub fn replace_file(replacement: &std::path::Path, replaced: &std::path::Path) -> std::io::Result<()> {
+    std::fs::rename(replacement, replaced)
+}
+
+/// The in-place metadata strippers' `FileShare.None` open. Outside Windows .NET takes a non-blocking advisory lock
+/// (`flock(LOCK_EX | LOCK_NB)`): a file another process holds locked fails to open, and where the file system has no
+/// locks the open goes ahead. The lock lasts as long as the returned file.
+pub fn open_exclusive(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let file = std::fs::File::options().read(true).write(true).open(path)?;
+    match file.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) => {
+            Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "The file is being used by another process."))
+        }
+        Ok(()) | Err(std::fs::TryLockError::Error(_)) => Ok(file),
+    }
+}
