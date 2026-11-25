@@ -7,7 +7,7 @@ pub mod history;
 pub mod hotkeys;
 pub mod task;
 
-pub use application::{ApplicationConfig, ThemeOptions};
+pub use application::{ApplicationConfig, ClipboardFormat, ThemeOptions};
 pub use history::{HistoryColumnSettings, HistorySettings, ImageHistorySettings, WindowState};
 pub use hotkeys::{HotkeySettings, HotkeysConfig};
 pub use task::*;
