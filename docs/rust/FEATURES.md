@@ -343,7 +343,7 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 | WF-01 | Watch folders (settings, per-folder task, filters) | Not started | Not started | Not started | M | TP-04 | [#126](https://github.com/ShareX/ShareX-Rust/issues/126) | WatchFolderManager.cs |  |
 | WF-02 | Command line: `-portable`, `-sandbox`, `-silent`, job arguments, `-ImageEditor [file]` | Done | Not checked | Not checked |  |  |  | ShareXCLIManager.cs |  |
 | WF-03 | Command line: upload and other commands of `ShareXCLIManager` | Not checked | Not checked | Not checked | S |  | [#127](https://github.com/ShareX/ShareX-Rust/issues/127) | ShareXCLIManager.cs | `CLIManager` parsing and `UseCommandLineArgs` (`-task`, `-workflow`, `-CustomUploader` `.sxcu` import, `-ImageEffect` notice, `-NativeMessagingInput`, `-<HotkeyType> [filePath]`, positional HTTP/HTTPS URLs and files/folders) wired in `crates/sharex-app` and unit tested; not tested on screen yet |
-| WF-04 | Single instance | Not started | Not started | Not started | M | HK-05 | [#128](https://github.com/ShareX/ShareX-Rust/issues/128) | Program.cs | Same as HK-05 |
+| WF-04 | Single instance | Not checked | Not checked | Not checked | M | HK-05 | [#128](https://github.com/ShareX/ShareX-Rust/issues/128) | Program.cs | A second launch sends its arguments to the running instance (Unix socket or named pipe per user and data folder) and exits; no arguments show the main window. `-multi` skips it. Unit and loopback tests pass on Linux; the Windows pipe compiles but was not run; not tested on screen |
 
 ### Smaller windows and first run
 
