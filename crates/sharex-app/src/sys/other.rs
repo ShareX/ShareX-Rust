@@ -20,3 +20,9 @@ pub fn watch_system_colors(_on_change: impl Fn() + Send + 'static) -> Option<Col
 
 /// The taskbar button's progress: nothing outside Windows, as in the reference.
 pub fn set_taskbar_progress(_native_handle: isize, _progress: super::TaskbarProgress) {}
+
+/// The monitors' work areas: not read here yet, so callers use the monitor bounds (macOS keeps the menu bar and the
+/// Dock in them; Linux desktops their panels).
+pub fn monitor_work_areas() -> Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))> {
+    Vec::new()
+}

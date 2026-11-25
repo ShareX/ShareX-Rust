@@ -1,0 +1,786 @@
+//! The Actions toolbar (`ShareX/Presentation/ActionsToolbar/ActionsToolbarWindow.axaml`): a small borderless bar
+//! with a "ShareX" handle and one button per action in `ActionsToolbarList` (`HotkeyType.None` is a separator).
+//! Clicking a button runs its job (`TaskHelpers.ExecuteJob`). The handle moves the bar (unless the position is
+//! locked), closes it on a middle click and opens the toolbar menu on a right click: Close, Lock position, Stay on
+//! top, Open at ShareX startup and Edit... (`ActionsToolbarEditorWindow`, in `actions_toolbar_editor`). Files dropped
+//! on it are uploaded. It opens from the tray menu, the `ToggleActionsToolbar` hotkey and at startup
+//! (`ActionsToolbarRunAtStartup`), at its saved position when that is in a work area, otherwise in the bottom right
+//! corner of the work area under the pointer, and it is kept inside the work area of its monitor.
+//!
+//! The window is only as tall as the bar, so its tooltips and its menu open in their own popup windows: the tooltips
+//! in a small window that never takes the focus, the menu in the tray menu's window (`tray_menu::show_context_menu`).
+
+use crate::state::AppState;
+use gpui::{
+    div, point, prelude::FluentBuilder, px, size, AnyView, App, AppContext, Bounds, Context, ExternalPaths, FocusHandle,
+    FontWeight, Global, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, WindowBounds, WindowControlArea, WindowDecorations,
+    WindowHandle, WindowKind, WindowOptions,
+};
+use sharex_core::drawing::DPoint;
+use sharex_core::HotkeyType;
+use sharex_icons::app as i;
+use sharex_l10n::{main as m, tr};
+use sharex_ui::flyout::{FlyoutEntry, Toggle};
+use sharex_ui::{hsla, icon, Theme};
+use std::time::{Duration, Instant};
+
+/// `Button.toolbar-action`: 34x34, and the title handle's height.
+const BUTTON: f32 = 34.0;
+/// `StackPanel Spacing="2"` between the handle and the items.
+const SPACING: f32 = 2.0;
+/// `Border#ToolbarFrame`: padding 2, border 1, corner radius 5.
+const FRAME_PADDING: f32 = 2.0;
+const FRAME_BORDER: f32 = 1.0;
+const FRAME_RADIUS: f32 = 5.0;
+/// A separator: 1x22 with a margin of 3 on each side.
+const SEPARATOR_WIDTH: f32 = 1.0;
+const SEPARATOR_HEIGHT: f32 = 22.0;
+const SEPARATOR_MARGIN: f32 = 3.0;
+/// `Border.toolbar-title`: padding 8,0; the text is 13px semibold.
+const TITLE_PADDING: f32 = 8.0;
+const TITLE_FONT: f32 = 13.0;
+const TITLE: &str = "ShareX";
+/// The action icons are 17px.
+const ICON: f32 = 17.0;
+/// The bar's height: a button and the frame around it.
+pub const HEIGHT: f32 = BUTTON + 2.0 * (FRAME_PADDING + FRAME_BORDER);
+/// `ToolTip.ShowDelay="400"`, `ToolTip.BetweenShowDelay="100"`, `ToolTip.VerticalOffset="-4"`.
+const TOOLTIP_DELAY: Duration = Duration::from_millis(400);
+const TOOLTIP_BETWEEN_DELAY: Duration = Duration::from_millis(100);
+const TOOLTIP_OFFSET: f32 = 4.0;
+/// The hover key of the title handle (action buttons use their index).
+const TITLE_KEY: usize = usize::MAX;
+
+/// The width an item takes in the bar.
+fn item_width(job: HotkeyType) -> f32 {
+    if job == HotkeyType::None {
+        SEPARATOR_WIDTH + 2.0 * SEPARATOR_MARGIN
+    } else {
+        BUTTON
+    }
+}
+
+/// Where each item starts from the window's left edge, and the window's width (`SizeToContent="WidthAndHeight"`),
+/// for a title text `title_width` wide.
+pub fn layout(title_width: f32, list: &[HotkeyType]) -> (Vec<f32>, f32) {
+    let mut x = FRAME_BORDER + FRAME_PADDING + title_width + 2.0 * TITLE_PADDING;
+    let mut offsets = Vec::with_capacity(list.len());
+    for job in list {
+        x += SPACING;
+        offsets.push(x);
+        x += item_width(*job);
+    }
+    (offsets, x + FRAME_PADDING + FRAME_BORDER)
+}
+
+/// A rectangle in desktop pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Rect {
+    pub const fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
+        Self { x, y, width, height }
+    }
+
+    fn right(&self) -> i32 {
+        self.x + self.width
+    }
+
+    fn bottom(&self) -> i32 {
+        self.y + self.height
+    }
+
+    /// `PixelRect.Contains`: the right and bottom edges count.
+    fn contains(&self, (x, y): (i32, i32)) -> bool {
+        x >= self.x && x <= self.right() && y >= self.y && y <= self.bottom()
+    }
+
+    /// `PixelRect.ContainsExclusive`, as `Screens.ScreenFromPoint` uses it.
+    fn contains_exclusive(&self, (x, y): (i32, i32)) -> bool {
+        x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+}
+
+/// A monitor (`Avalonia.Platform.Screen`): its bounds, its work area and its scale, in desktop pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Screen {
+    pub bounds: Rect,
+    pub work: Rect,
+    pub scale: f32,
+    pub primary: bool,
+}
+
+/// `Screens.ScreenFromPoint(point) ?? Screens.Primary`.
+fn screen_at(screens: &[Screen], p: (i32, i32)) -> Option<&Screen> {
+    screens.iter().find(|s| s.bounds.contains_exclusive(p)).or_else(|| screens.iter().find(|s| s.primary)).or(screens.first())
+}
+
+/// `PixelSize.FromSize(ClientSize, screen.Scaling)`.
+fn physical_size((width, height): (f32, f32), scale: f32) -> (i32, i32) {
+    ((width * scale).ceil() as i32, (height * scale).ceil() as i32)
+}
+
+/// `RestorePosition`: the saved position when it is in a work area, otherwise the bottom right corner of the work area
+/// under the pointer. `size` is the bar's size in logical pixels.
+pub fn restore_position(saved: DPoint, size: (f32, f32), screens: &[Screen], cursor: (i32, i32)) -> Option<(i32, i32)> {
+    let saved = (saved.x, saved.y);
+    // `Point.IsEmpty`: both 0.
+    if saved != (0, 0) && screens.iter().any(|s| s.work.contains(saved)) {
+        return Some(saved);
+    }
+    let screen = screen_at(screens, cursor)?;
+    let (w, h) = physical_size(size, screen.scale);
+    Some((screen.work.right() - w, screen.work.bottom() - h))
+}
+
+/// `ClampAndSavePosition`: keeps the bar inside the work area of the monitor its top left corner is on.
+pub fn clamp_position(position: (i32, i32), size: (f32, f32), screens: &[Screen]) -> Option<(i32, i32)> {
+    let screen = screen_at(screens, position)?;
+    let area = screen.work;
+    let (w, h) = physical_size(size, screen.scale);
+    let max_x = area.x.max(area.right() - w);
+    let max_y = area.y.max(area.bottom() - h);
+    Some((position.0.clamp(area.x, max_x), position.1.clamp(area.y, max_y)))
+}
+
+/// Where a tooltip of `size` goes for a target at `anchor` (`PlacementMode.Top`, 4px above it, centred on it), kept
+/// inside `area` and below the target when there is no room above. Any unit, as long as all three use the same.
+pub fn tooltip_origin(anchor: (f32, f32, f32, f32), size: (f32, f32), area: (f32, f32, f32, f32)) -> (f32, f32) {
+    let (ax, ay, aw, ah) = anchor;
+    let (w, h) = size;
+    let (x0, y0, x1, y1) = (area.0, area.1, area.0 + area.2, area.1 + area.3);
+    let mut y = ay - TOOLTIP_OFFSET - h;
+    if y < y0 {
+        y = ay + ah + TOOLTIP_OFFSET;
+    }
+    let x = (ax + (aw - w) / 2.0).min(x1 - w).max(x0);
+    (x, y.min(y1 - h).max(y0))
+}
+
+/// The monitors in desktop pixels, with their work areas where the system reports them.
+fn screens() -> Vec<Screen> {
+    let work_areas = crate::sys::monitor_work_areas();
+    sharex_capture::monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            let bounds = Rect::new(m.bounds.x, m.bounds.y, m.bounds.width as i32, m.bounds.height as i32);
+            let work = work_areas
+                .iter()
+                .find(|(b, _)| *b == (bounds.x, bounds.y, bounds.width, bounds.height))
+                .map_or(bounds, |(_, w)| Rect::new(w.0, w.1, w.2, w.3));
+            Screen { bounds, work, scale: m.scale_factor.max(0.1), primary: m.primary }
+        })
+        .collect()
+}
+
+/// Global logical coordinates to desktop pixels, through the monitor that holds the point.
+fn to_physical(p: gpui::Point<Pixels>) -> Option<(i32, i32)> {
+    let (x, y) = (f32::from(p.x), f32::from(p.y));
+    let monitors = sharex_capture::monitors().unwrap_or_default();
+    let m = monitors
+        .iter()
+        .find(|m| x >= m.logical.0 && x < m.logical.0 + m.logical.2 && y >= m.logical.1 && y < m.logical.1 + m.logical.3)
+        .or(monitors.first())?;
+    let scale = m.scale_factor.max(0.1);
+    Some((m.bounds.x + ((x - m.logical.0) * scale).round() as i32, m.bounds.y + ((y - m.logical.1) * scale).round() as i32))
+}
+
+#[derive(Default)]
+struct OpenToolbar(Option<WindowHandle<ActionsToolbarWindow>>);
+impl Global for OpenToolbar {}
+
+pub struct ActionsToolbarWindow {
+    focus: FocusHandle,
+    /// Files are dragged over the bar (`DropOverlay`).
+    drag_over: bool,
+    /// The bar's size in logical pixels, as last laid out.
+    size: (f32, f32),
+    /// The bar has been placed; moves are clamped and saved from then on (`_positionReady`).
+    position_ready: bool,
+    /// The item under the pointer and a counter that cancels pending tooltips.
+    hovered: Option<usize>,
+    hover_epoch: u64,
+    tooltip: Option<WindowHandle<TooltipWindow>>,
+    tooltip_closed: Option<Instant>,
+    _subscriptions: Vec<Subscription>,
+}
+
+fn handle(cx: &mut App) -> Option<WindowHandle<ActionsToolbarWindow>> {
+    cx.default_global::<OpenToolbar>().0
+}
+
+/// Whether the toolbar is open.
+pub fn is_open(cx: &mut App) -> bool {
+    match handle(cx) {
+        Some(h) => h.update(cx, |_, _, _| ()).is_ok(),
+        None => false,
+    }
+}
+
+/// Opens the toolbar, or activates it when it is open (`ActionsToolbarWindowIntegration.Show`).
+pub fn show(cx: &mut App) {
+    if let Some(h) = handle(cx) {
+        if h.update(cx, |_, window, _| window.activate_window()).is_ok() {
+            return;
+        }
+    }
+    open(cx);
+}
+
+/// Opens the toolbar, or closes it when it is open (`ActionsToolbarWindowIntegration.Toggle`).
+pub fn toggle(cx: &mut App) {
+    if is_open(cx) {
+        close(cx);
+    } else {
+        open(cx);
+    }
+}
+
+/// Closes the toolbar and saves the settings (`Closed += SaveApplicationConfigAsync`).
+pub fn close(cx: &mut App) {
+    if let Some(h) = cx.default_global::<OpenToolbar>().0.take() {
+        let _ = h.update(cx, |view, window, cx| {
+            view.close_tooltip(cx);
+            window.remove_window();
+        });
+    }
+    AppState::get_mut(cx).save();
+}
+
+/// Rebuilds the bar after its action list changed (`RefreshToolbar`).
+pub fn refresh(cx: &mut App) {
+    if let Some(h) = handle(cx) {
+        let _ = h.update(cx, |_, _, cx| cx.notify());
+    }
+}
+
+/// Applies `ActionsToolbarStayTopMost` to the open toolbar, or keeps it off the top (while the editor is open).
+fn apply_topmost(topmost: Option<bool>, cx: &mut App) {
+    let topmost = topmost.unwrap_or(AppState::get(cx).config.actions_toolbar_stay_top_most);
+    if let Some(h) = handle(cx) {
+        let _ = h.update(cx, |_, window, _| crate::platform::set_topmost(window, topmost));
+    }
+}
+
+/// The width of the "ShareX" title before a window exists to measure it with: the sum of the glyph advances.
+fn estimated_title_width(cx: &App) -> f32 {
+    let theme = Theme::get(cx);
+    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(theme.font_family) };
+    let text = cx.text_system();
+    let id = text.resolve_font(&font);
+    TITLE.chars().map(|c| text.advance(id, px(TITLE_FONT), c).map_or(TITLE_FONT * 0.6, |s| f32::from(s.width))).sum::<f32>().ceil()
+}
+
+fn title_width(window: &mut Window, cx: &App) -> f32 {
+    let theme = Theme::get(cx);
+    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(theme.font_family) };
+    let text = SharedString::from(TITLE);
+    let run = gpui::TextRun { len: text.len(), font, color: hsla(theme.palette.text), background_color: None, underline: None, strikethrough: None };
+    f32::from(window.text_system().shape_line(text, px(TITLE_FONT), &[run], None).width).ceil()
+}
+
+fn open(cx: &mut App) {
+    let config = &AppState::get(cx).config;
+    let list = config.actions_toolbar_list.clone();
+    let saved = config.actions_toolbar_position;
+    let topmost = config.actions_toolbar_stay_top_most;
+    let (_, width) = layout(estimated_title_width(cx), &list);
+    let logical = (width, HEIGHT);
+    let screens = screens();
+    let cursor = sharex_capture::cursor_position().unwrap_or((0, 0));
+    let position = restore_position(saved, logical, &screens, cursor).and_then(|p| clamp_position(p, logical, &screens).or(Some(p)));
+    let bar_size = size(px(logical.0), px(logical.1));
+    let bounds = position
+        .and_then(|p| crate::tray_menu::to_logical(p).map(|o| Bounds::new(o, bar_size)))
+        .unwrap_or_else(|| Bounds::centered(None, bar_size, cx));
+    let physical = position.map(|p| {
+        let scale = screen_at(&screens, p).map_or(1.0, |s| s.scale);
+        let (w, h) = physical_size(logical, scale);
+        (p.0, p.1, w, h)
+    });
+    let title = SharedString::from(tr(m::ActionsToolbarWindow_Title));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        window_decorations: Some(WindowDecorations::Client),
+        is_resizable: false,
+        is_minimizable: false,
+        // A popup: no taskbar button (`ShowInTaskbar="False"`).
+        kind: WindowKind::PopUp,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let opened = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title);
+        // A plain popup at exactly these desktop pixels, without Windows 11's frame, activated (`Activate()`).
+        crate::platform::make_menu_popup(window, true, physical);
+        if !topmost {
+            crate::platform::set_topmost(window, false);
+        }
+        window.on_window_should_close(cx, |_, cx| {
+            cx.default_global::<OpenToolbar>().0 = None;
+            AppState::get_mut(cx).save();
+            true
+        });
+        cx.new(|cx| {
+            let moved = cx.observe_window_bounds(window, |this: &mut ActionsToolbarWindow, window, cx| this.clamp_and_save(window, cx));
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            ActionsToolbarWindow {
+                focus,
+                drag_over: false,
+                size: logical,
+                position_ready: false,
+                hovered: None,
+                hover_epoch: 0,
+                tooltip: None,
+                tooltip_closed: None,
+                _subscriptions: vec![moved],
+            }
+        })
+    });
+    match opened {
+        Ok(h) => {
+            cx.default_global::<OpenToolbar>().0 = Some(h);
+            // `OnOpened`: placed, so moves are clamped and saved from now on.
+            let _ = h.update(cx, |view, window, cx| {
+                view.position_ready = true;
+                view.clamp_and_save(window, cx);
+            });
+        }
+        Err(e) => log::error!("opening the actions toolbar failed: {e:#}"),
+    }
+}
+
+impl ActionsToolbarWindow {
+    /// The window's top left corner in desktop pixels.
+    fn physical_origin(window: &Window) -> Option<(i32, i32)> {
+        crate::platform::window_rect(window).map(|r| (r.0, r.1)).or_else(|| to_physical(window.bounds().origin))
+    }
+
+    /// `ClampAndSavePosition`: keeps the bar in the work area of its monitor and remembers where it is. Moving the
+    /// window needs desktop coordinates, which only Windows gives; elsewhere the position is only remembered.
+    fn clamp_and_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.position_ready {
+            return;
+        }
+        let Some(origin) = Self::physical_origin(window) else { return };
+        let screens = screens();
+        let adjusted = clamp_position(origin, self.size, &screens).unwrap_or(origin);
+        if adjusted != origin
+            && let Some((_, _, w, h)) = crate::platform::window_rect(window)
+        {
+            crate::platform::set_window_rect(window, (adjusted.0, adjusted.1, w, h), cx);
+        }
+        AppState::get_mut(cx).config.actions_toolbar_position = DPoint { x: adjusted.0, y: adjusted.1 };
+    }
+
+    /// Resizes the window to the bar after the action list or the scale changed (`SizeToContent`).
+    fn fit(&mut self, wanted: (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
+        self.size = wanted;
+        match crate::platform::window_rect(window) {
+            Some((x, y, _, _)) => {
+                let (w, h) = physical_size(wanted, window.scale_factor());
+                crate::platform::set_window_rect(window, (x, y, w, h), cx);
+            }
+            None => window.resize(size(px(wanted.0), px(wanted.1))),
+        }
+        // `Dispatcher.UIThread.Post(ClampAndSavePosition)`, once the new size is in place.
+        cx.defer_in(window, |this, window, cx| this.clamp_and_save(window, cx));
+    }
+
+    fn close_tooltip(&mut self, cx: &mut App) {
+        if let Some(t) = self.tooltip.take() {
+            let _ = t.update(cx, |_, window, _| window.remove_window());
+            self.tooltip_closed = Some(Instant::now());
+        }
+    }
+
+    /// Shows the item's tooltip after the delay while the pointer stays on it, and hides it when the pointer leaves.
+    #[allow(clippy::too_many_arguments)]
+    fn on_hover(&mut self, key: usize, hovered: bool, text: SharedString, anchor_x: f32, anchor_w: f32, window: &mut Window, cx: &mut Context<Self>) {
+        if hovered {
+            if self.hovered == Some(key) {
+                return;
+            }
+            self.close_tooltip(cx);
+            self.hovered = Some(key);
+            self.hover_epoch += 1;
+            let epoch = self.hover_epoch;
+            let delay = if self.tooltip_closed.is_some_and(|t| t.elapsed() < TOOLTIP_BETWEEN_DELAY) { Duration::ZERO } else { TOOLTIP_DELAY };
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = this.update_in(cx, |view, window, cx| {
+                    if view.hover_epoch == epoch && view.tooltip.is_none() {
+                        view.open_tooltip(text, anchor_x, anchor_w, window, cx);
+                    }
+                });
+            })
+            .detach();
+        } else if self.hovered == Some(key) {
+            self.hovered = None;
+            self.hover_epoch += 1;
+            self.close_tooltip(cx);
+        }
+    }
+
+    /// Opens the tooltip over the item at `anchor_x` (from the window's left edge, logical pixels).
+    fn open_tooltip(&mut self, text: SharedString, anchor_x: f32, anchor_w: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = Theme::get(cx).clone();
+        let font = gpui::font(theme.font_family);
+        let run = gpui::TextRun { len: text.len(), font, color: hsla(theme.palette.text), background_color: None, underline: None, strikethrough: None };
+        let text_width = f32::from(window.text_system().shape_line(text.clone(), px(12.0), &[run], None).width).ceil();
+        // The tooltip style: 12px text, padding 8,5,8,7, a 1px border, at most 320 wide.
+        let tip = ((text_width + 18.0).min(320.0), (12.0 * theme.line_height).ceil() + 14.0);
+        let anchor_y = FRAME_BORDER + FRAME_PADDING;
+        let (bounds, physical) = match crate::platform::window_rect(window) {
+            Some((wx, wy, _, _)) => {
+                let s = window.scale_factor();
+                let anchor = (wx as f32 + anchor_x * s, wy as f32 + anchor_y * s, anchor_w * s, BUTTON * s);
+                let tip_px = (tip.0 * s, tip.1 * s);
+                let area = screen_at(&screens(), (wx, wy)).map_or((f32::MIN / 4.0, f32::MIN / 4.0, f32::MAX / 2.0, f32::MAX / 2.0), |sc| {
+                    (sc.bounds.x as f32, sc.bounds.y as f32, sc.bounds.width as f32, sc.bounds.height as f32)
+                });
+                let (x, y) = tooltip_origin(anchor, tip_px, area);
+                let rect = (x.round() as i32, y.round() as i32, tip_px.0.ceil() as i32, tip_px.1.ceil() as i32);
+                let origin = crate::tray_menu::to_logical((rect.0, rect.1)).unwrap_or_else(|| point(px(0.0), px(0.0)));
+                (Bounds::new(origin, size(px(tip.0), px(tip.1))), Some(rect))
+            }
+            None => {
+                let o = window.bounds().origin;
+                let anchor = (f32::from(o.x) + anchor_x, f32::from(o.y) + anchor_y, anchor_w, BUTTON);
+                let area = window
+                    .display(cx)
+                    .map(|d| d.bounds())
+                    .map_or((f32::MIN / 4.0, f32::MIN / 4.0, f32::MAX / 2.0, f32::MAX / 2.0), |b| {
+                        (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
+                    });
+                let (x, y) = tooltip_origin(anchor, tip, area);
+                (Bounds::new(point(px(x), px(y)), size(px(tip.0), px(tip.1))), None)
+            }
+        };
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: None,
+            focus: false,
+            kind: WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            app_id: Some("ShareX".into()),
+            ..Default::default()
+        };
+        let opened = cx.open_window(options, move |window, cx| {
+            if let Some(rect) = physical {
+                crate::platform::make_notification_window(window, rect);
+            }
+            let content = sharex_ui::tooltip::Tooltip::view(text, window, cx);
+            cx.new(|_| TooltipWindow { content })
+        });
+        match opened {
+            Ok(t) => self.tooltip = Some(t),
+            Err(e) => log::warn!("opening a toolbar tooltip failed: {e:#}"),
+        }
+    }
+
+    /// Opens the toolbar menu at the pointer (`TitleHandle.ContextMenu`).
+    fn open_menu(&mut self, cx: &mut Context<Self>) {
+        self.close_tooltip(cx);
+        let Some(p) = sharex_capture::cursor_position() else { return };
+        cx.defer(move |cx| crate::tray_menu::show_context_menu(p, toolbar_menu, cx));
+    }
+}
+
+/// `CreateToolbarMenu`.
+fn toolbar_menu(cx: &App) -> Vec<FlyoutEntry> {
+    let c = &AppState::get(cx).config;
+    vec![
+        FlyoutEntry::item(tr(m::ActionsToolbarWindow_Close), "", close),
+        FlyoutEntry::Separator,
+        FlyoutEntry::item(tr(m::ActionsToolbarWindow_LockPosition), "", |cx| {
+            let state = AppState::get_mut(cx);
+            state.config.actions_toolbar_lock_position = !state.config.actions_toolbar_lock_position;
+            state.save();
+            refresh(cx);
+        })
+        .toggle(Toggle::CheckBox(c.actions_toolbar_lock_position)),
+        FlyoutEntry::item(tr(m::ActionsToolbarWindow_StayOnTop), "", |cx| {
+            let state = AppState::get_mut(cx);
+            state.config.actions_toolbar_stay_top_most = !state.config.actions_toolbar_stay_top_most;
+            state.save();
+            apply_topmost(None, cx);
+        })
+        .toggle(Toggle::CheckBox(c.actions_toolbar_stay_top_most)),
+        FlyoutEntry::item(tr(m::ActionsToolbarWindow_OpenAtStartup), "", |cx| {
+            let state = AppState::get_mut(cx);
+            state.config.actions_toolbar_run_at_startup = !state.config.actions_toolbar_run_at_startup;
+            state.save();
+        })
+        .toggle(Toggle::CheckBox(c.actions_toolbar_run_at_startup)),
+        FlyoutEntry::Separator,
+        FlyoutEntry::item(tr(m::ActionsToolbarWindow_Edit), "", show_editor),
+    ]
+}
+
+/// `ShowEditorAsync`: the toolbar leaves the top while its editor is open, and is rebuilt when the editor closes.
+fn show_editor(cx: &mut App) {
+    let owner = handle(cx).and_then(|h| h.update(cx, |_, window, _| crate::platform::owner(window)).ok().flatten());
+    apply_topmost(Some(false), cx);
+    crate::actions_toolbar_editor::open(
+        owner,
+        |cx| {
+            apply_topmost(None, cx);
+            refresh(cx);
+        },
+        cx,
+    );
+}
+
+/// Runs an action (`OnActionClick`).
+fn run(job: HotkeyType, cx: &mut App) {
+    // After the click: a job may open a window or a prompt, which GPUI cannot do while it dispatches this window's
+    // event.
+    cx.defer(move |cx| crate::jobs::execute_job(job, None, cx));
+}
+
+/// A tooltip in its own window.
+pub struct TooltipWindow {
+    content: AnyView,
+}
+
+impl Render for TooltipWindow {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.content.clone())
+    }
+}
+
+impl Render for ActionsToolbarWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        let config = &AppState::get(cx).config;
+        let list = config.actions_toolbar_list.clone();
+        let locked = config.actions_toolbar_lock_position;
+
+        let title_width = title_width(window, cx);
+        let (offsets, width) = layout(title_width, &list);
+        let wanted = (width, HEIGHT);
+        if (wanted.0 - self.size.0).abs() > 0.5 || (wanted.1 - self.size.1).abs() > 0.5 {
+            cx.defer_in(window, move |this, window, cx| this.fit(wanted, window, cx));
+        }
+
+        let hover = hsla(p.control_background_hover);
+        let pressed = hsla(p.control_background);
+        let title_anchor_w = title_width + 2.0 * TITLE_PADDING;
+        let title_anchor_x = FRAME_BORDER + FRAME_PADDING;
+        let title = div()
+            .id("toolbar-title")
+            .h(px(BUTTON))
+            .px(px(TITLE_PADDING))
+            .rounded(px(4.0))
+            .flex()
+            .items_center()
+            .hover(move |s| s.bg(hover))
+            .when(!locked, |d| d.window_control_area(WindowControlArea::Drag).cursor(sharex_ui::cursor::size_all()))
+            .child(div().text_size(px(TITLE_FONT)).font_weight(FontWeight::SEMIBOLD).child(TITLE))
+            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                this.on_hover(TITLE_KEY, *hovered, tr(m::ActionsToolbarWindow_Tip).into(), title_anchor_x, title_anchor_w, window, cx)
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.close_tooltip(cx);
+                    if !AppState::get(cx).config.actions_toolbar_lock_position {
+                        crate::platform::begin_move_drag(window);
+                    }
+                }),
+            )
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.defer(close))
+            .on_mouse_up(MouseButton::Right, cx.listener(|this, _, _, cx| this.open_menu(cx)));
+
+        let mut row = div().flex().items_center().gap(px(SPACING)).child(title);
+        for (index, job) in list.iter().copied().enumerate() {
+            if job == HotkeyType::None {
+                row = row.child(div().w(px(SEPARATOR_WIDTH)).h(px(SEPARATOR_HEIGHT)).mx(px(SEPARATOR_MARGIN)).bg(hsla(p.border)));
+                continue;
+            }
+            let x = offsets[index];
+            let tip: SharedString = sharex_core::text::hotkey_type_description(job).into();
+            row = row.child(
+                div()
+                    .id(("toolbar-action", index))
+                    .size(px(BUTTON))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(move |s| s.bg(hover))
+                    .active(move |s| s.bg(pressed))
+                    // Icons sit on the toolbar surface, so they use the accent icon color.
+                    .child(icon(crate::menus::job_icon(job), ICON, p.accent_icon))
+                    .on_hover(cx.listener(move |this, hovered: &bool, window, cx| this.on_hover(index, *hovered, tip.clone(), x, BUTTON, window, cx)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_tooltip(cx)))
+                    .on_click(move |_, _, cx| run(job, cx)),
+            );
+        }
+
+        let overlay = div()
+            .absolute()
+            .inset_0()
+            .rounded(px(4.0))
+            .bg(hsla(p.overlay_modal))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(7.0))
+            .child(icon(i::UPLOAD, 16.0, p.accent_icon))
+            .child(div().font_weight(FontWeight::NORMAL).child(tr(m::ActionsToolbarWindow_DropToUpload)));
+
+        div()
+            .id("actions-toolbar")
+            .track_focus(&self.focus)
+            .size_full()
+            // `Window.Background` and the frame both use the toolbar brush.
+            .bg(hsla(p.background_toolbar))
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .text_color(hsla(p.text))
+            .child(
+                div()
+                    .size_full()
+                    .p(px(FRAME_PADDING))
+                    .border(px(FRAME_BORDER))
+                    .border_color(hsla(p.border))
+                    .rounded(px(FRAME_RADIUS))
+                    .bg(hsla(p.background_toolbar))
+                    .child(div().relative().size_full().child(row).when(self.drag_over, |d| d.child(overlay))),
+            )
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered && this.drag_over {
+                    this.drag_over = false;
+                    cx.notify();
+                }
+            }))
+            .on_drag_move::<ExternalPaths>(cx.listener(|this, _, _, cx| {
+                if !this.drag_over {
+                    this.drag_over = true;
+                    cx.notify();
+                }
+            }))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.drag_over = false;
+                let files: Vec<_> = paths.paths().to_vec();
+                if !files.is_empty() {
+                    // `UploadManager.DragDropUpload`, after the drop event (the upload may open a prompt).
+                    cx.defer(move |cx| {
+                        let task = AppState::get(cx).default_task_settings();
+                        crate::upload_jobs::upload_files(files, task, cx);
+                    });
+                }
+                cx.notify();
+            }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sharex_core::settings::ApplicationConfig;
+
+    const MAIN: Screen = Screen { bounds: Rect::new(0, 0, 1920, 1080), work: Rect::new(0, 0, 1920, 1040), scale: 1.0, primary: true };
+    const RIGHT: Screen = Screen { bounds: Rect::new(1920, 0, 2560, 1440), work: Rect::new(1920, 0, 2560, 1392), scale: 1.5, primary: false };
+
+    #[test]
+    fn the_default_list_matches_the_csharp_defaults() {
+        use HotkeyType::*;
+        let c = ApplicationConfig::default();
+        assert_eq!(c.actions_toolbar_list, vec![RectangleRegion, PrintScreen, ScreenRecorder, None, FileUpload, ClipboardUploadWithContentViewer]);
+        assert!(!c.actions_toolbar_run_at_startup);
+        assert_eq!(c.actions_toolbar_position, DPoint { x: 0, y: 0 });
+        assert!(!c.actions_toolbar_lock_position);
+        assert!(c.actions_toolbar_stay_top_most);
+    }
+
+    #[test]
+    fn settings_round_trip_in_the_csharp_format() {
+        let json = r#"{"ActionsToolbarList":["PrintScreen","None","OpenHistory"],"ActionsToolbarRunAtStartup":true,
+            "ActionsToolbarPosition":"120, -40","ActionsToolbarLockPosition":true,"ActionsToolbarStayTopMost":false}"#;
+        let c: ApplicationConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(c.actions_toolbar_list, vec![HotkeyType::PrintScreen, HotkeyType::None, HotkeyType::OpenHistory]);
+        assert!(c.actions_toolbar_run_at_startup);
+        assert_eq!(c.actions_toolbar_position, DPoint { x: 120, y: -40 });
+        assert!(c.actions_toolbar_lock_position);
+        assert!(!c.actions_toolbar_stay_top_most);
+        let out = serde_json::to_value(&c).unwrap();
+        assert_eq!(out["ActionsToolbarList"], serde_json::json!(["PrintScreen", "None", "OpenHistory"]));
+        assert_eq!(out["ActionsToolbarPosition"], serde_json::json!("120, -40"));
+        assert_eq!(out["ActionsToolbarRunAtStartup"], serde_json::json!(true));
+        assert_eq!(out["ActionsToolbarLockPosition"], serde_json::json!(true));
+        assert_eq!(out["ActionsToolbarStayTopMost"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn the_bar_is_as_wide_as_its_items() {
+        use HotkeyType::*;
+        // Border and padding, the title with its padding, then spacing and an item per entry.
+        let (offsets, width) = layout(40.0, &[RectangleRegion, None, FileUpload]);
+        assert_eq!(offsets, vec![61.0, 97.0, 106.0]);
+        assert_eq!(width, 143.0);
+        let (offsets, width) = layout(40.0, &[]);
+        assert!(offsets.is_empty());
+        assert_eq!(width, 62.0);
+        assert_eq!(HEIGHT, 40.0);
+    }
+
+    #[test]
+    fn a_saved_position_in_a_work_area_is_kept() {
+        let screens = [MAIN, RIGHT];
+        assert_eq!(restore_position(DPoint { x: 2000, y: 100 }, (200.0, 40.0), &screens, (10, 10)), Some((2000, 100)));
+        // The right and bottom edges of a work area count (`PixelRect.Contains`).
+        assert_eq!(restore_position(DPoint { x: 1920, y: 1040 }, (200.0, 40.0), &[MAIN], (10, 10)), Some((1920, 1040)));
+    }
+
+    #[test]
+    fn otherwise_the_bar_goes_in_the_corner_under_the_pointer() {
+        let screens = [MAIN, RIGHT];
+        // Never saved (0, 0 is `Point.Empty`), on the monitor under the pointer, at that monitor's scale.
+        assert_eq!(restore_position(DPoint::default(), (200.0, 40.0), &screens, (2500, 700)), Some((4480 - 300, 1392 - 60)));
+        // Saved on a monitor that is gone: the pointer's monitor.
+        assert_eq!(restore_position(DPoint { x: -3000, y: 5 }, (200.0, 40.0), &screens, (100, 100)), Some((1720, 1000)));
+        // A pointer outside every monitor falls back to the primary one.
+        assert_eq!(restore_position(DPoint::default(), (200.0, 40.0), &screens, (-50, -50)), Some((1720, 1000)));
+        assert_eq!(restore_position(DPoint::default(), (200.0, 40.0), &[], (0, 0)), Option::None);
+    }
+
+    #[test]
+    fn moves_are_kept_inside_the_work_area() {
+        let screens = [MAIN, RIGHT];
+        assert_eq!(clamp_position((1800, 1030), (200.0, 40.0), &screens), Some((1720, 1000)));
+        assert_eq!(clamp_position((500, 300), (200.0, 40.0), &screens), Some((500, 300)));
+        // On the second monitor, in its own pixels.
+        assert_eq!(clamp_position((4400, 1380), (200.0, 40.0), &screens), Some((4180, 1332)));
+        // Off every monitor: clamped into the primary work area.
+        assert_eq!(clamp_position((-400, -20), (200.0, 40.0), &screens), Some((0, 0)));
+        // A bar wider than the work area stays at its left edge.
+        assert_eq!(clamp_position((300, 10), (4000.0, 40.0), &[MAIN]), Some((0, 10)));
+    }
+
+    #[test]
+    fn tooltips_go_above_the_item_and_stay_on_screen() {
+        let area = (0.0, 0.0, 1920.0, 1080.0);
+        assert_eq!(tooltip_origin((100.0, 500.0, 34.0, 34.0), (80.0, 26.0), area), (77.0, 470.0));
+        // No room above: below.
+        assert_eq!(tooltip_origin((100.0, 10.0, 34.0, 34.0), (80.0, 26.0), area), (77.0, 48.0));
+        // Kept inside the monitor horizontally.
+        assert_eq!(tooltip_origin((1900.0, 500.0, 20.0, 34.0), (80.0, 26.0), area), (1840.0, 470.0));
+        assert_eq!(tooltip_origin((0.0, 500.0, 20.0, 34.0), (80.0, 26.0), area), (0.0, 470.0));
+    }
+}

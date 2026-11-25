@@ -11,7 +11,7 @@ use gpui::{
     ParentElement, Pixels, Point, Render, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
     WindowOptions,
 };
-use sharex_ui::flyout::{dismiss_layer, FlyoutMenu};
+use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
 use std::time::Duration;
 
 struct TrayMenuWindow {
@@ -125,6 +125,18 @@ pub fn show(physical: (i32, i32), cx: &mut App) {
         close(cx);
         return;
     }
+    let menu = cx.new(|_| FlyoutMenu::new("tray-menu", crate::menus::tray_menu, |_, cx| close(cx)));
+    open_menu(physical, menu, cx);
+}
+
+/// Opens a `ContextMenu` style menu at a desktop pixel position in the same popup window, for windows too small to
+/// hold their own context menu (the Actions toolbar). It closes like the tray menu.
+pub fn show_context_menu(physical: (i32, i32), source: impl Fn(&App) -> Vec<FlyoutEntry> + 'static, cx: &mut App) {
+    let menu = cx.new(|_| FlyoutMenu::context("context-menu", source, |_, cx| close(cx)));
+    open_menu(physical, menu, cx);
+}
+
+fn open_menu(physical: (i32, i32), menu: Entity<FlyoutMenu>, cx: &mut App) {
     // Desktop pixels to the logical coordinates of the monitor under the pointer.
     let monitors = sharex_capture::monitors().unwrap_or_default();
     let Some(monitor) = monitors.iter().find(|m| m.bounds.contains(physical.0, physical.1)).or(monitors.first()) else { return };
@@ -135,7 +147,6 @@ pub fn show(physical: (i32, i32), cx: &mut App) {
     let bounds = Bounds::new(point(px(lx), px(ly)), size(px(lw), px(lh)));
     let existing = cx.default_global::<TrayMenuGlobal>().window;
     let Some(handle) = existing.or_else(|| create_window(bounds, cx)) else { return };
-    let menu = cx.new(|_| FlyoutMenu::new("tray-menu", crate::menus::tray_menu, |_, cx| close(cx)));
     let shown = handle.update(cx, |view, window, cx| {
         view.menu = Some(menu);
         view.position = local;
@@ -179,7 +190,7 @@ fn watch_outside_clicks(bounds: Bounds<Pixels>, cx: &mut App) {
 }
 
 /// Desktop pixels to global logical coordinates through the monitor under the point.
-fn to_logical(physical: (i32, i32)) -> Option<Point<Pixels>> {
+pub(crate) fn to_logical(physical: (i32, i32)) -> Option<Point<Pixels>> {
     let monitors = sharex_capture::monitors().unwrap_or_default();
     let monitor = monitors.iter().find(|m| m.bounds.contains(physical.0, physical.1)).or(monitors.first())?;
     let (lx, ly, _, _) = monitor.logical;

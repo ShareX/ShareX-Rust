@@ -100,3 +100,29 @@ pub fn set_taskbar_progress(native_handle: isize, progress: TaskbarProgress) {
         }
     });
 }
+
+/// Every monitor's bounds and work area (without the taskbar) in desktop pixels, as (x, y, width, height)
+/// (`Screen.Bounds` and `Screen.WorkingArea`).
+pub fn monitor_work_areas() -> Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))> {
+    use windows_sys::Win32::Foundation::{LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+
+    fn rect(r: &RECT) -> (i32, i32, i32, i32) {
+        (r.left, r.top, r.right - r.left, r.bottom - r.top)
+    }
+    unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> windows_sys::core::BOOL {
+        // SAFETY: `data` is the `Vec` passed to `EnumDisplayMonitors` below, alive for the whole call.
+        let list = unsafe { &mut *(data as *mut Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))>) };
+        let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if unsafe { GetMonitorInfoW(monitor, &mut info) } != 0 {
+            list.push((rect(&info.rcMonitor), rect(&info.rcWork)));
+        }
+        1
+    }
+    let mut list = Vec::new();
+    unsafe {
+        EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(each), &mut list as *mut _ as LPARAM);
+    }
+    list
+}
