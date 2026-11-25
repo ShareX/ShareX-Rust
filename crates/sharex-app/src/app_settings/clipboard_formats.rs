@@ -4,8 +4,8 @@
 
 use crate::state::AppState;
 use crate::tasks::TaskItem;
-use gpui::base::input::{InputContextMenuCapabilities, NativeMenu};
 use gpui::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui::component::Sizable as _;
 use gpui::{
     div, point, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point, Render,
@@ -179,15 +179,6 @@ impl ClipboardFormatsPage {
         let current = editing.and_then(|i| Self::formats(cx).get(i).cloned()).unwrap_or_default();
         let description = cx.new(|cx| InputState::new(window, cx).default_value(current.description));
         let format = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true).default_value(current.format));
-        let view = cx.entity().downgrade();
-        let input = format.downgrade();
-        let handler: Rc<dyn Fn(NativeMenu, InputContextMenuCapabilities, Point<Pixels>, &mut Window, &mut App)> =
-            Rc::new(move |_, _, position, window, cx| {
-                let handle = window.window_handle();
-                let input = input.clone();
-                let _ = view.update(cx, |this, cx| this.open_variable_menu(position, handle, input, cx));
-            });
-        format.update(cx, |state, _| state.on_context_menu(handler));
         // `ClipboardFormatDescriptionBox.Focus()` and `SelectAll()`.
         description.update(cx, |state, cx| {
             state.focus(window, cx);
@@ -331,7 +322,8 @@ impl ClipboardFormatsPage {
                     .pl(px(16.0))
                     .pr(px(16.0))
                     .pt(px(11.0))
-                    .pb(px(14.0))
+                    // 15 rather than 14: Avalonia rounds each line up to whole pixels, which makes the rows 59px.
+                    .pb(px(15.0))
                     .rounded(px(4.0))
                     .flex()
                     .flex_col()
@@ -404,6 +396,17 @@ impl ClipboardFormatsPage {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let label = |text: &'static str| div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text);
+        // The variable menu replaces the input's own Cut, Copy and Paste menu: the builder opens it and returns the
+        // empty native menu, which is not shown.
+        let format_box = {
+            let view = cx.entity().downgrade();
+            let input = editor.format.downgrade();
+            Textarea::new(&editor.format).appearance(false).with_size(gpui::component::Size::Size(px(16.0))).size_full().context_menu(move |menu, window, cx| {
+                let (position, handle, input) = (window.mouse_position(), window.window_handle(), input.clone());
+                let _ = view.update(cx, |this, cx| this.open_variable_menu(position, handle, input, cx));
+                menu
+            })
+        };
         let title = tr(if editor.editing.is_some() { m::ApplicationSettingsWindow_EditClipboardFormat } else { m::ApplicationSettingsWindow_AddClipboardFormat });
         let (save, cancel) = (cx.entity(), cx.entity());
         let dialog = div()
@@ -452,7 +455,8 @@ impl ClipboardFormatsPage {
                                     .flex_col()
                                     .gap(px(3.0))
                                     .child(label(tr(m::ApplicationSettingsWindow_Description)))
-                                    .child(text_box_frame(true, &p).min_w(px(300.0)).child(Input::new(&editor.description).appearance(false))),
+                                    // `TextBox.form-control`: padding 8,4, so the text starts 8px in.
+                                    .child(text_box_frame(true, &p).min_w(px(300.0)).child(Input::new(&editor.description).appearance(false).px_0())),
                             )
                             .child(
                                 div()
@@ -461,7 +465,9 @@ impl ClipboardFormatsPage {
                                     .gap(px(3.0))
                                     .child(label(tr(m::ApplicationSettingsWindow_Format)))
                                     // `Height="150"`, `AcceptsReturn`, wrapping, text at the top.
-                                    .child(text_box_frame(true, &p).h(px(150.0)).items_start().py(px(5.0)).child(Textarea::new(&editor.format).appearance(false).size_full()))
+                                    // The multi-line editor pads its text by its size (8,2 at `Size(16)`, with the 14px text of the
+                                    // other inputs), which with 2px here gives the box's padding 8,4.
+                                    .child(text_box_frame(true, &p).h(px(150.0)).items_start().px_0().py(px(2.0)).child(format_box))
                                     .child(hint(tr(m::ApplicationSettingsWindow_RightClickToInsertAVariable), &p).font_weight(FontWeight::NORMAL)),
                             )
                             .child(hint(supported_variables_text(), &p).font_weight(FontWeight::NORMAL))

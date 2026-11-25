@@ -186,7 +186,7 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 
 ### Application settings
 
-`Presentation/ApplicationSettings`. Pages General, Theme, Paths, Settings, Main window, Upload, History, Print, Proxy and Advanced exist, with search.
+`Presentation/ApplicationSettings`. Pages General, Theme, Paths, Settings, Main window, Clipboard formats, Upload, History, Print, Proxy and Advanced exist, with search.
 
 | ID | Task | Windows | Linux | macOS | Size | Needs | Issue | Legacy | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -195,7 +195,7 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 | AS-03 | Integration page: file manager and shell menu entries | Not started | Not started | Not started | M |  | [#29](https://github.com/ShareX/ShareX-Rust/issues/29) | IntegrationHelpers.cs | Per platform; needs a design for Linux file managers |
 | AS-04 | Integration page: browser extensions and the native messaging host | Not started | Not started | Not started | M |  | [#30](https://github.com/ShareX/ShareX-Rust/issues/30) | NativeMessageInput.cs | `ShareX.NativeMessagingHost`, Chrome and Firefox manifests |
 | AS-05 | Integration page: Steam | Not started | Not started | Not started | S |  | [#31](https://github.com/ShareX/ShareX-Rust/issues/31) |  |  |
-| AS-06 | Clipboard formats page | Not started | Not started | Not started | S |  | [#32](https://github.com/ShareX/ShareX-Rust/issues/32) |  |  |
+| AS-06 | Clipboard formats page | Done | Not checked | Not checked | S |  | [#32](https://github.com/ShareX/ShareX-Rust/issues/32) | Presentation/ApplicationSettings | The list (description and format, first one selected), Add, Edit and Remove (the next format is selected), and the editor over the window: description, format box with the variable menu on right-click (Upload result, then the name parser variables by category), the supported variables line, the empty-field errors, Save, Cancel and Escape. `ClipboardContentFormats` is read and written as C# ShareX does. Pixel-compared on Windows at 100% (page 1.8%, editor 3.8% differ: text antialiasing, the selection color, the dialog 2px shorter from line rounding). The variable menu has no tooltips with the variable descriptions. The formats are not shown yet: the Copy submenu (MW-04) and the After upload window come first ([#361](https://github.com/ShareX/ShareX-Rust/issues/361)) |
 | AS-07 | Theme: accent color, spacing sliders, compact density, system theme | Not started | Not started | Not started | M |  | [#33](https://github.com/ShareX/ShareX-Rust/issues/33) | ShareX.Avalonia/Theming | AccentPalette, SpacingArea, CompactMode |
 | AS-08 | Edit quick task menu | Not started | Not started | Not started | S | TP-09 | [#34](https://github.com/ShareX/ShareX-Rust/issues/34) | Presentation/QuickTaskMenuEditor |  |
 | AS-09 | Personal folder editing | Not started | Not started | Not started | S |  | [#35](https://github.com/ShareX/ShareX-Rust/issues/35) |  |  |
