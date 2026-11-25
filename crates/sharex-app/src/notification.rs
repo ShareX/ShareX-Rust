@@ -361,16 +361,62 @@ pub fn init(cx: &mut App) {
         return;
     }
     cx.set_app_identity("ShareX", "ShareX");
-    cx.on_system_notification_response(|response, cx| {
-        let global = cx.default_global::<NotificationGlobal>();
-        let Some(config) = global.system.iter().find(|(tag, _)| *tag == response.tag).map(|(_, c)| c.clone()) else { return };
-        let action = match &response.action_id {
-            Some(id) => ToastClickAction::from_name(id).unwrap_or(ToastClickAction::CloseNotification),
-            // The body was clicked.
-            None => config.left_click_action,
-        };
-        run_action(action, &config, cx);
-    });
+    // Notifications are sent on their own threads (see `show_system`); their button clicks come back here, to the
+    // main thread, through this channel.
+    let (sender, receiver) = async_channel::unbounded::<(SharedString, Option<String>)>();
+    let _ = SYSTEM_RESPONSES.set(sender);
+    cx.spawn(async move |cx| {
+        while let Ok((tag, action_id)) = receiver.recv().await {
+            let _ = cx.update(|cx| {
+                let global = cx.default_global::<NotificationGlobal>();
+                let Some(config) = global.system.iter().find(|(t, _)| *t == tag).map(|(_, c)| c.clone()) else { return };
+                let action = match &action_id {
+                    Some(id) => ToastClickAction::from_name(id).unwrap_or(ToastClickAction::CloseNotification),
+                    // The body was clicked.
+                    None => config.left_click_action,
+                };
+                run_action(action, &config, cx);
+            });
+        }
+    })
+    .detach();
+}
+
+/// The installed icon's theme name and desktop entry id for this app (`sharex-rust`), when the desktop has them:
+/// the install script (or package) puts `sharex-rust.png` under an icon theme and `sharex-rust.desktop` under
+/// `applications`. Without them the notification carries the icon file instead.
+fn installed_icon() -> Option<(&'static str, &'static str)> {
+    const NAME: &str = "sharex-rust";
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")));
+    let mut dirs: Vec<std::path::PathBuf> = data_home.into_iter().collect();
+    let system = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    dirs.extend(system.split(':').filter(|d| d.starts_with('/')).map(std::path::PathBuf::from));
+    let has_entry = dirs.iter().any(|d| d.join("applications").join(format!("{NAME}.desktop")).is_file());
+    let has_icon = dirs.iter().any(|d| ["256x256", "128x128", "64x64", "48x48"].iter().any(|s| d.join("icons/hicolor").join(s).join("apps").join(format!("{NAME}.png")).is_file()));
+    (has_entry && has_icon).then_some((NAME, NAME))
+}
+
+/// Where a desktop notification's button clicks are sent (set by [`init`]).
+static SYSTEM_RESPONSES: std::sync::OnceLock<async_channel::Sender<(SharedString, Option<String>)>> = std::sync::OnceLock::new();
+
+/// The ShareX icon as a PNG file the notification server can read: written once per run next to the user's caches.
+fn notification_icon() -> Option<std::path::PathBuf> {
+    static ICON: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        let dir = std::env::var_os("XDG_CACHE_HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))?
+            .join("sharex");
+        std::fs::create_dir_all(&dir).ok()?;
+        let path = dir.join("notification-icon.png");
+        crate::main_window::app_icon_rgba(128)?.save_with_format(&path, image::ImageFormat::Png).ok()?;
+        Some(path)
+    })
+    .clone()
 }
 
 /// `NotificationWindow.Show`: shows a notification, replacing the one on screen.
@@ -527,20 +573,29 @@ fn uses_system_notifications() -> bool {
 }
 
 fn show_system(config: NotificationConfig, generation: u64, cx: &mut App) {
-    let actions = config
-        .visible_buttons()
-        .into_iter()
-        .map(|b| gpui::SystemNotificationAction { id: b.action.name().into(), label: button_label(b).into() })
-        .collect();
+    let actions: Vec<(String, String)> = config.visible_buttons().into_iter().map(|b| (b.action.name().to_string(), button_label(b))).collect();
     let title = if config.title.is_empty() { "ShareX".to_string() } else { config.title.clone() };
     let tag = SharedString::from(format!("{SYSTEM_TAG}-{generation}"));
-    let notification = gpui::SystemNotification { tag: tag.clone(), title: title.into(), body: config.text.clone().into(), actions };
+    let icon = notification_icon();
+    let installed = installed_icon();
+    let body = config.text.clone();
     let global = cx.default_global::<NotificationGlobal>();
-    global.system.push_back((tag, Arc::new(config)));
+    global.system.push_back((tag.clone(), Arc::new(config)));
     while global.system.len() > SYSTEM_REMEMBERED {
         global.system.pop_front();
     }
-    cx.show_system_notification(notification);
+    let responses = SYSTEM_RESPONSES.get().cloned();
+    let sent = crate::sys::notify::send(
+        crate::sys::notify::DesktopNotification { app_name: "ShareX", title: &title, body: &body, actions: &actions, icon: icon.as_deref(), icon_name: installed.map(|i| i.0), desktop_entry: installed.map(|i| i.1) },
+        move |action| {
+            if let Some(responses) = responses {
+                let _ = responses.try_send((tag, action));
+            }
+        },
+    );
+    if !sent {
+        log::warn!("could not start the notification thread");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
