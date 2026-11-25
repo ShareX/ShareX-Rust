@@ -119,8 +119,11 @@ pub fn native_source<E: StatefulInteractiveElement>(element: E, files: impl Fn(&
         })
 }
 
-/// The value of a GPUI file drag: what gives its files.
-struct NativeFileDrag(Box<dyn Fn(&mut Window, &mut App) -> Vec<PathBuf>>);
+/// What gives the files of a drag when it leaves the window.
+type FilesFn = Box<dyn Fn(&mut Window, &mut App) -> Vec<PathBuf>>;
+
+/// The value of a GPUI file drag.
+struct NativeFileDrag(FilesFn);
 
 /// Nothing follows the pointer inside the window: the C# app sets no drag image, and the system draws its own
 /// once the drag leaves.
@@ -188,7 +191,7 @@ mod tests {
         let file = dir.join(format!("sharex-drag-{}.txt", std::process::id()));
         std::fs::write(&file, b"x").unwrap();
         let paths = [dir.to_string_lossy().into_owned(), file.to_string_lossy().into_owned()];
-        assert_eq!(draggable_files(&paths, Path::is_file), [file.clone()]);
+        assert_eq!(draggable_files(&paths, Path::is_file), [file.as_path()]);
         std::fs::remove_file(file).unwrap();
     }
 
