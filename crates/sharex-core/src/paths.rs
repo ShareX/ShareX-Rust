@@ -640,20 +640,17 @@ fn migrate_config(previous: &Path, current: &Path, errors: &mut Vec<StartupError
 }
 
 /// `File.Move`: fails when `to` exists, even if it appeared after the caller checked, and works across volumes.
-/// The file is copied into a new file, then removed; a copy that fails halfway is removed again.
+/// The text is written in full to a temporary file beside `to`, then published under `to` with a hard link, which
+/// fails instead of replacing a file that is there and never shows a half-written one. Only then is `from` removed,
+/// so a failure at any step leaves `from` where it was.
 fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    use std::io::Write;
     let data = std::fs::read(from)?;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(to)?;
-    if let Err(e) = file.write_all(&data) {
-        drop(file);
-        let _ = std::fs::remove_file(to);
-        return Err(e);
-    }
-    drop(file);
+    let mut name = to.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let temp = to.with_file_name(name);
+    let published = std::fs::write(&temp, &data).and_then(|()| std::fs::hard_link(&temp, to));
+    let _ = std::fs::remove_file(&temp);
+    published?;
     std::fs::remove_file(from)
 }
 
@@ -767,7 +764,13 @@ impl AppPaths {
         if self.personal_folder.is_dir() {
             return None;
         }
-        let e = std::fs::create_dir_all(&self.personal_folder).err()?;
+        // `Directory.CreateDirectory("")` throws, where `create_dir_all("")` does nothing; a policy that expands to
+        // nothing must not leave the settings in the working folder.
+        let e = if self.personal_folder.as_os_str().is_empty() {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "The path is empty.")
+        } else {
+            std::fs::create_dir_all(&self.personal_folder).err()?
+        };
         log::error!(
             "Unable to create folder: \"{}\": {e}; using {}",
             self.personal_folder.display(),
@@ -1535,6 +1538,16 @@ mod tests {
             other => panic!("expected the personal folder error, got {other:?}"),
         }
         let mut paths = AppPaths {
+            personal_folder: PathBuf::new(),
+            portable: false,
+            sandbox: false,
+        };
+        assert!(matches!(
+            paths.ensure_personal_folder(&default, Some("Registry")),
+            Some(StartupError::PersonalFolder { .. })
+        ));
+        assert_eq!(paths.personal_folder, default);
+        let mut paths = AppPaths {
             personal_folder: dir.join("new").join("ShareX"),
             portable: false,
             sandbox: false,
@@ -1781,6 +1794,15 @@ mod tests {
         move_file(&from, &to).unwrap();
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "old");
         assert!(!from.exists());
+        // Only the published file is left; the temporary one is gone either way.
+        assert_eq!(
+            std::fs::read_dir(&layout.dir)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+                .count(),
+            0
+        );
     }
 
     #[test]
