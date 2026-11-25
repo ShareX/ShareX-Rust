@@ -52,8 +52,13 @@ pub struct AppLocation {
 
 impl AppLocation {
     pub fn new(exe: &Path) -> Self {
-        let icon = exe.parent().map(|dir| dir.join("ShareX_File_Icon.ico")).unwrap_or_else(|| PathBuf::from("ShareX_File_Icon.ico"));
-        AppLocation { application: format!("\"{}\"", exe.display()), file_icon: format!("\"{}\"", icon.display()) }
+        // Split on either separator, so the Windows values are the same when the tests run elsewhere.
+        let exe = exe.to_string_lossy();
+        let icon = match exe.rfind(['\\', '/']) {
+            Some(i) => format!("{}ShareX_File_Icon.ico", &exe[..=i]),
+            None => "ShareX_File_Icon.ico".to_string(),
+        };
+        AppLocation { application: format!("\"{exe}\""), file_icon: format!("\"{icon}\"") }
     }
 
     /// The running executable (`Environment.ProcessPath`).
@@ -474,6 +479,67 @@ pub(crate) mod tests {
         set_registered(&mut registry, &entry, true).unwrap();
         registry.set_string(r"Software\Classes\.sxcu", None, "Other.sxcu").unwrap();
         assert!(!is_registered(&registry, &entry));
+    }
+
+    /// Splits a registered command as Windows does for these simple lines (quoted parts, no escapes), with `%1`
+    /// replaced by `file`, and drops the executable.
+    fn arguments(command: &str, file: &Path) -> Vec<String> {
+        let line = command.replace("%1", &file.display().to_string());
+        let mut args = Vec::new();
+        let (mut current, mut quoted, mut any) = (String::new(), false, false);
+        for c in line.chars() {
+            match c {
+                '"' => (quoted, any) = (!quoted, true),
+                ' ' if !quoted => {
+                    if any || !current.is_empty() {
+                        args.push(std::mem::take(&mut current));
+                    }
+                    any = false;
+                }
+                c => current.push(c),
+            }
+        }
+        if any || !current.is_empty() {
+            args.push(current);
+        }
+        args.remove(0);
+        args
+    }
+
+    #[test]
+    fn the_registered_command_lines_parse_as_the_jobs_they_name() {
+        use crate::StartOptions;
+        use sharex_core::HotkeyType;
+        let dir = std::env::temp_dir().join(format!("sharex integration args {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("shot one.png");
+        let uploader = dir.join("my uploader.sxcu");
+        let effect = dir.join("my effect.sxie");
+        for f in [&image, &uploader, &effect] {
+            std::fs::write(f, b"x").unwrap();
+        }
+        let command = |entry: Entry| entry.checks.last().unwrap().data.clone();
+        let app = app();
+
+        // "Upload with ShareX" on a file and on a folder: the path alone, which ShareX uploads.
+        let upload = command(shell_menu_entry(ShellMenu::Upload, &app, "Upload"));
+        assert_eq!(StartOptions::parse(arguments(&upload, &image)).files, vec![image.clone()]);
+        assert_eq!(StartOptions::parse(arguments(&upload, &dir)).files, vec![dir.clone()]);
+
+        // "-ImageEditor FILE" is caught by the `sharex` binary before `StartOptions` (WF-02, #400); "-PhotoEditor FILE"
+        // runs the Photo editor job with the file.
+        let photo = StartOptions::parse(arguments(&command(shell_menu_entry(ShellMenu::PhotoEditor, &app, "Photo")), &image));
+        assert_eq!(photo.hotkey_jobs, vec![(HotkeyType::PhotoEditor, Some(image.clone()))]);
+        let edit = arguments(&command(shell_menu_entry(ShellMenu::ImageEditor, &app, "Edit")), &image);
+        assert_eq!(edit, vec!["-ImageEditor".to_string(), image.display().to_string()]);
+
+        // Opening a `.sxcu` or `.sxie` file imports it.
+        let sxcu = StartOptions::parse(arguments(&command(file_type_entry(FileType::CustomUploader, &app)), &uploader));
+        assert_eq!(sxcu.custom_uploaders, vec![uploader.clone()]);
+        let sxie = StartOptions::parse(arguments(&command(file_type_entry(FileType::ImageEffect, &app)), &effect));
+        assert_eq!(sxie.image_effects, vec![effect.clone()]);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
