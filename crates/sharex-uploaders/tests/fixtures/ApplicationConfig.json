@@ -420,6 +420,7 @@
   "ThumbnailClickAction": "Default",
   "HiddenTools": [],
   "RecentColors": [],
+  "ClipboardContentFormats": [],
   "UploadLimit": 0,
   "BufferSizePower": 5,
   "MaxUploadFailRetry": 1,
