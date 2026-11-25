@@ -23,6 +23,7 @@ pub mod inspect_window;
 pub mod jobs;
 pub mod main_window;
 pub mod menus;
+pub mod metadata_window;
 pub mod migration_report;
 pub mod monitor_test_window;
 pub mod notification;

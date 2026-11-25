@@ -869,10 +869,10 @@ pub fn sanitize_file_name(name: &str) -> String {
 
 /// `FileHelpers.SanitizePath`: keeps the root and separators.
 pub fn sanitize_path(path: &str) -> String {
-    let root_len = if path.len() >= 3 && &path[1..3] == ":\\" {
-        3
-    } else {
-        0
+    // `FileHelpers.GetPathRoot`: everything up to the first `:\`.
+    let root_len = match path.find(":\\") {
+        Some(i) if i > 0 => i + 2,
+        _ => 0,
     };
     let (root, rest) = path.split_at(root_len);
     let rest: String = rest

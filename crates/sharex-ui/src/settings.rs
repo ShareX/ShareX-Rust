@@ -28,6 +28,9 @@ pub enum Row {
     Text { label: Option<SharedString>, get: Get<String>, set: Set<String>, password: bool },
     Number { label: SharedString, min: f64, max: f64, get: Get<f64>, set: Set<f64>, suffix: Option<SharedString> },
     Buttons(Vec<(SharedString, Action)>),
+    /// A text box with buttons after it (`Grid ColumnDefinitions="*,Auto,Auto"`), like a path with Browse and Open.
+    /// The box follows the value when a button changes it.
+    TextButtons { get: Get<String>, set: Set<String>, buttons: Vec<(SharedString, Action)> },
     Hint(SharedString),
     /// A button showing the current value that opens a menu (`TaskMenu`, `TaskFlagsMenu`, `DestinationMenu`).
     Menu { label: Option<SharedString>, icon: Get<&'static str>, text: Get<SharedString>, menu: Rc<dyn Fn(&App) -> Vec<crate::flyout::FlyoutEntry>>, min_width: f32, enabled: Option<Get<bool>> },
@@ -59,6 +62,10 @@ impl Row {
 
     pub fn button(label: impl Into<SharedString>, action: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         Row::Buttons(vec![(label.into(), Rc::new(action))])
+    }
+
+    pub fn text_buttons(get: impl Fn(&App) -> String + 'static, set: impl Fn(String, &mut App) + 'static, buttons: Vec<(SharedString, Action)>) -> Self {
+        Row::TextButtons { get: Rc::new(get), set: Rc::new(set), buttons }
     }
 
     pub fn hint(text: impl Into<SharedString>) -> Self {
@@ -182,6 +189,8 @@ pub struct SettingsView {
     /// without room there, above it (Avalonia's `Popup` placement).
     color_buttons: Rc<std::cell::RefCell<HashMap<String, gpui::Bounds<gpui::Pixels>>>>,
     inputs: HashMap<String, (Entity<InputState>, Subscription)>,
+    /// The stored value each `Row::TextButtons` box last showed, by row key.
+    synced: HashMap<String, String>,
     focus: FocusHandle,
     _search_subscription: Subscription,
     on_change: Rc<dyn Fn(&mut App)>,
@@ -211,6 +220,7 @@ impl SettingsView {
             open_color: None,
             color_buttons: Rc::default(),
             inputs: HashMap::new(),
+            synced: HashMap::new(),
             focus: crate::focus::initial_focus(window, cx),
             _search_subscription: sub,
             on_change: Rc::new(on_change),
@@ -277,6 +287,8 @@ impl SettingsView {
                 let v = state.read(cx).value().to_string();
                 set(v, cx);
                 on_change(cx);
+                // Rows built from the value (a preview of a typed path) show it as it is typed.
+                cx.notify();
             }
         });
         self.inputs.insert(key.to_string(), (state.clone(), sub));
@@ -412,6 +424,26 @@ impl SettingsView {
             }
             Row::Buttons(buttons) => {
                 let mut row = div().flex().gap(px(8.0));
+                for (i, (label, action)) in buttons.iter().enumerate() {
+                    let action = action.clone();
+                    row = row.child(compact_button(SharedString::from(format!("{key}-{i}")), label.clone(), true, &p, move |w, cx| action(w, cx)));
+                }
+                row.into_any_element()
+            }
+            Row::TextButtons { get, set, buttons } => {
+                let value = get(cx);
+                let state = self.input(&key, value.clone(), set.clone(), false, window, cx);
+                // A button (Browse) changed the value: show it. Only a change of the stored value counts, so text
+                // being composed in the box (IME) is left alone. The value is already stored, and `set_value` sends
+                // no change event.
+                let synced = self.synced.entry(key.clone()).or_insert_with(|| value.clone());
+                if *synced != value {
+                    *synced = value.clone();
+                    if state.read(cx).value().as_ref() != value.as_str() {
+                        state.update(cx, |s, cx| s.set_value(value, window, cx));
+                    }
+                }
+                let mut row = div().flex().items_center().gap(px(8.0)).child(text_box_frame(true, &p).min_w(px(300.0)).flex_1().child(Input::new(&state).appearance(false)));
                 for (i, (label, action)) in buttons.iter().enumerate() {
                     let action = action.clone();
                     row = row.child(compact_button(SharedString::from(format!("{key}-{i}")), label.clone(), true, &p, move |w, cx| action(w, cx)));
@@ -667,6 +699,7 @@ impl Render for SettingsView {
         // Inputs of other pages are dropped so they rebuild from the settings when shown again.
         let prefix = format!("{}-", self.selected);
         self.inputs.retain(|k, _| k.starts_with(&prefix));
+        self.synced.retain(|k, _| k.starts_with(&prefix));
 
         let entity = cx.entity();
         div()
