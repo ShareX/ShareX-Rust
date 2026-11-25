@@ -266,7 +266,19 @@
         "BackgroundColorHex": "#FF222222",
         "BackgroundImagePath": "",
         "RecentImageFiles": [],
-        "MaxRecentImageFiles": 10
+        "MaxRecentImageFiles": 10,
+        "RecentEffects": [],
+        "FavoriteEffects": [
+          "resize_image",
+          "resize_canvas",
+          "crop_image",
+          "auto_crop_image",
+          "rotate_90_clockwise",
+          "rotate_90_counter_clockwise",
+          "rotate_180",
+          "flip_horizontal",
+          "flip_vertical"
+        ]
       },
       "PinToScreenOptions": {
         "InitialScale": 100,
@@ -408,6 +420,7 @@
   "ThumbnailClickAction": "Default",
   "HiddenTools": [],
   "RecentColors": [],
+  "ClipboardContentFormats": [],
   "UploadLimit": 0,
   "BufferSizePower": 5,
   "MaxUploadFailRetry": 1,
