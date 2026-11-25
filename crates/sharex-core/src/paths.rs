@@ -640,40 +640,27 @@ fn migrate_config(previous: &Path, current: &Path, errors: &mut Vec<StartupError
 }
 
 /// `File.Move`: fails when `to` exists, even if it appeared after the caller checked, and works across volumes.
-/// The text is written in full to a new temporary file beside `to`, then published under `to` with a hard link,
-/// which fails instead of replacing a file that is there and never shows a half-written one. On a file system
-/// without hard links (FAT32, exFAT) `to` is created as a new file and written instead, which still never replaces
-/// one. `from` is removed only once `to` is complete, so a failure at any step leaves `from` where it was, and only
-/// files this call created are removed.
+/// The text is written in full to a new temporary file beside `to`, which is then renamed to `to` in one step that
+/// fails instead of replacing a file (`sys::rename_no_replace`), so `to` is never half-written. `from` is removed
+/// only once `to` is there, so a failure at any step leaves `from` where it was, and only the temporary file this
+/// call created is removed.
 fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::io::Write;
     let data = std::fs::read(from)?;
     let mut name = to.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.tmp", std::process::id()));
     let temp = to.with_file_name(name);
-    write_new(&temp, &data)?;
-    let linked = std::fs::hard_link(&temp, to);
-    let _ = std::fs::remove_file(&temp);
-    match linked {
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(e),
-        Err(_) => write_new(to, &data)?,
-        Ok(()) => {}
-    }
-    std::fs::remove_file(from)
-}
-
-/// Creates `path`, which must not exist yet, with `data` in it. A file that could not be written in full is removed.
-fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(path)?;
-    let written = file.write_all(data);
+        .open(&temp)?;
+    let written = file.write_all(&data);
     drop(file);
-    if written.is_err() {
-        let _ = std::fs::remove_file(path);
+    if let Err(e) = written.and_then(|()| crate::sys::rename_no_replace(&temp, to)) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(e);
     }
-    written
+    std::fs::remove_file(from)
 }
 
 /// `PersonalPathManager.Initialize` with the system's values in `env`.

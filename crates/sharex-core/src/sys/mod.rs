@@ -23,6 +23,23 @@ pub fn system_option_string(name: &str) -> Option<String> {
     }
 }
 
+/// Gives the finished file `from` the name `to` in one step, failing instead of replacing a file named `to`, like
+/// .NET's `File.Move`. Both paths must be in the same folder. Windows: `MoveFileExW` without
+/// `MOVEFILE_REPLACE_EXISTING`, which also works on FAT32 and exFAT. Elsewhere: a hard link, then `from` is
+/// removed (the old `PersonalPath.cfg` this is for only ever existed on Windows).
+pub fn rename_no_replace(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        windows::rename_no_replace(from, to)
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::hard_link(from, to)?;
+        let _ = std::fs::remove_file(from);
+        Ok(())
+    }
+}
+
 /// Whether .NET would throw `FileNotFoundException` for `error` from a folder operation: Windows'
 /// `ERROR_FILE_NOT_FOUND`. On Linux and macOS .NET reports a missing path in a folder operation as
 /// `DirectoryNotFoundException`, so nothing counts there.
