@@ -28,7 +28,7 @@ fn command(program: &str, args: &[&str]) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// `RuntimeInformation.OSDescription`: `macOS <version>` on macOS; the os-release `PRETTY_NAME` on Linux; otherwise
+/// `RuntimeInformation.OSDescription`: `macOS <version>` on macOS; the name in `/etc/os-release` on Linux; otherwise
 /// the kernel's name, release and version, as `uname -srv` prints them.
 fn os_description() -> String {
     if cfg!(target_os = "macos") {
@@ -39,7 +39,7 @@ fn os_description() -> String {
         }
     }
     if cfg!(target_os = "linux") {
-        let text = std::fs::read_to_string("/etc/os-release").or_else(|_| std::fs::read_to_string("/usr/lib/os-release")).unwrap_or_default();
+        let text = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
         if let Some(name) = crate::display_diagnostics::pretty_name(&text) {
             return name;
         }

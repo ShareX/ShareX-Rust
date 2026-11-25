@@ -129,8 +129,8 @@ impl DisplayDiagnosticsWindow {
                 }
                 _ => return,
             };
-            // `DefaultExtension = "txt"`.
-            if path.extension().is_none() {
+            // `DefaultExtension = "txt"`, unless that names a file the dialog did not ask to replace.
+            if path.extension().is_none() && !path.with_extension("txt").exists() {
                 path.set_extension("txt");
             }
             let result = cx.background_executor().spawn({
@@ -237,7 +237,12 @@ impl DisplayDiagnosticsWindow {
 /// The error message box when saving fails (`MessageBox.Show(ex.Message, Title, OK, Error)`).
 fn save_failed(message: &str, window: &mut Window, cx: &mut App) {
     log::warn!("saving the display diagnostics report failed: {message}");
-    let _ = window.prompt(gpui::PromptLevel::Critical, message, None, &[tr(sharex_l10n::helpers::MyMessageBox_MyMessageBox_OK)], cx);
+    // The prompt closes when its receiver is dropped, so it is kept until the box is closed.
+    let answer = window.prompt(gpui::PromptLevel::Critical, message, None, &[tr(sharex_l10n::helpers::MyMessageBox_MyMessageBox_OK)], cx);
+    cx.spawn(async move |_| {
+        let _ = answer.await;
+    })
+    .detach();
 }
 
 /// What the report needs from the app and GPUI.

@@ -929,11 +929,32 @@ pub fn architecture_name(arch: &str) -> String {
     .to_string()
 }
 
-/// The `PRETTY_NAME` of an os-release file, without its quotes (`Interop.OSReleaseFile.GetPrettyName`).
+/// `Interop.OSReleaseFile.GetPrettyName`: the first non-empty `PRETTY_NAME` of an os-release file, else `NAME VERSION`
+/// (or `NAME` alone), without one pair of matching quotes; nothing without a `NAME`.
 pub fn pretty_name(os_release: &str) -> Option<String> {
-    let value = os_release.lines().find_map(|l| l.trim().strip_prefix("PRETTY_NAME="))?.trim();
-    let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\''))).unwrap_or(value);
-    (!value.is_empty()).then(|| value.to_string())
+    fn field<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
+        let value = line.strip_prefix(prefix)?;
+        let b = value.as_bytes();
+        let quoted = b.len() >= 2 && (b[0] == b'"' || b[0] == b'\'') && b[0] == b[b.len() - 1];
+        Some(if quoted { &value[1..value.len() - 1] } else { value })
+    }
+    let (mut name, mut version) = ("", "");
+    for line in os_release.lines() {
+        if let Some(pretty) = field(line, "PRETTY_NAME=") {
+            if !pretty.is_empty() {
+                return Some(pretty.to_string());
+            }
+        } else if let Some(v) = field(line, "NAME=") {
+            name = v;
+        } else if let Some(v) = field(line, "VERSION=") {
+            version = v;
+        }
+    }
+    match (name.is_empty(), version.is_empty()) {
+        (true, _) => None,
+        (false, true) => Some(name.to_string()),
+        (false, false) => Some(format!("{name} {version}")),
+    }
 }
 
 /// `ApplicationInfo.VersionText` from the main window title (`ShareX Rust 22.4 Dev Portable`).
@@ -1307,6 +1328,9 @@ mod tests {
         assert_eq!(pretty_name("PRETTY_NAME='Fedora Linux 41'").as_deref(), Some("Fedora Linux 41"));
         assert_eq!(pretty_name("ID=x\nPRETTY_NAME=\"\""), None);
         assert_eq!(pretty_name("ID=x"), None);
+        assert_eq!(pretty_name("NAME=\"Gentoo\"\nVERSION=\"2.17\"\nVERSION_ID=2.17\nPRETTY_NAME=\"\"").as_deref(), Some("Gentoo 2.17"));
+        assert_eq!(pretty_name("NAME=Void").as_deref(), Some("Void"));
+        assert_eq!(pretty_name("VERSION=1").as_deref(), None);
         let now = chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2026, 11, 24, 9, 5, 7).unwrap();
         assert_eq!(suggested_file_name(&now), "ShareX-display-diagnostics-2026-11-24-090507.txt");
         assert_eq!(failed("boom").text, format!("Display diagnostics failed:{NL}boom"));
