@@ -103,7 +103,7 @@ pub fn set_taskbar_progress(native_handle: isize, progress: TaskbarProgress) {
 
 /// Every monitor's bounds and work area (without the taskbar) in desktop pixels, as (x, y, width, height)
 /// (`Screen.Bounds` and `Screen.WorkingArea`).
-pub fn monitor_work_areas() -> Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))> {
+pub fn monitor_work_areas() -> Vec<(super::DesktopRect, super::DesktopRect)> {
     use windows_sys::Win32::Foundation::{LPARAM, RECT};
     use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
 
@@ -112,7 +112,7 @@ pub fn monitor_work_areas() -> Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))>
     }
     unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> windows_sys::core::BOOL {
         // SAFETY: `data` is the `Vec` passed to `EnumDisplayMonitors` below, alive for the whole call.
-        let list = unsafe { &mut *(data as *mut Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))>) };
+        let list = unsafe { &mut *(data as *mut Vec<(super::DesktopRect, super::DesktopRect)>) };
         let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
         info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
         if unsafe { GetMonitorInfoW(monitor, &mut info) } != 0 {
@@ -128,25 +128,21 @@ pub fn monitor_work_areas() -> Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))>
 }
 
 /// Moves a popup over `rect` (desktop pixels: x, y, width, height) and shows it in front of everything, activated or
-/// not, after the current event (`platform::show_popup` does it at once). GPUI updates the app from inside
+/// not, by its native handle. Call it outside GPUI's updates (from a spawned task): GPUI updates the app from inside
 /// `SetWindowPos` when a window lands on another monitor (its display changed), which panics while the app is busy
-/// with an event, so a popup that can open on any monitor moves here, outside it. Returns whether it was handled.
-pub fn show_popup_later(native_handle: isize, rect: (i32, i32, i32, i32), activate: bool, cx: &mut gpui::App) -> bool {
+/// with an event. Returns whether it was handled.
+pub fn show_popup_at(native_handle: isize, rect: (i32, i32, i32, i32), activate: bool) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW};
     if native_handle == 0 {
         return false;
     }
     let h = native_handle as windows_sys::Win32::Foundation::HWND;
-    cx.foreground_executor()
-        .spawn(async move {
-            unsafe {
-                let flags = if activate { SWP_SHOWWINDOW } else { SWP_SHOWWINDOW | SWP_NOACTIVATE };
-                SetWindowPos(h, HWND_TOPMOST, rect.0, rect.1, rect.2, rect.3, flags);
-                if activate {
-                    SetForegroundWindow(h);
-                }
-            }
-        })
-        .detach();
+    let flags = if activate { SWP_SHOWWINDOW } else { SWP_SHOWWINDOW | SWP_NOACTIVATE };
+    unsafe {
+        SetWindowPos(h, HWND_TOPMOST, rect.0, rect.1, rect.2, rect.3, flags);
+        if activate {
+            SetForegroundWindow(h);
+        }
+    }
     true
 }

@@ -20,6 +20,9 @@ mod display_windows;
 #[cfg(not(windows))]
 mod display_other;
 
+/// A rectangle in desktop pixels: x, y, width, height.
+pub type DesktopRect = (i32, i32, i32, i32);
+
 /// What the main window's taskbar button shows (`TaskbarProgressBarStatus` and the value `TaskbarManager` sets).
 /// [`set_taskbar_progress`] sets it on Windows (`ITaskbarList3`); macOS and Linux do nothing: the Avalonia app's
 /// `TaskbarManager` needs the main window's `HWND`, which .NET only has on Windows, so neither the Dock nor a Linux

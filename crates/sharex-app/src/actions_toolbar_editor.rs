@@ -208,7 +208,14 @@ impl ActionsToolbarEditor {
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match e.keystroke.key.as_str() {
-            "escape" if self.add_menu.is_none() => self.close(window, cx),
+            // The first Escape closes the Add menu, the next one the editor.
+            "escape" => {
+                if self.add_menu.take().is_some() {
+                    cx.notify();
+                } else {
+                    self.close(window, cx);
+                }
+            }
             "delete" => self.remove(cx),
             _ => {}
         }

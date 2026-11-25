@@ -152,20 +152,31 @@ fn open_menu(physical: (i32, i32), menu: Entity<FlyoutMenu>, cx: &mut App) {
         view.menu = Some(menu);
         view.position = local;
         cx.notify();
-        // Over the monitor under the pointer, in front, with the keyboard focus for Escape. Moving the window
-        // onto another monitor waits until this event is done (see `sys::show_popup_later`).
-        if !crate::sys::show_popup_later(crate::platform::native_handle(window), physical_rect, true, cx) {
+        // Over the monitor under the pointer, in front, with the keyboard focus for Escape.
+        let native = crate::platform::native_handle(window);
+        if native == 0 {
             crate::platform::show_popup(window, physical_rect);
         }
         let focus = view.focus.clone();
         window.focus(&focus, cx);
+        native
     });
-    if shown.is_err() {
+    let Ok(native) = shown else {
         // The window is gone (closed by the system); make a new one next time.
         cx.default_global::<TrayMenuGlobal>().window = None;
         return;
-    }
+    };
     cx.default_global::<TrayMenuGlobal>().open = true;
+    if native != 0 {
+        // Moving the window onto another monitor waits until this event is done (`sys::show_popup_at`), and is
+        // skipped when the menu was closed meanwhile.
+        cx.spawn(async move |cx| {
+            if cx.update(is_open) {
+                crate::sys::show_popup_at(native, physical_rect, true);
+            }
+        })
+        .detach();
+    }
     watch_outside_clicks(bounds, cx);
 }
 

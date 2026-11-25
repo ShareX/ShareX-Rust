@@ -549,13 +549,13 @@ impl ActionsToolbarWindow {
         };
         // The kept window: new text, then moved and shown after this event (it may go to another monitor).
         if let (Some(rect), Some(t)) = (physical, cx.default_global::<OpenToolbar>().tooltip) {
-            let shown = t.update(cx, |view, window, cx| {
+            let native = t.update(cx, |view, window, cx| {
                 view.content = Some(sharex_ui::tooltip::Tooltip::view(text.clone(), window, cx));
                 cx.notify();
-                crate::sys::show_popup_later(crate::platform::native_handle(window), rect, false, cx)
+                crate::platform::native_handle(window)
             });
-            if let Ok(shown) = shown {
-                self.tooltip_shown = shown;
+            if let Ok(native) = native {
+                self.show_tooltip_later(native, rect, cx);
                 return;
             }
             cx.default_global::<OpenToolbar>().tooltip = None;
@@ -584,21 +584,35 @@ impl ActionsToolbarWindow {
         match opened {
             Ok(t) => {
                 cx.default_global::<OpenToolbar>().tooltip = Some(t);
-                self.tooltip_shown = match physical {
-                    Some(rect) => t
-                        .update(cx, |_, window, cx| crate::sys::show_popup_later(crate::platform::native_handle(window), rect, false, cx))
-                        .unwrap_or(false),
-                    None => true,
-                };
+                match physical {
+                    Some(rect) => {
+                        let native = t.update(cx, |_, window, _| crate::platform::native_handle(window)).unwrap_or(0);
+                        self.show_tooltip_later(native, rect, cx);
+                    }
+                    None => self.tooltip_shown = true,
+                }
             }
             Err(e) => log::warn!("opening a toolbar tooltip failed: {e:#}"),
         }
     }
 
-    /// Opens the toolbar menu at the pointer (`TitleHandle.ContextMenu`).
-    fn open_menu(&mut self, cx: &mut Context<Self>) {
+    /// Shows the tooltip window at `rect` after this event, unless the tooltip was closed or replaced meanwhile.
+    fn show_tooltip_later(&mut self, native: isize, rect: (i32, i32, i32, i32), cx: &mut Context<Self>) {
+        self.tooltip_shown = true;
+        let epoch = self.hover_epoch;
+        cx.spawn(async move |this, cx| {
+            if this.update(cx, |view, _| view.tooltip_shown && view.hover_epoch == epoch).unwrap_or(false) {
+                crate::sys::show_popup_at(native, rect, false);
+            }
+        })
+        .detach();
+    }
+
+    /// Opens the toolbar menu at the pointer (`TitleHandle.ContextMenu`); where the system does not report the pointer,
+    /// at the click.
+    fn open_menu(&mut self, position: gpui::Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         self.dismiss_tooltip(cx);
-        let Some(p) = sharex_capture::cursor_position() else { return };
+        let Some(p) = sharex_capture::cursor_position().or_else(|| to_physical(window.bounds().origin + position)) else { return };
         cx.defer(move |cx| crate::tray_menu::show_context_menu(p, toolbar_menu, cx));
     }
 }
@@ -710,7 +724,7 @@ impl Render for ActionsToolbarWindow {
                 }),
             )
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.defer(close))
-            .on_mouse_up(MouseButton::Right, cx.listener(|this, _, _, cx| this.open_menu(cx)));
+            .on_mouse_up(MouseButton::Right, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| this.open_menu(e.position, window, cx)));
 
         let mut row = div().flex().items_center().gap(px(SPACING)).child(title);
         for (index, job) in list.iter().copied().enumerate() {
@@ -771,6 +785,13 @@ impl Render for ActionsToolbarWindow {
             )
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !*hovered && this.drag_over {
+                    this.drag_over = false;
+                    cx.notify();
+                }
+            }))
+            // A file drag leaving the window gives no hover change (GPUI holds the hover state during a drag).
+            .on_file_drop_exit(cx.listener(|this, _, _, cx| {
+                if this.drag_over {
                     this.drag_over = false;
                     cx.notify();
                 }
