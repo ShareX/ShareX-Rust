@@ -1,6 +1,7 @@
 //! ShareX UI building blocks for GPUI: the theme global, icons, and controls styled like the Avalonia
 //! ShareX controls (`ShareX.Avalonia/Theming/ControlStyles.axaml`).
 
+pub mod a11y;
 pub mod auto_complete;
 pub mod color_picker;
 pub mod combo;

@@ -1,6 +1,7 @@
 //! The Application settings window (`ApplicationSettingsWindow.axaml`).
 
 pub mod clipboard_formats;
+mod integration;
 pub mod spacing;
 
 use crate::state::AppState;
@@ -624,6 +625,11 @@ pub fn pages(cx: &App) -> Vec<Page> {
     ];
     let at = pages.iter().position(|p| p.id == "upload").unwrap_or(pages.len());
     pages.insert(at, clipboard_formats::page());
+    // Integration comes after Theme (`CreateNavigationItems`).
+    if let Some(page) = integration::page() {
+        let at = pages.iter().position(|p| p.id == "theme").map_or(pages.len(), |i| i + 1);
+        pages.insert(at, page);
+    }
     // The Advanced page aligns its controls at 240px.
     if let Some(advanced) = pages.iter_mut().find(|p| p.id == "advanced") {
         for card in &mut advanced.cards {
@@ -646,6 +652,7 @@ pub fn open(cx: &mut App) {
             return;
         }
     }
+    integration::refresh(cx);
     cx.set_global(PersonalPathEdit { text: sharex_core::paths::read_personal_path_config(&sharex_core::paths::personal_path_config_file()), dirty: false });
     match sharex_ui::settings::open_settings_window(tr(m::ApplicationSettingsWindow_WindowTitle), pages, |cx| crate::main_window::refresh(cx), cx) {
         Ok(handle) => {

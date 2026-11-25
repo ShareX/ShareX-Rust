@@ -1,5 +1,6 @@
 //! The Image history window's thumbnail grid (`ImageHistoryWindow`): cards with the file name and a thumbnail,
-//! loaded in batches as the list scrolls, with thumbnails decoded in the background.
+//! loaded in batches as the list scrolls, with thumbnails decoded in the background. A video file shows the system's
+//! thumbnail of it with a play icon over it, on Windows, where the shell makes one.
 
 use crate::history_window::{HistoryView, WindowSettings};
 use crate::widgets::empty_state;
@@ -14,6 +15,7 @@ use sharex_core::settings::ImageHistorySettings;
 use sharex_history::{HistoryItem, Wildcard};
 use sharex_icons::app as i;
 use sharex_l10n::{history as s, tr};
+use sharex_theme::Rgba8;
 use sharex_ui::{hsla, icon, Theme};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -25,9 +27,15 @@ const MAX_LOADS: usize = 4;
 const MAX_THUMBNAILS: usize = 300;
 /// The card around a thumbnail: 4px margins, 1px borders and 4px padding on both sides.
 const CARD_CHROME: f32 = 18.0;
+/// `ShowPlayIcon`'s circle: 50 x 50, `#B8181818`, corner radius 25, with an 18px `#A9A9A9` play icon in it.
+const PLAY_ICON_SIZE: f32 = 50.0;
+const PLAY_ICON_BACKGROUND: u32 = 0xB8181818;
+const PLAY_GLYPH_SIZE: f32 = 18.0;
+const PLAY_GLYPH_COLOR: u32 = 0xFFA9A9A9;
 
 enum Thumb {
-    Loading,
+    /// Waiting for the load with this request number.
+    Loading(u64),
     Ready(Arc<RenderImage>, f32, f32),
     Failed,
 }
@@ -38,8 +46,11 @@ pub(crate) struct Grid {
     pub loaded_count: usize,
     pub columns: usize,
     thumbs: HashMap<i64, Thumb>,
-    queue: VecDeque<(i64, PathBuf, u32, u32)>,
+    queue: VecDeque<(i64, u64, PathBuf, Source, u32, u32)>,
     in_flight: usize,
+    /// The number of the last thumbnail request, so a load only fills the entry that asked for it.
+    last_request: u64,
+    /// The items laid out in the last frame: the row GPUI measures and the rows in view.
     visible: HashSet<i64>,
     /// Ctrl or Shift was held when the card was pressed, so releasing it does not open the item.
     suppress_open: bool,
@@ -71,16 +82,79 @@ fn image_filter(items: &[HistoryItem], search: &str, settings: &ImageHistorySett
         .collect()
 }
 
-/// Decodes a thumbnail that fits `width` x `height` pixels, as a GPUI image.
-fn load_thumbnail(path: &std::path::Path, width: u32, height: u32) -> anyhow::Result<(Arc<RenderImage>, u32, u32)> {
-    let img = image::open(path)?;
-    let img = if img.width() > width || img.height() > height { img.thumbnail(width, height) } else { img };
-    let mut rgba = img.to_rgba8();
+/// What an entry's thumbnail is made from (`ImageHistoryThumbnailLoader.LoadCore`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Source {
+    /// The image file, decoded.
+    Image,
+    /// The system's thumbnail of the video file (`NativeMethods.GetFileThumbnail`), Windows only.
+    Video,
+}
+
+/// Which thumbnail an entry asks for, by its file path: an image or a video file that is on disk. Other files show
+/// the placeholder. `LoadAsync` loads nothing for a missing file, and `LoadCore` never decodes a video file.
+fn thumbnail_source(path: &str, exists: impl Fn(&str) -> bool) -> Option<Source> {
+    let source = if is_image(path) {
+        Source::Image
+    } else if is_video(path) {
+        Source::Video
+    } else {
+        return None;
+    };
+    exists(path).then_some(source)
+}
+
+/// `ImageHistoryEntry.ShowPlayIcon`: a video file's thumbnail has a play icon over it (`HasThumbnail && IsVideo`).
+fn show_play_icon(path: &str, has_thumbnail: bool) -> bool {
+    has_thumbnail && is_video(path)
+}
+
+/// The size in device pixels a thumbnail is loaded at (`LoadAsync`): the layout size times the window's scaling
+/// when it is above 1, rounded up.
+fn load_size(width: f32, height: f32, scale: f32) -> (u32, u32) {
+    let scale = if scale.is_finite() && scale > 1.0 { scale } else { 1.0 };
+    ((width * scale).ceil() as u32, (height * scale).ceil() as u32)
+}
+
+/// The size `BitmapConversionHelpers.CreatePreview` makes of the shell's thumbnail: within `max_w` x `max_h` with
+/// its aspect ratio, never larger, rounded half to even as .NET's `Math.Round`.
+fn preview_size(width: u32, height: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    if width == 0 || height == 0 {
+        return (1, 1);
+    }
+    let scale = (max_w as f64 / width as f64).min(max_h as f64 / height as f64).min(1.0);
+    (((width as f64 * scale).round_ties_even() as u32).max(1), ((height as f64 * scale).round_ties_even() as u32).max(1))
+}
+
+/// Where a `size` box goes in `space`: centred, on whole device pixels as Avalonia's layout rounding places it.
+fn centered_offset(space: f32, size: f32, scale: f32) -> f32 {
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    ((space - size) / 2.0 * scale).round_ties_even() / scale
+}
+
+/// An RGBA image as a GPUI image (GPUI takes BGRA), with its size.
+fn to_render_image(mut rgba: image::RgbaImage) -> (Arc<RenderImage>, u32, u32) {
     let (w, h) = rgba.dimensions();
     for px in rgba.pixels_mut() {
         px.0.swap(0, 2);
     }
-    Ok((Arc::new(RenderImage::new([image::Frame::new(rgba)])), w, h))
+    (Arc::new(RenderImage::new([image::Frame::new(rgba)])), w, h)
+}
+
+/// Decodes a thumbnail that fits `width` x `height` pixels, as a GPUI image.
+fn load_thumbnail(path: &std::path::Path, width: u32, height: u32) -> anyhow::Result<(Arc<RenderImage>, u32, u32)> {
+    let img = image::open(path)?;
+    let img = if img.width() > width || img.height() > height { img.thumbnail(width, height) } else { img };
+    Ok(to_render_image(img.to_rgba8()))
+}
+
+/// The system's thumbnail of a video file at `width` x `height` pixels, fitted as `CreatePreview` fits it. On macOS,
+/// X11 and Wayland there is none, and the entry keeps its placeholder, as the C# call fails there.
+fn load_video_thumbnail(path: &std::path::Path, width: u32, height: u32) -> anyhow::Result<(Arc<RenderImage>, u32, u32)> {
+    let thumbnail = sharex_ui::file_thumbnail(path, width, height).ok_or_else(|| anyhow::anyhow!("no shell thumbnail"))?;
+    let (w, h) = preview_size(thumbnail.width(), thumbnail.height(), width, height);
+    let thumbnail = if (w, h) == thumbnail.dimensions() { thumbnail } else { image::imageops::thumbnail(&thumbnail, w, h) };
+    Ok(to_render_image(thumbnail))
 }
 
 impl HistoryView {
@@ -120,44 +194,53 @@ impl HistoryView {
         }
     }
 
-    /// Queues the thumbnail of an item and starts loading if fewer than `MAX_LOADS` are loading.
-    fn request_thumbnail(&mut self, item: &HistoryItem, width: u32, height: u32, cx: &mut Context<Self>) {
+    /// Queues the thumbnail of an item; `cards` starts the loads once it knows which items are in view.
+    fn request_thumbnail(&mut self, item: &HistoryItem, source: Source, width: u32, height: u32) {
         let Some(grid) = self.grid.as_mut() else { return };
         if grid.thumbs.contains_key(&item.id) {
             return;
         }
-        grid.thumbs.insert(item.id, Thumb::Loading);
-        grid.queue.push_back((item.id, PathBuf::from(&item.file_path), width, height));
-        self.pump_thumbnails(cx);
+        grid.last_request += 1;
+        grid.thumbs.insert(item.id, Thumb::Loading(grid.last_request));
+        grid.queue.push_back((item.id, grid.last_request, PathBuf::from(&item.file_path), source, width, height));
     }
 
     fn pump_thumbnails(&mut self, cx: &mut Context<Self>) {
         let Some(grid) = self.grid.as_mut() else { return };
         while grid.in_flight < MAX_LOADS {
-            let Some((id, path, w, h)) = grid.queue.pop_front() else { break };
+            let Some((id, request, path, source, w, h)) = grid.queue.pop_front() else { break };
+            if !matches!(grid.thumbs.get(&id), Some(Thumb::Loading(r)) if *r == request) {
+                continue;
+            }
             // Items scrolled out of view before their turn are loaded when they come back.
             if !grid.visible.contains(&id) {
                 grid.thumbs.remove(&id);
                 continue;
             }
             grid.in_flight += 1;
+            // Off the UI thread: the shell reads a video file it has not seen before to make its thumbnail.
             let task = cx.background_executor().spawn(async move {
-                if is_video(&path.to_string_lossy()) {
-                    return Err(anyhow::anyhow!("video thumbnails are not supported"));
+                match source {
+                    Source::Image => load_thumbnail(&path, w, h),
+                    Source::Video => load_video_thumbnail(&path, w, h),
                 }
-                load_thumbnail(&path, w, h)
             });
             cx.spawn(async move |this, cx| {
                 let result = task.await;
                 let _ = this.update(cx, |this, cx| {
                     if let Some(grid) = this.grid.as_mut() {
                         grid.in_flight -= 1;
-                        if grid.thumbs.contains_key(&id) {
-                            let thumb = match result {
-                                Ok((img, w, h)) => Thumb::Ready(img, w as f32, h as f32),
-                                Err(_) => Thumb::Failed,
-                            };
-                            grid.thumbs.insert(id, thumb);
+                        // Only the load the item is still waiting for; a stale one releases its image.
+                        let wanted = matches!(grid.thumbs.get(&id), Some(Thumb::Loading(r)) if *r == request);
+                        match result {
+                            Ok((img, w, h)) if wanted => {
+                                grid.thumbs.insert(id, Thumb::Ready(img, w as f32, h as f32));
+                            }
+                            Ok((img, _, _)) => this.stale_images.push(img),
+                            Err(_) if wanted => {
+                                grid.thumbs.insert(id, Thumb::Failed);
+                            }
+                            Err(_) => {}
                         }
                     }
                     this.pump_thumbnails(cx);
@@ -269,22 +352,36 @@ impl HistoryView {
             for index in row * columns..((row + 1) * columns).min(loaded) {
                 let item = self.items[self.filtered[index]].clone();
                 visible.insert(item.id);
-                if is_image(&item.file_path) && file_exists(&item.file_path) {
-                    self.request_thumbnail(&item, (tw * scale) as u32, (th * scale) as u32, cx);
+                // The file is checked on disk only until the item has a thumbnail entry.
+                let requested = self.grid.as_ref().is_some_and(|g| g.thumbs.contains_key(&item.id));
+                if let Some(source) = (!requested).then(|| thumbnail_source(&item.file_path, file_exists)).flatten() {
+                    let (w, h) = load_size(tw, th, scale);
+                    self.request_thumbnail(&item, source, w, h);
                 }
                 let selected = self.selection.contains(&item.id);
                 let thumb = self.grid.as_ref().and_then(|g| g.thumbs.get(&item.id));
                 let video = is_video(&item.file_path);
+                let play_icon = show_play_icon(&item.file_path, matches!(thumb, Some(Thumb::Ready(..))));
                 let mut frame = div().w(px(tw)).h(px(th)).relative().overflow_hidden().rounded(px(4.0)).bg(hsla(p.background_panel)).flex().items_center().justify_center();
                 frame = match thumb {
-                    // `Stretch="Uniform" StretchDirection="DownOnly"`.
+                    // `Stretch="Uniform" StretchDirection="DownOnly"`, centred on whole device pixels: a 199px wide
+                    // thumbnail in a 250px box starts at 26, not 25. The reference's bitmaps are 96 DPI, so a pixel
+                    // of the thumbnail is a layout unit before it is fitted, at any scaling.
                     Some(Thumb::Ready(img, w, h)) => {
-                        let (w, h) = (w / scale, h / scale);
                         let fit = (tw / w).min(th / h).min(1.0);
-                        frame.child(gpui::img(gpui::ImageSource::Render(img.clone())).w(px(w * fit)).h(px(h * fit)).object_fit(gpui::ObjectFit::Fill))
+                        let (w, h) = (w * fit, h * fit);
+                        frame.child(
+                            gpui::img(gpui::ImageSource::Render(img.clone()))
+                                .absolute()
+                                .left(px(centered_offset(tw, w, self.scale_factor)))
+                                .top(px(centered_offset(th, h, self.scale_factor)))
+                                .w(px(w))
+                                .h(px(h))
+                                .object_fit(gpui::ObjectFit::Fill),
+                        )
                     }
                     other => {
-                        let loading = matches!(other, Some(Thumb::Loading));
+                        let loading = matches!(other, Some(Thumb::Loading(_)));
                         frame.child(
                             div()
                                 .flex()
@@ -296,6 +393,21 @@ impl HistoryView {
                         )
                     }
                 };
+                if play_icon {
+                    frame = frame.child(
+                        div()
+                            .absolute()
+                            .left(px(centered_offset(tw, PLAY_ICON_SIZE, self.scale_factor)))
+                            .top(px(centered_offset(th, PLAY_ICON_SIZE, self.scale_factor)))
+                            .size(px(PLAY_ICON_SIZE))
+                            .rounded(px(PLAY_ICON_SIZE / 2.0))
+                            .bg(hsla(Rgba8::argb(PLAY_ICON_BACKGROUND)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(i::PLAY, PLAY_GLYPH_SIZE, Rgba8::argb(PLAY_GLYPH_COLOR))),
+                    );
+                }
                 if item.favorite() {
                     frame = frame.child(div().absolute().top(px(6.0)).right(px(6.0)).child(icon(i::STAR, 14.0, p.accent_icon)));
                 }
@@ -361,10 +473,11 @@ impl HistoryView {
             }
             out.push(line.into_any_element());
         }
+        // GPUI lays out the first row alone to measure it before the rows in view, so this frame's items add up.
         if let Some(grid) = self.grid.as_mut() {
-            grid.visible = visible;
+            grid.visible.extend(visible);
         }
-        self.trim_thumbnails();
+        self.pump_thumbnails(cx);
         out
     }
 
@@ -372,6 +485,11 @@ impl HistoryView {
     pub(crate) fn image_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         self.scale_factor = window.scale_factor();
+        // Trimmed by every item the last frame laid out, then counted again for this one.
+        self.trim_thumbnails();
+        if let Some(grid) = self.grid.as_mut() {
+            grid.visible.clear();
+        }
         let settings = self.image_settings();
         let tw = settings.thumbnail_size.width.max(32) as f32;
         // The grid is inside the window's 6px margin; a card is the thumbnail plus its chrome.
@@ -424,5 +542,61 @@ mod tests {
         s.image_only = false;
         assert_eq!(image_filter(&items, "", &s, false), vec![0, 1]);
         assert_eq!(image_filter(&items, " b ", &s, false), vec![1]);
+    }
+
+    #[test]
+    fn images_and_videos_on_disk_get_a_thumbnail() {
+        let on_disk = |_: &str| true;
+        assert_eq!(thumbnail_source("C:\\a.png", on_disk), Some(Source::Image));
+        assert_eq!(thumbnail_source("C:\\clip.mp4", on_disk), Some(Source::Video));
+        assert_eq!(thumbnail_source("/home/me/clip.WEBM", on_disk), Some(Source::Video));
+        assert_eq!(thumbnail_source("C:\\notes.txt", on_disk), None);
+        assert_eq!(thumbnail_source("", on_disk), None);
+        // `LoadAsync` loads nothing for a missing file.
+        assert_eq!(thumbnail_source("C:\\clip.mp4", |_| false), None);
+        assert_eq!(thumbnail_source("C:\\a.png", |_| false), None);
+    }
+
+    #[test]
+    fn play_icon_shows_over_a_video_thumbnail_only() {
+        assert!(show_play_icon("C:\\clip.mp4", true));
+        // No thumbnail yet, or none on this system: the video placeholder shows without the play icon.
+        assert!(!show_play_icon("C:\\clip.mp4", false));
+        assert!(!show_play_icon("C:\\a.png", true));
+        assert!(!show_play_icon("", true));
+    }
+
+    #[test]
+    fn load_size_is_rounded_up_at_the_scaling_above_one() {
+        assert_eq!(load_size(200.0, 150.0, 1.0), (200, 150));
+        assert_eq!(load_size(200.0, 150.0, 0.5), (200, 150));
+        assert_eq!(load_size(200.0, 150.0, f32::NAN), (200, 150));
+        assert_eq!(load_size(200.0, 150.0, 1.25), (250, 188));
+        assert_eq!(load_size(201.0, 151.0, 1.5), (302, 227));
+    }
+
+    #[test]
+    fn preview_size_fits_without_enlarging() {
+        // A landscape video at 16:9 in a 200 x 150 box.
+        assert_eq!(preview_size(256, 144, 200, 150), (200, 112));
+        // The shell can return a portrait thumbnail larger than asked.
+        assert_eq!(preview_size(113, 200, 200, 150), (85, 150));
+        assert_eq!(preview_size(100, 50, 200, 150), (100, 50));
+        // Half to even: 2.5 -> 2.
+        assert_eq!(preview_size(10, 5, 5, 5), (5, 2));
+        assert_eq!(preview_size(0, 10, 200, 150), (1, 1));
+    }
+
+    #[test]
+    fn thumbnails_and_the_play_icon_are_centred_on_whole_pixels() {
+        assert_eq!(centered_offset(200.0, PLAY_ICON_SIZE, 1.0), 75.0);
+        assert_eq!(centered_offset(150.0, PLAY_ICON_SIZE, 1.0), 50.0);
+        // 23.5 rounds half to even.
+        assert_eq!(centered_offset(97.0, PLAY_ICON_SIZE, 1.0), 24.0);
+        assert!((centered_offset(97.0, PLAY_ICON_SIZE, 1.5) - 35.0 / 1.5).abs() < 1e-4);
+        // A 4:3 video's shell thumbnail (250 x 188, fitted to 199 x 150) in the 250 x 150 box, as the reference
+        // places it.
+        assert_eq!(centered_offset(250.0, 199.0, 1.0), 26.0);
+        assert_eq!(centered_offset(250.0, 85.0, 1.0), 82.0);
     }
 }

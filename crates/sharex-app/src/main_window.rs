@@ -280,6 +280,21 @@ pub fn show_message(text: &str, cx: &mut App) {
     });
 }
 
+/// Brings the main window to the front, showing it again when it is hidden to the tray, and opens it when there is
+/// none (`MainWindowIntegration.Activate`). A second launch of ShareX does this in the running instance.
+pub fn show(cx: &mut App) -> anyhow::Result<()> {
+    if let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) {
+        let shown = handle.update(cx, |_, window, _| {
+            crate::platform::set_window_visible(window, true);
+            window.activate_window();
+        });
+        if shown.is_ok() {
+            return Ok(());
+        }
+    }
+    open(cx)
+}
+
 /// Hides the main window while capturing (`CaptureBase` with `autoHideForm`); returns whether it was visible.
 pub fn hide_for_capture(cx: &mut App) -> bool {
     let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) else { return false };
@@ -683,8 +698,7 @@ impl MainWindow {
             Some(self.thumbnail_view(window, cx).into_any_element())
         };
         let hotkeys = empty.then(|| div().absolute().inset_0().child(self.hotkey_panel(window, cx)));
-        div()
-            .id("task-panel")
+        sharex_ui::a11y::focus_container(div().id("task-panel"))
             .size_full()
             .relative()
             .track_focus(&self.focus)
