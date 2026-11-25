@@ -16,7 +16,8 @@
 //! The tree is built only while an assistive technology asks for it, so the roles cost nothing otherwise.
 //!
 //! AccessKit reports the tree to UI Automation on Windows, NSAccessibility on macOS and AT-SPI on Linux (X11 and
-//! Wayland), so Narrator, VoiceOver and Orca get the same name and role.
+//! Wayland), with the same names. The platforms map the roles their own way: accesskit_macos 0.26 makes a `ListItem`
+//! an `AXGroup` inside the `AXList`.
 
 use gpui::{AccessibleAction, App, Role, SharedString, StatefulInteractiveElement, Window};
 
