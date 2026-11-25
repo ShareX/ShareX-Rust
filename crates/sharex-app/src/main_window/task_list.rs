@@ -450,7 +450,7 @@ impl MainWindow {
                     .when_some(url_tip, |d, tip| d.tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.clone(), window, cx))),
             );
         // `TaskTile`: a list item named after its file, focused when the arrow keys move to it (`FocusTaskItem`).
-        sharex_ui::a11y::list_item(div().id(("task-row", id as usize)), a11y_name, keyboard_focused)
+        sharex_ui::a11y::list_item(div().id(("task-row", id as usize)), a11y_name, keyboard_focused, Self::focus_task_listener(id, cx))
             .relative()
             .h(px(ROW_HEIGHT))
             .overflow_hidden()

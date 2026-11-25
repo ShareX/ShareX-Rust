@@ -9,15 +9,16 @@
 //!   in the tree (an element with a focus handle but no role leaves screen readers on the window);
 //! - the list ([`list`]) is a `List` node between it and the items;
 //! - each item ([`list_item`]) is a `ListItem` named after it, and the focused one claims the focus with
-//!   `aria_active_descendant`, which GPUI honours only while an ancestor holds the real focus.
+//!   `aria_active_descendant`, which GPUI honours only while an ancestor holds the real focus. Each item answers a
+//!   screen reader's request to focus it, which also makes it keyboard-focusable in the tree, as the C# items are.
 //!
 //! Every element needs an id as well (`div().id(..)`): GPUI makes a node only from an element with an id and a role.
 //! The tree is built only while an assistive technology asks for it, so the roles cost nothing otherwise.
 //!
 //! AccessKit reports the tree to UI Automation on Windows, NSAccessibility on macOS and AT-SPI on Linux (X11 and
-//! Wayland), so Narrator, VoiceOver and Orca announce the same name and role.
+//! Wayland), so Narrator, VoiceOver and Orca get the same name and role.
 
-use gpui::{Role, SharedString, StatefulInteractiveElement};
+use gpui::{AccessibleAction, App, Role, SharedString, StatefulInteractiveElement, Window};
 
 /// What a list item reports to assistive technology.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,9 +37,13 @@ impl ListItemA11y {
         Self { role: Role::ListItem, name: name.into(), focused }
     }
 
-    /// Puts the role, the name and the focus claim on `element`.
-    pub fn apply<E: StatefulInteractiveElement>(self, element: E) -> E {
-        let element = element.role(self.role).aria_label(self.name);
+    /// Puts the role, the name and the focus claim on `element`, with `on_focus` answering a screen reader's request
+    /// to focus the item.
+    pub fn apply<E: StatefulInteractiveElement>(self, element: E, mut on_focus: impl FnMut(&mut Window, &mut App) + 'static) -> E {
+        let element = element
+            .role(self.role)
+            .aria_label(self.name)
+            .on_a11y_action(AccessibleAction::Focus, move |_, window, cx| on_focus(window, cx));
         if self.focused {
             element.aria_active_descendant()
         } else {
@@ -61,10 +66,15 @@ pub fn list<E: StatefulInteractiveElement>(element: E) -> E {
     element.role(Role::List)
 }
 
-/// Makes `element` a `ListItem` named `name`, and reports it as focused while `focused` (the item the arrow keys
-/// moved to).
-pub fn list_item<E: StatefulInteractiveElement>(element: E, name: impl Into<SharedString>, focused: bool) -> E {
-    ListItemA11y::new(name, focused).apply(element)
+/// Makes `element` a `ListItem` named `name`, reported as focused while `focused` (the item the arrow keys moved
+/// to). `on_focus` runs when a screen reader asks to focus the item: it should give the item the keyboard focus.
+pub fn list_item<E: StatefulInteractiveElement>(
+    element: E,
+    name: impl Into<SharedString>,
+    focused: bool,
+    on_focus: impl FnMut(&mut Window, &mut App) + 'static,
+) -> E {
+    ListItemA11y::new(name, focused).apply(element, on_focus)
 }
 
 #[cfg(test)]
