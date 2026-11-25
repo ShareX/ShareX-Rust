@@ -38,8 +38,6 @@ use sharex_ui::{hsla, icon, Theme};
 use std::sync::Arc;
 
 const TITLE_BAR_HEIGHT: f32 = 38.0;
-const NAV_BUTTON_HEIGHT: f32 = 30.0;
-const NAV_MIN_WIDTH: f32 = 210.0;
 const WINDOW_WIDTH: f32 = 900.0;
 
 /// The open main window.
@@ -84,11 +82,70 @@ pub fn title(cx: &App) -> String {
     t
 }
 
-/// The navigation panel height: 6px top margin, 30px buttons, 5px separators (`ConfigureWindowHeightFromNavigation`).
-fn navigation_height(cx: &App) -> f32 {
+/// The navigation panel height: the panel's top margin, the buttons and the 5px separators
+/// (`ConfigureWindowHeightFromNavigation`), with the sidebar spacing `d`.
+fn navigation_height(d: &sharex_theme::Density, cx: &App) -> f32 {
     let n = menus::navigation(cx).len();
     // The reference window is 8px taller than the sum of its parts; matched by measurement.
-    6.0 + n as f32 * NAV_BUTTON_HEIGHT + 4.0 * 5.0 + 8.0
+    d.nav_panel_margin.top + d.nav_panel_margin.bottom + n as f32 * d.nav_button_height + 4.0 * 5.0 + 8.0
+}
+
+/// The window's content height that fits the navigation (its `MinHeight`).
+fn fitting_height(d: &sharex_theme::Density, cx: &App) -> f32 {
+    navigation_height(d, cx) + TITLE_BAR_HEIGHT + 2.0
+}
+
+/// `MainWindow.OnSpacingChanged`: a window sized to fit the navigation follows the sidebar spacing, and one now
+/// shorter than the navigation grows to fit it (its `MinHeight` rises).
+pub fn spacing_changed(old: &sharex_theme::Density, cx: &mut App) {
+    let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) else { return };
+    let (before, after) = (fitting_height(old, cx), fitting_height(&Theme::get(cx).density, cx));
+    if before == after {
+        return;
+    }
+    let _ = handle.update(cx, |_, window, _| {
+        let viewport = window.viewport_size();
+        let height = f32::from(viewport.height);
+        if !window.is_maximized() && ((height - before).abs() < 1.0 || height < after) {
+            window.resize(size(viewport.width, px(after)));
+        }
+    });
+}
+
+/// A navigation button (`Button.nav-button` with `MainWindow.CreateNavigationContent`): the accent icon in a 20px
+/// column, the label, and a chevron for sections that open a menu. Sizes follow the sidebar spacing.
+pub(crate) fn nav_button(id: impl Into<gpui::ElementId>, label: &'static str, icon_key: &'static str, is_menu: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
+    let theme = Theme::get(cx);
+    let (p, d) = (&theme.palette, &theme.density);
+    let hover = hsla(p.control_background_hover);
+    div()
+        .id(id)
+        .relative()
+        .h(px(d.nav_button_height))
+        .pl(px(d.nav_button_padding.left))
+        .pr(px(d.nav_button_padding.right))
+        .pt(px(d.nav_button_padding.top))
+        .pb(px(d.nav_button_padding.bottom))
+        .rounded(px(4.0))
+        .flex()
+        .items_center()
+        .hover(move |s| s.bg(hover))
+        .child(div().w(px(20.0)).flex().items_center().justify_center().child(icon(icon_key, 16.0, p.accent_icon)))
+        .child(
+            div()
+                .flex_1()
+                .ml(px(d.nav_label_margin.left))
+                .mr(px(d.nav_label_margin.right))
+                .whitespace_nowrap()
+                .text_color(hsla(p.text_secondary))
+                .child(label),
+        )
+        .when(is_menu, |d| d.child(div().ml(px(5.0)).opacity(0.7).child(icon(i::CHEVRON_RIGHT, 14.0, p.accent_icon))))
+}
+
+/// The navigation separator (`Separator`, margin 5,2).
+pub(crate) fn nav_separator(cx: &App) -> gpui::Div {
+    div().mx(px(5.0)).my(px(2.0)).h(px(1.0)).bg(hsla(Theme::get(cx).palette.separator))
 }
 
 pub fn open(cx: &mut App) -> anyhow::Result<()> {
@@ -100,7 +157,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
     }
     // A silent start has no window to observe the system's colors with until now.
     crate::theme::system_colors_changed(cx);
-    let height = navigation_height(cx) + TITLE_BAR_HEIGHT + 2.0;
+    let height = fitting_height(&Theme::get(cx).density, cx);
     let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(height)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -375,28 +432,23 @@ impl MainWindow {
     }
 
     fn navigation(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let p = Theme::get(cx).palette.clone();
+        let theme = Theme::get(cx);
+        let (p, d) = (theme.palette.clone(), theme.density.clone());
         let sections = menus::navigation(cx);
-        let mut panel = div().flex().flex_col().pt(px(6.0)).px(px(6.0));
-        let hover = hsla(p.control_background_hover);
+        // `ShareX.Density.Nav.PanelMargin`.
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .pl(px(d.nav_panel_margin.left))
+            .pt(px(d.nav_panel_margin.top))
+            .pr(px(d.nav_panel_margin.right))
+            .pb(px(d.nav_panel_margin.bottom));
         for (index, section) in sections.into_iter().enumerate() {
             if matches!(index, 4 | 7 | 12 | 16) {
-                panel = panel.child(div().mx(px(5.0)).my(px(2.0)).h(px(1.0)).bg(hsla(p.separator)));
+                panel = panel.child(nav_separator(cx));
             }
             let is_menu = matches!(section.action, NavAction::Menu(_) | NavAction::Grid(_));
-            let mut button = div()
-                .id(("nav", index))
-                .relative()
-                .h(px(NAV_BUTTON_HEIGHT))
-                .px(px(8.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
-                .flex()
-                .items_center()
-                .hover(move |s| s.bg(hover))
-                .child(div().w(px(20.0)).flex().items_center().justify_center().child(icon(section.icon, 16.0, p.accent_icon)))
-                .child(div().flex_1().ml(px(7.0)).whitespace_nowrap().text_color(hsla(p.text_secondary)).child(section.label))
-                .when(is_menu, |d| d.child(div().ml(px(5.0)).opacity(0.7).child(icon(i::CHEVRON_RIGHT, 14.0, p.accent_icon))));
+            let mut button = nav_button(("nav", index), section.label, section.icon, is_menu, cx);
             match section.action {
                 NavAction::Command(run) => {
                     button = button.on_click(cx.listener(move |v, _, _, cx| {
@@ -430,7 +482,7 @@ impl MainWindow {
         div()
             .id("navigation")
             .flex_none()
-            .min_w(px(NAV_MIN_WIDTH))
+            .min_w(px(d.nav_min_width))
             .h_full()
             .bg(hsla(p.background_toolbar))
             .border_r_1()

@@ -4,7 +4,7 @@
 
 use crate::{hsla, Theme};
 use gpui::{
-    canvas, point, px, size, App, Bounds, Corners, DispatchPhase, Edges, ElementId, HitboxBehavior, IntoElement,
+    canvas, point, prelude::FluentBuilder, px, size, App, Bounds, Corners, DispatchPhase, Edges, ElementId, HitboxBehavior, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderOnce, Styled, Window,
 };
 use sharex_theme::Rgba8;
@@ -26,12 +26,14 @@ pub struct Slider {
     height: f32,
     track: Option<Rgba8>,
     track_height: f32,
+    /// Takes the width of its column (`*`) instead of `width`.
+    fill: bool,
     on_change: Option<OnChange>,
 }
 
 impl Slider {
     pub fn new(id: impl Into<ElementId>, value: f32, min: f32, max: f32) -> Self {
-        Self { id: id.into(), value, min, max, step: 1.0, width: 120.0, height: 32.0, track: None, track_height: TRACK, on_change: None }
+        Self { id: id.into(), value, min, max, step: 1.0, width: 120.0, height: 32.0, track: None, track_height: TRACK, fill: false, on_change: None }
     }
 
     /// The values snap to multiples of `step` (`TickFrequency` with `IsSnapToTickEnabled`); 0 does not snap.
@@ -42,6 +44,12 @@ impl Slider {
 
     pub fn width(mut self, w: f32) -> Self {
         self.width = w;
+        self
+    }
+
+    /// Stretches over the space its row leaves it (a `*` grid column).
+    pub fn fill(mut self) -> Self {
+        self.fill = true;
         self
     }
 
@@ -91,6 +99,7 @@ impl RenderOnce for Slider {
         let ring = p.control_background;
         let on_change = self.on_change.clone();
         let track_height = self.track_height;
+        let (fill, width) = (self.fill, self.width);
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds: Bounds<Pixels>, hitbox, window, cx| {
@@ -149,7 +158,7 @@ impl RenderOnce for Slider {
                 });
             },
         )
-        .w(px(self.width))
+        .map(|c| if fill { c.flex_1().min_w_0() } else { c.w(px(width)) })
         .h(px(self.height))
     }
 }

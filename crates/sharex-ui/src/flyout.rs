@@ -2,9 +2,11 @@
 //! main window navigation, the tray menu and the task menus.
 //!
 //! Layout of an item (Fluent `MenuItem` template, measured against the reference): a 16px toggle column (only
-//! when an item of the menu has a check mark) and a 16px icon column (only when an item has an icon), each followed by 12px; the header; the
-//! input gesture 24px after it; the 8px submenu chevron 12px after that. Items are 28px tall with padding 7,2; the menu has a 1px border, radius 6,
-//! padding 6,2 and a 4px scroller margin above and below.
+//! when an item of the menu has a check mark) and a 16px icon column (only when an item has an icon), each followed by
+//! `MenuIconPresenterMargin` (12px); the header; the input gesture 24px after it; the 8px submenu chevron 12px after
+//! that. Items are 28px tall with padding 7,2 and separators have margins 6,2 (`ShareX.Density.Menu.*`); the menu has
+//! a 1px border, radius 6, padding 6,2 (`ShareX.Density.Menu.Padding`) and a 4px scroller margin above and below.
+//! The sizes in parentheses are the default spacing; they follow the Menus spacing slider.
 
 use crate::tool_grid::{ToolGrid, ToolGridSource};
 use crate::{controls::disabled_foreground, hsla, icon, Theme};
@@ -177,8 +179,6 @@ impl FlyoutEntry {
     }
 }
 
-const ITEM_HEIGHT: f32 = 28.0;
-
 /// An open submenu.
 #[derive(Clone)]
 enum OpenSubmenu {
@@ -217,6 +217,8 @@ pub struct FlyoutMenu {
     /// Submenus open to the left of this menu first (it is itself a submenu that opened to the left).
     prefer_left: bool,
     scroll: gpui::ScrollHandle,
+    /// Drawn only (the spacing preview): it neither blocks the pointer nor scrolls.
+    passive: bool,
 }
 
 impl FlyoutMenu {
@@ -231,7 +233,14 @@ impl FlyoutMenu {
             row_bounds: Default::default(),
             prefer_left: false,
             scroll: gpui::ScrollHandle::new(),
+            passive: false,
         }
+    }
+
+    /// The menu only drawn, as the spacing preview shows it: the pointer and the wheel go through it.
+    pub fn passive(mut self) -> Self {
+        self.passive = true;
+        self
     }
 
     /// A menu in the standard `ContextMenu` style: 34px items with padding 12,8 and the accent gradient on hover,
@@ -259,6 +268,7 @@ impl FlyoutMenu {
                 row_bounds: Default::default(),
                 prefer_left: false,
                 scroll: gpui::ScrollHandle::new(),
+                passive: false,
             })),
             SubmenuSource::Grid(grid) => OpenSubmenu::Grid(cx.new(|_| ToolGrid::new(grid, 6.0, on_close))),
         };
@@ -296,6 +306,8 @@ impl Render for FlyoutMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
+        let d = theme.density.clone();
+        let icon_gap = d.menu_icon_margin.right;
         let entries = (self.source)(cx);
         let any_children = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.children.is_some()));
         let open_index = self.open_child.as_ref().map(|(i, _)| *i);
@@ -307,7 +319,14 @@ impl Render for FlyoutMenu {
         for (index, entry) in entries.into_iter().enumerate() {
             let row: AnyElement = match entry {
                 FlyoutEntry::Separator if full => div().mb(px(1.0)).h(px(1.0)).bg(hsla(p.separator)).into_any_element(),
-                FlyoutEntry::Separator => div().mx(px(6.0)).my(px(2.0)).h(px(1.0)).bg(hsla(p.separator)).into_any_element(),
+                FlyoutEntry::Separator => div()
+                    .ml(px(d.menu_separator_margin.left))
+                    .mr(px(d.menu_separator_margin.right))
+                    .mt(px(d.menu_separator_margin.top))
+                    .mb(px(d.menu_separator_margin.bottom))
+                    .h(px(1.0))
+                    .bg(hsla(p.separator))
+                    .into_any_element(),
                 FlyoutEntry::Item(item) => {
                     let fg = if item.enabled { p.text } else { disabled_foreground(&p) };
                     let accent = if !item.enabled { disabled_foreground(&p) } else if full { p.text } else { p.accent_icon };
@@ -364,9 +383,8 @@ impl Render for FlyoutMenu {
                     let mut row = div()
                         .id(index)
                         .group(group)
-                        .h(px(if full { 34.0 } else { ITEM_HEIGHT }))
-                        .px(px(if full { 12.0 } else { 7.0 }))
-                        .py(px(2.0))
+                        .h(px(if full { 34.0 } else { d.menu_item_height }))
+                        .map(|r| if full { r.px(px(12.0)).py(px(2.0)) } else { thickness_padding(r, d.menu_item_padding) })
                         .rounded(px(4.0))
                         .flex()
                         .items_center()
@@ -377,9 +395,9 @@ impl Render for FlyoutMenu {
                         .when(item.enabled && !full, |d| d.hover(move |s| s.bg(hover)))
                         .when(item.enabled && full, |d| d.hover(move |s| s.bg(accent_bg).text_color(accent_fg)))
                         .when((!full && !self.trim_toggle) || any_toggles, |d| {
-                            d.child(div().w(px(16.0)).mr(px(12.0)).flex().justify_center().children(checked.then(|| icon(sharex_icons::app::CHECK, 16.0, accent))))
+                            d.child(div().w(px(16.0)).mr(px(icon_gap)).flex().justify_center().children(checked.then(|| icon(sharex_icons::app::CHECK, 16.0, accent))))
                         })
-                        .when(any_icons, |d| d.child(div().w(px(16.0)).mr(px(12.0)).flex().justify_center().child(icon_el)))
+                        .when(any_icons, |d| d.child(div().w(px(16.0)).mr(px(icon_gap)).flex().justify_center().child(icon_el)))
                         .child(label)
                         // The input gesture TextBlock keeps its 24px margin even when empty.
                         .child(div().ml(px(24.0)).text_color(hsla(p.text_secondary)).when(full, |d| d.font_weight(FontWeight::SEMIBOLD)).children(item.gesture.clone()))
@@ -463,7 +481,7 @@ impl Render for FlyoutMenu {
 
         div()
             .id(self.id.clone())
-            .occlude()
+            .when(!self.passive, |d| d.occlude())
             .font_family(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
@@ -471,8 +489,7 @@ impl Render for FlyoutMenu {
             .border_1()
             .border_color(hsla(p.border))
             .rounded(px(6.0))
-            .px(px(6.0))
-            .py(px(2.0))
+            .map(|m| thickness_padding(m, d.menu_padding))
             .shadow(vec![gpui::BoxShadow {
                 color: hsla(sharex_theme::Rgba8::argb(0x40000000)),
                 offset: gpui::point(px(0.0), px(8.0)),
@@ -492,7 +509,7 @@ impl Render for FlyoutMenu {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .child(div().id("flyout-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(list))
+                    .child(div().id("flyout-scroll").flex_1().min_h_0().when(!self.passive, |d| d.overflow_y_scroll()).track_scroll(&self.scroll).child(list))
                     .child(gpui::component::scroll::Scrollbar::vertical(&self.scroll)),
             )
     }
@@ -518,13 +535,18 @@ fn has_icons(entries: &[FlyoutEntry]) -> bool {
     entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if !matches!(i.icon, EntryIcon::None)))
 }
 
+/// Padding from a XAML `Thickness`.
+pub(crate) fn thickness_padding<E: Styled>(e: E, t: sharex_theme::Thickness) -> E {
+    e.pl(px(t.left)).pt(px(t.top)).pr(px(t.right)).pb(px(t.bottom))
+}
+
 /// The height of a menu row: items, or separators.
-fn entry_height(entry: &FlyoutEntry, full: bool) -> f32 {
+fn entry_height(entry: &FlyoutEntry, full: bool, d: &sharex_theme::Density) -> f32 {
     match (entry, full) {
         (FlyoutEntry::Separator, true) => 2.0,
-        (FlyoutEntry::Separator, false) => 5.0,
+        (FlyoutEntry::Separator, false) => d.menu_separator_margin.top + 1.0 + d.menu_separator_margin.bottom,
         (_, true) => 34.0,
-        (_, false) => ITEM_HEIGHT,
+        (_, false) => d.menu_item_height,
     }
 }
 
@@ -532,6 +554,7 @@ fn entry_height(entry: &FlyoutEntry, full: bool) -> f32 {
 /// The size a menu takes, measured with the theme's font: the widest item and the height of all rows.
 pub fn measure(entries: &[FlyoutEntry], full: bool, trim_toggle: bool, cx: &App) -> gpui::Size<gpui::Pixels> {
     let theme = Theme::get(cx);
+    let d = &theme.density;
     let text = cx.text_system();
     let width_of = |s: &str, size: f32, weight: FontWeight| -> f32 {
         let font = gpui::Font { weight, ..gpui::font(theme.font_family) };
@@ -558,11 +581,13 @@ pub fn measure(entries: &[FlyoutEntry], full: bool, trim_toggle: bool, cx: &App)
             FlyoutEntry::Separator => None,
         })
         .fold(0.0f32, f32::max);
-    let padding = if full { 12.0 } else { 7.0 };
-    let toggle = if (!full && !trim_toggle) || any_toggles { 28.0 } else { 0.0 };
-    let icon = if has_icons(entries) { 28.0 } else { 0.0 };
+    let padding = if full { 24.0 } else { d.menu_item_padding.left + d.menu_item_padding.right };
+    let column = 16.0 + d.menu_icon_margin.right;
+    let toggle = if (!full && !trim_toggle) || any_toggles { column } else { 0.0 };
+    let icon = if has_icons(entries) { column } else { 0.0 };
     let chevron = if any_children { 12.0 + 8.0 } else { 0.0 };
-    let width = 2.0 + 12.0 + padding * 2.0 + toggle + icon + content + 24.0 + chevron + 2.0;
-    let height = 2.0 + 4.0 + 8.0 + entries.iter().map(|e| entry_height(e, full)).sum::<f32>();
+    let menu_padding = (d.menu_padding.left + d.menu_padding.right, d.menu_padding.top + d.menu_padding.bottom);
+    let width = 2.0 + menu_padding.0 + padding + toggle + icon + content + 24.0 + chevron + 2.0;
+    let height = 2.0 + menu_padding.1 + 8.0 + entries.iter().map(|e| entry_height(e, full, d)).sum::<f32>();
     gpui::size(px(width.ceil()), px(height))
 }

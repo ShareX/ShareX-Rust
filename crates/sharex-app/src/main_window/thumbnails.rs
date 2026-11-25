@@ -547,7 +547,7 @@ impl MainWindow {
         let (tw, _) = thumbnail_size(config.thumbnail_size);
         let scale = window.scale_factor();
         // Until the view has been measured, the window less the navigation panel's minimum width.
-        let width = self.thumbnails.width.unwrap_or_else(|| f32::from(window.viewport_size().width) - super::NAV_MIN_WIDTH - 3.0);
+        let width = self.thumbnails.width.unwrap_or_else(|| f32::from(window.viewport_size().width) - sharex_ui::Theme::get(cx).density.nav_min_width - 3.0);
         self.thumbnails.columns = columns(width - 2.0 * LIST_MARGIN, tw, scale);
         let count = AppState::get(cx).tasks.len();
         let rows = count.div_ceil(self.thumbnails.columns);
