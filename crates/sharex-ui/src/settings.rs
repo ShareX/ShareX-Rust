@@ -268,6 +268,9 @@ impl SettingsView {
         self.selected = id;
         self.open_combo = None;
         self.close_color_picker(cx);
+        // A page clicked during a search stays listed as a searched one does, whatever the hook changes.
+        let query = self.search.read(cx).value().trim().to_string();
+        self.search_pick = (!query.is_empty()).then_some((query, id));
         if let Some(on_select) = self.on_select.clone() {
             on_select(id, cx);
         }

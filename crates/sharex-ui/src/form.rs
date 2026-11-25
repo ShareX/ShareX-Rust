@@ -33,8 +33,13 @@ pub fn check_box(
     boxed = if checked && enabled {
         boxed.bg(accent_gradient(p)).border_color(hsla(p.accent_border)).child(icon(sharex_icons::app::CHECK, 14.0, p.accent_foreground))
     } else if checked {
-        // `^:disabled /template/ Border#NormalRectangle`: the disabled background, with the check still shown.
-        boxed.bg(hsla(p.control_background_disabled)).border_color(hsla(p.border)).child(icon(sharex_icons::app::CHECK, 14.0, p.accent_foreground))
+        // `^:disabled /template/ Border#NormalRectangle`: the disabled background, with the check still shown in
+        // Fluent's `TextOnAccentFillColorDisabled` (ShareX's style leaves the glyph alone).
+        let glyph = match p.kind {
+            ThemeKind::Dark => Rgba8::argb(0x87FFFFFF),
+            ThemeKind::Light => Rgba8::argb(0xFFFFFFFF),
+        };
+        boxed.bg(hsla(p.control_background_disabled)).border_color(hsla(p.border)).child(icon(sharex_icons::app::CHECK, 14.0, glyph))
     } else {
         boxed.bg(hsla(if enabled { p.control_background } else { p.control_background_disabled })).border_color(hsla(p.border))
     };
