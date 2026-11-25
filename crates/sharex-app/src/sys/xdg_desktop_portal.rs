@@ -47,6 +47,15 @@ fn store(accent: Option<Rgba8>) -> bool {
     changed
 }
 
+/// Records the accent the portal reported and logs it.
+fn record(accent: Option<Rgba8>) -> bool {
+    match accent {
+        Some(c) => log::info!("system accent color from the desktop portal: #{:02X}{:02X}{:02X}", c.r, c.g, c.b),
+        None => log::info!("no system accent color from the desktop portal"),
+    }
+    store(accent)
+}
+
 /// The system accent color: the portal's as last read, or Avalonia's default accent while the portal reports none.
 /// Never blocks: [`watch_system_colors`] reads the portal on its own thread.
 pub fn system_accent_color() -> Option<Rgba8> {
@@ -100,7 +109,7 @@ async fn watch(first_read: mpsc::Sender<()>, stopped: Arc<AtomicBool>, on_change
             None
         }
     };
-    let changed = store(accent);
+    let changed = record(accent);
     let _ = first_read.send(());
     if changed && !stopped.load(Ordering::Relaxed) {
         on_change();
@@ -118,7 +127,7 @@ async fn watch(first_read: mpsc::Sender<()>, stopped: Arc<AtomicBool>, on_change
         }
         // A value that is not `(ddd)` is ignored and the last accent kept; Avalonia's handler would throw on it.
         let Ok((r, g, b)) = value else { continue };
-        if store(accent_from_portal(r, g, b)) {
+        if record(accent_from_portal(r, g, b)) {
             on_change();
         }
     }
