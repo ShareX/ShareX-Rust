@@ -320,7 +320,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
             title: tr(m::ApplicationSettingsWindow_Integration).into(),
             cards: vec![Card::new(
                 crate::startup::section_title(),
-                vec![Row::check(crate::startup::get(cx).text, |cx| crate::startup::get(cx).checked, |v, cx| crate::startup::set(v, cx))
+                vec![Row::check(crate::startup::get(cx).text, |cx| crate::startup::get(cx).checked, crate::startup::set)
                     .enabled_when(|cx| crate::startup::get(cx).enabled)],
             )],
         },

@@ -20,6 +20,7 @@ use std::rc::Rc;
 type Get<T> = Rc<dyn Fn(&App) -> T>;
 type Set<T> = Rc<dyn Fn(T, &mut App)>;
 type Action = Rc<dyn Fn(&mut Window, &mut App)>;
+type OnSelect = Rc<dyn Fn(&'static str, &mut App)>;
 
 /// One row of a card.
 pub enum Row {
@@ -197,7 +198,7 @@ pub struct SettingsView {
     /// Top margin of section titles: 4 in Application settings, 1 in Task settings.
     pub section_title_top: f32,
     /// Runs when a page is picked in the navigation, with its id (`SelectedNavigationItem`'s setter).
-    pub on_select: Option<Rc<dyn Fn(&'static str, &mut App)>>,
+    pub on_select: Option<OnSelect>,
 }
 
 impl SettingsView {
