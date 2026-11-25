@@ -217,6 +217,8 @@ pub struct FlyoutMenu {
     /// Submenus open to the left of this menu first (it is itself a submenu that opened to the left).
     prefer_left: bool,
     scroll: gpui::ScrollHandle,
+    /// Drawn only (the spacing preview): it neither blocks the pointer nor scrolls.
+    passive: bool,
 }
 
 impl FlyoutMenu {
@@ -231,7 +233,14 @@ impl FlyoutMenu {
             row_bounds: Default::default(),
             prefer_left: false,
             scroll: gpui::ScrollHandle::new(),
+            passive: false,
         }
+    }
+
+    /// The menu only drawn, as the spacing preview shows it: the pointer and the wheel go through it.
+    pub fn passive(mut self) -> Self {
+        self.passive = true;
+        self
     }
 
     /// A menu in the standard `ContextMenu` style: 34px items with padding 12,8 and the accent gradient on hover,
@@ -259,6 +268,7 @@ impl FlyoutMenu {
                 row_bounds: Default::default(),
                 prefer_left: false,
                 scroll: gpui::ScrollHandle::new(),
+                passive: false,
             })),
             SubmenuSource::Grid(grid) => OpenSubmenu::Grid(cx.new(|_| ToolGrid::new(grid, 6.0, on_close))),
         };
@@ -471,7 +481,7 @@ impl Render for FlyoutMenu {
 
         div()
             .id(self.id.clone())
-            .occlude()
+            .when(!self.passive, |d| d.occlude())
             .font_family(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
@@ -499,7 +509,7 @@ impl Render for FlyoutMenu {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .child(div().id("flyout-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(list))
+                    .child(div().id("flyout-scroll").flex_1().min_h_0().when(!self.passive, |d| d.overflow_y_scroll()).track_scroll(&self.scroll).child(list))
                     .child(gpui::component::scroll::Scrollbar::vertical(&self.scroll)),
             )
     }

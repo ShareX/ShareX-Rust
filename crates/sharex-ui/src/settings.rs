@@ -443,7 +443,7 @@ impl SettingsView {
                             .w(px(130.0))
                             .h(px(d.settings_number_box_height))
                             .pr(px(0.0))
-                            .child(div().flex_1().child(frame_input(&state)))
+                            .child(div().flex_1().child(frame_input(&state).text_center()))
                             // `ButtonSpinner` on the right: two 34px buttons side by side, separated by the border color.
                             .child(
                                 div()
@@ -494,9 +494,10 @@ impl SettingsView {
                     .min_w(px(*min_width))
                     // Without a label the button stretches (`TaskFlagsMenu`, `HorizontalAlignment.Stretch`).
                     .when(label.is_none(), |b| b.flex_1())
+                    // `Button.form-control`: the base `Button` height (40) with `ControlPadding` (8,4), which follows
+                    // the settings windows spacing.
                     .h(px(40.0))
-                    .px(px(10.0))
-                    .py(px(6.0))
+                    .map(|b| crate::flyout::thickness_padding(b, d.settings_control_padding))
                     .flex()
                     .items_center()
                     .gap(px(7.0))

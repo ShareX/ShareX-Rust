@@ -1601,7 +1601,7 @@ fn number_control(
         .w(px(130.0))
         .h(px(Theme::get(cx).density.settings_number_box_height))
         .pr(px(0.0))
-        .child(div().flex_1().child(frame_input(&state).disabled(!enabled)))
+        .child(div().flex_1().child(frame_input(&state).text_center().disabled(!enabled)))
         .child(
             div()
                 .h_full()

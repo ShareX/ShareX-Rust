@@ -61,19 +61,21 @@ pub struct ToolGrid {
     scroll: gpui::ScrollHandle,
     /// The column width measured with shaped text (kerning included) in the last frame.
     column: std::cell::Cell<Option<f32>>,
-    /// Shows the Edit button (not in the spacing preview, which draws the categories alone).
-    show_edit: bool,
+    /// The spacing preview: the categories alone (no Edit button), drawn only, so the pointer and the wheel go
+    /// through it.
+    preview: bool,
 }
 
 impl ToolGrid {
     /// `radius` is the corner radius of the frame: 8 for the navigation flyout, 6 as a menu's submenu.
     pub fn new(source: ToolGridSource, radius: f32, on_close: Rc<dyn Fn(&mut Window, &mut App)>) -> Self {
-        Self { source, editing: false, radius, on_close, scroll: gpui::ScrollHandle::new(), column: Default::default(), show_edit: true }
+        Self { source, editing: false, radius, on_close, scroll: gpui::ScrollHandle::new(), column: Default::default(), preview: false }
     }
 
-    /// The grid without its Edit button (`MainWindow.PopulateGridMenuCategories` alone, as the spacing preview draws it).
-    pub fn without_edit_button(mut self) -> Self {
-        self.show_edit = false;
+    /// The grid as the spacing preview draws it: `MainWindow.PopulateGridMenuCategories` alone, without the Edit
+    /// button, taking no pointer input and not scrolling.
+    pub fn preview(mut self) -> Self {
+        self.preview = true;
         self
     }
 
@@ -255,7 +257,7 @@ impl Render for ToolGrid {
 
         div()
             .id("tool-grid")
-            .occlude()
+            .when(!self.preview, |d| d.occlude())
             .font_family(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
@@ -285,7 +287,15 @@ impl Render for ToolGrid {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .child(div().id("tool-grid-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(div().relative().child(content).when(self.show_edit, |d| d.child(edit))))
+                    .child(
+                        div()
+                            .id("tool-grid-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .when(!self.preview, |d| d.overflow_y_scroll())
+                            .track_scroll(&self.scroll)
+                            .child(div().relative().child(content).when(!self.preview, |d| d.child(edit))),
+                    )
                     .child(gpui::component::scroll::Scrollbar::vertical(&self.scroll)),
             )
     }

@@ -157,9 +157,9 @@ fn preview(window: &mut Window, cx: &mut App) -> AnyElement {
     let p = Theme::get(cx).palette.clone();
     let part: AnyElement = match preview_area(cx) {
         SpacingArea::Sidebar => sidebar_preview(cx),
-        SpacingArea::Menus => window.use_keyed_state("spacing-preview-menu", cx, |_, _| FlyoutMenu::new("spacing-preview-menu", menu_preview_entries, |_, _| {})).into_any_element(),
+        SpacingArea::Menus => window.use_keyed_state("spacing-preview-menu", cx, |_, _| FlyoutMenu::new("spacing-preview-menu", menu_preview_entries, |_, _| {}).passive()).into_any_element(),
         SpacingArea::ToolMenus | SpacingArea::SettingsWindows => {
-            window.use_keyed_state("spacing-preview-tools", cx, |_, _| ToolGrid::new(tool_preview_source(), 8.0, Rc::new(|_, _| {})).without_edit_button()).into_any_element()
+            window.use_keyed_state("spacing-preview-tools", cx, |_, _| ToolGrid::new(tool_preview_source(), 8.0, Rc::new(|_, _| {})).preview()).into_any_element()
         }
     };
     div()
