@@ -2,7 +2,8 @@
 
 use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_EXPAND_SZ, REG_VALUE_TYPE, RRF_NOEXPAND,
+    RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
 };
 
 /// `SystemOptions.GetSystemOptionString`: `HKEY_LOCAL_MACHINE\<key>`, then `HKEY_CURRENT_USER\<key>` when the
@@ -17,8 +18,7 @@ pub fn system_option_string(key: &str, name: &str) -> Option<String> {
 /// `RegistryHelpers.GetValueString`: `RegistryKey.GetValue(name) as string` in the default registry view.
 /// A `REG_SZ` value is returned as it is and a `REG_EXPAND_SZ` value with its environment variables expanded,
 /// like .NET's `GetValue`. A missing key or value, a value of another type (`REG_DWORD`, `REG_MULTI_SZ`, ...) and
-/// a key that cannot be read are all `None`, where .NET returns `null`. The text ends at the first NUL, like
-/// .NET's.
+/// a key that cannot be read are all `None`, where .NET returns `null`.
 pub fn registry_string(hive: HKEY, key: &str, name: &str) -> Option<String> {
     let key = wide(key);
     let name = wide(name);
@@ -26,14 +26,16 @@ pub fn registry_string(hive: HKEY, key: &str, name: &str) -> Option<String> {
     // expanded string is only known once it is read, so a buffer that turns out too small is grown and the read
     // is tried again.
     let mut bytes: u32 = 0;
+    // The stored type, which the expanding read below reports as `REG_SZ`.
+    let mut kind: REG_VALUE_TYPE = 0;
     // SAFETY: both strings are NUL-terminated and outlive the call; a null data pointer asks for the size only.
     let status = unsafe {
         RegGetValueW(
             hive,
             key.as_ptr(),
             name.as_ptr(),
-            RRF_RT_REG_SZ,
-            std::ptr::null_mut(),
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+            &mut kind,
             std::ptr::null_mut(),
             &mut bytes,
         )
@@ -63,8 +65,16 @@ pub fn registry_string(hive: HKEY, key: &str, name: &str) -> Option<String> {
         if status != ERROR_SUCCESS {
             return None;
         }
-        let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-        return Some(String::from_utf16_lossy(&buffer[..len]));
+        let text = &buffer[..(size as usize / 2).min(buffer.len())];
+        let text = if kind == REG_EXPAND_SZ {
+            // After the expansion `size` may still be that of the stored text, so the expanded text ends at its NUL.
+            &text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())]
+        } else {
+            // `size` counts the terminating NUL. Like .NET, only that one NUL is removed, so a NUL inside the value
+            // stays in the text.
+            text.strip_suffix(&[0]).unwrap_or(text)
+        };
+        return Some(String::from_utf16_lossy(text));
     }
     None
 }
@@ -77,7 +87,7 @@ fn wide(text: &str) -> Vec<u16> {
 mod tests {
     use super::*;
     use windows_sys::Win32::System::Registry::{
-        REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ, RegDeleteTreeW, RegSetKeyValueW,
+        REG_DWORD, REG_MULTI_SZ, REG_SZ, RegDeleteTreeW, RegSetKeyValueW,
     };
 
     /// A throwaway key under `HKEY_CURRENT_USER\Software`, deleted with everything in it when dropped. Never
@@ -156,7 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn a_string_ends_at_the_first_nul() {
+    fn only_the_terminating_nul_is_removed() {
         let key = TestKey::new("nul");
         let data: Vec<u8> = "ab\0cd\0"
             .encode_utf16()
@@ -165,8 +175,13 @@ mod tests {
         key.set("Embedded", REG_SZ, &data);
         assert_eq!(
             registry_string(HKEY_CURRENT_USER, &key.0, "Embedded").as_deref(),
-            Some("ab")
+            Some("ab\0cd")
         );
+        key.set_string("Terminated", REG_SZ, "abc");
+        key.set("Unterminated", REG_SZ, &[b'a', 0, b'b', 0]);
+        let read = |name: &str| registry_string(HKEY_CURRENT_USER, &key.0, name);
+        assert_eq!(read("Terminated").as_deref(), Some("abc"));
+        assert_eq!(read("Unterminated").as_deref(), Some("ab"));
     }
 
     #[test]

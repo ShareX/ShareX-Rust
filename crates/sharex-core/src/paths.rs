@@ -496,10 +496,6 @@ fn personal_folder_preview_in(
 /// The name of the `PersonalPath` system option (`SystemOptions.PersonalPath`).
 pub const PERSONAL_PATH_SYSTEM_OPTION: &str = "PersonalPath";
 
-/// The C# app skips `MigrateConfig` in its Microsoft Store build (`#if !MicrosoftStore`). The Rust app has no
-/// Store build, so every build migrates; a Store build would turn this off.
-const MIGRATE_CONFIG: bool = true;
-
 /// What `PersonalPathManager.Initialize` decides at startup: the folders, how the personal folder was chosen,
 /// and the errors the C# app shows in message boxes while it does.
 #[derive(Clone, Debug)]
@@ -602,8 +598,6 @@ struct DetectEnv<'a> {
     local_app_data: Option<PathBuf>,
     /// `SystemOptions.PersonalPath`.
     policy: &'a dyn Fn() -> Option<String>,
-    /// `false` in a Microsoft Store build.
-    migrate: bool,
 }
 
 /// `PersonalPathManager.MigrateConfig`: moves `previous` (`%LocalAppData%/ShareX/PersonalPath.cfg`) to `current`
@@ -645,15 +639,22 @@ fn migrate_config(previous: &Path, current: &Path, errors: &mut Vec<StartupError
     }
 }
 
-/// `File.Move`: a rename, or a copy and a delete when the two paths are on different volumes.
+/// `File.Move`: fails when `to` exists, even if it appeared after the caller checked, and works across volumes.
+/// The file is copied into a new file, then removed; a copy that fails halfway is removed again.
 fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    match std::fs::rename(from, to) {
-        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
-            std::fs::copy(from, to)?;
-            std::fs::remove_file(from)
-        }
-        result => result,
+    use std::io::Write;
+    let data = std::fs::read(from)?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
+    if let Err(e) = file.write_all(&data) {
+        drop(file);
+        let _ = std::fs::remove_file(to);
+        return Err(e);
     }
+    drop(file);
+    std::fs::remove_file(from)
 }
 
 /// `PersonalPathManager.Initialize` with the system's values in `env`.
@@ -692,9 +693,8 @@ fn detect_in(args: &[String], env: &DetectEnv) -> PersonalPathStartup {
         let folder = PathBuf::from(expand_folder_variables(&policy));
         (folder, false, Some("Registry".to_string()))
     } else {
-        if env.migrate
-            && let Some(local) = &env.local_app_data
-        {
+        // The C# app skips `MigrateConfig` in its Microsoft Store build; the Rust app has no Store build.
+        if let Some(local) = &env.local_app_data {
             migrate_config(
                 &local.join("ShareX").join(PERSONAL_PATH_CONFIG_FILE_NAME),
                 &default.join(PERSONAL_PATH_CONFIG_FILE_NAME),
@@ -752,7 +752,6 @@ impl AppPaths {
                 default_personal_folder: default_personal_folder(),
                 local_app_data: dirs::data_local_dir(),
                 policy: &|| crate::sys::system_option_string(PERSONAL_PATH_SYSTEM_OPTION),
-                migrate: MIGRATE_CONFIG,
             },
         )
     }
@@ -1572,15 +1571,6 @@ mod tests {
             args: &[&str],
             policy: &dyn Fn() -> Option<String>,
         ) -> PersonalPathStartup {
-            self.detect_with(args, policy, true)
-        }
-
-        fn detect_with(
-            &self,
-            args: &[&str],
-            policy: &dyn Fn() -> Option<String>,
-            migrate: bool,
-        ) -> PersonalPathStartup {
             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
             detect_in(
                 &args,
@@ -1589,7 +1579,6 @@ mod tests {
                     default_personal_folder: self.documents.clone(),
                     local_app_data: Some(self.local.clone()),
                     policy,
-                    migrate,
                 },
             )
         }
@@ -1653,7 +1642,7 @@ mod tests {
 
         // A folder named `Portable` is not the portable file (`File.Exists`).
         std::fs::create_dir_all(layout.app.join("Portable")).unwrap();
-        assert!(!layout.detect_with(&[], &no_policy, false).paths.portable);
+        assert!(!layout.detect(&[], &no_policy).paths.portable);
         std::fs::remove_dir(layout.app.join("Portable")).unwrap();
 
         std::fs::write(layout.app.join("Portable"), "").unwrap();
@@ -1693,7 +1682,7 @@ mod tests {
         );
 
         // An empty policy is no policy (`string.IsNullOrEmpty`).
-        let startup = layout.detect_with(&[], &|| Some(String::new()), false);
+        let startup = layout.detect(&[], &|| Some(String::new()));
         assert_eq!(startup.paths.personal_folder, from_cfg);
         assert_eq!(
             startup.detection_method,
@@ -1770,19 +1759,28 @@ mod tests {
     }
 
     #[test]
-    fn nothing_migrates_without_an_old_config_or_in_a_store_build() {
+    fn nothing_migrates_without_an_old_config() {
         let layout = Layout::new("migrate-none");
         std::fs::create_dir_all(layout.local.join("ShareX")).unwrap();
         let startup = layout.detect(&[], &no_policy);
         assert!(startup.errors.is_empty());
         // Without the file, the folder is left alone.
         assert!(layout.local.join("ShareX").is_dir());
+    }
 
-        layout.write_previous_config("Previous");
-        let startup = layout.detect_with(&[], &no_policy, false);
-        assert!(startup.errors.is_empty());
-        assert!(layout.previous_config().is_file());
-        assert_eq!(startup.paths.personal_folder, layout.documents);
+    #[test]
+    fn a_move_never_replaces_a_file_that_is_there() {
+        let layout = Layout::new("move-exists");
+        let (from, to) = (layout.dir.join("from.cfg"), layout.dir.join("to.cfg"));
+        std::fs::write(&from, "old").unwrap();
+        std::fs::write(&to, "new").unwrap();
+        assert!(move_file(&from, &to).is_err());
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "new");
+        assert!(from.is_file());
+        std::fs::remove_file(&to).unwrap();
+        move_file(&from, &to).unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "old");
+        assert!(!from.exists());
     }
 
     #[test]

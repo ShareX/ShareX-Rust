@@ -55,6 +55,8 @@ pub fn show_error(
         window.set_window_title(&title);
         let view =
             cx.new(|cx| MessageBoxWindow::new(text, for_window.borrow_mut().take(), window, cx));
+        // With no owner the C# box is centered on the screen and `Topmost`, so nothing hides it while startup waits.
+        crate::platform::set_topmost(window, true);
         window.activate_window();
         view
     });
