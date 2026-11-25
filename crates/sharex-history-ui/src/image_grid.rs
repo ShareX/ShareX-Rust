@@ -348,7 +348,9 @@ impl HistoryView {
             for index in row * columns..((row + 1) * columns).min(loaded) {
                 let item = self.items[self.filtered[index]].clone();
                 visible.insert(item.id);
-                if let Some(source) = thumbnail_source(&item.file_path, file_exists) {
+                // The file is checked on disk only until the item has a thumbnail entry.
+                let requested = self.grid.as_ref().is_some_and(|g| g.thumbs.contains_key(&item.id));
+                if let Some(source) = (!requested).then(|| thumbnail_source(&item.file_path, file_exists)).flatten() {
                     let (w, h) = load_size(tw, th, scale);
                     self.request_thumbnail(&item, source, w, h);
                 }
