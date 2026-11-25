@@ -116,6 +116,52 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
     }
 }
 
+/// Held by a job that [`execute_job_awaited`] runs, for as long as `TaskHelpers.ExecuteJob` would await it. Dropping
+/// it says the job is done, however it ended: finished, failed, cancelled, or its window closed.
+pub struct JobDone(#[allow(dead_code)] async_channel::Sender<()>);
+
+/// Waits for a [`JobDone`] to be dropped.
+pub struct JobWait(async_channel::Receiver<()>);
+
+impl JobDone {
+    pub fn new() -> (JobDone, JobWait) {
+        let (tx, rx) = async_channel::bounded(1);
+        (JobDone(tx), JobWait(rx))
+    }
+}
+
+impl JobWait {
+    /// Whether the job is done already.
+    pub fn is_done(&self) -> bool {
+        self.0.is_closed()
+    }
+
+    pub async fn wait(self) {
+        let _ = self.0.recv().await;
+    }
+}
+
+/// `await TaskHelpers.ExecuteJob(job)` with the default task settings: runs `job` and drops `done` when C# would stop
+/// awaiting it. Only the jobs C# awaits hold it: the Text upload, URL upload and Shorten URL dialogs until they close,
+/// and Pin to screen (from screen) until the region is picked or the capture cancelled. Every other job starts its
+/// capture, tool or window without being awaited, so `done` is dropped before this returns. (C# also awaits Scrolling
+/// capture and OCR, which are not ported yet.)
+pub fn execute_job_awaited(job: HotkeyType, done: JobDone, cx: &mut App) {
+    let mut task = AppState::get(cx).default_task_settings();
+    task.job = job;
+    match job {
+        HotkeyType::UploadText | HotkeyType::UploadURL | HotkeyType::ShortenURL => {
+            log::info!("executing job: {}", job.name());
+            crate::upload_dialogs::show_for_job(job, task, done, cx);
+        }
+        HotkeyType::PinToScreenFromScreen => {
+            log::info!("executing job: {}", job.name());
+            crate::pin_to_screen::pin_from_screen_until(task, Some(done), cx);
+        }
+        _ => execute_job(job, None, cx),
+    }
+}
+
 /// The capture modes (`CaptureType`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureKind {
