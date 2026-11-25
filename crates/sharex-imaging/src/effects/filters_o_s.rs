@@ -2012,7 +2012,7 @@ fn ornate_scroll_border(source: &RgbaImage, v: &Values) -> RgbaImage {
     }
     let ornament = paint(v.color("ornament_color"));
     let stroke = |width: f32| Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
-    let mut stroke_frame = |canvas: &mut tiny_skia::Pixmap, x: f32, y: f32, rw: f32, rh: f32, width: f32| {
+    let stroke_frame = |canvas: &mut tiny_skia::Pixmap, x: f32, y: f32, rw: f32, rh: f32, width: f32| {
         if let Some(path) = rect_path(x, y, rw, rh) {
             canvas.stroke_path(&path, &ornament, &stroke(width), id, None);
         }

@@ -787,7 +787,8 @@ mod tests {
         let inside = d.apply(&src, &v);
         assert_eq!((inside.width(), inside.height()), (10, 8));
         assert_eq!(inside.get_pixel(0, 0).0, [0, 0, 0, 255]);
-        assert_eq!(inside.get_pixel(5, 4).0, [200, 0, 0, 255]);
+        // A 5px inside border covers all of a 10 x 8 image, as in the C# editor.
+        assert_eq!(inside.get_pixel(5, 4).0, [0, 0, 0, 255]);
     }
 
     #[test]

@@ -33,6 +33,17 @@ pub fn blur_pixmap(pixmap: &mut Pixmap, sigma_x: f32, sigma_y: f32) {
     blur_premultiplied(data, w, h, sigma_x, sigma_y);
 }
 
+/// Draws `image` at (`x`, `y`) through `SKImageFilter.CreateBlur(sigma, sigma)` (or a shape layer through
+/// `SKMaskFilter.CreateBlur(Normal, sigma)`), with `mode` and `opacity`: the blur spreads past the image's edges
+/// onto the target, as Skia's does.
+pub fn draw_blurred(target: &mut Pixmap, image: &Pixmap, x: i32, y: i32, sigma: f32, mode: Blend, opacity: f32) {
+    let r = blur_reach(sigma) as i32 + 1;
+    let Some(mut layer) = Pixmap::new(image.width() + 2 * r as u32, image.height() + 2 * r as u32) else { return };
+    layer.draw_pixmap(r, r, image.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+    blur_pixmap(&mut layer, sigma, sigma);
+    draw_layer(target, &layer, x - r, y - r, mode, opacity);
+}
+
 /// Blurs one channel (a coverage or alpha mask) of `w` x `h`, transparent outside.
 pub fn blur_alpha(mask: &mut [u8], w: usize, h: usize, sigma_x: f32, sigma_y: f32) {
     let mut px: Vec<[u8; 4]> = mask.iter().map(|&a| [a, a, a, a]).collect();

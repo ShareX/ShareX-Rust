@@ -6,6 +6,8 @@ mod d;
 mod common;
 mod e;
 mod f;
+mod g;
+mod h;
 
 use super::skia::*;
 use super::{effect, params, EffectCategory::*, EffectDefinition, Param};
@@ -27,6 +29,8 @@ pub(super) fn definitions() -> Vec<EffectDefinition> {
     all.extend(d::definitions());
     all.extend(e::definitions());
     all.extend(f::definitions());
+    all.extend(g::definitions());
+    all.extend(h::definitions());
     all
 }
 
@@ -43,7 +47,7 @@ mod tests {
     }
 
     /// Effects whose result is larger than the source (a border added around it).
-    const GROWS: &[&str] = &["crimson_border", "film_strip_frame", "golden_border"];
+    const GROWS: &[&str] = &["crimson_border", "film_strip_frame", "golden_border", "glow", "gradient_fade_border", "frost_ice_border"];
 
     #[test]
     fn every_effect_runs_at_its_defaults_and_keeps_its_size() {

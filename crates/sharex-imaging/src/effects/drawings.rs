@@ -538,7 +538,7 @@ mod tests {
         assert_eq!(e("%NOPE%"), "%NOPE%");
         assert_eq!(e("%NOPE%A%"), "%NOPEx", "the closing % of a missing name opens the next one");
         assert_eq!(e("100%"), "100%");
-        assert_eq!(e("%%A%"), "%%A%");
+        assert_eq!(e("%%A%"), "%x", "checked against .NET");
         assert_eq!(e("ü%A%ö"), "üxö");
         assert_eq!(e("%width"), "%width");
         assert_eq!(expand_variables("   "), "");

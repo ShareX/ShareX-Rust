@@ -83,27 +83,6 @@ pub fn clamp_i(v: i32, min: i32, max: i32) -> i32 {
     }
 }
 
-/// The pixels of a premultiplied pixmap as straight colors (`SKBitmap.Pixels` of a canvas target).
-pub fn pixmap_pixels(pixmap: &tiny_skia::Pixmap) -> Vec<Px> {
-    pixmap
-        .pixels()
-        .iter()
-        .map(|p| {
-            let c = p.demultiply();
-            [c.red(), c.green(), c.blue(), c.alpha()]
-        })
-        .collect()
-}
-
-/// A pixmap from straight pixels (`new SKBitmap { Pixels = ... }` of a premultiplied bitmap).
-pub fn pixmap_from(w: u32, h: u32, px: &[Px]) -> tiny_skia::Pixmap {
-    let mut pixmap = tiny_skia::Pixmap::new(w.max(1), h.max(1)).expect("non-empty size");
-    for (d, s) in pixmap.pixels_mut().iter_mut().zip(px) {
-        *d = tiny_skia::ColorU8::from_rgba(s[0], s[1], s[2], s[3]).premultiply();
-    }
-    pixmap
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,13 +146,6 @@ pub fn stroke(pixmap: &mut tiny_skia::Pixmap, path: &tiny_skia::Path, color: Px,
 pub fn stroke_rect(pixmap: &mut tiny_skia::Pixmap, x: f32, y: f32, w: f32, h: f32, color: Px, width: f32) {
     if let Some(r) = tiny_skia::Rect::from_xywh(x, y, w, h) {
         stroke(pixmap, &tiny_skia::PathBuilder::from_rect(r), color, width);
-    }
-}
-
-/// `SKCanvas.DrawRect` with a fill paint.
-pub fn fill_rect(pixmap: &mut tiny_skia::Pixmap, x: f32, y: f32, w: f32, h: f32, color: Px) {
-    if let Some(r) = tiny_skia::Rect::from_xywh(x, y, w, h) {
-        pixmap.fill_rect(r, &super::super::skia::paint(color), tiny_skia::Transform::identity(), None);
     }
 }
 

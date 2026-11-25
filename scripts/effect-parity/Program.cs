@@ -1,5 +1,5 @@
 // Runs one C# Image Editor effect on a PNG and writes the result, as the reference for the Rust port.
-// Usage: EffectRef list | EffectRef random <seed> | EffectRef <effect id> <in.png> <out.png> [key=value ...]
+// Usage: EffectRef list | EffectRef random <seed> | EffectRef expand <text> | EffectRef <effect id> <in.png> <out.png> [key=value ...]
 using System.Globalization;
 using System.Reflection;
 using ShareX.ImageEditor.Core.ImageEffects;
@@ -22,6 +22,12 @@ static class Program
             {
                 Console.WriteLine($"{e.Category}\t{e.Id}\t{e.Name}\t{e.ExecutionMode}\t{e.IconKey}\t{e.Parameters.Count}\t{e.Description}");
             }
+            return 0;
+        }
+        if (args[0] == "expand")
+        {
+            // Environment.ExpandEnvironmentVariables, for the Drawings effects' path and text variables.
+            Console.WriteLine(Environment.ExpandEnvironmentVariables(args[1]));
             return 0;
         }
         if (args[0] == "random")

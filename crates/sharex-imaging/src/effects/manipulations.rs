@@ -1118,9 +1118,10 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_has_the_32_manipulations_of_the_csharp_editor() {
+    fn the_catalog_has_the_33_manipulations_of_the_csharp_editor() {
         let ids: Vec<&str> = super::super::catalog().iter().filter(|d| d.category == EffectCategory::Manipulations).map(|d| d.id).collect();
-        assert_eq!(ids.len(), 32, "{ids:?}");
+        // 32 here and Remove background, whose file is with the filters.
+        assert_eq!(ids.len(), 33, "{ids:?}");
         assert!(!ids.contains(&"rotate_3d") && !ids.contains(&"rotate_3d_box"));
     }
 

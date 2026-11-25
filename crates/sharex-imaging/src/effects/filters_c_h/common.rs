@@ -87,12 +87,6 @@ pub fn screen(base: f32, blend: f32) -> f32 {
     1.0 - (1.0 - b) * (1.0 - s)
 }
 
-/// `AnalogEffectHelper.Overlay`.
-pub fn overlay(base: f32, blend: f32) -> f32 {
-    let (b, s) = (clamp01(base), clamp01(blend));
-    if b < 0.5 { 2.0 * b * s } else { 1.0 - 2.0 * (1.0 - b) * (1.0 - s) }
-}
-
 /// `AnalogEffectHelper.LerpColor` / `DistortionEffectHelper.Blend`.
 pub fn lerp_color(from: Px, to: Px, t: f32) -> Px {
     let a = clamp01(t);

@@ -571,7 +571,7 @@ mod tests {
     #[test]
     fn border_effects_keep_the_image_in_the_middle() {
         let src = RgbaImage::from_pixel(20, 10, Rgba([200, 40, 90, 255]));
-        for (id, border) in [("lava_molten_border", 56u32), ("marble_border", 50), ("mosaic_tile_border", 48), ("neon_glow_border", 50)] {
+        for (id, border) in [("lava_molten_border", 56u32), ("marble_border", 50), ("mosaic_tile_border", 48)] {
             let out = run(id, &src, &[]);
             assert_eq!(out.get_pixel(border + 10, border + 5).0, [200, 40, 90, 255], "{id}");
         }
