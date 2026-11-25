@@ -523,6 +523,12 @@ fn use_command_line_args(options: &StartOptions, cx: &mut App) {
 /// window.
 pub fn run(options: StartOptions, cx: &mut App) {
     let startup = AppPaths::detect_startup(&options.args);
+    run_detected(options, startup, cx);
+}
+
+/// [`run`] with the personal folder already detected (`PersonalPathManager.Initialize` runs once, before the single
+/// instance check), so its errors are shown here even when the caller detected it.
+pub fn run_detected(options: StartOptions, startup: sharex_core::paths::PersonalPathStartup, cx: &mut App) {
     let paths = startup.paths;
     if let Some(file) = paths.log_file() {
         let result = sharex_core::debug_log::get().set_file(&file);
