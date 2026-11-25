@@ -798,6 +798,9 @@ impl Render for SettingsView {
     }
 }
 
+/// `MinHeight` of a settings window.
+const SETTINGS_MIN_HEIGHT: f32 = 600.0;
+
 /// Opens a settings window (`WindowStartupLocation.CenterScreen`, 950x720, normal title bar). Its width, and its
 /// minimum width, is `ShareX.Density.Settings.WindowWidth` (950 at the default spacing).
 pub fn open_settings_window(
@@ -812,7 +815,7 @@ pub fn open_settings_window(
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
-        window_min_size: Some(gpui::size(px(width), px(600.0))),
+        window_min_size: Some(gpui::size(px(width), px(SETTINGS_MIN_HEIGHT))),
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
@@ -824,14 +827,17 @@ pub fn open_settings_window(
 }
 
 /// Follows a change of the settings windows spacing in an open settings window (`Width` and `MinWidth` are
-/// `DynamicResource ShareX.Density.Settings.WindowWidth`): its width moves to the new value. GPUI keeps the minimum
-/// width the window opened with, so it cannot shrink below that until it is opened again.
+/// `DynamicResource ShareX.Density.Settings.WindowWidth`): its width and its minimum width move to the new value. GPUI
+/// takes the minimum size only when a window opens, so [`crate::set_min_size`] changes it (Windows only: elsewhere the
+/// window cannot shrink below the width it opened with until it is opened again).
 pub fn follow_window_width(handle: gpui::WindowHandle<SettingsView>, old: &sharex_theme::Density, cx: &mut App) {
     let width = Theme::get(cx).density.settings_window_width;
     if width == old.settings_window_width {
         return;
     }
     let _ = handle.update(cx, |_, window, _| {
+        // Before the resize, which the old minimum would clamp.
+        crate::set_min_size(window, width, SETTINGS_MIN_HEIGHT);
         if !window.is_maximized() && !window.is_fullscreen() {
             let viewport = window.viewport_size();
             window.resize(gpui::size(px(width), viewport.height));

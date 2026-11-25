@@ -89,7 +89,10 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::OpenMainWindow => crate::main_window::activate(cx),
         HotkeyType::InspectWindow => crate::inspect_window::show(cx),
         HotkeyType::OpenScreenshotsFolder => {
-            let folder = AppState::get(cx).screenshots_folder();
+            // `TaskHelpers.OpenScreenshotsFolder`: the sub folder when it exists, else the parent folder.
+            let state = AppState::get(cx);
+            let sub = sharex_core::task_helpers::get_screenshots_folder(&state.paths, &state.config, &TaskSettings::default(), &sharex_core::task_helpers::TaskMetadata::default());
+            let folder = screenshots_folder_to_open(sub, state.screenshots_folder());
             let _ = std::fs::create_dir_all(&folder);
             tasks::open_path(&folder);
         }
@@ -554,5 +557,31 @@ pub fn select_region(task: &TaskSettings, done: Box<dyn FnOnce(Option<(image::Rg
     });
     if let Err(e) = result {
         log::error!("region capture failed: {e:#}");
+    }
+}
+
+/// `TaskHelpers.OpenScreenshotsFolder`: the screenshots folder with its sub folder when that exists, else the parent.
+fn screenshots_folder_to_open(sub: std::path::PathBuf, parent: std::path::PathBuf) -> std::path::PathBuf {
+    if sub.is_dir() {
+        sub
+    } else {
+        parent
+    }
+}
+
+#[cfg(test)]
+mod open_folder_tests {
+    use super::screenshots_folder_to_open;
+
+    #[test]
+    fn the_sub_folder_opens_when_it_exists_else_the_parent() {
+        let dir = std::env::temp_dir().join(format!("sharex-open-shots-{}", std::process::id()));
+        let sub = dir.join("2026-11");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&sub);
+        assert_eq!(screenshots_folder_to_open(sub.clone(), dir.clone()), dir);
+        std::fs::create_dir_all(&sub).unwrap();
+        assert_eq!(screenshots_folder_to_open(sub.clone(), dir.clone()), sub);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -110,6 +110,9 @@ pub fn card() -> Card {
                                 div().flex_1().min_w_0().h(px(32.0)).flex().child(
                                     Slider::new(SharedString::from(format!("spacing-{area:?}")), value as f32, COMPACT_SPACING as f32, MAXIMUM_SPACING as f32)
                                         .step(SPACING_STEP as f32)
+                                        // `Slider.spacing-slider`: SmallChange 5, LargeChange 25.
+                                        .small_change(5.0)
+                                        .large_change(25.0)
                                         .height(28.0)
                                         .track(track)
                                         .track_height(2.0)
