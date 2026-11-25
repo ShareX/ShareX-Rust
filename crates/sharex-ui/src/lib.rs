@@ -11,6 +11,7 @@ pub mod dismiss;
 pub mod dialog;
 pub mod edit_combo;
 pub mod fields;
+pub mod file_drag;
 pub mod flyout;
 pub mod focus;
 pub mod form;
