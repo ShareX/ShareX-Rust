@@ -640,18 +640,40 @@ fn migrate_config(previous: &Path, current: &Path, errors: &mut Vec<StartupError
 }
 
 /// `File.Move`: fails when `to` exists, even if it appeared after the caller checked, and works across volumes.
-/// The text is written in full to a temporary file beside `to`, then published under `to` with a hard link, which
-/// fails instead of replacing a file that is there and never shows a half-written one. Only then is `from` removed,
-/// so a failure at any step leaves `from` where it was.
+/// The text is written in full to a new temporary file beside `to`, then published under `to` with a hard link,
+/// which fails instead of replacing a file that is there and never shows a half-written one. On a file system
+/// without hard links (FAT32, exFAT) `to` is created as a new file and written instead, which still never replaces
+/// one. `from` is removed only once `to` is complete, so a failure at any step leaves `from` where it was, and only
+/// files this call created are removed.
 fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
     let data = std::fs::read(from)?;
     let mut name = to.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.tmp", std::process::id()));
     let temp = to.with_file_name(name);
-    let published = std::fs::write(&temp, &data).and_then(|()| std::fs::hard_link(&temp, to));
+    write_new(&temp, &data)?;
+    let linked = std::fs::hard_link(&temp, to);
     let _ = std::fs::remove_file(&temp);
-    published?;
+    match linked {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(e),
+        Err(_) => write_new(to, &data)?,
+        Ok(()) => {}
+    }
     std::fs::remove_file(from)
+}
+
+/// Creates `path`, which must not exist yet, with `data` in it. A file that could not be written in full is removed.
+fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    let written = file.write_all(data);
+    drop(file);
+    if written.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    written
 }
 
 /// `PersonalPathManager.Initialize` with the system's values in `env`.
@@ -1794,7 +1816,17 @@ mod tests {
         move_file(&from, &to).unwrap();
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "old");
         assert!(!from.exists());
-        // Only the published file is left; the temporary one is gone either way.
+        // A file that happens to have the temporary name is neither replaced nor removed.
+        std::fs::write(&from, "again").unwrap();
+        let taken = layout
+            .dir
+            .join(format!("other.cfg.{}.tmp", std::process::id()));
+        std::fs::write(&taken, "keep").unwrap();
+        assert!(move_file(&from, &layout.dir.join("other.cfg")).is_err());
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "keep");
+        assert!(from.is_file());
+        std::fs::remove_file(&taken).unwrap();
+        // Only the published files are left; the temporary ones are gone either way.
         assert_eq!(
             std::fs::read_dir(&layout.dir)
                 .unwrap()
