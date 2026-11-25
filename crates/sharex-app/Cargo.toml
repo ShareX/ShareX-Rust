@@ -54,3 +54,6 @@ ksni = { version = "0.3", default-features = false, features = ["async-io", "blo
 # The system accent color from the XDG desktop portal (`org.freedesktop.appearance` `accent-color`) and its
 # `SettingChanged` signal. GPUI already builds this version with these features.
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }
+# Runs the portal watch on its own thread (`block_on`) and reads the signal stream. Already in the build through
+# ksni and async-io.
+futures-lite = "2"
