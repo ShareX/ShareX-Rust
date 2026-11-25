@@ -1,18 +1,22 @@
 //! The main window (`MainWindow.axaml`): a 38px title bar with the theme, always on top and caption buttons, the
 //! navigation panel on the left, and the tasks (or the hotkey panel when there are none) on the right.
 
+mod selection;
+mod task_list;
 mod thumbnails;
 
 use crate::menus::{self, NavAction};
 use crate::state::AppState;
 use gpui::{
-    div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, DragMoveEvent, Entity, ExternalPaths, FontWeight, Global,
-    ImageSource, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement,
-    Styled, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowHandle, WindowOptions,
+    canvas, div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, DispatchPhase, DragMoveEvent, Entity, ExternalPaths, FontWeight, Global,
+    ImageSource, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowHandle,
+    WindowOptions,
 };
+use sharex_core::TaskViewMode;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
-use sharex_ui::flyout::{dismiss_layer, FlyoutMenu};
+use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
 use sharex_ui::tool_grid::ToolGrid;
 use std::rc::Rc;
 
@@ -52,8 +56,16 @@ pub struct MainWindow {
     flyout: Option<(usize, NavFlyout)>,
     message: Option<SharedString>,
     message_version: u64,
-    /// The task thumbnail view: decoded thumbnails, the selection, the hover animation and the layout.
+    /// The task thumbnail view: decoded thumbnails, the hover animation and the layout.
     thumbnails: thumbnails::ThumbnailView,
+    /// The task list view: column widths, row cells and the scroll position.
+    task_list: task_list::TaskListView,
+    /// The selected tasks, which both views share.
+    selection: selection::TaskSelection,
+    /// The menu of the area beside the tasks, where it was opened.
+    task_area_menu: Option<(Point<Pixels>, Entity<FlyoutMenu>)>,
+    /// The right button went down beside the tasks, so its release opens the area's menu.
+    task_area_right_press: bool,
     /// The keyboard focus of the task area (`ThumbnailPanel`).
     focus: gpui::FocusHandle,
     /// The files being dragged over the window, from the first drag move until the drag ends.
@@ -115,6 +127,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 true
             }
         });
+        let task_list = task_list::TaskListView::new(&AppState::get(cx).config.task_list_view_column_widths);
         // The system's light or dark preference, on every system; it changes while the window is hidden too.
         cx.new(|cx| {
             cx.observe_window_appearance(window, |_, _, cx| crate::theme::system_colors_changed(cx)).detach();
@@ -123,6 +136,10 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 message: None,
                 message_version: 0,
                 thumbnails: Default::default(),
+                task_list,
+                selection: Default::default(),
+                task_area_menu: None,
+                task_area_right_press: false,
                 focus: cx.focus_handle(),
                 dragged_files: None,
                 title_icon: None,
@@ -531,6 +548,129 @@ impl MainWindow {
     }
 }
 
+/// Whether the tasks show as a list (`IsListView`), else as thumbnails.
+fn is_list_view(cx: &App) -> bool {
+    AppState::get(cx).config.task_view_mode == TaskViewMode::ListView
+}
+
+/// `SwitchTaskViewMode`: shows the tasks the other way and saves the choice.
+fn switch_task_view_mode(cx: &mut App) {
+    let state = AppState::get_mut(cx);
+    state.config.task_view_mode = if state.config.task_view_mode == TaskViewMode::ListView { TaskViewMode::ThumbnailView } else { TaskViewMode::ListView };
+    state.save();
+    // After the menu's click: GPUI cannot update the window while it dispatches that window's event.
+    cx.defer(refresh);
+}
+
+/// `ClearTasks`: stops the running uploads and removes every task (`TaskManager.Remove`).
+fn clear_tasks(cx: &mut App) {
+    crate::upload::stop_all(cx);
+    AppState::get_mut(cx).tasks.clear();
+    cx.defer(refresh);
+}
+
+impl MainWindow {
+    /// The menu of the area beside the tasks (`OnMainContentPointerReleased`): clear the tasks, or switch the view.
+    fn open_task_area_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let list = is_list_view(cx);
+        let clear = tr(if list { m::MainWindow_ClearTaskList } else { m::MainWindow_ClearThumbnailView });
+        // `CreateSwitchTaskViewModeItem`.
+        let switch = if list {
+            FlyoutEntry::item(tr(m::MainWindow_SwitchToThumbnailView), i::GRID, switch_task_view_mode)
+        } else {
+            FlyoutEntry::item(tr(m::MainWindow_SwitchToListView), i::LIST_VIEW, switch_task_view_mode)
+        };
+        // Clear is only listed while there are tasks (`Item(..., visible: ThumbnailItems.Count > 0)`).
+        let mut entries = Vec::new();
+        if !AppState::get(cx).tasks.is_empty() {
+            entries.push(FlyoutEntry::item(clear, i::CLEAR_LIST, clear_tasks));
+        }
+        entries.push(switch);
+        let view = cx.entity().downgrade();
+        let menu = cx.new(|_| {
+            FlyoutMenu::context(
+                "task-area-menu",
+                move |_| entries.clone(),
+                move |_, cx| {
+                    let _ = view.update(cx, |v, cx| {
+                        v.task_area_menu = None;
+                        cx.notify();
+                    });
+                },
+            )
+        });
+        self.task_area_menu = Some((position, menu));
+        cx.notify();
+    }
+
+    /// Arrow keys, Home and End with the keyboard focus in the task area (`OnThumbnailPanelKeyDown`).
+    fn task_area_key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        // Cmd on macOS, as Ctrl elsewhere.
+        if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
+            return;
+        }
+        let Some(key) = selection::NavKey::from_key(&k.key) else { return };
+        if is_list_view(cx) {
+            self.list_key(key, k.modifiers.shift, cx);
+        } else {
+            self.thumbnail_key(key, k.modifiers.shift, cx);
+        }
+    }
+
+    /// `ThumbnailPanel`: the tasks as a list or as thumbnails, with the hotkey panel over them while there are none. It
+    /// takes the keyboard focus, and a press beside the tasks clears the selection.
+    fn task_area(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let list = is_list_view(cx);
+        let empty = AppState::get(cx).tasks.is_empty();
+        let view: Option<AnyElement> = if list {
+            Some(self.task_list_view(cx).into_any_element())
+        } else if empty {
+            None
+        } else {
+            Some(self.thumbnail_view(window, cx).into_any_element())
+        };
+        let hotkeys = empty.then(|| div().absolute().inset_0().child(self.hotkey_panel(window, cx)));
+        div()
+            .id("task-panel")
+            .size_full()
+            .relative()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| this.task_area_key_down(e, cx)))
+            // `OnMainContentPointerPressed`: a press beside the tasks clears the selection.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.selection.selection.press_empty();
+                    this.selection.keyboard_focus = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.selection.keyboard_focus = None;
+                    this.task_area_right_press = true;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, e: &MouseUpEvent, _, cx| {
+                    if std::mem::take(&mut this.task_area_right_press) {
+                        this.open_task_area_menu(e.position, cx);
+                    }
+                }),
+            )
+            // Released outside the task area: no menu, and no later release opens one.
+            .on_mouse_up_out(MouseButton::Right, cx.listener(|this, _, _, _| this.task_area_right_press = false))
+            .children(view)
+            .children(hotkeys)
+    }
+}
+
 /// `UploadManager.DragDropUpload` for files and folders dropped on the main window, with the default task settings. It
 /// runs after the drop event: the multi-upload confirmation opens its prompt in the active window, which GPUI cannot
 /// update while it is dispatching that window's event.
@@ -551,12 +691,13 @@ impl Render for MainWindow {
         let p = theme.palette.clone();
         let title_bar = self.title_bar(window, cx);
         let navigation = self.navigation(cx);
+        if is_list_view(cx) {
+            self.release_thumbnails();
+        }
         self.sync_tasks(window, cx);
-        let content: AnyElement = if AppState::get(cx).tasks.is_empty() {
-            self.hotkey_panel(window, cx).into_any_element()
-        } else {
-            self.thumbnail_view(window, cx).into_any_element()
-        };
+        let content = self.task_area(window, cx);
+        let list_drag = cx.entity();
+        let task_area_menu = self.task_area_menu.clone();
         // The drag ended (dropped, or left the window): GPUI clears it and redraws.
         if self.dragged_files.is_some() && !cx.has_active_drag() {
             self.dragged_files = None;
@@ -576,6 +717,30 @@ impl Render for MainWindow {
             .bg(hsla(p.background_main))
             .border_1()
             .border_color(hsla(p.border))
+            // A list column being resized follows every pointer move and release the window gets, wherever the pointer
+            // is, as the `Thumb` that captures the pointer does. Registered on every frame, so the press that starts a
+            // drag needs no redraw first.
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        let v = list_drag.clone();
+                        window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Bubble {
+                                v.update(cx, |v, cx| v.list_column_drag(e, cx));
+                            }
+                        });
+                        let v = list_drag.clone();
+                        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
+                                v.update(cx, |v, cx| v.end_list_column_drag(cx));
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(div().h(px(1.0)).flex_none().bg(hsla(p.border)))
             .child(title_bar)
             // `DragDrop.AllowDrop` is on the whole window, title bar included. Drag moves reach this listener whatever
@@ -594,6 +759,7 @@ impl Render for MainWindow {
                     // An open flyout would cover the overlay, and its dismiss layer would hide the window from the drag.
                     if files.is_some() {
                         v.flyout = None;
+                        v.task_area_menu = None;
                     }
                     cx.notify();
                 }
@@ -651,6 +817,17 @@ impl Render for MainWindow {
                         cx.notify();
                     })
                 }))
+            })
+            // `PlacementMode.Pointer`: the menu's top-left at the pointer.
+            .when_some(task_area_menu, |d, (position, menu)| {
+                let view = cx.entity().downgrade();
+                d.child(dismiss_layer(move |_, cx| {
+                    let _ = view.update(cx, |v, cx| {
+                        v.task_area_menu = None;
+                        cx.notify();
+                    });
+                }))
+                .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
             })
             .children(self.message.clone().map(|text| {
                 div().absolute().bottom(px(20.0)).left_0().right_0().flex().justify_center().child(
