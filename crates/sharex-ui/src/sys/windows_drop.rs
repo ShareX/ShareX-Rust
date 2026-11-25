@@ -131,7 +131,9 @@ fn read_text(data: &IDataObject) -> Option<String> {
             let units = GlobalSize(global) / 2;
             let pointer = GlobalLock(global) as *const u16;
             if !pointer.is_null() {
-                text = Some(text_from_utf16(std::slice::from_raw_parts(pointer, units)));
+                // Only the units up to the NUL are text; the allocation may be padded with uninitialized memory.
+                let len = (0..units).find(|&i| *pointer.add(i) == 0).unwrap_or(units);
+                text = Some(text_from_utf16(std::slice::from_raw_parts(pointer, len)));
                 let _ = GlobalUnlock(global);
             }
         }
@@ -170,12 +172,12 @@ impl IDropTarget_Impl for DropTarget_Impl {
     fn Drop(&self, data: Ref<IDataObject>, _keys: MODIFIERKEYS_FLAGS, _point: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
         let accepted = self.effect(unsafe { *effect });
         self.supported.set(false);
-        let dropped = if accepted == DROPEFFECT_COPY { data.ok().ok().map(read) } else { None };
+        let dropped = if accepted == DROPEFFECT_COPY { data.ok().ok().map(read).filter(DropData::is_supported) } else { None };
+        unsafe { *effect = if dropped.is_some() { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
         self.queue.push(match dropped {
             Some(d) => DropEvent::Drop(d),
             None => DropEvent::Leave,
         });
-        unsafe { *effect = accepted };
         Ok(())
     }
 }

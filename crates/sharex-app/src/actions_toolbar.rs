@@ -420,12 +420,11 @@ fn open(cx: &mut App) {
         if !topmost {
             crate::platform::set_topmost(window, false);
         }
+        // Closed by the system (Alt+F4): the same close as the menu's, after this event, so GPUI removes the window
+        // itself and revokes its drop target before the window is destroyed.
         window.on_window_should_close(cx, |_, cx| {
-            cx.default_global::<OpenToolbar>().bar = None;
-            crate::actions_toolbar_editor::close(cx);
-            remove_tooltip_window(cx);
-            AppState::get_mut(cx).save();
-            true
+            cx.defer(close);
+            false
         });
         cx.new(|cx| {
             let moved = cx.observe_window_bounds(window, |this: &mut ActionsToolbarWindow, window, cx| this.clamp_and_save(window, cx));
