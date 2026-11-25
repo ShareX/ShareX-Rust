@@ -34,7 +34,8 @@ const PLAY_GLYPH_SIZE: f32 = 18.0;
 const PLAY_GLYPH_COLOR: u32 = 0xFFA9A9A9;
 
 enum Thumb {
-    Loading,
+    /// Waiting for the load with this request number.
+    Loading(u64),
     Ready(Arc<RenderImage>, f32, f32),
     Failed,
 }
@@ -45,10 +46,11 @@ pub(crate) struct Grid {
     pub loaded_count: usize,
     pub columns: usize,
     thumbs: HashMap<i64, Thumb>,
-    queue: VecDeque<(i64, PathBuf, Source, u32, u32)>,
+    queue: VecDeque<(i64, u64, PathBuf, Source, u32, u32)>,
     in_flight: usize,
-    /// Bumped when the shown items are replaced, so a load started before then is dropped.
-    generation: u64,
+    /// The number of the last thumbnail request, so a load only fills the entry that asked for it.
+    last_request: u64,
+    /// The items laid out in the last frame: the row GPUI measures and the rows in view.
     visible: HashSet<i64>,
     /// Ctrl or Shift was held when the card was pressed, so releasing it does not open the item.
     suppress_open: bool,
@@ -174,7 +176,6 @@ impl HistoryView {
                 }
             }
             grid.queue.clear();
-            grid.generation += 1;
             grid.loaded_count = 0;
         }
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -199,21 +200,24 @@ impl HistoryView {
         if grid.thumbs.contains_key(&item.id) {
             return;
         }
-        grid.thumbs.insert(item.id, Thumb::Loading);
-        grid.queue.push_back((item.id, PathBuf::from(&item.file_path), source, width, height));
+        grid.last_request += 1;
+        grid.thumbs.insert(item.id, Thumb::Loading(grid.last_request));
+        grid.queue.push_back((item.id, grid.last_request, PathBuf::from(&item.file_path), source, width, height));
     }
 
     fn pump_thumbnails(&mut self, cx: &mut Context<Self>) {
         let Some(grid) = self.grid.as_mut() else { return };
         while grid.in_flight < MAX_LOADS {
-            let Some((id, path, source, w, h)) = grid.queue.pop_front() else { break };
+            let Some((id, request, path, source, w, h)) = grid.queue.pop_front() else { break };
+            if !matches!(grid.thumbs.get(&id), Some(Thumb::Loading(r)) if *r == request) {
+                continue;
+            }
             // Items scrolled out of view before their turn are loaded when they come back.
             if !grid.visible.contains(&id) {
                 grid.thumbs.remove(&id);
                 continue;
             }
             grid.in_flight += 1;
-            let generation = grid.generation;
             // Off the UI thread: the shell reads a video file it has not seen before to make its thumbnail.
             let task = cx.background_executor().spawn(async move {
                 match source {
@@ -227,7 +231,7 @@ impl HistoryView {
                     if let Some(grid) = this.grid.as_mut() {
                         grid.in_flight -= 1;
                         // Only the load the item is still waiting for; a stale one releases its image.
-                        let wanted = grid.generation == generation && matches!(grid.thumbs.get(&id), Some(Thumb::Loading));
+                        let wanted = matches!(grid.thumbs.get(&id), Some(Thumb::Loading(r)) if *r == request);
                         match result {
                             Ok((img, w, h)) if wanted => {
                                 grid.thumbs.insert(id, Thumb::Ready(img, w as f32, h as f32));
@@ -377,7 +381,7 @@ impl HistoryView {
                         )
                     }
                     other => {
-                        let loading = matches!(other, Some(Thumb::Loading));
+                        let loading = matches!(other, Some(Thumb::Loading(_)));
                         frame.child(
                             div()
                                 .flex()
@@ -469,12 +473,11 @@ impl HistoryView {
             }
             out.push(line.into_any_element());
         }
+        // GPUI lays out the first row alone to measure it before the rows in view, so this frame's items add up.
         if let Some(grid) = self.grid.as_mut() {
-            grid.visible = visible;
+            grid.visible.extend(visible);
         }
-        // After `visible` is this pass's: GPUI lays out the first row alone to measure it before the rows in view.
         self.pump_thumbnails(cx);
-        self.trim_thumbnails();
         out
     }
 
@@ -482,6 +485,11 @@ impl HistoryView {
     pub(crate) fn image_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         self.scale_factor = window.scale_factor();
+        // Trimmed by every item the last frame laid out, then counted again for this one.
+        self.trim_thumbnails();
+        if let Some(grid) = self.grid.as_mut() {
+            grid.visible.clear();
+        }
         let settings = self.image_settings();
         let tw = settings.thumbnail_size.width.max(32) as f32;
         // The grid is inside the window's 6px margin; a card is the thumbnail plus its chrome.
