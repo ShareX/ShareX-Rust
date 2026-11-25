@@ -65,8 +65,8 @@ struct SystemColorWatch(#[allow(dead_code)] Option<sys::ColorWatch>);
 impl Global for SystemColorWatch {}
 
 /// Starts following the system's color changes where the system reports them outside a window (Windows'
-/// `UISettings.ColorValuesChanged`, which also reports accent changes). Light and dark changes also arrive through
-/// the main window's appearance observer, on every system.
+/// `UISettings.ColorValuesChanged`, which also reports accent changes, and the XDG desktop portal's accent color on
+/// Linux). Light and dark changes also arrive through the main window's appearance observer, on every system.
 pub fn watch_system(cx: &mut App) {
     if cx.has_global::<SystemColorWatch>() {
         return;
@@ -88,6 +88,8 @@ pub fn watch_system(cx: &mut App) {
             }
         })
         .detach();
+        // The watch may have read the system's accent just now (the portal on Linux), after the theme was applied.
+        system_colors_changed(cx);
     }
     cx.set_global(SystemColorWatch(watch));
 }
