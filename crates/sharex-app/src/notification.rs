@@ -314,6 +314,42 @@ pub fn match_display(logical: (f32, f32, f32, f32), displays: &[Bounds<Pixels>])
     }
 }
 
+/// [`match_display`], then, for a Wayland session where a fractional scale makes GPUI's display sizes and origins
+/// differ from the monitors' logical rects (and GPUI's Wayland display list is in `HashMap` order): the unique display
+/// with the monitor's origin, then, when there are as many displays as monitors, pairing monitors and displays by rank
+/// sorted by `(x, y)` with a stable tie-break by `(width, height)`.
+pub fn match_display_tolerant(index: usize, monitors: &[(f32, f32, f32, f32)], displays: &[Bounds<Pixels>]) -> Option<usize> {
+    let logical = *monitors.get(index)?;
+    if let Some(found) = match_display(logical, displays) {
+        return Some(found);
+    }
+    let near = |a: Pixels, b: f32| (f32::from(a) - b).abs() < 2.0;
+    let mut same_origin = displays.iter().enumerate().filter(|(_, b)| near(b.origin.x, logical.0) && near(b.origin.y, logical.1));
+    if let (Some((i, _)), None) = (same_origin.next(), same_origin.next()) {
+        return Some(i);
+    }
+    if monitors.len() != displays.len() {
+        return None;
+    }
+    let mut mon_order: Vec<usize> = (0..monitors.len()).collect();
+    mon_order.sort_by(|&a, &b| {
+        let (ax, ay, aw, ah) = monitors[a];
+        let (bx, by, bw, bh) = monitors[b];
+        ax.total_cmp(&bx).then_with(|| ay.total_cmp(&by)).then_with(|| aw.total_cmp(&bw)).then_with(|| ah.total_cmp(&bh))
+    });
+    let mut disp_order: Vec<usize> = (0..displays.len()).collect();
+    disp_order.sort_by(|&a, &b| {
+        let (da, db) = (&displays[a], &displays[b]);
+        f32::from(da.origin.x)
+            .total_cmp(&f32::from(db.origin.x))
+            .then_with(|| f32::from(da.origin.y).total_cmp(&f32::from(db.origin.y)))
+            .then_with(|| f32::from(da.size.width).total_cmp(&f32::from(db.size.width)))
+            .then_with(|| f32::from(da.size.height).total_cmp(&f32::from(db.size.height)))
+    });
+    let rank = mon_order.iter().position(|&m| m == index)?;
+    disp_order.get(rank).copied()
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Showing
 
@@ -357,7 +393,8 @@ const SYSTEM_REMEMBERED: usize = 16;
 /// Sets up the system notifications where the session plan uses them: the app's name and the response handler,
 /// once, at startup (GPUI wants the identity before any window opens).
 pub fn init(cx: &mut App) {
-    if !uses_system_notifications() {
+    // Also on a Wayland session that shows the card: a compositor without layer-shell falls back to the desktop.
+    if base_presentation() == ToastPresentation::Window {
         return;
     }
     cx.set_app_identity("ShareX", "ShareX");
@@ -420,7 +457,7 @@ fn notification_icon() -> Option<std::path::PathBuf> {
 }
 
 /// `NotificationWindow.Show`: shows a notification, replacing the one on screen.
-pub fn show(mut config: NotificationConfig, cx: &mut App) {
+pub fn show(config: NotificationConfig, cx: &mut App) {
     // Nothing to show: no time, or no text and no image (in memory or from an image file).
     let image_file = config.file_path.as_deref().is_some_and(sharex_core::files::is_image_file);
     if !config.is_valid() || (config.image.is_none() && !image_file && config.text.trim().is_empty()) {
@@ -429,11 +466,7 @@ pub fn show(mut config: NotificationConfig, cx: &mut App) {
     let global = cx.default_global::<NotificationGlobal>();
     global.generation += 1;
     let generation = global.generation;
-    if uses_system_notifications() {
-        // The desktop shows no preview, so the image is not loaded, nor kept when the actions use the file.
-        if config.has_file() {
-            config.image = None;
-        }
+    if presentation() == ToastPresentation::DesktopNotification {
         show_system(config, generation, cx);
         return;
     }
@@ -556,23 +589,107 @@ pub fn close_active(cx: &mut App) -> bool {
         .is_ok()
 }
 
-/// Whether the session plan sends notifications to the desktop's notification service (Linux).
-fn uses_system_notifications() -> bool {
-    use sharex_session::{Backend, Feature};
-    static SYSTEM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *SYSTEM.get_or_init(|| {
-        let profile = sharex_session::SessionProfile::detect();
-        if profile.os != sharex_session::Os::Linux {
-            return false;
+/// How a toast is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastPresentation {
+    /// ShareX's own popup window (Windows, macOS, and Linux when the owner forces it).
+    Window,
+    /// The same card as a wlr-layer-shell surface: Wayland compositors do not place or tile it.
+    LayerWindow,
+    /// A notification through the desktop's notification service (`org.freedesktop.Notifications`).
+    DesktopNotification,
+}
+
+/// Decides how toasts are shown. `os` is `std::env::consts::OS`; `wayland` is whether GPUI will use Wayland
+/// (`WAYLAND_DISPLAY` set and not empty); `planned` is the session plan's first notifications backend, which already
+/// carries the owner's override; `forced` is whether `SHAREX_BACKEND_NOTIFICATIONS` is set (and valid).
+///
+/// `SHAREX_BACKEND_NOTIFICATIONS`: `notifications` forces the desktop notification; `in-app` (or `portal-notification`,
+/// which has no sender of its own yet) forces ShareX's popup window, which a Wayland compositor may tile. Unset, a
+/// Wayland session shows the layer surface and any other Linux session follows the plan (the desktop notification).
+pub fn toast_presentation(os: &str, wayland: bool, planned: Option<sharex_session::Backend>, forced: bool) -> ToastPresentation {
+    use sharex_session::Backend;
+    if os != "linux" {
+        return ToastPresentation::Window;
+    }
+    let desktop = planned == Some(Backend::FreedesktopNotifications);
+    match (forced, wayland, desktop) {
+        (false, true, _) => ToastPresentation::LayerWindow,
+        (_, _, true) => ToastPresentation::DesktopNotification,
+        _ => ToastPresentation::Window,
+    }
+}
+
+/// Whether GPUI opens its windows on Wayland: its Linux backend picks Wayland when `WAYLAND_DISPLAY` is set and not
+/// empty, else X11, and ignores `XDG_SESSION_TYPE` (the same rule as Region Capture's).
+pub fn session_is_wayland(wayland_display: Option<&str>) -> bool {
+    wayland_display.is_some_and(|d| !d.is_empty())
+}
+
+/// The presentation the session and the environment give, decided once.
+fn base_presentation() -> ToastPresentation {
+    use sharex_session::Feature;
+    static BASE: std::sync::OnceLock<ToastPresentation> = std::sync::OnceLock::new();
+    *BASE.get_or_init(|| {
+        let os = std::env::consts::OS;
+        if os != "linux" {
+            return ToastPresentation::Window;
         }
-        let plan = sharex_session::plan(&profile, &sharex_session::Overrides::from_process());
-        let first = plan.get(Feature::Notifications).first().copied();
-        log::info!("notifications: {}", first.map(Backend::name).unwrap_or("none"));
-        first == Some(Backend::FreedesktopNotifications)
+        let profile = sharex_session::SessionProfile::detect();
+        let overrides = sharex_session::Overrides::from_process();
+        let plan = sharex_session::plan(&profile, &overrides);
+        let planned = plan.get(Feature::Notifications).first().copied();
+        // An override counts when the plan took it (it leaves the one backend), not when it named something unknown.
+        let forced = overrides.forced.contains_key(&Feature::Notifications) && plan.get(Feature::Notifications).len() == 1;
+        let wayland = session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref());
+        let presentation = toast_presentation(os, wayland, planned, forced);
+        log::info!("notifications: {} ({presentation:?})", planned.map(sharex_session::Backend::name).unwrap_or("none"));
+        presentation
     })
 }
 
-fn show_system(config: NotificationConfig, generation: u64, cx: &mut App) {
+/// Set once a compositor refused a layer surface: later toasts go straight to the desktop notification.
+static LAYER_SHELL_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn presentation() -> ToastPresentation {
+    match base_presentation() {
+        ToastPresentation::LayerWindow if LAYER_SHELL_REFUSED.load(std::sync::atomic::Ordering::Relaxed) => ToastPresentation::DesktopNotification,
+        other => other,
+    }
+}
+
+/// The card as a layer surface: which edges it is anchored to, the margins (top, right, bottom, left) and the size
+/// of the surface (the card and its shadow margin), all in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerToast {
+    pub top: bool,
+    pub right: bool,
+    pub bottom: bool,
+    pub left: bool,
+    pub margin: (f32, f32, f32, f32),
+    pub size: (f32, f32),
+}
+
+/// The anchors for a placement: one edge per axis, none on an axis where the card is centred (the compositor centres
+/// a surface that is not anchored on that axis; with no anchor it sits in the middle). The margin is the card's
+/// `inset` from the edge less the shadow margin, as in [`window_origin`], on the anchored edges only. `size` is never
+/// below 1x1: a 0x0 surface becomes a 0x0 viewport, a protocol error that drops the connection.
+pub fn layer_toast(placement: ContentAlignment, window: (f32, f32), inset: f32) -> LayerToast {
+    use ContentAlignment::*;
+    let margin = inset.max(0.0) - SHADOW_MARGIN;
+    let top = matches!(placement, TopLeft | TopCenter | TopRight);
+    let bottom = matches!(placement, BottomLeft | BottomCenter | BottomRight);
+    let left = matches!(placement, TopLeft | MiddleLeft | BottomLeft);
+    let right = matches!(placement, TopRight | MiddleRight | BottomRight);
+    let edge = |on: bool| if on { margin } else { 0.0 };
+    LayerToast { top, right, bottom, left, margin: (edge(top), edge(right), edge(bottom), edge(left)), size: (window.0.max(1.0), window.1.max(1.0)) }
+}
+
+fn show_system(mut config: NotificationConfig, generation: u64, cx: &mut App) {
+    // The desktop shows no preview, so the image is not loaded, nor kept when the actions use the file.
+    if config.has_file() {
+        config.image = None;
+    }
     let actions: Vec<(String, String)> = config.visible_buttons().into_iter().map(|b| (b.action.name().to_string(), button_label(b))).collect();
     let title = if config.title.is_empty() { "ShareX".to_string() } else { config.title.clone() };
     let tag = SharedString::from(format!("{SYSTEM_TAG}-{generation}"));
@@ -726,16 +843,26 @@ fn placement(config: &NotificationConfig, cx: &App) -> Placement {
         .map(|m| MonitorChoice { name: m.name.clone(), primary: m.primary, has_cursor: cursor.is_some_and(|(x, y)| m.bounds.contains(x, y)) })
         .collect();
     let displays = cx.displays();
-    if let Some(monitor) = target_monitor(&choices, config.monitor, &config.monitor_device_name).and_then(|i| monitors.get(i)) {
+    if let Some(index) = target_monitor(&choices, config.monitor, &config.monitor_device_name)
+        && let Some(monitor) = monitors.get(index)
+    {
         let (x, y, w, h) = monitor.logical;
+        let logicals: Vec<_> = monitors.iter().map(|m| m.logical).collect();
         let bounds: Vec<_> = displays.iter().map(|d| d.bounds()).collect();
-        let display = match_display(monitor.logical, &bounds).map(|i| &displays[i]);
+        let display = match_display_tolerant(index, &logicals, &bounds).map(|i| &displays[i]);
         let area = display.map(|d| d.visible_bounds()).unwrap_or_else(|| Bounds::new(point(px(x), px(y)), size(px(w), px(h))));
         return Placement { area, display: display.map(|d| d.id()), scale: monitor.scale_factor.max(0.1) };
     }
     let display = cx.primary_display();
     let area = display.as_ref().map(|d| d.visible_bounds()).unwrap_or_else(|| Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(720.0))));
     Placement { area, display: display.map(|d| d.id()), scale: 1.0 }
+}
+
+/// What to do when opening a toast window fails: `(fall_back_to_desktop, remember_layer_shell_refused)`.
+/// Any error on the layer-surface path falls back to `show_system` for that toast so it is not lost, while only
+/// `LayerShellNotSupportedError` permanently switches later toasts to the desktop.
+fn fallback_action(is_layer: bool, unsupported: bool) -> (bool, bool) {
+    (is_layer, is_layer && unsupported)
 }
 
 fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, place: Placement, cx: &mut App) {
@@ -745,13 +872,18 @@ fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, pl
     // `Offset` is in device pixels, as in ShareX, while the shadow margin scales with the monitor.
     let inset = config.offset.max(0) as f32 / place.scale;
     let (x, y) = window_origin(config.placement, place.area, window_size, inset);
-    let bounds = Bounds::new(point(px(x), px(y)), size(px(window_size.0), px(window_size.1)));
+    // On a Wayland compositor the card is a layer surface: it anchors itself, so `x` and `y` are not used there.
+    let layer_spec = (presentation() == ToastPresentation::LayerWindow).then(|| layer_toast(config.placement, window_size, inset));
+    let layer = layer_spec.as_ref().and_then(crate::sys::layer_toast::window_kind);
+    let is_layer = layer.is_some();
+    let (bw, bh) = layer_spec.filter(|_| is_layer).map(|spec| spec.size).unwrap_or(window_size);
+    let bounds = Bounds::new(point(px(x), px(y)), size(px(bw), px(bh)));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
         focus: false,
         show: true,
-        kind: WindowKind::PopUp,
+        kind: layer.unwrap_or(WindowKind::PopUp),
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
@@ -760,6 +892,7 @@ fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, pl
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
+    let fallback = is_layer.then(|| config.clone());
     let config = Arc::new(config);
     let opened = cx.open_window(options, move |window, cx| {
         // Desktop pixels: on Windows GPUI's popup is turned into a plain popup at this exact place, and the pointer
@@ -770,6 +903,10 @@ fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, pl
         let margin = device(SHADOW_MARGIN);
         let card_rect = (rect.0 + margin, rect.1 + margin, rect.2 - 2 * margin, rect.3 - 2 * margin);
         crate::platform::make_notification_window(window, rect);
+        if is_layer {
+            let card = Bounds::new(point(px(SHADOW_MARGIN), px(SHADOW_MARGIN)), size(px(layout.width), px(layout.height)));
+            crate::sys::layer_toast::restrict_input(window, card);
+        }
         cx.new(|cx| {
             let view = NotificationWindow::new(config, layout, preview, card_rect);
             cx.spawn_in(window, async move |this, cx| {
@@ -785,7 +922,22 @@ fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, pl
     });
     match opened {
         Ok(handle) => cx.default_global::<NotificationGlobal>().window = Some(handle),
-        Err(e) => log::error!("opening the notification failed: {e:#}"),
+        Err(e) => {
+            let (fall_back, remember_refused) = fallback_action(fallback.is_some(), crate::sys::layer_toast::unsupported(&e));
+            if remember_refused {
+                // No layer-shell: this and the later toasts go to the desktop's notification service.
+                log::warn!("the compositor has no layer-shell; notifications go to the desktop from now on");
+                LAYER_SHELL_REFUSED.store(true, std::sync::atomic::Ordering::Relaxed);
+            } else if fall_back {
+                log::error!("opening the layer notification failed; falling back to the desktop for this toast: {e:#}");
+            } else {
+                log::error!("opening the notification failed: {e:#}");
+            }
+            if fall_back && let Some(config) = fallback {
+                let generation = cx.default_global::<NotificationGlobal>().generation;
+                show_system(config, generation, cx);
+            }
+        }
     }
 }
 
@@ -1298,6 +1450,119 @@ mod tests {
         let twins = [b(0.0, 0.0, 1920.0, 1080.0), b(0.0, 0.0, 1920.0, 1080.0)];
         assert_eq!(match_display((1920.0, 0.0, 1920.0, 1080.0), &twins), None);
         assert_eq!(match_display((0.0, 0.0, 800.0, 600.0), &windows), None);
+    }
+
+    #[test]
+    fn toasts_are_presented_by_system_and_override() {
+        use sharex_session::Backend::{FreedesktopNotifications as Desktop, InAppFallback as InApp};
+        use ToastPresentation::*;
+        // Windows and macOS: always the window, whatever else is set.
+        for os in ["windows", "macos"] {
+            assert_eq!(toast_presentation(os, false, None, false), Window);
+            assert_eq!(toast_presentation(os, true, Some(Desktop), true), Window);
+        }
+        // Linux on Wayland: the layer surface, unless the owner forces something else.
+        assert_eq!(toast_presentation("linux", true, Some(Desktop), false), LayerWindow);
+        assert_eq!(toast_presentation("linux", true, Some(InApp), false), LayerWindow);
+        assert_eq!(toast_presentation("linux", true, Some(Desktop), true), DesktopNotification);
+        assert_eq!(toast_presentation("linux", true, Some(InApp), true), Window);
+        // Linux on X11 or without a display server: the plan's choice.
+        assert_eq!(toast_presentation("linux", false, Some(Desktop), false), DesktopNotification);
+        assert_eq!(toast_presentation("linux", false, Some(InApp), false), Window);
+        assert_eq!(toast_presentation("linux", false, None, false), Window);
+        assert_eq!(toast_presentation("linux", false, Some(Desktop), true), DesktopNotification);
+        assert_eq!(toast_presentation("linux", false, Some(InApp), true), Window);
+        // Other systems follow the window.
+        assert_eq!(toast_presentation("freebsd", true, Some(Desktop), false), Window);
+    }
+
+    #[test]
+    fn wayland_is_what_gpui_picks() {
+        assert!(session_is_wayland(Some("wayland-1")));
+        assert!(!session_is_wayland(Some("")));
+        assert!(!session_is_wayland(None));
+    }
+
+    #[test]
+    fn layer_anchors_follow_the_placement() {
+        use ContentAlignment::*;
+        let w = (428.0, 128.0);
+        // 5 device pixels at 100%: the card is 5 px from the edge, the shadow margin takes 14 of it.
+        let m = 5.0 - SHADOW_MARGIN;
+        let cases = [
+            (TopLeft, (true, false, false, true), (m, 0.0, 0.0, m)),
+            (TopCenter, (true, false, false, false), (m, 0.0, 0.0, 0.0)),
+            (TopRight, (true, true, false, false), (m, m, 0.0, 0.0)),
+            (MiddleLeft, (false, false, false, true), (0.0, 0.0, 0.0, m)),
+            (MiddleCenter, (false, false, false, false), (0.0, 0.0, 0.0, 0.0)),
+            (MiddleRight, (false, true, false, false), (0.0, m, 0.0, 0.0)),
+            (BottomLeft, (false, false, true, true), (0.0, 0.0, m, m)),
+            (BottomCenter, (false, false, true, false), (0.0, 0.0, m, 0.0)),
+            (BottomRight, (false, true, true, false), (0.0, m, m, 0.0)),
+        ];
+        for (placement, (top, right, bottom, left), margin) in cases {
+            let spec = layer_toast(placement, w, 5.0);
+            assert_eq!((spec.top, spec.right, spec.bottom, spec.left), (top, right, bottom, left), "{placement:?}");
+            assert_eq!(spec.margin, margin, "{placement:?}");
+            assert_eq!(spec.size, w);
+        }
+        // A larger inset moves the card in, a negative one is no inset.
+        assert_eq!(layer_toast(ContentAlignment::BottomRight, w, 40.0).margin, (0.0, 26.0, 26.0, 0.0));
+        assert_eq!(layer_toast(ContentAlignment::BottomRight, w, -20.0).margin, (0.0, -14.0, -14.0, 0.0));
+    }
+
+    #[test]
+    fn a_layer_surface_is_never_empty() {
+        for placement in [ContentAlignment::TopLeft, ContentAlignment::MiddleCenter, ContentAlignment::BottomRight] {
+            assert_eq!(layer_toast(placement, (0.0, 0.0), 5.0).size, (1.0, 1.0));
+            assert_eq!(layer_toast(placement, (-3.0, 0.2), 5.0).size, (1.0, 1.0));
+        }
+    }
+
+    #[test]
+    fn layer_open_errors_fall_back_without_permanently_refusing_transient_failures() {
+        assert_eq!(fallback_action(true, true), (true, true));
+        assert_eq!(fallback_action(true, false), (true, false));
+        assert_eq!(fallback_action(false, false), (false, false));
+        assert_eq!(fallback_action(false, true), (false, false));
+    }
+
+    #[test]
+    fn a_display_is_found_under_a_fractional_scale() {
+        let b = |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        // 3840x2160 at 1.25: the monitor is 3072x1728 logical, `wl_output` says 1920x1080 (as in Region Capture).
+        let monitors = [(0.0, 0.0, 3072.0, 1728.0), (3072.0, 0.0, 1280.0, 720.0)];
+        let displays = [b(0.0, 0.0, 1920.0, 1080.0), b(3072.0, 0.0, 1280.0, 720.0)];
+        assert_eq!(match_display_tolerant(0, &monitors, &displays), Some(0));
+        assert_eq!(match_display_tolerant(1, &monitors, &displays), Some(1));
+
+        // Reversed display order (Wayland `HashMap` order) with scaled non-zero origin on the second monitor:
+        // rank pairing by (x, y) pairs each monitor with its own display instead of colliding on index 1.
+        let scaled_monitors = [(0.0, 0.0, 3072.0, 1728.0), (1966.08, 0.0, 1228.8, 691.2)];
+        let reversed = [b(3072.0, 0.0, 1920.0, 1080.0), b(0.0, 0.0, 1920.0, 1080.0)];
+        assert_eq!(match_display_tolerant(0, &scaled_monitors, &reversed), Some(1));
+        assert_eq!(match_display_tolerant(1, &scaled_monitors, &reversed), Some(0));
+
+        // Two monitors with different scales (1.25x on the left, 1.5x on the right), displays in reversed order:
+        // neither size nor the second monitor's origin matches directly, so rank pairing resolves both.
+        let mixed_monitors = [(0.0, 0.0, 3072.0, 1728.0), (2048.0, 0.0, 1706.7, 960.0)];
+        let mixed_displays = [b(1536.0, 0.0, 1280.0, 720.0), b(0.0, 0.0, 1920.0, 1080.0)];
+        assert_eq!(match_display_tolerant(0, &mixed_monitors, &mixed_displays), Some(1));
+        assert_eq!(match_display_tolerant(1, &mixed_monitors, &mixed_displays), Some(0));
+
+        // Equal origins tie-break by size.
+        let stacked_monitors = [(0.0, 0.0, 2560.0, 1440.0), (0.0, 0.0, 1920.0, 1080.0)];
+        let stacked_displays = [b(0.0, 0.0, 960.0, 540.0), b(0.0, 0.0, 1280.0, 720.0)];
+        assert_eq!(match_display_tolerant(0, &stacked_monitors, &stacked_displays), Some(1));
+        assert_eq!(match_display_tolerant(1, &stacked_monitors, &stacked_displays), Some(0));
+
+        // No origin matches: rank pairing works when counts agree, and returns None when counts differ.
+        let moved = [b(10.0, 10.0, 800.0, 600.0), b(900.0, 10.0, 800.0, 600.0)];
+        let two_monitors = [(100.0, 0.0, 800.0, 600.0), (5000.0, 0.0, 800.0, 600.0)];
+        assert_eq!(match_display_tolerant(1, &two_monitors, &moved), Some(1));
+        let three_monitors = [(100.0, 0.0, 800.0, 600.0), (5000.0, 0.0, 800.0, 600.0), (9000.0, 0.0, 800.0, 600.0)];
+        assert_eq!(match_display_tolerant(0, &three_monitors, &moved), None);
+        assert_eq!(match_display_tolerant(1, &three_monitors, &moved), None);
     }
 
     #[test]
