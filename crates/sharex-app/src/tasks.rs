@@ -105,7 +105,8 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
         file_name: String::new(),
         file_path: None,
         url: None,
-        status: TaskStatus::Working,
+        // `TaskStatus.Preparing` through the after capture tasks; it is working once it uploads.
+        status: TaskStatus::Preparing,
         error: None,
         image: Some(Arc::new(image.clone())),
         thumbnail_file: None,

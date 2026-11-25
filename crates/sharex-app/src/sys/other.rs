@@ -1,5 +1,6 @@
 //! macOS and Linux: no system accent yet, so "Follow system accent color" keeps the configured accent, as the
 //! reference does when the system reports none. The light or dark preference still follows the system through GPUI.
+//! The taskbar progress has no counterpart here.
 
 use sharex_theme::Rgba8;
 
@@ -16,3 +17,6 @@ pub struct ColorWatch;
 pub fn watch_system_colors(_on_change: impl Fn() + Send + 'static) -> Option<ColorWatch> {
     None
 }
+
+/// The taskbar button's progress: nothing outside Windows, as in the reference.
+pub fn set_taskbar_progress(_native_handle: isize, _progress: super::TaskbarProgress) {}
