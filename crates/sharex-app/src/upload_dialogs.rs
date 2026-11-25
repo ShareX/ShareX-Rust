@@ -51,6 +51,8 @@ struct UploadDialog {
     dont_show_again: bool,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
+    /// The Actions toolbar's job, which lasts until the dialog closes (`await ShowAsync()`).
+    _done: Option<crate::jobs::JobDone>,
 }
 
 /// The open clipboard content viewer; showing it again activates it (`ClipboardUploadWindowIntegration`).
@@ -60,29 +62,41 @@ impl Global for ClipboardWindow {}
 
 /// `UploadManager.ShowShortenURLDialog`: the URL to shorten, filled in from the clipboard when it holds one.
 pub fn show_shorten_url(task: TaskSettings, cx: &mut App) {
-    open(Kind::ShortenUrl, task, false, cx);
+    open(Kind::ShortenUrl, task, false, None, cx);
 }
 
 /// `UploadManager.UploadURL`: a URL to download and upload, filled in from the clipboard when it holds one.
 pub fn show_url_upload(task: TaskSettings, cx: &mut App) {
-    open(Kind::UploadUrl, task, false, cx);
+    open(Kind::UploadUrl, task, false, None, cx);
 }
 
 /// `UploadManager.ShowTextUploadDialog`: text to upload, filled in with the clipboard text.
 pub fn show_text_upload(task: TaskSettings, cx: &mut App) {
-    open(Kind::Text, task, false, cx);
+    open(Kind::Text, task, false, None, cx);
+}
+
+/// The Shorten URL, URL upload or Text upload dialog for `job`, holding `done` until it closes, however it closes.
+pub fn show_for_job(job: sharex_core::HotkeyType, task: TaskSettings, done: crate::jobs::JobDone, cx: &mut App) {
+    use sharex_core::HotkeyType as H;
+    let kind = match job {
+        H::ShortenURL => Kind::ShortenUrl,
+        H::UploadURL => Kind::UploadUrl,
+        H::UploadText => Kind::Text,
+        _ => return,
+    };
+    open(kind, task, false, Some(done), cx);
 }
 
 /// `UploadManager.ClipboardUploadWithContentViewer`: a preview of the clipboard before uploading it.
 pub fn show_clipboard_upload(task: TaskSettings, cx: &mut App) {
-    open(Kind::Clipboard, task, false, cx);
+    open(Kind::Clipboard, task, false, None, cx);
 }
 
 /// `UploadManager.ClipboardUploadMainWindow`: the content viewer while `ShowClipboardContentViewer` is on (with
 /// "Don't show this window again"), otherwise the clipboard is uploaded directly.
 pub fn clipboard_upload_main_window(task: TaskSettings, cx: &mut App) {
     if AppState::get(cx).config.show_clipboard_content_viewer {
-        open(Kind::Clipboard, task, true, cx);
+        open(Kind::Clipboard, task, true, None, cx);
     } else {
         crate::upload_jobs::clipboard_upload(task, cx);
     }
@@ -166,7 +180,7 @@ fn read_clipboard() -> ClipboardContent {
     }
 }
 
-fn open(kind: Kind, task: TaskSettings, show_dont_show_again: bool, cx: &mut App) {
+fn open(kind: Kind, task: TaskSettings, show_dont_show_again: bool, done: Option<crate::jobs::JobDone>, cx: &mut App) {
     if kind == Kind::Clipboard {
         if let Some(handle) = cx.default_global::<ClipboardWindow>().0 {
             if handle.update(cx, |_, w, _| w.activate_window()).is_ok() {
@@ -193,7 +207,7 @@ fn open(kind: Kind, task: TaskSettings, show_dont_show_again: bool, cx: &mut App
     };
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
-        cx.new(|cx| UploadDialog::new(kind, task, show_dont_show_again, window, cx))
+        cx.new(|cx| UploadDialog { _done: done, ..UploadDialog::new(kind, task, show_dont_show_again, window, cx) })
     });
     match result {
         Ok(handle) => {
@@ -275,7 +289,7 @@ impl UploadDialog {
         if kind == Kind::Clipboard {
             window.focus(&focus, cx);
         }
-        Self { kind, task, url, text, clipboard, show_dont_show_again, dont_show_again: false, focus, _subs: subs }
+        Self { kind, task, url, text, clipboard, show_dont_show_again, dont_show_again: false, focus, _subs: subs, _done: None }
     }
 
     fn url_value(&self, cx: &App) -> String {

@@ -152,3 +152,15 @@ pub fn show_popup_at(native_handle: isize, rect: Option<super::DesktopRect>, act
     }
     true
 }
+
+/// Lets a window take the user's input or not (`EnableWindow`), by its native handle, as Avalonia disables a window
+/// while a dialog it owns is open (`ShowDialog(owner)`). A disabled window gets no clicks, hover or drops; a click on
+/// it brings its dialog to the front instead. Returns whether it was handled.
+pub fn set_window_enabled(native_handle: isize, enabled: bool) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+    if native_handle == 0 {
+        return false;
+    }
+    unsafe { EnableWindow(native_handle as windows_sys::Win32::Foundation::HWND, enabled.into()) };
+    true
+}

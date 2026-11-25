@@ -218,10 +218,11 @@ fn loopback_listener_rejects_bad_state_and_supports_cancellation() {
     let listener = LoopbackListener::bind().unwrap();
     let uri = listener.redirect_uri().to_string();
     let t = thread::spawn(move || http_get_raw(&format!("{uri}?code=abc&state=wrong-state")));
-    let err = listener.wait_for_callback(&AtomicBool::new(false), Duration::from_secs(5)).unwrap_err();
-    assert_eq!(err, OAuthListenerError::InvalidState);
+    // A forged state is refused (400) and does not end the wait: it runs to its timeout.
+    let err = listener.wait_for_callback(&AtomicBool::new(false), Duration::from_millis(600)).unwrap_err();
+    assert_eq!(err, OAuthListenerError::Timeout);
     let page = t.join().unwrap();
-    assert!(page.contains("200 OK"), "{page}");
+    assert!(page.contains("400 Bad Request"), "{page}");
 
     // 2. Cancelled promptly.
     let listener2 = LoopbackListener::bind().unwrap();

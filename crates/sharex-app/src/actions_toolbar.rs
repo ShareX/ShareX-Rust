@@ -2,13 +2,18 @@
 //! with a "ShareX" handle and one button per action in `ActionsToolbarList` (`HotkeyType.None` is a separator).
 //! Clicking a button runs its job (`TaskHelpers.ExecuteJob`). The handle moves the bar (unless the position is
 //! locked), closes it on a middle click and opens the toolbar menu on a right click: Close, Lock position, Stay on
-//! top, Open at ShareX startup and Edit... (`ActionsToolbarEditorWindow`, in `actions_toolbar_editor`). Files dropped
-//! on it are uploaded. It opens from the tray menu, the `ToggleActionsToolbar` hotkey and at startup
-//! (`ActionsToolbarRunAtStartup`), at its saved position when that is in a work area, otherwise in the bottom right
-//! corner of the work area under the pointer, and it is kept inside the work area of its monitor.
+//! top, Open at ShareX startup and Edit... (`ActionsToolbarEditorWindow`, in `actions_toolbar_editor`). Files and text
+//! dropped on it are uploaded (text on Windows only so far, `sharex_ui::drop_target`). It opens from the tray menu,
+//! the `ToggleActionsToolbar` hotkey and at startup (`ActionsToolbarRunAtStartup`), at its saved position when that is
+//! in a work area, otherwise in the bottom right corner of the work area under the pointer, and it is kept inside the
+//! work area of its monitor.
 //!
 //! The window is only as tall as the bar, so its tooltips and its menu open in their own popup windows: the tooltips
 //! in a small window that never takes the focus, the menu in the tray menu's window (`tray_menu::show_context_menu`).
+//!
+//! While an action's job runs, the bar leaves the top (`OnActionClick` awaits `ExecuteJob`), so the windows the job
+//! opens are not hidden under it; while its editor is open the bar leaves the top too and takes no input, as the
+//! editor is its modal dialog (`ShowDialog(this)`). See [`TopmostChange`].
 
 use crate::state::AppState;
 use gpui::{
@@ -21,6 +26,7 @@ use sharex_core::drawing::DPoint;
 use sharex_core::HotkeyType;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
+use sharex_ui::drop_target::{DropEvent, DropUpload};
 use sharex_ui::flyout::{FlyoutEntry, Toggle};
 use sharex_ui::{hsla, icon, Theme};
 use std::time::{Duration, Instant};
@@ -224,6 +230,32 @@ pub(crate) fn placement(physical: (i32, i32), size: gpui::Size<Pixels>, cx: &App
     Some((Bounds::new(origin, size), display.map(|d| d.id())))
 }
 
+/// What sets the bar's `Topmost` in `ActionsToolbarWindow`, besides opening it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TopmostChange {
+    /// `OnActionClick`, before `await ExecuteJob`: off the top while the job runs, when the bar stays on top.
+    JobStarted,
+    /// `OnActionClick`'s `finally`, once the job is done however it ended: `ActionsToolbarStayTopMost` as it is now.
+    JobDone,
+    /// `ShowEditorAsync`, before `ShowDialog`: off the top while the editor is open.
+    EditorOpened,
+    /// `ShowEditorAsync`'s `finally`: what `ActionsToolbarStayTopMost` was when the editor opened.
+    EditorClosed { stayed_on_top: bool },
+    /// The Stay on top menu item: `Topmost = stayTopmost.IsChecked`.
+    StayOnTopToggled,
+}
+
+/// The bar's `Topmost` after `change`, from `ActionsToolbarStayTopMost` and its `Topmost` before. A bar that is
+/// closing keeps what it has (`if (!_closing)`): that is the caller's check.
+pub fn topmost_after(change: TopmostChange, stay_on_top: bool, topmost: bool) -> bool {
+    match change {
+        TopmostChange::JobStarted => topmost && !stay_on_top,
+        TopmostChange::JobDone | TopmostChange::StayOnTopToggled => stay_on_top,
+        TopmostChange::EditorOpened => false,
+        TopmostChange::EditorClosed { stayed_on_top } => stayed_on_top,
+    }
+}
+
 /// The open toolbar, and the window its tooltips show in. On Windows that window is kept while the toolbar is open and
 /// moved, shown and hidden for each tooltip: GPUI keeps drawing a closed window for a moment and logs an error for each
 /// frame, and creating a window is slow (about 15 ms in a release build, measured for the tray menu).
@@ -243,6 +275,8 @@ fn remove_tooltip_window(cx: &mut App) {
 
 pub struct ActionsToolbarWindow {
     focus: FocusHandle,
+    /// Whether the window is kept on top now (`Topmost`).
+    topmost: bool,
     /// Files are dragged over the bar (`DropOverlay`).
     drag_over: bool,
     /// The bar's size in logical pixels, as last laid out.
@@ -292,6 +326,8 @@ pub fn toggle(cx: &mut App) {
 /// Closes the toolbar and saves the settings (`Closed += SaveApplicationConfigAsync`).
 pub fn close(cx: &mut App) {
     if let Some(h) = cx.default_global::<OpenToolbar>().bar.take() {
+        // Its editor first, as Avalonia closes a window's dialogs before the window.
+        crate::actions_toolbar_editor::close(cx);
         let _ = h.update(cx, |_, window, _| window.remove_window());
     }
     remove_tooltip_window(cx);
@@ -305,12 +341,29 @@ pub fn refresh(cx: &mut App) {
     }
 }
 
-/// Applies `ActionsToolbarStayTopMost` to the open toolbar, or keeps it off the top (while the editor is open).
-fn apply_topmost(topmost: Option<bool>, cx: &mut App) {
-    let topmost = topmost.unwrap_or(AppState::get(cx).config.actions_toolbar_stay_top_most);
-    if let Some(h) = handle(cx) {
-        let _ = h.update(cx, |_, window, _| crate::platform::set_topmost(window, topmost));
+/// Whether `bar` is the open toolbar, and not closing (`!_closing`).
+fn is_current(bar: WindowHandle<ActionsToolbarWindow>, cx: &mut App) -> bool {
+    handle(cx).is_some_and(|h| h.window_id() == bar.window_id())
+}
+
+/// Sets `bar`'s `Topmost` for `change`, unless it is closing. Like Avalonia, the system is told only when it changes.
+fn change_topmost(bar: WindowHandle<ActionsToolbarWindow>, change: TopmostChange, cx: &mut App) {
+    if !is_current(bar, cx) {
+        return;
     }
+    let stay_on_top = AppState::get(cx).config.actions_toolbar_stay_top_most;
+    let _ = bar.update(cx, |view, window, _| {
+        let topmost = topmost_after(change, stay_on_top, view.topmost);
+        if topmost != view.topmost {
+            view.topmost = topmost;
+            crate::platform::set_topmost(window, topmost);
+        }
+    });
+}
+
+/// Whether the toolbar's editor, its modal dialog, is open: the bar takes no input meanwhile.
+fn is_modal(cx: &App) -> bool {
+    crate::actions_toolbar_editor::is_open(cx)
 }
 
 /// The width of the "ShareX" title before a window exists to measure it with: the sum of the glyph advances.
@@ -367,11 +420,11 @@ fn open(cx: &mut App) {
         if !topmost {
             crate::platform::set_topmost(window, false);
         }
+        // Closed by the system (Alt+F4): the same close as the menu's, after this event, so GPUI removes the window
+        // itself and revokes its drop target before the window is destroyed.
         window.on_window_should_close(cx, |_, cx| {
-            cx.default_global::<OpenToolbar>().bar = None;
-            remove_tooltip_window(cx);
-            AppState::get_mut(cx).save();
-            true
+            cx.defer(close);
+            false
         });
         cx.new(|cx| {
             let moved = cx.observe_window_bounds(window, |this: &mut ActionsToolbarWindow, window, cx| this.clamp_and_save(window, cx));
@@ -379,6 +432,7 @@ fn open(cx: &mut App) {
             window.focus(&focus, cx);
             ActionsToolbarWindow {
                 focus,
+                topmost,
                 drag_over: false,
                 size: logical,
                 position_ready: false,
@@ -404,6 +458,10 @@ fn open(cx: &mut App) {
                     }
                     None => view.clamp_and_save(window, cx),
                 }
+                // Text as well as files, where the system lets ShareX read it; elsewhere GPUI's file drops below.
+                sharex_ui::drop_target::register(window, cx, move |event, cx| {
+                    let _ = h.update(cx, |view, _, cx| view.on_drop_event(event, cx));
+                });
             });
         }
         Err(e) => log::error!("opening the actions toolbar failed: {e:#}"),
@@ -608,6 +666,34 @@ impl ActionsToolbarWindow {
         .detach();
     }
 
+    /// A drag over the bar from its drop target (`OnDragEnter`, `OnDragLeave`, `OnDrop`). While the editor is open
+    /// the bar takes no drops: Windows sends none to a disabled window.
+    fn on_drop_event(&mut self, event: DropEvent, cx: &mut Context<Self>) {
+        match event {
+            DropEvent::Enter => {
+                if !self.drag_over && !is_modal(cx) {
+                    self.drag_over = true;
+                    cx.notify();
+                }
+            }
+            DropEvent::Leave => {
+                if self.drag_over {
+                    self.drag_over = false;
+                    cx.notify();
+                }
+            }
+            DropEvent::Drop(data) => {
+                self.drag_over = false;
+                cx.notify();
+                if !is_modal(cx)
+                    && let Some(upload) = data.into_upload()
+                {
+                    cx.defer(move |cx| upload_drop(upload, cx));
+                }
+            }
+        }
+    }
+
     /// Opens the toolbar menu at the pointer (`TitleHandle.ContextMenu`); where the system does not report the pointer,
     /// at the click.
     fn open_menu(&mut self, position: gpui::Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
@@ -640,7 +726,9 @@ fn toolbar_menu(cx: &App) -> Vec<FlyoutEntry> {
             let state = AppState::get_mut(cx);
             state.config.actions_toolbar_stay_top_most = !state.config.actions_toolbar_stay_top_most;
             state.save();
-            apply_topmost(None, cx);
+            if let Some(bar) = handle(cx) {
+                change_topmost(bar, TopmostChange::StayOnTopToggled, cx);
+            }
         })
         .toggle(Toggle::CheckBox(c.actions_toolbar_stay_top_most)),
         FlyoutEntry::item(tr(m::ActionsToolbarWindow_OpenAtStartup), "", |cx| {
@@ -654,27 +742,73 @@ fn toolbar_menu(cx: &App) -> Vec<FlyoutEntry> {
     ]
 }
 
-/// `ShowEditorAsync`: the toolbar leaves the top while its editor is open, and is rebuilt when the editor closes.
+/// `ShowEditorAsync`: the editor opens as the toolbar's modal dialog (`ShowDialog(this)`). The toolbar leaves the top
+/// and takes no input while it is open; when it closes the toolbar takes input again (before the editor goes, so
+/// Windows activates the toolbar), goes back on top as it was, and is rebuilt. A toolbar that closes closes its
+/// editor first and then keeps what it has (`if (!_closing)`).
 fn show_editor(cx: &mut App) {
-    let toolbar = handle(cx).and_then(|h| h.update(cx, |_, window, _| (crate::platform::owner(window), crate::platform::window_rect(window))).ok());
-    let (owner, owner_rect) = toolbar.unwrap_or((None, None));
-    apply_topmost(Some(false), cx);
+    let Some(bar) = handle(cx) else { return };
+    let Ok((owner, owner_rect, native)) = bar.update(cx, |_, window, _| {
+        (crate::platform::owner(window), crate::platform::window_rect(window), crate::platform::native_handle(window))
+    }) else {
+        return;
+    };
+    let stayed_on_top = AppState::get(cx).config.actions_toolbar_stay_top_most;
+    change_topmost(bar, TopmostChange::EditorOpened, cx);
     crate::actions_toolbar_editor::open(
         owner,
         owner_rect.map(|r| Rect::new(r.0, r.1, r.2, r.3)),
-        |cx| {
-            apply_topmost(None, cx);
-            refresh(cx);
+        move |cx| {
+            crate::sys::set_window_enabled(native, true);
+            if is_current(bar, cx) {
+                change_topmost(bar, TopmostChange::EditorClosed { stayed_on_top }, cx);
+                refresh(cx);
+            }
         },
         cx,
     );
+    if is_modal(cx) {
+        crate::sys::set_window_enabled(native, false);
+    } else {
+        // The editor did not open.
+        change_topmost(bar, TopmostChange::EditorClosed { stayed_on_top }, cx);
+    }
+    refresh(cx);
 }
 
-/// Runs an action (`OnActionClick`).
+/// Runs an action (`OnActionClick`): the toolbar leaves the top until the job is done (see
+/// [`crate::jobs::execute_job_awaited`] for when that is), unless it closed meanwhile.
 fn run(job: HotkeyType, cx: &mut App) {
     // After the click: a job may open a window or a prompt, which GPUI cannot do while it dispatches this window's
     // event.
-    cx.defer(move |cx| crate::jobs::execute_job(job, None, cx));
+    cx.defer(move |cx| {
+        let bar = handle(cx);
+        if let Some(bar) = bar {
+            change_topmost(bar, TopmostChange::JobStarted, cx);
+        }
+        let (done, wait) = crate::jobs::JobDone::new();
+        crate::jobs::execute_job_awaited(job, done, cx);
+        let Some(bar) = bar else { return };
+        // A job C# does not await is done at once, and the toolbar goes back on top in the same step.
+        if wait.is_done() {
+            change_topmost(bar, TopmostChange::JobDone, cx);
+        } else {
+            cx.spawn(async move |cx| {
+                wait.wait().await;
+                cx.update(|cx| change_topmost(bar, TopmostChange::JobDone, cx));
+            })
+            .detach();
+        }
+    });
+}
+
+/// `UploadManager.DragDropUpload` with the default task settings.
+fn upload_drop(upload: DropUpload, cx: &mut App) {
+    let task = AppState::get(cx).default_task_settings();
+    match upload {
+        DropUpload::Files(files) => crate::upload_jobs::upload_files(files, task, cx),
+        DropUpload::Text(text) => crate::upload_jobs::upload_text(text, task, true, cx),
+    }
 }
 
 /// A tooltip in its own window.
@@ -695,6 +829,8 @@ impl Render for ActionsToolbarWindow {
         let config = &AppState::get(cx).config;
         let list = config.actions_toolbar_list.clone();
         let locked = config.actions_toolbar_lock_position;
+        // While the editor is open the bar takes no input at all, so nothing reacts to the pointer either.
+        let modal = is_modal(cx);
 
         let title_width = title_width(window, cx);
         let (offsets, width) = layout(title_width, &list);
@@ -714,23 +850,25 @@ impl Render for ActionsToolbarWindow {
             .rounded(px(4.0))
             .flex()
             .items_center()
-            .hover(move |s| s.bg(hover))
-            .when(!locked, |d| d.window_control_area(WindowControlArea::Drag).cursor(sharex_ui::cursor::size_all()))
             .child(div().text_size(px(TITLE_FONT)).font_weight(FontWeight::SEMIBOLD).child(TITLE))
-            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
-                this.on_hover(TITLE_KEY, *hovered, tr(m::ActionsToolbarWindow_Tip).into(), title_anchor_x, title_anchor_w, window, cx)
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    this.dismiss_tooltip(cx);
-                    if !AppState::get(cx).config.actions_toolbar_lock_position {
-                        crate::platform::begin_move_drag(window);
-                    }
-                }),
-            )
-            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.defer(close))
-            .on_mouse_up(MouseButton::Right, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| this.open_menu(e.position, window, cx)));
+            .when(!modal, |d| {
+                d.hover(move |s| s.bg(hover))
+                    .when(!locked, |d| d.window_control_area(WindowControlArea::Drag).cursor(sharex_ui::cursor::size_all()))
+                    .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                        this.on_hover(TITLE_KEY, *hovered, tr(m::ActionsToolbarWindow_Tip).into(), title_anchor_x, title_anchor_w, window, cx)
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.dismiss_tooltip(cx);
+                            if !AppState::get(cx).config.actions_toolbar_lock_position {
+                                crate::platform::begin_move_drag(window);
+                            }
+                        }),
+                    )
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.defer(close))
+                    .on_mouse_up(MouseButton::Right, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| this.open_menu(e.position, window, cx)))
+            });
 
         let mut row = div().flex().items_center().gap(px(SPACING)).child(title);
         for (index, job) in list.iter().copied().enumerate() {
@@ -748,13 +886,15 @@ impl Render for ActionsToolbarWindow {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .hover(move |s| s.bg(hover))
-                    .active(move |s| s.bg(pressed))
                     // Icons sit on the toolbar surface, so they use the accent icon color.
                     .child(icon(crate::menus::job_icon(job), ICON, p.accent_icon))
-                    .on_hover(cx.listener(move |this, hovered: &bool, window, cx| this.on_hover(index, *hovered, tip.clone(), x, BUTTON, window, cx)))
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.dismiss_tooltip(cx)))
-                    .on_click(move |_, _, cx| run(job, cx)),
+                    .when(!modal, |d| {
+                        d.hover(move |s| s.bg(hover))
+                            .active(move |s| s.bg(pressed))
+                            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| this.on_hover(index, *hovered, tip.clone(), x, BUTTON, window, cx)))
+                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.dismiss_tooltip(cx)))
+                            .on_click(move |_, _, cx| run(job, cx))
+                    }),
             );
         }
 
@@ -802,8 +942,9 @@ impl Render for ActionsToolbarWindow {
                     cx.notify();
                 }
             }))
+            // GPUI's file drops, where the bar has no drop target of its own (`sharex_ui::drop_target`).
             .on_drag_move::<ExternalPaths>(cx.listener(|this, _, _, cx| {
-                if !this.drag_over {
+                if !this.drag_over && !is_modal(cx) {
                     this.drag_over = true;
                     cx.notify();
                 }
@@ -811,12 +952,9 @@ impl Render for ActionsToolbarWindow {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.drag_over = false;
                 let files: Vec<_> = paths.paths().to_vec();
-                if !files.is_empty() {
+                if !files.is_empty() && !is_modal(cx) {
                     // `UploadManager.DragDropUpload`, after the drop event (the upload may open a prompt).
-                    cx.defer(move |cx| {
-                        let task = AppState::get(cx).default_task_settings();
-                        crate::upload_jobs::upload_files(files, task, cx);
-                    });
+                    cx.defer(move |cx| upload_drop(DropUpload::Files(files), cx));
                 }
                 cx.notify();
             }))
@@ -916,6 +1054,65 @@ mod tests {
         assert_eq!(center_on(Rect::new(1667, 1000, 253, 40), (636, 609), work), (1284, 431));
         // Too big for the work area: centred, not clamped.
         assert_eq!(center_on(Rect::new(300, 300, 253, 40), (2000, 609), work), (-573, 16));
+    }
+
+    /// Plays `changes` from a bar opened with `stay_on_top`, as `ActionsToolbarWindow` does: `Topmost` after each one.
+    fn play(stay_on_top: bool, changes: &[(TopmostChange, bool)]) -> Vec<bool> {
+        let mut topmost = stay_on_top;
+        changes
+            .iter()
+            .map(|&(change, stay)| {
+                topmost = topmost_after(change, stay, topmost);
+                topmost
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_job_takes_the_bar_off_the_top_until_it_is_done() {
+        use TopmostChange::*;
+        assert_eq!(play(true, &[(JobStarted, true), (JobDone, true)]), vec![false, true]);
+        // A bar that does not stay on top is left as it is, and stays off the top.
+        assert_eq!(play(false, &[(JobStarted, false), (JobDone, false)]), vec![false, false]);
+        // `finally` reads the setting again: turned on meanwhile, the bar goes on top.
+        assert_eq!(play(false, &[(JobStarted, false), (StayOnTopToggled, true), (JobDone, true)]), vec![false, true, true]);
+    }
+
+    #[test]
+    fn overlapping_jobs_each_put_the_bar_back_when_they_end() {
+        use TopmostChange::*;
+        // A dialog job (Upload text) runs; a quick job clicked meanwhile ends at once and puts the bar back on top, as
+        // each `OnActionClick` restores `Topmost` on its own.
+        assert_eq!(play(true, &[(JobStarted, true), (JobStarted, true), (JobDone, true), (JobDone, true)]), vec![false, false, true, true]);
+    }
+
+    #[test]
+    fn the_editor_keeps_the_bar_off_the_top_and_restores_what_it_found() {
+        use TopmostChange::*;
+        assert_eq!(play(true, &[(EditorOpened, true), (EditorClosed { stayed_on_top: true }, true)]), vec![false, true]);
+        // Off the top even when the bar does not stay on top, and back to that.
+        assert_eq!(play(false, &[(EditorOpened, false), (EditorClosed { stayed_on_top: false }, false)]), vec![false, false]);
+        // The value from when the editor opened wins over the setting now (`restoreTopmost` is captured).
+        assert_eq!(play(true, &[(EditorOpened, true), (EditorClosed { stayed_on_top: true }, false)]), vec![false, true]);
+        // A job still running when the editor opened: the editor puts the bar back on top, the job's end keeps it there.
+        assert_eq!(
+            play(true, &[(JobStarted, true), (EditorOpened, true), (EditorClosed { stayed_on_top: true }, true), (JobDone, true)]),
+            vec![false, false, true, true]
+        );
+    }
+
+    #[test]
+    fn a_job_is_done_when_its_token_is_dropped() {
+        let (done, wait) = crate::jobs::JobDone::new();
+        assert!(!wait.is_done());
+        let held = Some(done);
+        assert!(!wait.is_done());
+        drop(held);
+        assert!(wait.is_done());
+        // A job that never takes the token is done before the caller looks.
+        let (done, wait) = crate::jobs::JobDone::new();
+        drop(done);
+        assert!(wait.is_done());
     }
 
     #[test]

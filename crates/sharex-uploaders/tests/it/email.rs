@@ -269,7 +269,7 @@ fn mime_builder_handles_plain_utf8_attachment_and_dot_stuffing() {
 }
 
 #[test]
-fn smtp_auth_plain_automatic_upload_sends_attachment_and_reports_progress() {
+fn smtp_auth_plain_automatic_upload_sends_attachment_without_reporting_progress() {
     let (port, recorded, server) = spawn_mock_smtp(MockAuthMode::Plain);
     let mut cfg = base_email_config(port);
     cfg.email_automatic_send = true;
@@ -291,9 +291,8 @@ fn smtp_auth_plain_automatic_upload_sends_attachment_and_reports_progress() {
     assert!(!result.is_error());
     assert!(!result.is_url_expected);
 
-    let progress = last_progress.lock().unwrap().expect("progress reported");
-    assert!(progress.length > 0);
-    assert_eq!(progress.position, progress.length);
+    // `SmtpClient.Send` has no `ProgressManager`: the C# email sender reports no progress.
+    assert!(last_progress.lock().unwrap().is_none());
 
     let rec = recorded.lock().unwrap();
     let expected_auth = format!(

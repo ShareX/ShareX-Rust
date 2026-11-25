@@ -31,12 +31,9 @@ pub fn find_data_type(path: &Path, task: &TaskSettings) -> DataKind {
     }
 }
 
-/// Adds a task to the task list.
-fn add_task(file_name: String, file_path: Option<PathBuf>, kind: DataKind, image: Option<Arc<image::RgbaImage>>, cx: &mut App) -> u64 {
-    let state = AppState::get_mut(cx);
-    let id = state.next_task_id;
-    state.next_task_id += 1;
-    state.tasks.push(TaskItem {
+/// A new task row.
+fn new_task(id: u64, file_name: String, file_path: Option<PathBuf>, kind: DataKind, image: Option<Arc<image::RgbaImage>>) -> TaskItem {
+    TaskItem {
         id,
         file_name,
         file_path,
@@ -54,7 +51,15 @@ fn add_task(file_name: String, file_path: Option<PathBuf>, kind: DataKind, image
         progress: None,
         upload_cancel: None,
         upload_result: None,
-    });
+    }
+}
+
+/// Adds a task to the task list.
+fn add_task(file_name: String, file_path: Option<PathBuf>, kind: DataKind, image: Option<Arc<image::RgbaImage>>, cx: &mut App) -> u64 {
+    let state = AppState::get_mut(cx);
+    let id = state.next_task_id;
+    state.next_task_id += 1;
+    state.tasks.push(new_task(id, file_name, file_path, kind, image));
     id
 }
 
@@ -345,29 +350,76 @@ pub fn download_and_upload_file(url: String, task: TaskSettings, cx: &mut App) {
     if file_name.is_empty() {
         return;
     }
+    // `CreateDownloadTask` adds the task at once and `DownloadFromURL` asks the server for the file name inside it, so
+    // the row is listed as "Starting" (`Prepare`) during the request, and Stop reaches it through its stop flag.
+    let id = add_task(file_name.clone(), None, DataKind::File, None, cx);
+    let cancel = {
+        let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == id) else { return };
+        begin_download_row(t)
+    };
+    let head_job = sharex_uploaders::Job { progress: None, cancel, proxy: crate::upload::job_proxy(&AppState::get(cx).config) };
+    crate::main_window::refresh(cx);
     cx.spawn(async move |cx| {
         let server_name = if use_pattern {
             None
         } else {
             let head_url = url.clone();
-            cx.background_executor().spawn(async move { sharex_uploaders::http::file_name_from_server(&sharex_uploaders::Job::default(), &head_url) }).await
+            cx.background_executor().spawn(async move { sharex_uploaders::http::file_name_from_server(&head_job, &head_url) }).await
         };
         let _ = cx.update(|cx| {
-            let file_name = server_name.map(|n| sharex_core::name_parser::sanitize_file_name(&n)).filter(|n| !n.is_empty()).unwrap_or(file_name);
+            let file_name = downloaded_file_name(server_name, file_name);
             let state = AppState::get(cx);
             let folder = task_helpers::get_screenshots_folder(&state.paths, &state.config, &task, &TaskMetadata::default());
             let path = match task_helpers::handle_exists_file(folder.join(&file_name), task.image().file_exist_action) {
-                ExistingFile::Use(p) => p,
-                ExistingFile::Ask(p) => task_helpers::unique_file_path(&p),
-                ExistingFile::Cancel => return,
+                ExistingFile::Use(p) => Some(p),
+                ExistingFile::Ask(p) => Some(task_helpers::unique_file_path(&p)),
+                ExistingFile::Cancel => None,
             };
             let kind = find_data_type(Path::new(&file_name), &task);
-            let id = add_task(file_name, Some(path.clone()), kind, None, cx);
-            // A file downloaded from a URL is not the capture's own file, so DeleteFile leaves it alone (issue #135).
-            crate::upload::start(id, Payload::Download { url, path: path.clone(), kind }, TaskJob::DownloadUpload, task, Some(path), TaskMetadata::default(), cx);
+            let proceed = match AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == id) {
+                Some(t) => finish_head(t, file_name, path.clone(), kind),
+                // The row was removed while the server answered.
+                None => return,
+            };
+            crate::main_window::refresh(cx);
+            if proceed && let Some(path) = path {
+                // A file downloaded from a URL is not the capture's own file, so DeleteFile leaves it alone (issue #135).
+                crate::upload::start(id, Payload::Download { url, path: path.clone(), kind }, TaskJob::DownloadUpload, task, Some(path), TaskMetadata::default(), cx);
+            }
         });
     })
     .detach();
+}
+
+/// `Prepare` for a download task: "Starting" with a stop flag, which `upload::start` reuses for the download. The row
+/// has no file yet, which is what tells "Starting" from "Downloading" in the list.
+pub(crate) fn begin_download_row(item: &mut TaskItem) -> Arc<std::sync::atomic::AtomicBool> {
+    let cancel: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+    item.status = TaskStatus::Preparing;
+    item.upload_cancel = Some(cancel.clone());
+    cancel
+}
+
+/// The end of the file name request. Returns whether the download goes on. A stop requested meanwhile, or a
+/// `HandleExistsFile` that gave no path (`DownloadFromURL` returns false), ends the row as Stopped without
+/// downloading; otherwise the row gets its file and keeps its stop flag.
+pub(crate) fn finish_head(item: &mut TaskItem, file_name: String, path: Option<PathBuf>, kind: DataKind) -> bool {
+    let stop_requested = item.upload_cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+    let Some(path) = path.filter(|_| !stop_requested) else {
+        item.status = TaskStatus::Stopped;
+        item.upload_cancel = None;
+        return false;
+    };
+    item.file_name = file_name;
+    item.file_path = Some(path);
+    item.data_kind = kind;
+    true
+}
+
+/// `DownloadFromURL`: the name the server gives the file, sanitized, replaces the one from the URL or the name pattern
+/// when it is not empty.
+fn downloaded_file_name(server_name: Option<String>, current: String) -> String {
+    server_name.map(|n| sharex_core::name_parser::sanitize_file_name(&n)).filter(|n| !n.is_empty()).unwrap_or(current)
 }
 
 /// Downloads `url` into the screenshots folder and uploads the resulting file.
@@ -513,6 +565,53 @@ mod tests {
     fn url_file_names() {
         assert_eq!(url_file_name("https://example.com/a/My%2520File.png?x=1#y"), "My File.png");
         assert_eq!(url_file_name("https://example.com/"), "");
+    }
+
+    #[test]
+    fn the_server_name_replaces_the_url_name_when_it_is_not_empty() {
+        let name = |server: Option<&str>| downloaded_file_name(server.map(str::to_string), "from-url.png".into());
+        assert_eq!(name(Some("a:b.txt")), sharex_core::name_parser::sanitize_file_name("a:b.txt"));
+        assert_eq!(name(Some("")), "from-url.png");
+        assert_eq!(name(None), "from-url.png");
+    }
+
+    fn download_row() -> (TaskItem, Arc<std::sync::atomic::AtomicBool>) {
+        let mut row = new_task(7, "from-url.png".into(), None, DataKind::File, None);
+        let cancel = begin_download_row(&mut row);
+        (row, cancel)
+    }
+
+    #[test]
+    fn the_download_row_is_listed_as_starting_with_a_stop_flag_before_the_head_request() {
+        let (row, _) = download_row();
+        assert_eq!(row.status, TaskStatus::Preparing);
+        assert!(row.upload_cancel.is_some());
+        assert!(row.file_path.is_none());
+    }
+
+    #[test]
+    fn the_row_is_filled_in_after_the_head_request_and_keeps_its_stop_flag() {
+        let (mut row, cancel) = download_row();
+        assert!(finish_head(&mut row, "server.zip".into(), Some(PathBuf::from("/s/server.zip")), DataKind::File));
+        assert_eq!((row.file_name.as_str(), row.file_path.as_deref()), ("server.zip", Some(Path::new("/s/server.zip"))));
+        assert_eq!(row.status, TaskStatus::Preparing);
+        assert!(Arc::ptr_eq(row.upload_cancel.as_ref().unwrap(), &cancel));
+    }
+
+    #[test]
+    fn a_stop_during_the_head_request_ends_the_row_stopped_without_downloading() {
+        let (mut row, cancel) = download_row();
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(!finish_head(&mut row, "a.png".into(), Some(PathBuf::from("/s/a.png")), DataKind::Image));
+        assert_eq!(row.status, TaskStatus::Stopped);
+        assert!(row.upload_cancel.is_none() && row.file_path.is_none());
+    }
+
+    #[test]
+    fn cancelling_the_existing_file_prompt_keeps_the_row_stopped() {
+        let (mut row, _) = download_row();
+        assert!(!finish_head(&mut row, "a.png".into(), None, DataKind::Image));
+        assert_eq!(row.status, TaskStatus::Stopped);
     }
 
     #[test]

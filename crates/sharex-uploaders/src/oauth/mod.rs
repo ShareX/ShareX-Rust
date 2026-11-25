@@ -6,6 +6,7 @@
 pub mod listener;
 pub mod oauth1;
 pub mod oauth2;
+pub mod pasted;
 pub mod secrets;
 
 use crate::crypto;
