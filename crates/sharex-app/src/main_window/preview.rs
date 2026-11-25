@@ -4,13 +4,13 @@
 //! (`ImagePreviewVisibility`). A 6px handle on its inner edge resizes it, and the size is stored in
 //! `ImagePreviewWidth` or `ImagePreviewHeight`. The thumbnail view has no preview.
 
-use super::thumbnails::{can_be_animated, centered_offset, play_animation, resized, to_render_image, ClickCommand};
+use super::thumbnails::{can_be_animated, play_animation, resized, to_render_image, ClickCommand};
 use super::MainWindow;
 use crate::state::AppState;
 use crate::tasks::TaskItem;
 use gpui::{
-    canvas, div, img, prelude::FluentBuilder, px, Context, CursorStyle, ImageSource, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage, Styled, StyledImage, Window,
+    canvas, div, point, prelude::FluentBuilder, px, Bounds, Context, Corners, CursorStyle, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, RenderImage, Styled, Window,
 };
 use sharex_core::files::is_image_file;
 use sharex_core::{ImagePreviewLocation, ImagePreviewVisibility};
@@ -87,12 +87,23 @@ pub(super) fn fit_down_only(image_w: u32, image_h: u32, box_w: f32, box_h: f32) 
     (image_w as f32 * scale, image_h as f32 * scale)
 }
 
-/// The device pixels an image fitted at `fit` covers at `scale`, which is the size the still image is resampled to so
-/// the GPU does not shrink it (`RenderOptions.BitmapInterpolationMode="HighQuality"`). Never larger than the image:
+/// Where an image `size` long goes in a box `space` long that starts at `origin` (window pixels): centred, starting on
+/// the whole device pixel Avalonia's layout rounding puts it on (its position in the window, rounded half to even). The
+/// reference keeps the fractional size and blends the far edge; this ends on the nearest whole pixel instead. Returns
+/// the start, relative to the box, and the length.
+pub(super) fn snap(origin: f32, space: f32, size: f32, scale: f32) -> (f32, f32) {
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    let first = ((origin + (space - size) / 2.0) * scale).round_ties_even();
+    let last = (first + size * scale).round_ties_even();
+    (first / scale - origin, (last - first) / scale)
+}
+
+/// The device pixels the still image is resampled to so the GPU does not shrink it
+/// (`RenderOptions.BitmapInterpolationMode="HighQuality"`): what it covers on screen, but never more than the image, so
 /// a scale over 100% stretches it instead.
-pub(super) fn resample_size(image_w: u32, image_h: u32, fit: (f32, f32), scale: f32) -> (u32, u32) {
-    let w = ((fit.0 * scale).round() as u32).clamp(1, image_w.max(1));
-    let h = ((fit.1 * scale).round() as u32).clamp(1, image_h.max(1));
+pub(super) fn resample_size(image_w: u32, image_h: u32, shown: (f32, f32), scale: f32) -> (u32, u32) {
+    let w = ((shown.0 * scale).round() as u32).clamp(1, image_w.max(1));
+    let h = ((shown.1 * scale).round() as u32).clamp(1, image_h.max(1));
     (w, h)
 }
 
@@ -137,6 +148,8 @@ pub(super) struct PreviewPane {
     stale: Vec<Arc<RenderImage>>,
     /// The task area's size (`ThumbnailPanel.Bounds`), measured on the last frame.
     area: Option<(f32, f32)>,
+    /// Where the image's box is in the window, measured on the last frame it showed.
+    box_origin: Option<(f32, f32)>,
     drag: Option<ResizeDrag>,
 }
 
@@ -201,8 +214,11 @@ impl MainWindow {
         {
             let pane = self.preview_pane_size(location, cx) as f32;
             let (bw, bh) = image_box(location, pane, area);
-            let fit = fit_down_only(still.width(), still.height(), bw, bh);
-            let target = resample_size(still.width(), still.height(), fit, window.scale_factor());
+            let (fw, fh) = fit_down_only(still.width(), still.height(), bw, bh);
+            let scale = window.scale_factor();
+            let (ox, oy) = self.preview.box_origin.unwrap_or_default();
+            let shown = (snap(ox, bw, fw, scale).1, snap(oy, bh, fh, scale).1);
+            let target = resample_size(still.width(), still.height(), shown, scale);
             if self.preview.shown.as_ref().is_none_or(|s| s.pixels != target) {
                 self.resample_preview(still, target, cx);
             }
@@ -345,7 +361,7 @@ impl MainWindow {
             .flex()
             .when(bottom, |d| d.flex_col())
             .child(div().flex_1().min_w_0().min_h_0().child(list))
-            .when(visible, |d| d.child(self.preview_pane(location, window, cx)))
+            .when(visible, |d| d.child(self.preview_pane(location, cx)))
             // Measures the task area, for the pane's limits; and keeps the resize cursor while the handle is dragged
             // off it, as the `Thumb` that captures the pointer does.
             .child(
@@ -372,11 +388,10 @@ impl MainWindow {
 
     /// `Panel.image-preview`: the panel with its separator, the image on the checkered background with a rounded
     /// border 6px inside it, and the resize handle over the edge next to the list.
-    fn preview_pane(&mut self, location: ImagePreviewLocation, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn preview_pane(&mut self, location: ImagePreviewLocation, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         let bottom = location == ImagePreviewLocation::Bottom;
         let size = self.preview_pane_size(location, cx);
-        let scale = window.scale_factor();
         let area = self.preview.area.unwrap_or_default();
         let (bw, bh) = image_box(location, size as f32, area);
 
@@ -391,24 +406,31 @@ impl MainWindow {
             (None, Some(shown), Some(still)) => Some((shown.image.clone(), fit_down_only(still.width(), still.height(), bw, bh))),
             _ => None,
         };
+        let entity = cx.entity();
         let image = shown.map(|(image, (fw, fh))| {
-            // Whole device pixels, so a resampled image is drawn one pixel to a pixel.
-            let w = (fw * scale).round() / scale;
-            let h = (fh * scale).round() / scale;
             let painted = self.preview.painted.clone();
-            div()
-                .absolute()
-                .inset_0()
-                .child(
-                    img(ImageSource::Render(image))
-                        .absolute()
-                        .left(px(centered_offset(bw, w, scale)))
-                        .top(px(centered_offset(bh, h, scale)))
-                        .w(px(w))
-                        .h(px(h))
-                        .object_fit(ObjectFit::Fill),
-                )
-                .child(canvas(|_, _, _| {}, move |_, _, _, _| painted.set(true)).absolute().size_0())
+            canvas(
+                // The box's place in the window, which the image's rounding depends on.
+                move |bounds, _, cx| {
+                    let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+                    entity.update(cx, |this, cx| {
+                        if this.preview.box_origin != Some(origin) {
+                            this.preview.box_origin = Some(origin);
+                            cx.notify();
+                        }
+                    });
+                },
+                move |bounds, _, window, _| {
+                    let scale = window.scale_factor();
+                    let (x, w) = snap(f32::from(bounds.origin.x), f32::from(bounds.size.width), fw, scale);
+                    let (y, h) = snap(f32::from(bounds.origin.y), f32::from(bounds.size.height), fh, scale);
+                    let target = Bounds::new(bounds.origin + point(px(x), px(y)), gpui::size(px(w), px(h)));
+                    let _ = window.paint_image(target, target, Corners::default(), image.clone(), 0, false);
+                    painted.set(true);
+                },
+            )
+            .absolute()
+            .inset_0()
         });
         let has_image = self.preview.has_image();
 
@@ -586,9 +608,23 @@ mod tests {
     }
 
     #[test]
+    fn images_are_placed_on_whole_pixels_as_avalonia_rounds_them() {
+        // Centred, with each edge's window position rounded half to even: measured on the C# app at 100%.
+        assert_eq!(snap(599.0, 285.0, 200.0, 1.0), (43.0, 200.0));
+        assert_eq!(snap(47.0, 657.0, 480.0, 1.0), (89.0, 480.0));
+        assert_eq!(snap(429.0, 455.0, 48.0, 1.0), (203.0, 48.0));
+        // The start rounds and the size follows it: 242.67 starts at 243 and its 626.67 pixels end at 869.67.
+        assert_eq!(snap(47.0, 657.0, 178.125, 1.0), (239.0, 178.0));
+        assert_eq!(snap(228.0, 656.0, 640.0 * 235.0 / 240.0, 1.0), (15.0, 627.0));
+        // At 150% the edges go on device pixels.
+        let (start, len) = snap(10.0, 100.0, 50.0, 1.5);
+        assert_eq!((((10.0 + start) * 1.5).round(), (len * 1.5).round()), (52.0, 75.0));
+    }
+
+    #[test]
     fn the_still_image_is_resampled_to_the_pixels_it_covers() {
-        assert_eq!(resample_size(1920, 1080, (285.0, 160.3125), 1.0), (285, 160));
-        assert_eq!(resample_size(1920, 1080, (285.0, 160.3125), 1.5), (428, 240));
+        assert_eq!(resample_size(1920, 1080, (285.0, 160.0), 1.0), (285, 160));
+        assert_eq!(resample_size(1920, 1080, (285.0, 160.0), 1.5), (428, 240));
         // Never larger than the image: at 200% a small image is stretched, not resampled up.
         assert_eq!(resample_size(100, 50, (100.0, 50.0), 2.0), (100, 50));
         assert_eq!(resample_size(100, 50, (0.0, 0.0), 1.0), (1, 1));
