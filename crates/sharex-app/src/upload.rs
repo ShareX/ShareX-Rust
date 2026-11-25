@@ -182,8 +182,12 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
         cancel: cancel.clone(),
         proxy,
     };
+    // `DownloadFromURL` runs while the task is `Preparing`, without progress; it is working once the upload starts
+    // (`DoUploadJob`).
+    let downloads = matches!(payload, Payload::Download { .. });
+    let uploading = Arc::new(AtomicBool::new(!downloads));
     if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
-        t.status = TaskStatus::Working;
+        t.status = if downloads { TaskStatus::Preparing } else { TaskStatus::Working };
         t.upload_cancel = Some(cancel);
         t.host = host.clone();
     }
@@ -194,6 +198,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
     let general = task.general();
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(crate::upload_dialogs::AppInteraction::new(cx));
     let secrets = AppState::get(cx).secrets.clone();
+    let uploading_set = uploading.clone();
     let work = cx.background_executor().spawn(async move {
         let started = std::time::Instant::now();
         // A downloaded image, for the task thumbnail.
@@ -221,9 +226,11 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
             Payload::ShortenUrl(url) => sharex_uploaders::UploadResult { url, ..Default::default() },
             Payload::ShareUrl(url) => sharex_uploaders::UploadResult { url, is_url_expected: false, ..Default::default() },
             Payload::Download { url, path, kind } => {
-                let downloaded = sharex_uploaders::http::download_file(&job, &url, &path).and_then(|_| Ok(std::fs::read(&path)?));
+                let download_job = Job { progress: None, ..job.clone() };
+                let downloaded = sharex_uploaders::http::download_file(&download_job, &url, &path).and_then(|_| Ok(std::fs::read(&path)?));
                 match downloaded {
                     Ok(data) => {
+                        uploading_set.store(true, std::sync::atomic::Ordering::Relaxed);
                         if kind == DataKind::Image {
                             downloaded_image = image::load_from_memory(&data).ok().map(|i| Arc::new(i.to_rgba8()));
                         }
@@ -295,11 +302,18 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
                 .update(|cx| {
                     let state = AppState::get_mut(cx);
                     let Some(t) = state.tasks.iter_mut().find(|t| t.id == item_id) else { return false };
-                    if t.status != TaskStatus::Working {
-                        return false;
+                    let started = t.status == TaskStatus::Preparing && uploading.load(std::sync::atomic::Ordering::Relaxed);
+                    if started {
+                        t.status = TaskStatus::Working;
                     }
-                    if p.is_some() && t.progress.map(|x| x.position) != p.map(|x| x.position) {
+                    if t.status != TaskStatus::Working {
+                        return t.status == TaskStatus::Preparing;
+                    }
+                    let moved = p.is_some() && t.progress.map(|x| x.position) != p.map(|x| x.position);
+                    if moved {
                         t.progress = p;
+                    }
+                    if started || moved {
                         crate::main_window::refresh(cx);
                     }
                     true
@@ -512,12 +526,21 @@ fn notify_upload_done(
     crate::notification::show_task_completed(general, notification, cx);
 }
 
-/// `TaskManager.StopAllTasks`: stops the running uploads.
+/// `TaskManager.StopAllTasks`: stops the running uploads. A preparing or working task is stopping until its upload
+/// returns (`WorkerTask.Stop`), so it no longer counts in the upload percentage.
 pub fn stop_all(cx: &mut App) {
-    for t in &AppState::get(cx).tasks {
+    let mut stopping = false;
+    for t in &mut AppState::get_mut(cx).tasks {
         if let Some(c) = &t.upload_cancel {
             c.store(true, std::sync::atomic::Ordering::Relaxed);
+            if matches!(t.status, TaskStatus::Preparing | TaskStatus::Working) {
+                t.status = TaskStatus::Stopping;
+                stopping = true;
+            }
         }
+    }
+    if stopping {
+        crate::main_window::refresh(cx);
     }
 }
 
