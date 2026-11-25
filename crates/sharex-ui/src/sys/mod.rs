@@ -5,8 +5,9 @@ mod windows;
 #[cfg(windows)]
 mod windows_thumbnail;
 
-/// The system's thumbnail of a file, fitted within `width` x `height` pixels, keeping its aspect ratio
-/// (`NativeMethods.GetFileThumbnail`). On Windows this is the shell's thumbnail, the picture Explorer shows for the
+/// The system's thumbnail of a file, asked for at `width` x `height` pixels, keeping its aspect ratio
+/// (`NativeMethods.GetFileThumbnail`). The shell may return it larger than asked (a portrait video asked for at
+/// 200 x 150 comes back 113 x 200), so fit the result to the box, as `CreatePreview` does after it. On Windows this is the shell's thumbnail, the picture Explorer shows for the
 /// file, or the file type's icon when it has none; its transparent parts come out black, as `FromHBitmap` makes it
 /// opaque. macOS, X11 and Wayland have none (the C# call is Windows-only), so this is `None` there.
 ///

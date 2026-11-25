@@ -77,7 +77,7 @@ fn read_bitmap(bitmap: &Bitmap) -> Option<image::RgbaImage> {
         if GetObjectW(HGDIOBJ(bitmap.0.0), len, Some(&mut info as *mut BITMAP as *mut _)) != len {
             return None;
         }
-        let (w, h) = (u32::try_from(info.bmWidth).ok()?, u32::try_from(info.bmHeight.unsigned_abs()).ok()?);
+        let (w, h) = (u32::try_from(info.bmWidth).ok()?, u32::try_from(info.bmHeight.checked_abs()?).ok()?);
         if w == 0 || h == 0 {
             return None;
         }
@@ -96,6 +96,9 @@ fn read_bitmap(bitmap: &Bitmap) -> Option<image::RgbaImage> {
         };
         let mut bgra = vec![0u8; header.bmiHeader.biSizeImage as usize];
         let dc = GetDC(None);
+        if dc.is_invalid() {
+            return None;
+        }
         let lines = GetDIBits(dc, bitmap.0, 0, h, Some(bgra.as_mut_ptr().cast()), &mut header, DIB_RGB_COLORS);
         ReleaseDC(None, dc);
         if lines != h as i32 {

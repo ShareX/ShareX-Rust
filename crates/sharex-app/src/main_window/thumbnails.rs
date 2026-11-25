@@ -105,13 +105,18 @@ pub(super) fn placeholder_icon(task: &TaskItem) -> &'static str {
     }
 }
 
-/// `WorkerTask.IsWorking`.
 /// `ShowPlayIcon`: a video task's thumbnail has a play icon over it, by the file path or, without one, the file name
 /// (`IsVideo`).
 pub(super) fn show_play_icon(task: &TaskItem, has_thumbnail: bool) -> bool {
     has_thumbnail && is_video_file(task.file_path.as_deref().unwrap_or(Path::new(&task.file_name)))
 }
 
+/// Where the play icon's circle goes in a `tw` x `th` thumbnail: centred on whole device pixels.
+pub(super) fn play_icon_origin(tw: u32, th: u32, scale: f32) -> (f32, f32) {
+    (centered_offset(tw as f32, PLAY_ICON_SIZE, scale), centered_offset(th as f32, PLAY_ICON_SIZE, scale))
+}
+
+/// `WorkerTask.IsWorking`.
 fn is_working(status: TaskStatus) -> bool {
     matches!(status, TaskStatus::Preparing | TaskStatus::Working | TaskStatus::Stopping)
 }
@@ -860,13 +865,13 @@ impl MainWindow {
             // `PlaceholderIcon` while there is no thumbnail.
             None => preview.child(icon(placeholder_icon(&task), 42.0, p.text).opacity(0.45)),
         };
-        let layout_scale = window.scale_factor();
+        let (play_x, play_y) = play_icon_origin(tw, th, window.scale_factor());
         preview = preview.when(play_icon, |d| {
             d.child(
                 div()
                     .absolute()
-                    .left(px(centered_offset(tw as f32, PLAY_ICON_SIZE, layout_scale)))
-                    .top(px(centered_offset(th as f32, PLAY_ICON_SIZE, layout_scale)))
+                    .left(px(play_x))
+                    .top(px(play_y))
                     .size(px(PLAY_ICON_SIZE))
                     .rounded(px(PLAY_ICON_SIZE / 2.0))
                     .bg(hsla(Rgba8::argb(PLAY_ICON_BACKGROUND)))
@@ -1138,10 +1143,10 @@ mod tests {
     #[test]
     fn play_icon_is_centred_on_whole_pixels() {
         // The default 200 x 150 thumbnail.
-        assert_eq!(centered_offset(200.0, PLAY_ICON_SIZE, 1.0), 75.0);
-        assert_eq!(centered_offset(150.0, PLAY_ICON_SIZE, 1.0), 50.0);
-        // An odd width at 150%: 23.5 layout pixels is 35.25 device pixels, placed on 35.
-        assert_eq!(centered_offset(97.0, PLAY_ICON_SIZE, 1.5), 35.0 / 1.5);
+        assert_eq!(play_icon_origin(200, 150, 1.0), (75.0, 50.0));
+        // The minimum size at 150%: 23.5 layout pixels is 35.25 device pixels, placed on 35, and 11 is 16.5, placed on
+        // 16 (half to even).
+        assert_eq!(play_icon_origin(97, 72, 1.5), (35.0 / 1.5, 16.0 / 1.5));
     }
 
     #[test]
