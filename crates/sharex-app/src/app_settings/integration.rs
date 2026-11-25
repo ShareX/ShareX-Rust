@@ -61,15 +61,17 @@ pub(super) fn windows_rows() -> Vec<Row> {
         Row::check(tr(m::ApplicationSettingsWindow_ShowShareXInSendToMenu), |cx| state(cx).send_to, |on, cx| {
             cx.default_global::<States>().send_to = on;
             if let Err(e) = integration::set_send_to(on) {
-                show_error(e, cx);
+                // The settings window is busy dispatching this click, so it can only be updated afterwards.
+                let window = cx.active_window();
+                cx.defer(move |cx| show_error(window, e, cx));
             }
         }),
     ]
 }
 
 /// `Exception.ShowError`, as `ShortcutHelpers.SetShortcut` shows a failure: an error box over the settings window.
-fn show_error(message: String, cx: &mut App) {
-    let Some(handle) = cx.active_window() else { return };
+fn show_error(window: Option<gpui::AnyWindowHandle>, message: String, cx: &mut App) {
+    let Some(handle) = window else { return };
     let _ = handle.update(cx, |_, window, cx| {
         let answer = window.prompt(gpui::PromptLevel::Critical, &format!("ShareX - {}", tr(h::Error)), Some(&message), &[tr(h::MyMessageBox_MyMessageBox_OK)], cx);
         // Dropping the answer would close the box at once.

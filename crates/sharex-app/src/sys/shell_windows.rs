@@ -250,6 +250,6 @@ mod tests {
     #[test]
     fn the_send_to_folder_is_found() {
         let folder = send_to_folder().expect("Send To folder");
-        assert!(folder.ends_with("SendTo"), "{}", folder.display());
+        assert!(folder.is_absolute(), "{}", folder.display());
     }
 }

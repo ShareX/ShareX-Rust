@@ -37,7 +37,8 @@ pub enum ShellMenu {
 pub enum FileType {
     /// `.sxcu`, imported with `-CustomUploader`.
     CustomUploader,
-    /// `.sxie`, imported with `-ImageEffect`.
+    /// `.sxie`, imported with `-ImageEffect`. Not registered at startup yet (`STARTUP_FILE_TYPES`).
+    #[cfg_attr(not(test), allow(dead_code))]
     ImageEffect,
 }
 
@@ -270,15 +271,24 @@ fn remove_file_if_present(path: &Path) -> std::io::Result<()> {
     if path.is_file() { std::fs::remove_file(path) } else { Ok(()) }
 }
 
-/// `FileTypeRegistration.RegisterMissingExtensions`: at startup, registers `.sxcu` and `.sxie` unless they already
-/// open with this executable. Skipped in portable mode, as in the C# app, and in debug builds, which run from a
-/// build folder that may be deleted and would take the file types over from an installed ShareX.
-pub fn register_missing_file_types(portable: bool) {
-    if portable || cfg!(debug_assertions) || !sys::AVAILABLE {
+/// The file types registered at startup. `.sxie` waits until `-ImageEffect` imports the file: registering it now
+/// would take a working association away from an installed ShareX.
+const STARTUP_FILE_TYPES: [FileType; 1] = [FileType::CustomUploader];
+
+/// Whether startup registers the file types: not in portable mode, as in the C# app, and not in sandbox mode or
+/// in debug builds (D006), which would take the file types over from an installed ShareX.
+fn registers_file_types_at_startup(portable: bool, sandbox: bool, debug_build: bool) -> bool {
+    !portable && !sandbox && !debug_build
+}
+
+/// `FileTypeRegistration.RegisterMissingExtensions`: at startup, registers the file types that do not already open
+/// with this executable.
+pub fn register_missing_file_types(portable: bool, sandbox: bool) {
+    if !sys::AVAILABLE || !registers_file_types_at_startup(portable, sandbox, cfg!(debug_assertions)) {
         return;
     }
     let Some(app) = AppLocation::current() else { return };
-    for file_type in [FileType::CustomUploader, FileType::ImageEffect] {
+    for file_type in STARTUP_FILE_TYPES {
         let entry = file_type_entry(file_type, &app);
         if !sys::with_registry(|registry| is_registered(registry, &entry)).unwrap_or(true) {
             apply(&entry, true, &format!("{file_type:?} file type"));
@@ -540,6 +550,15 @@ pub(crate) mod tests {
         assert_eq!(sxie.image_effects, vec![effect.clone()]);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_registers_only_sxcu_and_not_when_portable_sandboxed_or_a_debug_build() {
+        assert_eq!(STARTUP_FILE_TYPES, [FileType::CustomUploader]);
+        assert!(registers_file_types_at_startup(false, false, false));
+        assert!(!registers_file_types_at_startup(true, false, false));
+        assert!(!registers_file_types_at_startup(false, true, false));
+        assert!(!registers_file_types_at_startup(false, false, true));
     }
 
     #[test]
