@@ -147,6 +147,7 @@ pub fn card() -> Card {
         ],
     )
     .spacing(6.0)
+    .search_terms(SpacingArea::ALL.into_iter().map(|a| label(a).into()).collect())
 }
 
 /// `Border.spacing-preview` around the part being adjusted: `Background.Main`, a 1px border, radius 6, padding 12,
@@ -173,8 +174,8 @@ fn preview(window: &mut Window, cx: &mut App) -> AnyElement {
                 .relative()
                 .flex()
                 .child(part)
-                // Covers the part so it takes no clicks, hovers or scrolling.
-                .child(div().id("spacing-preview-cover").absolute().inset_0().occlude()),
+                // Covers the part so it takes no clicks or hovers; the wheel still scrolls the page.
+                .child(div().id("spacing-preview-cover").absolute().inset_0().block_mouse_except_scroll()),
         )
         .into_any_element()
 }

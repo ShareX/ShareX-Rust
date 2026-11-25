@@ -38,16 +38,6 @@ fn resolve(o: &ThemeOptions, appearance: impl FnOnce() -> WindowAppearance, acce
     (choice.palette(), icon_pack)
 }
 
-/// The stored spacing of an area (`SidebarSpacing`, `MenuSpacing`, `ToolMenuSpacing`, `SettingsSpacing`).
-pub fn stored_spacing(o: &ThemeOptions, area: SpacingArea) -> Option<i32> {
-    match area {
-        SpacingArea::Sidebar => o.sidebar_spacing,
-        SpacingArea::Menus => o.menu_spacing,
-        SpacingArea::ToolMenus => o.tool_menu_spacing,
-        SpacingArea::SettingsWindows => o.settings_spacing,
-    }
-}
-
 /// `ApplicationThemeOptions.SetSpacing`: stores an area's spacing, clamped to 0..200, or none to follow compact mode.
 pub fn set_spacing(o: &mut ThemeOptions, area: SpacingArea, spacing: Option<i32>) {
     let spacing = clamp_spacing(spacing);
@@ -93,13 +83,16 @@ pub fn apply(cx: &mut App) {
     let old = std::mem::replace(&mut theme.density, density);
     cx.refresh_windows();
     if spacing_changed {
-        // `ThemeManager.SpacingChanged`: windows sized from the spacing follow it.
-        crate::main_window::spacing_changed(&old, cx);
-        for window in cx.windows() {
-            if let Some(settings) = window.downcast::<sharex_ui::settings::SettingsView>() {
-                sharex_ui::settings::follow_window_width(settings, &old, cx);
+        // `ThemeManager.SpacingChanged`: windows sized from the spacing follow it. Deferred, because the change
+        // usually comes from a settings window's own event, and a window cannot be updated through its handle then.
+        cx.defer(move |cx| {
+            crate::main_window::spacing_changed(&old, cx);
+            for window in cx.windows() {
+                if let Some(settings) = window.downcast::<sharex_ui::settings::SettingsView>() {
+                    sharex_ui::settings::follow_window_width(settings, &old, cx);
+                }
             }
-        }
+        });
     }
 }
 
@@ -208,7 +201,6 @@ mod tests {
         set_spacing(&mut o, SpacingArea::Menus, Some(250));
         assert_eq!(o.menu_spacing, Some(200));
         assert_eq!(spacing(&o), Spacing { menus: 200, ..Spacing::uniform(0) });
-        assert_eq!(stored_spacing(&o, SpacingArea::Menus), Some(200));
         reset_spacing(&mut o);
         assert_eq!((o.sidebar_spacing, o.menu_spacing, o.tool_menu_spacing, o.settings_spacing), (None, None, None, None));
     }

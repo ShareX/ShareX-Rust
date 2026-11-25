@@ -17,8 +17,6 @@ pub const DEFAULT_SPACING: i32 = 100;
 pub const MAXIMUM_SPACING: i32 = 200;
 /// The slider step (`Slider.spacing-slider`: `TickFrequency` and `SmallChange` 5, snapped to ticks).
 pub const SPACING_STEP: i32 = 5;
-/// The slider's `LargeChange` (Page Up and Page Down).
-pub const SPACING_LARGE_STEP: i32 = 25;
 
 /// Parts of the interface whose spacing can be adjusted separately (`SpacingArea`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -128,7 +126,7 @@ pub struct Density {
     pub menu_item_height: f32,
     pub menu_item_padding: Thickness,
     pub menu_separator_margin: Thickness,
-    /// `MenuFlyoutPresenterThemePadding` (Fluent's default 0,2).
+    /// `MenuFlyoutPresenterThemePadding` (6,2, set in `ControlStyles.axaml`).
     pub menu_flyout_padding: Thickness,
     /// `MenuIconPresenterMargin` (Fluent's default 0,0,12,0): after the check mark and icon columns.
     pub menu_icon_margin: Thickness,
@@ -171,7 +169,7 @@ impl Default for Density {
 }
 
 impl Density {
-    /// `ControlStyles.axaml` (and Fluent's defaults for the two menu resources).
+    /// `ControlStyles.axaml` (and Fluent's default `MenuIconPresenterMargin`).
     pub fn default_spacing() -> Self {
         Self {
             nav_min_width: 210.0,
@@ -184,7 +182,7 @@ impl Density {
             menu_item_height: 28.0,
             menu_item_padding: Thickness::hv(7.0, 2.0),
             menu_separator_margin: Thickness::hv(6.0, 2.0),
-            menu_flyout_padding: Thickness::hv(0.0, 2.0),
+            menu_flyout_padding: Thickness::hv(6.0, 2.0),
             menu_icon_margin: Thickness::ltrb(0.0, 0.0, 12.0, 0.0),
 
             tool_grid_padding: Thickness::all(10.0),
@@ -358,6 +356,8 @@ mod tests {
 
         let d = Density::for_spacing(Spacing { menus: 0, ..Spacing::default() });
         assert_eq!((d.nav_button_height, d.menu_item_height, d.menu_icon_margin.right, d.menu_flyout_padding), (30.0, 22.0, 8.0, Thickness::all(2.0)));
+        // 200%: the flyout padding's sides go on to 10 (2 + 4 * 2), as in the reference.
+        assert_eq!(Density::for_spacing(Spacing::uniform(200)).menu_flyout_padding, Thickness::hv(10.0, 2.0));
 
         let d = Density::for_spacing(Spacing { tool_menus: 0, ..Spacing::default() });
         assert_eq!((d.menu_item_height, d.tool_grid_button_height, d.tool_grid_header_font_size), (28.0, 26.0, 14.0));
@@ -398,16 +398,13 @@ mod tests {
 
     #[test]
     fn nothing_goes_below_zero() {
-        // The menu flyout padding's sides go from 2 (compact) to 0 (default), so past the default they stop at 0.
-        assert_eq!(Density::for_spacing(Spacing::uniform(200)).menu_flyout_padding, Thickness::hv(0.0, 2.0));
         assert_eq!(lerp(2.0, 1.0, 3.0, false), 0.0);
         assert_eq!(lerp(2.0, 1.0, 3.0, true), 0.0);
     }
 
     #[test]
     fn every_compact_value_is_at_most_its_default() {
-        // Sanity check of the two tables: compact is never larger, so spacing above 100 never shrinks a value. The one
-        // exception is Fluent's menu flyout padding, whose sides are 0 by default and 2 in compact mode.
+        // Sanity check of the two tables: compact is never larger, so spacing above 100 never shrinks a value.
         let (c, d) = (Density::compact(), Density::default_spacing());
         let up = Density::for_spacing(Spacing::uniform(150));
         let fields = |x: &Density| {
@@ -415,7 +412,7 @@ mod tests {
             let mut all = vec![x.nav_min_width, x.nav_button_height, x.menu_item_height, x.tool_grid_button_height, x.tool_grid_item_spacing];
             all.extend([x.tool_grid_header_font_size, x.settings_page_title_font_size, x.settings_page_title_icon_size, x.settings_section_title_font_size]);
             all.extend([x.settings_check_box_min_height, x.settings_control_min_height, x.settings_number_box_height, x.settings_nav_item_min_height, x.settings_nav_spacing]);
-            for v in [x.nav_panel_margin, x.nav_button_padding, x.nav_label_margin, x.menu_padding, x.menu_item_padding, x.menu_separator_margin, x.menu_icon_margin] {
+            for v in [x.nav_panel_margin, x.nav_button_padding, x.nav_label_margin, x.menu_padding, x.menu_item_padding, x.menu_separator_margin, x.menu_flyout_padding, x.menu_icon_margin] {
                 all.extend(t(v));
             }
             for v in [x.tool_grid_padding, x.tool_grid_button_padding, x.tool_grid_header_margin, x.tool_grid_first_header_margin, x.tool_grid_separator_margin] {

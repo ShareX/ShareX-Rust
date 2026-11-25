@@ -95,7 +95,8 @@ fn fitting_height(d: &sharex_theme::Density, cx: &App) -> f32 {
     navigation_height(d, cx) + TITLE_BAR_HEIGHT + 2.0
 }
 
-/// `MainWindow.OnSpacingChanged`: a window sized to fit the navigation follows the sidebar spacing.
+/// `MainWindow.OnSpacingChanged`: a window sized to fit the navigation follows the sidebar spacing, and one now
+/// shorter than the navigation grows to fit it (its `MinHeight` rises).
 pub fn spacing_changed(old: &sharex_theme::Density, cx: &mut App) {
     let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) else { return };
     let (before, after) = (fitting_height(old, cx), fitting_height(&Theme::get(cx).density, cx));
@@ -104,7 +105,8 @@ pub fn spacing_changed(old: &sharex_theme::Density, cx: &mut App) {
     }
     let _ = handle.update(cx, |_, window, _| {
         let viewport = window.viewport_size();
-        if !window.is_maximized() && (f32::from(viewport.height) - before).abs() < 1.0 {
+        let height = f32::from(viewport.height);
+        if !window.is_maximized() && ((height - before).abs() < 1.0 || height < after) {
             window.resize(size(viewport.width, px(after)));
         }
     });

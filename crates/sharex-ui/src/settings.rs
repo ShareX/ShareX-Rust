@@ -146,15 +146,17 @@ pub struct Card {
     pub bare: bool,
     /// Space between the rows (the card's `StackPanel Spacing`, 4 unless the card sets its own).
     pub spacing: f32,
+    /// Text of custom rows that the settings search finds (`SettingsSearch` indexes every text in the card).
+    pub search_terms: Vec<SharedString>,
 }
 
 impl Card {
     pub fn new(title: impl Into<SharedString>, rows: Vec<Row>) -> Self {
-        Self { title: Some(title.into()), rows, label_width: 190.0, bare: false, spacing: 4.0 }
+        Self { title: Some(title.into()), rows, label_width: 190.0, bare: false, spacing: 4.0, search_terms: Vec::new() }
     }
 
     pub fn untitled(rows: Vec<Row>) -> Self {
-        Self { title: None, rows, label_width: 190.0, bare: false, spacing: 4.0 }
+        Self { title: None, rows, label_width: 190.0, bare: false, spacing: 4.0, search_terms: Vec::new() }
     }
 
     /// Rows laid out on the page itself, 8px above the next card, with no card around them.
@@ -170,6 +172,12 @@ impl Card {
     /// The space between the rows (`StackPanel Spacing`).
     pub fn spacing(mut self, spacing: f32) -> Self {
         self.spacing = spacing;
+        self
+    }
+
+    /// Text shown by custom rows, for the settings search.
+    pub fn search_terms(mut self, terms: Vec<SharedString>) -> Self {
+        self.search_terms = terms;
         self
     }
 }
@@ -188,7 +196,9 @@ impl Page {
         let s = search.to_lowercase();
         self.title.to_lowercase().contains(&s)
             || self.cards.iter().any(|c| {
-                c.title.as_ref().is_some_and(|t| t.to_lowercase().contains(&s)) || c.rows.iter().any(|r| r.label().is_some_and(|l| l.to_lowercase().contains(&s)))
+                c.title.as_ref().is_some_and(|t| t.to_lowercase().contains(&s))
+                    || c.rows.iter().any(|r| r.label().is_some_and(|l| l.to_lowercase().contains(&s)))
+                    || c.search_terms.iter().any(|t| t.to_lowercase().contains(&s))
             })
     }
 }

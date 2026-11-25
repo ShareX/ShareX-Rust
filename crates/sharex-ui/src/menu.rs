@@ -86,13 +86,19 @@ impl RenderOnce for Menu {
         let open_sub = state.read(cx).open;
         let theme = Theme::get(cx);
         let p = theme.palette.clone();
-        // Flyout menus (`MenuFlyoutPresenter`): radius 8, padding `MenuFlyoutPresenterThemePadding` (0,2), items with
-        // 6,2 margins and separators 6,4. Context menus (`ContextMenu`): radius 6, padding `ShareX.Density.Menu.Padding`
+        // Flyout menus (`MenuFlyoutPresenter`): radius 8, padding `MenuFlyoutPresenterThemePadding` (6,2), items with
+        // 0,2 margins and separators 0,4. Context menus (`ContextMenu`): radius 6, padding `ShareX.Density.Menu.Padding`
         // (6,2), items and separators without margins. Both paddings follow the Menus spacing slider.
         let d = theme.density.clone();
         let (radius, padding, item_mx, item_my, sep_mx, sep_my) = match self.style {
-            MenuStyle::Flyout => (8.0, d.menu_flyout_padding, 6.0, 2.0, 6.0, 4.0),
+            MenuStyle::Flyout => (8.0, d.menu_flyout_padding, 0.0, 2.0, 0.0, 4.0),
             MenuStyle::Context => (6.0, d.menu_padding, 0.0, 0.0, 0.0, 0.0),
+        };
+        // Where a submenu starts, from its row's right edge: 4px back over a context menu's row; a flyout's
+        // submenu starts 2px past the panel's edge (measured), which is the padding past the row.
+        let submenu_right = match self.style {
+            MenuStyle::Flyout => -(padding.right + 2.0),
+            MenuStyle::Context => SUBMENU_OVERLAP,
         };
         let icon_gap = d.menu_icon_margin.right;
         // Headers are 14px (`AccessText`, which the TextBlock styles do not reach). The input gesture is a TextBlock: 13px,
@@ -222,7 +228,7 @@ impl RenderOnce for Menu {
                             depth: self.depth + 1,
                         };
                         wrapper = wrapper.child(
-                            div().absolute().top(px(-(item_my + padding.top + 1.0))).right(px(SUBMENU_OVERLAP - item_mx)).child(
+                            div().absolute().top(px(-(item_my + padding.top + 1.0))).right(px(submenu_right)).child(
                                 gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(nested)).with_priority(PANEL_PRIORITY + 1 + self.depth),
                             ),
                         );
