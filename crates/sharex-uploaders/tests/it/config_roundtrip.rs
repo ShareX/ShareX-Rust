@@ -75,7 +75,9 @@ fn assert_same(name: &str, original: &Value, written: &Value) {
 
 // `RecentEffects` and `FavoriteEffects` were added to the fixture's `ImageEditorOptions` to match
 // the current legacy C# writer (legacy/ShareX.ImageEditor/Integration/ImageEditorOptions.cs),
-// which the Rust `EditorOptions` port mirrors.
+// which the Rust `EditorOptions` port mirrors. Likewise the top-level `ClipboardContentFormats`
+// (an empty list): the clipboard formats page (PR #372) added it to the Rust port, and the legacy
+// writer (legacy/ShareX/ApplicationConfig.cs) writes it on every save.
 #[test]
 fn application_config_fixture_round_trips_with_unknown_fields() {
     let original = value(APPLICATION_CONFIG);
