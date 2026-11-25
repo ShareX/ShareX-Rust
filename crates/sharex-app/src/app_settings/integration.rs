@@ -1,0 +1,92 @@
+//! The Application settings window's Integration page (`integration` in `ApplicationSettingsWindow.axaml`): the
+//! Windows card's Explorer context menu and Send To options (`WindowsIntegrationVisible`).
+//!
+//! The states are read once when the window opens (`RefreshIntegrations`) and kept here; a click sets the state and
+//! then writes the entries, and the box keeps the new state even if writing failed, as in the C# app.
+
+use crate::integration::{self, ShellMenu};
+use gpui::App;
+use sharex_icons::app as i;
+use sharex_l10n::{helpers as h, main as m, tr};
+use sharex_ui::settings::{Card, Page, Row};
+
+/// The options' states, as `RefreshIntegrations` read them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct States {
+    upload: bool,
+    image_editor: bool,
+    photo_editor: bool,
+    send_to: bool,
+}
+
+impl gpui::Global for States {}
+
+/// Reads the states from the system (`RefreshIntegrations`); called when the window opens.
+pub(super) fn refresh(cx: &mut App) {
+    if !crate::sys::shell::AVAILABLE {
+        return;
+    }
+    cx.set_global(States {
+        upload: integration::shell_menu_enabled(ShellMenu::Upload),
+        image_editor: integration::shell_menu_enabled(ShellMenu::ImageEditor),
+        photo_editor: integration::shell_menu_enabled(ShellMenu::PhotoEditor),
+        send_to: integration::send_to_enabled(),
+    });
+}
+
+fn state(cx: &App) -> States {
+    cx.try_global::<States>().copied().unwrap_or_default()
+}
+
+fn menu_row(label: sharex_l10n::Key, menu: ShellMenu, get: fn(&States) -> bool, set: fn(&mut States, bool)) -> Row {
+    Row::check(tr(label), move |cx| get(&state(cx)), move |on, cx| {
+        set(cx.default_global::<States>(), on);
+        integration::set_shell_menu(menu, on);
+    })
+}
+
+/// The Windows card's shell options, in the C# page's order after "Run ShareX when Windows starts" (AS-02).
+pub(super) fn windows_rows() -> Vec<Row> {
+    vec![
+        menu_row(m::ApplicationSettingsWindow_ShowUploadWithShareXButtonInWindowsExplorerContextMenu, ShellMenu::Upload, |s| s.upload, |s, v| s.upload = v),
+        menu_row(m::ApplicationSettingsWindow_ShowEditWithShareXButtonInWindowsExplorerContextMenu, ShellMenu::ImageEditor, |s| s.image_editor, |s, v| {
+            s.image_editor = v
+        }),
+        menu_row(
+            m::ApplicationSettingsWindow_ShowEditWithShareXPhotoEditorButtonInWindowsExplorerContextMenu,
+            ShellMenu::PhotoEditor,
+            |s| s.photo_editor,
+            |s, v| s.photo_editor = v,
+        ),
+        Row::check(tr(m::ApplicationSettingsWindow_ShowShareXInSendToMenu), |cx| state(cx).send_to, |on, cx| {
+            cx.default_global::<States>().send_to = on;
+            if let Err(e) = integration::set_send_to(on) {
+                show_error(e, cx);
+            }
+        }),
+    ]
+}
+
+/// `Exception.ShowError`, as `ShortcutHelpers.SetShortcut` shows a failure: an error box over the settings window.
+fn show_error(message: String, cx: &mut App) {
+    let Some(handle) = cx.active_window() else { return };
+    let _ = handle.update(cx, |_, window, cx| {
+        let answer = window.prompt(gpui::PromptLevel::Critical, &format!("ShareX - {}", tr(h::Error)), Some(&message), &[tr(h::MyMessageBox_MyMessageBox_OK)], cx);
+        // Dropping the answer would close the box at once.
+        cx.spawn(async move |_| {
+            let _ = answer.await;
+        })
+        .detach();
+    });
+}
+
+/// The Integration page, where the system has these options; `None` elsewhere, as the C# app runs on Windows only.
+pub(super) fn page() -> Option<Page> {
+    crate::sys::shell::AVAILABLE.then(|| Page {
+        id: "integration",
+        level: 0,
+        icon: i::PLUG,
+        title: tr(m::ApplicationSettingsWindow_Integration).into(),
+        cards: vec![Card::new(tr(m::ApplicationSettingsWindow_Windows), windows_rows())],
+    })
+}
