@@ -547,7 +547,7 @@ impl MainWindow {
         let (tw, _) = thumbnail_size(config.thumbnail_size);
         let scale = window.scale_factor();
         // Until the view has been measured, the window less the navigation panel's minimum width.
-        let width = self.thumbnails.width.unwrap_or_else(|| f32::from(window.viewport_size().width) - super::NAV_MIN_WIDTH - 3.0);
+        let width = self.thumbnails.width.unwrap_or_else(|| f32::from(window.viewport_size().width) - sharex_ui::Theme::get(cx).density.nav_min_width - 3.0);
         self.thumbnails.columns = columns(width - 2.0 * LIST_MARGIN, tw, scale);
         let count = AppState::get(cx).tasks.len();
         let rows = count.div_ceil(self.thumbnails.columns);
@@ -556,7 +556,8 @@ impl MainWindow {
             .track_scroll(&self.thumbnails.scroll)
             .p(px(LIST_MARGIN))
             .size_full();
-        div()
+        // `ThumbnailList`: the cards are announced as the items of a list.
+        sharex_ui::a11y::list(div().id("thumbnail-list"))
             .size_full()
             .relative()
             .child(list)
@@ -742,8 +743,8 @@ impl MainWindow {
         let focus_border = hsla(focus_brushes(&p).0);
         let hover_border = if keyboard_focused { focus_border } else { hsla(p.accent_border) };
         let task_for_click = task.clone();
-        div()
-            .id(("task", id as usize))
+        // `TaskTile`: a list item named after its file, focused when the arrow keys move to it (`FocusTaskItem`).
+        sharex_ui::a11y::list_item(div().id(("task", id as usize)), title_text.clone(), keyboard_focused, Self::focus_task_listener(id, cx))
             .relative()
             .m(px(CARD_MARGIN))
             .p(px(CARD_PADDING))

@@ -220,6 +220,22 @@ impl MainWindow {
         cx.notify();
         Some(index)
     }
+
+    /// A screen reader moves the focus to a task (UI Automation's `SetFocus` on a `TaskTile` in the C# app): the
+    /// task takes the keyboard focus, and the selection stays.
+    pub(super) fn focus_task(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.selection.keyboard_focus = Some(id);
+        cx.notify();
+    }
+
+    /// The handler for a screen reader's request to focus task `id`.
+    pub(super) fn focus_task_listener(id: u64, cx: &mut Context<Self>) -> impl FnMut(&mut Window, &mut gpui::App) + 'static {
+        let this = cx.entity().downgrade();
+        move |window, cx| {
+            let _ = this.update(cx, |this, cx| this.focus_task(id, window, cx));
+        }
+    }
 }
 
 #[cfg(test)]

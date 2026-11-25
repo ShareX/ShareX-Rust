@@ -1,6 +1,7 @@
 //! ShareX UI building blocks for GPUI: the theme global, icons, and controls styled like the Avalonia
 //! ShareX controls (`ShareX.Avalonia/Theming/ControlStyles.axaml`).
 
+pub mod a11y;
 pub mod auto_complete;
 pub mod color_picker;
 pub mod combo;
@@ -29,13 +30,16 @@ pub use icon::{icon, Icon};
 
 use gpui::{App, Global, Hsla, Rgba};
 use sharex_icons::IconPack;
-use sharex_theme::{Palette, Rgba8, ThemeKind};
+use sharex_theme::{Density, Palette, Rgba8, ThemeKind};
 
 /// The current theme, as a GPUI global.
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub palette: Palette,
     pub icon_pack: IconPack,
+    /// The `ShareX.Density.*` values for the configured spacing (`ThemeManager.ApplySpacing`). Views read their
+    /// spacing from here instead of hard-coding the default.
+    pub density: Density,
     /// The UI font family: Segoe UI where available, otherwise Inter.
     pub font_family: &'static str,
     /// The font's natural line spacing relative to its size, which Avalonia uses for `TextBlock` lines
@@ -58,6 +62,7 @@ impl Theme {
         Self {
             palette: Palette::get(kind),
             icon_pack: IconPack::Modern,
+            density: Density::default(),
             font_family,
             line_height,
             content_font_family: fonts::INTER,

@@ -6,9 +6,11 @@
 
 pub mod accent;
 pub mod choice;
+pub mod density;
 
 pub use accent::AccentPalette;
 pub use choice::{accent_color, theme_kind, ThemeChoice};
+pub use density::{Density, Spacing, SpacingArea};
 
 /// `ApplicationThemeOptions.DefaultAccentColorHex`.
 pub const DEFAULT_ACCENT: Rgba8 = Rgba8::rgb(0x09AAFF);
@@ -322,99 +324,6 @@ impl Thickness {
     }
 }
 
-/// The `ShareX.Density.*` spacing resources. [`Density::blend`] interpolates between the default and compact
-/// ends the way `ThemeManager` blends `ControlStyles.axaml` with `CompactMode.axaml`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Density {
-    pub nav_min_width: f32,
-    pub nav_panel_margin: Thickness,
-    pub nav_button_height: f32,
-    pub nav_button_padding: Thickness,
-    pub nav_label_margin: Thickness,
-    pub menu_padding: Thickness,
-    pub menu_item_height: f32,
-    pub menu_item_padding: Thickness,
-    pub menu_separator_margin: Thickness,
-    pub settings_page_margin: Thickness,
-    pub settings_page_title_font_size: f32,
-    pub settings_section_title_font_size: f32,
-    pub settings_card_padding: Thickness,
-    pub settings_control_min_height: f32,
-    pub settings_window_width: f32,
-}
-
-impl Density {
-    pub fn default_spacing() -> Self {
-        Self {
-            nav_min_width: 210.0,
-            nav_panel_margin: Thickness::ltrb(6.0, 6.0, 6.0, 0.0),
-            nav_button_height: 30.0,
-            nav_button_padding: Thickness::hv(8.0, 2.0),
-            nav_label_margin: Thickness::ltrb(7.0, 0.0, 0.0, 0.0),
-            menu_padding: Thickness::hv(6.0, 2.0),
-            menu_item_height: 28.0,
-            menu_item_padding: Thickness::hv(7.0, 2.0),
-            menu_separator_margin: Thickness::hv(6.0, 2.0),
-            settings_page_margin: Thickness::ltrb(28.0, 24.0, 28.0, 32.0),
-            settings_page_title_font_size: 24.0,
-            settings_section_title_font_size: 15.0,
-            settings_card_padding: Thickness::all(12.0),
-            settings_control_min_height: 32.0,
-            settings_window_width: 950.0,
-        }
-    }
-
-    pub fn compact() -> Self {
-        Self {
-            nav_min_width: 180.0,
-            nav_panel_margin: Thickness::ltrb(4.0, 4.0, 4.0, 0.0),
-            nav_button_height: 24.0,
-            nav_button_padding: Thickness::hv(6.0, 0.0),
-            nav_label_margin: Thickness::ltrb(5.0, 0.0, 0.0, 0.0),
-            menu_padding: Thickness::all(2.0),
-            menu_item_height: 22.0,
-            menu_item_padding: Thickness::hv(5.0, 0.0),
-            menu_separator_margin: Thickness::hv(4.0, 2.0),
-            settings_page_margin: Thickness::ltrb(18.0, 12.0, 18.0, 16.0),
-            settings_page_title_font_size: 19.0,
-            settings_section_title_font_size: 14.0,
-            settings_card_padding: Thickness::hv(10.0, 6.0),
-            settings_control_min_height: 26.0,
-            settings_window_width: 840.0,
-        }
-    }
-
-    /// `amount` 0 is the default spacing, 1 the compact end.
-    pub fn blend(amount: f32) -> Self {
-        let (a, b) = (Self::default_spacing(), Self::compact());
-        let t = amount.clamp(0.0, 1.0);
-        let f = |x: f32, y: f32| x + (y - x) * t;
-        let th = |x: Thickness, y: Thickness| Thickness {
-            left: f(x.left, y.left),
-            top: f(x.top, y.top),
-            right: f(x.right, y.right),
-            bottom: f(x.bottom, y.bottom),
-        };
-        Self {
-            nav_min_width: f(a.nav_min_width, b.nav_min_width),
-            nav_panel_margin: th(a.nav_panel_margin, b.nav_panel_margin),
-            nav_button_height: f(a.nav_button_height, b.nav_button_height),
-            nav_button_padding: th(a.nav_button_padding, b.nav_button_padding),
-            nav_label_margin: th(a.nav_label_margin, b.nav_label_margin),
-            menu_padding: th(a.menu_padding, b.menu_padding),
-            menu_item_height: f(a.menu_item_height, b.menu_item_height),
-            menu_item_padding: th(a.menu_item_padding, b.menu_item_padding),
-            menu_separator_margin: th(a.menu_separator_margin, b.menu_separator_margin),
-            settings_page_margin: th(a.settings_page_margin, b.settings_page_margin),
-            settings_page_title_font_size: f(a.settings_page_title_font_size, b.settings_page_title_font_size),
-            settings_section_title_font_size: f(a.settings_section_title_font_size, b.settings_section_title_font_size),
-            settings_card_padding: th(a.settings_card_padding, b.settings_card_padding),
-            settings_control_min_height: f(a.settings_control_min_height, b.settings_control_min_height),
-            settings_window_width: f(a.settings_window_width, b.settings_window_width),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,9 +336,4 @@ mod tests {
         assert_eq!(Rgba8::argb(0x80102030).to_hex_argb(), "#80102030");
     }
 
-    #[test]
-    fn blend_ends() {
-        assert_eq!(Density::blend(0.0), Density::default_spacing());
-        assert_eq!(Density::blend(1.0), Density::compact());
-    }
 }
