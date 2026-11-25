@@ -6,10 +6,11 @@
 use crate::destination_form::{
     FieldKind, FormField, RawInput, apply_form, form_fields, raw_input_of, secret_edited,
 };
-use gpui::component::input::{InputState, Textarea, TextareaState};
+use crate::destination_s3_view as s3;
+use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui::{
-    App, AppContext, Context, Entity, FontWeight, ParentElement, SharedString, Styled, Window, div,
-    px,
+    App, AppContext, Context, Entity, FontWeight, ParentElement, SharedString, Styled,
+    Subscription, Window, div, px,
 };
 use serde_json::Value;
 use sharex_theme::Palette;
@@ -18,7 +19,7 @@ use sharex_ui::form::check_box;
 use sharex_ui::hsla;
 
 /// The control behind one row.
-enum RowControl {
+pub(crate) enum RowControl {
     /// A text, password or number box.
     Text(Entity<InputState>),
     /// A multi-line list editor, one item per line.
@@ -33,17 +34,34 @@ pub(crate) struct SettingsForm {
     fields: Vec<FormField>,
     controls: Vec<RowControl>,
     unsupported: Vec<String>,
+    /// Set when the form is the Amazon S3 page: the defaults seeded into members the stored settings lack.
+    s3_seeded: Option<Vec<(String, Value)>>,
+    _subs: Vec<Subscription>,
 }
 
 impl SettingsForm {
-    /// Builds the controls for `settings`. A sealed credential shows as its marker text in a masked box.
+    /// Builds the controls for `settings` of an instance of `uploader`. A sealed credential shows as its marker text
+    /// in a masked box. An Amazon S3 instance gets the S3 page's layout over the same fields.
     pub(crate) fn build<V: 'static>(
         settings: &Value,
+        uploader: &str,
         window: &mut Window,
         cx: &mut Context<V>,
     ) -> Self {
-        let (fields, unsupported) = form_fields(settings, &[]);
-        let controls = fields
+        let mut base = settings.clone();
+        let mut s3_seeded = None;
+        let mut order: Vec<&str> = Vec::new();
+        if s3::is_s3(uploader) {
+            let (seeded, added) = s3::seed(settings);
+            let keys = s3::page_keys();
+            if s3::layout_supported(&form_fields(&seeded, &keys).0) {
+                base = seeded;
+                s3_seeded = Some(added);
+                order = keys;
+            }
+        }
+        let (fields, unsupported) = form_fields(&base, &order);
+        let controls: Vec<RowControl> = fields
             .iter()
             .map(|field| match raw_input_of(field) {
                 RawInput::Bool(on) => RowControl::Check(on),
@@ -60,29 +78,78 @@ impl SettingsForm {
                 }
             })
             .collect();
+        // The S3 page's URL preview reads the boxes, so typing redraws the window.
+        let mut subs = Vec::new();
+        if s3_seeded.is_some() {
+            for control in &controls {
+                if let RowControl::Text(state) = control {
+                    subs.push(cx.subscribe(state, |_: &mut V, _, e: &InputEvent, cx| {
+                        if matches!(e, InputEvent::Change) {
+                            cx.notify();
+                        }
+                    }));
+                }
+            }
+        }
         Self {
-            base: settings.clone(),
+            base,
             fields,
             controls,
             unsupported,
+            s3_seeded,
+            _subs: subs,
         }
+    }
+
+    /// Whether the form is drawn as the Amazon S3 page.
+    pub(crate) fn is_s3_page(&self) -> bool {
+        self.s3_seeded.is_some()
+    }
+
+    pub(crate) fn index_of(&self, key: &str) -> Option<usize> {
+        self.fields.iter().position(|f| f.key == key)
+    }
+
+    pub(crate) fn field_at(&self, index: usize) -> Option<&FormField> {
+        self.fields.get(index)
+    }
+
+    pub(crate) fn control_at(&self, index: usize) -> &RowControl {
+        &self.controls[index]
+    }
+
+    pub(crate) fn field_keys(&self) -> impl Iterator<Item = &str> {
+        self.fields.iter().map(|f| f.key.as_str())
+    }
+
+    pub(crate) fn unsupported(&self) -> &[String] {
+        &self.unsupported
     }
 
     /// What the controls hold now, parallel to the fields.
     pub(crate) fn raw_inputs(&self, cx: &App) -> Vec<RawInput> {
-        self.controls
+        let mut raw: Vec<RawInput> = self
+            .controls
             .iter()
             .map(|c| match c {
                 RowControl::Text(s) => RawInput::Text(s.read(cx).value().to_string()),
                 RowControl::Lines(s) => RawInput::Lines(s.read(cx).value().to_string()),
                 RowControl::Check(on) => RawInput::Bool(*on),
             })
-            .collect()
+            .collect();
+        if self.s3_seeded.is_some() {
+            s3::normalize_raw(&self.fields, &mut raw);
+        }
+        raw
     }
 
     /// The settings object with the form's edits applied; the value the Apply path stores.
     pub(crate) fn edited_settings(&self, cx: &App) -> Result<Value, String> {
-        apply_form(&self.base, &self.fields, &self.raw_inputs(cx))
+        let mut settings = apply_form(&self.base, &self.fields, &self.raw_inputs(cx))?;
+        if let Some(added) = &self.s3_seeded {
+            s3::strip_seeded(&mut settings, added);
+        }
+        Ok(settings)
     }
 
     /// Whether a credential was typed into a secret box and not applied yet.
