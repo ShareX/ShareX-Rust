@@ -631,8 +631,7 @@ impl MainWindow {
             Some(self.thumbnail_view(window, cx).into_any_element())
         };
         let hotkeys = empty.then(|| div().absolute().inset_0().child(self.hotkey_panel(window, cx)));
-        div()
-            .id("task-panel")
+        sharex_ui::a11y::focus_container(div().id("task-panel"))
             .size_full()
             .relative()
             .track_focus(&self.focus)
