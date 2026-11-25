@@ -6,6 +6,7 @@ pub mod application;
 pub mod history;
 pub mod hotkeys;
 pub mod task;
+pub mod transfer;
 
 pub use application::{ApplicationConfig, ClipboardFormat, ThemeOptions};
 pub use history::{HistoryColumnSettings, HistorySettings, ImageHistorySettings, WindowState};

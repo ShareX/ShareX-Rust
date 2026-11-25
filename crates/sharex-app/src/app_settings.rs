@@ -1,5 +1,6 @@
 //! The Application settings window (`ApplicationSettingsWindow.axaml`).
 
+mod backup;
 pub mod clipboard_formats;
 mod integration;
 pub mod spacing;
@@ -414,14 +415,17 @@ pub fn pages(cx: &App) -> Vec<Page> {
             level: 0,
             icon: i::DATABASE_BACKUP,
             title: tr(m::ApplicationSettingsWindow_Settings).into(),
-            cards: vec![Card::new(
-                tr(m::ApplicationSettingsWindow_AutomaticCleanup),
-                vec![
-                    other_check(m::ApplicationSettingsWindow_AutomaticallyCleanupOldBackupFiles, "AutoCleanupBackupFiles", false),
-                    other_check(m::ApplicationSettingsWindow_AutomaticallyCleanupOldLogFiles, "AutoCleanupLogFiles", false),
-                    other_number(m::ApplicationSettingsWindow_NumberOfFilesToKeepLabel, "CleanupKeepFileCount", 1.0, 10000.0, 10),
-                ],
-            )],
+            cards: vec![
+                backup::card(),
+                Card::new(
+                    tr(m::ApplicationSettingsWindow_AutomaticCleanup),
+                    vec![
+                        other_check(m::ApplicationSettingsWindow_AutomaticallyCleanupOldBackupFiles, "AutoCleanupBackupFiles", false),
+                        other_check(m::ApplicationSettingsWindow_AutomaticallyCleanupOldLogFiles, "AutoCleanupLogFiles", false),
+                        other_number(m::ApplicationSettingsWindow_NumberOfFilesToKeepLabel, "CleanupKeepFileCount", 1.0, 10000.0, 10),
+                    ],
+                ),
+            ],
         },
         Page {
             id: "main-window",
