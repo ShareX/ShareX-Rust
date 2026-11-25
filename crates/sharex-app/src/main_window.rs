@@ -838,8 +838,15 @@ impl Render for MainWindow {
             }))
             // A file drag never presses a button, so a press while one seems to be over the window means it is stale (X11
             // can start one from a file list that arrives after the drag left). Drop it so the release uploads nothing.
-            .capture_any_mouse_down(cx.listener(|v, _, window, cx| {
+            .capture_any_mouse_down(cx.listener(|v, e: &MouseDownEvent, window, cx| {
                 v.preview_window_press();
+                // A context menu closes on a press outside it, and the press goes on to what is under it, as the
+                // `ContextMenu`'s light dismiss passes it through: a right press on another task selects it and its
+                // release opens that task's menu.
+                if v.task_area_menu.as_ref().is_some_and(|(_, menu)| !menu.read(cx).contains(e.position, cx)) {
+                    v.task_area_menu = None;
+                    cx.notify();
+                }
                 if v.dragged_files.take().is_some() {
                     cx.stop_active_drag(window);
                     cx.notify();
@@ -879,14 +886,7 @@ impl Render for MainWindow {
             })
             // `PlacementMode.Pointer`: the menu's top-left at the pointer.
             .when_some(task_area_menu, |d, (position, menu)| {
-                let view = cx.entity().downgrade();
-                d.child(dismiss_layer(move |_, cx| {
-                    let _ = view.update(cx, |v, cx| {
-                        v.task_area_menu = None;
-                        cx.notify();
-                    });
-                }))
-                .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
+                d.child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
             })
             .children(self.message.clone().map(|text| {
                 div().absolute().bottom(px(20.0)).left_0().right_0().flex().justify_center().child(

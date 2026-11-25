@@ -219,6 +219,8 @@ pub struct FlyoutMenu {
     scroll: gpui::ScrollHandle,
     /// Drawn only (the spacing preview): it neither blocks the pointer nor scrolls.
     passive: bool,
+    /// Where the menu was in the window in the last frame.
+    bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl FlyoutMenu {
@@ -234,6 +236,7 @@ impl FlyoutMenu {
             prefer_left: false,
             scroll: gpui::ScrollHandle::new(),
             passive: false,
+            bounds: Default::default(),
         }
     }
 
@@ -269,6 +272,7 @@ impl FlyoutMenu {
                 prefer_left: false,
                 scroll: gpui::ScrollHandle::new(),
                 passive: false,
+                bounds: Default::default(),
             })),
             SubmenuSource::Grid(grid) => OpenSubmenu::Grid(cx.new(|_| ToolGrid::new(grid, 6.0, on_close))),
         };
@@ -291,6 +295,12 @@ impl FlyoutMenu {
         let fits_right = row.right() - px(SUBMENU_OVERLAP) + width <= viewport - margin;
         let fits_left = row.left() + px(SUBMENU_OVERLAP) - width >= margin;
         if self.prefer_left { fits_left || !fits_right } else { !fits_right && fits_left }
+    }
+
+    /// Whether `point` is on this menu or one of its open submenus (for menus that close on a press outside them).
+    pub fn contains(&self, point: gpui::Point<Pixels>, cx: &App) -> bool {
+        self.bounds.get().is_some_and(|b| b.contains(&point))
+            || matches!(&self.open_child, Some((_, OpenSubmenu::Menu(m))) if m.read(cx).contains(point, cx))
     }
 
     fn close_submenu(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -511,6 +521,10 @@ impl Render for FlyoutMenu {
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             // A menu taller than the window scrolls (the presenter's `ScrollViewer`), keeping 4px from its edges.
             .max_h(window.viewport_size().height - px(8.0))
+            .child({
+                let store = self.bounds.clone();
+                gpui::canvas(move |bounds, _, _| store.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0()
+            })
             .flex()
             .flex_col()
             .child(
