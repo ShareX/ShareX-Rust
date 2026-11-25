@@ -25,6 +25,7 @@ pub mod image_resizer_window;
 pub mod image_splitter_window;
 pub mod image_thumbnailer_window;
 pub mod inspect_window;
+pub mod integration;
 pub mod jobs;
 pub mod main_window;
 pub mod menus;
@@ -528,6 +529,7 @@ pub fn run(options: StartOptions, cx: &mut App) {
     log::info!("personal folder: {}{}", paths.personal_folder.display(), if paths.sandbox { " (sandbox)" } else { "" });
     let state = AppState::load(paths);
     state.paths.create_folders(&state.screenshots_folder());
+    integration::register_missing_file_types(state.paths.portable, state.paths.sandbox);
     let silent = options.silent || state.config.silent_run;
     let start_screen = start_screen::should_show(&state.config, state.paths.sandbox);
     cx.set_global(state);

@@ -20,6 +20,14 @@ mod display_windows;
 #[cfg(not(windows))]
 mod display_other;
 
+/// Shell integration: the registry, the Send To shortcut and the association change notice (`IntegrationHelpers`).
+#[cfg(windows)]
+#[path = "shell_windows.rs"]
+pub mod shell;
+#[cfg(not(windows))]
+#[path = "shell_other.rs"]
+pub mod shell;
+
 /// What the main window's taskbar button shows (`TaskbarProgressBarStatus` and the value `TaskbarManager` sets).
 /// [`set_taskbar_progress`] sets it on Windows (`ITaskbarList3`); macOS and Linux do nothing: the Avalonia app's
 /// `TaskbarManager` needs the main window's `HWND`, which .NET only has on Windows, so neither the Dock nor a Linux
