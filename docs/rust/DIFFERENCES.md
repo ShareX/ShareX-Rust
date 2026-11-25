@@ -22,4 +22,6 @@ does. A bug or a missing feature is not a difference: those go in `docs/rust/FEA
 
 ## Untested differences
 
-None yet. A difference with no test pins nothing, so it is listed here with the reason until its test exists.
+A difference with no test pins nothing, so it is listed here with the reason until its test exists.
+
+- Main window tasks for screen readers (all platforms, #309). C#: the list view's tasks reach UI Automation oldest first, the reverse of the screen; the thumbnail view nests a `List` per row; each `TaskTile` has text, image and progress bar children and no invoke action; the focus moves onto the tile itself. Rust: both views give one `List` in screen order (newest first) under a focusable `Pane` that holds the keyboard focus, the focused task is AccessKit's active descendant, the items have no children, and a screen reader's activate is a click on the task. Why: screen order is what a reader expects, and the rest is how GPUI Kit's tree works (one focus handle per view, nodes only for elements with a role, `on_click` adds the click action). Untested because pinning the tree needs GPUI's test support, a crate feature the workspace doesn't enable; the C# comparison is in the pull request.
