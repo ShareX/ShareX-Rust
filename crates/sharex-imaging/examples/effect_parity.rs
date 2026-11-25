@@ -6,6 +6,8 @@
 //!     runs the Rust effect.
 //! cargo run -p sharex-imaging --example effect_parity -- diff <a.png> <b.png> [diff.png]
 //!     prints how far apart two images are, and writes the difference amplified 8 times.
+//! cargo run -p sharex-imaging --example effect_parity -- list
+//!     prints the catalog in the C# runner's `list` format, to compare the two.
 //! cargo run -p sharex-imaging --example effect_parity -- impulse <out.png>
 //!     writes a 41 x 41 transparent image with one white pixel in the middle, to measure a kernel.
 //! cargo run -p sharex-imaging --example effect_parity -- row <in.png> <y>
@@ -23,6 +25,11 @@ fn main() {
         Some("gen") => test_image().save(&args[1]).expect("write the test image"),
         Some("run") => run(&args[1], &args[2], &args[3], &args[4..]),
         Some("diff") => diff(&args[1], &args[2], args.get(3).map(String::as_str)),
+        Some("list") => {
+            for d in effects::catalog() {
+                println!("{:?}	{}	{}	{}	{}	{}	{}", d.category, d.id, d.name, if d.immediate { "Immediate" } else { "Previewable" }, d.icon, d.params.len(), d.description);
+            }
+        }
         Some("impulse") => {
             let mut im = RgbaImage::new(41, 41);
             im.put_pixel(20, 20, Rgba([255, 255, 255, 255]));
