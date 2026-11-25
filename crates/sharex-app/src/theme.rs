@@ -214,6 +214,18 @@ mod tests {
     }
 
     #[test]
+    fn spacing_fields_round_trip_in_the_csharp_format() {
+        // `ApplicationThemeOptions`: nullable ints, written as `null` when they follow compact mode.
+        let o: ThemeOptions = serde_json::from_str(r#"{"CompactMode":true,"SidebarSpacing":35,"MenuSpacing":null,"ToolMenuSpacing":200}"#).unwrap();
+        assert_eq!(spacing(&o), Spacing { sidebar: 35, menus: 0, tool_menus: 200, settings: 0 });
+        let json = serde_json::to_value(&o).unwrap();
+        assert_eq!(json["SidebarSpacing"], 35);
+        assert!(json["MenuSpacing"].is_null() && json["SettingsSpacing"].is_null());
+        assert_eq!(json["ToolMenuSpacing"], 200);
+        assert_eq!(json["CompactMode"], true);
+    }
+
+    #[test]
     fn system_changes_matter_only_when_followed() {
         assert!(!follows_system(&options()));
         assert!(follows_system(&ThemeOptions { use_system_accent_color: true, ..options() }));
