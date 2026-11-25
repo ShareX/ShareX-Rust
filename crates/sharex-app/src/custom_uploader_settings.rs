@@ -1505,9 +1505,12 @@ mod tests {
         assert_eq!(insert_token_in_text("https://example.com/?q=", 23..23, "{input}"), ("https://example.com/?q={input}".to_string(), 30));
         assert_eq!(insert_token_in_text("https:///path", 8..8, "{json:host}"), ("https://{json:host}/path".to_string(), 19));
 
-        // Replace selected range and reversed selection range.
+        // Replace selected range and reversed selection range (a backwards drag can produce
+        // end < start; the helper is expected to normalise it).
         assert_eq!(insert_token_in_text("https://example.com/OLD/img", 20..23, "{json:id}"), ("https://example.com/{json:id}/img".to_string(), 29));
-        assert_eq!(insert_token_in_text("https://example.com/OLD/img", 23..20, "{json:id}"), ("https://example.com/{json:id}/img".to_string(), 29));
+        let reversed_start = 23;
+        let reversed_end = 20;
+        assert_eq!(insert_token_in_text("https://example.com/OLD/img", reversed_start..reversed_end, "{json:id}"), ("https://example.com/{json:id}/img".to_string(), 29));
 
         // Clamp out-of-bounds and mid-UTF-8 byte offsets safely.
         assert_eq!(insert_token_in_text("abc", 10..20, "{response}"), ("abc{response}".to_string(), 13));
