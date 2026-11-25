@@ -211,9 +211,12 @@ impl MainWindow {
         let list_view = super::is_list_view(cx);
         let first = self.selection.selection.selected().first().and_then(|id| state.tasks.iter().find(|t| t.id == *id));
         // `UpdateImagePreview` looks for the file when the selection or a task changes, so the disk is asked again only
-        // when the selected task, its state or its file did, not on every frame of an animation or a resize.
+        // when the selected task, its state or its file did, not on every frame of an animation or a resize. A frame
+        // with nothing to look for forgets the answer, so selecting the task again looks again.
         let checked = &mut self.preview.checked;
+        let mut looked = false;
         let path = preview_path(visibility, list_view, first, |p| {
+            looked = true;
             let Some(task) = first else { return false };
             match checked {
                 Some((id, status, path, exists)) if *id == task.id && *status == task.status && path.as_path() == p => *exists,
@@ -224,6 +227,9 @@ impl MainWindow {
                 }
             }
         });
+        if !looked {
+            self.preview.checked = None;
+        }
         let visible = is_visible(visibility, list_view, !state.tasks.is_empty(), path.is_some());
 
         if path != self.preview.path {
