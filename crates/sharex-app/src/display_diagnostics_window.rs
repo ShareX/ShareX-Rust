@@ -121,7 +121,7 @@ impl DisplayDiagnosticsWindow {
         let receiver = cx.prompt_for_new_path(&dir, Some(&name));
         let text = self.report.text.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let mut path: PathBuf = match receiver.await {
+            let path: PathBuf = match receiver.await {
                 Ok(Ok(Some(path))) => path,
                 Ok(Err(e)) => {
                     let _ = this.update_in(cx, |_, window, cx| save_failed(&e.to_string(), window, cx));
@@ -129,17 +129,9 @@ impl DisplayDiagnosticsWindow {
                 }
                 _ => return,
             };
-            // `DefaultExtension = "txt"`, unless that names a file the dialog did not ask to replace.
-            if path.extension().is_none() && !path.with_extension("txt").exists() {
-                path.set_extension("txt");
-            }
-            let result = cx.background_executor().spawn({
-                let path = path.clone();
-                async move { std::fs::write(&path, text) }
-            });
-            let result = result.await;
+            let result = cx.background_executor().spawn(async move { write_report(path, &text) }).await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(()) => {
+                Ok(path) => {
                     let message = tr(m::DisplayDiagnosticsWindow_Saved0).replace("{0}", &path.to_string_lossy());
                     this.show_status(message.into(), cx);
                 }
@@ -232,6 +224,21 @@ impl DisplayDiagnosticsWindow {
             .child(layout_view(&self.report.monitors, self.report.cursor, width, theme, window))
             .child(legend(p))
     }
+}
+
+/// `File.WriteAllTextAsync` on the picked path, with `DefaultExtension = "txt"` added to a new file without one. The
+/// `.txt` file is only ever created, never replaced, as the dialog did not ask about it.
+fn write_report(path: PathBuf, text: &str) -> std::io::Result<PathBuf> {
+    use std::io::Write as _;
+    if path.extension().is_none() && !path.exists() {
+        let txt = path.with_extension("txt");
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&txt) {
+            Ok(mut file) => return file.write_all(text.as_bytes()).map(|()| txt),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    std::fs::write(&path, text).map(|()| path)
 }
 
 /// The error message box when saving fails (`MessageBox.Show(ex.Message, Title, OK, Error)`).
@@ -741,6 +748,24 @@ mod tests {
         assert!(cursor.is_none());
         assert_eq!(place(&[], None, 400.0, 200.0).0, Vec::new());
         assert_eq!(place(&monitors, None, 10.0, 200.0).0, Vec::new());
+    }
+
+    #[test]
+    fn saving_adds_txt_only_to_a_new_file_and_never_replaces_one() {
+        let dir = std::env::temp_dir().join(format!("sharex-dd-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(write_report(dir.join("a"), "1").unwrap(), dir.join("a.txt"));
+        // `b.txt` exists and was not picked: the name is kept as picked.
+        std::fs::write(dir.join("b.txt"), "keep").unwrap();
+        assert_eq!(write_report(dir.join("b"), "2").unwrap(), dir.join("b"));
+        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "keep");
+        // An existing file picked and confirmed is replaced.
+        std::fs::write(dir.join("c"), "old").unwrap();
+        assert_eq!(write_report(dir.join("c"), "3").unwrap(), dir.join("c"));
+        assert_eq!(std::fs::read_to_string(dir.join("c")).unwrap(), "3");
+        assert!(!dir.join("c.txt").exists());
+        assert_eq!(write_report(dir.join("d.log"), "4").unwrap(), dir.join("d.log"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
