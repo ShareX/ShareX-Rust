@@ -8,7 +8,7 @@ mod thumbnails;
 use crate::menus::{self, NavAction};
 use crate::state::AppState;
 use gpui::{
-    div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, DragMoveEvent, Entity, ExternalPaths, FontWeight, Global,
+    canvas, div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, DispatchPhase, DragMoveEvent, Entity, ExternalPaths, FontWeight, Global,
     ImageSource, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
     Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowHandle,
     WindowOptions,
@@ -563,7 +563,12 @@ impl MainWindow {
         } else {
             FlyoutEntry::item(tr(m::MainWindow_SwitchToListView), i::LIST_VIEW, switch_task_view_mode)
         };
-        let entries = vec![FlyoutEntry::item(clear, i::CLEAR_LIST, clear_tasks).enabled(!AppState::get(cx).tasks.is_empty()), switch];
+        // Clear is only listed while there are tasks (`Item(..., visible: ThumbnailItems.Count > 0)`).
+        let mut entries = Vec::new();
+        if !AppState::get(cx).tasks.is_empty() {
+            entries.push(FlyoutEntry::item(clear, i::CLEAR_LIST, clear_tasks));
+        }
+        entries.push(switch);
         let view = cx.entity().downgrade();
         let menu = cx.new(|_| {
             FlyoutMenu::context(
@@ -672,7 +677,7 @@ impl Render for MainWindow {
         }
         self.sync_tasks(window, cx);
         let content = self.task_area(window, cx);
-        let resizing_column = self.task_list.is_resizing();
+        let list_drag = cx.entity();
         let task_area_menu = self.task_area_menu.clone();
         // The drag ended (dropped, or left the window): GPUI clears it and redraws.
         if self.dragged_files.is_some() && !cx.has_active_drag() {
@@ -693,11 +698,30 @@ impl Render for MainWindow {
             .bg(hsla(p.background_main))
             .border_1()
             .border_color(hsla(p.border))
-            // A list column follows the pointer anywhere in the window until the button is released.
-            .when(resizing_column, |d| {
-                d.on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, _, cx| v.list_column_drag(e, cx)))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|v, _, _, cx| v.end_list_column_drag(cx)))
-            })
+            // A list column being resized follows every pointer move and release the window gets, wherever the pointer
+            // is, as the `Thumb` that captures the pointer does. Registered on every frame, so the press that starts a
+            // drag needs no redraw first.
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        let v = list_drag.clone();
+                        window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Bubble {
+                                v.update(cx, |v, cx| v.list_column_drag(e, cx));
+                            }
+                        });
+                        let v = list_drag.clone();
+                        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
+                                v.update(cx, |v, cx| v.end_list_column_drag(cx));
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(div().h(px(1.0)).flex_none().bg(hsla(p.border)))
             .child(title_bar)
             // `DragDrop.AllowDrop` is on the whole window, title bar included. Drag moves reach this listener whatever
@@ -716,6 +740,7 @@ impl Render for MainWindow {
                     // An open flyout would cover the overlay, and its dismiss layer would hide the window from the drag.
                     if files.is_some() {
                         v.flyout = None;
+                        v.task_area_menu = None;
                     }
                     cx.notify();
                 }

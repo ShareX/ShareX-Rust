@@ -198,7 +198,13 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
             };
             let chosen = save_with_dialog(ask, report, bytes).await;
             let delete_path = dialog_settled(&mut item, chosen, saved_path);
-            cx.update(|cx| finish_capture_task(item, encoded, delete_path, metadata, task, cx));
+            cx.update(|cx| {
+                // Cleared from the main window while the dialog was open: the task was stopped and removed
+                // (`TaskManager.Remove`), so it neither comes back nor uploads.
+                if AppState::get(cx).tasks.iter().any(|t| t.id == item.id) {
+                    finish_capture_task(item, encoded, delete_path, metadata, task, cx);
+                }
+            });
         })
         .detach();
     } else {

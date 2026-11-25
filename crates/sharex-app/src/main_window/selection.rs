@@ -189,6 +189,7 @@ impl MainWindow {
         let ctrl = modifiers.control || modifiers.platform;
         self.selection.suppress_click = ctrl || modifiers.shift;
         self.selection.keyboard_focus = None;
+        self.task_area_right_press = false;
         // The task's place now: a task may have been added since the last frame.
         let ids = Self::ordered_ids(cx);
         if let Some(index) = ids.iter().position(|&x| x == id) {
@@ -202,6 +203,8 @@ impl MainWindow {
     pub(super) fn right_press_task(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.selection.keyboard_focus = None;
+        // The release opens the task's menu (MW-04), not the one beside the tasks.
+        self.task_area_right_press = false;
         self.selection.selection.right_press(id);
         cx.stop_propagation();
         cx.notify();

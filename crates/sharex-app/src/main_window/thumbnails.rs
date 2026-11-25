@@ -756,7 +756,7 @@ pub(super) fn focus_brushes(p: &sharex_theme::Palette) -> (Rgba8, Rgba8) {
 /// The inside of Fluent's focus adorner on a card focused from the keyboard. The adorner is a square 2px primary
 /// border over the card's edge with a 1px secondary border inside it: the card's own 1px border takes the primary
 /// brush and square corners (GPUI paints a border over the children), and this ring, inside it, draws the rest.
-pub(super) fn focus_adorner(p: &sharex_theme::Palette) -> impl IntoElement {
+fn focus_adorner(p: &sharex_theme::Palette) -> impl IntoElement {
     let (primary, secondary) = focus_brushes(p);
     div().absolute().inset_0().border_1().border_color(hsla(primary)).child(div().size_full().border_1().border_color(hsla(secondary)))
 }

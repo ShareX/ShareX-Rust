@@ -15,6 +15,7 @@ use gpui::{
     div, prelude::FluentBuilder, px, uniform_list, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, ParentElement, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Window,
 };
+use sharex_core::locale::decimal;
 use sharex_core::TaskStatus;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
@@ -180,7 +181,8 @@ pub(super) fn refresh_cells(cells: &mut RowCells, task: &TaskItem, binary_units:
         cells.remaining = proper_time_span(progress.remaining().unwrap_or_default());
     }
     cells.status = match progress.filter(|_| status == TaskStatus::Working) {
-        Some(progress) => format!("{:.1}%", (progress.percentage() * 10.0).round() / 10.0),
+        // `{0:0.0}%` and `ToDecimalString` in the current culture: the region's decimal separator.
+        Some(progress) => format!("{}%", decimal(progress.percentage(), 1)),
         None => status_text(task),
     };
 
@@ -192,7 +194,8 @@ pub(super) fn refresh_cells(cells: &mut RowCells, task: &TaskItem, binary_units:
 }
 
 /// `NumberExtensions.ToSizeString` with two decimals: bytes below 1000 (1024 with binary units), else the size in
-/// the largest unit that keeps it at least 1, rounded half away from zero as .NET's `"0.00"` format.
+/// the largest unit that keeps it at least 1, rounded half away from zero as .NET's `"0.00"` format, with the
+/// region's decimal separator.
 pub(super) fn size_string(bytes: u64, binary: bool) -> String {
     const DECIMAL: [&str; 7] = ["B", "KB", "MB", "GB", "TB", "PB", "EB"];
     const BINARY: [&str; 7] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
@@ -204,7 +207,7 @@ pub(super) fn size_string(bytes: u64, binary: bool) -> String {
     let place = ((bytes as f64).ln() / (step as f64).ln()).floor().clamp(1.0, 6.0) as i32;
     let number = bytes as f64 / (step as f64).powi(place);
     let suffix = if binary { BINARY[place as usize] } else { DECIMAL[place as usize] };
-    format!("{:.2} {suffix}", (number * 100.0).round() / 100.0)
+    format!("{} {suffix}", decimal(number, 2))
 }
 
 /// `Helpers.ProperTimeSpan`: minutes and seconds, with the whole hours in front once there are any.
@@ -265,10 +268,6 @@ impl TaskListView {
         Self { columns: ColumnLayout::load(widths), ..Default::default() }
     }
 
-    /// Whether a column is being resized, so the window follows the pointer and the release.
-    pub(super) fn is_resizing(&self) -> bool {
-        self.drag.is_some()
-    }
 }
 
 impl MainWindow {
@@ -276,8 +275,9 @@ impl MainWindow {
     pub(super) fn refresh_rows(&mut self, cx: &mut Context<Self>) {
         let state = AppState::get(cx);
         let binary = state.config.binary_units;
+        let ids: std::collections::HashSet<u64> = state.tasks.iter().map(|t| t.id).collect();
         let cells = &mut self.task_list.cells;
-        cells.retain(|id, _| state.tasks.iter().any(|t| t.id == *id));
+        cells.retain(|id, _| ids.contains(id));
         for task in &state.tasks {
             refresh_cells(cells.entry(task.id).or_default(), task, binary);
         }
@@ -342,40 +342,40 @@ impl MainWindow {
         ];
         // Avalonia puts the 16px text box on whole pixels 4px down the 23px header; GPUI would centre it 3.5px down.
         let header_text = |text: SharedString| div().h_full().px(px(CELL_PADDING)).pt(px(1.0)).line_height(px(HEADER_HEIGHT - 2.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(text);
-        let mut line = div().h_full().flex().min_w(px(self.task_list.columns.min_row_width())).child(div().flex_none().w(px(STATUS_ICON_WIDTH)));
+        let columns = &self.task_list.columns;
+        let mut line = div().relative().h_full().flex().min_w(px(columns.min_row_width())).child(div().flex_none().w(px(STATUS_ICON_WIDTH)));
         for (column, title) in titles.into_iter().enumerate() {
+            line = line.child(header_text(tr(title).into()).flex_none().w(px(columns.width(column))));
+        }
+        line = line.child(header_text(tr(m::TaskListView_URL).into()).flex_1().min_w_0());
+        // The resize handles go over all the titles, so the part of a handle past its column's edge is not under the
+        // next title.
+        let mut edge = STATUS_ICON_WIDTH;
+        for column in 0..COLUMN_COUNT {
+            edge += columns.width(column);
             line = line.child(
                 div()
-                    .relative()
-                    .flex_none()
-                    .w(px(self.task_list.columns.width(column)))
-                    .h_full()
-                    .child(header_text(tr(title).into()))
-                    .child(
-                        div()
-                            .id(("task-column-resizer", column))
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .right(px(-RESIZER_OVERHANG))
-                            .w(px(RESIZER_WIDTH))
-                            .cursor_col_resize()
-                            .flex()
-                            .justify_center()
-                            .py(px(RESIZER_LINE_INSET))
-                            .child(div().w(px(1.0)).h_full().bg(hsla(p.separator)))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                                    let start_width = this.task_list.columns.width(column);
-                                    this.task_list.drag = Some(ColumnDrag { column, start_x: f32::from(e.position.x), start_width });
-                                    cx.stop_propagation();
-                                }),
-                            ),
+                    .id(("task-column-resizer", column))
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(edge + RESIZER_OVERHANG - RESIZER_WIDTH))
+                    .w(px(RESIZER_WIDTH))
+                    .cursor_col_resize()
+                    .flex()
+                    .justify_center()
+                    .py(px(RESIZER_LINE_INSET))
+                    .child(div().w(px(1.0)).h_full().bg(hsla(p.separator)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            let start_width = this.task_list.columns.width(column);
+                            this.task_list.drag = Some(ColumnDrag { column, start_x: f32::from(e.position.x), start_width });
+                            cx.stop_propagation();
+                        }),
                     ),
             );
         }
-        line = line.child(header_text(tr(m::TaskListView_URL).into()).flex_1().min_w_0());
         div()
             .id("task-list-header")
             .flex_none()
@@ -485,6 +485,12 @@ mod tests {
     use super::*;
     use sharex_uploaders::Progress;
 
+    /// `text` with the region's decimal separator, as `locale::decimal` writes it.
+    fn r(text: &str) -> String {
+        let separator = decimal(0.5, 1).chars().nth(1).unwrap();
+        text.replace('.', &separator.to_string())
+    }
+
     fn task(id: u64) -> TaskItem {
         TaskItem {
             id,
@@ -529,12 +535,12 @@ mod tests {
     fn sizes_like_to_size_string() {
         assert_eq!(size_string(0, false), "0 B");
         assert_eq!(size_string(999, false), "999 B");
-        assert_eq!(size_string(1000, false), "1.00 KB");
+        assert_eq!(size_string(1000, false), r("1.00 KB"));
         assert_eq!(size_string(1023, true), "1023 B");
-        assert_eq!(size_string(1536, true), "1.50 KiB");
-        assert_eq!(size_string(1_234_567, false), "1.23 MB");
-        assert_eq!(size_string(1_125, false), "1.13 KB");
-        assert_eq!(size_string(5 * 1024 * 1024 * 1024, true), "5.00 GiB");
+        assert_eq!(size_string(1536, true), r("1.50 KiB"));
+        assert_eq!(size_string(1_234_567, false), r("1.23 MB"));
+        assert_eq!(size_string(1_125, false), r("1.13 KB"));
+        assert_eq!(size_string(5 * 1024 * 1024 * 1024, true), r("5.00 GiB"));
     }
 
     #[test]
@@ -582,17 +588,17 @@ mod tests {
         t.progress = Some(Progress { position: 250_000, length: 1_000_000, speed: 50_000.0, elapsed: Duration::from_secs(5) });
         refresh_cells(&mut cells, &t, false);
         assert_eq!(cells.status_icon, i::UPLOAD);
-        assert_eq!(cells.status, "25.0%");
-        assert_eq!(cells.progress, "250.00 KB / 1.00 MB");
-        assert_eq!(cells.speed, "50.00 KB/s");
+        assert_eq!(cells.status, r("25.0%"));
+        assert_eq!(cells.progress, r("250.00 KB / 1.00 MB"));
+        assert_eq!(cells.speed, r("50.00 KB/s"));
         assert_eq!(cells.elapsed, "00:05");
         assert_eq!(cells.remaining, "00:15");
 
         // A speed of 0 leaves the last speed; no remaining time is 00:00.
         t.progress = Some(Progress { position: 500_000, length: 1_000_000, speed: 0.0, elapsed: Duration::from_secs(6) });
         refresh_cells(&mut cells, &t, true);
-        assert_eq!(cells.progress, "488.28 KiB / 976.56 KiB");
-        assert_eq!(cells.speed, "50.00 KB/s");
+        assert_eq!(cells.progress, r("488.28 KiB / 976.56 KiB"));
+        assert_eq!(cells.speed, r("50.00 KB/s"));
         assert_eq!(cells.remaining, "00:00");
 
         // Done: the transfer columns keep their values and the URL shows.
@@ -603,7 +609,7 @@ mod tests {
         refresh_cells(&mut cells, &t, false);
         assert_eq!(cells.status_icon, i::CIRCLE_CHECK);
         assert_eq!(cells.status, tr(m::UploadTask_OnUploadCompleted_Done));
-        assert_eq!(cells.progress, "488.28 KiB / 976.56 KiB");
+        assert_eq!(cells.progress, r("488.28 KiB / 976.56 KiB"));
         assert_eq!(cells.url, "https://x/a");
 
         // A failure clears the URL.
