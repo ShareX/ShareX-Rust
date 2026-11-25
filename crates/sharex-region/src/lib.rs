@@ -289,6 +289,8 @@ pub struct RegionCapture {
     emoji_picker: Option<(Entity<sharex_editor::emoji_picker::EmojiPicker>, gpui::Subscription, gpui::WindowId)>,
     popup: Option<Popup>,
     completion: Option<Completion>,
+    /// Cancels the capture when a compositor closes one overlay by itself.
+    close_watch: Option<gpui::Subscription>,
     magnifier: magnifier::Magnifier,
     toolbar_layout: ToolbarLayout,
     color_picker: Option<toolbar::OpenColorPicker>,
@@ -313,6 +315,14 @@ impl RegionCapture {
         self.monitors[index].bounds.offset(-self.origin.0, -self.origin.1)
     }
 
+    /// Image pixels per logical pixel of `window` (see [`image_scale`]).
+    fn window_image_scale(&self, window: &Window) -> f32 {
+        match self.slot(window) {
+            Some(slot) => image_scale(window, self.monitor_rect(slot.monitor).width),
+            None => window.scale_factor(),
+        }
+    }
+
     fn slot(&self, window: &Window) -> Option<&Slot> {
         self.slots.get(&window.window_handle().window_id())
     }
@@ -321,7 +331,7 @@ impl RegionCapture {
     fn to_image(&self, window: &Window, p: Point<Pixels>) -> Option<PointD> {
         let slot = self.slot(window)?;
         let m = self.monitor_rect(slot.monitor);
-        let s = window.scale_factor() as f64;
+        let s = image_scale(window, m.width) as f64;
         let (w, h) = self.image_size_f();
         Some(((m.x as f64 + f32::from(p.x) as f64 * s).clamp(0.0, w), (m.y as f64 + f32::from(p.y) as f64 * s).clamp(0.0, h)))
     }
@@ -800,7 +810,7 @@ impl RegionCapture {
     /// Image pixels to this window's logical pixels.
     fn window_mapping(&self, window: &Window) -> Option<Mapping> {
         let m = self.monitor_rect(self.slot(window)?.monitor);
-        Some(Mapping { origin: (m.x as f64, m.y as f64), scale: window.scale_factor() })
+        Some(Mapping { origin: (m.x as f64, m.y as f64), scale: image_scale(window, m.width) })
     }
 
     /// The annotation with the hover outline: the one under the pointer while an annotation tool is active.
@@ -1044,7 +1054,7 @@ impl RegionCapture {
         if e.modifiers.control {
             action = if action == MagnifierScrollAction::Zoom { MagnifierScrollAction::Resize } else { MagnifierScrollAction::Zoom };
         }
-        let scale = window.scale_factor();
+        let scale = self.window_image_scale(window);
         match action {
             MagnifierScrollAction::Resize => match selection::resize_magnifier(self.options.magnifier_size, selection::normalize_magnifier_pixel_count(self.options.magnifier_pixel_count as i32, self.options.magnifier_size, scale), up) {
                 MagnifierChange::Set { size, pixel_count } => {
@@ -1259,7 +1269,7 @@ impl RegionCapture {
         } else {
             // The layers cover this monitor at one device pixel per image pixel, as in the Image Editor.
             let view = View::new(1.0, monitor.x as f32, monitor.y as f32);
-            let target = LayerTarget { width: monitor.width, height: monitor.height, view, origin: point(px(0.0), px(0.0)), scale: window.scale_factor() };
+            let target = LayerTarget { width: monitor.width, height: monitor.height, view, origin: point(px(0.0), px(0.0)), scale: image_scale(window, monitor.width) };
             slot.layers.update(&mut self.renderer, &self.editor, &mut self.effect_textures, &target, &mut slot.stale);
         }
         // Every window may have painted a texture that is no longer used.
@@ -1357,7 +1367,7 @@ impl RegionCapture {
         self.ensure_layer(window);
         let id = window.window_handle().window_id();
         let monitor = self.monitor_rect(self.slots.get(&id)?.monitor);
-        let s = window.scale_factor();
+        let s = image_scale(window, monitor.width);
         let map = Mapping { origin: (monitor.x as f64, monitor.y as f64), scale: s };
         let surface = RectD::from_pixel(monitor);
 
@@ -1564,7 +1574,7 @@ impl Render for RegionCapture {
 
         // HUD: magnifier with the pointer label below it, near the pointer; the selection size label below (or
         // above) the selection. Hidden while an annotation tool is active.
-        let s = window.scale_factor();
+        let s = self.window_image_scale(window);
         let monitor_size = window.viewport_size();
         let mut hud = div().absolute().inset_0();
         let hud_tool = self.region_tool || self.color_pick.is_some();
@@ -1658,7 +1668,7 @@ fn frame_cursor(this: &RegionCapture, window: &Window) -> Option<Point<Pixels>> 
     if !m.contains(x, y) {
         return None;
     }
-    let s = window.scale_factor();
+    let s = image_scale(window, m.width);
     Some(point(px((x - m.x) as f32 / s), px((y - m.y) as f32 / s)))
 }
 
@@ -1699,7 +1709,7 @@ impl RegionCapture {
         if !m.contains(r.x.floor() as i32, bottom.floor() as i32) {
             return None;
         }
-        let map = Mapping { origin: (m.x as f64, m.y as f64), scale: window.scale_factor() };
+        let map = Mapping { origin: (m.x as f64, m.y as f64), scale: image_scale(window, m.width) };
         let width = (r.width.round() as i32).max(1);
         let height = (r.height.round() as i32).max(1);
         let text = if self.ruler {
@@ -1716,7 +1726,7 @@ impl RegionCapture {
 
     /// The magnifier and the pointer label (`MagnifierPanel`: spacing 10).
     fn magnifier_view(&mut self, window: &Window, p: &sharex_theme::Palette) -> (gpui::AnyElement, (f32, f32)) {
-        let s = window.scale_factor();
+        let s = self.window_image_scale(window);
         let cursor = self.cursor;
         let mut col = div().flex().flex_col().items_center().gap(px(10.0));
         let mut w: f32 = 0.0;
@@ -2010,6 +2020,7 @@ fn start_with(
             emoji_picker: None,
             popup: None,
             completion: Some(Box::new(done)),
+            close_watch: None,
             magnifier: magnifier::Magnifier::default(),
             toolbar_layout,
             color_picker: None,
@@ -2034,45 +2045,315 @@ fn start_with(
     });
 
     let displays = cx.displays();
-    for (index, monitor) in monitors.iter().enumerate() {
-        let display = displays.iter().find(|d| {
+    let display_rects: Vec<(f32, f32, f32, f32)> = displays
+        .iter()
+        .map(|d| {
             let b = d.bounds();
-            let (x, y, w, h) = monitor.logical;
-            (f32::from(b.origin.x) - x).abs() < 2.0 && (f32::from(b.origin.y) - y).abs() < 2.0 && (f32::from(b.size.width) - w).abs() < 2.0 && (f32::from(b.size.height) - h).abs() < 2.0
-        });
+            (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
+        })
+        .collect();
+    let monitor_rects: Vec<(f32, f32, f32, f32)> = monitors.iter().map(|m| m.logical).collect();
+    let matched = match_displays(&monitor_rects, &display_rects);
+    let mut style = overlay_style(std::env::consts::OS, session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref()));
+    let single_monitor = monitors.len() == 1;
+    for (index, monitor) in monitors.iter().enumerate() {
+        let display = matched[index].map(|i| &displays[i]);
         let bounds = display.map(|d| d.bounds()).unwrap_or_else(|| {
             let (x, y, w, h) = monitor.logical;
             Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
         });
-        let options = WindowOptions {
-            // Windows: fullscreen windows are frameless popups covering the monitor exactly. Other platforms get
-            // a borderless window over the display (a macOS fullscreen window would open a new Space).
-            window_bounds: Some(if cfg!(target_os = "windows") { WindowBounds::Fullscreen(bounds) } else { WindowBounds::Windowed(bounds) }),
-            titlebar: None::<TitlebarOptions>,
-            focus: index == cursor_monitor,
-            show: true,
-            kind: WindowKind::PopUp,
-            is_movable: false,
-            is_resizable: false,
-            is_minimizable: false,
-            display_id: display.map(|d| d.id()),
-            app_id: Some("ShareX".into()),
-            ..Default::default()
+        // Layer surfaces: the output's logical size. On Wayland the capture backend already reports monitors in
+        // logical (xdg-output) coordinates, and capture pixels equal them on Linux, so `bounds` is the logical rect;
+        // `logical` divides by the scale a second time, and the wl_output bounds GPUI reports use the integer scale.
+        let layer_bounds = {
+            let b = monitor.bounds;
+            Bounds::new(point(px(b.x as f32), px(b.y as f32)), size(px(b.width as f32), px(b.height as f32)))
         };
-        let state_for_window = state.clone();
-        let handle: WindowHandle<RegionCapture> = cx.open_window(options, move |window, cx| {
-            if index == cursor_monitor {
-                let focus = state_for_window.read(cx).focus.clone();
-                window.focus(&focus, cx);
+        let display_id = display.map(|d| d.id());
+        let focus = index == cursor_monitor;
+        let open = |style: OverlayStyle, cx: &mut App| -> anyhow::Result<WindowHandle<RegionCapture>> {
+            let options = overlay_window_options(style, if style == OverlayStyle::LayerShell { layer_bounds } else { bounds }, display_id, focus, single_monitor);
+            let state_for_window = state.clone();
+            cx.open_window(options, move |window, cx| {
+                if focus {
+                    let focus = state_for_window.read(cx).focus.clone();
+                    window.focus(&focus, cx);
+                }
+                state_for_window.clone()
+            })
+        };
+        let opened = match open(style, cx) {
+            Err(e) if style == OverlayStyle::LayerShell && index == 0 && layer_shell_unsupported(&e) => {
+                // A compositor without wlr-layer-shell (GNOME): every overlay becomes a normal window, so the
+                // capture is never half layer-shell and half toplevel.
+                eprintln!("layer-shell overlay unavailable ({e}); falling back to normal windows");
+                style = OverlayStyle::Windowed;
+                open(style, cx)
             }
-            state_for_window.clone()
-        })?;
+            other => other,
+        };
+        let handle = match opened {
+            Ok(h) => h,
+            Err(e) => {
+                let opened: Vec<AnyWindowHandle> = state.update(cx, |s, _| s.slots.drain().map(|(_, slot)| slot.handle).collect());
+                for h in opened {
+                    let _ = h.update(cx, |_, window, _| window.remove_window());
+                }
+                if state.read(cx).options.active_monitor_mode {
+                    sharex_capture::clip_cursor(None);
+                }
+                return Err(e);
+            }
+        };
         let any: AnyWindowHandle = handle.into();
         state.update(cx, |s, _| {
             s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layers: AnnotationLayers::default(), layer_dirty: true, dim: None, stale: Vec::new(), toolbar_bounds: Default::default() });
         });
     }
+    // A compositor can close one overlay by itself (layer surface `closed`: monitor unplugged, session locked).
+    // That would strand the other overlays and never call `done`, so it cancels the whole capture. Registered after
+    // the windows are open so that the cleanup above does not trigger it; `finish` takes `completion` first, so
+    // the closes it causes itself are ignored.
+    let watched = state.clone();
+    let subscription = cx.on_window_closed(move |cx, id| {
+        watched.update(cx, |s, cx| {
+            if s.completion.is_some() && s.slots.contains_key(&id) {
+                s.cancel(cx);
+            }
+        });
+    });
+    state.update(cx, |s, _| s.close_watch = Some(subscription));
     Ok(())
+}
+
+/// Pairs each monitor (platform logical rectangle `(x, y, width, height)`) with a UI display, each display once.
+/// On Wayland the displays' bounds come from `wl_output` (integer scale, mode size), so with a fractional scale they
+/// are not the monitor's logical size (3840x2160 at 1.25 is 3072x1728 here but 1920x1080 there). In order:
+/// exact match of origin and size; match of origin alone; if the counts are equal, the remaining monitors and
+/// displays pair in order; otherwise the display whose size is closest (in ratio) to the monitor's.
+fn match_displays(monitors: &[(f32, f32, f32, f32)], displays: &[(f32, f32, f32, f32)]) -> Vec<Option<usize>> {
+    const TOLERANCE: f32 = 2.0;
+    let mut result: Vec<Option<usize>> = vec![None; monitors.len()];
+    let mut used = vec![false; displays.len()];
+    let same_origin = |m: &(f32, f32, f32, f32), d: &(f32, f32, f32, f32)| (m.0 - d.0).abs() < TOLERANCE && (m.1 - d.1).abs() < TOLERANCE;
+    let same_size = |m: &(f32, f32, f32, f32), d: &(f32, f32, f32, f32)| (m.2 - d.2).abs() < TOLERANCE && (m.3 - d.3).abs() < TOLERANCE;
+    for pass in 0..2 {
+        for (i, m) in monitors.iter().enumerate() {
+            if result[i].is_some() {
+                continue;
+            }
+            let found = displays.iter().enumerate().position(|(j, d)| !used[j] && same_origin(m, d) && (pass == 1 || same_size(m, d)));
+            if let Some(j) = found {
+                result[i] = Some(j);
+                used[j] = true;
+            }
+        }
+    }
+    if monitors.len() == displays.len() {
+        let mut free = (0..displays.len()).filter(|j| !used[*j]).collect::<Vec<_>>().into_iter();
+        for slot in result.iter_mut().filter(|r| r.is_none()) {
+            if let Some(j) = free.next() {
+                *slot = Some(j);
+                used[j] = true;
+            }
+        }
+        return result;
+    }
+    for (i, m) in monitors.iter().enumerate() {
+        if result[i].is_some() {
+            continue;
+        }
+        let distance = |d: &(f32, f32, f32, f32)| (d.2.max(1.0) / m.2.max(1.0)).ln().abs() + (d.3.max(1.0) / m.3.max(1.0)).ln().abs();
+        let best = displays.iter().enumerate().filter(|(j, _)| !used[*j]).min_by(|a, b| distance(a.1).total_cmp(&distance(b.1))).map(|(j, _)| j);
+        if let Some(j) = best {
+            result[i] = Some(j);
+            used[j] = true;
+        }
+    }
+    result
+}
+
+/// How a region overlay window is opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OverlayStyle {
+    /// Windows: a frameless fullscreen popup covering the monitor exactly.
+    Fullscreen,
+    /// macOS and X11: a borderless window over the display (a macOS fullscreen window would open a new Space).
+    Windowed,
+    /// Wayland: a wlr-layer-shell surface on the overlay layer, so the compositor neither tiles nor frames it.
+    LayerShell,
+}
+
+/// Which style to try for `os` (`std::env::consts::OS`) in a Wayland (`true`) or other session. Whether the
+/// compositor offers layer-shell is only known when the window is opened, so the caller falls back to `Windowed`.
+fn overlay_style(os: &str, wayland: bool) -> OverlayStyle {
+    match os {
+        "windows" => OverlayStyle::Fullscreen,
+        "linux" if wayland => OverlayStyle::LayerShell,
+        _ => OverlayStyle::Windowed,
+    }
+}
+
+/// Whether GPUI will open its windows on Wayland: its Linux backend picks Wayland when `WAYLAND_DISPLAY` is set and
+/// not empty, else X11 (`DISPLAY`), and ignores `XDG_SESSION_TYPE`. A layer-shell kind on the X11 backend is not
+/// refused but opens a framed window, so this has to agree with GPUI exactly.
+fn session_is_wayland(wayland_display: Option<&str>) -> bool {
+    wayland_display.is_some_and(|d| !d.is_empty())
+}
+
+/// Whether `error` (from opening a window) means the compositor has no layer-shell.
+#[cfg(target_os = "linux")]
+fn layer_shell_unsupported(error: &anyhow::Error) -> bool {
+    error.is::<gpui::layer_shell::LayerShellNotSupportedError>()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn layer_shell_unsupported(_error: &anyhow::Error) -> bool {
+    false
+}
+
+/// Layer-shell options for one monitor's overlay: all four edges anchored, overlay layer, over panels. Keyboard
+/// focus is exclusive only when there is a single monitor: the cursor position is unknown on Linux, so with several
+/// overlays an exclusive one could not be chosen safely and a user on another monitor could not type. Then every
+/// surface is `OnDemand` and the compositor moves focus with the pointer or a click.
+#[cfg(target_os = "linux")]
+fn layer_shell_options(exclusive_keyboard: bool) -> gpui::layer_shell::LayerShellOptions {
+    use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
+    LayerShellOptions {
+        namespace: "sharex-region".into(),
+        layer: Layer::Overlay,
+        anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+        exclusive_zone: Some(px(-1.0)),
+        exclusive_edge: None,
+        margin: None,
+        keyboard_interactivity: if exclusive_keyboard { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::OnDemand },
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn overlay_window_kind(style: OverlayStyle, single_monitor: bool) -> WindowKind {
+    if style == OverlayStyle::LayerShell { WindowKind::LayerShell(layer_shell_options(single_monitor)) } else { WindowKind::PopUp }
+}
+
+/// `WindowKind::LayerShell` only exists in GPUI on Linux, so everywhere else the overlay is a popup.
+#[cfg(not(target_os = "linux"))]
+fn overlay_window_kind(_style: OverlayStyle, _single_monitor: bool) -> WindowKind {
+    WindowKind::PopUp
+}
+
+fn overlay_window_options(style: OverlayStyle, bounds: Bounds<Pixels>, display_id: Option<gpui::DisplayId>, focus: bool, single_monitor: bool) -> WindowOptions {
+    // A layer surface gets a real size: GPUI also sizes its wp_viewport from it, and a 0x0 viewport is a protocol
+    // error that drops the Wayland connection. The caller passes the output's logical size for layer surfaces.
+    WindowOptions {
+        window_bounds: Some(if style == OverlayStyle::Fullscreen { WindowBounds::Fullscreen(bounds) } else { WindowBounds::Windowed(bounds) }),
+        titlebar: None::<TitlebarOptions>,
+        focus,
+        show: true,
+        kind: overlay_window_kind(style, single_monitor),
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        display_id,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod overlay_style_tests {
+    use super::*;
+
+    #[test]
+    fn style_per_platform_and_session() {
+        assert_eq!(overlay_style("windows", false), OverlayStyle::Fullscreen);
+        assert_eq!(overlay_style("windows", true), OverlayStyle::Fullscreen);
+        assert_eq!(overlay_style("macos", false), OverlayStyle::Windowed);
+        assert_eq!(overlay_style("macos", true), OverlayStyle::Windowed);
+        assert_eq!(overlay_style("linux", false), OverlayStyle::Windowed);
+        assert_eq!(overlay_style("linux", true), OverlayStyle::LayerShell);
+        assert_eq!(overlay_style("freebsd", true), OverlayStyle::Windowed);
+    }
+
+    #[test]
+    fn wayland_detection_follows_gpui() {
+        // GPUI: WAYLAND_DISPLAY non-empty means Wayland, whatever XDG_SESSION_TYPE says.
+        assert!(session_is_wayland(Some("wayland-1")));
+        assert!(session_is_wayland(Some("/run/user/1000/wayland-0")));
+        assert!(!session_is_wayland(Some("")));
+        assert!(!session_is_wayland(None));
+    }
+
+    #[test]
+    fn displays_match_exactly() {
+        let m = [(0.0, 0.0, 1920.0, 1080.0), (1920.0, 0.0, 1280.0, 1024.0)];
+        let d = [(1920.0, 0.0, 1280.0, 1024.0), (0.0, 0.0, 1920.0, 1080.0)];
+        assert_eq!(match_displays(&m, &d), vec![Some(1), Some(0)]);
+    }
+
+    #[test]
+    fn displays_match_by_origin_with_fractional_scale() {
+        // 3840x2160 at 1.25 is 3072x1728 logical, but wl_output reports 1920x1080 (integer scale 2).
+        let m = [(0.0, 0.0, 3072.0, 1728.0), (3072.0, 0.0, 1920.0, 1080.0)];
+        let d = [(0.0, 0.0, 1920.0, 1080.0), (3072.0, 0.0, 1920.0, 1080.0)];
+        assert_eq!(match_displays(&m, &d), vec![Some(0), Some(1)]);
+    }
+
+    #[test]
+    fn displays_match_by_index_when_counts_are_equal() {
+        let m = [(0.0, 0.0, 3072.0, 1728.0), (3072.0, 0.0, 2000.0, 1000.0)];
+        let d = [(10.0, 10.0, 1920.0, 1080.0), (5000.0, 0.0, 1000.0, 500.0)];
+        assert_eq!(match_displays(&m, &d), vec![Some(0), Some(1)]);
+    }
+
+    #[test]
+    fn displays_match_by_size_ratio_when_counts_differ() {
+        let m = [(0.0, 0.0, 3000.0, 1000.0), (3000.0, 0.0, 1000.0, 1000.0)];
+        let d = [(50.0, 50.0, 3000.0, 1000.0), (60.0, 60.0, 1000.0, 1000.0), (70.0, 70.0, 500.0, 500.0)];
+        assert_eq!(match_displays(&m, &d), vec![Some(0), Some(1)]);
+        // Fewer displays than monitors: the extra monitor has none, and no display is used twice.
+        assert_eq!(match_displays(&m, &d[..1]), vec![Some(0), None]);
+        assert_eq!(match_displays(&m, &[]), vec![None, None]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn layer_shell_options_cover_output() {
+        use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer};
+        let cursor = layer_shell_options(true);
+        assert_eq!(cursor.anchor, Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        assert_eq!(cursor.layer, Layer::Overlay);
+        assert_eq!(cursor.namespace, "sharex-region");
+        assert_eq!(cursor.exclusive_zone, Some(px(-1.0)));
+        assert_eq!(cursor.margin, None);
+        assert_eq!(cursor.keyboard_interactivity, KeyboardInteractivity::Exclusive);
+        // Several monitors: nobody is exclusive.
+        assert_eq!(layer_shell_options(false).keyboard_interactivity, KeyboardInteractivity::OnDemand);
+    }
+
+    #[test]
+    fn layer_shell_requests_a_real_size() {
+        // A 0x0 request becomes a 0x0 wp_viewport, which is a Wayland protocol error.
+        let b = Bounds::new(point(px(5.0), px(6.0)), size(px(3072.0), px(1728.0)));
+        match overlay_window_options(OverlayStyle::LayerShell, b, None, true, true).window_bounds {
+            Some(WindowBounds::Windowed(w)) => assert_eq!((f32::from(w.size.width), f32::from(w.size.height)), (3072.0, 1728.0)),
+            _ => panic!("expected windowed bounds"),
+        }
+        match overlay_window_options(OverlayStyle::Windowed, b, None, true, true).window_bounds {
+            Some(WindowBounds::Windowed(w)) => assert_eq!(f32::from(w.size.width), 3072.0),
+            _ => panic!("expected windowed bounds"),
+        }
+    }
+
+    #[test]
+    fn window_options_use_matching_kind() {
+        let b = Bounds::new(point(px(0.0), px(0.0)), size(px(10.0), px(10.0)));
+        #[cfg(target_os = "linux")]
+        assert!(matches!(overlay_window_options(OverlayStyle::LayerShell, b, None, true, true).kind, WindowKind::LayerShell(_)));
+        #[cfg(not(target_os = "linux"))]
+        assert!(matches!(overlay_window_options(OverlayStyle::LayerShell, b, None, true, true).kind, WindowKind::PopUp));
+        assert!(matches!(overlay_window_options(OverlayStyle::Windowed, b, None, true, true).kind, WindowKind::PopUp));
+        assert!(matches!(overlay_window_options(OverlayStyle::Fullscreen, b, None, true, true).window_bounds, Some(WindowBounds::Fullscreen(_))));
+    }
 }
 
 /// The monitor under the mouse pointer.
@@ -2104,7 +2385,7 @@ impl RegionCapture {
         if !inside {
             return None;
         }
-        let s = window.scale_factor();
+        let s = image_scale(window, m.width);
         let (mx, my) = (m.x as f32, m.y as f32);
         sharex_editor::text_box::text_box_element(self, move |p| gpui::point(px((p.x - mx) / s), px((p.y - my) / s)), 1.0 / s)
     }
@@ -2198,3 +2479,12 @@ impl RegionCapture {
     }
 }
 
+
+/// Image pixels per logical pixel of an overlay window that shows `image_width` pixels of the capture across its
+/// width. Usually the window's scale factor; on Wayland with a fractional scale the capture backend returns images
+/// in logical size, so the window's scale factor would shrink the frozen screen. Falls back to the scale factor
+/// before the window has a size.
+fn image_scale(window: &Window, image_width: u32) -> f32 {
+    let width = f32::from(window.viewport_size().width);
+    if width > 0.0 && image_width > 0 { image_width as f32 / width } else { window.scale_factor() }
+}
