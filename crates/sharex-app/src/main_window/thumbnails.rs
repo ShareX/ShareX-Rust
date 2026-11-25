@@ -237,7 +237,7 @@ pub(super) fn uniform_size(image_w: u32, image_h: u32, width: f32, height: f32) 
 }
 
 /// An RGBA image as a GPUI image (GPUI takes BGRA).
-fn to_render_image(mut rgba: image::RgbaImage) -> Arc<RenderImage> {
+pub(super) fn to_render_image(mut rgba: image::RgbaImage) -> Arc<RenderImage> {
     for px in rgba.pixels_mut() {
         px.0.swap(0, 2);
     }
@@ -312,7 +312,7 @@ struct Hover {
 }
 
 /// Whether the file is in a format that can be animated, by extension (`AnimatedImagePreview.CanBeAnimated`).
-fn can_be_animated(path: &Path) -> bool {
+pub(super) fn can_be_animated(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif") || e.eq_ignore_ascii_case("webp"))
 }
 
@@ -353,7 +353,7 @@ fn frame_duration(frame: &image::Frame) -> u32 {
 /// Decodes the frames of an animated image one at a time, scaled to fit `max_size`, and sends each with how long it
 /// shows, looping, until the receiver is dropped. The channel queues one frame and a blocked send holds the next, so
 /// this decodes at most two frames ahead, and a send that finds the channel closed ends it as soon as the hover does. A file with a single frame sends nothing (`AnimatedImagePreview.PlayAsync`).
-fn play_animation(path: PathBuf, max_size: u32, tx: async_channel::Sender<(Arc<RenderImage>, u32)>) {
+pub(super) fn play_animation(path: PathBuf, max_size: u32, tx: async_channel::Sender<(Arc<RenderImage>, u32)>) {
     let send = |image: image::RgbaImage, ms: u32| {
         let (w, h) = preview_size(image.width(), image.height(), max_size, max_size);
         let image = if (w, h) == image.dimensions() { image } else { image::imageops::resize(&image, w, h, image::imageops::FilterType::Triangle) };

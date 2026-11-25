@@ -1,6 +1,7 @@
 //! The main window (`MainWindow.axaml`): a 38px title bar with the theme, always on top and caption buttons, the
 //! navigation panel on the left, and the tasks (or the hotkey panel when there are none) on the right.
 
+mod preview;
 mod selection;
 mod task_list;
 mod thumbnails;
@@ -60,6 +61,8 @@ pub struct MainWindow {
     task_list: task_list::TaskListView,
     /// The selected tasks, which both views share.
     selection: selection::TaskSelection,
+    /// The image preview beside the list view.
+    preview: preview::PreviewPane,
     /// The menu of the area beside the tasks, where it was opened.
     task_area_menu: Option<(Point<Pixels>, Entity<FlyoutMenu>)>,
     /// The right button went down beside the tasks, so its release opens the area's menu.
@@ -195,6 +198,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 thumbnails: Default::default(),
                 task_list,
                 selection: Default::default(),
+                preview: Default::default(),
                 task_area_menu: None,
                 task_area_right_press: false,
                 focus: cx.focus_handle(),
@@ -691,7 +695,7 @@ impl MainWindow {
         let list = is_list_view(cx);
         let empty = AppState::get(cx).tasks.is_empty();
         let view: Option<AnyElement> = if list {
-            Some(self.task_list_view(cx).into_any_element())
+            Some(self.list_with_preview(window, cx).into_any_element())
         } else if empty {
             None
         } else {
@@ -759,6 +763,9 @@ impl Render for MainWindow {
         let navigation = self.navigation(cx);
         if is_list_view(cx) {
             self.release_thumbnails();
+        } else {
+            // The thumbnail view has no preview: let its images go.
+            self.sync_preview(window, cx);
         }
         self.sync_tasks(window, cx);
         let content = self.task_area(window, cx);
@@ -793,13 +800,19 @@ impl Render for MainWindow {
                         let v = list_drag.clone();
                         window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
                             if phase == DispatchPhase::Bubble {
-                                v.update(cx, |v, cx| v.list_column_drag(e, cx));
+                                v.update(cx, |v, cx| {
+                                    v.list_column_drag(e, cx);
+                                    v.preview_resize_drag(e, cx);
+                                });
                             }
                         });
                         let v = list_drag.clone();
                         window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
                             if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
-                                v.update(cx, |v, cx| v.end_list_column_drag(cx));
+                                v.update(cx, |v, cx| {
+                                    v.end_list_column_drag(cx);
+                                    v.end_preview_resize(cx);
+                                });
                             }
                         });
                     },
@@ -847,6 +860,7 @@ impl Render for MainWindow {
             // A file drag never presses a button, so a press while one seems to be over the window means it is stale (X11
             // can start one from a file list that arrives after the drag left). Drop it so the release uploads nothing.
             .capture_any_mouse_down(cx.listener(|v, _, window, cx| {
+                v.preview_window_press();
                 if v.dragged_files.take().is_some() {
                     cx.stop_active_drag(window);
                     cx.notify();
