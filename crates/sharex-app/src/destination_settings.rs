@@ -40,6 +40,8 @@ use std::time::Duration;
 
 /// How long a browser sign-in waits for the provider's redirect before it gives up.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long a pasted-code sign-in waits for the user to paste the code before it is dropped.
+const PASTE_CODE_TIMEOUT: Duration = Duration::from_secs(600);
 
 const TABS: [(&str, &str); 3] = [
     ("Extension routes", i::FILTER),
@@ -114,6 +116,15 @@ pub struct DestinationSettingsWindow {
     migration_preview: Option<MigrationReport>,
     /// A browser sign-in in progress: the instance and the flag that cancels it.
     sign_in: Option<(String, Arc<AtomicBool>)>,
+    /// A pasted-code sign-in that opened the browser and waits for the user to paste the code: the instance and the
+    /// pending sign-in. Nothing is stored until the code is accepted; Cancel or the wait limit drops it.
+    pending_code: Option<(String, instance_oauth::PendingCode)>,
+    /// Counts pasted-code sign-ins started, so a timer only ever drops the sign-in it was started for.
+    pending_nonce: u64,
+    /// Set when the wait limit passed while a code was being checked: a failed check then drops the sign-in.
+    pending_expired: bool,
+    /// Where the user pastes the code of a pasted-code sign-in.
+    code_input: Entity<InputState>,
     /// Whether the selected instance has a stored account, read once per selection (not per render).
     account_cache: Option<(String, bool)>,
 
@@ -345,6 +356,7 @@ impl DestinationSettingsWindow {
         let custom_exts_input = make_input("", false, window, cx, &mut subs);
         let new_inst_name_input = make_input("", false, window, cx, &mut subs);
         let rename_input = make_input("", false, window, cx, &mut subs);
+        let code_input = make_input("", false, window, cx, &mut subs);
         let settings_json_input = cx.new(|cx| TextareaState::new(window, cx).default_value("{}".to_string()));
 
         let (initial_target, first_inst_id, first_inst_name, first_inst_json, first_inst_uploader) = {
@@ -414,6 +426,10 @@ impl DestinationSettingsWindow {
             replacement_inst_id: None,
             migration_preview: None,
             sign_in: None,
+            pending_code: None,
+            pending_nonce: 0,
+            pending_expired: false,
+            code_input,
             account_cache: None,
             _subs: subs,
         }
@@ -822,6 +838,11 @@ impl DestinationSettingsWindow {
             Err(e) => return self.set_status(StatusKind::Error, e, cx),
         };
         let Some(config) = instance_oauth::oauth2_client_config_for(&inst.uploader) else { return };
+        if instance_oauth::sign_in_method_for(&inst) == instance_oauth::SignInMethod::PastedCode {
+            let pending = instance_oauth::begin_pasted_code(&inst.uploader, client, &config);
+            return self.start_pasted_code(&inst, pending, window, cx);
+        }
+        self.pending_code = None;
         let job = Job::default();
         self.sign_in = Some((id.clone(), job.cancel.clone()));
         self.set_status(StatusKind::Info, format!("Waiting for the browser to sign in '{}'. Click Cancel to stop.", inst.name), cx);
@@ -836,6 +857,78 @@ impl DestinationSettingsWindow {
             let _ = this.update_in(cx, |this, window, cx| this.finish_sign_in(id, result, window, cx));
         })
         .detach();
+    }
+
+    /// The pasted-code mechanism (Dropbox, Box, OneDrive, Gist and Imgur by default, see
+    /// `instance_oauth::default_sign_in_method`): opens the provider's page and waits for the user to paste the code it shows.
+    fn start_pasted_code(&mut self, inst: &DestinationInstance, pending: Result<instance_oauth::PendingCode, String>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = inst.id.clone();
+        let pending = match pending {
+            Ok(p) => p,
+            Err(e) => return self.set_status(StatusKind::Error, e, cx),
+        };
+        sharex_core::shell::open_url(&pending.url);
+        self.pending_nonce += 1;
+        self.pending_expired = false;
+        let nonce = self.pending_nonce;
+        self.pending_code = Some((id, pending));
+        self.code_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        self.set_status(
+            StatusKind::Info,
+            format!("Approve '{}' in the browser, then paste the code it shows below and click Submit code.", inst.name),
+            cx,
+        );
+        // The wait is bounded: an unused sign-in is dropped and nothing changes.
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(PASTE_CODE_TIMEOUT).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.pending_nonce != nonce || this.pending_code.is_none() {
+                    return;
+                }
+                if this.sign_in.is_none() {
+                    this.pending_code = None;
+                    this.set_status(StatusKind::Error, "Sign-in timed out waiting for the code. Nothing was changed.", cx);
+                } else {
+                    // A code is being checked: let that finish, and drop the sign-in if it fails.
+                    this.pending_expired = true;
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Exchanges the pasted code on the background executor. A wrong code keeps the pending sign-in so the user can paste again.
+    fn submit_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sign_in.is_some() {
+            return;
+        }
+        let Some((id, pending)) = self.pending_code.clone() else { return };
+        let text = self.code_input.read(cx).value().to_string();
+        let job = Job::default();
+        self.sign_in = Some((id.clone(), job.cancel.clone()));
+        self.set_status(StatusKind::Info, "Checking the code with the provider...", cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { instance_oauth::complete_pasted_code(&job, &pending, &text) }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let failed = result.is_err();
+                if !failed {
+                    this.pending_code = None;
+                    this.code_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+                }
+                this.finish_sign_in(id, result, window, cx);
+                if failed && this.pending_expired {
+                    this.pending_code = None;
+                    this.set_status(StatusKind::Error, "Sign-in timed out waiting for the code. Nothing was changed.", cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn cancel_pasted_code(&mut self, cx: &mut Context<Self>) {
+        if self.pending_code.take().is_some() {
+            self.set_status(StatusKind::Info, "Sign-in cancelled. Nothing was changed.", cx);
+        }
     }
 
     fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
@@ -934,34 +1027,57 @@ impl DestinationSettingsWindow {
             }
         };
         let running_here = self.sign_in.as_ref().is_some_and(|(id, _)| *id == inst.id);
+        let waiting_code = self.pending_code.as_ref().is_some_and(|(id, _)| *id == inst.id);
         let busy = self.sign_in.is_some();
-        let state = if running_here {
+        let state = if running_here && waiting_code {
+            "Checking the code..."
+        } else if running_here {
             "Waiting for the browser..."
+        } else if waiting_code {
+            "Waiting for the code..."
         } else if signed_in {
             "Signed in"
         } else {
             "Not signed in"
         };
-        div()
+        let row = div()
             .flex()
             .items_center()
             .gap(px(8.0))
             .child(field_label("Account:", p))
-            .child(badge(state, signed_in && !running_here, p))
+            .child(badge(state, signed_in && !running_here && !waiting_code, p))
             .child(div().flex_1())
             .child(
                 compact_btn("sign-in-inst", !signed_in, !busy, p)
                     .child(if signed_in { "Sign in again" } else { "Sign in" })
                     .when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.start_sign_in(w, cx)))),
             )
-            .when(running_here, |d| {
+            .when(running_here && !waiting_code, |d| {
                 d.child(compact_btn("cancel-sign-in", false, true, p).child("Cancel").on_click(cx.listener(|this, _, _, cx| this.cancel_sign_in(cx))))
+            })
+            .when(waiting_code && !running_here, |d| {
+                d.child(compact_btn("cancel-paste-code", false, true, p).child("Cancel").on_click(cx.listener(|this, _, _, cx| this.cancel_pasted_code(cx))))
             })
             .child(
                 compact_btn("sign-out-inst", false, signed_in && !busy, p)
                     .child("Sign out")
                     .when(signed_in && !busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.sign_out_selected(w, cx)))),
-            )
+            );
+        // The code box of a pasted-code sign-in: one line, never shown back after it is accepted.
+        let code_row = waiting_code.then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(field_label("Code:", p))
+                .child(div().flex_1().child(dense_input(&self.code_input, "Paste the code the provider shows", p, cx)))
+                .child(
+                    compact_btn("submit-code", true, !busy, p)
+                        .child("Submit code")
+                        .when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.submit_code(w, cx)))),
+                )
+        });
+        div().flex().flex_col().gap(px(6.0)).child(row).children(code_row)
     }
 
     fn remove_selected_instance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
