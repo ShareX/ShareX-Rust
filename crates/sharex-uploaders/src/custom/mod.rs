@@ -45,55 +45,318 @@ fn null_str<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
     Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
 
-fn is_empty_str(s: &str) -> bool {
-    s.is_empty()
-}
-
 fn is_empty_map(m: &Option<IndexMap<String, String>>) -> bool {
     m.as_ref().is_none_or(|m| m.is_empty())
 }
 
-fn none_type(t: &CustomUploaderDestinationType) -> bool {
-    t.is_empty()
+const FIELD_VERSION: u16 = 1 << 0;
+const FIELD_DESTINATION_TYPE: u16 = 1 << 1;
+const FIELD_REQUEST_URL: u16 = 1 << 2;
+const FIELD_BODY: u16 = 1 << 3;
+const FIELD_URL: u16 = 1 << 4;
+const FIELD_THUMBNAIL_URL: u16 = 1 << 5;
+const FIELD_DELETION_URL: u16 = 1 << 6;
+const FIELD_ERROR_MESSAGE: u16 = 1 << 7;
+
+/// Tracks unset fields that were explicitly present (`null`, `""`, or `"None"`) when deserialized
+/// from JSON so saving `UploadersConfig.json` keeps them in C#'s field order without adding keys
+/// that were absent. `.sxcu` export (`CustomUploaderItem::to_json`) resets this so unset fields
+/// are omitted as C#'s `DefaultValueHandling.Ignore` + `NullValueHandling.Ignore` does.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WirePresence {
+    nulls: u16,
+    empties: u16,
 }
 
-fn none_body(b: &CustomUploaderBody) -> bool {
-    *b == CustomUploaderBody::None
+impl WirePresence {
+    fn is_null(self, bit: u16) -> bool {
+        self.nulls & bit != 0
+    }
+
+    fn is_empty(self, bit: u16) -> bool {
+        self.empties & bit != 0
+    }
+
+    fn record_str(&mut self, bit: u16, raw: &WireString) {
+        match raw {
+            WireString::Absent => {}
+            WireString::Null => self.nulls |= bit,
+            WireString::Value(s) if s.is_empty() => self.empties |= bit,
+            WireString::Value(_) => {}
+        }
+    }
+
+    fn record_empty(&mut self, bit: u16, is_explicit_empty: bool) {
+        if is_explicit_empty {
+            self.empties |= bit;
+        }
+    }
 }
 
-/// A custom uploader. Field order and names match ShareX's `.sxcu` files.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase", default)]
+impl PartialEq for WirePresence {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+#[derive(Default)]
+enum WireString {
+    #[default]
+    Absent,
+    Null,
+    Value(String),
+}
+
+impl WireString {
+    fn into_string(self) -> String {
+        match self {
+            Self::Value(s) => s,
+            Self::Absent | Self::Null => String::new(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WireString {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match Option::<String>::deserialize(d)? {
+            Some(s) => Self::Value(s),
+            None => Self::Null,
+        })
+    }
+}
+
+#[derive(Default)]
+enum WirePresent<T> {
+    #[default]
+    Absent,
+    Present(T),
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for WirePresent<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        T::deserialize(d).map(Self::Present)
+    }
+}
+
+fn should_serialize_str(value: &str, wire: WirePresence, bit: u16) -> bool {
+    !value.is_empty() || wire.is_null(bit) || wire.is_empty(bit)
+}
+
+fn serialize_nullable_str<S: serde::ser::SerializeStruct>(
+    state: &mut S,
+    key: &'static str,
+    value: &str,
+    wire: WirePresence,
+    bit: u16,
+) -> Result<(), S::Error> {
+    if !value.is_empty() {
+        state.serialize_field(key, value)
+    } else if wire.is_null(bit) {
+        state.serialize_field(key, &None::<&str>)
+    } else if wire.is_empty(bit) {
+        state.serialize_field(key, "")
+    } else {
+        Ok(())
+    }
+}
+
+/// A custom uploader. Field order and names match ShareX's `CustomUploaderItem` (`.sxcu` files
+/// and `UploadersConfig.json`).
+#[derive(Clone, Debug, PartialEq)]
 pub struct CustomUploaderItem {
-    #[serde(skip_serializing_if = "is_empty_str", deserialize_with = "null_str")]
     pub version: String,
-    #[serde(skip_serializing_if = "is_empty_str", deserialize_with = "null_str")]
     pub name: String,
-    #[serde(skip_serializing_if = "none_type")]
     pub destination_type: CustomUploaderDestinationType,
     pub request_method: HttpMethod,
-    #[serde(rename = "RequestURL", skip_serializing_if = "is_empty_str", deserialize_with = "null_str")]
     pub request_url: String,
-    #[serde(skip_serializing_if = "is_empty_map")]
     pub parameters: Option<IndexMap<String, String>>,
-    #[serde(skip_serializing_if = "is_empty_map")]
     pub headers: Option<IndexMap<String, String>>,
-    #[serde(skip_serializing_if = "none_body")]
     pub body: CustomUploaderBody,
-    #[serde(skip_serializing_if = "is_empty_map")]
     pub arguments: Option<IndexMap<String, String>>,
-    #[serde(skip_serializing_if = "is_empty_str", deserialize_with = "null_str")]
     pub file_form_name: String,
-    #[serde(skip_serializing_if = "is_empty_str", deserialize_with = "null_str")]
     pub data: String,
-    #[serde(rename = "URL", skip_serializing_if = "is_empty_str", deserialize_with = "null_str")]
     pub url: String,
-    #[serde(rename = "ThumbnailURL", skip_serializing_if = "is_empty_str", deserialize_with = "null_str")]
     pub thumbnail_url: String,
-    #[serde(rename = "DeletionURL", skip_serializing_if = "is_empty_str", deserialize_with = "null_str")]
     pub deletion_url: String,
-    #[serde(skip_serializing_if = "is_empty_str", deserialize_with = "null_str")]
     pub error_message: String,
+    #[doc(hidden)]
+    pub wire_presence: WirePresence,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+struct WireCustomUploaderItem {
+    version: WireString,
+    #[serde(deserialize_with = "null_str")]
+    name: String,
+    destination_type: WirePresent<CustomUploaderDestinationType>,
+    request_method: HttpMethod,
+    #[serde(rename = "RequestURL")]
+    request_url: WireString,
+    parameters: Option<IndexMap<String, String>>,
+    headers: Option<IndexMap<String, String>>,
+    body: WirePresent<CustomUploaderBody>,
+    arguments: Option<IndexMap<String, String>>,
+    #[serde(deserialize_with = "null_str")]
+    file_form_name: String,
+    #[serde(deserialize_with = "null_str")]
+    data: String,
+    #[serde(rename = "URL")]
+    url: WireString,
+    #[serde(rename = "ThumbnailURL")]
+    thumbnail_url: WireString,
+    #[serde(rename = "DeletionURL")]
+    deletion_url: WireString,
+    error_message: WireString,
+}
+
+impl Default for WireCustomUploaderItem {
+    fn default() -> Self {
+        Self {
+            version: WireString::Absent,
+            name: String::new(),
+            destination_type: WirePresent::Absent,
+            request_method: HttpMethod::POST,
+            request_url: WireString::Absent,
+            parameters: None,
+            headers: None,
+            body: WirePresent::Absent,
+            arguments: None,
+            file_form_name: String::new(),
+            data: String::new(),
+            url: WireString::Absent,
+            thumbnail_url: WireString::Absent,
+            deletion_url: WireString::Absent,
+            error_message: WireString::Absent,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CustomUploaderItem {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = WireCustomUploaderItem::deserialize(d)?;
+        let mut wire_presence = WirePresence::default();
+        wire_presence.record_str(FIELD_VERSION, &raw.version);
+        wire_presence.record_str(FIELD_REQUEST_URL, &raw.request_url);
+        wire_presence.record_str(FIELD_URL, &raw.url);
+        wire_presence.record_str(FIELD_THUMBNAIL_URL, &raw.thumbnail_url);
+        wire_presence.record_str(FIELD_DELETION_URL, &raw.deletion_url);
+        wire_presence.record_str(FIELD_ERROR_MESSAGE, &raw.error_message);
+        let destination_type = match raw.destination_type {
+            WirePresent::Absent => CustomUploaderDestinationType::None,
+            WirePresent::Present(v) => {
+                wire_presence.record_empty(FIELD_DESTINATION_TYPE, v.is_empty());
+                v
+            }
+        };
+        let body = match raw.body {
+            WirePresent::Absent => CustomUploaderBody::None,
+            WirePresent::Present(v) => {
+                wire_presence.record_empty(FIELD_BODY, v == CustomUploaderBody::None);
+                v
+            }
+        };
+        Ok(Self {
+            version: raw.version.into_string(),
+            name: raw.name,
+            destination_type,
+            request_method: raw.request_method,
+            request_url: raw.request_url.into_string(),
+            parameters: raw.parameters,
+            headers: raw.headers,
+            body,
+            arguments: raw.arguments,
+            file_form_name: raw.file_form_name,
+            data: raw.data,
+            url: raw.url.into_string(),
+            thumbnail_url: raw.thumbnail_url.into_string(),
+            deletion_url: raw.deletion_url.into_string(),
+            error_message: raw.error_message.into_string(),
+            wire_presence,
+        })
+    }
+}
+
+impl Serialize for CustomUploaderItem {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let wire = self.wire_presence;
+        let ser_version = should_serialize_str(&self.version, wire, FIELD_VERSION);
+        let ser_name = !self.name.is_empty();
+        let ser_dest = !self.destination_type.is_empty() || wire.is_empty(FIELD_DESTINATION_TYPE);
+        let ser_req_url = should_serialize_str(&self.request_url, wire, FIELD_REQUEST_URL);
+        let ser_params = !is_empty_map(&self.parameters);
+        let ser_headers = !is_empty_map(&self.headers);
+        let ser_body = self.body != CustomUploaderBody::None || wire.is_empty(FIELD_BODY);
+        let ser_args = !is_empty_map(&self.arguments);
+        let ser_file_form = !self.file_form_name.is_empty();
+        let ser_data = !self.data.is_empty();
+        let ser_url = should_serialize_str(&self.url, wire, FIELD_URL);
+        let ser_thumb = should_serialize_str(&self.thumbnail_url, wire, FIELD_THUMBNAIL_URL);
+        let ser_del = should_serialize_str(&self.deletion_url, wire, FIELD_DELETION_URL);
+        let ser_err = should_serialize_str(&self.error_message, wire, FIELD_ERROR_MESSAGE);
+        let len = 1
+            + usize::from(ser_version)
+            + usize::from(ser_name)
+            + usize::from(ser_dest)
+            + usize::from(ser_req_url)
+            + usize::from(ser_params)
+            + usize::from(ser_headers)
+            + usize::from(ser_body)
+            + usize::from(ser_args)
+            + usize::from(ser_file_form)
+            + usize::from(ser_data)
+            + usize::from(ser_url)
+            + usize::from(ser_thumb)
+            + usize::from(ser_del)
+            + usize::from(ser_err);
+        let mut state = serializer.serialize_struct("CustomUploaderItem", len)?;
+        if ser_version {
+            serialize_nullable_str(&mut state, "Version", &self.version, wire, FIELD_VERSION)?;
+        }
+        if ser_name {
+            state.serialize_field("Name", &self.name)?;
+        }
+        if ser_dest {
+            state.serialize_field("DestinationType", &self.destination_type)?;
+        }
+        state.serialize_field("RequestMethod", &self.request_method)?;
+        if ser_req_url {
+            serialize_nullable_str(&mut state, "RequestURL", &self.request_url, wire, FIELD_REQUEST_URL)?;
+        }
+        if ser_params {
+            state.serialize_field("Parameters", &self.parameters)?;
+        }
+        if ser_headers {
+            state.serialize_field("Headers", &self.headers)?;
+        }
+        if ser_body {
+            state.serialize_field("Body", &self.body)?;
+        }
+        if ser_args {
+            state.serialize_field("Arguments", &self.arguments)?;
+        }
+        if ser_file_form {
+            state.serialize_field("FileFormName", &self.file_form_name)?;
+        }
+        if ser_data {
+            state.serialize_field("Data", &self.data)?;
+        }
+        if ser_url {
+            serialize_nullable_str(&mut state, "URL", &self.url, wire, FIELD_URL)?;
+        }
+        if ser_thumb {
+            serialize_nullable_str(&mut state, "ThumbnailURL", &self.thumbnail_url, wire, FIELD_THUMBNAIL_URL)?;
+        }
+        if ser_del {
+            serialize_nullable_str(&mut state, "DeletionURL", &self.deletion_url, wire, FIELD_DELETION_URL)?;
+        }
+        if ser_err {
+            serialize_nullable_str(&mut state, "ErrorMessage", &self.error_message, wire, FIELD_ERROR_MESSAGE)?;
+        }
+        state.end()
+    }
 }
 
 impl Default for CustomUploaderItem {
@@ -114,6 +377,7 @@ impl Default for CustomUploaderItem {
             thumbnail_url: String::new(),
             deletion_url: String::new(),
             error_message: String::new(),
+            wire_presence: WirePresence::default(),
         }
     }
 }
@@ -165,6 +429,9 @@ impl CustomUploaderItem {
 
     pub fn to_json(&self) -> String {
         let mut item = self.clone();
+        // `.sxcu` export matches C#'s `DefaultValueHandling.Ignore` + `NullValueHandling.Ignore`:
+        // omit unset/null/default fields even when loaded from `UploadersConfig.json`.
+        item.wire_presence = WirePresence::default();
         // The name is left out when it is just the host (`ShouldSerializeName`).
         if item.name == url::host_name(&item.request_url) {
             item.name.clear();
@@ -398,5 +665,146 @@ mod tests {
         let old = r#"{"Version":"13.0.0","RequestURL":"https://a.com","URL":"$json:link$"}"#;
         assert_eq!(CustomUploaderItem::from_json(old).unwrap().url, "{json:link}");
         assert!(CustomUploaderItem::from_json(r#"{"RequestURL":"https://a.com"}"#).is_err());
+    }
+
+    #[test]
+    fn null_fields_round_trip_on_config_save_in_csharp_order() {
+        let original = r#"{
+  "Version": "18.0.1",
+  "Name": "Example",
+  "DestinationType": "ImageUploader",
+  "RequestMethod": "POST",
+  "RequestURL": "https://example.invalid/upload",
+  "Body": "MultipartFormData",
+  "FileFormName": "file",
+  "URL": "{json:url}",
+  "ThumbnailURL": null,
+  "DeletionURL": null,
+  "ErrorMessage": null
+}"#;
+        let item: CustomUploaderItem = serde_json::from_str(original).unwrap();
+        assert_eq!(item.thumbnail_url, "");
+        assert_eq!(item.deletion_url, "");
+        assert_eq!(item.error_message, "");
+
+        // Saving for UploadersConfig.json preserves every null key in C#'s exact field order.
+        let written = serde_json::to_string_pretty(&item).unwrap();
+        assert_eq!(written, original);
+
+        // Also check through UploadersConfig::save.
+        let mut config = crate::UploadersConfig::default();
+        config.custom_uploaders_list.push(item.clone());
+        let path = std::env::temp_dir().join(format!(
+            "sharex-uploaders-custom-nulls-{}.json",
+            std::process::id()
+        ));
+        config.save(&path, None).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let parsed: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        let entry = &parsed["CustomUploadersList"][0];
+        assert_eq!(entry["ThumbnailURL"], serde_json::Value::Null);
+        assert_eq!(entry["DeletionURL"], serde_json::Value::Null);
+        assert_eq!(entry["ErrorMessage"], serde_json::Value::Null);
+        // Verify C# order in the saved text: URL -> ThumbnailURL -> DeletionURL -> ErrorMessage.
+        let pos_url = saved.find("\"URL\": \"{json:url}\"").unwrap();
+        let pos_thumb = saved.find("\"ThumbnailURL\": null").unwrap();
+        let pos_del = saved.find("\"DeletionURL\": null").unwrap();
+        let pos_err = saved.find("\"ErrorMessage\": null").unwrap();
+        assert!(pos_url < pos_thumb && pos_thumb < pos_del && pos_del < pos_err);
+
+        // Other C# properties without ShouldSerialize* (Version, RequestURL, URL, DestinationType,
+        // Body) also preserve explicit null / empty / "None" values on save.
+        let all_unset = r#"{
+  "Version": null,
+  "DestinationType": "None",
+  "RequestMethod": "POST",
+  "RequestURL": null,
+  "Body": "None",
+  "URL": "",
+  "ThumbnailURL": null,
+  "DeletionURL": null,
+  "ErrorMessage": null
+}"#;
+        let unset_item: CustomUploaderItem = serde_json::from_str(all_unset).unwrap();
+        assert_eq!(serde_json::to_string_pretty(&unset_item).unwrap(), all_unset);
+
+        // Setting a previously-null field to a non-empty string serializes the new value.
+        let mut edited = item;
+        edited.thumbnail_url = "{json:thumb}".into();
+        let edited_val = serde_json::to_value(&edited).unwrap();
+        assert_eq!(edited_val["ThumbnailURL"], "{json:thumb}");
+        assert_eq!(edited_val["DeletionURL"], serde_json::Value::Null);
+        assert_eq!(edited_val["ErrorMessage"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn sxcu_export_omits_null_and_default_fields() {
+        let from_config = r#"{
+  "Version": "18.0.1",
+  "Name": "Example",
+  "DestinationType": "ImageUploader",
+  "RequestMethod": "POST",
+  "RequestURL": "https://example.invalid/upload",
+  "Body": "MultipartFormData",
+  "FileFormName": "file",
+  "URL": "{json:url}",
+  "ThumbnailURL": null,
+  "DeletionURL": null,
+  "ErrorMessage": null
+}"#;
+        let item: CustomUploaderItem = serde_json::from_str(from_config).unwrap();
+        let exported = item.to_json();
+        let value: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        let obj = value.as_object().unwrap();
+        assert!(!obj.contains_key("ThumbnailURL"));
+        assert!(!obj.contains_key("DeletionURL"));
+        assert!(!obj.contains_key("ErrorMessage"));
+        assert_eq!(obj["URL"], "{json:url}");
+
+        // Explicit "None" enums and empty strings are also omitted on .sxcu export, matching C#'s
+        // `JsonHelpers.SerializeToFile(..., DefaultValueHandling.Ignore, NullValueHandling.Ignore)`.
+        let all_unset = r#"{
+  "Version": null,
+  "DestinationType": "None",
+  "RequestMethod": "POST",
+  "RequestURL": null,
+  "Body": "None",
+  "URL": "",
+  "ThumbnailURL": null,
+  "DeletionURL": null,
+  "ErrorMessage": null
+}"#;
+        let unset_item: CustomUploaderItem = serde_json::from_str(all_unset).unwrap();
+        let unset_export: serde_json::Value = serde_json::from_str(&unset_item.to_json()).unwrap();
+        let unset_obj = unset_export.as_object().unwrap();
+        assert_eq!(unset_obj.len(), 1);
+        assert_eq!(unset_obj["RequestMethod"], "POST");
+    }
+
+    #[test]
+    fn missing_keys_stay_missing_on_save() {
+        // Decision: keys that were absent in the input JSON stay absent on save rather than being
+        // synthesized as `null`. Although C# `SettingsBase.Save` would write `null` for missing
+        // keys on its next save, C# deserializes missing keys identically to `null`, and keeping
+        // missing keys absent avoids churn on files that omit them (such as the
+        // `UploadersConfig.accounts.json` round-trip fixtures) while still preserving every `null`
+        // key already present in a real C# `UploadersConfig.json` (SC-01).
+        let without_nulls = r#"{
+  "Version": "18.0.0",
+  "Name": "My text host",
+  "DestinationType": "TextUploader",
+  "RequestMethod": "POST",
+  "RequestURL": "https://paste.example.invalid/api",
+  "Body": "FormURLEncoded",
+  "URL": "{json:url}"
+}"#;
+        let item: CustomUploaderItem = serde_json::from_str(without_nulls).unwrap();
+        let written = serde_json::to_string_pretty(&item).unwrap();
+        assert_eq!(written, without_nulls);
+        let obj = serde_json::to_value(&item).unwrap();
+        assert!(obj.get("ThumbnailURL").is_none());
+        assert!(obj.get("DeletionURL").is_none());
+        assert!(obj.get("ErrorMessage").is_none());
     }
 }
