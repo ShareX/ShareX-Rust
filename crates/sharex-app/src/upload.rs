@@ -173,7 +173,8 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
     };
     let proxy = job_proxy(&state.config);
     let progress: Arc<Mutex<Option<Progress>>> = Arc::new(Mutex::new(None));
-    let cancel = Arc::new(AtomicBool::new(false));
+    // A download task has its stop flag from the moment it is listed (`upload_jobs::begin_download_row`).
+    let cancel = state.tasks.iter().find(|t| t.id == item_id).and_then(|t| t.upload_cancel.clone()).unwrap_or_default();
     let job = Job {
         progress: Some({
             let p = progress.clone();
