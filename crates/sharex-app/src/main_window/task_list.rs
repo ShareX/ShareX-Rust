@@ -124,7 +124,7 @@ pub(super) fn status_text(task: &TaskItem) -> String {
         // `upload::start` keeps a download and upload task `Preparing` while it downloads, and only that task has its
         // stop flag before it is `Working`.
         TaskStatus::Preparing if task.upload_cancel.is_some() => m::UploadTask_DownloadAndUpload_Downloading,
-        TaskStatus::Preparing | TaskStatus::Working if task.upload_cancel.is_some() => m::UploadTask_DoUploadJob_Uploading,
+        TaskStatus::Working if task.upload_cancel.is_some() => m::UploadTask_DoUploadJob_Uploading,
         // `TaskJob.Job` (a capture, which has its image before it has a file) and `TaskJob.TextUpload`.
         TaskStatus::Preparing | TaskStatus::Working if task.data_kind == DataKind::Text || (task.image.is_some() && task.file_path.is_none()) => {
             m::UploadTask_Prepare_Preparing

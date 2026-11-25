@@ -228,19 +228,23 @@ impl ProgressManager {
     }
 }
 
-/// A reader that reports progress and stops when the job is cancelled.
+/// A reader that reports progress and stops when the job is cancelled. The bytes of a read count when the next read
+/// is asked for, ending with the read at the end of the body: the request has written them by then, as `TransferData`
+/// counts a chunk after writing it.
 struct ProgressReader<R> {
     inner: R,
     job: Job,
     /// Only the file part counts toward progress.
     counted: (u64, u64),
     position: u64,
+    /// The counted bytes of the last read, not yet in `progress`.
+    pending: u64,
     progress: ProgressManager,
 }
 
 impl<R> ProgressReader<R> {
     fn new(inner: R, job: &Job, counted: (u64, u64)) -> Self {
-        Self { inner, job: job.clone(), counted, position: 0, progress: ProgressManager::new(counted.1 - counted.0, Instant::now()) }
+        Self { inner, job: job.clone(), counted, position: 0, pending: 0, progress: ProgressManager::new(counted.1 - counted.0, Instant::now()) }
     }
 }
 
@@ -249,19 +253,20 @@ impl<R: Read> Read for ProgressReader<R> {
         if self.job.is_cancelled() {
             return Err(std::io::Error::other("cancelled"));
         }
-        let n = self.inner.read(buf)?;
-        let start = self.position;
-        self.position += n as u64;
-        let (from, to) = self.counted;
-        let counted = self.position.min(to).saturating_sub(start.max(from));
-        if counted > 0 {
+        let written = std::mem::take(&mut self.pending);
+        if written > 0 {
             let now = Instant::now();
-            if self.progress.update(counted, now)
+            if self.progress.update(written, now)
                 && let Some(f) = &self.job.progress
             {
                 f(self.progress.progress(now));
             }
         }
+        let n = self.inner.read(buf)?;
+        let start = self.position;
+        self.position += n as u64;
+        let (from, to) = self.counted;
+        self.pending = self.position.min(to).saturating_sub(start.max(from));
         Ok(n)
     }
 }
@@ -808,7 +813,7 @@ fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)],
     if is_http(url) && let Some(auth) = proxy_url.as_deref().and_then(proxy_authorization) {
         request = request.set("Proxy-Authorization", &auth);
     }
-    let make = |inner: Box<dyn Read + Send>, length: u64, counted: (u64, u64)| ProgressReader::new(inner, job, counted).take(length);
+    let make = |inner: Box<dyn Read + Send>, length: u64, counted: (u64, u64)| ProgressReader::new(inner.take(length), job, counted);
     let result = match body {
         Body::None => request.call(),
         Body::Bytes(bytes, content_type) => {
@@ -905,8 +910,9 @@ fn open_download(job: &Job, url: &str) -> anyhow::Result<(ProgressReader<Box<dyn
     };
     let length = response.header("Content-Length").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
     // `WebHelpers.DownloadFileAsync` reports no progress: the job's progress is an upload's, so a download that runs
-    // before the upload (`TaskJob.DownloadUpload`) never shows in it. The reader still stops when the job is cancelled.
-    let reader = ProgressReader::new(response.into_reader(), &Job { progress: None, ..job.clone() }, (0, 0));
+    // before the upload (`TaskJob.DownloadUpload`) never shows in it. No byte is counted, and the reader still stops
+    // when the job is cancelled.
+    let reader = ProgressReader::new(response.into_reader(), job, (0, 0));
     Ok((reader, length))
 }
 
@@ -942,7 +948,8 @@ pub fn download_bytes(job: &Job, url: &str, max_bytes: usize) -> anyhow::Result<
     Ok(out)
 }
 
-/// `WebHelpers.DownloadFileAsync`: downloads `url` into `path` with progress, stopping when the job is cancelled.
+/// `WebHelpers.DownloadFileAsync`: downloads `url` into `path` without reporting progress, stopping when the job is
+/// cancelled.
 /// A failed download leaves no file behind.
 pub fn download_file(job: &Job, url: &str, path: &std::path::Path) -> anyhow::Result<()> {
     let (mut reader, _) = open_download(job, url)?;
@@ -1301,7 +1308,7 @@ mod tests {
     }
 
     #[test]
-    fn download_file_cancels_promptly_during_transfer_and_reports_no_progress() {
+    fn download_file_cancels_promptly_during_transfer() {
         use std::io::Write;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1312,11 +1319,7 @@ mod tests {
             if let Ok((mut stream, _)) = listener.accept() {
                 let mut buf = [0u8; 1024];
                 let _ = stream.read(&mut buf);
-                let _ = stream.write_all(b"HTTP/1.1 200 OK
-Content-Length: 100
-Connection: close
-
-12345");
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n12345");
                 let _ = stream.flush();
                 // Stopped mid-transfer: the next read after these bytes sees it, while the connection stays open.
                 cancel.store(true, Ordering::SeqCst);
@@ -1326,10 +1329,6 @@ Connection: close
             }
         });
 
-        // `WebHelpers.DownloadFileAsync` reports no progress, so the job's upload progress never sees the download.
-        let reports = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counted = reports.clone();
-        let job = Job { progress: Some(Arc::new(move |_| _ = counted.fetch_add(1, Ordering::SeqCst))), ..job };
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let path = std::env::temp_dir().join(format!("sharex-http-cancel-test-{}-{nonce}.tmp", std::process::id()));
         let url = format!("http://127.0.0.1:{}/file.bin", addr.port());
@@ -1338,7 +1337,41 @@ Connection: close
         let _ = handle.join();
         assert!(err.to_string().contains("cancelled"));
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn download_file_reports_no_progress() {
+        // `WebHelpers.DownloadFileAsync` reports no progress, so the job's upload progress never sees the download,
+        // not even the end of it.
+        let (url, handle) = serve_http(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\n12345".to_vec());
+        let reports = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = reports.clone();
+        let job = Job { progress: Some(Arc::new(move |_| _ = counted.fetch_add(1, Ordering::SeqCst))), ..Default::default() };
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let path = std::env::temp_dir().join(format!("sharex-http-progress-test-{}-{nonce}.tmp", std::process::id()));
+        download_file(&job, &url, &path).unwrap();
+        handle.join().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"12345");
+        let _ = std::fs::remove_file(&path);
         assert_eq!(reports.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn progress_reader_counts_a_read_when_the_next_one_starts() {
+        let reports = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = reports.clone();
+        let job = Job { progress: Some(Arc::new(move |p: Progress| seen.lock().unwrap().push(p.position))), ..Default::default() };
+        // A 2-byte head, 4 counted bytes and a 2-byte tail, read 3 bytes at a time.
+        let mut reader = ProgressReader::new(Cursor::new(b"hhDATAtt".to_vec()).take(8), &job, (2, 6));
+        let mut buf = [0u8; 3];
+        assert_eq!(reader.read(&mut buf).unwrap(), 3);
+        assert_eq!(reader.read(&mut buf).unwrap(), 3);
+        // The file part is all read, but its last bytes are not written yet: nothing is reported until the next read.
+        assert!(reports.lock().unwrap().is_empty());
+        assert_eq!(reader.read(&mut buf).unwrap(), 2);
+        assert_eq!(*reports.lock().unwrap(), vec![4]);
+        assert_eq!(reader.read(&mut buf).unwrap(), 0);
+        assert_eq!(*reports.lock().unwrap(), vec![4]);
     }
 
     #[test]
