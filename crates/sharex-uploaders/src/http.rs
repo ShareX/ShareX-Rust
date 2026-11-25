@@ -22,7 +22,8 @@ pub struct Progress {
 
 impl Progress {
     pub fn percentage(&self) -> f64 {
-        if self.length == 0 { 0.0 } else { self.position as f64 * 100.0 / self.length as f64 }
+        // `(double)Position / Length * 100`, in that order: 29 of 100 is 28.999999999999996, shown as 28%.
+        if self.length == 0 { 0.0 } else { self.position as f64 / self.length as f64 * 100.0 }
     }
 
     /// The estimated time left.
@@ -958,6 +959,15 @@ pub fn request(job: &Job, errors: &mut Vec<String>, method: Method, url: &str, h
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn percentage_divides_first_like_progress_manager() {
+        let p = |position, length| Progress { position, length, ..Default::default() }.percentage();
+        // `(double)29 / 100 * 100` is 28.999999999999996, so `(int)` gives 28, as ShareX's taskbar and tray show.
+        assert_eq!(p(29, 100) as i32, 28);
+        assert_eq!(p(50, 100), 50.0);
+        assert_eq!(p(1, 0), 0.0);
+    }
 
     #[test]
     fn multipart_layout() {

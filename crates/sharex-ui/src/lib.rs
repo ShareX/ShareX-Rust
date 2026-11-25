@@ -23,7 +23,7 @@ pub mod tooltip;
 pub mod vector;
 mod sys;
 
-pub use sys::application;
+pub use sys::{application, file_thumbnail};
 
 pub use icon::{icon, Icon};
 
