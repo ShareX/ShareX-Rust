@@ -135,6 +135,8 @@ pub struct TextOutline {
     pub path: Option<tiny_skia::Path>,
     pub width: f32,
     pub height: f32,
+    /// The first line's baseline, from the top of the layout box.
+    pub baseline: f32,
 }
 
 impl TextEngine {
@@ -199,7 +201,8 @@ impl TextEngine {
             }
         }
         let height = runs.len().max(1) as f32 * spec.size * LINE_HEIGHT;
-        TextOutline { path: pb.finish(), width: text_width, height }
+        let baseline = runs.first().map_or(spec.size, |r| r.0);
+        TextOutline { path: pb.finish(), width: text_width, height, baseline }
     }
 }
 

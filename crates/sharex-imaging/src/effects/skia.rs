@@ -1,0 +1,819 @@
+//! The SkiaSharp operations the C# effects call (image filters, color filters, mask filters, `SKColor` color models
+//! and `System.Random`), so each effect can be ported call for call.
+//!
+//! Images are straight alpha (`RgbaImage`, `Px`); tiny-skia pixmaps are premultiplied, as Skia's are. Skia keeps
+//! premultiplied pixels, so a transparent pixel has no color: functions that work on straight pixels treat the color
+//! of a fully transparent pixel as black, as Skia would see it.
+
+use super::helpers::*;
+use image::RgbaImage;
+use tiny_skia::{Pixmap, PremultipliedColorU8};
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Gaussian blur (`SKImageFilter.CreateBlur`, `SKMaskFilter.CreateBlur`)
+
+/// `SKImageFilter.CreateBlur(sigma_x, sigma_y)` drawn onto a canvas of the source's size: pixels outside the image
+/// count as transparent (Skia's default `Decal` tile mode), and the result keeps the source size.
+pub fn blur(src: &RgbaImage, sigma_x: f32, sigma_y: f32) -> RgbaImage {
+    let mut pixmap = to_pixmap(src);
+    blur_pixmap(&mut pixmap, sigma_x, sigma_y);
+    from_pixmap(&pixmap)
+}
+
+/// [`blur`] of a premultiplied pixmap, in place: the layer a shape drawn with `SKMaskFilter.CreateBlur(Normal, sigma)`
+/// or `SKImageFilter.CreateBlur` is drawn into before it is composited.
+pub fn blur_pixmap(pixmap: &mut Pixmap, sigma_x: f32, sigma_y: f32) {
+    let (w, h) = (pixmap.width() as usize, pixmap.height() as usize);
+    // SAFETY: `PremultipliedColorU8` is four `u8`s (`repr(transparent)` over `[u8; 4]` in tiny-skia), so the pixel
+    // buffer can be viewed as `[u8; 4]` values; blurring premultiplied values keeps every channel at or below alpha.
+    let data: &mut [[u8; 4]] = unsafe {
+        let px = pixmap.pixels_mut();
+        std::slice::from_raw_parts_mut(px.as_mut_ptr() as *mut [u8; 4], px.len())
+    };
+    blur_premultiplied(data, w, h, sigma_x, sigma_y);
+}
+
+/// Blurs one channel (a coverage or alpha mask) of `w` x `h`, transparent outside.
+pub fn blur_alpha(mask: &mut [u8], w: usize, h: usize, sigma_x: f32, sigma_y: f32) {
+    let mut px: Vec<[u8; 4]> = mask.iter().map(|&a| [a, a, a, a]).collect();
+    blur_premultiplied(&mut px, w, h, sigma_x, sigma_y);
+    for (m, p) in mask.iter_mut().zip(&px) {
+        *m = p[3];
+    }
+}
+
+/// How far a blur of `sigma` reaches past a pixel, in pixels (Skia's `3 * sigma`, rounded up).
+pub fn blur_reach(sigma: f32) -> u32 {
+    if !(sigma > 0.0) { 0 } else { (sigma * 3.0).ceil() as u32 }
+}
+
+/// The edge-clamped blur `AnalogEffectHelper.CreateBlurredClamp` and many filters build by hand: the source padded
+/// by `padding` with its edge pixels repeated (`SKShaderTileMode.Clamp`), blurred with `sigma`, cut back to the source.
+pub fn blur_clamped_padded(src: &RgbaImage, sigma: f32, padding: u32) -> RgbaImage {
+    let padded = pad_clamp(src, padding);
+    let blurred = blur(&padded, sigma, sigma);
+    crop_rect(&blurred, padding, padding, src.width(), src.height())
+}
+
+/// `AnalogEffectHelper.CreateBlurredClamp(source, radius)`.
+pub fn blurred_clamp(src: &RgbaImage, radius: f32) -> RgbaImage {
+    if radius <= 0.01 {
+        return src.clone();
+    }
+    let padding = 2.max((radius * 2.0).ceil() as u32);
+    blur_clamped_padded(src, (radius / 3.0).max(0.001), padding)
+}
+
+/// The source with `padding` pixels added on every side, filled with the nearest edge pixel.
+pub fn pad_clamp(src: &RgbaImage, padding: u32) -> RgbaImage {
+    let (w, h) = (src.width() as i64, src.height() as i64);
+    let p = padding as i64;
+    RgbaImage::from_fn(src.width() + padding * 2, src.height() + padding * 2, |x, y| {
+        let sx = (x as i64 - p).clamp(0, w - 1) as u32;
+        let sy = (y as i64 - p).clamp(0, h - 1) as u32;
+        *src.get_pixel(sx, sy)
+    })
+}
+
+/// The `w` x `h` part of `src` at (`x`, `y`), transparent where it is outside `src`.
+pub fn crop_rect(src: &RgbaImage, x: u32, y: u32, w: u32, h: u32) -> RgbaImage {
+    RgbaImage::from_fn(w.max(1), h.max(1), |cx, cy| {
+        let (sx, sy) = (x + cx, y + cy);
+        if sx < src.width() && sy < src.height() { *src.get_pixel(sx, sy) } else { image::Rgba([0, 0, 0, 0]) }
+    })
+}
+
+/// Skia's raster Gaussian (`GaussPass`): three box passes per axis, sized as the SVG `feGaussianBlur` spec
+/// describes; a window of one (sigma below about 0.8) leaves the image as it is. Measured against SkiaSharp: the
+/// impulse responses match exactly. Pixels outside are transparent.
+pub fn blur_premultiplied(px: &mut [[u8; 4]], w: usize, h: usize, sigma_x: f32, sigma_y: f32) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    let mut tmp = vec![[0u8; 4]; w * h];
+    if box_window(sigma_x) > 1 {
+        horizontal(px, &mut tmp, w, h, sigma_x);
+    }
+    if box_window(sigma_y) > 1 {
+        let mut t = transpose(px, w, h);
+        let mut t2 = vec![[0u8; 4]; w * h];
+        horizontal(&mut t, &mut t2, h, w, sigma_y);
+        px.copy_from_slice(&transpose(&t, h, w));
+    }
+}
+
+/// `calculate_window`: floor(sigma * 3 * sqrt(2 pi) / 4 + 0.5), at least 1.
+fn box_window(sigma: f32) -> usize {
+    if !(sigma > 0.0) {
+        return 1;
+    }
+    ((sigma as f64 * 3.0 * (2.0 * std::f64::consts::PI).sqrt() / 4.0 + 0.5).floor() as usize).max(1)
+}
+
+fn horizontal(px: &mut [[u8; 4]], tmp: &mut [[u8; 4]], w: usize, h: usize, sigma: f32) {
+    let d = box_window(sigma);
+    let r = d / 2;
+    let passes: [(usize, usize); 3] = if d % 2 == 1 {
+        [(r, r), (r, r), (r, r)]
+    } else {
+        // Two boxes of d, one shifted left and one right, then one of d + 1 centered.
+        [(r, r - 1), (r - 1, r), (r, r)]
+    };
+    par_bands(px, tmp, w, h, |src, dst| gauss_row(src, dst, &passes));
+    px.copy_from_slice(tmp);
+}
+
+/// The three box passes over one row as one exact convolution, divided and rounded once, as `GaussPass` does.
+fn gauss_row(src: &[[u8; 4]], dst: &mut [[u8; 4]], passes: &[(usize, usize); 3]) {
+    let w = src.len();
+    let left: usize = passes.iter().map(|p| p.0).sum();
+    let right: usize = passes.iter().map(|p| p.1).sum();
+    let n = w + left + right;
+    let mut a = vec![[0u64; 4]; n];
+    for (i, p) in src.iter().enumerate() {
+        a[left + i] = [p[0] as u64, p[1] as u64, p[2] as u64, p[3] as u64];
+    }
+    let mut b = vec![[0u64; 4]; n];
+    let mut divisor = 1u64;
+    for &(l, r) in passes {
+        divisor *= (l + r + 1) as u64;
+        let mut sum = [0u64; 4];
+        for k in 0..=r.min(n - 1) {
+            for c in 0..4 {
+                sum[c] += a[k][c];
+            }
+        }
+        for x in 0..n {
+            b[x] = sum;
+            if x >= l {
+                for c in 0..4 {
+                    sum[c] -= a[x - l][c];
+                }
+            }
+            if x + r + 1 < n {
+                for c in 0..4 {
+                    sum[c] += a[x + r + 1][c];
+                }
+            }
+        }
+        std::mem::swap(&mut a, &mut b);
+    }
+    let half = divisor / 2;
+    for (x, d) in dst.iter_mut().enumerate() {
+        let v = a[left + x];
+        let alpha = ((v[3] + half) / divisor).min(255) as u8;
+        let ch = |c: usize| (((v[c] + half) / divisor).min(255) as u8).min(alpha);
+        *d = [ch(0), ch(1), ch(2), alpha];
+    }
+}
+
+fn par_bands(src: &[[u8; 4]], dst: &mut [[u8; 4]], w: usize, h: usize, f: impl Fn(&[[u8; 4]], &mut [[u8; 4]]) + Sync) {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(h).min((w * h / 65_536).max(1));
+    if threads <= 1 {
+        for (s, d) in src.chunks(w).zip(dst.chunks_mut(w)) {
+            f(s, d);
+        }
+        return;
+    }
+    let band = h.div_ceil(threads) * w;
+    std::thread::scope(|scope| {
+        for (s, d) in src.chunks(band).zip(dst.chunks_mut(band)) {
+            let f = &f;
+            scope.spawn(move || {
+                for (s, d) in s.chunks(w).zip(d.chunks_mut(w)) {
+                    f(s, d);
+                }
+            });
+        }
+    });
+}
+
+fn transpose(px: &[[u8; 4]], w: usize, h: usize) -> Vec<[u8; 4]> {
+    let mut out = vec![[0u8; 4]; w * h];
+    const B: usize = 32;
+    for by in (0..h).step_by(B) {
+        for bx in (0..w).step_by(B) {
+            for y in by..(by + B).min(h) {
+                for x in bx..(bx + B).min(w) {
+                    out[x * h + y] = px[y * w + x];
+                }
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Color filters
+
+/// The straight color Skia sees for a pixel: no color under zero alpha.
+#[inline]
+pub fn skia_px(c: Px) -> Px {
+    if c[3] == 0 { TRANSPARENT } else { c }
+}
+
+/// `SKColorFilter.CreateColorMatrix(m)` on one straight pixel: a 4 x 5 row-major matrix over unpremultiplied
+/// channels in 0..1, the fifth column a translation in 0..1, results clamped.
+pub fn color_matrix_px(c: Px, m: &[f32; 20]) -> Px {
+    let c = skia_px(c);
+    let [r, g, b, a] = [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, c[3] as f32 / 255.0];
+    let row = |i: usize| clamp01(m[i] * r + m[i + 1] * g + m[i + 2] * b + m[i + 3] * a + m[i + 4]);
+    let oa = row(15);
+    if oa <= 0.0 {
+        return TRANSPARENT;
+    }
+    [to_byte(row(0) * 255.0), to_byte(row(5) * 255.0), to_byte(row(10) * 255.0), to_byte(oa * 255.0)]
+}
+
+/// `ApplyColorMatrix`: the source drawn through `SKColorFilter.CreateColorMatrix(m)`.
+pub fn color_matrix(src: &RgbaImage, m: &[f32; 20]) -> RgbaImage {
+    map_pixels(src, |c| color_matrix_px(c, m))
+}
+
+/// `SKColorFilter.CreateTable(a, r, g, b)` (a `None` table keeps the channel), on unpremultiplied channels.
+pub fn color_table(src: &RgbaImage, a: Option<&[u8; 256]>, r: Option<&[u8; 256]>, g: Option<&[u8; 256]>, b: Option<&[u8; 256]>) -> RgbaImage {
+    map_pixels(src, |c| {
+        let c = skia_px(c);
+        let t = |table: Option<&[u8; 256]>, v: u8| table.map_or(v, |t| t[v as usize]);
+        let out = [t(r, c[0]), t(g, c[1]), t(b, c[2]), t(a, c[3])];
+        if out[3] == 0 { TRANSPARENT } else { out }
+    })
+}
+
+/// `ApplyPixelOperation`: every pixel mapped by `f`, rows split over the CPU cores.
+pub fn map_pixels(src: &RgbaImage, f: impl Fn(Px) -> Px + Sync) -> RgbaImage {
+    let s = Src::new(src);
+    par_rows(s.w, s.h, |y, row| {
+        let line = &s.px[y * s.w..(y + 1) * s.w];
+        for (d, c) in row.iter_mut().zip(line) {
+            *d = f(*c);
+        }
+    })
+}
+
+/// The Skia blend modes the effects use (`SKBlendMode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blend {
+    Clear,
+    Src,
+    SrcOver,
+    SrcIn,
+    DstIn,
+    DstOut,
+    Modulate,
+    Multiply,
+    Screen,
+    Overlay,
+}
+
+impl Blend {
+    pub fn tiny_skia(self) -> tiny_skia::BlendMode {
+        use tiny_skia::BlendMode as B;
+        match self {
+            Self::Clear => B::Clear,
+            Self::Src => B::Source,
+            Self::SrcOver => B::SourceOver,
+            Self::SrcIn => B::SourceIn,
+            Self::DstIn => B::DestinationIn,
+            Self::DstOut => B::DestinationOut,
+            Self::Modulate => B::Modulate,
+            Self::Multiply => B::Multiply,
+            Self::Screen => B::Screen,
+            Self::Overlay => B::Overlay,
+        }
+    }
+}
+
+/// Skia's blend of a straight source pixel over a straight destination pixel with `mode`, computed on premultiplied
+/// values as Skia does, returned straight.
+pub fn blend_px(mode: Blend, src: Px, dst: Px) -> Px {
+    let s = premul_f(skia_px(src));
+    let d = premul_f(skia_px(dst));
+    let (sa, da) = (s[3], d[3]);
+    let o: [f32; 4] = match mode {
+        Blend::Clear => [0.0; 4],
+        Blend::Src => s,
+        Blend::SrcOver => std::array::from_fn(|i| s[i] + d[i] * (1.0 - sa)),
+        Blend::SrcIn => std::array::from_fn(|i| s[i] * da),
+        Blend::DstIn => std::array::from_fn(|i| d[i] * sa),
+        Blend::DstOut => std::array::from_fn(|i| d[i] * (1.0 - sa)),
+        Blend::Modulate => std::array::from_fn(|i| s[i] * d[i]),
+        Blend::Multiply => std::array::from_fn(|i| {
+            if i == 3 { sa + da - sa * da } else { s[i] * (1.0 - da) + d[i] * (1.0 - sa) + s[i] * d[i] }
+        }),
+        Blend::Screen => std::array::from_fn(|i| s[i] + d[i] - s[i] * d[i]),
+        Blend::Overlay => std::array::from_fn(|i| {
+            if i == 3 {
+                sa + da - sa * da
+            } else {
+                let (sc, dc) = (s[i], d[i]);
+                let base = sc * (1.0 - da) + dc * (1.0 - sa);
+                if 2.0 * dc <= da { base + 2.0 * sc * dc } else { base + sa * da - 2.0 * (da - dc) * (sa - sc) }
+            }
+        }),
+    };
+    unpremul_f(o)
+}
+
+/// `SKColorFilter.CreateBlendMode(color, mode)` on one pixel: `color` blended onto the pixel.
+pub fn blend_color_filter_px(c: Px, color: Px, mode: Blend) -> Px {
+    blend_px(mode, color, c)
+}
+
+fn premul_f(c: Px) -> [f32; 4] {
+    let a = c[3] as f32 / 255.0;
+    [c[0] as f32 / 255.0 * a, c[1] as f32 / 255.0 * a, c[2] as f32 / 255.0 * a, a]
+}
+
+fn unpremul_f(o: [f32; 4]) -> Px {
+    let a = clamp01(o[3]);
+    if a <= 0.0 {
+        return TRANSPARENT;
+    }
+    let ab = to_byte(a * 255.0);
+    if ab == 0 {
+        return TRANSPARENT;
+    }
+    [to_byte(clamp01(o[0] / a) * 255.0), to_byte(clamp01(o[1] / a) * 255.0), to_byte(clamp01(o[2] / a) * 255.0), ab]
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Image filters
+
+/// `SKImageFilter.CreateMatrixConvolution` with a 3 x 3 kernel and its target at the center (`ConvolutionHelper.Apply3x3`).
+/// Skia applies the tile mode only to a crop rectangle, which the effects never pass, so pixels outside the image are
+/// transparent whatever tile mode the C# code names (measured against SkiaSharp). `bias` is in 0..255 units. With `convolve_alpha` the premultiplied channels and
+/// alpha are convolved; without, the unpremultiplied colors are and alpha stays.
+pub fn convolve_3x3(src: &RgbaImage, kernel: &[f32; 9], gain: f32, bias: f32, convolve_alpha: bool) -> RgbaImage {
+    let s = Src::new(src);
+    let (w, h) = (s.w as i64, s.h as i64);
+    par_rows(s.w, s.h, |y, row| {
+        for (x, out) in row.iter_mut().enumerate() {
+            let mut acc = [0f32; 4];
+            for ky in 0..3i64 {
+                for kx in 0..3i64 {
+                    let (sx, sy) = (x as i64 + kx - 1, y as i64 + ky - 1);
+                    if sx < 0 || sy < 0 || sx >= w || sy >= h {
+                        continue;
+                    }
+                    let p = skia_px(s.at(sx as usize, sy as usize));
+                    let k = kernel[(ky * 3 + kx) as usize];
+                    if convolve_alpha {
+                        let a = p[3] as f32 / 255.0;
+                        acc[0] += p[0] as f32 * a * k;
+                        acc[1] += p[1] as f32 * a * k;
+                        acc[2] += p[2] as f32 * a * k;
+                        acc[3] += p[3] as f32 * k;
+                    } else {
+                        for c in 0..3 {
+                            acc[c] += p[c] as f32 * k;
+                        }
+                    }
+                }
+            }
+            *out = if convolve_alpha {
+                let a = (acc[3] * gain + bias).clamp(0.0, 255.0);
+                if a <= 0.0 {
+                    TRANSPARENT
+                } else {
+                    let c = |v: f32| (v * gain + bias).clamp(0.0, a) / a * 255.0;
+                    let ab = to_byte(a);
+                    if ab == 0 { TRANSPARENT } else { [to_byte(c(acc[0])), to_byte(c(acc[1])), to_byte(c(acc[2])), ab] }
+                }
+            } else {
+                let center = skia_px(s.at(x, y));
+                if center[3] == 0 {
+                    TRANSPARENT
+                } else {
+                    [to_byte(acc[0] * gain + bias), to_byte(acc[1] * gain + bias), to_byte(acc[2] * gain + bias), center[3]]
+                }
+            };
+        }
+    })
+}
+
+/// `SKImageFilter.CreateDilate(rx, ry)`: each channel the maximum over a (2 rx + 1) x (2 ry + 1) box, on premultiplied
+/// values, transparent outside.
+pub fn dilate(src: &RgbaImage, rx: u32, ry: u32) -> RgbaImage {
+    morphology(src, rx, ry, true)
+}
+
+/// `SKImageFilter.CreateErode(rx, ry)`: the minimum instead.
+pub fn erode(src: &RgbaImage, rx: u32, ry: u32) -> RgbaImage {
+    morphology(src, rx, ry, false)
+}
+
+fn morphology(src: &RgbaImage, rx: u32, ry: u32, max: bool) -> RgbaImage {
+    let pixmap = to_pixmap(src);
+    let (w, h) = (pixmap.width() as usize, pixmap.height() as usize);
+    let data: Vec<[u8; 4]> = pixmap.pixels().iter().map(|p| [p.red(), p.green(), p.blue(), p.alpha()]).collect();
+    let pick = |a: u8, b: u8| if max { a.max(b) } else { a.min(b) };
+    let pass = |data: &[[u8; 4]], w: usize, h: usize, r: usize| -> Vec<[u8; 4]> {
+        let mut out = vec![[0u8; 4]; w * h];
+        par_bands(data, &mut out, w, h, |s, d| {
+            for x in 0..w {
+                let lo = x.saturating_sub(r);
+                let hi = (x + r).min(w - 1);
+                let mut v = s[lo];
+                for p in &s[lo + 1..=hi] {
+                    v = std::array::from_fn(|c| pick(v[c], p[c]));
+                }
+                if !max && (x < r || x + r >= w) {
+                    // Outside is transparent, so an erode near the edge reaches it.
+                    v = [0; 4];
+                }
+                d[x] = v;
+            }
+        });
+        out
+    };
+    let mut data = if rx > 0 { pass(&data, w, h, rx as usize) } else { data };
+    if ry > 0 {
+        let t = transpose(&data, w, h);
+        let t = pass(&t, h, w, ry as usize);
+        data = transpose(&t, h, w);
+    }
+    let mut out = Pixmap::new(w as u32, h as u32).expect("non-empty size");
+    for (d, p) in out.pixels_mut().iter_mut().zip(&data) {
+        *d = PremultipliedColorU8::from_rgba(p[0].min(p[3]), p[1].min(p[3]), p[2].min(p[3]), p[3]).unwrap_or(PremultipliedColorU8::TRANSPARENT);
+    }
+    from_pixmap(&out)
+}
+
+/// Draws a premultiplied `layer` onto `target` at (`x`, `y`) with `mode` and `opacity` (a `SKPaint` with
+/// `BlendMode` and `Color.WithAlpha`).
+pub fn draw_layer(target: &mut Pixmap, layer: &Pixmap, x: i32, y: i32, mode: Blend, opacity: f32) {
+    let paint = tiny_skia::PixmapPaint { opacity: clamp01(opacity), blend_mode: mode.tiny_skia(), quality: tiny_skia::FilterQuality::Nearest };
+    target.draw_pixmap(x, y, layer.as_ref(), &paint, tiny_skia::Transform::identity(), None);
+}
+
+/// A tiny-skia color from a straight pixel.
+pub fn color(c: Px) -> tiny_skia::Color {
+    tiny_skia::Color::from_rgba8(c[0], c[1], c[2], c[3])
+}
+
+/// A solid, antialiased paint of a straight color (`new SKPaint { Color = c, IsAntialias = true }`).
+pub fn paint(c: Px) -> tiny_skia::Paint<'static> {
+    let mut p = tiny_skia::Paint::default();
+    p.set_color(color(c));
+    p.anti_alias = true;
+    p
+}
+
+/// `SKColor.WithAlpha`.
+pub fn with_alpha(c: Px, a: u8) -> Px {
+    [c[0], c[1], c[2], a]
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Text (`SKFont`, `SKCanvas.DrawText`)
+
+/// Laid-out text as glyph outlines, from the editor's text engine (system fonts with fallback).
+pub struct TextPath {
+    /// The outlines, with the layout box's top-left at (0, 0); `None` for blank text.
+    pub path: Option<tiny_skia::Path>,
+    pub width: f32,
+    pub height: f32,
+    /// The first line's baseline, from the top of the box: `SKCanvas.DrawText` takes the baseline as its `y`.
+    pub baseline: f32,
+}
+
+/// The outlines of `text` in `family` (empty: the default sans serif) at `size` pixels.
+pub fn text_path(text: &str, family: &str, size: f32, bold: bool, italic: bool) -> TextPath {
+    let spec = sharex_render::text::TextSpec { text, family, size: size.max(1.0), bold, italic };
+    let mut engine = sharex_render::text::engine().lock().unwrap_or_else(|e| e.into_inner());
+    let outline = engine.outline(&spec, None, sharex_render::text::LineAlign::Left);
+    TextPath { path: outline.path, width: outline.width, height: outline.height, baseline: outline.baseline }
+}
+
+/// `SKFont.MeasureText`: the advance width of `text`.
+pub fn measure_text(text: &str, family: &str, size: f32, bold: bool, italic: bool) -> f32 {
+    let spec = sharex_render::text::TextSpec { text, family, size: size.max(1.0), bold, italic };
+    let mut engine = sharex_render::text::engine().lock().unwrap_or_else(|e| e.into_inner());
+    engine.measure(&spec).0
+}
+
+/// `SKCanvas.DrawText(text, x, y, font, paint)`: fills the text with its first baseline at `y` and its left at `x`.
+pub fn draw_text(target: &mut Pixmap, text: &str, family: &str, size: f32, bold: bool, italic: bool, x: f32, y: f32, paint: &tiny_skia::Paint) {
+    let t = text_path(text, family, size, bold, italic);
+    if let Some(path) = &t.path {
+        target.fill_path(path, paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::from_translate(x, y - t.baseline), None);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Color models (`SKColor`)
+
+const EPSILON: f32 = 0.001;
+
+/// `SKColor.FromHsl(h, s, l, a)`: hue in degrees, saturation and lightness in percent; channels truncated.
+pub fn from_hsl(h: f32, s: f32, l: f32, a: u8) -> Px {
+    let (h, s, l) = (h / 360.0, s / 100.0, l / 100.0);
+    let (mut r, mut g, mut b) = (l * 255.0, l * 255.0, l * 255.0);
+    if s.abs() > EPSILON {
+        let v2 = if l < 0.5 { l * (1.0 + s) } else { (l + s) - (s * l) };
+        let v1 = 2.0 * l - v2;
+        r = 255.0 * hue_to_rgb(v1, v2, h + 1.0 / 3.0);
+        g = 255.0 * hue_to_rgb(v1, v2, h);
+        b = 255.0 * hue_to_rgb(v1, v2, h - 1.0 / 3.0);
+    }
+    [trunc_byte(r), trunc_byte(g), trunc_byte(b), a]
+}
+
+fn hue_to_rgb(v1: f32, v2: f32, mut vh: f32) -> f32 {
+    if vh < 0.0 {
+        vh += 1.0;
+    }
+    if vh > 1.0 {
+        vh -= 1.0;
+    }
+    if 6.0 * vh < 1.0 {
+        return v1 + (v2 - v1) * 6.0 * vh;
+    }
+    if 2.0 * vh < 1.0 {
+        return v2;
+    }
+    if 3.0 * vh < 2.0 {
+        return v1 + (v2 - v1) * ((2.0 / 3.0) - vh) * 6.0;
+    }
+    v1
+}
+
+/// `(byte)value` of a float: truncated, and wrapped as .NET's unchecked conversion does for 0..=255 only (values the
+/// color models produce).
+fn trunc_byte(v: f32) -> u8 {
+    v.clamp(0.0, 255.0) as u8
+}
+
+/// `SKColor.ToHsl`: (hue in degrees, saturation and lightness in percent).
+pub fn to_hsl(c: Px) -> (f32, f32, f32) {
+    let (r, g, b) = (c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0);
+    let min = r.min(g).min(b);
+    let max = r.max(g).max(b);
+    let delta = max - min;
+    let (mut h, mut s) = (0.0, 0.0);
+    let l = (max + min) / 2.0;
+    if delta.abs() > EPSILON {
+        s = if l < 0.5 { delta / (max + min) } else { delta / (2.0 - max - min) };
+        h = hue_of(r, g, b, max, delta);
+    }
+    (h * 360.0, s * 100.0, l * 100.0)
+}
+
+/// `SKColor.FromHsv(h, s, v, a)`: hue in degrees, saturation and value in percent; channels truncated.
+pub fn from_hsv(h: f32, s: f32, v: f32, a: u8) -> Px {
+    let (mut h, s, v) = (h / 360.0, s / 100.0, v / 100.0);
+    let (mut r, mut g, mut b) = (v, v, v);
+    if s.abs() > EPSILON {
+        h *= 6.0;
+        if (h - 6.0).abs() < EPSILON {
+            h = 0.0;
+        }
+        let hi = h as i32;
+        let v1 = v * (1.0 - s);
+        let v2 = v * (1.0 - s * (h - hi as f32));
+        let v3 = v * (1.0 - s * (1.0 - (h - hi as f32)));
+        (r, g, b) = match hi {
+            0 => (v, v3, v1),
+            1 => (v2, v, v1),
+            2 => (v1, v, v3),
+            3 => (v1, v2, v),
+            4 => (v3, v1, v),
+            _ => (v, v1, v2),
+        };
+    }
+    [trunc_byte(r * 255.0), trunc_byte(g * 255.0), trunc_byte(b * 255.0), a]
+}
+
+/// `SKColor.ToHsv`: (hue in degrees, saturation and value in percent).
+pub fn to_hsv(c: Px) -> (f32, f32, f32) {
+    let (r, g, b) = (c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0);
+    let min = r.min(g).min(b);
+    let max = r.max(g).max(b);
+    let delta = max - min;
+    let (mut h, mut s) = (0.0, 0.0);
+    if delta.abs() > EPSILON {
+        s = delta / max;
+        h = hue_of(r, g, b, max, delta);
+    }
+    (h * 360.0, s * 100.0, max * 100.0)
+}
+
+fn hue_of(r: f32, g: f32, b: f32, max: f32, delta: f32) -> f32 {
+    let dr = (((max - r) / 6.0) + (delta / 2.0)) / delta;
+    let dg = (((max - g) / 6.0) + (delta / 2.0)) / delta;
+    let db = (((max - b) / 6.0) + (delta / 2.0)) / delta;
+    let mut h = if (r - max).abs() < EPSILON {
+        db - dg
+    } else if (g - max).abs() < EPSILON {
+        (1.0 / 3.0) + dr - db
+    } else {
+        (2.0 / 3.0) + dg - dr
+    };
+    if h < 0.0 {
+        h += 1.0;
+    }
+    if h > 1.0 {
+        h -= 1.0;
+    }
+    h
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// System.Random
+
+/// `System.Random`. Seeded, it is .NET's subtractive generator (`Net5CompatSeedImpl`), so a seeded effect draws
+/// the same pattern as the C# editor. `Random.Shared` is unseeded there, so [`DotNetRandom::shared`] seeds from
+/// the clock.
+#[derive(Clone)]
+pub struct DotNetRandom {
+    seed_array: [i32; 56],
+    inext: usize,
+    inextp: usize,
+}
+
+impl DotNetRandom {
+    const MBIG: i32 = i32::MAX;
+    const MSEED: i32 = 161_803_398;
+
+    /// `new Random(seed)`.
+    pub fn new(seed: i32) -> Self {
+        let mut seed_array = [0i32; 56];
+        let subtraction = if seed == i32::MIN { i32::MAX } else { seed.abs() };
+        let mut mj = Self::MSEED - subtraction;
+        seed_array[55] = mj;
+        let mut mk = 1i32;
+        let mut ii = 0usize;
+        for _ in 1..55 {
+            ii += 21;
+            if ii >= 55 {
+                ii -= 55;
+            }
+            seed_array[ii] = mk;
+            mk = mj - mk;
+            if mk < 0 {
+                mk += Self::MBIG;
+            }
+            mj = seed_array[ii];
+        }
+        for _ in 1..5 {
+            for i in 1..56 {
+                let mut n = i + 30;
+                if n >= 55 {
+                    n -= 55;
+                }
+                seed_array[i] = seed_array[i].wrapping_sub(seed_array[1 + n]);
+                if seed_array[i] < 0 {
+                    seed_array[i] = seed_array[i].wrapping_add(Self::MBIG);
+                }
+            }
+        }
+        Self { seed_array, inext: 0, inextp: 21 }
+    }
+
+    /// `Random.Shared`: a generator seeded from the clock and a counter, different on every call.
+    pub fn shared() -> Self {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+        let mixed = nanos ^ ((COUNTER.fetch_add(1, Ordering::Relaxed) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        Self::new((mixed ^ (mixed >> 32)) as i32)
+    }
+
+    fn internal_sample(&mut self) -> i32 {
+        let mut inext = self.inext + 1;
+        if inext >= 56 {
+            inext = 1;
+        }
+        let mut inextp = self.inextp + 1;
+        if inextp >= 56 {
+            inextp = 1;
+        }
+        let mut ret = self.seed_array[inext].wrapping_sub(self.seed_array[inextp]);
+        if ret == Self::MBIG {
+            ret -= 1;
+        }
+        if ret < 0 {
+            ret = ret.wrapping_add(Self::MBIG);
+        }
+        self.seed_array[inext] = ret;
+        self.inext = inext;
+        self.inextp = inextp;
+        ret
+    }
+
+    fn sample(&mut self) -> f64 {
+        self.internal_sample() as f64 * (1.0 / Self::MBIG as f64)
+    }
+
+    fn sample_large_range(&mut self) -> f64 {
+        let mut result = self.internal_sample();
+        if self.internal_sample() % 2 == 0 {
+            result = -result;
+        }
+        let mut d = result as f64;
+        d += (i32::MAX - 1) as f64;
+        d / (2.0 * i32::MAX as f64 - 1.0)
+    }
+
+    /// `Next()`: 0 to `i32::MAX - 1`.
+    pub fn next(&mut self) -> i32 {
+        self.internal_sample()
+    }
+
+    /// `Next(max)`: 0 to `max - 1` (0 when `max` is 0 or less).
+    pub fn next_max(&mut self, max: i32) -> i32 {
+        if max <= 0 {
+            return 0;
+        }
+        (self.sample() * max as f64) as i32
+    }
+
+    /// `Next(min, max)`: `min` to `max - 1` (`min` when `max <= min`).
+    pub fn next_range(&mut self, min: i32, max: i32) -> i32 {
+        if max <= min {
+            return min;
+        }
+        let range = max as i64 - min as i64;
+        if range <= i32::MAX as i64 {
+            (self.sample() * range as f64) as i32 + min
+        } else {
+            ((self.sample_large_range() * range as f64) as i64 + min as i64) as i32
+        }
+    }
+
+    /// `NextDouble()`: 0 to 1, 1 excluded.
+    pub fn next_double(&mut self) -> f64 {
+        self.sample()
+    }
+
+    /// `NextSingle()`.
+    pub fn next_single(&mut self) -> f32 {
+        let v = self.sample() as f32;
+        if v >= 1.0 { 0.999_999_94 } else { v }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seeded_random_matches_dotnet() {
+        // new Random(42).Next() x 3 and Next(100) in .NET.
+        let mut r = DotNetRandom::new(42);
+        assert_eq!([r.next(), r.next(), r.next()], [1_434_747_710, 302_596_119, 269_548_474]);
+        let mut r = DotNetRandom::new(0);
+        assert_eq!(r.next(), 1_559_595_546);
+        let mut r = DotNetRandom::new(42);
+        assert_eq!(r.next_max(100), 66);
+    }
+
+    #[test]
+    fn hsl_round_trips_primary_colors() {
+        assert_eq!(from_hsl(0.0, 100.0, 50.0, 255), [255, 0, 0, 255]);
+        assert_eq!(from_hsl(120.0, 100.0, 50.0, 255), [0, 255, 0, 255]);
+        let (h, s, l) = to_hsl([0, 0, 255, 255]);
+        assert!((h - 240.0).abs() < 0.01 && (s - 100.0).abs() < 0.01 && (l - 50.0).abs() < 0.01);
+        assert_eq!(from_hsv(240.0, 100.0, 100.0, 255), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn blur_keeps_flat_interior_and_fades_at_edges() {
+        let src = RgbaImage::from_pixel(40, 40, image::Rgba([200, 100, 50, 255]));
+        let out = blur(&src, 3.0, 3.0);
+        assert_eq!(out.get_pixel(20, 20).0, [200, 100, 50, 255]);
+        assert!(out.get_pixel(0, 0)[3] < 255, "transparent outside darkens the corner");
+        let clamped = blur_clamped_padded(&src, 3.0, 12);
+        assert_eq!(clamped.get_pixel(0, 0)[3], 255);
+        let small = blur(&src, 1.0, 1.0);
+        assert_eq!(small.get_pixel(20, 20).0, [200, 100, 50, 255]);
+    }
+
+    #[test]
+    fn identity_matrix_and_convolution_keep_the_image() {
+        let src = RgbaImage::from_fn(5, 4, |x, y| image::Rgba([(x * 50) as u8, (y * 60) as u8, 90, 255]));
+        let id = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        assert_eq!(color_matrix(&src, &id), src);
+        let k = [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+        assert_eq!(convolve_3x3(&src, &k, 1.0, 0.0, false), src);
+        assert_eq!(convolve_3x3(&src, &k, 1.0, 0.0, true), src);
+    }
+
+    #[test]
+    fn dilate_spreads_opaque_pixels() {
+        let mut src = RgbaImage::new(5, 5);
+        src.put_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        let out = dilate(&src, 1, 1);
+        assert_eq!(out.get_pixel(1, 1).0, [255, 0, 0, 255]);
+        assert_eq!(out.get_pixel(0, 0)[3], 0);
+    }
+
+    #[test]
+    fn blend_modes_follow_skia() {
+        assert_eq!(blend_px(Blend::SrcOver, [255, 0, 0, 255], [0, 0, 255, 255]), [255, 0, 0, 255]);
+        assert_eq!(blend_px(Blend::Modulate, [128, 255, 255, 255], [200, 100, 50, 255]), [100, 100, 50, 255]);
+        assert_eq!(blend_px(Blend::Screen, [0, 0, 0, 255], [200, 100, 50, 255]), [200, 100, 50, 255]);
+        assert_eq!(blend_px(Blend::DstOut, [0, 0, 0, 255], [200, 100, 50, 255]), TRANSPARENT);
+    }
+}

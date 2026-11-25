@@ -238,7 +238,7 @@ impl EditorView {
         let mut inputs = Vec::with_capacity(def.params.len());
         for (i, p) in def.params.iter().enumerate() {
             let text = match (&p.kind, values.get(i)) {
-                (ParamKind::Number { .. }, Value::Number(v)) => Some(format_value(*v)),
+                (ParamKind::Number { .. }, Value::Number(v)) => Some(p.display(*v)),
                 (ParamKind::Text { .. } | ParamKind::FilePath { .. }, Value::Text(t)) => Some(t.clone()),
                 _ => None,
             };
@@ -295,7 +295,7 @@ impl EditorView {
         if sync_input
             && let (Some(Some((state, _))), Value::Number(v)) = (session.inputs.get(index), session.values.get(index))
         {
-            let text = format_value(*v);
+            let text = session.def.params[index].display(*v);
             state.update(cx, |s, cx| s.set_value(text, window, cx));
         }
         self.preview_effect(window, cx);
@@ -656,7 +656,7 @@ impl EditorView {
                         .flex_col()
                         .gap(px(4.0))
                         .mb(px(10.0))
-                        .child(div().flex().items_center().child(div().flex_1().child(label)).child(capsule(format_value(v))))
+                        .child(div().flex().items_center().child(div().flex_1().child(label)).child(capsule(param.display(v))))
                         .child(
                             sharex_ui::slider::Slider::new(("effect-slider", i), v as f32, min as f32, max as f32)
                                 .step(if snap { tick as f32 } else { 0.0 })

@@ -7,13 +7,7 @@ use image::RgbaImage;
 use std::f32::consts::PI;
 use tiny_skia::Transform;
 
-/// A parameter list as a `'static` slice.
-macro_rules! params {
-    ($($p:expr),* $(,)?) => {{
-        const P: &[Param] = &[$($p),*];
-        P
-    }};
-}
+use super::params;
 
 const ORIENTATIONS: &[&str] = &["Vertical", "Horizontal"];
 
@@ -116,7 +110,7 @@ pub(super) fn definitions() -> Vec<EffectDefinition> {
         def("glass_sphere", "Glass sphere", "Applies a spherical glass lens distortion at the center.", "image-effect/sphere", Image,
             params![
                 Param::slider("radius", "Radius %", 10.0, 100.0, 50.0),
-                Param::new("refraction", "Refraction", super::ParamKind::Slider { min: 0.1, max: 2.0, default: 1.5, tick: 0.05, snap: false }),
+                Param::slider("refraction", "Refraction", 0.1, 2.0, 1.5).ticks(0.05, false).format("{0:0.00}"),
             ],
             glass_sphere),
         def("kaleidoscope", "Kaleidoscope", "Creates a kaleidoscope mirror pattern.", "image-effect/pinwheel", Image,
