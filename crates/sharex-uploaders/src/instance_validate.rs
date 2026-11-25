@@ -73,6 +73,8 @@ pub fn validate_uploader_config(uploader: &str, config: &UploadersConfig) -> Res
         "Localhostr" => !blank(&c.localhostr_email) && !blank(&c.localhostr_password),
         "Email" => crate::email::check_config(c),
         "Pomf" => !opt_blank(&c.pomf_uploader.upload_url),
+        // `FTPUploaderService.CheckConfig`: the selected account exists.
+        "FTP" => usize::try_from(c.ftp_selected_file).ok().and_then(|i| c.ftp_account_list.get(i)).is_some(),
         "SharedFolder" => usize::try_from(c.localhost_selected_files)
             .ok()
             .and_then(|i| c.localhost_account_list.get(i))
