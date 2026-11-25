@@ -59,8 +59,9 @@ pub struct ActionsToolbarEditor {
 struct OpenEditor(Option<WindowHandle<ActionsToolbarEditor>>);
 impl Global for OpenEditor {}
 
-/// Opens the editor above `owner` (`ShowDialog(toolbar)`); `on_closed` runs when it closes.
-pub fn open(owner: Option<crate::platform::Owner>, on_closed: impl Fn(&mut App) + 'static, cx: &mut App) {
+/// Opens the editor above `owner` (`ShowDialog(toolbar)`), centred on it (`WindowStartupLocation="CenterOwner"`;
+/// `owner_rect` in desktop pixels); `on_closed` runs when it closes.
+pub fn open(owner: Option<crate::platform::Owner>, owner_rect: Option<crate::actions_toolbar::Rect>, on_closed: impl Fn(&mut App) + 'static, cx: &mut App) {
     cx.default_global::<OpenEditor>();
     if let Some(handle) = cx.global::<OpenEditor>().0
         && handle.update(cx, |_, w, _| w.activate_window()).is_ok()
@@ -68,10 +69,23 @@ pub fn open(owner: Option<crate::platform::Owner>, on_closed: impl Fn(&mut App) 
         return;
     }
     let on_closed: Rc<dyn Fn(&mut App)> = Rc::new(on_closed);
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(620.0), px(570.0)), cx);
+    let size = gpui::size(px(620.0), px(570.0));
+    // Centred on the toolbar, on its monitor; the exact place, which needs the size of the window frame, follows once
+    // the window exists.
+    let screens = crate::actions_toolbar::screens();
+    let work = owner_rect.and_then(|r| crate::actions_toolbar::screen_at(&screens, (r.x, r.y)).map(|s| (s.work, s.scale)));
+    let (bounds, display_id) = match (owner_rect, work) {
+        (Some(owner), Some((work, scale))) => {
+            let approx = ((620.0 * scale).round() as i32, (570.0 * scale).round() as i32);
+            let at = crate::actions_toolbar::center_on(owner, approx, work);
+            crate::actions_toolbar::placement(at, size, cx).unwrap_or_else(|| (gpui::Bounds::centered(None, size, cx), None))
+        }
+        _ => (gpui::Bounds::centered(None, size, cx), None),
+    };
     let title = SharedString::from(tr(m::ActionsToolbarEditorWindow_Title));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+        display_id,
         titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
         window_min_size: Some(gpui::size(px(520.0), px(430.0))),
         app_id: Some("ShareX".into()),
@@ -95,7 +109,20 @@ pub fn open(owner: Option<crate::platform::Owner>, on_closed: impl Fn(&mut App) 
         view
     });
     match result {
-        Ok(handle) => cx.global_mut::<OpenEditor>().0 = Some(handle),
+        Ok(handle) => {
+            cx.global_mut::<OpenEditor>().0 = Some(handle);
+            // The whole window, frame included, centred as Avalonia does it (after this event, like every move).
+            if let (Some(owner), Some((work, _))) = (owner_rect, work) {
+                let _ = handle.update(cx, |_, window, cx| {
+                    if let Some((x, y, w, h)) = crate::platform::window_rect(window) {
+                        let at = crate::actions_toolbar::center_on(owner, (w, h), work);
+                        if at != (x, y) {
+                            crate::platform::set_window_rect(window, (at.0, at.1, w, h), cx);
+                        }
+                    }
+                });
+            }
+        }
         Err(e) => log::error!("opening the actions toolbar editor failed: {e:#}"),
     }
 }

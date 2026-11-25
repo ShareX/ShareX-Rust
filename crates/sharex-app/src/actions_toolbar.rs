@@ -117,7 +117,7 @@ pub struct Screen {
 }
 
 /// `Screens.ScreenFromPoint(point) ?? Screens.Primary`.
-fn screen_at(screens: &[Screen], p: (i32, i32)) -> Option<&Screen> {
+pub(crate) fn screen_at(screens: &[Screen], p: (i32, i32)) -> Option<&Screen> {
     screens.iter().find(|s| s.bounds.contains_exclusive(p)).or_else(|| screens.iter().find(|s| s.primary)).or(screens.first())
 }
 
@@ -149,6 +149,22 @@ pub fn clamp_position(position: (i32, i32), size: (f32, f32), screens: &[Screen]
     Some((position.0.clamp(area.x, max_x), position.1.clamp(area.y, max_y)))
 }
 
+/// `WindowStartupLocation.CenterOwner`: where a window `size` big (desktop pixels) goes to be centred on `owner`
+/// (`PixelRect.CenterRect`), kept inside the work area of the owner's monitor where it fits.
+pub fn center_on(owner: Rect, size: (i32, i32), work: Rect) -> (i32, i32) {
+    let mut x = owner.x + (owner.width - size.0) / 2;
+    let mut y = owner.y + (owner.height - size.1) / 2;
+    let max_x = work.right() - size.0;
+    if work.x <= max_x {
+        x = x.clamp(work.x, max_x);
+    }
+    let max_y = work.bottom() - size.1;
+    if work.y <= max_y {
+        y = y.clamp(work.y, max_y);
+    }
+    (x, y)
+}
+
 /// Where a tooltip of `size` goes for a target at `anchor` (`PlacementMode.Top`, 4px above it, centred on it), kept
 /// inside `area` and below the target when there is no room above. Any unit, as long as all three use the same.
 pub fn tooltip_origin(anchor: (f32, f32, f32, f32), size: (f32, f32), area: (f32, f32, f32, f32)) -> (f32, f32) {
@@ -164,7 +180,7 @@ pub fn tooltip_origin(anchor: (f32, f32, f32, f32), size: (f32, f32), area: (f32
 }
 
 /// The monitors in desktop pixels, with their work areas where the system reports them.
-fn screens() -> Vec<Screen> {
+pub(crate) fn screens() -> Vec<Screen> {
     let work_areas = crate::sys::monitor_work_areas();
     sharex_capture::monitors()
         .unwrap_or_default()
@@ -196,7 +212,7 @@ fn to_physical(p: gpui::Point<Pixels>) -> Option<(i32, i32)> {
 /// display of the monitor there, and bounds in that display's logical pixels. GPUI then creates the window on that
 /// monitor; a window created elsewhere and moved there by hand while GPUI is busy makes it panic (its display changed
 /// in the middle of an event).
-fn placement(physical: (i32, i32), size: gpui::Size<Pixels>, cx: &App) -> Option<(Bounds<Pixels>, Option<gpui::DisplayId>)> {
+pub(crate) fn placement(physical: (i32, i32), size: gpui::Size<Pixels>, cx: &App) -> Option<(Bounds<Pixels>, Option<gpui::DisplayId>)> {
     let monitors = sharex_capture::monitors().unwrap_or_default();
     let m = monitors.iter().find(|m| m.bounds.contains(physical.0, physical.1)).or(monitors.first())?;
     let scale = m.scale_factor.max(0.1);
@@ -620,10 +636,12 @@ fn toolbar_menu(cx: &App) -> Vec<FlyoutEntry> {
 
 /// `ShowEditorAsync`: the toolbar leaves the top while its editor is open, and is rebuilt when the editor closes.
 fn show_editor(cx: &mut App) {
-    let owner = handle(cx).and_then(|h| h.update(cx, |_, window, _| crate::platform::owner(window)).ok().flatten());
+    let toolbar = handle(cx).and_then(|h| h.update(cx, |_, window, _| (crate::platform::owner(window), crate::platform::window_rect(window))).ok());
+    let (owner, owner_rect) = toolbar.unwrap_or((None, None));
     apply_topmost(Some(false), cx);
     crate::actions_toolbar_editor::open(
         owner,
+        owner_rect.map(|r| Rect::new(r.0, r.1, r.2, r.3)),
         |cx| {
             apply_topmost(None, cx);
             refresh(cx);
@@ -859,6 +877,18 @@ mod tests {
         assert_eq!(clamp_position((-400, -20), (200.0, 40.0), &screens), Some((0, 0)));
         // A bar wider than the work area stays at its left edge.
         assert_eq!(clamp_position((300, 10), (4000.0, 40.0), &[MAIN]), Some((0, 10)));
+    }
+
+    #[test]
+    fn the_editor_is_centred_on_the_toolbar_inside_the_work_area() {
+        let work = Rect::new(0, 0, 1920, 1040);
+        // The C# editor (636x609) over a 253x40 toolbar at 300,300 opened at 109,16, measured on Windows; division
+        // rounds toward zero as in C#.
+        assert_eq!(center_on(Rect::new(300, 300, 253, 40), (636, 609), work), (109, 16));
+        // A toolbar in the bottom right corner keeps the editor on the screen.
+        assert_eq!(center_on(Rect::new(1667, 1000, 253, 40), (636, 609), work), (1284, 431));
+        // Too big for the work area: centred, not clamped.
+        assert_eq!(center_on(Rect::new(300, 300, 253, 40), (2000, 609), work), (-573, 16));
     }
 
     #[test]
