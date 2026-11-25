@@ -88,8 +88,6 @@ pub fn watch_system(cx: &mut App) {
             }
         })
         .detach();
-        // The watch may have read the system's accent just now (the portal on Linux), after the theme was applied.
-        system_colors_changed(cx);
     }
     cx.set_global(SystemColorWatch(watch));
 }
@@ -146,7 +144,7 @@ mod tests {
         let (p, _) = resolve(&o, || WindowAppearance::VibrantLight, || Some(Rgba8::rgb(0x0078D4)));
         assert_eq!(p.kind, ThemeKind::Light);
         assert_eq!(p.accent_icon, Rgba8::rgb(0x0078D4));
-        // No system accent (macOS, Linux): the configured one.
+        // No system accent (macOS): the configured one.
         let (p, _) = resolve(&o, || WindowAppearance::Dark, || None);
         assert_eq!(p.kind, ThemeKind::Dark);
         assert_eq!(p.accent_icon, DEFAULT_ACCENT);

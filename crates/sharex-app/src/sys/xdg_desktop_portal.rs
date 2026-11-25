@@ -7,16 +7,11 @@ use ashpd::desktop::settings::Settings;
 use futures_lite::StreamExt;
 use sharex_theme::Rgba8;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
 
 /// `PlatformColorValues.DefaultAccent`: the accent Avalonia reports when the portal reports none (no session bus, no
 /// portal, a portal without `accent-color`, or an unset accent), so the C# app follows this color then (#398).
 const AVALONIA_DEFAULT_ACCENT: Rgba8 = Rgba8 { r: 0, g: 120, b: 215, a: 255 };
-
-/// How long [`watch_system_colors`] waits for the portal's first answer, so the first windows open in the system's
-/// accent instead of switching to it a moment later. A portal that answers later still applies, through `on_change`.
-const FIRST_READ_WAIT: Duration = Duration::from_millis(100);
 
 /// The portal's accent as last read; `None` until it is read, or when the portal reports none.
 static PORTAL_ACCENT: Mutex<Option<Rgba8>> = Mutex::new(None);
@@ -74,29 +69,26 @@ impl Drop for ColorWatch {
 }
 
 /// Reads the portal's accent color, then calls `on_change`, on a background thread, each time the accent the system
-/// reports changes. Waits up to [`FIRST_READ_WAIT`] for the first read.
+/// reports changes, the first read included (`DBusPlatformSettings` reads it asynchronously too).
 pub fn watch_system_colors(on_change: impl Fn() + Send + 'static) -> Option<ColorWatch> {
     let stopped = Arc::new(AtomicBool::new(false));
-    let (first_read, first_read_done) = mpsc::channel();
     let thread_stopped = stopped.clone();
     let spawned = std::thread::Builder::new()
         .name("sharex-portal-colors".into())
-        .spawn(move || futures_lite::future::block_on(watch(first_read, thread_stopped, on_change)));
+        .spawn(move || futures_lite::future::block_on(watch(thread_stopped, on_change)));
     if let Err(e) = spawned {
         log::warn!("cannot watch the system colors: {e}");
         return None;
     }
-    let _ = first_read_done.recv_timeout(FIRST_READ_WAIT);
     Some(ColorWatch { stopped })
 }
 
-async fn watch(first_read: mpsc::Sender<()>, stopped: Arc<AtomicBool>, on_change: impl Fn()) {
+async fn watch(stopped: Arc<AtomicBool>, on_change: impl Fn()) {
     let settings = match Settings::new().await {
         Ok(settings) => settings,
         Err(e) => {
             // No session bus or no portal: the system reports Avalonia's default accent, as the C# app sees it.
             log::debug!("no desktop portal settings, so no system accent color: {e}");
-            let _ = first_read.send(());
             return;
         }
     };
@@ -110,7 +102,6 @@ async fn watch(first_read: mpsc::Sender<()>, stopped: Arc<AtomicBool>, on_change
         }
     };
     let changed = record(accent);
-    let _ = first_read.send(());
     if changed && !stopped.load(Ordering::Relaxed) {
         on_change();
     }
