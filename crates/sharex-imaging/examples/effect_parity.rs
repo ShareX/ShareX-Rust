@@ -2,6 +2,9 @@
 //!
 //! cargo run -p sharex-imaging --example effect_parity -- gen <out.png>
 //!     writes the test image: gradients, hard edges, noise, text-like strokes and a half transparent corner.
+//!     `gen <out.png> <width> <height>` writes it at another size (the shapes stay where they are).
+//! cargo run -p sharex-imaging --example effect_parity --release -- time <in.png>
+//!     times every effect at its defaults.
 //! cargo run -p sharex-imaging --example effect_parity -- run <effect id> <in.png> <out.png> [key=value ...]
 //!     runs the Rust effect.
 //! cargo run -p sharex-imaging --example effect_parity -- diff <a.png> <b.png> [diff.png]
@@ -22,7 +25,19 @@ use sharex_imaging::effects::{self, ParamKind, Value};
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("gen") => test_image().save(&args[1]).expect("write the test image"),
+        Some("gen") => {
+            let size = |i: usize, d: u32| args.get(i).and_then(|v| v.parse().ok()).unwrap_or(d);
+            test_image(size(2, 320), size(3, 240)).save(&args[1]).expect("write the test image")
+        }
+        Some("time") => {
+            // Every effect at its defaults on the image, one line each: id and milliseconds.
+            let src = image::open(&args[1]).expect("read the input").to_rgba8();
+            for d in effects::catalog() {
+                let start = std::time::Instant::now();
+                let _ = d.apply(&src, &d.defaults());
+                println!("{}	{}", d.id, start.elapsed().as_millis());
+            }
+        }
         Some("run") => run(&args[1], &args[2], &args[3], &args[4..]),
         Some("diff") => diff(&args[1], &args[2], args.get(3).map(String::as_str)),
         Some("list") => {
@@ -45,8 +60,7 @@ fn main() {
     }
 }
 
-fn test_image() -> RgbaImage {
-    let (w, h) = (320u32, 240u32);
+fn test_image(w: u32, h: u32) -> RgbaImage {
     let mut seed = 12345u32;
     let mut noise = move || {
         seed ^= seed << 13;
