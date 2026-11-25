@@ -647,6 +647,8 @@ impl MainWindow {
                     }
                 }),
             )
+            // Released outside the task area: no menu, and no later release opens one.
+            .on_mouse_up_out(MouseButton::Right, cx.listener(|this, _, _, _| this.task_area_right_press = false))
             .children(view)
             .children(hotkeys)
     }
