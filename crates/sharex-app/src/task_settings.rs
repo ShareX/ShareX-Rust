@@ -19,7 +19,7 @@ use sharex_l10n::{main as m, tr, Key};
 use sharex_theme::Rgba8;
 use sharex_ui::controls::{button_frame, color_swatch, disabled_foreground};
 use sharex_ui::flyout::{FlyoutEntry, Toggle};
-use sharex_ui::form::{compact_button, text_box_frame};
+use sharex_ui::form::{compact_button, frame_input, settings_text_box, text_box_frame};
 use sharex_ui::settings::{Card, Page, Row};
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::UploaderService;
@@ -896,10 +896,10 @@ impl Pages {
             let input_state = ensure_extensions_input(&editor_ext, window, cx);
             let label_fg = if enabled { p.text } else { disabled_foreground(&p) };
             sharex_ui::focus::skip_input(&input_state, !enabled, cx);
-            let control = text_box_frame(enabled, &p)
+            let control = settings_text_box(enabled, &p, &Theme::get(cx).density)
                 .min_w(px(300.0))
                 .flex_1()
-                .child(Input::new(&input_state).appearance(false).disabled(!enabled))
+                .child(frame_input(&input_state).disabled(!enabled))
                 .into_any_element();
             div()
                 .flex()
@@ -1366,10 +1366,10 @@ impl Pages {
                 cx,
             );
             sharex_ui::focus::skip_input(&input_state, !is_enabled, cx);
-            let control = text_box_frame(is_enabled, &p)
+            let control = settings_text_box(is_enabled, &p, &Theme::get(cx).density)
                 .min_w(px(300.0))
                 .flex_1()
-                .child(Input::new(&input_state).appearance(false).disabled(!is_enabled))
+                .child(frame_input(&input_state).disabled(!is_enabled))
                 .into_any_element();
             div()
                 .flex()
@@ -1597,11 +1597,11 @@ fn number_control(
     };
     let icon_fg = if enabled { p.text } else { disabled_foreground(&p) };
     sharex_ui::focus::skip_input(&state, !enabled, cx);
-    text_box_frame(enabled, &p)
+    settings_text_box(enabled, &p, &Theme::get(cx).density)
         .w(px(130.0))
-        .h(px(40.0))
+        .h(px(Theme::get(cx).density.settings_number_box_height))
         .pr(px(0.0))
-        .child(div().flex_1().child(Input::new(&state).appearance(false).disabled(!enabled)))
+        .child(div().flex_1().child(frame_input(&state).disabled(!enabled)))
         .child(
             div()
                 .h_full()

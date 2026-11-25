@@ -140,18 +140,42 @@ fn personal_folder_preview(cx: &App) -> std::path::PathBuf {
 
 /// `OnBrowsePersonalFolderClick`: picks a folder and puts it in the text box.
 fn browse_personal_folder(cx: &mut App) {
+    browse_folder(set_personal_path_text, cx);
+}
+
+/// `PickFolderAsync`: asks for a folder and hands its path to `set`.
+fn browse_folder(set: fn(String, &mut App), cx: &mut App) {
     let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await {
             if let Some(folder) = paths.into_iter().next() {
                 let _ = cx.update(|cx| {
-                    set_personal_path_text(folder.display().to_string(), cx);
+                    set(folder.display().to_string(), cx);
                     cx.refresh_windows();
                 });
             }
         }
     })
     .detach();
+}
+
+/// The screenshots folder preview with the Open button at its right end (`Grid ColumnDefinitions="*,Auto"`).
+fn preview_with_open(preview: String) -> Row {
+    let preview = SharedString::from(preview);
+    Row::Custom(std::rc::Rc::new(move |_window, cx| {
+        use gpui::{div, px, IntoElement, ParentElement, Styled};
+        let theme = sharex_ui::Theme::get(cx);
+        let (p, d) = (theme.palette.clone(), theme.density.clone());
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(sharex_ui::form::hint(preview.clone(), &p).flex_1())
+            .child(sharex_ui::settings::settings_button("screenshots-folder-open", tr(m::ApplicationSettingsWindow_Open), &p, &d, |_, cx| {
+                crate::jobs::execute_job(HotkeyType::OpenScreenshotsFolder, None, cx)
+            }))
+            .into_any_element()
+    }))
 }
 
 /// `OpenPersonalFolder` (`FileHelpers.OpenFolder`): opens the previewed folder, or says it does not exist.
@@ -337,28 +361,31 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         Row::hint(personal),
                         Row::hint(tr(m::ApplicationSettingsWindow_ChangesToThePersonalFolderAreStoredImmediatelyAndTakeEffectAfterRestart)),
                     ],
-                ),
+                )
+                .spacing(6.0),
                 Card::new(
                     tr(m::ApplicationSettingsWindow_ScreenshotsFolder),
                     vec![
                         check!(m::ApplicationSettingsWindow_UseCustomScreenshotsFolder, use_custom_screenshots_path),
-                        Row::Text {
-                            label: None,
-                            get: std::rc::Rc::new(|cx| AppState::get(cx).config.custom_screenshots_path.clone()),
-                            set: std::rc::Rc::new(|v, cx| AppState::get_mut(cx).config.custom_screenshots_path = v),
-                            password: false,
-                        },
+                        Row::text_buttons(
+                            |cx| AppState::get(cx).config.custom_screenshots_path.clone(),
+                            |v, cx| AppState::get_mut(cx).config.custom_screenshots_path = v,
+                            vec![(
+                                tr(m::ApplicationSettingsWindow_Browse).into(),
+                                std::rc::Rc::new(|_, cx| browse_folder(|v, cx| AppState::get_mut(cx).config.custom_screenshots_path = v, cx)),
+                            )],
+                        ),
                         Row::text(tr(m::ApplicationSettingsWindow_SubFolderPatternLabel), |cx| AppState::get(cx).config.save_image_sub_folder_pattern.clone(), |v, cx| {
                             AppState::get_mut(cx).config.save_image_sub_folder_pattern = v
                         }),
                         Row::text(tr(m::ApplicationSettingsWindow_SubFolderPatternForWindowLabel), |cx| AppState::get(cx).config.save_image_sub_folder_pattern_window.clone(), |v, cx| {
                             AppState::get_mut(cx).config.save_image_sub_folder_pattern_window = v
                         }),
-                        Row::hint(screenshots),
-                        Row::button(tr(m::ApplicationSettingsWindow_Open), |_, cx| crate::jobs::execute_job(HotkeyType::OpenScreenshotsFolder, None, cx)),
+                        preview_with_open(screenshots),
                     ],
                 )
-                .label_width(210.0),
+                .label_width(210.0)
+                .spacing(6.0),
             ],
         },
         Page {
