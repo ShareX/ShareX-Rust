@@ -1,0 +1,1140 @@
+//! The task context menu of the thumbnail and list views (`MainWindow.BuildTaskContextMenu`, with `BuildOpenTaskMenu`
+//! and `BuildCopyTaskMenu`), the menu of the area beside the tasks, the window's task shortcuts (`OnWindowKeyDown`)
+//! and what they run (`UploadInfoManager`, `UploadInfoStatus`).
+//!
+//! The menu is built from the selection each time it opens. An entry the C# app hides is left out. An entry it shows
+//! whose feature the Rust app does not have yet is shown disabled; MW-04 in `docs/rust/FEATURES.md` lists them.
+
+use super::MainWindow;
+use crate::state::AppState;
+use crate::tasks::TaskItem;
+use gpui::{App, AppContext, Context, Pixels, Point, Window};
+use sharex_core::destinations::{FILE_DESTINATIONS, URL_SHARING_SERVICES, URL_SHORTENERS};
+use sharex_core::files::{file_name_extension, is_image_file, is_text_file, is_video_file, IMAGE_EXTENSIONS};
+use sharex_core::name_parser::{NameParser, NameParserType};
+use sharex_icons::app as i;
+use sharex_l10n::{helpers as h, main as m, tr};
+use sharex_ui::flyout::{FlyoutEntry, FlyoutMenu};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+/// `UploadInfoStatus`: what a selected task has, worked out when the menu opens or a shortcut runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Status {
+    pub url: bool,
+    pub shortened_url: bool,
+    pub thumbnail_url: bool,
+    pub deletion_url: bool,
+    /// The URL's last part has a dot (`URLHelpers.IsFileURL`).
+    pub file_url: bool,
+    pub image_url: bool,
+    /// The file path has an extension (`Path.HasExtension`).
+    pub file_path_valid: bool,
+    pub file_exists: bool,
+    pub thumbnail_file_exists: bool,
+    pub image_file: bool,
+    pub video_file: bool,
+    pub text_file: bool,
+    /// The file exists and ends in `.gif` (`TrimAnimatedGif`).
+    pub gif_file: bool,
+    /// `WorkerTask.IsWorking`.
+    pub working: bool,
+    /// `Info.Result.IsError`.
+    pub error: bool,
+    /// `Info.Result.Response` is not empty.
+    pub response: bool,
+}
+
+fn non_empty(s: &Option<String>) -> Option<&str> {
+    s.as_deref().filter(|s| !s.is_empty())
+}
+
+fn has_extension(p: &Path) -> bool {
+    p.extension().is_some_and(|e| !e.is_empty())
+}
+
+/// `URLHelpers.IsFileURL`: the part after the last `/` has a dot.
+fn is_file_url(url: &str) -> bool {
+    url.rfind('/').is_some_and(|i| url[i + 1..].contains('.'))
+}
+
+/// `FileHelpers.IsImageFile` on a URL.
+fn is_image_url(url: &str) -> bool {
+    let ext = file_name_extension(url);
+    IMAGE_EXTENSIONS.iter().any(|e| e.eq_ignore_ascii_case(&ext))
+}
+
+impl Status {
+    /// The status of `task`; `exists` checks a file on disk (`File.Exists`).
+    pub(super) fn of(task: &TaskItem, exists: &dyn Fn(&Path) -> bool) -> Self {
+        let url = non_empty(&task.url);
+        let file_url = url.is_some_and(is_file_url);
+        let path = task.file_path.as_deref().filter(|p| has_extension(p));
+        let existing = path.filter(|p| exists(p));
+        let thumbnail = task.thumbnail_file.as_deref().filter(|p| has_extension(p));
+        Status {
+            url: url.is_some(),
+            shortened_url: non_empty(&task.shortened_url).is_some(),
+            thumbnail_url: non_empty(&task.thumbnail_url).is_some(),
+            deletion_url: non_empty(&task.deletion_url).is_some(),
+            file_url,
+            image_url: file_url && url.is_some_and(is_image_url),
+            file_path_valid: path.is_some(),
+            file_exists: existing.is_some(),
+            thumbnail_file_exists: thumbnail.is_some_and(|p| exists(p)),
+            image_file: existing.is_some_and(is_image_file),
+            video_file: existing.is_some_and(is_video_file),
+            text_file: existing.is_some_and(is_text_file),
+            gif_file: existing.is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif"))),
+            working: super::thumbnails::is_working(task.status),
+            error: match &task.upload_result {
+                Some(r) => r.is_error(),
+                None => task.error.is_some(),
+            },
+            response: task.upload_result.as_ref().is_some_and(|r| !r.response.is_empty()),
+        }
+    }
+}
+
+/// What the Open submenu opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OpenItem {
+    Url,
+    ShortenedUrl,
+    ThumbnailUrl,
+    DeletionUrl,
+    File,
+    Folder,
+    ThumbnailFile,
+}
+
+/// What the Copy submenu copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CopyItem {
+    Url,
+    ShortenedUrl,
+    ThumbnailUrl,
+    DeletionUrl,
+    File,
+    Image,
+    ImageDimensions,
+    Text,
+    ThumbnailFile,
+    ThumbnailImage,
+    HtmlLink,
+    HtmlImage,
+    HtmlLinkedImage,
+    ForumLink,
+    ForumImage,
+    ForumLinkedImage,
+    MarkdownLink,
+    MarkdownImage,
+    MarkdownLinkedImage,
+    FilePath,
+    FileName,
+    FileNameWithExtension,
+    Folder,
+    /// The clipboard content format at this index of `ClipboardContentFormats`.
+    Custom(usize),
+}
+
+/// What a menu entry or a task shortcut runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Command {
+    ShowErrors,
+    StopUpload,
+    Open(OpenItem),
+    Copy(CopyItem),
+    /// Enter (`TryOpen`).
+    TryOpen,
+    /// Ctrl+C (`TryCopy`).
+    TryCopy,
+    Upload,
+    Download,
+    EditImage,
+    PhotoEditor,
+    PixelEditor,
+    ResizeImage,
+    TrimVideo,
+    TrimGif,
+    BeautifyImage,
+    ImageEffects,
+    PinToScreen,
+    DeleteItem,
+    DeleteFile,
+    DeleteRemotely,
+    /// Shortens the URL with this `UrlShortenerType`.
+    Shorten(&'static str),
+    /// Shares the URL with this `URLSharingServices`.
+    Share(&'static str),
+    AnalyzeImage,
+    GoogleLens,
+    BingVisualSearch,
+    QrCode,
+    Ocr,
+    ShowResponse,
+    ClearTasks,
+    SwitchView,
+}
+
+impl Command {
+    /// Whether the Rust app has the feature the command needs. The others are shown disabled.
+    pub(super) fn available(self) -> bool {
+        !matches!(
+            self,
+            // The error window, downloading without uploading, the photo and pixel editors (PE-02, PE-05), the video
+            // and GIF trimmers (TL-35, TL-32), the image beautifier (TL-09), image effects (TL-19), deleting from
+            // Amazon S3 (UP-18), analyze image (TL-23), the QR code (TL-20) and OCR (TL-24).
+            Command::ShowErrors
+                | Command::Download
+                | Command::PhotoEditor
+                | Command::PixelEditor
+                | Command::TrimVideo
+                | Command::TrimGif
+                | Command::BeautifyImage
+                | Command::ImageEffects
+                | Command::DeleteRemotely
+                | Command::AnalyzeImage
+                | Command::QrCode
+                | Command::Ocr
+        )
+    }
+}
+
+/// The submenus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Submenu {
+    Open,
+    Copy,
+    /// The external programs (`ExternalPrograms`, TP-12): not run by the Rust app yet.
+    RunAction,
+    ShortenUrl,
+    ShareUrl,
+    /// Combine images horizontally or vertically (TL-10): not in the Rust app yet.
+    CombineImages,
+}
+
+impl Submenu {
+    fn available(self) -> bool {
+        !matches!(self, Submenu::RunAction | Submenu::CombineImages)
+    }
+}
+
+/// An entry of the menu, before it becomes a `FlyoutEntry`.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Node {
+    Item { command: Command, label: String, icon: &'static str, gesture: Option<&'static str>, enabled: bool },
+    Menu { submenu: Submenu, label: String, icon: &'static str, enabled: bool, children: Vec<Node> },
+    Separator,
+}
+
+fn item(command: Command, label: impl Into<String>, icon: &'static str) -> Node {
+    Node::Item { command, label: label.into(), icon, gesture: None, enabled: command.available() }
+}
+
+fn keyed(command: Command, label: impl Into<String>, icon: &'static str, gesture: &'static str) -> Node {
+    Node::Item { command, label: label.into(), icon, gesture: Some(gesture), enabled: command.available() }
+}
+
+fn menu(submenu: Submenu, label: &str, icon: &'static str, children: Vec<Node>) -> Node {
+    Node::Menu { submenu, label: label.to_string(), icon, enabled: submenu.available(), children }
+}
+
+/// What the menu is built from.
+pub(super) struct MenuInput<'a> {
+    /// The selected tasks, in selection order (`UploadInfoManager.SelectedItems`).
+    pub selected: &'a [Status],
+    pub list_view: bool,
+    /// `ThumbnailItems.Count`.
+    pub task_count: usize,
+    /// `SystemOptions.DisableUpload`.
+    pub disable_upload: bool,
+    /// The descriptions of `ClipboardContentFormats`.
+    pub clipboard_formats: &'a [String],
+    /// `HasExternalActions` for the first selected task's file.
+    pub external_actions: bool,
+    /// `CanDeleteAmazonS3Object` for the first selected task.
+    pub remote_delete: bool,
+}
+
+/// `ClearTasksText` and `CreateSwitchTaskViewModeItem`: the two entries the menu beside the tasks also has. Clear is
+/// only there while there are tasks.
+fn view_entries(list_view: bool, task_count: usize) -> Vec<Node> {
+    let mut entries = Vec::new();
+    if task_count > 0 {
+        let clear = if list_view { m::MainWindow_ClearTaskList } else { m::MainWindow_ClearThumbnailView };
+        entries.push(item(Command::ClearTasks, tr(clear), i::CLEAR_LIST));
+    }
+    entries.push(if list_view {
+        item(Command::SwitchView, tr(m::MainWindow_SwitchToThumbnailView), i::GRID)
+    } else {
+        item(Command::SwitchView, tr(m::MainWindow_SwitchToListView), i::LIST_VIEW)
+    });
+    entries
+}
+
+/// The menu of the area beside the tasks (`OnMainContentPointerReleased`).
+pub(super) fn area_menu(list_view: bool, task_count: usize) -> Vec<Node> {
+    view_entries(list_view, task_count)
+}
+
+/// `BuildTaskContextMenu`: the entries the selection shows, in the reference's order.
+pub(super) fn task_menu(input: &MenuInput) -> Vec<Node> {
+    let all = input.selected;
+    let Some(&s) = all.first() else {
+        // Nothing selected (a right release on a task after a press beside the tasks): only the separator and the
+        // view entries are visible.
+        let mut entries = vec![Node::Separator];
+        entries.extend(view_entries(input.list_view, input.task_count));
+        return entries;
+    };
+    let working = all.iter().any(|x| x.working);
+    let idle = !working;
+    let uploads = !input.disable_upload;
+    let any_image = all.iter().any(|x| x.image_file);
+    let mut v = Vec::new();
+    let mut add = |show: bool, node: Node| {
+        if show {
+            v.push(node);
+        }
+    };
+    add(idle && s.error, item(Command::ShowErrors, tr(m::MainWindow_ShowErrors), i::WARNING));
+    add(working, item(Command::StopUpload, tr(m::MainWindow_StopUpload), i::CIRCLE_STOP));
+    add(true, menu(Submenu::Open, tr(m::MainWindow_Open), i::EXTERNAL_LINK, open_menu(s)));
+    add(idle, menu(Submenu::Copy, tr(m::MainWindow_Copy), i::COPY, copy_menu(s, all, input.clipboard_formats)));
+    add(uploads && idle && s.file_exists, keyed(Command::Upload, tr(m::MainWindow_UploadSelectedFile), i::FILE_UPLOAD, "Ctrl+U"));
+    add(idle && s.file_url, keyed(Command::Download, tr(m::MainWindow_DownloadSelectedUrl), i::DOWNLOAD, "Ctrl+D"));
+    add(idle && s.image_file, keyed(Command::EditImage, tr(m::MainWindow_EditImage), i::IMAGE_EDITOR, "Ctrl+E"));
+    add(idle && any_image, item(Command::PhotoEditor, tr(m::MainWindow_EditImageInPhotoEditor), i::LAYERS));
+    add(idle && any_image, item(Command::PixelEditor, tr(m::MainWindow_EditImageInPixelEditor), i::PIXEL_EDITOR));
+    add(idle && any_image, item(Command::ResizeImage, tr(m::MainWindow_ResizeImage), i::RESIZE));
+    add(idle && s.video_file, item(Command::TrimVideo, tr(m::MainWindow_TrimVideo), i::SCISSORS));
+    add(idle && s.gif_file, item(Command::TrimGif, tr(m::MainWindow_TrimAnimatedGif), i::SCISSORS));
+    add(idle && s.image_file, item(Command::BeautifyImage, tr(m::MainWindow_BeautifyImage), i::IMAGE_BEAUTIFIER));
+    add(idle && s.image_file, item(Command::ImageEffects, tr(m::MainWindow_AddImageEffects), i::MAGIC_WAND));
+    add(idle && s.image_file, keyed(Command::PinToScreen, tr(m::MainWindow_PinToScreen), i::PIN, "Ctrl+P"));
+    add(idle && input.external_actions, menu(Submenu::RunAction, tr(m::MainWindow_RunAction), i::PLAY, Vec::new()));
+    add(idle, keyed(Command::DeleteItem, tr(m::MainWindow_DeleteSelectedItem), i::TRASH, "Delete"));
+    add(idle && s.file_exists, keyed(Command::DeleteFile, tr(m::MainWindow_DeleteSelectedFile), i::FILE_DELETE, "Shift+Delete"));
+    add(all.len() == 1 && idle && input.remote_delete, item(Command::DeleteRemotely, tr(m::MainWindow_DeleteItemRemotely), i::CLOUD_OFF));
+    add(uploads && idle && s.url, menu(Submenu::ShortenUrl, tr(m::MainWindow_ShortenSelectedUrl), i::SHORT_LINK, shortener_menu()));
+    add(uploads && idle && s.url, menu(Submenu::ShareUrl, tr(m::MainWindow_ShareSelectedUrl), i::SHARE, sharing_menu()));
+    add(idle && s.image_file, item(Command::AnalyzeImage, tr(m::MainWindow_AnalyzeImage), i::ROBOT));
+    add(idle && s.url, item(Command::GoogleLens, tr(m::MainWindow_SearchWithGoogleLens), i::SEARCH));
+    add(idle && s.url, item(Command::BingVisualSearch, tr(m::MainWindow_SearchWithBingVisualSearch), i::INSPECT_WINDOW));
+    add(idle && s.url, item(Command::QrCode, tr(m::MainWindow_ShowQRCode), i::QR_CODE));
+    add(idle && s.image_file, item(Command::Ocr, tr(m::MainWindow_OCRImage), i::TEXT_RECOGNITION));
+    add(idle && all.iter().filter(|x| x.image_file).count() > 1, menu(Submenu::CombineImages, tr(m::MainWindow_CombineImagesDialog), i::COMBINE, Vec::new()));
+    add(idle && s.response, item(Command::ShowResponse, tr(m::MainWindow_ShowResponse), i::FILE_TEXT));
+    v.push(Node::Separator);
+    v.extend(view_entries(input.list_view, input.task_count));
+    v
+}
+
+/// `BuildOpenTaskMenu`: the first selected task's URLs and files.
+fn open_menu(s: Status) -> Vec<Node> {
+    let mut v = Vec::new();
+    let mut add = |show: bool, node: Node| {
+        if show {
+            v.push(node);
+        }
+    };
+    add(s.url, keyed(Command::Open(OpenItem::Url), tr(m::MainWindow_Url), i::LINK, "Enter"));
+    add(s.shortened_url, item(Command::Open(OpenItem::ShortenedUrl), tr(m::MainWindow_ShortenedUrl), i::SHORT_LINK));
+    add(s.thumbnail_url, item(Command::Open(OpenItem::ThumbnailUrl), tr(m::MainWindow_ThumbnailUrl), i::IMAGE));
+    add(s.deletion_url, item(Command::Open(OpenItem::DeletionUrl), tr(m::MainWindow_DeletionUrl), i::TRASH));
+    v.push(Node::Separator);
+    let mut add = |show: bool, node: Node| {
+        if show {
+            v.push(node);
+        }
+    };
+    add(s.file_exists, keyed(Command::Open(OpenItem::File), tr(m::MainWindow_File), i::FILE, "Ctrl+Enter"));
+    add(s.file_exists, keyed(Command::Open(OpenItem::Folder), tr(m::MainWindow_Folder), i::FOLDER_OPEN, "Shift+Enter"));
+    add(s.thumbnail_file_exists, item(Command::Open(OpenItem::ThumbnailFile), tr(m::MainWindow_ThumbnailFile), i::FILE_IMAGE));
+    v
+}
+
+/// `BuildCopyTaskMenu`: the URLs of every selected task, the first one's file, the formatted links, the paths, and the
+/// clipboard content formats.
+fn copy_menu(s: Status, all: &[Status], formats: &[String]) -> Vec<Node> {
+    let any = |f: fn(&Status) -> bool| all.iter().any(f);
+    let c = |item_: CopyItem| Command::Copy(item_);
+    let mut v = Vec::new();
+    let mut add = |show: bool, node: Node| {
+        if show {
+            v.push(node);
+        }
+    };
+    add(any(|x| x.url), keyed(c(CopyItem::Url), tr(m::MainWindow_Url), i::LINK, "Ctrl+C"));
+    add(any(|x| x.shortened_url), item(c(CopyItem::ShortenedUrl), tr(m::MainWindow_ShortenedUrl), i::SHORT_LINK));
+    add(any(|x| x.thumbnail_url), item(c(CopyItem::ThumbnailUrl), tr(m::MainWindow_ThumbnailUrl), i::IMAGE));
+    add(any(|x| x.deletion_url), item(c(CopyItem::DeletionUrl), tr(m::MainWindow_DeletionUrl), i::TRASH));
+    add(true, Node::Separator);
+    add(s.file_exists, keyed(c(CopyItem::File), tr(m::MainWindow_File), i::FILE, "Shift+C"));
+    add(s.image_file, keyed(c(CopyItem::Image), tr(m::MainWindow_Image), i::IMAGE, "Alt+C"));
+    add(s.image_file, item(c(CopyItem::ImageDimensions), tr(m::MainWindow_ImageDimensions), i::RULER));
+    add(s.text_file, item(c(CopyItem::Text), tr(m::MainWindow_Text), i::FILE_TEXT));
+    add(s.thumbnail_file_exists, item(c(CopyItem::ThumbnailFile), tr(m::MainWindow_ThumbnailFile), i::FILE_IMAGE));
+    add(s.thumbnail_file_exists, item(c(CopyItem::ThumbnailImage), tr(m::MainWindow_ThumbnailImage), i::IMAGES));
+    add(true, Node::Separator);
+    add(any(|x| x.url), item(c(CopyItem::HtmlLink), tr(m::MainWindow_HtmlLink), i::CODE));
+    add(any(|x| x.image_url), item(c(CopyItem::HtmlImage), tr(m::MainWindow_HtmlImage), i::FILE_CODE));
+    add(any(|x| x.image_url && x.thumbnail_url), item(c(CopyItem::HtmlLinkedImage), tr(m::MainWindow_HtmlLinkedImage), i::BRACES));
+    add(any(|x| x.url), item(c(CopyItem::ForumLink), tr(m::MainWindow_ForumLink), i::MESSAGE));
+    add(any(|x| x.image_url && x.url), item(c(CopyItem::ForumImage), tr(m::MainWindow_ForumImage), i::MESSAGES));
+    add(any(|x| x.image_url && x.thumbnail_url), item(c(CopyItem::ForumLinkedImage), tr(m::MainWindow_ForumLinkedImage), i::MESSAGE_SHARE));
+    add(any(|x| x.url), item(c(CopyItem::MarkdownLink), tr(m::MainWindow_MarkdownLink), i::LINK));
+    add(any(|x| x.image_url), item(c(CopyItem::MarkdownImage), tr(m::MainWindow_MarkdownImage), i::IMAGE));
+    add(any(|x| x.image_url && x.thumbnail_url), item(c(CopyItem::MarkdownLinkedImage), tr(m::MainWindow_MarkdownLinkedImage), i::IMAGES));
+    add(true, Node::Separator);
+    add(any(|x| x.file_path_valid), keyed(c(CopyItem::FilePath), tr(m::MainWindow_FilePath), i::FILE_PATH, "Ctrl+Shift+C"));
+    add(any(|x| x.file_path_valid), item(c(CopyItem::FileName), tr(m::MainWindow_FileName), i::FILE));
+    add(any(|x| x.file_path_valid), item(c(CopyItem::FileNameWithExtension), tr(m::MainWindow_FileNameWithExtension), i::FILES));
+    add(any(|x| x.file_path_valid), item(c(CopyItem::Folder), tr(m::MainWindow_Folder), i::FOLDER));
+    if !formats.is_empty() {
+        v.push(Node::Separator);
+        for (index, description) in formats.iter().enumerate() {
+            v.push(item(c(CopyItem::Custom(index)), description.clone(), i::CLIPBOARD_COPY));
+        }
+    }
+    v
+}
+
+/// `BuildUrlShortenerMenu`: every `UrlShortenerType`.
+fn shortener_menu() -> Vec<Node> {
+    URL_SHORTENERS.names().map(|n| item(Command::Shorten(n), URL_SHORTENERS.describe(n), i::SHORT_LINK)).collect()
+}
+
+/// `BuildUrlSharingMenu`: every `URLSharingServices`.
+fn sharing_menu() -> Vec<Node> {
+    URL_SHARING_SERVICES.names().map(|n| item(Command::Share(n), URL_SHARING_SERVICES.describe(n), i::SHARE)).collect()
+}
+
+/// `ExternalProgram.CheckExtension`: no extensions match every path; otherwise the path ends in one of them, split at
+/// any character that is not a letter or digit.
+pub(super) fn check_extension(path: &str, extensions: &str) -> bool {
+    if path.trim().is_empty() {
+        return false;
+    }
+    if extensions.trim().is_empty() {
+        return true;
+    }
+    let path = path.to_lowercase();
+    extensions.split(|c: char| !c.is_alphanumeric()).filter(|e| !e.is_empty()).any(|e| path.ends_with(&format!(".{}", e.to_lowercase())))
+}
+
+/// `HasExternalActions`: an external program of the default task settings with a name takes this existing file.
+fn has_external_actions(path: Option<&Path>, programs: Option<&serde_json::Value>) -> bool {
+    let Some(path) = path.filter(|p| p.is_file()) else { return false };
+    let path = path.to_string_lossy();
+    let Some(programs) = programs.and_then(|p| p.as_array()) else { return false };
+    programs.iter().any(|p| {
+        let name = p.get("Name").and_then(|v| v.as_str()).unwrap_or_default();
+        let extensions = p.get("Extensions").and_then(|v| v.as_str()).unwrap_or_default();
+        !name.is_empty() && check_extension(&path, extensions)
+    })
+}
+
+/// `CanDeleteAmazonS3Object`, as far as a task records it: a URL uploaded to Amazon S3. The task does not keep its job
+/// and destination yet, so the host name stands in for them; the entry is disabled until UP-18 anyway.
+fn can_delete_remotely(task: &TaskItem) -> bool {
+    non_empty(&task.url).is_some() && task.host == FILE_DESTINATIONS.describe("AmazonS3")
+}
+
+/// The window's task shortcuts (`OnWindowKeyDown`), checked in its order. Ctrl is Cmd on macOS too.
+pub(super) fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Command> {
+    Some(match key {
+        "enter" if ctrl => Command::Open(OpenItem::File),
+        "enter" if shift => Command::Open(OpenItem::Folder),
+        "enter" => Command::TryOpen,
+        "c" if ctrl && shift => Command::Copy(CopyItem::FilePath),
+        "c" if shift => Command::Copy(CopyItem::File),
+        "c" if alt => Command::Copy(CopyItem::Image),
+        "c" if ctrl => Command::TryCopy,
+        "u" if ctrl => Command::Upload,
+        "d" if ctrl => Command::Download,
+        "e" if ctrl => Command::EditImage,
+        "p" if ctrl => Command::PinToScreen,
+        "delete" if shift => Command::DeleteFile,
+        "delete" => Command::DeleteItem,
+        _ => return None,
+    })
+}
+
+/// `UploadInfoParser` patterns.
+mod pattern {
+    pub const HTML_LINK: &str = "<a href=\"$url\">$url</a>";
+    pub const HTML_IMAGE: &str = "<img src=\"$url\">";
+    pub const HTML_LINKED_IMAGE: &str = "<a href=\"$url\"><img src=\"$thumbnailurl\"></a>";
+    pub const FORUM_LINK: &str = "[url]$url[/url]";
+    pub const FORUM_IMAGE: &str = "[img]$url[/img]";
+    pub const FORUM_LINKED_IMAGE: &str = "[url=$url][img]$thumbnailurl[/img][/url]";
+    pub const MARKDOWN_LINK: &str = "[$url]($url)";
+    pub const MARKDOWN_IMAGE: &str = "![]($url)";
+    pub const MARKDOWN_LINKED_IMAGE: &str = "[![]($thumbnailurl)]($url)";
+}
+
+/// `UploadInfoParser.Parse` for a task: the name parser, then the task's `$` variables. The task keeps no upload time,
+/// so `$uploadtime` stays as it is, as for a task without one in the reference.
+pub(super) fn upload_info(parser: &mut NameParser, format: &str, task: &TaskItem) -> String {
+    if format.is_empty() {
+        return String::new();
+    }
+    let text = parser.parse(format);
+    let result = sharex_uploaders::UploadResult {
+        url: task.url.clone().unwrap_or_default(),
+        shortened_url: task.shortened_url.clone().unwrap_or_default(),
+        thumbnail_url: task.thumbnail_url.clone().unwrap_or_default(),
+        deletion_url: task.deletion_url.clone().unwrap_or_default(),
+        ..Default::default()
+    };
+    crate::upload::replace_upload_info(text, task, &result, None)
+}
+
+/// `CopyTexts`: the texts on separate lines (`\r\n` on every system, as the reference joins them).
+pub(super) fn join_texts(texts: &[String]) -> Option<String> {
+    let text = texts.join("\r\n");
+    (!text.is_empty()).then_some(text)
+}
+
+/// The state the menu keeps while the window is open: `UploadInfoManager`'s one `UploadInfoParser`, so `%i` keeps
+/// counting across copies.
+pub(super) struct TaskMenuState {
+    parser: NameParser,
+}
+
+impl Default for TaskMenuState {
+    fn default() -> Self {
+        Self { parser: NameParser::new(NameParserType::Default) }
+    }
+}
+
+fn file_exists(p: &Path) -> bool {
+    p.is_file()
+}
+
+fn log_err<T>(r: anyhow::Result<T>) {
+    if let Err(e) = r {
+        log::error!("{e:#}");
+    }
+}
+
+/// A file path as text.
+fn text(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+/// `TaskManager.Remove` for each task: stops it and takes it off the list.
+fn remove_tasks(ids: &[u64], cx: &mut App) {
+    crate::upload::stop(ids, cx);
+    AppState::get_mut(cx).tasks.retain(|t| !ids.contains(&t.id));
+    cx.defer(super::refresh);
+}
+
+impl MainWindow {
+    /// The selected tasks, in selection order.
+    fn selected_tasks(&self, cx: &App) -> Vec<TaskItem> {
+        let tasks = &AppState::get(cx).tasks;
+        self.selection.selection.selected().iter().filter_map(|id| tasks.iter().find(|t| t.id == *id).cloned()).collect()
+    }
+
+    /// Opens a menu of `nodes` at `position` (`PlacementMode.Pointer`), for the selection as it is now.
+    fn show_menu(&mut self, id: &'static str, nodes: Vec<Node>, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let tasks = Rc::new(self.selected_tasks(cx));
+        let handle = window.window_handle();
+        let run: Rc<dyn Fn(Command, &mut App)> = Rc::new(move |command, cx| {
+            let tasks = tasks.clone();
+            // After the menu's click: the command may open a prompt in this window, which GPUI cannot do while it
+            // dispatches the window's event.
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |view, window, cx| {
+                    if let Ok(view) = view.downcast::<MainWindow>() {
+                        view.update(cx, |v, cx| v.run_command(command, &tasks, window, cx));
+                    }
+                });
+            });
+        });
+        let entries = flyout_entries(nodes, &run);
+        let view = cx.entity().downgrade();
+        let menu = cx.new(|_| {
+            FlyoutMenu::new(id, move |_| entries.clone(), move |_, cx| {
+                let _ = view.update(cx, |v, cx| {
+                    v.task_area_menu = None;
+                    cx.notify();
+                });
+            })
+        });
+        self.task_area_menu = Some((position, menu));
+        cx.notify();
+    }
+
+    /// The menu of the area beside the tasks (`OnMainContentPointerReleased`): clear the tasks, or switch the view.
+    pub(super) fn open_task_area_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let nodes = area_menu(super::is_list_view(cx), AppState::get(cx).tasks.len());
+        self.show_menu("task-area-menu", nodes, position, window, cx);
+    }
+
+    /// The menu of the selected tasks (`BuildTaskContextMenu`).
+    pub(super) fn open_task_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let tasks = self.selected_tasks(cx);
+        let statuses: Vec<Status> = tasks.iter().map(|t| Status::of(t, &file_exists)).collect();
+        let state = AppState::get(cx);
+        let formats: Vec<String> = state.config.clipboard_content_formats.iter().map(|f| f.description.clone()).collect();
+        let first = tasks.first();
+        let input = MenuInput {
+            selected: &statuses,
+            list_view: super::is_list_view(cx),
+            task_count: state.tasks.len(),
+            disable_upload: state.config.disable_upload,
+            clipboard_formats: &formats,
+            external_actions: has_external_actions(first.and_then(|t| t.file_path.as_deref()), state.default_task_settings().external_programs.as_ref()),
+            remote_delete: first.is_some_and(can_delete_remotely),
+        };
+        let nodes = task_menu(&input);
+        self.show_menu("task-menu", nodes, position, window, cx);
+    }
+
+    /// A right release on a task (`HandleTaskPointerReleased`): the menu of the selection opens at the pointer.
+    pub(super) fn release_task_right(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.task_area_right_press = false;
+        if self.task_area_menu.is_none() {
+            self.open_task_menu(position, window, cx);
+        }
+        cx.stop_propagation();
+    }
+
+    /// A key the window gets (`OnWindowKeyDown`): with a menu open, Escape closes it and other keys do nothing, as the
+    /// open menu takes the keyboard; otherwise the task shortcuts run.
+    pub(super) fn window_key_down(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        if self.task_area_menu.is_some() || self.flyout.is_some() {
+            if k.key == "escape" {
+                self.task_area_menu = None;
+                self.flyout = None;
+                cx.notify();
+                cx.stop_propagation();
+            }
+            return;
+        }
+        let Some(command) = shortcut(&k.key, k.modifiers.control || k.modifiers.platform, k.modifiers.shift, k.modifiers.alt) else { return };
+        let tasks = self.selected_tasks(cx);
+        self.run_command(command, &tasks, window, cx);
+        cx.stop_propagation();
+    }
+
+    /// Runs `command` for `tasks`, the selection when the menu opened or the key was pressed. Each check is the one
+    /// `UploadInfoManager` makes, so a shortcut does nothing where the menu would hide the entry.
+    fn run_command(&mut self, command: Command, tasks: &[TaskItem], window: &mut Window, cx: &mut Context<Self>) {
+        if !command.available() {
+            return;
+        }
+        let statuses: Vec<Status> = tasks.iter().map(|t| Status::of(t, &file_exists)).collect();
+        let first = tasks.first().zip(statuses.first().copied());
+        let ids: Vec<u64> = tasks.iter().map(|t| t.id).collect();
+        let file = |t: &TaskItem| t.file_path.clone().unwrap_or_default();
+        match command {
+            Command::StopUpload => crate::upload::stop(&ids, cx),
+            Command::Open(what) => {
+                let Some((t, s)) = first else { return };
+                match what {
+                    OpenItem::Url if s.url => sharex_core::shell::open_url(t.url.as_deref().unwrap_or_default()),
+                    OpenItem::ShortenedUrl if s.shortened_url => sharex_core::shell::open_url(t.shortened_url.as_deref().unwrap_or_default()),
+                    OpenItem::ThumbnailUrl if s.thumbnail_url => sharex_core::shell::open_url(t.thumbnail_url.as_deref().unwrap_or_default()),
+                    OpenItem::DeletionUrl if s.deletion_url => sharex_core::shell::open_url(t.deletion_url.as_deref().unwrap_or_default()),
+                    OpenItem::File if s.file_exists => sharex_core::shell::open_path(&file(t)),
+                    OpenItem::Folder if s.file_exists => sharex_core::shell::show_in_explorer(&file(t)),
+                    OpenItem::ThumbnailFile if s.thumbnail_file_exists => sharex_core::shell::open_path(t.thumbnail_file.as_deref().unwrap_or(Path::new(""))),
+                    _ => {}
+                }
+            }
+            Command::TryOpen => {
+                // `TryOpen`: the shortened URL, else the URL, else the file.
+                if let Some((t, s)) = first {
+                    if s.shortened_url {
+                        sharex_core::shell::open_url(t.shortened_url.as_deref().unwrap_or_default());
+                    } else if s.url {
+                        sharex_core::shell::open_url(t.url.as_deref().unwrap_or_default());
+                    } else if s.file_path_valid {
+                        sharex_core::shell::open_path(&file(t));
+                    }
+                }
+            }
+            Command::Copy(what) => self.copy(what, tasks, &statuses, cx),
+            Command::TryCopy => {
+                // `TryCopy`: the shortened URLs, else the URLs, else the file paths, as the first task has them.
+                if let Some((_, s)) = first {
+                    if s.shortened_url {
+                        self.copy(CopyItem::ShortenedUrl, tasks, &statuses, cx);
+                    } else if s.url {
+                        self.copy(CopyItem::Url, tasks, &statuses, cx);
+                    } else if s.file_path_valid {
+                        self.copy(CopyItem::FilePath, tasks, &statuses, cx);
+                    }
+                }
+            }
+            Command::Upload => {
+                if let Some((t, _)) = first.filter(|(_, s)| s.file_exists) {
+                    let task = AppState::get(cx).default_task_settings();
+                    crate::upload_jobs::upload_file(file(t), task, cx);
+                }
+            }
+            Command::EditImage => {
+                if let Some((t, _)) = first.filter(|(_, s)| s.image_file) {
+                    crate::jobs::annotate_image_from_file(&file(t), cx);
+                }
+            }
+            Command::ResizeImage => {
+                let files: Vec<PathBuf> = tasks.iter().zip(&statuses).filter(|(_, s)| s.image_file).map(|(t, _)| file(t)).collect();
+                if !files.is_empty() {
+                    crate::image_resizer_window::show(files, cx);
+                }
+            }
+            Command::PinToScreen => {
+                if let Some((t, _)) = first.filter(|(_, s)| s.image_file) {
+                    let task = AppState::get(cx).default_task_settings();
+                    crate::pin_to_screen::pin_file(&file(t), &task, cx);
+                }
+            }
+            Command::DeleteItem => remove_tasks(&ids, cx),
+            Command::DeleteFile => self.delete_files(tasks, window, cx),
+            Command::Shorten(name) | Command::Share(name) => {
+                // `UploadManager.ShortenURL` and `ShareURL` with `Result.ToString()`: the shortened URL, else the URL.
+                let Some((t, _)) = first.filter(|(_, s)| s.url) else { return };
+                let url = super::thumbnails::result_url(t).unwrap_or_default().to_string();
+                let mut task = AppState::get(cx).default_task_settings();
+                if let Command::Shorten(_) = command {
+                    task.url_shortener_destination = name.to_string();
+                    crate::upload_jobs::shorten_url(url, task, cx);
+                } else {
+                    task.url_sharing_service_destination = name.to_string();
+                    crate::upload_jobs::share_url(url, task, cx);
+                }
+            }
+            Command::GoogleLens | Command::BingVisualSearch => {
+                // `GoogleLensSharingService` and `BingVisualSearchSharingService` with `Result.URL`.
+                let Some((t, _)) = first.filter(|(_, s)| s.url) else { return };
+                let service = if command == Command::GoogleLens { "GoogleImageSearch" } else { "BingVisualSearch" };
+                if let Some(link) = sharex_uploaders::services::simple_share_url(service, t.url.as_deref().unwrap_or_default()) {
+                    sharex_core::shell::open_url(&link);
+                }
+            }
+            Command::ShowResponse => {
+                if let Some(result) = tasks.first().and_then(|t| t.upload_result.clone()) {
+                    crate::response_window::show(result, cx);
+                }
+            }
+            Command::ClearTasks => super::clear_tasks(cx),
+            Command::SwitchView => super::switch_task_view_mode(cx),
+            Command::ShowErrors
+            | Command::Download
+            | Command::PhotoEditor
+            | Command::PixelEditor
+            | Command::TrimVideo
+            | Command::TrimGif
+            | Command::BeautifyImage
+            | Command::ImageEffects
+            | Command::DeleteRemotely
+            | Command::AnalyzeImage
+            | Command::QrCode
+            | Command::Ocr => {}
+        }
+    }
+
+    /// The Copy submenu's entries (`UploadInfoManager.Copy*`).
+    fn copy(&mut self, what: CopyItem, tasks: &[TaskItem], statuses: &[Status], cx: &mut Context<Self>) {
+        let first = tasks.first().zip(statuses.first().copied());
+        let path = |t: &TaskItem| t.file_path.clone().unwrap_or_default();
+        // Every selected task for which `show` holds, as `value` makes it.
+        let texts = |show: fn(&Status) -> bool, value: &mut dyn FnMut(&TaskItem) -> String| -> Vec<String> {
+            tasks.iter().zip(statuses).filter(|(_, s)| show(s)).map(|(t, _)| value(t)).collect()
+        };
+        let parser = &mut self.task_menu.parser;
+        let mut parsed = |show: fn(&Status) -> bool, format: &str| texts(show, &mut |t| upload_info(parser, format, t));
+        let lines = match what {
+            CopyItem::Url => texts(|s| s.url, &mut |t| t.url.clone().unwrap_or_default()),
+            CopyItem::ShortenedUrl => texts(|s| s.shortened_url, &mut |t| t.shortened_url.clone().unwrap_or_default()),
+            CopyItem::ThumbnailUrl => texts(|s| s.thumbnail_url, &mut |t| t.thumbnail_url.clone().unwrap_or_default()),
+            CopyItem::DeletionUrl => texts(|s| s.deletion_url, &mut |t| t.deletion_url.clone().unwrap_or_default()),
+            CopyItem::HtmlLink => parsed(|s| s.url, pattern::HTML_LINK),
+            CopyItem::HtmlImage => parsed(|s| s.image_url, pattern::HTML_IMAGE),
+            CopyItem::HtmlLinkedImage => parsed(|s| s.image_url && s.thumbnail_url, pattern::HTML_LINKED_IMAGE),
+            CopyItem::ForumLink => parsed(|s| s.url, pattern::FORUM_LINK),
+            CopyItem::ForumImage => parsed(|s| s.image_url, pattern::FORUM_IMAGE),
+            CopyItem::ForumLinkedImage => parsed(|s| s.image_url && s.thumbnail_url, pattern::FORUM_LINKED_IMAGE),
+            CopyItem::MarkdownLink => parsed(|s| s.url, pattern::MARKDOWN_LINK),
+            CopyItem::MarkdownImage => parsed(|s| s.image_url, pattern::MARKDOWN_IMAGE),
+            CopyItem::MarkdownLinkedImage => parsed(|s| s.image_url && s.thumbnail_url, pattern::MARKDOWN_LINKED_IMAGE),
+            CopyItem::FilePath => texts(|s| s.file_path_valid, &mut |t| text(&path(t))),
+            CopyItem::FileName => texts(|s| s.file_path_valid, &mut |t| path(t).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            CopyItem::FileNameWithExtension => texts(|s| s.file_path_valid, &mut |t| path(t).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            CopyItem::Folder => texts(|s| s.file_path_valid, &mut |t| path(t).parent().map(text).unwrap_or_default()),
+            CopyItem::Custom(index) => {
+                // `CopyCustomFormat`: the tasks with a URL, when the format is not empty.
+                let format = AppState::get(cx).config.clipboard_content_formats.get(index).map(|f| f.format.clone()).unwrap_or_default();
+                if format.is_empty() {
+                    return;
+                }
+                parsed(|s| s.url, &format)
+            }
+            // The first task's file, image, text or thumbnail.
+            CopyItem::File => {
+                if let Some((t, _)) = first.filter(|(_, s)| s.file_exists) {
+                    log_err(sharex_core::clipboard::copy_file(&path(t)));
+                }
+                return;
+            }
+            CopyItem::Image => {
+                if let Some((t, _)) = first.filter(|(_, s)| s.image_file) {
+                    log_err(sharex_core::clipboard::copy_image_from_file(&path(t)));
+                }
+                return;
+            }
+            CopyItem::ImageDimensions => {
+                if let Some((t, _)) = first.filter(|(_, s)| s.image_file) {
+                    match image::image_dimensions(path(t)) {
+                        Ok((w, h)) if w > 0 && h > 0 => log_err(sharex_core::clipboard::copy_text(&format!("{w} x {h}"))),
+                        Ok(_) => {}
+                        Err(e) => log::warn!("cannot read the size of {}: {e}", path(t).display()),
+                    }
+                }
+                return;
+            }
+            CopyItem::Text => {
+                if let Some((t, _)) = first.filter(|(_, s)| s.text_file) {
+                    log_err(sharex_core::clipboard::copy_text_from_file(&path(t)));
+                }
+                return;
+            }
+            CopyItem::ThumbnailFile | CopyItem::ThumbnailImage => {
+                if let Some((t, _)) = first.filter(|(_, s)| s.thumbnail_file_exists) {
+                    let thumbnail = t.thumbnail_file.clone().unwrap_or_default();
+                    log_err(if what == CopyItem::ThumbnailFile {
+                        sharex_core::clipboard::copy_file(&thumbnail)
+                    } else {
+                        sharex_core::clipboard::copy_image_from_file(&thumbnail)
+                    });
+                }
+                return;
+            }
+        };
+        if let Some(text) = join_texts(&lines) {
+            log_err(sharex_core::clipboard::copy_text(&text));
+        }
+    }
+
+    /// `DeleteSelectedFiles`: after `ConfirmFileDelete`, each selected task's file goes to the Recycle Bin or the trash
+    /// and the tasks are removed. The prompt has no "Don't remind me again" box: `ShowFileDeleteConfirmation` is in
+    /// Application settings.
+    fn delete_files(&mut self, tasks: &[TaskItem], window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<u64> = tasks.iter().map(|t| t.id).collect();
+        let files: Vec<PathBuf> = tasks.iter().filter_map(|t| t.file_path.clone()).collect();
+        let delete = move |cx: &mut App| {
+            // `FileHelpers.DeleteFile(path, sendToRecycleBin: true)`: only a file that is there.
+            for f in files.iter().filter(|f| f.is_file()) {
+                match crate::sys::recycle::send_to_recycle_bin(f) {
+                    Ok(()) => log::info!("File sent to the trash: {}", f.display()),
+                    Err(e) => log::warn!("{} was not deleted: {e}", f.display()),
+                }
+            }
+            remove_tasks(&ids, cx);
+        };
+        if !AppState::get(cx).config.show_file_delete_confirmation {
+            delete(cx);
+            return;
+        }
+        let question = tr(m::MainForm_tsmiDeleteSelectedFile_Click_Do_you_really_want_to_delete_this_file_);
+        let answer = window.prompt(gpui::PromptLevel::Info, question, None, &[tr(h::MyMessageBox_MyMessageBox_Yes), tr(h::MyMessageBox_MyMessageBox_No)], cx);
+        cx.spawn(async move |_, cx| {
+            if let Ok(0) = answer.await {
+                let _ = cx.update(delete);
+            }
+        })
+        .detach();
+    }
+}
+
+/// The menu's entries as flyout entries that run `run`.
+fn flyout_entries(nodes: Vec<Node>, run: &Rc<dyn Fn(Command, &mut App)>) -> Vec<FlyoutEntry> {
+    nodes
+        .into_iter()
+        .map(|node| match node {
+            Node::Separator => FlyoutEntry::Separator,
+            Node::Item { command, label, icon, gesture, enabled } => {
+                let run = run.clone();
+                let entry = FlyoutEntry::item(label, icon, move |cx| run(command, cx)).enabled(enabled);
+                match gesture {
+                    Some(g) => entry.gesture(g),
+                    None => entry,
+                }
+            }
+            Node::Menu { label, icon, enabled, children, .. } => {
+                let children = flyout_entries(children, run);
+                FlyoutEntry::parent(label, icon, move |_| children.clone()).enabled(enabled)
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sharex_core::TaskStatus;
+
+    fn task(id: u64) -> TaskItem {
+        TaskItem {
+            id,
+            file_name: String::new(),
+            file_path: None,
+            url: None,
+            status: TaskStatus::Completed,
+            error: None,
+            image: None,
+            thumbnail_file: None,
+            started: chrono::Local::now(),
+            data_kind: sharex_uploaders::DataKind::File,
+            host: String::new(),
+            thumbnail_url: None,
+            deletion_url: None,
+            shortened_url: None,
+            progress: None,
+            upload_cancel: None,
+            upload_result: None,
+        }
+    }
+
+    fn input(selected: &[Status]) -> MenuInput<'_> {
+        MenuInput { selected, list_view: false, task_count: 3, disable_upload: false, clipboard_formats: &[], external_actions: false, remote_delete: false }
+    }
+
+    /// What a menu shows: commands, submenus by name and separators as `-`, with a `!` for disabled entries.
+    fn shape(nodes: &[Node]) -> Vec<String> {
+        nodes
+            .iter()
+            .map(|n| match n {
+                Node::Separator => "-".to_string(),
+                Node::Item { command, enabled, .. } => format!("{}{command:?}", if *enabled { "" } else { "!" }),
+                Node::Menu { submenu, enabled, .. } => format!("{}{submenu:?}>", if *enabled { "" } else { "!" }),
+            })
+            .collect()
+    }
+
+    fn children(nodes: &[Node], which: Submenu) -> Vec<Node> {
+        nodes.iter().find_map(|n| matches!(n, Node::Menu { submenu, .. } if *submenu == which).then(|| match n {
+            Node::Menu { children, .. } => children.clone(),
+            _ => unreachable!(),
+        }))
+        .unwrap_or_default()
+    }
+
+    fn gesture(nodes: &[Node], which: Command) -> Option<&'static str> {
+        nodes.iter().find_map(|n| match n {
+            Node::Item { command, gesture, .. } if *command == which => *gesture,
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn status_reads_the_task_and_its_files() {
+        let mut t = task(1);
+        t.url = Some("https://i.example.com/a/b.PNG".into());
+        t.thumbnail_url = Some(String::new());
+        t.file_path = Some(PathBuf::from("C:/shots/b.gif"));
+        t.thumbnail_file = Some(PathBuf::from("C:/shots/b-thumbnail.jpg"));
+        let s = Status::of(&t, &|p| p.ends_with("b.gif"));
+        assert!(s.url && s.file_url && s.image_url && !s.thumbnail_url && !s.shortened_url);
+        assert!(s.file_path_valid && s.file_exists && s.image_file && s.gif_file && !s.video_file && !s.text_file);
+        assert!(!s.thumbnail_file_exists && !s.working && !s.error && !s.response);
+
+        // A file that is gone is only a valid path; a URL whose last part has no dot is no file URL.
+        t.url = Some("https://example.com/view/abc".into());
+        let s = Status::of(&t, &|_| false);
+        assert!(s.url && !s.file_url && !s.image_url);
+        assert!(s.file_path_valid && !s.file_exists && !s.image_file && !s.gif_file);
+
+        // No extension is no valid path (`Path.HasExtension`).
+        t.file_path = Some(PathBuf::from("C:/shots/noext"));
+        assert!(!Status::of(&t, &|_| true).file_path_valid);
+
+        // Working while preparing, uploading or stopping; an error from the upload result, else from the task.
+        for (status, working) in [(TaskStatus::Preparing, true), (TaskStatus::Working, true), (TaskStatus::Stopping, true), (TaskStatus::InQueue, false), (TaskStatus::Failed, false)] {
+            t.status = status;
+            assert_eq!(Status::of(&t, &|_| false).working, working, "{status:?}");
+        }
+        t.error = Some("x".into());
+        assert!(Status::of(&t, &|_| false).error);
+        t.upload_result = Some(sharex_uploaders::UploadResult { url: "https://u".into(), response: "{}".into(), ..Default::default() });
+        let s = Status::of(&t, &|_| false);
+        assert!(!s.error && s.response);
+    }
+
+    #[test]
+    fn a_finished_image_upload_shows_the_reference_entries() {
+        let s = Status { url: true, file_url: true, image_url: true, file_path_valid: true, file_exists: true, image_file: true, response: true, ..Default::default() };
+        let nodes = task_menu(&input(&[s]));
+        assert_eq!(
+            shape(&nodes),
+            [
+                "Open>", "Copy>", "Upload", "!Download", "EditImage", "!PhotoEditor", "!PixelEditor", "ResizeImage", "!BeautifyImage", "!ImageEffects", "PinToScreen", "DeleteItem",
+                "DeleteFile", "ShortenUrl>", "ShareUrl>", "!AnalyzeImage", "GoogleLens", "BingVisualSearch", "!QrCode", "!Ocr", "ShowResponse", "-", "ClearTasks", "SwitchView",
+            ]
+        );
+        assert_eq!(gesture(&nodes, Command::Upload), Some("Ctrl+U"));
+        assert_eq!(gesture(&nodes, Command::DeleteFile), Some("Shift+Delete"));
+        assert_eq!(
+            shape(&children(&nodes, Submenu::Open)),
+            ["Open(Url)", "-", "Open(File)", "Open(Folder)"]
+        );
+        assert_eq!(
+            shape(&children(&nodes, Submenu::Copy)),
+            [
+                "Copy(Url)", "-", "Copy(File)", "Copy(Image)", "Copy(ImageDimensions)", "-", "Copy(HtmlLink)", "Copy(HtmlImage)", "Copy(ForumLink)", "Copy(ForumImage)",
+                "Copy(MarkdownLink)", "Copy(MarkdownImage)", "-", "Copy(FilePath)", "Copy(FileName)", "Copy(FileNameWithExtension)", "Copy(Folder)",
+            ]
+        );
+        assert_eq!(children(&nodes, Submenu::ShortenUrl).len(), URL_SHORTENERS.names().count());
+        assert_eq!(children(&nodes, Submenu::ShareUrl).len(), URL_SHARING_SERVICES.names().count());
+    }
+
+    #[test]
+    fn a_running_task_offers_stop_and_open_only() {
+        let s = Status { working: true, file_path_valid: true, file_exists: true, image_file: true, ..Default::default() };
+        let idle = Status { url: true, error: true, ..Default::default() };
+        // Any working task in the selection hides the rest, even when the first one is idle.
+        for selected in [vec![s], vec![idle, s]] {
+            assert_eq!(shape(&task_menu(&input(&selected))), ["StopUpload", "Open>", "-", "ClearTasks", "SwitchView"]);
+        }
+    }
+
+    #[test]
+    fn a_failed_task_offers_its_errors_disabled() {
+        let s = Status { error: true, file_path_valid: true, file_exists: true, text_file: true, ..Default::default() };
+        let nodes = task_menu(&input(&[s]));
+        assert_eq!(shape(&nodes), ["!ShowErrors", "Open>", "Copy>", "Upload", "DeleteItem", "DeleteFile", "-", "ClearTasks", "SwitchView"]);
+        assert_eq!(shape(&children(&nodes, Submenu::Copy)), ["-", "Copy(File)", "Copy(Text)", "-", "-", "Copy(FilePath)", "Copy(FileName)", "Copy(FileNameWithExtension)", "Copy(Folder)"]);
+        // The Open submenu keeps its separator with no URL.
+        assert_eq!(shape(&children(&nodes, Submenu::Open)), ["-", "Open(File)", "Open(Folder)"]);
+    }
+
+    #[test]
+    fn several_selected_tasks() {
+        let image = Status { file_path_valid: true, file_exists: true, image_file: true, ..Default::default() };
+        let url = Status { url: true, file_url: true, image_url: true, thumbnail_url: true, ..Default::default() };
+        // The first task decides most entries; the copy entries and the image tools take any of them.
+        let nodes = task_menu(&input(&[url, image, image]));
+        assert_eq!(
+            shape(&nodes),
+            ["Open>", "Copy>", "!Download", "!PhotoEditor", "!PixelEditor", "ResizeImage", "DeleteItem", "ShortenUrl>", "ShareUrl>", "GoogleLens", "BingVisualSearch", "!QrCode", "!CombineImages>", "-", "ClearTasks", "SwitchView"]
+        );
+        let copy = children(&nodes, Submenu::Copy);
+        assert!(shape(&copy).contains(&"Copy(HtmlLinkedImage)".to_string()));
+        assert!(!shape(&copy).contains(&"Copy(File)".to_string()));
+        assert!(shape(&copy).contains(&"Copy(FilePath)".to_string()));
+        // Remote deletion needs one task.
+        let one = [url];
+        let mut i = input(&one);
+        i.remote_delete = true;
+        assert!(shape(&task_menu(&i)).contains(&"!DeleteRemotely".to_string()));
+        let both = [url, url];
+        let mut i = input(&both);
+        i.remote_delete = true;
+        assert!(!shape(&task_menu(&i)).contains(&"!DeleteRemotely".to_string()));
+    }
+
+    #[test]
+    fn disabled_uploads_hide_upload_shorten_and_share() {
+        let s = Status { url: true, file_path_valid: true, file_exists: true, ..Default::default() };
+        let mut i = input(std::slice::from_ref(&s));
+        i.disable_upload = true;
+        let shown = shape(&task_menu(&i));
+        for hidden in ["Upload", "ShortenUrl>", "ShareUrl>"] {
+            assert!(!shown.contains(&hidden.to_string()), "{hidden}");
+        }
+        assert!(shown.contains(&"GoogleLens".to_string()));
+    }
+
+    #[test]
+    fn clipboard_formats_and_external_actions() {
+        let s = Status { url: true, file_path_valid: true, file_exists: true, ..Default::default() };
+        let formats = ["One".to_string(), "Two".to_string()];
+        let mut i = input(std::slice::from_ref(&s));
+        i.clipboard_formats = &formats;
+        i.external_actions = true;
+        let nodes = task_menu(&i);
+        assert!(shape(&nodes).contains(&"!RunAction>".to_string()));
+        let copy = shape(&children(&nodes, Submenu::Copy));
+        assert_eq!(&copy[copy.len() - 3..], ["-", "Copy(Custom(0))", "Copy(Custom(1))"]);
+    }
+
+    #[test]
+    fn view_entries_follow_the_view_and_the_task_count() {
+        assert_eq!(shape(&area_menu(true, 0)), ["SwitchView"]);
+        assert_eq!(shape(&area_menu(false, 2)), ["ClearTasks", "SwitchView"]);
+        let Node::Item { label, icon, .. } = &area_menu(true, 2)[1] else { panic!() };
+        assert_eq!((label.as_str(), *icon), (tr(m::MainWindow_SwitchToThumbnailView), i::GRID));
+        let Node::Item { label, .. } = &area_menu(true, 2)[0] else { panic!() };
+        assert_eq!(label, tr(m::MainWindow_ClearTaskList));
+        // A right release on a task with nothing selected.
+        assert_eq!(shape(&task_menu(&input(&[]))), ["-", "ClearTasks", "SwitchView"]);
+    }
+
+    #[test]
+    fn shortcuts_in_the_reference_order() {
+        assert_eq!(shortcut("enter", false, false, false), Some(Command::TryOpen));
+        assert_eq!(shortcut("enter", true, true, false), Some(Command::Open(OpenItem::File)));
+        assert_eq!(shortcut("enter", false, true, false), Some(Command::Open(OpenItem::Folder)));
+        assert_eq!(shortcut("c", true, true, false), Some(Command::Copy(CopyItem::FilePath)));
+        assert_eq!(shortcut("c", false, true, true), Some(Command::Copy(CopyItem::File)));
+        assert_eq!(shortcut("c", true, false, true), Some(Command::Copy(CopyItem::Image)));
+        assert_eq!(shortcut("c", true, false, false), Some(Command::TryCopy));
+        assert_eq!(shortcut("c", false, false, false), None);
+        assert_eq!(shortcut("u", true, false, false), Some(Command::Upload));
+        assert_eq!(shortcut("d", true, false, false), Some(Command::Download));
+        assert_eq!(shortcut("e", true, false, false), Some(Command::EditImage));
+        assert_eq!(shortcut("p", true, false, false), Some(Command::PinToScreen));
+        assert_eq!(shortcut("delete", false, true, false), Some(Command::DeleteFile));
+        assert_eq!(shortcut("delete", false, false, false), Some(Command::DeleteItem));
+        assert_eq!(shortcut("v", true, false, false), None);
+    }
+
+    #[test]
+    fn external_program_extensions() {
+        assert!(check_extension("C:/a/b.png", ""));
+        assert!(check_extension("C:/a/b.PNG", "png jpg"));
+        assert!(check_extension("C:/a/b.jpg", ".png,.jpg"));
+        assert!(!check_extension("C:/a/b.gif", "png;jpg"));
+        assert!(!check_extension(" ", ""));
+        let programs = serde_json::json!([{ "Name": "", "Extensions": "" }, { "Name": "Optimize", "Extensions": "png" }]);
+        let dir = std::env::temp_dir().join(format!("sharex-task-menu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("a.png");
+        std::fs::write(&png, b"x").unwrap();
+        assert!(has_external_actions(Some(&png), Some(&programs)));
+        assert!(!has_external_actions(Some(&dir.join("b.png")), Some(&programs)));
+        let gif = dir.join("a.gif");
+        std::fs::write(&gif, b"x").unwrap();
+        assert!(!has_external_actions(Some(&gif), Some(&programs)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upload_info_formats_and_counts() {
+        let mut t = task(1);
+        t.url = Some("https://h/x.png".into());
+        t.thumbnail_url = Some("https://h/t.png".into());
+        t.file_name = "x.png".into();
+        t.file_path = Some(PathBuf::from("/shots/2026/x.png"));
+        let mut parser = NameParser::new(NameParserType::Default);
+        assert_eq!(upload_info(&mut parser, pattern::HTML_LINKED_IMAGE, &t), "<a href=\"https://h/x.png\"><img src=\"https://h/t.png\"></a>");
+        assert_eq!(upload_info(&mut parser, pattern::FORUM_LINKED_IMAGE, &t), "[url=https://h/x.png][img]https://h/t.png[/img][/url]");
+        assert_eq!(upload_info(&mut parser, pattern::MARKDOWN_LINKED_IMAGE, &t), "[![](https://h/t.png)](https://h/x.png)");
+        assert_eq!(upload_info(&mut parser, "$filenamenoext $foldername $uploadtime", &t), "x 2026 $uploadtime");
+        // One parser for the window: `%i` keeps counting.
+        let first = upload_info(&mut parser, "%i", &t);
+        let second = upload_info(&mut parser, "%i", &t);
+        assert_ne!(first, second);
+        assert_eq!(upload_info(&mut parser, "", &t), "");
+        assert_eq!(join_texts(&["a".into(), "b".into()]).as_deref(), Some("a\r\nb"));
+        assert_eq!(join_texts(&[]), None);
+    }
+}

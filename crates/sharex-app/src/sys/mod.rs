@@ -44,6 +44,14 @@ pub mod shell;
 #[path = "shell_other.rs"]
 pub mod shell;
 
+/// Sending a file to the Recycle Bin or the trash (`FileHelpers.DeleteFile` with `sendToRecycleBin`).
+#[cfg(windows)]
+#[path = "recycle_windows.rs"]
+pub mod recycle;
+#[cfg(not(windows))]
+#[path = "recycle_other.rs"]
+pub mod recycle;
+
 /// A rectangle in desktop pixels: x, y, width, height.
 pub type DesktopRect = (i32, i32, i32, i32);
 

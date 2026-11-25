@@ -118,7 +118,7 @@ pub(super) fn play_icon_origin(tw: u32, th: u32, scale: f32) -> (f32, f32) {
 }
 
 /// `WorkerTask.IsWorking`.
-fn is_working(status: TaskStatus) -> bool {
+pub(super) fn is_working(status: TaskStatus) -> bool {
     matches!(status, TaskStatus::Preparing | TaskStatus::Working | TaskStatus::Stopping)
 }
 
@@ -764,6 +764,7 @@ impl MainWindow {
             .when(keyboard_focused, |d| d.child(focus_adorner(&p)))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.press_task(id, &e.modifiers, e.position, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.right_press_task(id, window, cx)))
+            .on_mouse_up(MouseButton::Right, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| this.release_task_right(e.position, window, cx)))
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
                 // A press that became a drag runs no click action (`wasDragging`).
                 let suppressed = this.selection.suppress_click || this.selection.file_drag.passed();
