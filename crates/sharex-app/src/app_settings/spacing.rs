@@ -90,10 +90,12 @@ pub fn card() -> Card {
                     }
                 },
             ),
-            // `StackPanel Spacing="2"` of `Grid ColumnDefinitions="190,*,80" ColumnSpacing="8"` rows. The slider keeps
-            // 2px above and below its 20px thumb (`SliderPreContentMargin`, `SliderPostContentMargin`).
+            // `StackPanel Spacing="2"` of `Grid ColumnDefinitions="190,*,80" ColumnSpacing="8"` rows. With its content
+            // margins cut to 2px the Fluent slider is 32 tall (measured: the rows are 34 apart) with its track 14px
+            // down, a 2px track in `SliderTrackFill` (as in the Monitor test window).
             Row::Custom(Rc::new(move |_window: &mut Window, cx: &mut App| {
                 let p = Theme::get(cx).palette.clone();
+                let track = if p.is_dark() { sharex_theme::Rgba8::argb(0x66FFFFFF) } else { sharex_theme::Rgba8::argb(0x66000000) };
                 let current = spacing(&AppState::get(cx).config.theme_options);
                 let mut rows = div().flex().flex_col().gap(px(2.0));
                 for area in SpacingArea::ALL {
@@ -105,13 +107,17 @@ pub fn card() -> Card {
                             .gap(px(8.0))
                             .child(div().w(px(190.0)).flex_none().text_color(hsla(p.text)).child(label(area)))
                             .child(
-                                Slider::new(SharedString::from(format!("spacing-{area:?}")), value as f32, COMPACT_SPACING as f32, MAXIMUM_SPACING as f32)
-                                    .step(SPACING_STEP as f32)
-                                    .height(24.0)
-                                    .fill()
-                                    .on_change(move |v, _, cx| {
-                                        set_area_spacing(area, v, cx);
-                                    }),
+                                div().flex_1().min_w_0().h(px(32.0)).flex().child(
+                                    Slider::new(SharedString::from(format!("spacing-{area:?}")), value as f32, COMPACT_SPACING as f32, MAXIMUM_SPACING as f32)
+                                        .step(SPACING_STEP as f32)
+                                        .height(28.0)
+                                        .track(track)
+                                        .track_height(2.0)
+                                        .fill()
+                                        .on_change(move |v, _, cx| {
+                                            set_area_spacing(area, v, cx);
+                                        }),
+                                ),
                             )
                             .child(div().w(px(80.0)).flex_none().text_color(hsla(p.text)).child(format_spacing(value))),
                     );

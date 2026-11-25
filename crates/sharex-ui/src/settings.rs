@@ -718,12 +718,21 @@ impl Render for SettingsView {
                     .items_center()
                     .gap(px(9.0))
                     .child(icon(page.icon, d.settings_page_title_icon_size, p.accent_icon))
-                    .child(div().text_size(px(d.settings_page_title_font_size)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.accent_text)).child(page.title.clone())),
+                    .child(
+                        div()
+                            .text_size(px(d.settings_page_title_font_size))
+                            // Avalonia rounds a TextBlock's line height up to whole pixels (19px: 25.3 -> 26).
+                            .line_height(px((d.settings_page_title_font_size * theme.line_height).ceil()))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hsla(p.accent_text))
+                            .child(page.title.clone()),
+                    ),
             );
             for (ci, card) in page.cards.iter().enumerate() {
                 let mut body = div().flex().flex_col().gap(px(card.spacing));
                 if let Some(t) = &card.title {
-                    body = body.child(section_title(t.clone(), &p).mt(px(self.section_title_top)).text_size(px(d.settings_section_title_font_size)));
+                    let size = d.settings_section_title_font_size;
+                    body = body.child(section_title(t.clone(), &p).mt(px(self.section_title_top)).text_size(px(size)).line_height(px((size * theme.line_height).ceil())));
                 }
                 for (ri, row) in card.rows.iter().enumerate() {
                     let key = format!("{}-{ci}-{ri}", page.id);
