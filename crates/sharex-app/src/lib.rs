@@ -32,6 +32,7 @@ pub mod integration;
 pub mod jobs;
 pub mod main_window;
 pub mod menus;
+mod message_box;
 pub mod metadata_window;
 pub mod migration_report;
 pub mod monitor_test_window;
@@ -525,7 +526,14 @@ fn use_command_line_args(options: &StartOptions, cx: &mut App) {
 /// Starts ShareX: loads the settings, applies the theme and language, registers the hotkeys and opens the main
 /// window.
 pub fn run(options: StartOptions, cx: &mut App) {
-    let paths = AppPaths::detect(&options.args);
+    let startup = AppPaths::detect_startup(&options.args);
+    run_detected(options, startup, cx);
+}
+
+/// [`run`] with the personal folder already detected (`PersonalPathManager.Initialize` runs once, before the single
+/// instance check), so its errors are shown here even when the caller detected it.
+pub fn run_detected(options: StartOptions, startup: sharex_core::paths::PersonalPathStartup, cx: &mut App) {
+    let paths = startup.paths;
     if let Some(file) = paths.log_file() {
         let result = sharex_core::debug_log::get().set_file(&file);
         if let Err(e) = result {
@@ -533,6 +541,9 @@ pub fn run(options: StartOptions, cx: &mut App) {
         }
     }
     log::info!("personal folder: {}{}", paths.personal_folder.display(), if paths.sandbox { " (sandbox)" } else { "" });
+    if let Some(method) = &startup.detection_method {
+        log::info!("Personal path detection method: {method}");
+    }
     let state = AppState::load(paths);
     state.paths.create_folders(&state.screenshots_folder());
     integration::register_missing_file_types(state.paths.portable, state.paths.sandbox);
@@ -547,12 +558,19 @@ pub fn run(options: StartOptions, cx: &mut App) {
     // ShareX keeps running in the tray when its windows close; `exit` quits.
     cx.set_quit_mode(gpui::QuitMode::Explicit);
 
-    // The start screen comes first, and ShareX starts when it closes (`Program.cs`).
-    if start_screen {
-        start_screen::show(move |cx| start(options, silent, cx), cx);
-    } else {
-        start(options, silent, cx);
-    }
+    // The personal folder errors come before any other window (`PersonalPathManager.Initialize`). Then the start
+    // screen, and ShareX starts when it closes (`Program.cs`).
+    message_box::show_startup_errors(
+        startup.errors,
+        move |cx| {
+            if start_screen {
+                start_screen::show(move |cx| start(options, silent, cx), cx);
+            } else {
+                start(options, silent, cx);
+            }
+        },
+        cx,
+    );
 }
 
 /// The rest of `run`, after the start screen: recent colors, hotkeys, tray, the main window and the command line.
