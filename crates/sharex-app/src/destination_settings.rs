@@ -1914,7 +1914,7 @@ impl DestinationSettingsWindow {
             let id_click = inst.id.clone();
             inst_list = inst_list.child(
                 sharex_ui::a11y::OptionA11y::new(inst.name.clone(), idx, selected, focus.is_focused(window) && current == Some(idx))
-                    .apply(div().id(("inst-item", idx)))
+                    .apply(div().id(("inst-item", idx))).map(sharex_ui::focus::list_item)
                     .relative()
                     .rounded(px(4.0))
                     .px(px(8.0))
@@ -2341,7 +2341,7 @@ impl Render for DestinationSettingsWindow {
             let hover = hsla(p.control_background_hover);
             tabs = tabs.child(
                 sharex_ui::a11y::OptionA11y::new(*label, idx, active, focus.is_focused(window) && active)
-                    .apply(div().id(("dest-tab", idx)))
+                    .apply(div().id(("dest-tab", idx))).map(sharex_ui::focus::list_item)
                     .relative()
                     .px(px(12.0))
                     .py(px(7.0))

@@ -756,7 +756,7 @@ impl Render for SettingsView {
                 .aria_selected(selected)
                 .when(focus.is_focused(window) && selected, |d| d.aria_active_descendant());
             nav = nav.child(
-                tree_item
+                crate::focus::list_item(tree_item)
                     .min_h(px(d.settings_nav_item_min_height))
                     .my(px(1.0))
                     .rounded(px(4.0))

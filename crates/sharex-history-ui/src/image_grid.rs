@@ -440,6 +440,7 @@ impl HistoryView {
                         let _ = view.update(cx, |this, cx| this.focus_item(index, window, cx));
                     }
                 })
+                    .map(sharex_ui::focus::list_item)
                     .m(px(4.0))
                     .p(px(4.0))
                     .rounded(px(6.0))
@@ -532,7 +533,7 @@ impl HistoryView {
             .child(
                 // One list of cards for screen readers; the rows are layout only.
                 sharex_ui::a11y::list_box(div().id("image-grid"), loaded)
-                    .track_focus(&self.list_focus)
+                    .map(|d| sharex_ui::focus::list_area(d, &self.list_focus))
                     .flex_1()
                     .min_h_0()
                     .m(px(6.0))

@@ -411,7 +411,7 @@ impl Render for HotkeySettingsWindow {
             let mut a11y = row_a11y(sharex_core::text::hotkey_type_description(job), &hotkey_text, index, selected);
             a11y.focused = has_focus && current == Some(index);
             rows = rows.child(
-                a11y.apply(div().id(("row", index)))
+                sharex_ui::focus::list_item(a11y.apply(div().id(("row", index))))
                     .relative()
                     .px(px(4.0))
                     .py(px(3.0))

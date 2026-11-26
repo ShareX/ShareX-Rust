@@ -503,7 +503,7 @@ impl AfterUploadWindow {
         let hover = hsla(p.control_background_hover);
         let focused = sharex_ui::focus::keyboard_focused(&self.list_focus, window, cx);
         let mut rows = sharex_ui::a11y::list_box(div().id("after-upload-formats"), self.formats.len())
-            .track_focus(&self.list_focus)
+            .map(|d| sharex_ui::focus::list_area(d, &self.list_focus))
             .track_scroll(&self.list_scroll)
             .on_key_down(cx.listener(Self::on_list_key_down))
             .size_full()
@@ -517,7 +517,7 @@ impl AfterUploadWindow {
             rows = rows.child(
                 sharex_ui::a11y::OptionA11y::new(format!("{} {}", item.group, item.description), index, selected, selected)
                     .description(text.clone())
-                    .apply(div().id(("after-upload-format", index)))
+                    .apply(div().id(("after-upload-format", index))).map(sharex_ui::focus::list_item)
                     .relative()
                     .flex_none()
                     .my(px(1.0))

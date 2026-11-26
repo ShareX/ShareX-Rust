@@ -413,7 +413,7 @@ impl ImageCombinerWindow {
         let focused = sharex_ui::focus::keyboard_focused(&self.list_focus, window, cx);
         let active = self.list.active_row();
         let mut rows = sharex_ui::a11y::list_box(div().id("combine-images"), self.list.images.len())
-            .track_focus(&self.list_focus)
+            .map(|d| sharex_ui::focus::list_area(d, &self.list_focus))
             .track_scroll(&self.list_scroll)
             .on_key_down(cx.listener(Self::on_list_key_down))
             .size_full()
@@ -427,7 +427,7 @@ impl ImageCombinerWindow {
             rows = rows.child(
                 // `ListBoxItem` with the template's `Margin="4,3"`: the image icon and the path.
                 sharex_ui::a11y::OptionA11y::new(name.clone(), index, selected, active == Some(index))
-                    .apply(div().id(("combine-image", index)))
+                    .apply(div().id(("combine-image", index))).map(sharex_ui::focus::list_item)
                     .relative()
                     .flex_none()
                     .pl(px(16.0))
