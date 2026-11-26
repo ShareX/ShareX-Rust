@@ -271,6 +271,72 @@ fn remove_file_if_present(path: &Path) -> std::io::Result<()> {
     if path.is_file() { std::fs::remove_file(path) } else { Ok(()) }
 }
 
+/// The browsers whose ShareX extension sends pages, links, images and text to ShareX through the native messaging
+/// host (`IntegrationHelpers.*ChromeExtensionSupport`, `*FirefoxAddonSupport`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Browser {
+    Chrome,
+    Firefox,
+}
+
+impl Browser {
+    /// The key whose default value is the manifest's path (`ChromeNativeMessagingHosts`, `FirefoxNativeMessagingHosts`).
+    pub fn registry_key(self) -> &'static str {
+        match self {
+            Browser::Chrome => r"SOFTWARE\Google\Chrome\NativeMessagingHosts\com.getsharex.sharex",
+            Browser::Firefox => r"SOFTWARE\Mozilla\NativeMessagingHosts\ShareX",
+        }
+    }
+
+    /// The manifest the build puts next to the executables (`crates/sharex-native-messaging-host/assets`).
+    pub fn manifest_file_name(self) -> &'static str {
+        match self {
+            Browser::Chrome => "host-manifest-chrome.json",
+            Browser::Firefox => "host-manifest-firefox.json",
+        }
+    }
+
+    /// The extension's store page (`OpenChromeExtensionPage`, `OpenFirefoxAddonPage`).
+    pub fn store_url(self) -> &'static str {
+        match self {
+            Browser::Chrome => "https://chrome.google.com/webstore/detail/sharex/nlkoigbdolhchiicbonbihbphgamnaoc",
+            Browser::Firefox => "https://addons.mozilla.org/en-US/firefox/addon/sharex/",
+        }
+    }
+
+    /// `FileHelpers.GetAbsolutePath(manifest)`: the manifest in the executable's folder.
+    pub fn manifest_path(self, exe: &Path) -> PathBuf {
+        // Split on either separator, as `AppLocation::new` does, so the Windows values are the same in tests elsewhere.
+        let exe = exe.to_string_lossy();
+        let folder = exe.rfind(['\\', '/']).map_or("", |i| &exe[..=i]);
+        PathBuf::from(format!("{folder}{}", self.manifest_file_name()))
+    }
+}
+
+/// What registering the host for a browser writes: the manifest's path as the key's default value. The check is the
+/// same value (`CheckStringValue`); the manifest must also exist, which [`browser_enabled`] checks.
+pub fn browser_entry(browser: Browser, manifest: &Path) -> Entry {
+    let key = browser.registry_key();
+    let value = Value::default(key, manifest.to_string_lossy());
+    Entry { values: vec![value.clone()], keys: vec![key.into()], checks: vec![value], notify_associations: false }
+}
+
+/// `CheckChromeExtensionSupport`, `CheckFirefoxAddonSupport`: the key points at this executable's manifest, and the
+/// manifest is there. False where the system has no registry.
+pub fn browser_enabled(browser: Browser) -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let manifest = browser.manifest_path(&exe);
+    let entry = browser_entry(browser, &manifest);
+    sys::with_registry(|registry| is_registered(registry, &entry)).unwrap_or(false) && manifest.is_file()
+}
+
+/// `CreateChromeExtensionSupport`, `CreateFirefoxAddonSupport`: removes the key, then writes it again when turning on.
+/// Errors are logged, as the C# app writes them to the debug log.
+pub fn set_browser(browser: Browser, on: bool) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    apply(&browser_entry(browser, &browser.manifest_path(&exe)), on, &format!("{browser:?} native messaging host"));
+}
+
 /// The Linux file manager entries (#399): "Upload with ShareX" and "Edit with ShareX Image editor" in the context
 /// menus of Dolphin, Nemo and Nautilus. The files are written by `sys::shell::file_manager`; this is the glue to the
 /// page, with the data folder and the executable as parameters so it is tested under a temp folder.
@@ -668,6 +734,58 @@ pub(crate) mod tests {
         // `ß` has no single uppercase character, so it matches only itself, as in .NET.
         assert!(!eq_ordinal_ignore_case("straße", "STRASSE"));
         assert!(eq_ordinal_ignore_case("straße", "STRAßE"));
+    }
+
+    #[test]
+    fn the_browser_entries_point_the_csharp_keys_at_the_manifests_beside_the_executable() {
+        let exe = Path::new(r"C:\Program Files\ShareX\sharex.exe");
+        let chrome = browser_entry(Browser::Chrome, &Browser::Chrome.manifest_path(exe));
+        assert_eq!(
+            written(&chrome),
+            vec![(
+                r"SOFTWARE\Google\Chrome\NativeMessagingHosts\com.getsharex.sharex".into(),
+                None,
+                r"C:\Program Files\ShareX\host-manifest-chrome.json".into()
+            )]
+        );
+        assert_eq!(chrome.keys, vec![r"SOFTWARE\Google\Chrome\NativeMessagingHosts\com.getsharex.sharex".to_string()]);
+        let firefox = browser_entry(Browser::Firefox, &Browser::Firefox.manifest_path(exe));
+        assert_eq!(
+            written(&firefox),
+            vec![(r"SOFTWARE\Mozilla\NativeMessagingHosts\ShareX".into(), None, r"C:\Program Files\ShareX\host-manifest-firefox.json".into())]
+        );
+        assert_eq!(firefox.keys, vec![r"SOFTWARE\Mozilla\NativeMessagingHosts\ShareX".to_string()]);
+        assert!(!chrome.notify_associations && !firefox.notify_associations);
+        assert_eq!(Browser::Chrome.store_url(), "https://chrome.google.com/webstore/detail/sharex/nlkoigbdolhchiicbonbihbphgamnaoc");
+        assert_eq!(Browser::Firefox.store_url(), "https://addons.mozilla.org/en-US/firefox/addon/sharex/");
+    }
+
+    #[test]
+    fn a_browser_registered_for_another_copy_reads_as_off_and_turning_off_removes_the_key() {
+        let mut registry = MemoryRegistry::default();
+        let exe = Path::new(r"C:\Program Files\ShareX\sharex.exe");
+        let old = browser_entry(Browser::Chrome, Path::new(r"D:\Old ShareX\host-manifest-chrome.json"));
+        set_registered(&mut registry, &old, true).unwrap();
+        let current = browser_entry(Browser::Chrome, &Browser::Chrome.manifest_path(exe));
+        assert!(!is_registered(&registry, &current));
+        set_registered(&mut registry, &current, true).unwrap();
+        // The path is compared ignoring case, as `CheckStringValue` does.
+        registry.set_string(Browser::Chrome.registry_key(), None, r"c:\program files\sharex\HOST-MANIFEST-CHROME.json").unwrap();
+        assert!(is_registered(&registry, &current));
+        set_registered(&mut registry, &current, false).unwrap();
+        assert!(!is_registered(&registry, &current));
+        assert!(!registry.keys.contains_key(&Browser::Chrome.registry_key().to_lowercase()));
+    }
+
+    /// The manifests the page registers are the ones the host's build copies, which name the host's executable.
+    #[test]
+    fn the_registered_manifests_are_the_host_crates_assets() {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sharex-native-messaging-host/assets");
+        for browser in [Browser::Chrome, Browser::Firefox] {
+            let text = std::fs::read_to_string(assets.join(browser.manifest_file_name())).unwrap();
+            let manifest: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(manifest["path"], "sharex-native-messaging-host.exe", "{browser:?}");
+        }
     }
 
     #[test]
