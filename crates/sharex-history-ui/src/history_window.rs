@@ -1529,11 +1529,25 @@ impl HistoryView {
                     .child({
                         // The `*` column: the box is as wide as it asks, up to this.
                         let store = self.host_box_width.clone();
+                        let open = host_list.is_some();
                         div()
                             .relative()
                             .flex_1()
                             .min_w_0()
-                            .child(gpui::canvas(move |bounds, _, _| store.set(f32::from(bounds.size.width)), |_, _, _, _| {}).absolute().inset_0())
+                            .child(
+                                gpui::canvas(
+                                    move |bounds, window, _| {
+                                        let width = f32::from(bounds.size.width);
+                                        // An open list read the old width this frame: draw again with the new one.
+                                        if store.replace(width) != width && open {
+                                            window.on_next_frame(|window, _| window.refresh());
+                                        }
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            )
                             .child(host_frame)
                             .children(host_list)
                     }),
