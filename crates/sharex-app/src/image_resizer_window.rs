@@ -593,7 +593,7 @@ impl ImageResizerWindow {
             .child(
                 // `Padding="8,0"` on both sides of the text; the 2px for the caret are taken from the right side, as
                 // measured against the reference.
-                div().flex_1().min_w_0().mr(px(6.0)).flex().justify_center().child(div().w(px(text_width)).child(Input::new(state).appearance(false).px_0())),
+                div().flex_1().min_w_0().mr(px(6.0)).flex().justify_center().child(div().w(px(text_width)).child(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), tr(if is_width { s::ImageThumbnailerWindow_Width } else { s::ImageThumbnailerWindow_Height })))),
             )
             .child(
                 div()
@@ -631,7 +631,9 @@ impl ImageResizerWindow {
             move |i, w, cx| select(i, w, cx)
         });
         // `ComboBox` (padding 8,6, min height 40) keeps its content's width, the selected item in SemiBold.
-        let trigger = fields::combo(id, text, "", true, p).font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |this, e, _, cx| this.toggle_combo(combo, e, cx)));
+        // Named after the label in front of it (D034).
+        let name = tr(if combo == Combo::Mode { s::ImageResizerWindow_Resize_mode } else { s::DirectoryIndexerWindow_Output_format });
+        let trigger = sharex_ui::a11y::name(fields::combo(id, text, "", true, p), name).font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |this, e, _, cx| this.toggle_combo(combo, e, cx)));
         let mut el = div().relative().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
         if open {
             let list = combo_list(list_id, items, selected, 180.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
@@ -738,7 +740,7 @@ impl ImageResizerWindow {
                         .items_center()
                         .gap(px(8.0))
                         .child(
-                            dialog::button("resize-add", p)
+                            sharex_ui::a11y::name(dialog::button("resize-add", p), tr(s::ImageThumbnailerWindow_Add))
                                 .gap(px(8.0))
                                 .child(icon(i::PLUS, 12.0, p.text))
                                 .child(text_block(tr(s::ImageThumbnailerWindow_Add), cx))
@@ -869,6 +871,7 @@ impl ImageResizerWindow {
             .child(row(110.0, tr(s::DirectoryIndexerWindow_Output_format), self.combo(Combo::Format, formats, self.format.index() as usize, p, window, cx).into_any_element()));
         if is_jpeg {
             let quality = Slider::new("resize-quality", f32::from(self.quality), 0.0, 100.0)
+                .name(tr(s::ImageThumbnailerWindow_JPEG_quality))
                 // The `*` column (136px) and Fluent's horizontal slider height, measured on the reference.
                 .width(136.0)
                 .height(50.0)
@@ -888,8 +891,8 @@ impl ImageResizerWindow {
             // 2px inset on the left and a chevron on the right (measured on the reference).
             let base_low = if p.is_dark() { Rgba8::argb(0x33FFFFFF) } else { Rgba8::argb(0x33000000) };
             let mut color = div().relative().child(
-                div()
-                    .id("resize-background")
+                // A `Button` named after the row's label (D034).
+                sharex_ui::a11y::button(div().id("resize-background"), tr(s::PinToScreenOptionsWindow_Background_color))
                     .w(px(64.0))
                     .h(px(32.0))
                     .p(px(2.0))
@@ -919,14 +922,14 @@ impl ImageResizerWindow {
             // Hidden rows keep the Grid's `RowSpacing`: two more 10px gaps without the JPEG rows.
             .when(!is_jpeg, |d| d.child(div().h(px(10.0))))
             .child(row_label(tr(s::ImageThumbnailerWindow_File_name_template), p))
-            .child(fields::text_box(p).child(fields::input(&self.file_name_input)))
+            .child(fields::text_box(p).child(sharex_ui::a11y::text_input(fields::input(&self.file_name_input), tr(s::ImageThumbnailerWindow_File_name_template))))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.0))
                     .child(path_text(self.output_folder.clone(), p).flex_1())
-                    .child(dialog::button("resize-browse", p).child(tr(s::ImageThumbnailerWindow_Browse)).on_click(cx.listener(|this, _, window, cx| this.browse_output_folder(window, cx)))),
+                    .child(sharex_ui::a11y::name(dialog::button("resize-browse", p), tr(s::ImageThumbnailerWindow_Browse)).child(tr(s::ImageThumbnailerWindow_Browse)).on_click(cx.listener(|this, _, window, cx| this.browse_output_folder(window, cx)))),
             );
 
         div()
@@ -1038,7 +1041,7 @@ impl Render for ImageResizerWindow {
             )
             .child(
                 div().flex().justify_end().child(
-                    sharex_ui::controls::button_frame("resize-run", &p, false, !can_resize)
+                    sharex_ui::a11y::name(sharex_ui::controls::button_frame("resize-run", &p, false, !can_resize), tr(s::ImageResizerWindow_Resize_image))
                         .min_h(px(40.0))
                         .px(px(10.0))
                         .py(px(6.0))
