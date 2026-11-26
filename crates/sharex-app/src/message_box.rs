@@ -266,6 +266,8 @@ pub fn show(mb: MessageBox, owner: Option<&mut Window>, on_closed: impl FnOnce(D
     let on_closed: OnClosed = Box::new(on_closed);
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&caption);
+        // `ShowInTaskbar="False"`.
+        crate::sys::hide_from_taskbar(crate::platform::native_handle(window));
         match owner_info {
             Some((_, Some(platform), _)) => crate::platform::set_owner(window, platform),
             Some(_) => {}
@@ -330,7 +332,8 @@ pub struct MessageBoxView {
 
 impl MessageBoxView {
     fn new(mb: MessageBox, owner: Option<(AnyWindowHandle, Option<(i32, i32, i32, i32)>)>, on_closed: OnClosed, cx: &mut Context<Self>) -> Self {
-        let buttons = mb.buttons.definitions().iter().map(|_| cx.focus_handle()).collect();
+        // Tab stops, as the elements' own handles are: an explicit handle keeps its own flag.
+        let buttons = mb.buttons.definitions().iter().map(|_| cx.focus_handle().tab_stop(true)).collect();
         Self {
             mb,
             checked: false,
@@ -430,6 +433,7 @@ impl Render for MessageBoxView {
         let height = self.height.clone();
         let fit = self.fit.clone();
         let placement = if self.owner.is_some() { Placement::CenterOwner(self.owner_rect) } else { Placement::CenterScreen };
+        let focus = sharex_ui::focus::focus_colors(&p);
 
         // The message: `Margin="22,22,22,20"`, the 48px icon square (radius 8, `Background.Panel`, a 24px icon) in an
         // `Auto` column 16px before the text, which keeps the spacing when the icon is hidden. The 14px text is
@@ -447,7 +451,15 @@ impl Render for MessageBoxView {
                 .gap(px(16.0))
                 .child(div().flex_none().children(icon_square))
                 .child(
+                    // A `SelectableTextBlock` is a tab stop (after the buttons, before the check box) with Fluent's
+                    // focus adorner over its bounds; Enter there still presses the default button.
                     text_block(14.0, lh)
+                        .id("message-box-text")
+                        .tab_index(0)
+                        .focus_visible(move |s| {
+                            let ring = |color: Rgba8, width: f32| gpui::BoxShadow { color: hsla(color), offset: gpui::point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(width), inset: true };
+                            s.shadow(vec![ring(focus.1, 3.0), ring(focus.0, 2.0)])
+                        })
                         .flex_1()
                         .min_w_0()
                         .self_center()

@@ -72,6 +72,9 @@ pub struct MainWindow {
     task_area_right_press: bool,
     /// The keyboard focus of the task area (`ThumbnailPanel`).
     focus: gpui::FocusHandle,
+    /// The window's own focus, while nothing in it has the focus: GPUI only gives keys to the focused element and
+    /// its parents, and the reference window gets its keys (`OnWindowKeyDown`) wherever the focus is.
+    window_focus: gpui::FocusHandle,
     /// The files being dragged over the window, from the first drag move until the drag ends.
     dragged_files: Option<ExternalPaths>,
     title_icon: Option<Arc<RenderImage>>,
@@ -196,6 +199,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 task_menu: Default::default(),
                 task_area_right_press: false,
                 focus: cx.focus_handle(),
+                window_focus: cx.focus_handle(),
                 dragged_files: None,
                 title_icon: None,
                 topmost: false,
@@ -763,8 +767,12 @@ impl Render for MainWindow {
         }
         let dragging_files = self.dragged_files.is_some();
         let entity = cx.entity();
+        if window.focused(cx).is_none() {
+            window.focus(&self.window_focus, cx);
+        }
         div()
             .id("main-window")
+            .track_focus(&self.window_focus)
             .on_key_down(cx.listener(|v, e: &KeyDownEvent, window, cx| v.window_key_down(e, window, cx)))
             .size_full()
             .relative()
