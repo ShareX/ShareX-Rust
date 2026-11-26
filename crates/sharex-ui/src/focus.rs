@@ -379,13 +379,13 @@ pub fn list_clicked(handle: &FocusHandle, index: usize, active: Option<usize>, w
 /// mouse select on `PointerPressed`), and only the left button moves the focus (`FocusManager` focuses on a left
 /// press). The middle and other buttons do neither.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ItemPress {
-    pub select: bool,
-    pub focus: bool,
+struct ItemPress {
+    select: bool,
+    focus: bool,
 }
 
 /// [`ItemPress`] for a press of `button`.
-pub fn item_press(button: MouseButton) -> ItemPress {
+fn item_press(button: MouseButton) -> ItemPress {
     match button {
         MouseButton::Left => ItemPress { select: true, focus: true },
         MouseButton::Right => ItemPress { select: true, focus: false },
@@ -394,7 +394,7 @@ pub fn item_press(button: MouseButton) -> ItemPress {
 }
 
 /// Makes `element`, item `index` of a list with `handle` ([`list_focus`]) whose keyboard item is `active`, select as a
-/// `ListBoxItem` or `TreeViewItem` does with a mouse ([`item_press`]): a left press gives the list the focus
+/// `ListBoxItem` or `TreeViewItem` does with a mouse: a left press gives the list the focus
 /// ([`list_clicked`]) and calls `select`, a right press calls `select` and leaves the focus where it is, and other
 /// buttons do nothing. The release does nothing, so a press that drags off the item has still selected it. A screen
 /// reader's click selects the item without moving the focus, as UI Automation's `Select` does.

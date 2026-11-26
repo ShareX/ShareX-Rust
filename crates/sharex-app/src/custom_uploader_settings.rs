@@ -176,6 +176,27 @@ struct Fields {
     _subs: Vec<Subscription>,
 }
 
+impl Fields {
+    /// Each field's focus handle, keyed by its place in the form: the field, and for a key/value row its row and
+    /// whether it is the value.
+    fn slots(&self, cx: &App) -> Vec<((usize, usize, bool), FocusHandle)> {
+        let one = |n: usize, handle: FocusHandle| ((n, 0, false), handle);
+        let mut slots: Vec<_> = [&self.name, &self.request_url, &self.file_form_name, &self.url, &self.thumbnail_url, &self.deletion_url, &self.error_message]
+            .into_iter()
+            .enumerate()
+            .map(|(n, state)| one(n, gpui::Focusable::focus_handle(state, cx)))
+            .collect();
+        slots.push(one(7, gpui::Focusable::focus_handle(&self.data, cx)));
+        for (n, rows) in [&self.parameters, &self.headers, &self.arguments].into_iter().enumerate() {
+            for (row, (k, v)) in rows.iter().enumerate() {
+                slots.push(((8 + n, row, false), gpui::Focusable::focus_handle(k, cx)));
+                slots.push(((8 + n, row, true), gpui::Focusable::focus_handle(v, cx)));
+            }
+        }
+        slots
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Combo {
     Method,
@@ -292,7 +313,13 @@ impl CustomUploaderSettings {
         self.selected = index.filter(|i| *i < uploaders(cx).len());
         self.open_combo = None;
         self.open_syntax_menu = None;
+        // A right press selects without moving the focus, and in Avalonia the focused field stays (its binding moves to
+        // the new uploader): give the focus to the same field of the new one.
+        let focused = self.fields.as_ref().and_then(|f| f.slots(cx).into_iter().find(|(_, h)| h.is_focused(window)).map(|(slot, _)| slot));
         self.fields = self.selected.map(|i| self.build_fields(uploaders(cx)[i].clone(), window, cx));
+        if let Some(handle) = focused.and_then(|slot| self.fields.as_ref()?.slots(cx).into_iter().find(|(s, _)| *s == slot).map(|(_, h)| h)) {
+            window.focus(&handle, cx);
+        }
         cx.notify();
     }
 
@@ -823,7 +850,11 @@ impl CustomUploaderSettings {
                     .map(|d| {
                         let view = cx.entity().downgrade();
                         sharex_ui::focus::select_on_press(d, &focus, n, active, move |window, cx| {
-                            let _ = view.update(cx, |this, cx| this.select(Some(index), window, cx));
+                            let _ = view.update(cx, |this, cx| {
+                                if this.selected != Some(index) {
+                                    this.select(Some(index), window, cx);
+                                }
+                            });
                         })
                     }),
             );
