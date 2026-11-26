@@ -1325,9 +1325,11 @@ impl PromptDialog {
                                 .items_center()
                                 .justify_center()
                                 .text_size(px(SELECT_FONT_SIZE))
+                                // Avalonia rounds the `TextBlock`'s line up to whole pixels (16px Inter: 19.4 to 20).
+                                .line_height(px((SELECT_FONT_SIZE * sharex_ui::fonts::INTER_LINE_HEIGHT).ceil()))
                                 .font_weight(FontWeight::NORMAL)
+                                // Not clipped: the focus adorner covers the button's border.
                                 .whitespace_nowrap()
-                                .overflow_hidden()
                                 .child(value.clone())
                                 .on_click(cx.listener(move |this, _, window, cx| this.choose(idx, window, cx))),
                         );
