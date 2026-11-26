@@ -1,0 +1,405 @@
+//! The window's layout (`ImageEffectsWindow.axaml`): the Presets and Effects panels (320 wide), the options panel
+//! (360), the preview, and the button row.
+
+use super::{ComboId, EffectsModel, ImageEffectsWindow, Mode, IMAGE_EFFECTS_PAGE};
+use crate::image_resizer_window::{image_bounds, paint_checkerboard, section_heading, text_block, tool_panel};
+use gpui::{
+    canvas, div, point, prelude::FluentBuilder, px, relative, size, Animation, AnimationExt, App, Bounds, ClickEvent, Context, Corners,
+    ExternalPaths, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window,
+};
+use sharex_icons::app as i;
+use sharex_l10n::{image_effects as s, tr};
+use sharex_theme::Palette;
+use sharex_ui::combo;
+use sharex_ui::flyout::dismiss_layer;
+use sharex_ui::scroll_bar::ScrollBarExt;
+use sharex_ui::{dialog, fields, hsla, Theme};
+use std::time::Duration;
+
+/// `Button.picker-button`: 36 x 36 with a 16px icon, named after its tooltip.
+fn picker_button(id: &'static str, icon_key: &'static str, tip: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    let tip_text = SharedString::from(tip);
+    sharex_ui::a11y::name(sharex_ui::controls::button_frame(id, p, false, !enabled), tip)
+        .size(px(36.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(sharex_ui::controls::button_icon(icon_key, 16.0, false, enabled, p))
+        .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip_text.clone(), window, cx))
+}
+
+/// A bottom button: an icon and its text.
+fn bar_button(id: &'static str, icon_key: &'static str, text: &'static str, p: &Palette, cx: &App) -> gpui::Stateful<gpui::Div> {
+    sharex_ui::a11y::name(dialog::button_for(id, sharex_ui::controls::ButtonContent::TextBlock, true, p), text)
+        .gap(px(8.0))
+        .child(sharex_ui::controls::button_icon(icon_key, 12.0, false, true, p))
+        .child(text_block(text, cx))
+}
+
+impl ImageEffectsWindow {
+    /// The Presets panel: the heading and its five buttons, the preset combo box and the name box.
+    fn presets_panel(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let items: Vec<SharedString> = self.model.presets.iter().map(|p| SharedString::from(super::preset_display_name(p))).collect();
+        let selected = self.model.selected_preset_index();
+        let moved = |direction: i32| {
+            cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+                this.model.move_preset(direction);
+                this.store(cx);
+                cx.notify();
+            })
+        };
+        tool_panel(p)
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(div().flex_1().child(section_heading(tr(s::ImageEffectsWindow_Presets), p)))
+                    .child(
+                        picker_button("effects-preset-new", i::PLUS, tr(s::ImageEffectsWindow_New_preset), true, p)
+                            .on_click(cx.listener(|this, _, window, cx| this.preset_command(EffectsModel::new_preset, window, cx))),
+                    )
+                    .child(
+                        picker_button("effects-preset-remove", i::MINUS, tr(s::ImageEffectsWindow_Remove_preset), true, p)
+                            .on_click(cx.listener(|this, _, window, cx| this.preset_command(EffectsModel::remove_preset, window, cx))),
+                    )
+                    .child(
+                        picker_button("effects-preset-duplicate", i::COPY, tr(s::ImageEffectsWindow_Duplicate_preset), true, p)
+                            .on_click(cx.listener(|this, _, window, cx| this.preset_command(EffectsModel::duplicate_preset, window, cx))),
+                    )
+                    .child(picker_button("effects-preset-up", i::ARROW_UP, tr(s::ImageEffectsWindow_Move_up), true, p).on_click(moved(-1)))
+                    .child(picker_button("effects-preset-down", i::ARROW_DOWN, tr(s::ImageEffectsWindow_Move_down), true, p).on_click(moved(1))),
+            )
+            .child(self.combo_box(ComboId::Preset, items, selected, tr(s::ImageEffectsWindow_Presets), 290.0, p, window, cx))
+            .child(fields::text_box(p).child(sharex_ui::a11y::text_input(fields::input(&self.preset_name), tr(s::ImageEffectsWindow_Preset_name))))
+    }
+
+    fn on_list_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.model.preset().effects.len();
+        if count == 0 || e.keystroke.modifiers.modified() {
+            return;
+        }
+        let current = self.model.selected_effect_index();
+        let target = match (e.keystroke.key.as_str(), current) {
+            ("up", Some(i)) => i.saturating_sub(1),
+            ("down", Some(i)) => (i + 1).min(count - 1),
+            ("up" | "down" | "home", None) | ("home", _) => 0,
+            ("end", _) => count - 1,
+            ("space", Some(_)) => {
+                // The item's check box toggles with Space.
+                if let Some(effect) = self.model.effect_mut() {
+                    let on = effect.enabled();
+                    effect.set_enabled(!on);
+                }
+                self.options_changed(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            _ => return,
+        };
+        if current != Some(target) {
+            sharex_ui::focus::moved_without_adorner(window, cx);
+        }
+        self.select_effect(target, window, cx);
+        self.list_scroll.scroll_to_item(target);
+        cx.stop_propagation();
+    }
+
+    /// The Effects panel: the heading and Refresh preview, the custom name box, the list and its six buttons.
+    fn effects_panel(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let hover = hsla(p.control_background_hover);
+        let focused = sharex_ui::focus::keyboard_focused(&self.list_focus, window, cx);
+        let selected = self.model.selected_effect_index();
+        let effects = &self.model.preset().effects;
+        let mut rows = sharex_ui::a11y::list_box(div().id("effects-list"), effects.len())
+            .map(|d| sharex_ui::focus::list_area(d, &self.list_focus))
+            .track_scroll(&self.list_scroll)
+            .on_key_down(cx.listener(Self::on_list_key_down))
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col();
+        for (index, effect) in effects.iter().enumerate() {
+            let is_selected = selected == Some(index);
+            let name = effect.display_name();
+            let enabled = effect.enabled();
+            let view = cx.entity().downgrade();
+            rows = rows.child(
+                // `ListBox.compact ListBoxItem`: padding 4,0, at least 32 high; a check box and the name.
+                sharex_ui::a11y::OptionA11y::new(name.clone(), index, is_selected, is_selected && focused)
+                    .apply(div().id(("effects-item", index)))
+                    .map(sharex_ui::focus::list_item)
+                    .relative()
+                    .flex_none()
+                    .min_h(px(32.0))
+                    .px(px(4.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .when(is_selected, |d| d.bg(sharex_ui::accent_gradient(p)))
+                    .when(!is_selected, |d| d.hover(move |s| s.bg(hover)))
+                    .child(sharex_ui::form::check_box(("effects-enabled", index), name.clone(), enabled, true, p, move |on, window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            if let Some(effect) = this.model.preset_mut().effects.get_mut(index) {
+                                effect.set_enabled(on);
+                            }
+                            this.options_changed(window, cx);
+                        });
+                    }).max_w(px(28.0)).overflow_hidden())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(hsla(if is_selected { p.accent_foreground } else { p.text }))
+                            .child(name),
+                    )
+                    .when(focused && is_selected, |d| d.child(combo::focus_ring(p)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        if this.model.selected_effect_index() != Some(index) {
+                            sharex_ui::focus::moved_without_adorner(window, cx);
+                        }
+                        window.focus(&this.list_focus, cx);
+                        this.select_effect(index, window, cx);
+                    })),
+            );
+        }
+        let has_effect = selected.is_some();
+        let mut add = div().relative().flex_1().child(
+            picker_button("effects-add", i::PLUS, tr(s::ImageEffectsWindow_Add_effect), true, p).w_full().on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                if sharex_ui::dismiss::just_closed("effects-add-menu", e) {
+                    return;
+                }
+                this.open_combo = None;
+                this.picker = None;
+                this.close_gradient(window, cx);
+                this.open_add_menu(window, cx);
+            })),
+        );
+        if let Some(menu) = &self.add_menu {
+            // `PlacementMode.BottomEdgeAlignedLeft`.
+            add = add.child(div().absolute().top(px(40.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
+        }
+        let effect_button = |id: &'static str, key: &'static str, tip: &'static str, f: fn(&mut EffectsModel)| {
+            div().flex_1().child(
+                picker_button(id, key, tip, has_effect, p).w_full().when(has_effect, |d| d.on_click(cx.listener(move |this, _, window, cx| this.command(f, window, cx)))),
+            )
+        };
+        tool_panel(p)
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div().flex().items_center().child(div().flex_1().child(section_heading(tr(s::ImageEffectsWindow_Effects), p))).child(
+                    picker_button("effects-refresh", i::REFRESH, tr(s::ImageEffectsWindow_Refresh_preview), true, p)
+                        .on_click(cx.listener(|this, _, window, cx| this.queue_preview(window, cx))),
+                ),
+            )
+            .child(fields::text_box_with(has_effect, p).child(sharex_ui::a11y::text_input(fields::input(&self.effect_name), tr(s::ImageEffectsWindow_Custom_effect_name))))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(rows.vertical_scroll_bar(&self.list_scroll, cx))
+                    .when(focused && selected.is_none(), |d| d.child(combo::focus_ring(p))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(4.0))
+                    .child(add)
+                    .child(effect_button("effects-remove", i::MINUS, tr(s::ImageEffectsWindow_Remove_effect), EffectsModel::remove_effect))
+                    .child(effect_button("effects-duplicate", i::COPY, tr(s::ImageEffectsWindow_Duplicate_effect), EffectsModel::duplicate_effect))
+                    .child(effect_button("effects-up", i::ARROW_UP, tr(s::ImageEffectsWindow_Move_up), |m| m.move_effect(-1)))
+                    .child(effect_button("effects-down", i::ARROW_DOWN, tr(s::ImageEffectsWindow_Move_down), |m| m.move_effect(1)))
+                    .child(div().flex_1().child(
+                        picker_button("effects-clear", i::ERASER, tr(s::ImageEffectsWindow_Clear_effects), true, p)
+                            .w_full()
+                            .on_click(cx.listener(|this, _, window, cx| this.ask_clear(window, cx))),
+                    )),
+            )
+    }
+
+    /// The preview: the image scaled down to fit (`Stretch="Uniform" StretchDirection="DownOnly"`) over the
+    /// checkerboard, the busy bar along the top and the error at the bottom right.
+    fn preview_panel(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut body = div()
+            .id("effects-preview")
+            .size_full()
+            .relative()
+            .border_1()
+            .border_color(hsla(p.border))
+            .rounded(px(4.0))
+            .overflow_hidden()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.open_preview(cx)));
+        if let Some(preview) = &self.preview {
+            let (image, w, h) = (preview.image.clone(), preview.width as f32, preview.height as f32);
+            body = body.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+                        paint_checkerboard(bounds, bounds.origin, window);
+                        let (bw, bh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                        // Down only: never larger than the image.
+                        let (x, y, iw, ih) = if w <= bw && h <= bh {
+                            (f32::from(bounds.origin.x) + (bw - w) / 2.0, f32::from(bounds.origin.y) + (bh - h) / 2.0, w, h)
+                        } else {
+                            image_bounds(f32::from(bounds.origin.x), f32::from(bounds.origin.y), bw, bh, w, h)
+                        };
+                        let target = Bounds::new(point(px(x), px(y)), size(px(iw), px(ih)));
+                        let _ = window.paint_image(target, target, Corners::default(), image.clone(), 0, false);
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            );
+        }
+        if self.busy {
+            body = body.child(
+                div().absolute().top_0().left_0().right_0().h(px(4.0)).overflow_hidden().child(
+                    div().absolute().top_0().h_full().w(relative(0.4)).bg(sharex_ui::accent_gradient(p)).with_animation(
+                        "effects-preview-busy",
+                        Animation::new(Duration::from_millis(1500)).repeat(),
+                        |d, t| d.left(relative(-0.4 + 1.4 * t)),
+                    ),
+                ),
+            );
+        }
+        if !self.error.trim().is_empty() {
+            body = body.child(
+                div()
+                    .absolute()
+                    .right(px(8.0))
+                    .bottom(px(8.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(4.0))
+                    .bg(hsla(p.background_panel))
+                    .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(self.error.clone())),
+            );
+        }
+        div().flex_1().min_w_0().min_h_0().child(body)
+    }
+
+    /// The bottom row: Open image and Load from clipboard (Tool mode), Package preset and Image effects page on the
+    /// left; Save image and Upload image (Tool mode) or Continue (Editor mode), and Close or Cancel on the right.
+    fn bottom_bar(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let tool = self.mode == Mode::Tool;
+        let close_text = if self.mode == Mode::Editor { tr(s::ImageEffectsWindow_Cancel) } else { tr(s::ImageEffectsWindow_Close) };
+        let mut bar = div().flex().items_center().gap(px(8.0));
+        if tool {
+            bar = bar
+                .child(bar_button("effects-open", i::FOLDER_OPEN, tr(s::ImageEffectsWindow_Open_image), p, cx).on_click(cx.listener(|this, _, window, cx| this.load_file(window, cx))))
+                .child(
+                    bar_button("effects-clipboard", i::CLIPBOARD_PASTE, tr(s::ImageEffectsWindow_Load_from_clipboard), p, cx)
+                        .on_click(cx.listener(|this, _, window, cx| this.load_clipboard(window, cx))),
+                );
+        }
+        bar = bar
+            .child(bar_button("effects-package", i::PACKAGE, tr(s::ImageEffectsWindow_Package_preset), p, cx).on_click(cx.listener(|this, _, _, cx| this.package(cx))))
+            .child(bar_button("effects-help", i::EXTERNAL_LINK, tr(s::ImageEffectsWindow_Image_effects_page), p, cx).on_click(|_, _, _| sharex_core::shell::open_url(IMAGE_EFFECTS_PAGE)))
+            .child(div().flex_1());
+        if tool {
+            bar = bar
+                .child(bar_button("effects-save", i::SAVE, tr(s::ImageEffectsWindow_Save_image), p, cx).on_click(cx.listener(|this, _, window, cx| this.save(window, cx))))
+                .child(bar_button("effects-upload", i::UPLOAD, tr(s::ImageEffectsWindow_Upload_image), p, cx).on_click(cx.listener(|this, _, window, cx| this.upload(window, cx))));
+        }
+        if self.mode == Mode::Editor {
+            bar = bar.child(
+                sharex_ui::a11y::name(dialog::button("effects-continue", p), tr(s::ImageEffectsWindow_Continue))
+                    .child(tr(s::ImageEffectsWindow_Continue))
+                    .on_click(cx.listener(|this, _, window, cx| this.close(true, window, cx))),
+            );
+        }
+        bar.child(sharex_ui::a11y::name(dialog::button("effects-close", p), close_text).child(close_text).on_click(cx.listener(|this, _, window, cx| this.close(false, window, cx))))
+    }
+}
+
+impl Render for ImageEffectsWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        if !self.focus.contains_focused(window, cx) && window.focused(cx).is_none() {
+            window.focus(&self.focus, cx);
+        }
+        let popups_open = self.open_combo.is_some() || self.picker.is_some() || self.gradient.is_some();
+        div()
+            .id("image-effects")
+            .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .size_full()
+            .relative()
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .line_height(relative(theme.line_height))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(p.text))
+            .bg(hsla(p.background_main))
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                // `ColumnDefinitions="320,360,*"`.
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .w(px(320.0))
+                            .flex_none()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .child(self.presets_panel(&p, window, cx))
+                            .child(self.effects_panel(&p, window, cx)),
+                    )
+                    .child(div().w(px(360.0)).flex_none().min_h_0().child(tool_panel(&p).size_full().child(self.options_panel(&p, window, cx))))
+                    .child(self.preview_panel(&p, cx)),
+            )
+            .child(self.bottom_bar(&p, cx))
+            .when(popups_open, |d| {
+                let e = cx.entity().downgrade();
+                d.child(dismiss_layer(move |w, cx| {
+                    let _ = e.update(cx, |v, cx| {
+                        let key = match (&v.open_combo, &v.picker, &v.gradient) {
+                            (Some(combo), _, _) => combo.id().to_string(),
+                            (None, Some(open), _) => match open.stop {
+                                None => format!("effects-color-{}", open.row),
+                                Some(i) => format!("effects-stop-{}-{i}", open.row),
+                            },
+                            (None, None, Some(g)) => format!("effects-gradient-{}", g.row),
+                            _ => String::new(),
+                        };
+                        sharex_ui::dismiss::closed_by_press(key, w.mouse_position());
+                        // One level at a time: a combo box or a picker in the gradient editor closes first.
+                        if v.open_combo.is_some() {
+                            v.open_combo = None;
+                        } else if v.picker.is_some() {
+                            v.picker = None;
+                        } else {
+                            v.close_gradient(w, cx);
+                        }
+                        cx.notify();
+                    });
+                }))
+            })
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.on_drop(paths, window, cx)))
+    }
+}

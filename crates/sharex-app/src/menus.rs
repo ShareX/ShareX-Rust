@@ -354,6 +354,8 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     image_converter.action = Rc::new(job(HotkeyType::ImageConverter));
     let mut image_thumbnailer = t!(MainMenuBuilder_ImageThumbnailer, i::IMAGE_THUMBNAILER);
     image_thumbnailer.action = Rc::new(job(HotkeyType::ImageThumbnailer));
+    let mut image_effects = t!(MainMenuBuilder_ImageEffects, i::MAGIC_WAND);
+    image_effects.action = Rc::new(job(HotkeyType::ImageEffects));
     let mut image_watermark = t!(MainMenuBuilder_ImageWatermark, i::STAMP);
     image_watermark.action = Rc::new(job(HotkeyType::ImageWatermark));
     let mut image_viewer = t!(MainMenuBuilder_ImageViewer, i::EYE);
@@ -392,7 +394,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 t!(MainMenuBuilder_ImageComparer, i::IMAGE_COMPARER),
                 image_converter,
                 image_editor,
-                t!(MainMenuBuilder_ImageEffects, i::MAGIC_WAND),
+                image_effects,
                 image_resizer,
                 image_splitter,
                 image_thumbnailer,

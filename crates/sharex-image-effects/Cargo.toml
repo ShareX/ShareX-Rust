@@ -11,6 +11,6 @@ sharex-imaging.workspace = true
 sharex-render.workspace = true
 image.workspace = true
 tiny-skia.workspace = true
-
-[dev-dependencies]
 serde_json.workspace = true
+# The same version as sharex-core, for `.sxie` packages.
+zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }

@@ -24,6 +24,43 @@ pub fn expand_folder_variables(path: &str) -> String {
     expand_with(path, special_folder_variable, env_variable)
 }
 
+/// ShareX's own folder variables (`HelpersOptions.ShareXSpecialFolders`): `%ShareXImageEffects%`, set at startup.
+static SHAREX_FOLDERS: std::sync::RwLock<Vec<(String, PathBuf)>> = std::sync::RwLock::new(Vec::new());
+
+/// Sets ShareX's folder variables (`ApplicationSettingsRuntime`: `ShareXImageEffects` is the image effects folder).
+pub fn set_sharex_special_folders(folders: Vec<(String, PathBuf)>) {
+    if let Ok(mut f) = SHAREX_FOLDERS.write() {
+        *f = folders;
+    }
+}
+
+/// `FileHelpers.ExpandFolderVariables(path, supportCustomSpecialFolders: true)`: ShareX's own `%Name%` folders first
+/// (ignoring case), then [`expand_folder_variables`].
+pub fn expand_folder_variables_with_sharex(path: &str) -> String {
+    let mut path = path.to_string();
+    if let Ok(folders) = SHAREX_FOLDERS.read() {
+        for (name, folder) in folders.iter() {
+            path = replace_ignore_case(&path, &format!("%{name}%"), &folder.to_string_lossy());
+        }
+    }
+    expand_folder_variables(&path)
+}
+
+/// Replaces every `pattern` in `text`, ignoring ASCII case.
+fn replace_ignore_case(text: &str, pattern: &str, with: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let needle = pattern.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for (at, _) in lower.match_indices(&needle) {
+        out.push_str(&text[last..at]);
+        out.push_str(with);
+        last = at + needle.len();
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
 /// The `%ENV%` side of `expand_folder_variables`, reading the real environment.
 fn env_variable(name: &str) -> Option<String> {
     env_variable_with(name, |key| std::env::var(key).ok())
@@ -796,6 +833,11 @@ impl AppPaths {
         Some(error)
     }
 
+    /// `AppPaths.ImageEffectsFolder`: where image effect packages keep their images.
+    pub fn image_effects_folder(&self) -> PathBuf {
+        self.personal_folder.join("ImageEffects")
+    }
+
     /// Creates the personal folder and its `Backup`, `ImageEffects` and screenshots folders.
     pub fn create_folders(&self, screenshots: &Path) {
         if self.sandbox {
@@ -804,7 +846,7 @@ impl AppPaths {
         for dir in [
             self.personal_folder.clone(),
             self.backup_folder(),
-            self.personal_folder.join("ImageEffects"),
+            self.image_effects_folder(),
             screenshots.to_path_buf(),
         ] {
             if let Err(e) = std::fs::create_dir_all(&dir) {
