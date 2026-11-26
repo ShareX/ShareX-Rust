@@ -410,6 +410,14 @@ pub(crate) fn apply_instance_settings(base: &UploadersConfig, instance: &Destina
         }
         return (cfg, None);
     }
+    if instance.uploader.eq_ignore_ascii_case("FTP") {
+        // The instance's own account and nothing else: never the legacy list (its accounts hold their own passwords).
+        cfg.ftp_account_list = crate::remote::instance_account(&instance.settings).into_iter().collect();
+        cfg.ftp_selected_image = 0;
+        cfg.ftp_selected_text = 0;
+        cfg.ftp_selected_file = 0;
+        return (cfg, None);
+    }
     if instance.uploader.eq_ignore_ascii_case("SharedFolder") {
         if let Ok(acct) = serde_json::from_value::<LocalhostAccount>(instance.settings.clone()) {
             let idx = cfg.localhost_account_list.len() as i32;
@@ -495,6 +503,12 @@ pub fn validate_instance_settings(uploader: &str, settings: &Value) -> Result<()
         check::<PushbulletSettings>(settings)
     } else if is("SharedFolder") {
         check::<LocalhostAccount>(settings)
+    } else if is("FTP") {
+        // Exactly one account in `FTPAccountList`, and it must be a valid account object.
+        match settings.get("FTPAccountList") {
+            Some(Value::Array(a)) if a.len() == 1 && serde_json::from_value::<crate::ftp::FtpAccount>(a[0].clone()).is_ok() => Ok(()),
+            _ => Err("Invalid value for: FTPAccountList (it must hold exactly one account).".to_string()),
+        }
     } else {
         check::<UploadersConfig>(settings)
     }
@@ -708,6 +722,8 @@ fn snapshot_legacy(uploader: &str, config: &UploadersConfig) -> Value {
         "Sul" => serde_json::json!({
             "SulAPIKey": config.sul_api_key,
         }),
+        // The account a new FTP instance starts from: the one chosen for files, else a new account.
+        "FTP" => crate::remote::instance_settings(&crate::remote::selected_account(config).cloned().unwrap_or_default()),
         "Lithiio" => serde_json::to_value(&config.lithiio_settings).unwrap_or(Value::Object(Map::new())),
         "Plik" => serde_json::to_value(&config.plik_settings).unwrap_or(Value::Object(Map::new())),
         "Pushbullet" => serde_json::to_value(&config.pushbullet_settings).unwrap_or(Value::Object(Map::new())),
@@ -792,7 +808,7 @@ pub struct MigrationResult {
 /// - No `Videos` route is created, so videos continue going to `Other files`.
 /// - List indexes (`Custom*Selected`, `LocalhostSelected*`) are turned into stable instance UUIDs once.
 /// - Out-of-bounds indexes or unknown destinations fall back to `Other files` and are explicitly listed in `report.unmapped`.
-///   That list ("Needs attention") also holds hotkey override notes (shortener, sharing service, FTP, screenshots folder) that are not destination routes.
+///   That list ("Needs attention") also holds hotkey override notes (shortener, sharing service, screenshots folder) that are not destination routes.
 pub fn migrate_from_legacy(
     app: &ApplicationConfig,
     hotkeys: &HotkeysConfig,
@@ -1008,9 +1024,15 @@ fn unique_existing_match<'a>(m: &DestinationInstance, existing: &'a [Destination
     let identity_keys: &[&str] = match m.uploader.as_str() {
         "CustomUploader" => &["RequestURL", "RequestUrl", "DestinationType"],
         "SharedFolder" => &["LocalhostRoot", "SubFolderPath", "HttpHomePath", "Port"],
+        "FTP" => &["Protocol", "Host", "Port", "Username", "SubFolderPath"],
         _ => &[],
     };
-    let field = |v: &Value, key: &str| v.as_object().and_then(|o| o.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.clone()));
+    // An FTP instance keeps its account nested in `FTPAccountList[0]`.
+    let identity = |v: &Value| match m.uploader.as_str() {
+        "FTP" => crate::remote::instance_account(v).and_then(|a| serde_json::to_value(a).ok()).unwrap_or(Value::Null),
+        _ => v.clone(),
+    };
+    let field = |v: &Value, key: &str| identity(v).as_object().and_then(|o| o.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.clone()));
     let mut found = existing.iter().filter(|e| {
         e.uploader == m.uploader
             && e.name.eq_ignore_ascii_case(&m.name)
@@ -1158,6 +1180,40 @@ pub fn migrate_from_legacy_with_secrets(
         localhost_ids.push(id);
     }
 
+    // 2b. One instance per FTP, FTPS or SFTP account (`FTPAccountList`, which stays untouched in `UploadersConfig.json`).
+    // The instance's settings hold that one account as a `FTPAccountList` of one (merged over the legacy settings, so
+    // the other accounts never show through). Its password and key passphrase go to the secret store sealed per list
+    // element with an identity fingerprint (`instance_secrets`), like the legacy list.
+    let mut ftp_ids: Vec<String> = Vec::with_capacity(uploaders.ftp_account_list.len());
+    for (idx, acct) in uploaders.ftp_account_list.iter().enumerate() {
+        let base_name = Some(acct.name().trim()).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| format!("FTP account {}", idx + 1));
+        let name = unique_instance_name(&table.instances, &base_name);
+        let settings = crate::remote::instance_settings(acct);
+        let mut inst = DestinationInstance {
+            id: crypto::uuid_v4(),
+            name: name.clone(),
+            uploader: "FTP".into(),
+            settings,
+            // Legacy FTP takes any file.
+            accepts: PremadeFileType::ALL.to_vec(),
+            secret_ref: None,
+        };
+        match secrets {
+            Some(store) => {
+                if let Err(e) = crate::instance_secrets::seal_instance(store, &mut inst, None) {
+                    // Never leave a credential in the instance when it could not be stored.
+                    crate::instance_secrets::strip_secrets(&mut inst.settings);
+                    report.unmapped.push(format!("Credentials of '{name}' could not be stored securely: {e}"));
+                }
+            }
+            None => crate::instance_secrets::strip_secrets(&mut inst.settings),
+        }
+        let id = inst.id.clone();
+        table.instances.push(inst);
+        report.created_instances.push(format!("{name} [FTP] ({id})"));
+        ftp_ids.push(id);
+    }
+
     // 3. Always seed the default built-in instances that have non-empty configs so they appear in Instances.
     for uploader_id in [
         "Imgur",
@@ -1250,6 +1306,7 @@ pub fn migrate_from_legacy_with_secrets(
                                dest_name: &str,
                                custom_idx: i32,
                                localhost_idx: i32,
+                               ftp_idx: i32,
                                context: &str,
                                fallback_other_id: Option<&str>|
      -> String {
@@ -1278,6 +1335,18 @@ pub fn migrate_from_legacy_with_secrets(
                 ));
                 fallback_other_id.map(str::to_string).unwrap_or_else(|| ensure_builtin(table, report, "Dropbox"))
             }
+            "FTP" => {
+                if let Ok(idx) = usize::try_from(ftp_idx)
+                    && let Some(id) = ftp_ids.get(idx)
+                {
+                    return id.clone();
+                }
+                report.unmapped.push(format!(
+                    "{context}: FTP account index {ftp_idx} is out of range ({} configured); routed to Other files.",
+                    ftp_ids.len()
+                ));
+                fallback_other_id.map(str::to_string).unwrap_or_else(|| ensure_builtin(table, report, "Dropbox"))
+            }
             other => {
                 if let Some(svc) = UploaderService::from_identifier(other) {
                     ensure_builtin(table, report, svc.identifier())
@@ -1297,6 +1366,7 @@ pub fn migrate_from_legacy_with_secrets(
         &def.file_destination,
         uploaders.custom_file_uploader_selected,
         uploaders.localhost_selected_files,
+        uploaders.ftp_selected_file,
         "Default Other files",
         None,
     );
@@ -1307,6 +1377,7 @@ pub fn migrate_from_legacy_with_secrets(
         img_dest,
         uploaders.custom_image_uploader_selected,
         uploaders.localhost_selected_images,
+        uploaders.ftp_selected_image,
         "Default Images",
         Some(&other_id),
     );
@@ -1317,6 +1388,7 @@ pub fn migrate_from_legacy_with_secrets(
         txt_dest,
         uploaders.custom_text_uploader_selected,
         uploaders.localhost_selected_text,
+        uploaders.ftp_selected_text,
         "Default Text",
         Some(&other_id),
     );
@@ -1450,22 +1522,26 @@ pub fn migrate_from_legacy_with_secrets(
                 "Hotkey #{hk_idx}: its own image and text extension lists are not migrated; it uses the default lists."
             ));
         }
-        if ts.override_ftp {
-            // WorkerTask.cs:363-364: OverrideFTP gates FTPIndex.
-            report.unmapped.push(format!(
-                "Hotkey #{hk_idx}: FTP account override (account index {}) is not used yet because FTP uploads are not available; it stays in the hotkey's task settings.",
-                ts.ftp_index
-            ));
-        }
         if ts.override_screenshots_folder && !ts.screenshots_folder.is_empty() {
             // TaskHelpers.cs:664: the folder applies only with OverrideScreenshotsFolder and a non-empty path.
             report.unmapped.push(format!(
                 "Hotkey #{hk_idx}: screenshots folder override is not a destination route; it stays in the hotkey's task settings."
             ));
         }
-        if ts.use_default_destinations && !ts.override_custom_uploader {
+        if ts.use_default_destinations && !ts.override_custom_uploader && !ts.override_ftp {
             continue;
         }
+        // `FTPFileUploaderService.CreateUploader`: OverrideFTP takes the account at FTPIndex for every kind of data,
+        // account 0 when the index is out of range (`BetweenOrDefault`).
+        let ftp_idx = |selected: i32| {
+            if !ts.override_ftp {
+                selected
+            } else if (0..ftp_ids.len() as i32).contains(&ts.ftp_index) {
+                ts.ftp_index
+            } else {
+                0
+            }
+        };
         let mut overrides = Vec::new();
         let eff = ts.resolved(def);
         let custom_idx_img = if ts.override_custom_uploader { ts.custom_uploader_index } else { uploaders.custom_image_uploader_selected };
@@ -1473,7 +1549,7 @@ pub fn migrate_from_legacy_with_secrets(
         let custom_idx_file = if ts.override_custom_uploader { ts.custom_uploader_index } else { uploaders.custom_file_uploader_selected };
 
         let hk_img_dest = if eff.image_destination == "FileUploader" { &eff.image_file_destination } else { &eff.image_destination };
-        let hk_img_id = resolve_legacy_dest(&mut table, &mut report, hk_img_dest, custom_idx_img, uploaders.localhost_selected_images, &format!("Hotkey #{hk_idx} Images"), Some(&other_id));
+        let hk_img_id = resolve_legacy_dest(&mut table, &mut report, hk_img_dest, custom_idx_img, uploaders.localhost_selected_images, ftp_idx(uploaders.ftp_selected_image), &format!("Hotkey #{hk_idx} Images"), Some(&other_id));
         if hk_img_id != images_id {
             overrides.push(TaskRouteOverride {
                 file_type: FileTypeRef::Premade(PremadeFileType::Images).to_key(),
@@ -1482,7 +1558,7 @@ pub fn migrate_from_legacy_with_secrets(
         }
 
         let hk_txt_dest = if eff.text_destination == "FileUploader" { &eff.text_file_destination } else { &eff.text_destination };
-        let hk_txt_id = resolve_legacy_dest(&mut table, &mut report, hk_txt_dest, custom_idx_txt, uploaders.localhost_selected_text, &format!("Hotkey #{hk_idx} Text"), Some(&other_id));
+        let hk_txt_id = resolve_legacy_dest(&mut table, &mut report, hk_txt_dest, custom_idx_txt, uploaders.localhost_selected_text, ftp_idx(uploaders.ftp_selected_text), &format!("Hotkey #{hk_idx} Text"), Some(&other_id));
         if hk_txt_id != text_id {
             overrides.push(TaskRouteOverride {
                 file_type: FileTypeRef::Premade(PremadeFileType::Text).to_key(),
@@ -1490,7 +1566,7 @@ pub fn migrate_from_legacy_with_secrets(
             });
         }
 
-        let hk_file_id = resolve_legacy_dest(&mut table, &mut report, &eff.file_destination, custom_idx_file, uploaders.localhost_selected_files, &format!("Hotkey #{hk_idx} Other files"), Some(&other_id));
+        let hk_file_id = resolve_legacy_dest(&mut table, &mut report, &eff.file_destination, custom_idx_file, uploaders.localhost_selected_files, ftp_idx(uploaders.ftp_selected_file), &format!("Hotkey #{hk_idx} Other files"), Some(&other_id));
         if hk_file_id != other_id {
             overrides.push(TaskRouteOverride {
                 file_type: FileTypeRef::Premade(PremadeFileType::OtherFiles).to_key(),
@@ -1607,7 +1683,7 @@ mod validate_tests {
     fn default_settings_of_every_uploader_validate() {
         let config = UploadersConfig::default();
         let mut ids: Vec<&str> = crate::UploaderService::all().into_iter().map(|s| s.identifier()).collect();
-        ids.extend(["AmazonS3", "Lambda", "Pomf", "Pastebin", "PrivateBin", "ImageShack", "Flickr", "ImgFish", "Lithiio", "Plik", "Pushbullet", "SharedFolder", "CustomUploader"]);
+        ids.extend(["AmazonS3", "Lambda", "Pomf", "Pastebin", "PrivateBin", "ImageShack", "Flickr", "ImgFish", "Lithiio", "Plik", "Pushbullet", "SharedFolder", "FTP", "CustomUploader"]);
         for id in ids {
             let settings = snapshot_settings_from_config(id, &config);
             assert!(validate_instance_settings(id, &settings).is_ok(), "{id}: {:?}", validate_instance_settings(id, &settings));

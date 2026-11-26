@@ -1,6 +1,6 @@
 //! The Image history window's thumbnail grid (`ImageHistoryWindow`): cards with the file name and a thumbnail,
-//! loaded in batches as the list scrolls, with thumbnails decoded in the background. A video file shows the system's
-//! thumbnail of it with a play icon over it, on Windows, where the shell makes one.
+//! loaded in batches as the list scrolls, with thumbnails loaded in the background. On Windows every file shows the
+//! shell's thumbnail of it, as `ImageHistoryThumbnailLoader` asks for one first; a video file has a play icon over it.
 
 use crate::history_window::{HistoryView, WindowSettings};
 use crate::widgets::empty_state;
@@ -82,26 +82,35 @@ fn image_filter(items: &[HistoryItem], search: &str, settings: &ImageHistorySett
         .collect()
 }
 
-/// What an entry's thumbnail is made from (`ImageHistoryThumbnailLoader.LoadCore`).
+/// How an entry's thumbnail is loaded, in `ImageHistoryThumbnailLoader.LoadCore`'s order.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Source {
-    /// The image file, decoded.
-    Image,
-    /// The system's thumbnail of the video file (`NativeMethods.GetFileThumbnail`), Windows only.
-    Video,
+struct Source {
+    /// Ask the system for its thumbnail first (`NativeMethods.GetFileThumbnail`): for every file, where there is one.
+    shell: bool,
+    /// Decode the file when the system gives none. `LoadCore` never decodes a video file, and a file the decoder
+    /// cannot read keeps the placeholder, so only image files are decoded.
+    decode: bool,
 }
 
-/// Which thumbnail an entry asks for, by its file path: an image or a video file that is on disk. Other files show
-/// the placeholder. `LoadAsync` loads nothing for a missing file, and `LoadCore` never decodes a video file.
-fn thumbnail_source(path: &str, exists: impl Fn(&str) -> bool) -> Option<Source> {
-    let source = if is_image(path) {
-        Source::Image
-    } else if is_video(path) {
-        Source::Video
-    } else {
-        return None;
-    };
-    exists(path).then_some(source)
+/// How an entry's thumbnail is loaded, by its file path, when `shell` says the system makes thumbnails
+/// ([`sharex_ui::FILE_THUMBNAILS`]): on Windows every file on disk asks the shell first, so an image shows the shell's
+/// picture and any other file its file type's icon; elsewhere only an image file is decoded. `LoadAsync` loads
+/// nothing for a missing file, so it keeps the placeholder.
+fn thumbnail_source(path: &str, shell: bool, exists: impl Fn(&str) -> bool) -> Option<Source> {
+    let source = Source { shell, decode: is_image(path) };
+    (!path.trim().is_empty() && (source.shell || source.decode) && exists(path)).then_some(source)
+}
+
+/// `LoadCore`'s order: the system's thumbnail when it gives one, else the decoded file when the entry may be
+/// decoded, else nothing (the placeholder).
+fn load_in_order<T>(source: Source, shell: impl FnOnce() -> Option<T>, decode: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    if let Some(thumbnail) = source.shell.then(shell).flatten() {
+        return Ok(thumbnail);
+    }
+    if source.decode {
+        return decode();
+    }
+    Err(anyhow::anyhow!("no thumbnail"))
 }
 
 /// `ImageHistoryEntry.ShowPlayIcon`: a video file's thumbnail has a play icon over it (`HasThumbnail && IsVideo`).
@@ -148,13 +157,15 @@ fn load_thumbnail(path: &std::path::Path, width: u32, height: u32) -> anyhow::Re
     Ok(to_render_image(img.to_rgba8()))
 }
 
-/// The system's thumbnail of a video file at `width` x `height` pixels, fitted as `CreatePreview` fits it. On macOS,
-/// X11 and Wayland there is none, and the entry keeps its placeholder, as the C# call fails there.
-fn load_video_thumbnail(path: &std::path::Path, width: u32, height: u32) -> anyhow::Result<(Arc<RenderImage>, u32, u32)> {
-    let thumbnail = sharex_ui::file_thumbnail(path, width, height).ok_or_else(|| anyhow::anyhow!("no shell thumbnail"))?;
+/// The system's thumbnail of a file at `width` x `height` pixels, made opaque and fitted as `CreatePreview` fits it.
+/// On macOS, X11 and Wayland there is none, as the C# call fails there.
+fn load_shell_thumbnail(path: &std::path::Path, width: u32, height: u32) -> Option<(Arc<RenderImage>, u32, u32)> {
+    let thumbnail = sharex_ui::file_thumbnail(path, width, height)?;
     let (w, h) = preview_size(thumbnail.width(), thumbnail.height(), width, height);
-    let thumbnail = if (w, h) == thumbnail.dimensions() { thumbnail } else { image::imageops::thumbnail(&thumbnail, w, h) };
-    Ok(to_render_image(thumbnail))
+    // The shell fits the width only (a 4:3 picture comes back 250 x 188 for 250 x 150) and gives a file type's icon
+    // square, so most thumbnails are shrunk here, with `CreatePreview`'s Mitchell cubic.
+    let thumbnail = if (w, h) == thumbnail.dimensions() { thumbnail } else { crate::preview::resize_mitchell(&thumbnail, w, h) };
+    Some(to_render_image(thumbnail))
 }
 
 impl HistoryView {
@@ -218,12 +229,9 @@ impl HistoryView {
                 continue;
             }
             grid.in_flight += 1;
-            // Off the UI thread: the shell reads a video file it has not seen before to make its thumbnail.
+            // Off the UI thread: the shell reads a file it has not seen before to make its thumbnail.
             let task = cx.background_executor().spawn(async move {
-                match source {
-                    Source::Image => load_thumbnail(&path, w, h),
-                    Source::Video => load_video_thumbnail(&path, w, h),
-                }
+                load_in_order(source, || load_shell_thumbnail(&path, w, h), || load_thumbnail(&path, w, h))
             });
             cx.spawn(async move |this, cx| {
                 let result = task.await;
@@ -354,7 +362,7 @@ impl HistoryView {
                 visible.insert(item.id);
                 // The file is checked on disk only until the item has a thumbnail entry.
                 let requested = self.grid.as_ref().is_some_and(|g| g.thumbs.contains_key(&item.id));
-                if let Some(source) = (!requested).then(|| thumbnail_source(&item.file_path, file_exists)).flatten() {
+                if let Some(source) = (!requested).then(|| thumbnail_source(&item.file_path, sharex_ui::FILE_THUMBNAILS, file_exists)).flatten() {
                     let (w, h) = load_size(tw, th, scale);
                     self.request_thumbnail(&item, source, w, h);
                 }
@@ -546,17 +554,78 @@ mod tests {
         assert_eq!(image_filter(&items, " b ", &s, false), vec![1]);
     }
 
+    const SHELL_THEN_DECODE: Source = Source { shell: true, decode: true };
+    const SHELL_ONLY: Source = Source { shell: true, decode: false };
+    const DECODE_ONLY: Source = Source { shell: false, decode: true };
+
     #[test]
-    fn images_and_videos_on_disk_get_a_thumbnail() {
+    fn with_shell_thumbnails_every_file_on_disk_asks_the_shell_first() {
         let on_disk = |_: &str| true;
-        assert_eq!(thumbnail_source("C:\\a.png", on_disk), Some(Source::Image));
-        assert_eq!(thumbnail_source("C:\\clip.mp4", on_disk), Some(Source::Video));
-        assert_eq!(thumbnail_source("/home/me/clip.WEBM", on_disk), Some(Source::Video));
-        assert_eq!(thumbnail_source("C:\\notes.txt", on_disk), None);
-        assert_eq!(thumbnail_source("", on_disk), None);
+        assert_eq!(thumbnail_source("C:\\a.png", true, on_disk), Some(SHELL_THEN_DECODE));
+        assert_eq!(thumbnail_source("C:\\photo.JPG", true, on_disk), Some(SHELL_THEN_DECODE));
+        // A video file is never decoded; a text file or a zip shows the shell's icon, else the placeholder.
+        assert_eq!(thumbnail_source("C:\\clip.mp4", true, on_disk), Some(SHELL_ONLY));
+        assert_eq!(thumbnail_source("C:\\notes.txt", true, on_disk), Some(SHELL_ONLY));
+        assert_eq!(thumbnail_source("C:\\files.zip", true, on_disk), Some(SHELL_ONLY));
+        assert_eq!(thumbnail_source("", true, on_disk), None);
+        assert_eq!(thumbnail_source("  ", true, on_disk), None);
         // `LoadAsync` loads nothing for a missing file.
-        assert_eq!(thumbnail_source("C:\\clip.mp4", |_| false), None);
-        assert_eq!(thumbnail_source("C:\\a.png", |_| false), None);
+        assert_eq!(thumbnail_source("C:\\a.png", true, |_| false), None);
+        assert_eq!(thumbnail_source("C:\\notes.txt", true, |_| false), None);
+    }
+
+    #[test]
+    fn without_shell_thumbnails_only_images_are_decoded() {
+        let on_disk = |_: &str| true;
+        assert_eq!(thumbnail_source("/home/me/a.png", false, on_disk), Some(DECODE_ONLY));
+        assert_eq!(thumbnail_source("/home/me/clip.WEBM", false, on_disk), None);
+        assert_eq!(thumbnail_source("/home/me/notes.txt", false, on_disk), None);
+        assert_eq!(thumbnail_source("/home/me/a.png", false, |_| false), None);
+    }
+
+    #[test]
+    fn the_shell_comes_first_and_decoding_only_when_it_gives_nothing() {
+        let decode_called = std::cell::Cell::new(false);
+        let decode = || {
+            decode_called.set(true);
+            Ok("decoded")
+        };
+        assert_eq!(load_in_order(SHELL_THEN_DECODE, || Some("shell"), decode).unwrap(), "shell");
+        assert!(!decode_called.get());
+        assert_eq!(load_in_order(SHELL_THEN_DECODE, || None, decode).unwrap(), "decoded");
+        assert!(decode_called.get());
+        // A video or another file with no shell thumbnail keeps the placeholder.
+        assert!(load_in_order(SHELL_ONLY, || None::<&str>, || Ok("decoded")).is_err());
+        // Without shell thumbnails the shell is not asked.
+        let not_asked = || -> Option<&str> { panic!("asked the shell") };
+        assert_eq!(load_in_order(DECODE_ONLY, not_asked, || Ok("decoded")).unwrap(), "decoded");
+        assert!(load_in_order(SHELL_THEN_DECODE, || None::<&str>, || anyhow::bail!("not an image")).is_err());
+    }
+
+    /// Times the two ways a thumbnail loads, on each file in `SHAREX_THUMBNAIL_FILE` (separated by `;`) at the
+    /// default 250 x 150, and prints the size the shell returned before it is fitted (`cargo test -p
+    /// sharex-history-ui -- --ignored --nocapture thumbnail_load_timing`).
+    #[test]
+    #[ignore]
+    fn thumbnail_load_timing() {
+        let files = std::env::var("SHAREX_THUMBNAIL_FILE").expect("SHAREX_THUMBNAIL_FILE");
+        for path in files.split(';').map(std::path::PathBuf::from) {
+            for run in 0..3 {
+                let start = std::time::Instant::now();
+                let raw = sharex_ui::file_thumbnail(&path, 250, 150).map(|i| i.dimensions());
+                let raw_time = start.elapsed();
+                let start = std::time::Instant::now();
+                let shell = load_shell_thumbnail(&path, 250, 150).map(|(_, w, h)| (w, h));
+                let shell_time = start.elapsed();
+                let start = std::time::Instant::now();
+                let decoded = load_thumbnail(&path, 250, 150).ok().map(|(_, w, h)| (w, h));
+                println!(
+                    "{} run {run}: shell raw {raw:?} in {raw_time:?}, fitted {shell:?} in {shell_time:?}, decoded {decoded:?} in {:?}",
+                    path.file_name().unwrap_or_default().to_string_lossy(),
+                    start.elapsed()
+                );
+            }
+        }
     }
 
     #[test]

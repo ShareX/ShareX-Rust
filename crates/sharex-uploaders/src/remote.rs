@@ -128,3 +128,61 @@ pub(crate) fn check_account(account: &FtpAccount) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The options a job connects with: the known hosts file the app set on the job.
+pub fn options_for(job: &Job) -> TransferOptions {
+    TransferOptions { known_hosts: job.known_hosts.clone(), ..TransferOptions::default() }
+}
+
+/// The account an upload uses (`FTPFileUploaderService.CreateUploader`): the one `FTPSelectedFile` names. The caller
+/// has already put the choice for the data kind there ([`config_for_kind`]).
+pub fn selected_account(config: &crate::UploadersConfig) -> Option<&FtpAccount> {
+    usize::try_from(config.ftp_selected_file).ok().and_then(|i| config.ftp_account_list.get(i))
+}
+
+/// `UploadersConfig` with `FTPSelectedFile` set to the account for `kind` (`FTPSelectedImage`, `FTPSelectedText`,
+/// `FTPSelectedFile`), as `CreateUploader` chooses by the data type. Borrowed when nothing changes.
+pub fn config_for_kind(config: &crate::UploadersConfig, kind: crate::DataKind) -> std::borrow::Cow<'_, crate::UploadersConfig> {
+    let index = match kind {
+        crate::DataKind::Image => config.ftp_selected_image,
+        crate::DataKind::Text => config.ftp_selected_text,
+        crate::DataKind::File => config.ftp_selected_file,
+    };
+    if index == config.ftp_selected_file {
+        return std::borrow::Cow::Borrowed(config);
+    }
+    let mut c = config.clone();
+    c.ftp_selected_file = index;
+    std::borrow::Cow::Owned(c)
+}
+
+/// Uploads with the selected account and the protocol it names. Errors carry no credential.
+pub fn upload_selected(job: &Job, config: &crate::UploadersConfig, data: &[u8], file_name: &str) -> UploadResult {
+    match selected_account(config) {
+        Some(account) => upload(job, account, &options_for(job), data, file_name),
+        None => UploadResult::error(crate::services::invalid_config("FTP")),
+    }
+}
+
+/// The settings of an FTP destination instance: the one account as an `FTPAccountList` of one, selected for every kind
+/// of data. They merge over the legacy settings (a flat uploader), so the legacy list's other accounts never show
+/// through, and the password and passphrase are sealed per list element with an identity fingerprint. The C#-derived
+/// `FTPAddress`, `PreviewFtpPath` and `PreviewHttpPath` are dropped: C# never reads them back.
+pub fn instance_settings(account: &FtpAccount) -> serde_json::Value {
+    let mut a = account.clone();
+    for k in ["FTPAddress", "PreviewFtpPath", "PreviewHttpPath"] {
+        a.other.remove(k);
+    }
+    serde_json::json!({
+        "FTPAccountList": [a],
+        "FTPSelectedImage": 0,
+        "FTPSelectedText": 0,
+        "FTPSelectedFile": 0,
+    })
+}
+
+/// The account of an FTP instance's settings ([`instance_settings`]), as stored (credentials sealed or inline).
+pub fn instance_account(settings: &serde_json::Value) -> Option<FtpAccount> {
+    let first = settings.get("FTPAccountList")?.as_array()?.first()?;
+    serde_json::from_value(first.clone()).ok()
+}

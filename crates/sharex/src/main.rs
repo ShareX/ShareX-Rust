@@ -131,11 +131,18 @@ fn main() {
     init_logger();
     let command = parse_args();
     // The first instance of a data folder keeps the channel a later launch forwards its arguments through.
+    // `PersonalPathManager.Initialize` runs once, before the single instance check; the app shows its errors.
+    let mut startup = None;
     let listener = match &command {
-        Command::App(options) => match claim_single_instance(&raw_args, options) {
-            Some(listener) => listener,
-            None => return,
-        },
+        Command::App(options) => {
+            let detected = sharex_core::AppPaths::detect_startup(&raw_args);
+            let claimed = claim_single_instance(&detected.paths, options);
+            startup = Some(detected);
+            match claimed {
+                Some(listener) => listener,
+                None => return,
+            }
+        }
         Command::ImageEditor(_) => None,
     };
     let _socket_cleanup = listener.as_ref().map(sys::Listener::cleanup);
@@ -170,7 +177,10 @@ fn main() {
                         sharex_app::forward_args(args)
                     }));
                 }
-                sharex_app::run(options, cx)
+                match startup {
+                    Some(startup) => sharex_app::run_detected(options, startup, cx),
+                    None => sharex_app::run(options, cx),
+                }
             }
         }
     });
@@ -206,11 +216,10 @@ fn validate_forwarded(args: &[String]) -> Result<(), String> {
 /// Looks for a running instance of this data folder (`SingleInstanceManager`). `Some(listener)` means this is the first
 /// instance (`Some(None)`: run without the channel, as with `-multi` or when it cannot be set up); `None` means the
 /// arguments went to the running instance, or it refused them, and this process has nothing left to do.
-fn claim_single_instance(raw_args: &[String], options: &sharex_app::StartOptions) -> Option<Option<sys::Listener>> {
+fn claim_single_instance(paths: &sharex_core::AppPaths, options: &sharex_app::StartOptions) -> Option<Option<sys::Listener>> {
     if options.commands.iter().any(|c| c.is_command && (c.check_command("multi") || c.check_command("m"))) {
         return Some(None);
     }
-    let paths = sharex_core::AppPaths::detect(raw_args);
     let user = sys::user_id();
     let dir = match sys::default_dir() {
         Ok(dir) => dir,

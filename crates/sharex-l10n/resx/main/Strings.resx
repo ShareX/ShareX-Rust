@@ -105,4 +105,40 @@
   <data name="ApplicationSettingsWindow_StartupDisabledInSystemSettings" xml:space="preserve">
     <value>Startup has been disabled in the system settings</value>
   </data>
+  <data name="UpdateMessageWindow_OpenReleasePage" xml:space="preserve">
+    <value>Open release page</value>
+  </data>
+  <data name="UpdateMessageWindow_NotesCut" xml:space="preserve">
+    <value>The release notes are cut here. See the release page for the rest.</value>
+  </data>
+  <data name="DestinationSettingsFtp_TestConnection" xml:space="preserve">
+    <value>Test connection</value>
+  </data>
+  <data name="DestinationSettingsFtp_Testing" xml:space="preserve">
+    <value>Testing the connection...</value>
+  </data>
+  <data name="DestinationSettingsFtp_AcceptInvalidWarning" xml:space="preserve">
+    <value>The server's identity will not be checked</value>
+  </data>
+  <data name="DestinationSettingsFtp_NoKnownHosts" xml:space="preserve">
+    <value>SFTP cannot be tested in sandbox mode: there is no place to remember the server's host key.</value>
+  </data>
+  <data name="DestinationSettingsFtp_SecretNeedsApply" xml:space="preserve">
+    <value>The saved password or passphrase belongs to the saved host, port and user name. Apply the changes, or type it again, to test.</value>
+  </data>
+  <data name="DestinationSettingsFtp_HostKeyRemembered" xml:space="preserve">
+    <value>SSH host key {0} was not known before and is now remembered.</value>
+  </data>
+  <data name="DestinationSettingsFtp_HostKeyMatches" xml:space="preserve">
+    <value>SSH host key {0} matches the remembered one.</value>
+  </data>
+  <data name="DestinationSettingsFtp_InvalidAccount" xml:space="preserve">
+    <value>The account settings could not be read.</value>
+  </data>
+  <data name="DestinationSettingsFtp_SecretCleared" xml:space="preserve">
+    <value>The saved password was cleared because the host, port, user name or protocol changed; type it again.</value>
+  </data>
+  <data name="DestinationSettingsFtp_NotShown" xml:space="preserve">
+    <value>Not shown here, edit as JSON: {0}</value>
+  </data>
 </root>

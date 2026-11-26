@@ -1,9 +1,10 @@
 //! Where ShareX keeps its files (`AppPaths`, `PersonalPathManager`).
 //!
 //! The personal folder is `Documents/ShareX`, or `ShareX` next to the executable in portable mode (`-portable`,
-//! `-p`, or a `Portable` file next to the executable), or the path in `PersonalPath.cfg` (next to the executable
-//! if that file exists, otherwise in `Documents/ShareX`). The Paths page of Application settings edits that file;
-//! the new folder is used from the next start, and nothing is moved to it. With `-sandbox` nothing is written.
+//! `-p`, or a `Portable` file next to the executable), or the `PersonalPath` system policy (Windows registry), or
+//! the path in `PersonalPath.cfg` (next to the executable if that file exists, otherwise in `Documents/ShareX`).
+//! The Paths page of Application settings edits that file; the new folder is used from the next start, and nothing
+//! is moved to it. With `-sandbox` nothing is written.
 
 use std::path::{Path, PathBuf};
 
@@ -492,62 +493,307 @@ fn personal_folder_preview_in(
     }
 }
 
-impl AppPaths {
-    /// Detects the personal folder from the command line arguments and the files next to the executable.
-    pub fn detect(args: &[String]) -> Self {
-        let has = |names: &[&str]| {
-            args.iter().any(|a| {
-                let a = a.trim_start_matches(['-', '/']);
-                names.iter().any(|n| a.eq_ignore_ascii_case(n))
-            })
+/// The name of the `PersonalPath` system option (`SystemOptions.PersonalPath`).
+pub const PERSONAL_PATH_SYSTEM_OPTION: &str = "PersonalPath";
+
+/// What `PersonalPathManager.Initialize` decides at startup: the folders, how the personal folder was chosen,
+/// and the errors the C# app shows in message boxes while it does.
+#[derive(Clone, Debug)]
+pub struct PersonalPathStartup {
+    pub paths: AppPaths,
+    /// `PersonalPathManager.DetectionMethod`: `Portable CLI flag`, `Portable file (<path>)`, `Registry` or
+    /// `PersonalPath.cfg file (<path>)`. `None` for the default folder and in the sandbox. It stays set when the
+    /// folder could not be created and the default folder is used instead, like in the C# app.
+    pub detection_method: Option<String>,
+    /// The message boxes, in the order the C# app shows them.
+    pub errors: Vec<StartupError>,
+}
+
+/// An error `PersonalPathManager.Initialize` shows in a message box ("ShareX - Error", OK, the error icon). The
+/// text is built when it is shown, so it is in the language selected by then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartupError {
+    /// `FileHelpers.CreateDirectory` in `MigrateConfig` could not create `Documents/ShareX`. The C# app shows this
+    /// and carries on, so the move that follows fails too.
+    CreateDirectory { error: String },
+    /// `MigrateConfig` failed (`exception.ShowError()`).
+    Migration { error: String },
+    /// `EnsurePersonalFolder`: the personal folder could not be created, and the default folder is used instead.
+    PersonalFolder {
+        folder: PathBuf,
+        detection_method: Option<String>,
+        /// `FileHelpers.IsAccessBlocked`: the error is one that anti-virus software or controlled folder access
+        /// gives.
+        access_blocked: bool,
+        error: String,
+    },
+}
+
+impl StartupError {
+    /// The window title: `ShareX - Error`, with "Error" from the catalog the C# code uses.
+    pub fn caption(&self) -> String {
+        use sharex_l10n::{helpers as h, main as m, tr};
+        let error = match self {
+            Self::PersonalFolder { .. } => tr(m::Error),
+            Self::CreateDirectory { .. } | Self::Migration { .. } => tr(h::Error),
         };
-        let sandbox = has(&["sandbox"]);
-        // `PersonalPathManager.Initialize` stops at `-sandbox`, before portable mode and `PersonalPath.cfg`.
-        if sandbox {
-            return Self {
-                personal_folder: default_personal_folder(),
-                portable: false,
-                sandbox,
-            };
+        format!("ShareX - {error}")
+    }
+
+    /// The message text, built like the C# app's (`AppendLine` adds a line break).
+    pub fn message(&self) -> String {
+        use sharex_l10n::{helpers as h, main as m, tr};
+        match self {
+            Self::CreateDirectory { error } => {
+                format!(
+                    "{}\n\n{error}",
+                    tr(h::Helpers_CreateDirectoryIfNotExist_Create_failed_)
+                )
+            }
+            Self::Migration { error } => error.clone(),
+            Self::PersonalFolder {
+                folder,
+                detection_method,
+                access_blocked,
+                error,
+            } => {
+                let mut text = format!(
+                    "{} \"{}\"\n",
+                    tr(m::Program_Run_Unable_to_create_folder_),
+                    folder.display()
+                );
+                if let Some(method) = detection_method.as_deref().filter(|m| !m.is_empty()) {
+                    text.push_str(&format!("Personal path detection method: {method}\n"));
+                }
+                text.push('\n');
+                if *access_blocked {
+                    text.push_str(tr(
+                        m::YourAntiVirusSoftwareOrTheControlledFolderAccessFeatureInWindowsCouldBeBlockingShareX,
+                    ));
+                    text.push_str("\n\n");
+                }
+                text.push_str(error);
+                text
+            }
         }
-        let portable_folder = absolute_path("ShareX");
-        let mut paths = if has(&["portable", "p"]) || absolute_path("Portable").exists() {
-            Self {
-                personal_folder: portable_folder,
-                portable: true,
-                sandbox,
+    }
+}
+
+/// `FileHelpers.IsAccessBlocked`: .NET throws `UnauthorizedAccessException` (access denied, a read-only file
+/// system on Unix) or `FileNotFoundException` for these.
+fn is_access_blocked(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::PermissionDenied || crate::sys::is_file_not_found(error)
+}
+
+/// An error about `path`, with the path in the text, the way .NET's messages name it.
+fn path_error(path: &Path, error: &std::io::Error) -> String {
+    format!("{}: {error}", path.display())
+}
+
+/// What `detect_in` reads from the system, so the decisions can be tested with throwaway folders.
+struct DetectEnv<'a> {
+    application_folder: PathBuf,
+    default_personal_folder: PathBuf,
+    /// `%LocalAppData%`, where older ShareX versions kept `ShareX/PersonalPath.cfg`.
+    local_app_data: Option<PathBuf>,
+    /// `SystemOptions.PersonalPath`.
+    policy: &'a dyn Fn() -> Option<String>,
+}
+
+/// `PersonalPathManager.MigrateConfig`: moves `previous` (`%LocalAppData%/ShareX/PersonalPath.cfg`) to `current`
+/// (`Documents/ShareX/PersonalPath.cfg`) unless `current` already exists, then deletes `previous` and its folder.
+/// The folder is deleted only when it is empty; otherwise that is the error. Every error becomes a message.
+fn migrate_config(previous: &Path, current: &Path, errors: &mut Vec<StartupError>) {
+    if !previous.is_file() {
+        return;
+    }
+    let mut run = || -> Result<(), String> {
+        if !current.is_file() {
+            // `FileHelpers.CreateDirectoryFromFilePath` shows its own message and returns, and the move fails.
+            if let Some(parent) = current
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty() && !p.is_dir())
+                && let Err(e) = std::fs::create_dir_all(parent)
+            {
+                errors.push(StartupError::CreateDirectory {
+                    error: path_error(parent, &e),
+                });
             }
-        } else {
-            let custom = read_personal_path_config(&personal_path_config_file());
-            let personal_folder = if custom.is_empty() {
-                default_personal_folder()
-            } else {
-                absolute_path(&custom)
-            };
-            Self {
-                personal_folder,
+            move_file(previous, current).map_err(|e| path_error(previous, &e))?;
+        }
+        // `File.Delete` is not an error when the file was moved away.
+        match std::fs::remove_file(previous) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(path_error(previous, &e));
+            }
+            _ => {}
+        }
+        if let Some(folder) = previous.parent() {
+            // `Directory.Delete(path)` without `recursive`: only an empty folder.
+            std::fs::remove_dir(folder).map_err(|e| path_error(folder, &e))?;
+        }
+        Ok(())
+    };
+    if let Err(error) = run() {
+        errors.push(StartupError::Migration { error });
+    }
+}
+
+/// `File.Move`: fails when `to` exists, even if it appeared after the caller checked, and works across volumes.
+/// The text is written in full to a new temporary file beside `to`, which is then renamed to `to` in one step that
+/// fails instead of replacing a file (`sys::rename_no_replace`), so `to` is never half-written. `from` is removed
+/// only once `to` is there, so a failure at any step leaves `from` where it was, and only the temporary file this
+/// call created is removed.
+fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let data = std::fs::read(from)?;
+    let mut name = to.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let temp = to.with_file_name(name);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    // On disk before it is published and the source is removed, so a power loss cannot leave an empty file.
+    let written = file.write_all(&data).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = written.and_then(|()| crate::sys::rename_no_replace(&temp, to)) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(e);
+    }
+    std::fs::remove_file(from)
+}
+
+/// `PersonalPathManager.Initialize` with the system's values in `env`.
+fn detect_in(args: &[String], env: &DetectEnv) -> PersonalPathStartup {
+    let has = |names: &[&str]| {
+        args.iter().any(|a| {
+            let a = a.trim_start_matches(['-', '/']);
+            names.iter().any(|n| a.eq_ignore_ascii_case(n))
+        })
+    };
+    let default = &env.default_personal_folder;
+    let sandbox = has(&["sandbox"]);
+    // `Initialize` stops at `-sandbox`, before portable mode, the policy and `PersonalPath.cfg`.
+    if sandbox {
+        return PersonalPathStartup {
+            paths: AppPaths {
+                personal_folder: default.clone(),
                 portable: false,
                 sandbox,
-            }
+            },
+            detection_method: None,
+            errors: Vec::new(),
         };
-        paths.ensure_personal_folder(&default_personal_folder());
-        paths
+    }
+    let mut errors = Vec::new();
+    let portable_folder = absolute_path_from(&env.application_folder, "ShareX");
+    let portable_file = absolute_path_from(&env.application_folder, "Portable");
+    let (personal_folder, portable, detection_method) = if has(&["portable", "p"]) {
+        (portable_folder, true, Some("Portable CLI flag".to_string()))
+    } else if portable_file.is_file() {
+        let method = format!("Portable file ({})", portable_file.display());
+        (portable_folder, true, Some(method))
+    } else if let Some(policy) = (env.policy)().filter(|p| !p.is_empty()) {
+        // The C# app uses the policy as it is, without `GetAbsolutePath`: only its variables are expanded
+        // (`AppPaths.PersonalFolder`), and a relative path stays relative to the working folder.
+        let folder = PathBuf::from(expand_folder_variables(&policy));
+        (folder, false, Some("Registry".to_string()))
+    } else {
+        // The C# app skips `MigrateConfig` in its Microsoft Store build; the Rust app has no Store build.
+        if let Some(local) = &env.local_app_data {
+            migrate_config(
+                &local.join("ShareX").join(PERSONAL_PATH_CONFIG_FILE_NAME),
+                &default.join(PERSONAL_PATH_CONFIG_FILE_NAME),
+                &mut errors,
+            );
+        }
+        let file = personal_path_config_file_in(&env.application_folder, default);
+        let custom = read_personal_path_config(&file);
+        if custom.is_empty() {
+            (default.clone(), false, None)
+        } else {
+            let method = format!("PersonalPath.cfg file ({})", file.display());
+            (
+                absolute_path_from(&env.application_folder, &custom),
+                false,
+                Some(method),
+            )
+        }
+    };
+    let mut paths = AppPaths {
+        personal_folder,
+        portable,
+        sandbox,
+    };
+    if let Some(error) = paths.ensure_personal_folder(default, detection_method.as_deref()) {
+        errors.push(error);
+    }
+    PersonalPathStartup {
+        paths,
+        detection_method,
+        errors,
+    }
+}
+
+impl AppPaths {
+    /// Detects the personal folder like [`AppPaths::detect_startup`], and logs the errors instead of returning
+    /// them.
+    pub fn detect(args: &[String]) -> Self {
+        let startup = Self::detect_startup(args);
+        for error in &startup.errors {
+            log::error!("{}", error.message());
+        }
+        startup.paths
+    }
+
+    /// `PersonalPathManager.Initialize`: the personal folder from the command line, a `Portable` file next to the
+    /// executable, the `PersonalPath` system policy and `PersonalPath.cfg`, in that order; moves a
+    /// `PersonalPath.cfg` from an older version first; and creates the folder. The errors are returned for the
+    /// caller to show, so a run without a window never waits on a message box.
+    pub fn detect_startup(args: &[String]) -> PersonalPathStartup {
+        detect_in(
+            args,
+            &DetectEnv {
+                application_folder: application_folder(),
+                default_personal_folder: default_personal_folder(),
+                local_app_data: dirs::data_local_dir(),
+                policy: &|| crate::sys::system_option_string(PERSONAL_PATH_SYSTEM_OPTION),
+            },
+        )
     }
 
     /// `PersonalPathManager.EnsurePersonalFolder`: creates the personal folder, and when that fails (a drive
     /// that is gone, a path ShareX may not write to) falls back to `default`, so the settings still load and save.
-    fn ensure_personal_folder(&mut self, default: &Path) {
+    /// Returns the error to show.
+    fn ensure_personal_folder(
+        &mut self,
+        default: &Path,
+        detection_method: Option<&str>,
+    ) -> Option<StartupError> {
         if self.personal_folder.is_dir() {
-            return;
+            return None;
         }
-        if let Err(e) = std::fs::create_dir_all(&self.personal_folder) {
-            log::error!(
-                "Unable to create folder: \"{}\": {e}; using {}",
-                self.personal_folder.display(),
-                default.display()
-            );
-            self.personal_folder = default.to_path_buf();
-        }
+        // `Directory.CreateDirectory("")` throws, where `create_dir_all("")` does nothing; a policy that expands to
+        // nothing must not leave the settings in the working folder.
+        let e = if self.personal_folder.as_os_str().is_empty() {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "The path is empty.")
+        } else {
+            std::fs::create_dir_all(&self.personal_folder).err()?
+        };
+        log::error!(
+            "Unable to create folder: \"{}\": {e}; using {}",
+            self.personal_folder.display(),
+            default.display()
+        );
+        let error = StartupError::PersonalFolder {
+            folder: self.personal_folder.clone(),
+            detection_method: detection_method.map(str::to_string),
+            access_blocked: is_access_blocked(&e),
+            error: e.to_string(),
+        };
+        self.personal_folder = default.to_path_buf();
+        Some(error)
     }
 
     /// Creates the personal folder and its `Backup`, `ImageEffects` and screenshots folders.
@@ -581,6 +827,12 @@ impl AppPaths {
             self.logs_folder()
                 .join(crate::debug_log::file_name(chrono::Local::now()))
         })
+    }
+
+    /// Where SFTP remembers the host keys it trusted (`SftpKnownHosts`, trust on first use, D021). None in sandbox
+    /// mode, which writes nothing: an SFTP upload is then refused rather than trusting a key it cannot remember.
+    pub fn sftp_known_hosts_file(&self) -> Option<PathBuf> {
+        (!self.sandbox).then(|| self.personal_folder.join("SftpKnownHosts"))
     }
 
     pub fn history_file(&self) -> PathBuf {
@@ -652,6 +904,14 @@ impl AppPaths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_known_hosts_file_is_in_the_personal_folder_and_none_in_the_sandbox() {
+        let mut paths = AppPaths { personal_folder: PathBuf::from("/p"), portable: false, sandbox: false };
+        assert_eq!(paths.sftp_known_hosts_file(), Some(PathBuf::from("/p/SftpKnownHosts")));
+        paths.sandbox = true;
+        assert_eq!(paths.sftp_known_hosts_file(), None);
+    }
 
     /// The fake folder table for the scanner tests: three names matched with `eq_ignore_ascii_case`,
     /// the way the real resolver matches [`SPECIAL_FOLDER_NAMES`]. Every expected value below is a
@@ -1284,16 +1544,369 @@ mod tests {
             portable: false,
             sandbox: false,
         };
-        paths.ensure_personal_folder(&default);
+        let error = paths.ensure_personal_folder(&default, Some("Registry"));
+        assert_eq!(paths.personal_folder, default);
+        match error {
+            Some(StartupError::PersonalFolder {
+                folder,
+                detection_method,
+                access_blocked,
+                error,
+            }) => {
+                assert_eq!(folder, dir.join("file").join("ShareX"));
+                assert_eq!(detection_method.as_deref(), Some("Registry"));
+                // A file in the way is not what anti-virus software does.
+                assert!(!access_blocked);
+                assert!(!error.is_empty());
+            }
+            other => panic!("expected the personal folder error, got {other:?}"),
+        }
+        let mut paths = AppPaths {
+            personal_folder: PathBuf::new(),
+            portable: false,
+            sandbox: false,
+        };
+        assert!(matches!(
+            paths.ensure_personal_folder(&default, Some("Registry")),
+            Some(StartupError::PersonalFolder { .. })
+        ));
         assert_eq!(paths.personal_folder, default);
         let mut paths = AppPaths {
             personal_folder: dir.join("new").join("ShareX"),
             portable: false,
             sandbox: false,
         };
-        paths.ensure_personal_folder(&default);
+        assert_eq!(paths.ensure_personal_folder(&default, None), None);
         assert_eq!(paths.personal_folder, dir.join("new").join("ShareX"));
         assert!(paths.personal_folder.is_dir());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A throwaway layout: `app` (the executable's folder), `Documents/ShareX` and `LocalAppData`.
+    struct Layout {
+        dir: PathBuf,
+        app: PathBuf,
+        documents: PathBuf,
+        local: PathBuf,
+    }
+
+    impl Layout {
+        fn new(name: &str) -> Self {
+            let dir = temp_dir(name);
+            let app = dir.join("app");
+            std::fs::create_dir_all(&app).unwrap();
+            Self {
+                app,
+                documents: dir.join("Documents").join("ShareX"),
+                local: dir.join("LocalAppData"),
+                dir,
+            }
+        }
+
+        fn detect(
+            &self,
+            args: &[&str],
+            policy: &dyn Fn() -> Option<String>,
+        ) -> PersonalPathStartup {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            detect_in(
+                &args,
+                &DetectEnv {
+                    application_folder: self.app.clone(),
+                    default_personal_folder: self.documents.clone(),
+                    local_app_data: Some(self.local.clone()),
+                    policy,
+                },
+            )
+        }
+
+        fn previous_config(&self) -> PathBuf {
+            self.local.join("ShareX").join("PersonalPath.cfg")
+        }
+
+        fn write_previous_config(&self, text: &str) {
+            std::fs::create_dir_all(self.local.join("ShareX")).unwrap();
+            std::fs::write(self.previous_config(), text).unwrap();
+        }
+    }
+
+    impl Drop for Layout {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn no_policy() -> Option<String> {
+        None
+    }
+
+    fn unread_policy() -> Option<String> {
+        panic!("the PersonalPath policy was read")
+    }
+
+    #[test]
+    fn the_sandbox_comes_first_and_creates_nothing() {
+        let layout = Layout::new("detect-sandbox");
+        std::fs::write(layout.app.join("Portable"), "").unwrap();
+        layout.write_previous_config("Old");
+        let startup = layout.detect(&["-sandbox", "-portable"], &unread_policy);
+        assert!(startup.paths.sandbox);
+        assert!(!startup.paths.portable);
+        assert_eq!(startup.paths.personal_folder, layout.documents);
+        assert_eq!(startup.detection_method, None);
+        assert!(startup.errors.is_empty());
+        assert!(!layout.documents.exists());
+        // No migration either.
+        assert!(layout.previous_config().is_file());
+    }
+
+    #[test]
+    fn portable_mode_comes_before_the_policy() {
+        let layout = Layout::new("detect-portable");
+        layout.write_previous_config("Old");
+        let startup = layout.detect(&["-p"], &unread_policy);
+        assert!(startup.paths.portable);
+        assert_eq!(startup.paths.personal_folder, layout.app.join("ShareX"));
+        assert_eq!(
+            startup.detection_method.as_deref(),
+            Some("Portable CLI flag")
+        );
+        assert!(startup.paths.personal_folder.is_dir());
+        assert!(
+            layout.previous_config().is_file(),
+            "portable mode does not migrate"
+        );
+
+        // A folder named `Portable` is not the portable file (`File.Exists`).
+        std::fs::create_dir_all(layout.app.join("Portable")).unwrap();
+        assert!(!layout.detect(&[], &no_policy).paths.portable);
+        std::fs::remove_dir(layout.app.join("Portable")).unwrap();
+
+        std::fs::write(layout.app.join("Portable"), "").unwrap();
+        let startup = layout.detect(&[], &unread_policy);
+        assert!(startup.paths.portable);
+        assert_eq!(
+            startup.detection_method,
+            Some(format!(
+                "Portable file ({})",
+                layout.app.join("Portable").display()
+            ))
+        );
+    }
+
+    #[test]
+    fn the_policy_comes_before_personal_path_cfg() {
+        let layout = Layout::new("detect-policy");
+        let from_cfg = layout.dir.join("FromCfg");
+        let from_policy = layout.dir.join("FromPolicy");
+        write_personal_path_config(
+            &layout.documents.join("PersonalPath.cfg"),
+            &from_cfg.to_string_lossy(),
+        )
+        .unwrap();
+        layout.write_previous_config("Old");
+        let policy_text = from_policy.to_string_lossy().into_owned();
+        let policy = move || Some(policy_text.clone());
+        let startup = layout.detect(&[], &policy);
+        assert!(!startup.paths.portable);
+        assert_eq!(startup.paths.personal_folder, from_policy);
+        assert_eq!(startup.detection_method.as_deref(), Some("Registry"));
+        assert!(startup.errors.is_empty());
+        assert!(from_policy.is_dir());
+        assert!(
+            layout.previous_config().is_file(),
+            "the policy does not migrate"
+        );
+
+        // An empty policy is no policy (`string.IsNullOrEmpty`).
+        let startup = layout.detect(&[], &|| Some(String::new()));
+        assert_eq!(startup.paths.personal_folder, from_cfg);
+        assert_eq!(
+            startup.detection_method,
+            Some(format!(
+                "PersonalPath.cfg file ({})",
+                layout.documents.join("PersonalPath.cfg").display()
+            ))
+        );
+    }
+
+    #[test]
+    fn without_anything_set_the_default_folder_is_used() {
+        let layout = Layout::new("detect-default");
+        let startup = layout.detect(&[], &no_policy);
+        assert_eq!(startup.paths.personal_folder, layout.documents);
+        assert_eq!(startup.detection_method, None);
+        assert!(startup.errors.is_empty());
+        assert!(layout.documents.is_dir());
+    }
+
+    #[test]
+    fn an_old_config_moves_to_documents_and_its_folder_goes() {
+        let layout = Layout::new("migrate-move");
+        let custom = layout.dir.join("Custom");
+        layout.write_previous_config(&custom.to_string_lossy());
+        let startup = layout.detect(&[], &no_policy);
+        assert!(startup.errors.is_empty(), "{:?}", startup.errors);
+        assert!(!layout.local.join("ShareX").exists());
+        assert!(layout.local.is_dir());
+        // The moved file is the one that is read.
+        assert_eq!(
+            std::fs::read_to_string(layout.documents.join("PersonalPath.cfg")).unwrap(),
+            custom.to_string_lossy()
+        );
+        assert_eq!(startup.paths.personal_folder, custom);
+        assert!(
+            startup
+                .detection_method
+                .unwrap()
+                .starts_with("PersonalPath.cfg file (")
+        );
+    }
+
+    #[test]
+    fn an_old_config_is_dropped_when_documents_has_one() {
+        let layout = Layout::new("migrate-keep");
+        let current = layout.documents.join("PersonalPath.cfg");
+        write_personal_path_config(&current, "Current").unwrap();
+        layout.write_previous_config("Previous");
+        let startup = layout.detect(&[], &no_policy);
+        assert!(startup.errors.is_empty(), "{:?}", startup.errors);
+        assert_eq!(read_personal_path_config(&current), "Current");
+        assert!(!layout.local.join("ShareX").exists());
+        assert_eq!(startup.paths.personal_folder, layout.app.join("Current"));
+    }
+
+    #[test]
+    fn a_folder_with_other_files_stays_and_is_the_error() {
+        let layout = Layout::new("migrate-not-empty");
+        layout.write_previous_config("Moved");
+        let other = layout.local.join("ShareX").join("Other.txt");
+        std::fs::write(&other, "keep").unwrap();
+        let startup = layout.detect(&[], &no_policy);
+        // The file was moved before the folder failed, so the moved path is used.
+        assert_eq!(startup.paths.personal_folder, layout.app.join("Moved"));
+        assert!(!layout.previous_config().exists());
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "keep");
+        match startup.errors.as_slice() {
+            [StartupError::Migration { error }] => {
+                assert!(error.starts_with(&layout.local.join("ShareX").display().to_string()));
+            }
+            other => panic!("expected one migration error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn nothing_migrates_without_an_old_config() {
+        let layout = Layout::new("migrate-none");
+        std::fs::create_dir_all(layout.local.join("ShareX")).unwrap();
+        let startup = layout.detect(&[], &no_policy);
+        assert!(startup.errors.is_empty());
+        // Without the file, the folder is left alone.
+        assert!(layout.local.join("ShareX").is_dir());
+    }
+
+    #[test]
+    fn a_move_never_replaces_a_file_that_is_there() {
+        let layout = Layout::new("move-exists");
+        let (from, to) = (layout.dir.join("from.cfg"), layout.dir.join("to.cfg"));
+        std::fs::write(&from, "old").unwrap();
+        std::fs::write(&to, "new").unwrap();
+        assert!(move_file(&from, &to).is_err());
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "new");
+        assert!(from.is_file());
+        std::fs::remove_file(&to).unwrap();
+        move_file(&from, &to).unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "old");
+        assert!(!from.exists());
+        // A file that happens to have the temporary name is neither replaced nor removed.
+        std::fs::write(&from, "again").unwrap();
+        let taken = layout
+            .dir
+            .join(format!("other.cfg.{}.tmp", std::process::id()));
+        std::fs::write(&taken, "keep").unwrap();
+        assert!(move_file(&from, &layout.dir.join("other.cfg")).is_err());
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "keep");
+        assert!(from.is_file());
+        std::fs::remove_file(&taken).unwrap();
+        // Only the published files are left; the temporary ones are gone either way.
+        assert_eq!(
+            std::fs::read_dir(&layout.dir)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn a_documents_folder_that_cannot_be_made_shows_the_csharp_errors() {
+        let layout = Layout::new("migrate-blocked");
+        // `Documents` is a file, so `Documents/ShareX` cannot be created.
+        std::fs::write(layout.dir.join("Documents"), "").unwrap();
+        layout.write_previous_config("Previous");
+        let startup = layout.detect(&[], &no_policy);
+        assert!(
+            layout.previous_config().is_file(),
+            "nothing is deleted when the move fails"
+        );
+        match startup.errors.as_slice() {
+            [
+                StartupError::CreateDirectory { .. },
+                StartupError::Migration { .. },
+                StartupError::PersonalFolder {
+                    folder,
+                    detection_method: None,
+                    ..
+                },
+            ] => assert_eq!(folder, &layout.documents),
+            other => panic!("expected the create, migration and folder errors, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_personal_folder_message_matches_the_csharp_text() {
+        let error = StartupError::PersonalFolder {
+            folder: PathBuf::from(r"X:\Team\ShareX"),
+            detection_method: Some("Registry".into()),
+            access_blocked: true,
+            error: "Access is denied. (os error 5)".into(),
+        };
+        assert_eq!(error.caption(), "ShareX - Error");
+        assert_eq!(
+            error.message(),
+            "Unable to create folder: \"X:\\Team\\ShareX\"\n\
+             Personal path detection method: Registry\n\
+             \n\
+             Your anti-virus software or the controlled folder access feature in Windows could be blocking ShareX.\n\
+             \n\
+             Access is denied. (os error 5)"
+        );
+        let error = StartupError::PersonalFolder {
+            folder: PathBuf::from(r"X:\ShareX"),
+            detection_method: None,
+            access_blocked: false,
+            error: "gone".into(),
+        };
+        assert_eq!(
+            error.message(),
+            "Unable to create folder: \"X:\\ShareX\"\n\ngone"
+        );
+        let error = StartupError::CreateDirectory { error: "e".into() };
+        assert_eq!(error.caption(), "ShareX - Error");
+        assert_eq!(error.message(), "Could not create directory.\n\ne");
+        assert_eq!(StartupError::Migration { error: "m".into() }.message(), "m");
+    }
+
+    #[test]
+    fn access_blocked_is_access_denied_or_windows_file_not_found() {
+        use std::io::{Error, ErrorKind};
+        assert!(is_access_blocked(&Error::from(ErrorKind::PermissionDenied)));
+        assert_eq!(
+            is_access_blocked(&Error::from_raw_os_error(2)),
+            cfg!(windows)
+        );
+        assert!(!is_access_blocked(&Error::from(ErrorKind::AlreadyExists)));
+        assert!(!is_access_blocked(&Error::other("x")));
     }
 }
