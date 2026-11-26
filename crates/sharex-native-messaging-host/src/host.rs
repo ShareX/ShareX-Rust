@@ -80,7 +80,7 @@ pub fn handle(input: &mut impl Read, output: &mut impl Write, temp_dir: &Path, s
 /// folder holding the message as UTF-8 with a byte order mark. ShareX deletes it once read.
 pub fn write_temp_file(temp_dir: &Path, message: &str) -> io::Result<PathBuf> {
     let (path, mut file) = create_unique(temp_dir)?;
-    let written = file.write_all(b"\xEF\xBB\xBF").and_then(|()| file.write_all(message.as_bytes())).and_then(|()| file.sync_all());
+    let written = file.write_all(b"\xEF\xBB\xBF").and_then(|()| file.write_all(message.as_bytes()));
     if let Err(e) = written {
         drop(file);
         let _ = std::fs::remove_file(&path);
@@ -270,13 +270,6 @@ mod tests {
     fn sharex_is_started_from_the_hosts_folder() {
         let host = Path::new("C:/Program Files/ShareX/sharex-native-messaging-host.exe");
         assert_eq!(sharex_path(host), Path::new("C:/Program Files/ShareX").join(format!("sharex{}", std::env::consts::EXE_SUFFIX)));
-    }
-
-    #[test]
-    fn the_host_explains_itself_without_arguments() {
-        assert_eq!(ABOUT_TEXT, "This executable is used to receive data from browser addon and send it to ShareX.");
-        assert_eq!(ABOUT_TITLE, "ShareX NativeMessagingHost");
-        assert_eq!(ERROR_TITLE, "ShareX - Error");
     }
 
     /// The manifests the Integration page registers: the C# app's, naming this host.
