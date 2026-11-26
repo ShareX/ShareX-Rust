@@ -65,6 +65,8 @@ pub struct Menu {
     on_dismiss: Option<Handler>,
     /// How deep a submenu this is (0 for the menu itself).
     depth: usize,
+    /// Pad the ends as much as the sides ([`Menu::uniform_padding`]).
+    uniform_padding: bool,
 }
 
 /// Which submenu is open.
@@ -75,12 +77,34 @@ struct MenuState {
 
 impl Menu {
     pub fn new(id: impl Into<ElementId>, entries: Vec<MenuEntry>, style: MenuStyle) -> Self {
-        Self { id: id.into(), entries, style, on_dismiss: None, depth: 0 }
+        Self { id: id.into(), entries, style, on_dismiss: None, depth: 0, uniform_padding: false }
+    }
+
+    /// Pads the top and bottom as much as the sides (6px at the default spacing instead of 2), so the first and last
+    /// rows' highlights sit as far from the frame as their sides do.
+    pub fn uniform_padding(mut self) -> Self {
+        self.uniform_padding = true;
+        self
     }
 
     pub fn on_dismiss(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_dismiss = Some(Rc::new(f));
         self
+    }
+}
+
+/// The panel's padding: a top-level flyout 0,2, a flyout's submenu `MenuFlyoutPresenterThemePadding`, a context menu
+/// `ShareX.Density.Menu.Padding`. A uniform menu takes its side padding for the ends too.
+fn panel_padding(style: MenuStyle, depth: usize, uniform: bool, d: &sharex_theme::Density) -> sharex_theme::Thickness {
+    let padding = match style {
+        MenuStyle::Flyout if depth == 0 => sharex_theme::Thickness::hv(0.0, 2.0),
+        MenuStyle::Flyout => d.menu_flyout_padding,
+        MenuStyle::Context => d.menu_padding,
+    };
+    if uniform {
+        sharex_theme::Thickness::all(padding.left)
+    } else {
+        padding
     }
 }
 
@@ -99,11 +123,11 @@ impl RenderOnce for Menu {
         // Fluent's presenter frame for a flyout and every submenu, ShareX's `ContextMenu` style for a context menu.
         let d = theme.density.clone();
         let chrome = crate::flyout::chrome(self.style == MenuStyle::Flyout, self.depth, &p);
-        let (padding, item_mx, item_my, sep_mx, sep_my) = match self.style {
-            MenuStyle::Flyout if self.depth == 0 => (sharex_theme::Thickness::hv(0.0, 2.0), 6.0, 2.0, 6.0, 4.0),
-            MenuStyle::Flyout => (d.menu_flyout_padding, 6.0, 2.0, 6.0, 4.0),
-            MenuStyle::Context => (d.menu_padding, 0.0, 0.0, 0.0, 0.0),
+        let (item_mx, item_my, sep_mx, sep_my) = match self.style {
+            MenuStyle::Flyout => (6.0, 2.0, 6.0, 4.0),
+            MenuStyle::Context => (0.0, 0.0, 0.0, 0.0),
         };
+        let padding = panel_padding(self.style, self.depth, self.uniform_padding, &d);
         // Where a submenu starts, from its row's right edge: 4px back over a context menu's row; a flyout's
         // submenu starts 2px past the panel's edge (measured), which is the padding past the row.
         let submenu_right = match self.style {
@@ -235,6 +259,7 @@ impl RenderOnce for Menu {
                             style: self.style,
                             on_dismiss: self.on_dismiss.clone(),
                             depth: self.depth + 1,
+                            uniform_padding: self.uniform_padding,
                         };
                         wrapper = wrapper.child(
                             div().absolute().top(px(-(item_my + padding.top + 1.0))).right(px(submenu_right)).child(
@@ -277,5 +302,19 @@ impl RenderOnce for Menu {
             }
         }
         root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sharex_theme::{Density, Thickness};
+
+    #[test]
+    fn a_uniform_menu_pads_its_ends_as_its_sides() {
+        let d = Density::default();
+        assert_eq!(panel_padding(MenuStyle::Context, 0, false, &d), Thickness::hv(6.0, 2.0));
+        assert_eq!(panel_padding(MenuStyle::Context, 0, true, &d), Thickness::all(6.0));
+        assert_eq!(panel_padding(MenuStyle::Flyout, 0, false, &d), Thickness::hv(0.0, 2.0));
     }
 }
