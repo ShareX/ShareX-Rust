@@ -320,7 +320,7 @@ impl IconConverterWindow {
             .child(section_heading(tr(s::IconConverterWindow_Image), p))
             .child(path_text(path, p).flex_1())
             .child(
-                sharex_ui::content_text(sharex_ui::controls::text_button_frame("icon-browse", sharex_ui::controls::ButtonContent::Text, enabled, p))
+                sharex_ui::content_text(sharex_ui::a11y::name(sharex_ui::controls::text_button_frame("icon-browse", sharex_ui::controls::ButtonContent::Text, enabled, p), tr(s::IconConverterWindow_Browse)))
                     .min_h(px(40.0))
                     .px(px(10.0))
                     .py(px(6.0))
@@ -513,7 +513,7 @@ impl Render for IconConverterWindow {
                     .gap(px(12.0))
                     .child(div().flex_1().min_w_0().font_weight(FontWeight::NORMAL).child(self.status.clone()))
                     .child(
-                        sharex_ui::controls::button_frame("icon-convert", &p, false, !can_convert)
+                        sharex_ui::a11y::name(sharex_ui::controls::button_frame("icon-convert", &p, false, !can_convert), tr(s::IconConverterWindow_Convert))
                             .min_h(px(40.0))
                             .px(px(10.0))
                             .py(px(6.0))

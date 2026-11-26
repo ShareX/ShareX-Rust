@@ -275,7 +275,13 @@ impl NetworkMonitorWindow {
             .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().child(text))
             .child(icon(i::CHEVRON_DOWN, 20.0, p.text))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_combo(combo, cx)));
-        let trigger = combo::keyboard(trigger, &nav, keys, p, window, cx);
+        // Named after the label in front of it (D034).
+        let name = tr(match combo {
+            Combo::Target => t::NetworkMonitorWindow_Target,
+            Combo::Interval => t::NetworkMonitorWindow_Check_every,
+            Combo::Range => t::NetworkMonitorWindow_Range,
+        });
+        let trigger = sharex_ui::a11y::name(combo::keyboard(trigger, &nav, keys, p, window, cx), name);
         let list_keys = nav.read(cx).list();
         div()
             .relative()
@@ -589,7 +595,7 @@ fn section_heading(icon_key: &'static str, text: &'static str, text_line: Pixels
 /// A `Button` (height 40, padding 10,6, 13px normal) with an icon and its label 7 apart.
 fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     let fg = if enabled { p.text } else { disabled_foreground(p) };
-    button_frame(id, p, false, !enabled)
+    sharex_ui::a11y::name(button_frame(id, p, false, !enabled), label)
         .h(px(40.0))
         .px(px(10.0))
         .py(px(6.0))

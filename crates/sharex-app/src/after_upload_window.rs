@@ -697,7 +697,7 @@ impl AfterUploadWindow {
             .child(button("after-upload-open-folder", i::FOLDER, tr(m::AfterUploadWindow_OpenContainingFolder), self.file_exists).on_click(run(Self::open_folder)))
             .child(div().flex_1())
             .child(
-                sharex_ui::dialog::button("after-upload-close", p)
+                sharex_ui::a11y::name(sharex_ui::dialog::button("after-upload-close", p), tr(m::AfterUploadWindow_Close))
                     .h(px(40.0))
                     .min_w(px(96.0))
                     .px(px(12.0))

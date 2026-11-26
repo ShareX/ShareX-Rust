@@ -229,7 +229,7 @@ impl ImageSplitterWindow {
             .gap(px(12.0))
             .child(section_heading(heading, p).flex_none())
             .child(path_text(path.to_string(), p).flex_1())
-            .child(dialog::button(id, p).flex_none().child(tr(s::ImageSplitterWindow_Browse)).on_click(cx.listener(move |this, _, window, cx| on_browse(this, window, cx))))
+            .child(sharex_ui::a11y::name(dialog::button(id, p), tr(s::ImageSplitterWindow_Browse)).flex_none().child(tr(s::ImageSplitterWindow_Browse)).on_click(cx.listener(move |this, _, window, cx| on_browse(this, window, cx))))
     }
 
     /// A `NumericUpDown` with `HorizontalContentAlignment="Center"`: the number box with the two spinner buttons side
@@ -282,7 +282,7 @@ impl ImageSplitterWindow {
             })
             // `TextAlignment="Center"` across the whole text area, so a click anywhere in it focuses the box. The 8px on
             // the right and 1px down put the digits where the reference has them.
-            .child(div().flex_1().min_w_0().mr(px(8.0)).relative().top(px(1.0)).child(Input::new(input).appearance(false).px_0().text_center()))
+            .child(div().flex_1().min_w_0().mr(px(8.0)).relative().top(px(1.0)).child(sharex_ui::a11y::text_input(Input::new(input).appearance(false).px_0(), tr(if is_columns { s::ImageSplitterWindow_Columns } else { s::ImageSplitterWindow_Rows })).text_center()))
             .child(
                 div()
                     .h_full()
@@ -396,7 +396,7 @@ impl Render for ImageSplitterWindow {
                     .child(self.layout_panel(&p, window, cx))
                     .child(
                         div().flex().justify_end().child(
-                            sharex_ui::controls::button_frame("split-run", &p, false, !can_split)
+                            sharex_ui::a11y::name(sharex_ui::controls::button_frame("split-run", &p, false, !can_split), tr(s::ImageSplitterWindow_Split_image))
                                 .min_h(px(40.0))
                                 .px(px(10.0))
                                 .py(px(6.0))

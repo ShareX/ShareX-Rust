@@ -263,9 +263,9 @@ impl HashCheckerWindow {
             .items_center()
             .gap(px(10.0))
             .child(row_label(label, p))
-            .child(text_box(state, placeholder, idle, false, false, p, cx))
+            .child(text_box(state, label, placeholder, idle, false, false, p, cx))
             .child(
-                dialog::button_for(if second { "browse-second" } else { "browse-first" }, sharex_ui::controls::ButtonContent::Text, idle, p)
+                sharex_ui::a11y::name(dialog::button_for(if second { "browse-second" } else { "browse-first" }, sharex_ui::controls::ButtonContent::Text, idle, p), tr(t::HashCheckerWindow_Browse))
                     .min_w(px(88.0))
                     .child(tr(t::HashCheckerWindow_Browse))
                     .when(idle, |d| d.on_click(cx.listener(move |this, _, window, cx| this.browse(second, window, cx)))),
@@ -295,7 +295,8 @@ impl HashCheckerWindow {
         })
         .enabled(idle);
         // In its 180px column the `ComboBox` keeps its content's width, the selected item in SemiBold.
-        let trigger = fields::combo("hash-type", names.get(selected).cloned(), "", idle, p).font_weight(FontWeight::SEMIBOLD).when(idle, |d| {
+        // Named after the `Hash type` label in front of it (D034).
+        let trigger = sharex_ui::a11y::name(fields::combo("hash-type", names.get(selected).cloned(), "", idle, p), tr(t::HashCheckerWindow_Hash_type)).font_weight(FontWeight::SEMIBOLD).when(idle, |d| {
             d.on_click(cx.listener(|this, e, _, cx| {
                 if sharex_ui::dismiss::just_closed("hash-type", e) {
                     return;
@@ -318,15 +319,17 @@ fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
     div().w(px(100.0)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
 }
 
-/// A `TextBox` with its placeholder. `hash` boxes are `TextBox.hash-value`: Consolas, which the input centres 2px
-/// lower than Avalonia does (measured against the reference), so it is drawn 2px higher.
-fn text_box(state: &Entity<InputState>, placeholder: &'static str, enabled: bool, readonly: bool, hash: bool, p: &Palette, cx: &App) -> gpui::Div {
+/// A `TextBox` with its placeholder, named `name` (the label in front of it, D034). `hash` boxes are
+/// `TextBox.hash-value`: Consolas, which the input centres 2px lower than Avalonia does (measured against the
+/// reference), so it is drawn 2px higher.
+#[allow(clippy::too_many_arguments)]
+fn text_box(state: &Entity<InputState>, name: &'static str, placeholder: &'static str, enabled: bool, readonly: bool, hash: bool, p: &Palette, cx: &App) -> gpui::Div {
     let mut frame = fields::text_box(p).flex_1().min_w_0().relative();
     if !enabled {
         frame = frame.bg(hsla(p.control_background_disabled));
     }
     sharex_ui::focus::skip_input(state, !enabled, cx);
-    let input = div().flex_1().min_w_0().child(Input::new(state).appearance(false).px_0().disabled(!enabled).readonly(readonly));
+    let input = div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), name).disabled(!enabled).readonly(readonly));
     frame
         .child(if hash { input.font_family("Consolas").relative().top(px(-2.0)) } else { input })
         .children(fields::watermark(state, placeholder, 8.0, cx))
@@ -401,7 +404,7 @@ impl Render for HashCheckerWindow {
 
         let check_or_stop = if idle {
             let fg = if can_check { p.text } else { disabled_foreground(&p) };
-            sharex_ui::controls::button_frame("hash-check", &p, false, !can_check)
+            sharex_ui::a11y::name(sharex_ui::controls::button_frame("hash-check", &p, false, !can_check), tr(t::HashCheckerWindow_Check))
                 .min_h(px(40.0))
                 .px(px(10.0))
                 .flex()
@@ -414,7 +417,7 @@ impl Render for HashCheckerWindow {
                 .when(can_check, |d| d.on_click(cx.listener(|this, _, window, cx| this.check(window, cx))))
         } else {
             // The same element as Check, so a focused Check keeps the focus as it turns into Stop and back.
-            sharex_ui::controls::button_frame("hash-check", &p, false, false)
+            sharex_ui::a11y::name(sharex_ui::controls::button_frame("hash-check", &p, false, false), tr(t::HashCheckerWindow_Stop))
                 .min_h(px(40.0))
                 .px(px(10.0))
                 .flex()
@@ -455,12 +458,12 @@ impl Render for HashCheckerWindow {
             .child(heading(tr(t::HashCheckerWindow_Results), &p))
             .child(
                 div().flex().items_center().gap(px(10.0)).child(row_label(result_label, &p)).child(
-                    text_box(&self.result, tr(t::HashCheckerWindow_Calculated_hash_will_appear_here), true, true, true, &p, cx),
+                    text_box(&self.result, result_label, tr(t::HashCheckerWindow_Calculated_hash_will_appear_here), true, true, true, &p, cx),
                 ),
             )
             .child(
                 div().flex().items_center().gap(px(10.0)).child(row_label(target_label, &p)).child(
-                    text_box(&self.target, tr(t::HashCheckerWindow_Paste_a_hash_to_compare), true, self.compare, true, &p, cx)
+                    text_box(&self.target, target_label, tr(t::HashCheckerWindow_Paste_a_hash_to_compare), true, self.compare, true, &p, cx)
                         // The match line: 2px at the bottom, 1px in from the sides and the border.
                         .when_some(line, |d, color| {
                             d.child(div().absolute().left(px(1.0)).right(px(1.0)).bottom(px(1.0)).h(px(2.0)).bg(hsla(color)))
