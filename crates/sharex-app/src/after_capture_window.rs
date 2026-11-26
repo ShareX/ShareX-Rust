@@ -1,0 +1,1093 @@
+//! The After capture window (`ShareX/Presentation/AfterCapture/AfterCaptureWindow.axaml`): shown before a capture's
+//! task runs when the After capture task "Show After capture window" is on (`TaskHelpers.ShowAfterCaptureWindow`,
+//! called from `UploadManager.RunImageTask`). It previews the image and asks what the capture should leave on the
+//! clipboard (a goal), shows the tasks that goal needs, the destination when it uploads, the optional after capture
+//! and after upload tasks, and the file name. Continue runs the task with those choices, the copy button runs it with
+//! "Copy image to clipboard" only, and Cancel or the caption button drops the capture.
+//!
+//! The choices change this capture's task settings only: the task settings are the capture's own copy
+//! (`TaskSettings.GetSafeTaskSettings`), so nothing is saved.
+//!
+//! Each capture opens its own window (`AfterCaptureWindowIntegration.Show`), centred on the screen under the pointer
+//! (`DesktopServices.PlaceOnCursorScreen`), on top of other windows (`Topmost="True"`), activated, with the file name
+//! selected.
+//!
+//! Not ported: clicking the preview opens the image viewer (`ImageViewerWindowIntegration.ShowImage`), which is TL-28;
+//! until then the click does nothing. Recordings, which open the window with their saved file and no image
+//! (`ScreenRecordManager`), wait for screen recording.
+
+use crate::state::AppState;
+use gpui::component::input::InputState;
+use gpui::{
+    canvas, div, point, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, Context, Corners, Entity, FocusHandle,
+    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
+    RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions,
+};
+use sharex_core::destinations::{FILE_DESTINATIONS, IMAGE_DESTINATIONS};
+use sharex_core::settings::TaskSettings;
+use sharex_core::task_helpers::TaskMetadata;
+use sharex_core::text::{after_capture_task_description, after_upload_task_description};
+use sharex_core::{AfterCaptureTasks, AfterUploadTasks};
+use sharex_icons::app as i;
+use sharex_l10n::{main as m, tr};
+use sharex_theme::{Palette, Rgba8};
+use sharex_ui::combo::{self, ComboKeys};
+use sharex_ui::controls::IconButton;
+use sharex_ui::flyout::FlyoutMenu;
+use sharex_ui::{hsla, icon, Theme};
+use sharex_uploaders::UploadersConfig;
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// `Width="1040" Height="680" MinWidth="820" MinHeight="540"`.
+const WINDOW_SIZE: (f32, f32) = (1040.0, 680.0);
+const MIN_SIZE: (f32, f32) = (820.0, 540.0);
+/// The left column's width (`ColumnDefinitions="390,*"`).
+const LEFT_WIDTH: f32 = 390.0;
+/// A 13px `TextBlock` line, which Avalonia rounds up from 17.3 to whole pixels.
+const LINE: f32 = 18.0;
+
+/// What the capture should leave on the clipboard (`AfterCaptureGoal`). Each goal stands for the tasks needed to
+/// reach it. `None` is not offered as a choice: the saved tasks copy nothing, so no goal is selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goal {
+    None,
+    CopyImage,
+    CopyFile,
+    CopyFilePath,
+    CopyFolderPath,
+    CopyUrl,
+}
+
+impl Goal {
+    /// `AfterCaptureGoalOption`'s label and description.
+    fn text(self) -> (&'static str, &'static str) {
+        match self {
+            Goal::CopyImage => (tr(m::AfterCaptureWindow_GoalCopyImage), tr(m::AfterCaptureWindow_GoalCopyImageDescription)),
+            Goal::CopyFile => (tr(m::AfterCaptureWindow_GoalCopyFile), tr(m::AfterCaptureWindow_GoalCopyFileDescription)),
+            Goal::CopyFilePath => (tr(m::AfterCaptureWindow_GoalCopyFilePath), tr(m::AfterCaptureWindow_GoalCopyFilePathDescription)),
+            Goal::CopyFolderPath => (tr(m::AfterCaptureWindow_GoalCopyFolderPath), tr(m::AfterCaptureWindow_GoalCopyFolderPathDescription)),
+            Goal::CopyUrl => (tr(m::AfterCaptureWindow_GoalCopyUrl), tr(m::AfterCaptureWindow_GoalCopyUrlDescription)),
+            Goal::None => ("", ""),
+        }
+    }
+}
+
+/// A task a goal needs: an after capture or an after upload task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Capture(AfterCaptureTasks),
+    Upload(AfterUploadTasks),
+}
+
+impl Step {
+    /// `GetLocalizedDescription`.
+    pub fn description(self) -> &'static str {
+        match self {
+            Step::Capture(t) => after_capture_task_description(t),
+            Step::Upload(t) => after_upload_task_description(t),
+        }
+    }
+}
+
+/// `AfterCaptureGoals.GoalCaptureTasks`: tasks that belong to a goal and are never optional extras.
+const GOAL_CAPTURE_TASKS: [AfterCaptureTasks; 5] = [
+    AfterCaptureTasks::CopyImageToClipboard,
+    AfterCaptureTasks::CopyFileToClipboard,
+    AfterCaptureTasks::CopyFilePathToClipboard,
+    AfterCaptureTasks::CopyFolderPathToClipboard,
+    AfterCaptureTasks::UploadImageToHost,
+];
+
+fn is_goal_task(task: AfterCaptureTasks) -> bool {
+    GOAL_CAPTURE_TASKS.contains(&task)
+}
+
+/// `GetAvailableGoals`: a recording has no image in memory, and upload may be turned off.
+pub fn available_goals(has_image: bool, can_upload: bool) -> Vec<Goal> {
+    let mut goals = Vec::new();
+    if has_image {
+        goals.push(Goal::CopyImage);
+    }
+    goals.extend([Goal::CopyFile, Goal::CopyFilePath, Goal::CopyFolderPath]);
+    if can_upload {
+        goals.push(Goal::CopyUrl);
+    }
+    goals
+}
+
+/// `InferGoal`: the goal the saved tasks already express, in the order the tasks would overwrite each other when run.
+pub fn infer_goal(capture: AfterCaptureTasks, available: &[Goal]) -> Goal {
+    let goal = if capture.contains(AfterCaptureTasks::UploadImageToHost) {
+        Goal::CopyUrl
+    } else if capture.contains(AfterCaptureTasks::CopyFileToClipboard) {
+        Goal::CopyFile
+    } else if capture.contains(AfterCaptureTasks::CopyFilePathToClipboard) {
+        Goal::CopyFilePath
+    } else if capture.contains(AfterCaptureTasks::CopyFolderPathToClipboard) {
+        Goal::CopyFolderPath
+    } else if capture.contains(AfterCaptureTasks::CopyImageToClipboard) {
+        Goal::CopyImage
+    } else {
+        Goal::None
+    };
+    if available.contains(&goal) { goal } else { Goal::None }
+}
+
+pub fn needs_saved_file(goal: Goal) -> bool {
+    matches!(goal, Goal::CopyFile | Goal::CopyFilePath | Goal::CopyFolderPath)
+}
+
+/// `GetRequiredTasks`: the steps a goal cannot work without, in the order they run. Recordings are already saved.
+pub fn required_tasks(goal: Goal, file_already_saved: bool) -> Vec<Step> {
+    let mut tasks = Vec::new();
+    if needs_saved_file(goal) && !file_already_saved {
+        tasks.push(Step::Capture(AfterCaptureTasks::SaveImageToFile));
+    }
+    match goal {
+        Goal::CopyImage => tasks.push(Step::Capture(AfterCaptureTasks::CopyImageToClipboard)),
+        Goal::CopyFile => tasks.push(Step::Capture(AfterCaptureTasks::CopyFileToClipboard)),
+        Goal::CopyFilePath => tasks.push(Step::Capture(AfterCaptureTasks::CopyFilePathToClipboard)),
+        Goal::CopyFolderPath => tasks.push(Step::Capture(AfterCaptureTasks::CopyFolderPathToClipboard)),
+        Goal::CopyUrl => {
+            tasks.push(Step::Capture(AfterCaptureTasks::UploadImageToHost));
+            tasks.push(Step::Upload(AfterUploadTasks::CopyURLToClipboard));
+        }
+        Goal::None => {}
+    }
+    tasks
+}
+
+/// `IsExtraAvailable`: whether an optional task is offered for a goal.
+pub fn is_extra_available(task: AfterCaptureTasks, goal: Goal, file_already_saved: bool) -> bool {
+    if is_goal_task(task) {
+        return false;
+    }
+    // These work on the image in memory; a recording is already a saved file.
+    let image_only = [
+        AfterCaptureTasks::SaveImageToFile,
+        AfterCaptureTasks::SaveImageToFileWithDialog,
+        AfterCaptureTasks::SaveThumbnailImageToFile,
+        AfterCaptureTasks::BeautifyImage,
+        AfterCaptureTasks::AddImageEffects,
+        AfterCaptureTasks::AnnotateImage,
+        AfterCaptureTasks::OpenInPhotoEditor,
+        AfterCaptureTasks::PinToScreen,
+        AfterCaptureTasks::SendImageToPrinter,
+    ];
+    if file_already_saved && image_only.contains(&task) {
+        return false;
+    }
+    if task == AfterCaptureTasks::SaveImageToFile || task == AfterCaptureTasks::DeleteFile {
+        // Required for these goals, so not optional; deleting the file would leave the clipboard pointing at nothing.
+        return !needs_saved_file(goal);
+    }
+    if task == AfterCaptureTasks::ShowBeforeUploadWindow {
+        return goal == Goal::CopyUrl;
+    }
+    true
+}
+
+/// `Resolve`: the tasks to run, what the goal needs plus the extras that are offered for it.
+pub fn resolve(goal: Goal, capture_extras: AfterCaptureTasks, upload_extras: AfterUploadTasks, file_already_saved: bool) -> (AfterCaptureTasks, AfterUploadTasks) {
+    let mut capture = AfterCaptureTasks::None;
+    for (task, _) in AfterCaptureTasks::ALL {
+        if capture_extras.contains(*task) && is_extra_available(*task, goal, file_already_saved) {
+            capture |= *task;
+        }
+    }
+    let mut upload = upload_extras;
+    for step in required_tasks(goal, file_already_saved) {
+        match step {
+            Step::Capture(t) => capture |= t,
+            Step::Upload(t) => upload |= t,
+        }
+    }
+    (capture, upload)
+}
+
+/// `CreateAfterCaptureOptions`: every after capture task but the two that open a menu or this window, and the goal
+/// tasks, which are chosen through the goal. Checked as the task settings have them.
+pub fn capture_options(selected: AfterCaptureTasks) -> Vec<(AfterCaptureTasks, bool)> {
+    AfterCaptureTasks::ALL
+        .iter()
+        .map(|(t, _)| *t)
+        .filter(|t| *t != AfterCaptureTasks::ShowQuickTaskMenu && *t != AfterCaptureTasks::ShowAfterCaptureWindow && !is_goal_task(*t))
+        .map(|t| (t, selected.contains(t)))
+        .collect()
+}
+
+/// `CreateAfterUploadOptions`: every after upload task but "Copy URL to clipboard", which belongs to the Copy URL goal.
+pub fn upload_options(selected: AfterUploadTasks) -> Vec<(AfterUploadTasks, bool)> {
+    AfterUploadTasks::ALL
+        .iter()
+        .map(|(t, _)| *t)
+        .filter(|t| *t != AfterUploadTasks::CopyURLToClipboard)
+        .map(|t| (t, selected.contains(t)))
+        .collect()
+}
+
+/// An entry of the destination list (`AfterCaptureDestinationOption`): an image destination, or a file destination
+/// that the image goes to through "File uploader".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DestinationOption {
+    pub label: String,
+    /// `ImageDestination`: the image destination's name, or `FileUploader`.
+    pub image: String,
+    /// `ImageFileDestination` for a file destination.
+    pub file: Option<String>,
+}
+
+impl DestinationOption {
+    /// `Select`: writes the destination to the task settings.
+    pub fn select(&self, task: &mut TaskSettings) {
+        task.image_destination = self.image.clone();
+        if let Some(file) = &self.file {
+            task.image_file_destination = file.clone();
+        }
+    }
+
+    fn is_selected(&self, task: &TaskSettings) -> bool {
+        match &self.file {
+            None => task.image_destination == self.image,
+            Some(file) => task.image_destination == "FileUploader" && &task.image_file_destination == file,
+        }
+    }
+}
+
+/// `UploadersConfigValidator.Validate` for an image or file destination (`CheckConfig`): a custom uploader needs a
+/// valid index (`CustomUploadersList.IsValidIndex(Custom*UploaderSelected)`), the rest what their service needs.
+fn destination_valid(name: &str, config: &UploadersConfig) -> bool {
+    let valid_index = |i: i32| usize::try_from(i).is_ok_and(|i| i < config.custom_uploaders_list.len());
+    match name {
+        "CustomImageUploader" => valid_index(config.custom_image_uploader_selected),
+        "CustomFileUploader" => valid_index(config.custom_file_uploader_selected),
+        _ => sharex_uploaders::instance_validate::validate_uploader_config(name, config).is_ok(),
+    }
+}
+
+/// `GetCustomDestinationLabel`: "Custom [name]" with the task's custom uploader when it overrides it
+/// (`BetweenOrDefault`), else the selected one, or the destination's own label when there is none.
+fn custom_label(index: i32, task: &TaskSettings, config: &UploadersConfig, fallback: &str) -> String {
+    let count = config.custom_uploaders_list.len() as i32;
+    let index = if task.override_custom_uploader {
+        let i = task.custom_uploader_index;
+        if (0..count).contains(&i) { i } else { 0 }
+    } else {
+        index
+    };
+    match usize::try_from(index).ok().and_then(|i| config.custom_uploaders_list.get(i)) {
+        Some(item) => tr(m::AfterCaptureWindow_CustomUploader).replace("{0}", &item.display_name()),
+        None => fallback.to_string(),
+    }
+}
+
+/// `CreateDestinationOptions`: the image destinations that are set up, without "File uploader", then the file
+/// destinations that are set up; and the one the task uses, if it is listed.
+pub fn destination_options(task: &TaskSettings, config: &UploadersConfig) -> (Vec<DestinationOption>, Option<usize>) {
+    let mut options = Vec::new();
+    for name in IMAGE_DESTINATIONS.names() {
+        if name == "FileUploader" || !destination_valid(name, config) {
+            continue;
+        }
+        let mut label = IMAGE_DESTINATIONS.describe(name).to_string();
+        if name == "CustomImageUploader" {
+            label = custom_label(config.custom_image_uploader_selected, task, config, &label);
+        }
+        options.push(DestinationOption { label, image: name.to_string(), file: None });
+    }
+    for name in FILE_DESTINATIONS.names() {
+        if !destination_valid(name, config) {
+            continue;
+        }
+        let mut label = FILE_DESTINATIONS.describe(name).to_string();
+        if name == "CustomFileUploader" {
+            label = custom_label(config.custom_file_uploader_selected, task, config, &label);
+        }
+        options.push(DestinationOption { label, image: "FileUploader".into(), file: Some(name.to_string()) });
+    }
+    let selected = options.iter().position(|o| o.is_selected(task));
+    (options, selected)
+}
+
+/// What the user picked in the window, for `OnContinueClick`.
+pub struct Choices<'a> {
+    pub goal: Goal,
+    /// The after capture extras that are checked, also the hidden ones (`Resolve` drops what the goal doesn't offer).
+    pub capture_checked: AfterCaptureTasks,
+    pub upload_checked: AfterUploadTasks,
+    pub destination: Option<&'a DestinationOption>,
+    pub file_already_saved: bool,
+}
+
+/// `OnContinueClick`: this capture's tasks from the goal and the extras, and the destination when it uploads.
+pub fn apply_continue(task: &mut TaskSettings, choices: &Choices) {
+    // Copying the URL stays as saved unless the goal asks for it; it only runs after an upload.
+    let mut upload_extras = AfterUploadTasks::None;
+    if task.after_upload_job.contains(AfterUploadTasks::CopyURLToClipboard) {
+        upload_extras |= AfterUploadTasks::CopyURLToClipboard;
+    }
+    upload_extras |= choices.upload_checked;
+    let (capture, upload) = resolve(choices.goal, choices.capture_checked, upload_extras, choices.file_already_saved);
+    task.after_capture_job = capture;
+    task.after_upload_job = upload;
+    if choices.goal == Goal::CopyUrl
+        && let Some(destination) = choices.destination
+    {
+        destination.select(task);
+    }
+}
+
+/// `OnCopyClick`: the capture is only copied to the clipboard as an image; the after upload tasks stay.
+pub fn apply_copy(task: &mut TaskSettings) {
+    task.after_capture_job = AfterCaptureTasks::CopyImageToClipboard;
+}
+
+/// The task's file name from the name typed in the window (`WorkerTask.CreateImageUploaderTask` with a custom file
+/// name, then `DoAfterCaptureJobs`): `FileHelpers.AppendExtension(name, "bmp")` (trailing dots dropped), then
+/// `Path.ChangeExtension` to the image's own extension. Nothing else is checked: a name with a folder or a character
+/// the file system refuses is used as typed, and saving it fails or lands in that folder, as in the reference.
+pub fn file_name_with_extension(name: &str, extension: &str) -> String {
+    format!("{}.{}", name.trim_end_matches('.'), extension.trim_start_matches('.'))
+}
+
+/// `AfterCaptureWindowIntegration.Show`: opens the window for a captured image. `completed` runs once the user
+/// continues or copies, with the capture's task settings as the window left them and the file name typed (empty
+/// when the box was cleared); it doesn't run when the window is cancelled or closed, which drops the capture.
+pub fn show(
+    image: Arc<image::RgbaImage>,
+    metadata: TaskMetadata,
+    task: TaskSettings,
+    completed: impl FnOnce(TaskSettings, String, &mut App) + 'static,
+    cx: &mut App,
+) {
+    let window_size = size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1));
+    let (bounds, display_id) = cursor_screen_placement(window_size, cx).unwrap_or_else(|| (Bounds::centered(None, window_size, cx), None));
+    let title = SharedString::from(tr(m::AfterCaptureWindow_Title));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id,
+        titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
+        window_min_size: Some(size(px(MIN_SIZE.0), px(MIN_SIZE.1))),
+        is_resizable: true,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    // `TaskHelpers.GetFileName(taskSettings, null, metadata)`: the name pattern, without an extension.
+    let file_name = {
+        let metadata = TaskMetadata { image_size: Some((image.width(), image.height())), ..metadata };
+        let state = AppState::get_mut(cx);
+        sharex_core::task_helpers::get_file_name(&mut state.config, &task, None, &metadata)
+    };
+    let opened = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title);
+        // `Topmost="True"`.
+        crate::platform::set_topmost(window, true);
+        cx.new(|cx| AfterCaptureWindow::new(image, task, file_name, Box::new(completed), window, cx))
+    });
+    if let Err(e) = opened {
+        // The reference continues without the window when it can't open (`completed(new AfterCaptureWindowResult(false, null))`
+        // drops the capture).
+        log::error!("opening the After capture window failed: {e:#}");
+    }
+}
+
+/// `WindowStartupLocation="CenterScreen"` on the screen under the pointer (`PlaceOnCursorScreen`): centred in that
+/// screen's work area, opened on that display so GPUI doesn't move it across monitors.
+fn cursor_screen_placement(window_size: gpui::Size<Pixels>, cx: &App) -> Option<(Bounds<Pixels>, Option<gpui::DisplayId>)> {
+    let screens = crate::actions_toolbar::screens();
+    let cursor = sharex_capture::cursor_position()?;
+    let screen = crate::actions_toolbar::screen_at(&screens, cursor)?;
+    let (w, h) = ((f32::from(window_size.width) * screen.scale).round() as i32, (f32::from(window_size.height) * screen.scale).round() as i32);
+    let work = screen.work;
+    let origin = (work.x + (work.width - w).max(0) / 2, work.y + (work.height - h).max(0) / 2);
+    crate::actions_toolbar::placement(origin, window_size, cx)
+}
+
+type Completed = Box<dyn FnOnce(TaskSettings, String, &mut App)>;
+
+/// The preview image: the source for Copy preview image and its texture.
+struct Preview {
+    source: Arc<image::RgbaImage>,
+    render: Arc<RenderImage>,
+}
+
+pub struct AfterCaptureWindow {
+    task: TaskSettings,
+    goals: Vec<Goal>,
+    goal: Goal,
+    capture_options: Vec<(AfterCaptureTasks, bool)>,
+    upload_options: Vec<(AfterUploadTasks, bool)>,
+    destinations: Vec<DestinationOption>,
+    destination: Option<usize>,
+    combo_open: bool,
+    file_name: Entity<InputState>,
+    preview: Preview,
+    completed: Option<Completed>,
+    /// Where the image was drawn last, for the right click that opens its menu (`Image.ContextMenu`).
+    image_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    menu: Option<(Point<Pixels>, Entity<FlyoutMenu>)>,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+}
+
+impl AfterCaptureWindow {
+    fn new(image: Arc<image::RgbaImage>, task: TaskSettings, file_name: String, completed: Completed, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = AppState::get(cx);
+        let (destinations, destination) = destination_options(&task, &state.uploaders);
+        // `SystemOptions.DisableUpload` and the setting, both in `disable_upload`.
+        let can_upload = !state.config.disable_upload && !destinations.is_empty();
+        let goals = available_goals(true, can_upload);
+        let goal = infer_goal(task.after_capture_job, &goals);
+        let mut bgra = (*image).clone();
+        for px in bgra.pixels_mut() {
+            px.0.swap(0, 2);
+        }
+        let preview = Preview { render: Arc::new(RenderImage::new([image::Frame::new(bgra)])), source: image };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(file_name));
+        // `OnOpened`: `Activate()`, then the file name box takes the focus with its text selected.
+        let s = input.clone();
+        window.on_next_frame(move |window, cx| {
+            window.activate_window();
+            s.update(cx, |s, cx| {
+                s.focus(window, cx);
+                s.select_all(window, cx);
+            });
+        });
+        Self {
+            goals,
+            goal,
+            capture_options: capture_options(task.after_capture_job),
+            upload_options: upload_options(task.after_upload_job),
+            destinations,
+            destination,
+            combo_open: false,
+            file_name: input,
+            preview,
+            completed: Some(completed),
+            image_bounds: Rc::default(),
+            menu: None,
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            task,
+        }
+    }
+
+    /// `AcceptAndClose`: the window closes, then the task runs with the file name typed.
+    fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(completed) = self.completed.take() else { return };
+        let task = self.task.clone();
+        let name = self.file_name.read(cx).value().to_string();
+        window.remove_window();
+        cx.defer(move |cx| completed(task, name, cx));
+    }
+
+    fn on_continue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut capture_checked = AfterCaptureTasks::None;
+        for (t, _) in self.capture_options.iter().filter(|(_, on)| *on) {
+            capture_checked |= *t;
+        }
+        let mut upload_checked = AfterUploadTasks::None;
+        for (t, _) in self.upload_options.iter().filter(|(_, on)| *on) {
+            upload_checked |= *t;
+        }
+        let destination = self.destination.and_then(|i| self.destinations.get(i)).cloned();
+        let choices = Choices { goal: self.goal, capture_checked, upload_checked, destination: destination.as_ref(), file_already_saved: false };
+        apply_continue(&mut self.task, &choices);
+        self.accept(window, cx);
+    }
+
+    fn on_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        apply_copy(&mut self.task);
+        self.accept(window, cx);
+    }
+
+    fn copy_preview(&self) {
+        if let Err(e) = sharex_core::clipboard::copy_image(&self.preview.source) {
+            log::error!("{e:#}");
+        }
+    }
+
+    /// `Image.ContextMenu`: Copy preview image.
+    fn open_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        let copy = view.clone();
+        let menu = cx.new(|_| {
+            FlyoutMenu::context(
+                "after-capture-preview-menu",
+                move |_| {
+                    let copy = copy.clone();
+                    vec![sharex_ui::flyout::FlyoutEntry::item(tr(m::AfterCaptureWindow_CopyPreviewImage), "", move |cx| {
+                        let _ = copy.update(cx, |v, _| v.copy_preview());
+                    })]
+                },
+                move |_, cx| {
+                    let _ = view.update(cx, |v, cx| {
+                        v.menu = None;
+                        cx.notify();
+                    });
+                },
+            )
+        });
+        self.menu = Some((position, menu));
+        cx.notify();
+    }
+
+    fn header(&self, p: &Palette) -> impl IntoElement {
+        div()
+            .flex_none()
+            .bg(hsla(p.background_toolbar))
+            .px(px(18.0))
+            .py(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .size(px(40.0))
+                    .flex_none()
+                    .rounded(px(6.0))
+                    .bg(hsla(p.background_panel))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(i::IMAGE, 20.0, p.accent_icon)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    // Avalonia rounds each line up to whole pixels: 25.3 to 26 and 17.3 to 18.
+                    .child(div().text_size(px(19.0)).line_height(px(26.0)).text_color(hsla(p.accent_text)).child(tr(m::AfterCaptureWindow_Heading)))
+                    .child(div().line_height(px(LINE)).child(tr(m::AfterCaptureWindow_Subtitle))),
+            )
+    }
+
+    /// A `RadioButton.goal-option`: the label in SemiBold and the description below it, both `TextBlock`s in the
+    /// secondary text color, the circle at the top (`VerticalContentAlignment="Top"`).
+    fn goal_option(&self, goal: Goal, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let checked = self.goal == goal;
+        let (label, description) = goal.text();
+        let ring_color = if p.is_dark() { Rgba8::argb(0x99FFFFFF) } else { Rgba8::argb(0x99000000) };
+        let hover_border = hsla(p.accent_border);
+        let mut ring = div().size(px(20.0)).flex_none().rounded_full().flex().items_center().justify_center();
+        ring = if checked {
+            ring.bg(hsla(p.accent_start)).child(div().size(px(8.0)).rounded_full().bg(hsla(p.accent_foreground)))
+        } else {
+            ring.border_1().border_color(hsla(ring_color)).group_hover("goal", move |s| s.border_color(hover_border))
+        };
+        let id = ("after-capture-goal", goal as usize);
+        sharex_ui::a11y::radio_button(div().id(id), label, checked)
+            .group("goal")
+            .mx(px(2.0))
+            .my(px(3.0))
+            .min_h(px(32.0))
+            .flex()
+            .items_start()
+            .gap(px(8.0))
+            .cursor_pointer()
+            // Fluent's template centres the circle in the first 32px; the content is at the top, after `Padding="7,1"`.
+            .child(div().pt(px(6.0)).child(ring))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .py(px(1.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .child(div().line_height(px(LINE)).child(label))
+                    .child(div().line_height(px(LINE)).font_weight(FontWeight::NORMAL).child(description)),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                // `SelectGoal` and `UpdateGoalControls`.
+                this.goal = goal;
+                cx.notify();
+            }))
+            .map(|d| sharex_ui::focus::tab_stop(d, true, p))
+    }
+
+    fn section_title(text: &'static str, p: &Palette) -> gpui::Div {
+        div().line_height(px(LINE)).text_color(hsla(p.accent_text)).child(text)
+    }
+
+    /// A `CheckBox.task-option`: `Margin="2,0"`; Fluent's template keeps it 32 high over the class's `MinHeight="28"`
+    /// (measured on the reference: one every 32px in its `ItemsControl`, which has no spacing).
+    fn task_option(id: (&'static str, usize), label: &'static str, checked: bool, enabled: bool, p: &Palette, on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
+        sharex_ui::form::check_box(id, label, checked, enabled, p, on_toggle).my(px(0.0)).mx(px(2.0))
+    }
+
+    fn destination_combo(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let names: Vec<SharedString> = self.destinations.iter().map(|d| SharedString::from(d.label.clone())).collect();
+        let select = Rc::new(sharex_ui::fields::by_value(cx, |this: &mut Self, index: usize, _, cx| {
+            this.combo_open = false;
+            if index < this.destinations.len() {
+                this.destination = Some(index);
+            }
+            cx.notify();
+        }));
+        let set_open = sharex_ui::fields::by_value(cx, |this: &mut Self, open: bool, _, cx| {
+            this.combo_open = open;
+            cx.notify();
+        });
+        let nav = combo::state("after-capture-destination", window, cx);
+        let keys = ComboKeys::new(self.combo_open, names.clone(), self.destination, set_open, {
+            let select = select.clone();
+            move |i, w, cx| select(i, w, cx)
+        });
+        let text = self.destination.and_then(|i| names.get(i).cloned());
+        // A plain `ComboBox HorizontalAlignment="Stretch"`: 40 high, the selected item in SemiBold.
+        let trigger = sharex_ui::fields::combo("after-capture-destination", text, "", true, p).w_full().font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(|this, e, _, cx| {
+            if sharex_ui::dismiss::just_closed("after-capture-destination", e) {
+                return;
+            }
+            this.combo_open = !this.combo_open;
+            cx.notify();
+        }));
+        let trigger = sharex_ui::a11y::name(combo::keyboard(trigger, &nav, keys, p, window, cx), tr(m::AfterCaptureWindow_Destinations));
+        let mut el = div().relative().w_full().flex().child(trigger);
+        if self.combo_open {
+            // The list is drawn inside the window, so it moves up to fit where Avalonia's popup would leave the window.
+            let width = LEFT_WIDTH - 2.0 - 8.0 - 16.0;
+            let list = sharex_ui::form::combo_list("after-capture-destination-list", names, self.destination.unwrap_or(usize::MAX), width, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
+            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list))).with_priority(3));
+        }
+        el.into_any_element()
+    }
+
+    /// The left card: the goals, the tasks the goal needs, the destination, the extras and the after upload tasks.
+    fn options_card(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let caption = |text: &'static str| div().line_height(px(LINE)).font_weight(FontWeight::NORMAL).child(text);
+        let mut goals = div().flex().flex_col();
+        for goal in self.goals.clone() {
+            goals = goals.child(self.goal_option(goal, p, cx));
+        }
+        let required = required_tasks(self.goal, false);
+        let uploads = self.goal == Goal::CopyUrl;
+        let mut content = div()
+            .mx(px(8.0))
+            .my(px(6.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(div().flex().flex_col().gap(px(2.0)).child(Self::section_title(tr(m::AfterCaptureWindow_GoalHeading), p)).child(caption(tr(m::AfterCaptureWindow_GoalDescription))))
+            .child(goals);
+        // `RequiredPanel`: shown while the goal needs a task; checked and disabled.
+        if !required.is_empty() {
+            let mut items = div().flex().flex_col();
+            for (index, step) in required.iter().enumerate() {
+                items = items.child(Self::task_option(("after-capture-required", index), step.description(), true, false, p, |_, _, _| {}));
+            }
+            content = content.child(div().flex().flex_col().gap(px(2.0)).child(Self::section_title(tr(m::AfterCaptureWindow_RequiredHeading), p)).child(items));
+        }
+        // `DestinationPanel`: for the Copy URL goal.
+        if uploads {
+            content = content.child(div().flex().flex_col().gap(px(4.0)).child(Self::section_title(tr(m::AfterCaptureWindow_Destinations), p)).child(self.destination_combo(p, window, cx)));
+        }
+        let mut also = div().flex().flex_col();
+        for (index, (task, checked)) in self.capture_options.iter().copied().enumerate() {
+            // `IsVisible="{Binding IsAvailable}"`: a hidden extra keeps its check.
+            if !is_extra_available(task, self.goal, false) {
+                continue;
+            }
+            let entity = cx.entity().downgrade();
+            also = also.child(Self::task_option(("after-capture-task", index), after_capture_task_description(task), checked, true, p, move |on, _, cx| {
+                let _ = entity.update(cx, |this, cx| {
+                    this.capture_options[index].1 = on;
+                    cx.notify();
+                });
+            }));
+        }
+        content = content.child(div().flex().flex_col().gap(px(2.0)).child(Self::section_title(tr(m::AfterCaptureWindow_AlsoHeading), p)).child(also));
+        // `AfterUploadPanel`: for the Copy URL goal.
+        if uploads {
+            let mut panel = div().flex().flex_col();
+            for (index, (task, checked)) in self.upload_options.iter().copied().enumerate() {
+                let entity = cx.entity().downgrade();
+                panel = panel.child(Self::task_option(("after-capture-upload-task", index), after_upload_task_description(task), checked, true, p, move |on, _, cx| {
+                    let _ = entity.update(cx, |this, cx| {
+                        this.upload_options[index].1 = on;
+                        cx.notify();
+                    });
+                }));
+            }
+            content = content.child(div().flex().flex_col().gap(px(2.0)).child(Self::section_title(tr(m::AfterCaptureWindow_AfterUpload), p)).child(panel));
+        }
+        // `ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"`.
+        let scroller = sharex_ui::focus::scroll_viewer(div(), &self.scroll).id("after-capture-options").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(content);
+        panel_card(p)
+            .flex_1()
+            .min_h_0()
+            .p(px(4.0))
+            .child(div().size_full().relative().child(scroller).child(gpui::component::scroll::Scrollbar::vertical(&self.scroll)))
+    }
+
+    fn file_name_box(&self, p: &Palette) -> impl IntoElement {
+        let input = sharex_ui::a11y::text_input(sharex_ui::form::frame_input(&self.file_name), tr(m::AfterCaptureWindow_FileName));
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(div().line_height(px(LINE)).child(tr(m::AfterCaptureWindow_FileName)))
+            // `MinHeight="32" Padding="8,5"`.
+            .child(sharex_ui::form::text_box_frame(true, p).font_weight(FontWeight::NORMAL).child(input))
+    }
+
+    fn buttons(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = cx.entity().downgrade();
+        let copy = IconButton::new("after-capture-copy", i::COPY).size(32.0).icon_size(15.0).tooltip(tr(m::AfterCaptureWindow_CopyImage)).on_click(move |_, window, cx| {
+            let _ = entity.update(cx, |this, cx| this.on_copy(window, cx));
+        });
+        // `Button.compact`: MinWidth 96, Padding 14,5; ShareX's button style keeps it 40 high over `MinHeight="32"`.
+        let compact = |b: gpui::Stateful<gpui::Div>| b.min_w(px(96.0)).px(px(14.0)).py(px(5.0));
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(7.0))
+            .child(copy)
+            .child(div().flex_1())
+            .child(
+                sharex_ui::a11y::name(compact(sharex_ui::dialog::primary_button("after-capture-continue", p)), tr(m::AfterCaptureWindow_Continue))
+                    .child(tr(m::AfterCaptureWindow_Continue))
+                    .on_click(cx.listener(|this, _, window, cx| this.on_continue(window, cx)))
+                    .map(|d| sharex_ui::focus::tab_stop(d, true, p)),
+            )
+            .child(
+                sharex_ui::a11y::name(compact(sharex_ui::dialog::button("after-capture-cancel", p)), tr(m::AfterCaptureWindow_Cancel))
+                    .child(tr(m::AfterCaptureWindow_Cancel))
+                    .on_click(|_, window, _| window.remove_window())
+                    .map(|d| sharex_ui::focus::tab_stop(d, true, p)),
+            )
+    }
+
+    fn preview_panel(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let render = self.preview.render.clone();
+        let (w, h) = (self.preview.source.width() as f32, self.preview.source.height() as f32);
+        let drawn = self.image_bounds.clone();
+        let surface = canvas(
+            |_, _, _| (),
+            move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+                // `checkered-surface` loses to `panel-card`'s background in the reference, so none is drawn.
+                // `Image Margin="10" Stretch="Uniform"`: as large as fits, centred, scaled up too.
+                let inner = Bounds::new(bounds.origin + point(px(10.0), px(10.0)), size(bounds.size.width - px(20.0), bounds.size.height - px(20.0)));
+                let target = crate::after_upload_window::uniform(inner, w, h);
+                drawn.set(Some(target));
+                let _ = window.paint_image(target, target, Corners::default(), render.clone(), 0, false);
+            },
+        )
+        .absolute()
+        .inset_0();
+        let drawn = self.image_bounds.clone();
+        panel_card(p)
+            .id("after-capture-preview")
+            .flex_1()
+            .min_w_0()
+            .relative()
+            .overflow_hidden()
+            .cursor_pointer()
+            .child(surface)
+            // `ImageSizeBadge`.
+            .child(
+                div()
+                    .absolute()
+                    .right(px(8.0))
+                    .bottom(px(8.0))
+                    .px(px(7.0))
+                    .py(px(3.0))
+                    .rounded(px(4.0))
+                    .bg(hsla(Rgba8::argb(0xCC202020)))
+                    .text_size(px(12.0))
+                    .text_color(hsla(Rgba8::rgb(0xFFFFFF)))
+                    .child(format!("{} × {}", self.preview.source.width(), self.preview.source.height())),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    if drawn.get().is_some_and(|b| b.contains(&e.position)) {
+                        this.open_menu(e.position, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+    }
+}
+
+/// `Border.panel-card`: the panel background, a 1px border and radius 6.
+fn panel_card(p: &Palette) -> gpui::Div {
+    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0))
+}
+
+impl Render for AfterCaptureWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        let menu = self.menu.clone();
+        // Something in the window holds GPUI's focus, so Escape and Tab reach it once the window is activated.
+        if !self.focus.contains_focused(window, cx) && window.focused(cx).is_none() {
+            window.focus(&self.focus, cx);
+        }
+        div()
+            .id("after-capture")
+            .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
+            // Continue's `IsDefault`: Enter continues, unless a focused button, check box or open list took it.
+            // Cancel's `IsCancel`: Escape closes the window, which drops the capture.
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.modifiers.modified() {
+                    return;
+                }
+                match e.keystroke.key.as_str() {
+                    "enter" => this.on_continue(window, cx),
+                    "escape" => {
+                        if this.menu.take().is_some() {
+                            cx.notify();
+                        } else if this.combo_open {
+                            this.combo_open = false;
+                            cx.notify();
+                        } else {
+                            window.remove_window();
+                        }
+                    }
+                    _ => {}
+                }
+            }))
+            .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                if this.menu.as_ref().is_some_and(|(_, menu)| !menu.read(cx).contains(e.position, cx)) {
+                    this.menu = None;
+                    cx.notify();
+                }
+            }))
+            .size_full()
+            .relative()
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .line_height(relative(theme.line_height))
+            // The window's `TextBlock`s: SemiBold in the secondary text color.
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(p.text_secondary))
+            .bg(hsla(p.background_main))
+            .flex()
+            .flex_col()
+            .child(self.header(&p))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .pt(px(14.0))
+                    .px(px(18.0))
+                    .pb(px(18.0))
+                    .flex()
+                    .gap(px(14.0))
+                    .child(
+                        div()
+                            .w(px(LEFT_WIDTH))
+                            .flex_none()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .child(self.options_card(&p, window, cx))
+                            .child(self.file_name_box(&p))
+                            .child(self.buttons(&p, cx)),
+                    )
+                    .child(self.preview_panel(&p, cx)),
+            )
+            .when_some(menu, |d, (position, menu)| {
+                d.child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL_GOALS: [Goal; 5] = [Goal::CopyImage, Goal::CopyFile, Goal::CopyFilePath, Goal::CopyFolderPath, Goal::CopyUrl];
+
+    fn flags(list: &[AfterCaptureTasks]) -> AfterCaptureTasks {
+        list.iter().fold(AfterCaptureTasks::None, |a, b| a | *b)
+    }
+
+    #[test]
+    fn goals_depend_on_the_image_and_upload() {
+        assert_eq!(available_goals(true, true), ALL_GOALS.to_vec());
+        assert_eq!(available_goals(true, false), vec![Goal::CopyImage, Goal::CopyFile, Goal::CopyFilePath, Goal::CopyFolderPath]);
+        assert_eq!(available_goals(false, true), vec![Goal::CopyFile, Goal::CopyFilePath, Goal::CopyFolderPath, Goal::CopyUrl]);
+    }
+
+    #[test]
+    fn the_goal_is_inferred_in_the_order_the_tasks_overwrite_the_clipboard() {
+        use AfterCaptureTasks as T;
+        // ShareX's default: copy image, save, upload: the URL is copied last.
+        assert_eq!(infer_goal(flags(&[T::CopyImageToClipboard, T::SaveImageToFile, T::UploadImageToHost]), &ALL_GOALS), Goal::CopyUrl);
+        assert_eq!(infer_goal(flags(&[T::CopyImageToClipboard, T::CopyFolderPathToClipboard]), &ALL_GOALS), Goal::CopyFolderPath);
+        assert_eq!(infer_goal(flags(&[T::CopyFilePathToClipboard, T::CopyFileToClipboard]), &ALL_GOALS), Goal::CopyFile);
+        assert_eq!(infer_goal(flags(&[T::CopyImageToClipboard]), &ALL_GOALS), Goal::CopyImage);
+        assert_eq!(infer_goal(flags(&[T::SaveImageToFile]), &ALL_GOALS), Goal::None);
+        // Upload turned off: the upload goal isn't offered, so nothing is selected.
+        assert_eq!(infer_goal(flags(&[T::UploadImageToHost]), &available_goals(true, false)), Goal::None);
+    }
+
+    #[test]
+    fn required_tasks_per_goal() {
+        use AfterCaptureTasks as T;
+        assert_eq!(required_tasks(Goal::CopyImage, false), vec![Step::Capture(T::CopyImageToClipboard)]);
+        assert_eq!(required_tasks(Goal::CopyFile, false), vec![Step::Capture(T::SaveImageToFile), Step::Capture(T::CopyFileToClipboard)]);
+        assert_eq!(required_tasks(Goal::CopyFolderPath, true), vec![Step::Capture(T::CopyFolderPathToClipboard)]);
+        assert_eq!(required_tasks(Goal::CopyUrl, false), vec![Step::Capture(T::UploadImageToHost), Step::Upload(AfterUploadTasks::CopyURLToClipboard)]);
+        assert!(required_tasks(Goal::None, false).is_empty());
+        assert_eq!(Step::Capture(T::SaveImageToFile).description(), "Save image to file");
+    }
+
+    #[test]
+    fn extras_offered_per_goal() {
+        use AfterCaptureTasks as T;
+        for goal in ALL_GOALS {
+            for t in GOAL_CAPTURE_TASKS {
+                assert!(!is_extra_available(t, goal, false));
+            }
+        }
+        // Save and delete are required, or pointless, when the clipboard gets the file.
+        assert!(is_extra_available(T::SaveImageToFile, Goal::CopyImage, false));
+        assert!(!is_extra_available(T::SaveImageToFile, Goal::CopyFilePath, false));
+        assert!(is_extra_available(T::DeleteFile, Goal::CopyUrl, false));
+        assert!(!is_extra_available(T::DeleteFile, Goal::CopyFile, false));
+        assert!(is_extra_available(T::ShowBeforeUploadWindow, Goal::CopyUrl, false));
+        assert!(!is_extra_available(T::ShowBeforeUploadWindow, Goal::CopyImage, false));
+        // A recording: the image tasks aren't offered.
+        assert!(!is_extra_available(T::AnnotateImage, Goal::CopyFile, true));
+        assert!(is_extra_available(T::AnnotateImage, Goal::CopyFile, false));
+        assert!(is_extra_available(T::ShowInExplorer, Goal::None, true));
+    }
+
+    #[test]
+    fn the_option_lists_leave_out_the_goal_tasks() {
+        use AfterCaptureTasks as T;
+        let options = capture_options(flags(&[T::SaveImageToFile, T::CopyImageToClipboard]));
+        let tasks: Vec<_> = options.iter().map(|(t, _)| *t).collect();
+        assert_eq!(
+            tasks,
+            vec![
+                T::BeautifyImage,
+                T::AddImageEffects,
+                T::AnnotateImage,
+                T::OpenInPhotoEditor,
+                T::PinToScreen,
+                T::SendImageToPrinter,
+                T::SaveImageToFile,
+                T::SaveImageToFileWithDialog,
+                T::SaveThumbnailImageToFile,
+                T::PerformActions,
+                T::ShowInExplorer,
+                T::AnalyzeImage,
+                T::ScanQRCode,
+                T::DoOCR,
+                T::ShowBeforeUploadWindow,
+                T::DeleteFile,
+            ]
+        );
+        assert!(options.iter().all(|(t, on)| *on == (*t == T::SaveImageToFile)));
+        let uploads: Vec<_> = upload_options(AfterUploadTasks::OpenURL).into_iter().collect();
+        assert_eq!(
+            uploads,
+            vec![
+                (AfterUploadTasks::ShowAfterUploadWindow, false),
+                (AfterUploadTasks::UseURLShortener, false),
+                (AfterUploadTasks::ShareURL, false),
+                (AfterUploadTasks::OpenURL, true),
+                (AfterUploadTasks::ShowQRCode, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn continue_resolves_the_goal_and_the_extras() {
+        use AfterCaptureTasks as T;
+        let mut task = TaskSettings {
+            after_capture_job: flags(&[T::CopyImageToClipboard, T::SaveImageToFile, T::UploadImageToHost, T::ShowAfterCaptureWindow]),
+            after_upload_job: AfterUploadTasks::CopyURLToClipboard,
+            ..Default::default()
+        };
+        // Copy file path, with Delete file still checked from before: it is hidden for this goal, so it is dropped.
+        let choices = Choices {
+            goal: Goal::CopyFilePath,
+            capture_checked: flags(&[T::ShowInExplorer, T::DeleteFile]),
+            upload_checked: AfterUploadTasks::OpenURL,
+            destination: None,
+            file_already_saved: false,
+        };
+        apply_continue(&mut task, &choices);
+        assert_eq!(task.after_capture_job, flags(&[T::SaveImageToFile, T::CopyFilePathToClipboard, T::ShowInExplorer]));
+        // The saved "Copy URL" stays, with the after upload extras.
+        assert_eq!(task.after_upload_job, AfterUploadTasks::CopyURLToClipboard | AfterUploadTasks::OpenURL);
+        // The window is never shown again for this capture.
+        assert!(!task.after_capture_job.contains(T::ShowAfterCaptureWindow));
+    }
+
+    #[test]
+    fn continue_with_copy_url_uploads_to_the_chosen_destination() {
+        use AfterCaptureTasks as T;
+        let mut task = TaskSettings { after_upload_job: AfterUploadTasks::None, ..Default::default() };
+        let file = DestinationOption { label: "FTP".into(), image: "FileUploader".into(), file: Some("FTP".into()) };
+        let choices = Choices { goal: Goal::CopyUrl, capture_checked: T::DeleteFile, upload_checked: AfterUploadTasks::None, destination: Some(&file), file_already_saved: false };
+        apply_continue(&mut task, &choices);
+        assert_eq!(task.after_capture_job, flags(&[T::UploadImageToHost, T::DeleteFile]));
+        assert_eq!(task.after_upload_job, AfterUploadTasks::CopyURLToClipboard);
+        assert_eq!((task.image_destination.as_str(), task.image_file_destination.as_str()), ("FileUploader", "FTP"));
+        // Another goal leaves the destination alone.
+        let mut task = TaskSettings::default();
+        let before = task.image_destination.clone();
+        let choices = Choices { goal: Goal::CopyImage, capture_checked: T::None, upload_checked: AfterUploadTasks::None, destination: Some(&file), file_already_saved: false };
+        apply_continue(&mut task, &choices);
+        assert_eq!(task.image_destination, before);
+        assert_eq!(task.after_capture_job, T::CopyImageToClipboard);
+    }
+
+    #[test]
+    fn copy_keeps_only_copy_image() {
+        let mut task = TaskSettings { after_upload_job: AfterUploadTasks::OpenURL, ..Default::default() };
+        apply_copy(&mut task);
+        assert_eq!(task.after_capture_job, AfterCaptureTasks::CopyImageToClipboard);
+        assert_eq!(task.after_upload_job, AfterUploadTasks::OpenURL);
+    }
+
+    #[test]
+    fn the_typed_name_gets_the_image_extension() {
+        assert_eq!(file_name_with_extension("shot", "png"), "shot.png");
+        // `AppendExtension` drops trailing dots; `ChangeExtension` replaces only the appended one.
+        assert_eq!(file_name_with_extension("shot...", "jpg"), "shot.jpg");
+        assert_eq!(file_name_with_extension("my.shot", ".png"), "my.shot.png");
+        assert_eq!(file_name_with_extension("shot.png", "jpg"), "shot.png.jpg");
+    }
+
+    #[test]
+    fn destinations_list_what_is_set_up() {
+        let mut config = UploadersConfig::default();
+        let mut task = TaskSettings { image_destination: "Imgur".into(), ..Default::default() };
+        let (options, selected) = destination_options(&task, &config);
+        // Imgur works anonymously; File uploader itself is never listed, a custom uploader only with one set up.
+        assert_eq!(options.first().map(|o| o.image.as_str()), Some("Imgur"));
+        assert_eq!(selected, Some(0));
+        assert!(options.iter().all(|o| o.image != "CustomImageUploader" && o.file.as_deref() != Some("CustomFileUploader")));
+        assert!(!options.iter().any(|o| o.file.is_none() && o.image == "FileUploader"));
+        let files: Vec<_> = options.iter().filter_map(|o| o.file.as_deref()).collect();
+        // Dropbox needs an authorized account, so it isn't listed.
+        assert!(!files.contains(&"Dropbox"));
+
+        config.custom_uploaders_list.push(sharex_uploaders::custom::CustomUploaderItem { name: "Local".into(), ..Default::default() });
+        task.image_destination = "FileUploader".into();
+        task.image_file_destination = "CustomFileUploader".into();
+        let (options, selected) = destination_options(&task, &config);
+        let custom_image = options.iter().find(|o| o.image == "CustomImageUploader").unwrap();
+        assert_eq!(custom_image.label, "Custom [Local]");
+        let custom_file = options.iter().position(|o| o.file.as_deref() == Some("CustomFileUploader")).unwrap();
+        assert_eq!(selected, Some(custom_file));
+        assert_eq!(options[custom_file].label, "Custom [Local]");
+    }
+}

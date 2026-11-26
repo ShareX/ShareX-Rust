@@ -2,6 +2,7 @@
 //! tasks.
 
 pub mod about_window;
+pub mod after_capture_window;
 pub mod after_upload_window;
 pub mod actions_toolbar;
 pub mod actions_toolbar_editor;
