@@ -133,13 +133,22 @@ fn main() {
     // The first instance of a data folder keeps the channel a later launch forwards its arguments through.
     // `PersonalPathManager.Initialize` runs once, before the single instance check; the app shows its errors.
     let mut startup = None;
+    let mut forwarded_errors = None;
     let listener = match &command {
         Command::App(options) => {
             let detected = sharex_core::AppPaths::detect_startup(&raw_args);
             let claimed = claim_single_instance(&detected.paths, options);
-            startup = Some(detected);
             match claimed {
-                Some(listener) => listener,
+                Some(listener) => {
+                    startup = Some(detected);
+                    listener
+                }
+                // Forwarded: the running instance has the arguments. Only start the UI when there are errors to show;
+                // this is the hotkey path, so a launch without them exits as before.
+                None if sharex_app::forwarded_launch_needs_window(&detected) => {
+                    forwarded_errors = Some(detected);
+                    None
+                }
                 None => return,
             }
         }
@@ -149,6 +158,10 @@ fn main() {
 
     sharex_ui::application().run(move |cx| {
         gpui::init(cx);
+        if let Some(detected) = forwarded_errors {
+            sharex_app::show_forwarded_startup_errors(detected, cx);
+            return;
+        }
         match command {
             Command::ImageEditor(path) => {
                 sharex_ui::Theme::init(cx, ThemeKind::Dark);
@@ -415,6 +428,15 @@ mod tests {
         for args in [&[][..], &["-RectangleRegion"], &["-silent"], &["-task", "My task", "a.png"], &["-task", "upload", "a.png"], &["-ImageEditor", "a.png"], &["a.png", "upload.png"], &["-PrintScreen"]] {
             assert!(validate_forwarded(&s(args)).is_ok(), "args: {args:?}");
         }
+    }
+
+    #[test]
+    fn a_forwarded_launch_opens_the_ui_only_for_personal_folder_errors() {
+        let paths = sharex_core::AppPaths { personal_folder: std::env::temp_dir().join("sharex-fwd-test"), portable: false, sandbox: true };
+        let mut startup = sharex_core::paths::PersonalPathStartup { paths, detection_method: None, errors: Vec::new() };
+        assert!(!sharex_app::forwarded_launch_needs_window(&startup));
+        startup.errors.push(sharex_core::paths::StartupError::Migration { error: "boom".into() });
+        assert!(sharex_app::forwarded_launch_needs_window(&startup));
     }
 
     #[test]

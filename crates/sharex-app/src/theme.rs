@@ -100,6 +100,17 @@ pub fn apply(cx: &mut App) {
     }
 }
 
+/// Sets the theme up from the saved options alone, for a process that only shows a message box (no [`AppState`]).
+pub fn init_for_message_box(options: &ThemeOptions, cx: &mut App) {
+    let (palette, icon_pack) = resolve(options, || cx.window_appearance(), sys::system_accent_color);
+    sharex_ui::Theme::init(cx, palette.kind);
+    let theme = cx.global_mut::<sharex_ui::Theme>();
+    theme.palette = palette;
+    theme.icon_pack = icon_pack;
+    theme.density = Density::for_spacing(spacing(options));
+    theme.always_expand_scroll_bars = options.always_expand_scroll_bars;
+}
+
 /// Reapplies the theme after the system's colors changed (`OnPlatformColorValuesChanged`), if it follows them.
 pub fn system_colors_changed(cx: &mut App) {
     if follows_system(&AppState::get(cx).config.theme_options) {
