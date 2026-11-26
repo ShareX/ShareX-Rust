@@ -535,6 +535,7 @@ impl FlyoutMenu {
     }
 
     /// Whether this is a `MenuFlyout` ([`FlyoutMenu::menu_flyout`]) rather than a `ContextMenu`.
+    #[cfg(test)]
     pub(crate) fn is_menu_flyout(&self) -> bool {
         self.menu_flyout
     }
