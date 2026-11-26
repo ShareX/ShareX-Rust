@@ -20,7 +20,7 @@ use serde_json::Value;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
 use sharex_theme::Palette;
-use sharex_ui::controls::{disabled_foreground, text_button_frame, ButtonContent};
+use sharex_ui::controls::{button_icon, text_button_frame, ButtonContent};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::fields::{by_value, combo, empty_state, input, text_box, textarea_watermark, watermark};
 use sharex_ui::form::combo_list;
@@ -1450,14 +1450,14 @@ impl DestinationSettingsWindow {
                     .child(
                         sharex_ui::a11y::name(compact_btn(("edit-ext", idx), false, true, &p), "Edit")
                             .h(px(28.0))
-                            .child(icon(i::EDIT, 13.0, p.text))
+                            .child(button_icon(i::EDIT, 13.0, false, true, &p))
                             .child("Edit")
                             .on_click(cx.listener(move |this, _, w, cx| this.edit_extension_route(ext_edit.clone(), target_edit.clone(), w, cx))),
                     )
                     .child(
                         compact_btn(("del-ext", idx), false, true, &p)
                             .h(px(28.0))
-                            .child(icon(i::TRASH, 13.0, p.text))
+                            .child(button_icon(i::TRASH, 13.0, false, true, &p))
                             .on_click(cx.listener(move |this, _, _, cx| this.remove_extension_route(ext_del.clone(), cx))),
                     ),
             );
@@ -1756,7 +1756,7 @@ impl DestinationSettingsWindow {
                     .child(
                         compact_btn(("remove-dest-route", idx), false, !is_other, &p)
                             .h(px(30.0))
-                            .child(icon(i::TRASH, 13.0, if is_other { disabled_foreground(&p) } else { p.text }))
+                            .child(button_icon(i::TRASH, 13.0, false, !is_other, &p))
                             .when(!is_other, |d| d.on_click(cx.listener(move |this, _, _, cx| this.remove_destination_route(ft_del.clone(), cx)))),
                     ),
             );
@@ -1824,7 +1824,7 @@ impl DestinationSettingsWindow {
                     .child(
                         compact_btn(("del-custom-ft", idx), false, true, &p)
                             .h(px(28.0))
-                            .child(icon(i::TRASH, 13.0, p.text))
+                            .child(button_icon(i::TRASH, 13.0, false, true, &p))
                             .on_click(cx.listener(move |this, _, _, cx| this.remove_custom_file_type(ct_id.clone(), cx))),
                     ),
             );
@@ -2182,7 +2182,7 @@ impl DestinationSettingsWindow {
                             .child(div().flex_1().child(card_title(format!("{}  [{}]", inst.name, inst.uploader), &p)))
                             .child(
                                 sharex_ui::a11y::name(compact_btn("dup-inst", false, true, &p), "Duplicate")
-                                    .child(icon(i::COPY, 14.0, p.text))
+                                    .child(button_icon(i::COPY, 14.0, false, true, &p))
                                     .child("Duplicate")
                                     .on_click(cx.listener(|this, _, w, cx| this.duplicate_selected_instance(w, cx))),
                             ),
@@ -2230,7 +2230,7 @@ impl DestinationSettingsWindow {
                             .when(!referencing.is_empty(), |d| d.child(field_label("Replace routes with:", &p)).child(rep_combo))
                             .child(
                                 sharex_ui::a11y::name(compact_btn("remove-inst", false, can_remove, &p), "Remove")
-                                    .child(icon(i::TRASH, 14.0, if can_remove { p.text } else { disabled_foreground(&p) }))
+                                    .child(button_icon(i::TRASH, 14.0, false, can_remove, &p))
                                     .child("Remove")
                                     .when(can_remove, |d| d.on_click(cx.listener(|this, _, w, cx| this.remove_selected_instance(w, cx)))),
                             ),
@@ -2256,7 +2256,7 @@ impl DestinationSettingsWindow {
                     .child(div().flex_1().child(card_title("Migrate from legacy ShareX settings", &p)))
                     .child(
                         sharex_ui::a11y::name(compact_btn("preview-mig", false, true, &p), "Preview migration")
-                            .child(icon(i::EYE, 14.0, p.text))
+                            .child(button_icon(i::EYE, 14.0, false, true, &p))
                             .child("Preview migration")
                             .on_click(cx.listener(|this, _, _, cx| this.preview_legacy_migration(cx))),
                     )
@@ -2418,7 +2418,7 @@ impl Render for DestinationSettingsWindow {
                     )
                     .child(
                         sharex_ui::a11y::name(compact_btn("open-custom-uploaders", false, true, &p), "Custom uploaders...")
-                            .child(icon(i::CUSTOM_UPLOADER_SETTINGS, 14.0, p.text))
+                            .child(button_icon(i::CUSTOM_UPLOADER_SETTINGS, 14.0, false, true, &p))
                             .child("Custom uploaders...")
                             .on_click(|_, _, cx| crate::custom_uploader_settings::open(cx)),
                     ),

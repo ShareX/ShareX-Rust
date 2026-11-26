@@ -13,7 +13,7 @@ use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr, uploaders as u};
 use sharex_theme::Palette;
 use sharex_ui::combo::{self, ComboKeys};
-use sharex_ui::controls::{disabled_foreground, text_button_frame, ButtonContent};
+use sharex_ui::controls::{button_icon, text_button_frame, ButtonContent};
 use sharex_ui::fields::{by_value, combo, empty_state, input, text_box, watermark};
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
 use sharex_ui::form::{check_box, combo_list};
@@ -871,7 +871,7 @@ impl CustomUploaderSettings {
                     .flex()
                     .gap(px(5.0))
                     .child(sharex_ui::a11y::name(compact("new", ButtonContent::Primary, true, &p), tr(m::CustomUploaderSettingsWindow_New)).flex_1().h(px(40.0)).child(icon(i::PLUS, 15.0, p.accent_foreground)).child(tr(m::CustomUploaderSettingsWindow_New)).on_click(cx.listener(|this, _, w, cx| this.new_uploader(w, cx))))
-                    .child(sharex_ui::a11y::name(compact("import", ButtonContent::TextBlock, true, &p), tr(m::CustomUploaderSettingsWindow_Import)).flex_1().h(px(40.0)).child(icon(i::DOWNLOAD, 15.0, p.text)).child(tr(m::CustomUploaderSettingsWindow_Import)).on_click(cx.listener(|this, _, w, cx| this.import(w, cx)))),
+                    .child(sharex_ui::a11y::name(compact("import", ButtonContent::TextBlock, true, &p), tr(m::CustomUploaderSettingsWindow_Import)).flex_1().h(px(40.0)).child(button_icon(i::DOWNLOAD, 15.0, false, true, &p)).child(tr(m::CustomUploaderSettingsWindow_Import)).on_click(cx.listener(|this, _, w, cx| this.import(w, cx)))),
             )
             .child(if filtered.is_empty() { div().flex_1().relative().child(empty_state(i::SEARCH, 24.0, p.text_secondary, empty_text, &p).px(px(16.0)).text_size(px(12.0)).text_center()).into_any_element() } else { list.vertical_scroll_bar(&scroll, cx).into_any_element() })
             .child(
@@ -883,9 +883,9 @@ impl CustomUploaderSettings {
                         div()
                             .flex()
                             .gap(px(4.0))
-                            .child(compact("duplicate", ButtonContent::TextBlock, has_selection, &p).flex_1().h(px(40.0)).child(icon(i::COPY, 15.0, if has_selection { p.text } else { disabled_foreground(&p) })).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.duplicate(w, cx)))))
-                            .child(compact("export", ButtonContent::TextBlock, has_selection, &p).flex_1().h(px(40.0)).child(icon(i::UPLOAD, 15.0, if has_selection { p.text } else { disabled_foreground(&p) })).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.export(w, cx)))))
-                            .child(compact("remove", ButtonContent::TextBlock, has_selection, &p).flex_1().h(px(40.0)).child(icon(i::TRASH, 15.0, if has_selection { p.text } else { disabled_foreground(&p) })).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.remove(w, cx))))),
+                            .child(compact("duplicate", ButtonContent::TextBlock, has_selection, &p).flex_1().h(px(40.0)).child(button_icon(i::COPY, 15.0, false, has_selection, &p)).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.duplicate(w, cx)))))
+                            .child(compact("export", ButtonContent::TextBlock, has_selection, &p).flex_1().h(px(40.0)).child(button_icon(i::UPLOAD, 15.0, false, has_selection, &p)).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.export(w, cx)))))
+                            .child(compact("remove", ButtonContent::TextBlock, has_selection, &p).flex_1().h(px(40.0)).child(button_icon(i::TRASH, 15.0, false, has_selection, &p)).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.remove(w, cx))))),
                     )
                     .child(
                         div()
@@ -919,7 +919,7 @@ impl CustomUploaderSettings {
                     .gap(px(4.0))
                     .child(div().flex_basis(gpui::relative(0.38)).flex_grow(0.38).min_w_0().child(dense(k, Some(tr(m::CustomUploaderKeyValueEditor_Name)), tr(m::CustomUploaderKeyValueEditor_Name), false, &p, cx)))
                     .child(div().flex_basis(gpui::relative(0.62)).flex_grow(0.62).min_w_0().child(self.syntax_dense(v, Some(tr(m::CustomUploaderKeyValueEditor_Value)), tr(m::CustomUploaderKeyValueEditor_Value), value_target, &p, cx)))
-                    .child(compact(SharedString::from(format!("kv-remove-{title}-{n}")), ButtonContent::TextBlock, true, &p).w(px(30.0)).px_0().child(icon(i::TRASH, 14.0, p.text)).on_click(cx.listener(move |this, _, _, cx| this.remove_row(map, n, cx)))),
+                    .child(compact(SharedString::from(format!("kv-remove-{title}-{n}")), ButtonContent::TextBlock, true, &p).w(px(30.0)).px_0().child(button_icon(i::TRASH, 14.0, false, true, &p)).on_click(cx.listener(move |this, _, _, cx| this.remove_row(map, n, cx)))),
             );
         }
         div()
@@ -937,7 +937,7 @@ impl CustomUploaderSettings {
                     .flex()
                     .items_center()
                     .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(compact(SharedString::from(format!("kv-add-{title}")), ButtonContent::TextBlock, true, &p).w(px(30.0)).px_0().child(icon(i::PLUS, 15.0, p.text)).on_click(cx.listener(move |this, _, w, cx| this.add_row(map, w, cx)))),
+                    .child(compact(SharedString::from(format!("kv-add-{title}")), ButtonContent::TextBlock, true, &p).w(px(30.0)).px_0().child(button_icon(i::PLUS, 15.0, false, true, &p)).on_click(cx.listener(move |this, _, w, cx| this.add_row(map, w, cx)))),
             )
             .child(list.vertical_scroll_bar(&scroll, cx))
             .into_any_element()
@@ -1166,7 +1166,7 @@ impl CustomUploaderSettings {
                     card(&p).gap(px(5.0)).child(card_title(label, &p)).child(self.syntax_dense(state, None, label, target, &p, cx))
                 };
                 let result_card = row(tr(m::CustomUploaderSettingsWindow_ResultURL), &f.url, SyntaxTarget::ResultUrl).child(
-                    div().flex().justify_end().child(sharex_ui::a11y::name(compact("syntax-test", ButtonContent::TextBlock, true, &p), tr(m::CustomUploaderSettingsWindow_TestURLSyntaxButton)).h(px(36.0)).child(icon(i::FLASK, 14.0, p.text)).child(tr(m::CustomUploaderSettingsWindow_TestURLSyntaxButton)).on_click(syntax_test_click)),
+                    div().flex().justify_end().child(sharex_ui::a11y::name(compact("syntax-test", ButtonContent::TextBlock, true, &p), tr(m::CustomUploaderSettingsWindow_TestURLSyntaxButton)).h(px(36.0)).child(button_icon(i::FLASK, 14.0, false, true, &p)).child(tr(m::CustomUploaderSettingsWindow_TestURLSyntaxButton)).on_click(syntax_test_click)),
                 );
                 let thumb_card = row(tr(m::CustomUploaderSettingsWindow_ThumbnailURL), &f.thumbnail_url, SyntaxTarget::ThumbnailUrl);
                 let del_card = row(tr(m::CustomUploaderSettingsWindow_DeletionURL), &f.deletion_url, SyntaxTarget::DeletionUrl);

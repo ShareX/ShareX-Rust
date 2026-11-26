@@ -295,7 +295,7 @@ impl FileExistWindow {
     /// A `Button.action-button` (height 52, padding 11,6): a 17px icon 10px before the title and, below it, the file
     /// name it saves to (12px, secondary, trimmed, with the full path as its tooltip).
     #[allow(clippy::too_many_arguments)]
-    fn action(&self, id: &'static str, icon_key: &'static str, icon_color: sharex_theme::Rgba8, title: &'static str, file: Option<(String, String)>, enabled: bool, answer: Answer, p: &Palette, lh: f32, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn action(&self, id: &'static str, icon_key: &'static str, icon_color: Option<sharex_theme::Rgba8>, title: &'static str, file: Option<(String, String)>, enabled: bool, answer: Answer, p: &Palette, lh: f32, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let name = match &file {
             Some((file, _)) if !file.is_empty() => format!("{title}, {file}"),
             _ => title.to_string(),
@@ -328,7 +328,11 @@ impl FileExistWindow {
             .gap(px(10.0))
             .text_size(px(13.0))
             .text_color(hsla(p.text))
-            .child(icon(icon_key, 17.0, icon_color))
+            // An icon without its own `Foreground` follows the button's state.
+            .child(match icon_color {
+                Some(color) => icon(icon_key, 17.0, color),
+                None => sharex_ui::controls::button_icon(icon_key, 17.0, false, enabled, p),
+            })
             .child(text)
             .when(enabled, |d| d.on_click(cx.listener(move |this, _, window, _| this.answer(answer.clone(), window))))
     }
@@ -399,10 +403,10 @@ impl Render for FileExistWindow {
                     .child(line(13.0, lh).child(tr(m::FileExistWindow_NewFileName)))
                     .child(self.name_box(&p, window, cx)),
             )
-            .child(self.action("file-exist-new-name", i::EDIT, p.accent_icon, tr(m::FileExistWindow_UseNewName), Some((new_name.clone(), new_name)), can_rename, Answer::NewName(text), &p, lh, cx))
-            .child(self.action("file-exist-overwrite", i::FILE, p.accent_icon, tr(m::FileExistWindow_Overwrite), Some((file_name(&self.info.path), path)), true, Answer::Overwrite, &p, lh, cx))
-            .child(self.action("file-exist-unique-name", i::DUPLICATE, p.accent_icon, tr(m::FileExistWindow_UseUniqueName), Some((file_name(&self.info.unique), unique)), true, Answer::UniqueName, &p, lh, cx))
-            .child(self.action("file-exist-cancel", i::CLOSE, p.text, tr(m::FileExistWindow_Cancel), None, true, Answer::Cancel, &p, lh, cx));
+            .child(self.action("file-exist-new-name", i::EDIT, Some(p.accent_icon), tr(m::FileExistWindow_UseNewName), Some((new_name.clone(), new_name)), can_rename, Answer::NewName(text), &p, lh, cx))
+            .child(self.action("file-exist-overwrite", i::FILE, Some(p.accent_icon), tr(m::FileExistWindow_Overwrite), Some((file_name(&self.info.path), path)), true, Answer::Overwrite, &p, lh, cx))
+            .child(self.action("file-exist-unique-name", i::DUPLICATE, Some(p.accent_icon), tr(m::FileExistWindow_UseUniqueName), Some((file_name(&self.info.unique), unique)), true, Answer::UniqueName, &p, lh, cx))
+            .child(self.action("file-exist-cancel", i::CLOSE, None, tr(m::FileExistWindow_Cancel), None, true, Answer::Cancel, &p, lh, cx));
 
         let height = self.height.clone();
         let fit = self.fit.clone();

@@ -13,7 +13,7 @@ use sharex_core::debug_log;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
 use sharex_theme::Palette;
-use sharex_ui::controls::{button_frame, disabled_foreground};
+use sharex_ui::controls::{button_frame, button_icon};
 use sharex_ui::{hsla, icon, Theme};
 use std::path::PathBuf;
 
@@ -250,7 +250,6 @@ impl Drop for DebugLogWindow {
 /// `Button.compact` (height 34, padding 10,4) with an icon and its label 7 apart; the icon takes the button's 13px
 /// font size.
 pub(crate) fn compact_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    let fg = if enabled { p.text } else { disabled_foreground(p) };
     sharex_ui::a11y::name(button_frame(id, p, false, !enabled), label)
         .h(px(34.0))
         .px(px(10.0))
@@ -261,7 +260,7 @@ pub(crate) fn compact_button(id: &'static str, icon_key: &'static str, label: &'
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest))
         .when(enabled, |d| d.cursor_pointer())
-        .child(icon(icon_key, 13.0, fg))
+        .child(button_icon(icon_key, 13.0, false, enabled, p))
         .child(label)
 }
 

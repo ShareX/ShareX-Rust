@@ -690,7 +690,7 @@ fn action_button(id: &'static str, icon_key: &'static str, label: &'static str, 
         .cursor_pointer()
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(p.text))
-        .child(icon(icon_key, 15.0, p.text))
+        .child(sharex_ui::controls::button_icon(icon_key, 15.0, false, true, p))
         .child(SharedString::from(label))
 }
 

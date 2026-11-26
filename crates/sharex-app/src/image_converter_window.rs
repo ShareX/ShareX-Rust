@@ -28,7 +28,6 @@ use sharex_tools::image_converter::{
 };
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::combo::{self, ComboKeys};
-use sharex_ui::controls::disabled_foreground;
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::tooltip::Tooltip;
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form, form::combo_list, hsla, icon, slider::Slider, Theme};
@@ -786,7 +785,7 @@ impl ImageConverterWindow {
                         .child(
                             sharex_ui::a11y::name(dialog::button_for("convert-add", sharex_ui::controls::ButtonContent::TextBlock, true, p), tr(s::ImageThumbnailerWindow_Add))
                                 .gap(px(8.0))
-                                .child(icon(i::PLUS, 12.0, p.text))
+                                .child(sharex_ui::controls::button_icon(i::PLUS, 12.0, false, true, p))
                                 .child(text_block(tr(s::ImageThumbnailerWindow_Add), cx))
                                 .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
                         )
@@ -796,7 +795,7 @@ impl ImageConverterWindow {
                                 .px(px(10.0))
                                 .flex()
                                 .items_center()
-                                .child(icon(i::TRASH, 12.0, if can_remove { p.text } else { disabled_foreground(p) }))
+                                .child(sharex_ui::controls::button_icon(i::TRASH, 12.0, false, can_remove, p))
                                 .when(can_remove, |d| d.on_click(cx.listener(|this, _, window, cx| this.remove(window, cx)))),
                         )
                         .child(div().flex_1().flex().justify_end().text_color(hsla(p.text_secondary)).child(image_count_text(self.list.images.len()))),
@@ -896,7 +895,6 @@ impl Render for ImageConverterWindow {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let can_convert = self.can_convert(cx);
-        let fg = if can_convert { p.text } else { disabled_foreground(&p) };
         if !self.focus.contains_focused(window, cx) && window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
         }
@@ -937,7 +935,7 @@ impl Render for ImageConverterWindow {
                         .gap(px(8.0))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_convert, &p).rest))
-                        .child(icon(i::REFRESH, 12.0, fg))
+                        .child(sharex_ui::controls::button_icon(i::REFRESH, 12.0, false, can_convert, &p))
                         .child(text_block(tr(s::ImageConverterWindow_Convert_images), cx))
                         .when(can_convert, |d| d.on_click(cx.listener(|this, _, window, cx| this.convert(window, cx)))),
                 ),

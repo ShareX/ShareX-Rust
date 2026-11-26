@@ -15,7 +15,7 @@ use sharex_core::ContentAlignment;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tools as t, tr};
 use sharex_theme::{Palette, Rgba8};
-use sharex_ui::{hsla, icon, Theme};
+use sharex_ui::{hsla, Theme};
 use crate::state::AppState;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -467,14 +467,14 @@ impl PinnedImage {
 /// screen readers, which the caller names.
 fn picker_button(id: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
     let hover = hsla(p.control_background_disabled);
-    let button = sharex_ui::a11y::button(div().id(id), "").h(px(32.0)).rounded(px(4.0)).flex().items_center().justify_center().cursor_pointer().hover(move |s| s.bg(hover));
+    let button = sharex_ui::a11y::button(div().id(id).group(sharex_ui::controls::BUTTON_GROUP), "").h(px(32.0)).rounded(px(4.0)).flex().items_center().justify_center().cursor_pointer().hover(move |s| s.bg(hover));
     // A tab stop while the toolbar shows, as the C# toolbar's buttons are.
     sharex_ui::focus::tab_stop(button, true, p)
 }
 
 /// A 34x32 `picker-button` with a 13px icon (it takes the button's font size) and a tooltip.
 fn icon_button(id: &'static str, icon_key: &'static str, tip: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    sharex_ui::a11y::name(picker_button(id, p), tip).w(px(34.0)).child(icon(icon_key, 13.0, p.text)).tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.into(), window, cx))
+    sharex_ui::a11y::name(picker_button(id, p), tip).w(px(34.0)).child(sharex_ui::controls::button_icon(icon_key, 13.0, false, true, p)).tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.into(), window, cx))
 }
 
 impl Render for PinnedImage {
@@ -726,7 +726,6 @@ impl StartupWindow {
 
     /// An 88 high source button: a 24px icon above its label, 8 apart.
     fn source_button(&self, id: &'static str, icon_key: &'static str, label: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
-        let fg = if self.busy { sharex_ui::controls::disabled_foreground(p) } else { p.text };
         sharex_ui::a11y::name(sharex_ui::controls::button_frame(id, p, false, self.busy), label)
             .flex_1()
             .h(px(88.0))
@@ -737,7 +736,7 @@ impl StartupWindow {
             .gap(px(8.0))
             .font_weight(FontWeight::NORMAL)
             .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, !self.busy, p).rest))
-            .child(icon(icon_key, 24.0, fg))
+            .child(sharex_ui::controls::button_icon(icon_key, 24.0, false, !self.busy, p))
             .child(label)
     }
 }
