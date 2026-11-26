@@ -415,7 +415,7 @@ pub(crate) struct Chrome {
 }
 
 /// `OverlayCornerRadius` in Fluent 12.1.6, the corner radius of `MenuFlyoutPresenter` and of a `MenuItem`'s popup.
-pub(crate) const PRESENTER_RADIUS: f32 = 5.0;
+const PRESENTER_RADIUS: f32 = 5.0;
 
 /// The frame of a menu level. ShareX styles only the `ContextMenu` itself (radius 6, `ShareX.Brush.Border`). A
 /// `MenuFlyout` and every submenu, a `ContextMenu`'s too (the `MenuItem` template's `PART_Popup` border), keep
@@ -435,7 +435,7 @@ pub(crate) fn chrome(menu_flyout: bool, depth: usize, p: &Palette) -> Chrome {
 /// background and half the window under the popup. Measured over the C# Metadata window: #1A1A1A between the menu's
 /// #2B2B2B and the window's #242424 (dark), #D5D5D5 between #F2F2F2 and #FDFDFD (light). A GPUI menu is drawn over its
 /// own background, so it takes those colours.
-pub(crate) fn presenter_border(p: &Palette) -> Rgba8 {
+fn presenter_border(p: &Palette) -> Rgba8 {
     if p.is_dark() { Rgba8::rgb(0x1A1A1A) } else { Rgba8::rgb(0xD5D5D5) }
 }
 
@@ -535,7 +535,7 @@ impl FlyoutMenu {
     }
 
     /// Whether this is a `MenuFlyout` ([`FlyoutMenu::menu_flyout`]) rather than a `ContextMenu`.
-    pub fn is_menu_flyout(&self) -> bool {
+    pub(crate) fn is_menu_flyout(&self) -> bool {
         self.menu_flyout
     }
 
@@ -575,7 +575,7 @@ impl FlyoutMenu {
                 shared.levels[depth] = child.downgrade();
                 OpenSubmenu::Menu(child)
             }
-            SubmenuSource::Grid(grid) => OpenSubmenu::Grid(cx.new(|_| ToolGrid::new(grid, 6.0, on_close))),
+            SubmenuSource::Grid(grid) => OpenSubmenu::Grid(cx.new(|_| ToolGrid::new(grid, PRESENTER_RADIUS, on_close).in_submenu())),
         }
     }
 
