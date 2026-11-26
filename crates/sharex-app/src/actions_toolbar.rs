@@ -2,9 +2,9 @@
 //! with a "ShareX" handle and one button per action in `ActionsToolbarList` (`HotkeyType.None` is a separator).
 //! Clicking a button runs its job (`TaskHelpers.ExecuteJob`). The handle moves the bar (unless the position is
 //! locked), closes it on a middle click and opens the toolbar menu on a right click: Close, Lock position, Stay on
-//! top, Open at ShareX startup and Edit... (`ActionsToolbarEditorWindow`, in `actions_toolbar_editor`). Files and text
-//! dropped on it are uploaded (text on Windows only so far, `sharex_ui::drop_target`). It opens from the tray menu,
-//! the `ToggleActionsToolbar` hotkey and at startup (`ActionsToolbarRunAtStartup`), at its saved position when that is
+//! top, Open at ShareX startup and Edit... (`ActionsToolbarEditorWindow`, in `actions_toolbar_editor`). Files, images
+//! and text dropped on it are uploaded (images and text on Windows only so far, `sharex_ui::drop_target`). It opens
+//! from the tray menu, the `ToggleActionsToolbar` hotkey and at startup (`ActionsToolbarRunAtStartup`), at its saved position when that is
 //! in a work area, otherwise in the bottom right corner of the work area under the pointer, and it is kept inside the
 //! work area of its monitor.
 //!
@@ -670,7 +670,7 @@ impl ActionsToolbarWindow {
     /// the bar takes no drops: Windows sends none to a disabled window.
     fn on_drop_event(&mut self, event: DropEvent, cx: &mut Context<Self>) {
         match event {
-            DropEvent::Enter => {
+            DropEvent::Enter(_) => {
                 if !self.drag_over && !is_modal(cx) {
                     self.drag_over = true;
                     cx.notify();
@@ -805,10 +805,7 @@ fn run(job: HotkeyType, cx: &mut App) {
 /// `UploadManager.DragDropUpload` with the default task settings.
 fn upload_drop(upload: DropUpload, cx: &mut App) {
     let task = AppState::get(cx).default_task_settings();
-    match upload {
-        DropUpload::Files(files) => crate::upload_jobs::upload_files(files, task, cx),
-        DropUpload::Text(text) => crate::upload_jobs::upload_text(text, task, true, cx),
-    }
+    crate::upload_jobs::drag_drop_upload(upload, task, cx);
 }
 
 /// A tooltip in its own window.

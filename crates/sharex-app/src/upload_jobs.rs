@@ -214,6 +214,33 @@ pub fn process_image_upload(image: image::RgbaImage, mut task: TaskSettings, cx:
     crate::tasks::run_capture_task(image, TaskMetadata::default(), task, cx);
 }
 
+/// `UploadManager.DragDropUpload` for what a drop target read: the files, else the bitmap as an image task with the
+/// task's after capture jobs (`RunImageTask`), else the text with the custom text format. The bitmap is decoded off the
+/// UI thread; when it cannot be (`TryGetBitmap` returns null), the text goes instead.
+pub fn drag_drop_upload(upload: sharex_ui::drop_target::DropUpload, task: TaskSettings, cx: &mut App) {
+    use gpui::AppContext as _;
+    use sharex_ui::drop_target::DropUpload;
+    match upload {
+        DropUpload::Files(files) => upload_files(files, task, cx),
+        DropUpload::Text(text) => upload_text(text, task, true, cx),
+        DropUpload::Image { bitmap, or_text } => {
+            let decoding = cx.background_spawn(async move { bitmap.decode() });
+            cx.spawn(async move |cx| {
+                let image = decoding.await;
+                let _ = cx.update(|cx| match image {
+                    Some(image) => crate::tasks::run_capture_task(image, TaskMetadata::default(), task, cx),
+                    None => {
+                        if let Some(text) = or_text {
+                            upload_text(text, task, true, cx);
+                        }
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+}
+
 /// `ProcessTextUpload`: URLs can be shortened instead; text is uploaded with the custom text format.
 pub fn process_text_upload(text: String, task: TaskSettings, cx: &mut App) {
     if text.is_empty() {
