@@ -7,6 +7,8 @@
 pub mod accent;
 pub mod choice;
 pub mod density;
+pub mod known_colors;
+pub use known_colors::KNOWN_COLORS;
 
 pub use accent::AccentPalette;
 pub use choice::{accent_color, theme_kind, ThemeChoice};

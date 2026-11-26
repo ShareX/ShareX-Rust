@@ -428,6 +428,8 @@ pub struct TaskSettingsImage {
     #[serde(rename = "ImageAutoJPEGQuality")]
     pub image_auto_jpeg_quality: bool,
     pub file_exist_action: FileExistAction,
+    /// Read whole, replacing the default list (`ObjectCreationHandling.Replace`); missing, it is the default preset.
+    pub image_effect_presets: Vec<crate::image_effects::ImageEffectPreset>,
     pub selected_image_effect_preset: i32,
     pub show_image_effects_window_after_capture: bool,
     pub image_effect_only_region_capture: bool,
@@ -458,6 +460,7 @@ impl Default for TaskSettingsImage {
             image_auto_use_jpeg_size: 2048,
             image_auto_jpeg_quality: false,
             file_exist_action: FileExistAction::Ask,
+            image_effect_presets: crate::image_effects::default_presets(),
             selected_image_effect_preset: 0,
             show_image_effects_window_after_capture: false,
             image_effect_only_region_capture: false,

@@ -9,4 +9,5 @@ license.workspace = true
 image.workspace = true
 tiny-skia.workspace = true
 sharex-render.workspace = true
+sharex-theme.workspace = true
 anyhow.workspace = true
