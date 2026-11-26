@@ -11,8 +11,9 @@ use crate::state::AppState;
 use crate::tasks::TaskItem;
 use gpui::{App, AppContext, Context, Pixels, Point, Window};
 use sharex_core::destinations::{FILE_DESTINATIONS, URL_SHARING_SERVICES, URL_SHORTENERS};
-use sharex_core::files::{file_name_extension, is_image_file, is_text_file, is_video_file, IMAGE_EXTENSIONS};
-use sharex_core::name_parser::{NameParser, NameParserType};
+use crate::upload_info::{is_image_url, pattern};
+use sharex_core::files::{is_image_file, is_text_file, is_video_file};
+use sharex_core::name_parser::NameParser;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
 use sharex_ui::flyout::{FlyoutEntry, FlyoutMenu};
@@ -57,12 +58,6 @@ fn has_extension(p: &Path) -> bool {
 /// `URLHelpers.IsFileURL`: the part after the last `/` has a dot.
 fn is_file_url(url: &str) -> bool {
     url.rfind('/').is_some_and(|i| url[i + 1..].contains('.'))
-}
-
-/// `FileHelpers.IsImageFile` on a URL.
-fn is_image_url(url: &str) -> bool {
-    let ext = file_name_extension(url);
-    IMAGE_EXTENSIONS.iter().any(|e| e.eq_ignore_ascii_case(&ext))
 }
 
 impl Status {
@@ -523,34 +518,10 @@ pub(super) fn file_delete_confirmation() -> MessageBox {
     .check_box(tr(m::FileDeleteConfirmation_DontRemindAgain))
 }
 
-/// `UploadInfoParser` patterns.
-mod pattern {
-    pub const HTML_LINK: &str = "<a href=\"$url\">$url</a>";
-    pub const HTML_IMAGE: &str = "<img src=\"$url\">";
-    pub const HTML_LINKED_IMAGE: &str = "<a href=\"$url\"><img src=\"$thumbnailurl\"></a>";
-    pub const FORUM_LINK: &str = "[url]$url[/url]";
-    pub const FORUM_IMAGE: &str = "[img]$url[/img]";
-    pub const FORUM_LINKED_IMAGE: &str = "[url=$url][img]$thumbnailurl[/img][/url]";
-    pub const MARKDOWN_LINK: &str = "[$url]($url)";
-    pub const MARKDOWN_IMAGE: &str = "![]($url)";
-    pub const MARKDOWN_LINKED_IMAGE: &str = "[![]($thumbnailurl)]($url)";
-}
-
-/// `UploadInfoParser.Parse` for a task: the name parser, then the task's `$` variables. The task keeps no upload time,
-/// so `$uploadtime` stays as it is, as for a task without one in the reference.
+/// `UploadInfoParser.Parse` for a task in the main window: tasks keep no upload time, so `$uploadtime` stays as it is,
+/// as for a task without one in the reference.
 pub(super) fn upload_info(parser: &mut NameParser, format: &str, task: &TaskItem) -> String {
-    if format.is_empty() {
-        return String::new();
-    }
-    let text = parser.parse(format);
-    let result = sharex_uploaders::UploadResult {
-        url: task.url.clone().unwrap_or_default(),
-        shortened_url: task.shortened_url.clone().unwrap_or_default(),
-        thumbnail_url: task.thumbnail_url.clone().unwrap_or_default(),
-        deletion_url: task.deletion_url.clone().unwrap_or_default(),
-        ..Default::default()
-    };
-    crate::upload::replace_upload_info(text, task, &result, None)
+    crate::upload_info::parse(parser, format, task, None)
 }
 
 /// `CopyTexts`: the texts on separate lines (`\r\n` on every system, as the reference joins them).
@@ -567,7 +538,7 @@ pub(super) struct TaskMenuState {
 
 impl Default for TaskMenuState {
     fn default() -> Self {
-        Self { parser: NameParser::new(NameParserType::Default) }
+        Self { parser: crate::upload_info::new_parser() }
     }
 }
 
@@ -1252,7 +1223,7 @@ mod tests {
         t.thumbnail_url = Some("https://h/t.png".into());
         t.file_name = "x.png".into();
         t.file_path = Some(PathBuf::from("/shots/2026/x.png"));
-        let mut parser = NameParser::new(NameParserType::Default);
+        let mut parser = crate::upload_info::new_parser();
         assert_eq!(upload_info(&mut parser, pattern::HTML_LINKED_IMAGE, &t), "<a href=\"https://h/x.png\"><img src=\"https://h/t.png\"></a>");
         assert_eq!(upload_info(&mut parser, pattern::FORUM_LINKED_IMAGE, &t), "[url=https://h/x.png][img]https://h/t.png[/img][/url]");
         assert_eq!(upload_info(&mut parser, pattern::MARKDOWN_LINKED_IMAGE, &t), "[![](https://h/t.png)](https://h/x.png)");
