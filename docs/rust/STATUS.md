@@ -21,4 +21,21 @@ touched. States: `not started`, `in progress`, `working`, `checked` (compared ag
 | Screen tools: Ruler (TL-03) | Michael | working on Windows, compared with the C# app at 100% | run on Linux (X11, Wayland) and macOS; mixed DPI | 2026-11-23 |
 | CI | Michael | `rust.yml` is the gate; the C# workflows run by hand only | branch protection on `rust` | 2026-11-20 |
 
+## Completion by platform
+
+From the Windows, Linux and macOS columns of [FEATURES.md](FEATURES.md), 248 rows (n/a and Not planned left out).
+**Verified** counts Done as 1 and Partial as a half: a platform only says Done after the feature was run and compared
+with the reference on it (GOAL.md). **Built** also counts Not checked, which is code that exists but has not been run
+and compared on that platform yet. Regenerate the rows with `scripts/feature-completion.py` and update the date when
+you change FEATURES.md.
+
+| Platform | Verified | Built | Done | Partial | Not checked | Not started | Rows |
+|---|---|---|---|---|---|---|---|
+| Windows | 63% | 82% | 146 | 20 | 38 | 44 | 248 |
+| Linux | 2% | 81% | 0 | 8 | 193 | 47 | 248 |
+| macOS | 2% | 81% | 0 | 8 | 193 | 47 | 248 |
+
+Counted on 2026-11-26. Linux has had the layer-shell overlays, toast and S3 upload checked by hand on Hyprland, but
+FEATURES.md rows only move to Done once compared with the reference there, so those rows still read Not checked.
+
 The owners here are the proposal in `AGENTS.md` §3. Change them when the team does.
