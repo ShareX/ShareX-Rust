@@ -10,7 +10,6 @@ use super::thumbnails::{focus_brushes, result_url, title};
 use super::MainWindow;
 use crate::state::AppState;
 use crate::tasks::TaskItem;
-use gpui::component::scroll::Scrollbar;
 use gpui::{
     div, prelude::FluentBuilder, px, uniform_list, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, ParentElement, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -330,6 +329,7 @@ impl MainWindow {
         let list = uniform_list("task-rows", count, cx.processor(|this, range, window, cx| this.task_rows(range, window, cx)))
             .track_scroll(&self.task_list.scroll)
             .size_full();
+        let list = sharex_ui::scroll_bar::reserve(list, &self.task_list.scroll, cx);
         div()
             .size_full()
             .flex()
@@ -337,7 +337,7 @@ impl MainWindow {
             .when(show_columns, |d| d.child(self.list_header(cx)))
             // The rows are announced as the items of a list.
             .child(
-                sharex_ui::a11y::list(div().id("task-list")).flex_1().min_h_0().relative().child(list).child(Scrollbar::vertical(&self.task_list.scroll)),
+                sharex_ui::a11y::list(div().id("task-list")).flex_1().min_h_0().relative().child(list).child(sharex_ui::scroll_bar::vertical(&self.task_list.scroll)),
             )
     }
 

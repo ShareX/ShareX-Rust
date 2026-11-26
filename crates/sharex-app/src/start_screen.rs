@@ -26,6 +26,7 @@ use sharex_l10n::{main as m, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::combo::{self, ComboKeys, ListKeys};
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{accent_gradient, form, hsla, icon, Theme};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -637,6 +638,7 @@ impl StartScreen {
             };
             // Where no side has room, it scrolls within the room it has.
             let room = if beside.is_some() { ACCENT_POPUP_HEIGHT } else { (if down { below } else { above } - 8.0).max(120.0) };
+            let accent_scroll = sharex_ui::focus::keyed_scroll("start-accent-popup", window, cx);
             picker = picker.child(
                 gpui::deferred(
                     anchor.child(
@@ -650,7 +652,9 @@ impl StartScreen {
                             .p(px(4.0))
                             // Only then: a scrolling popup clips the picker's knobs at its edges.
                             .when(room < ACCENT_POPUP_HEIGHT, |d| d.max_h(px(room)).overflow_y_scroll())
-                            .child(view.clone()),
+                            .track_scroll(&accent_scroll)
+                            .child(view.clone())
+                            .vertical_scroll_bar(&accent_scroll, cx),
                     ),
                 )
                 .with_priority(3),
@@ -936,7 +940,8 @@ impl StartScreen {
                     .on_click(move |_, w, cx| f(index, w, cx)),
             );
         }
-        list.w_full()
+        list.vertical_scroll_bar(&keys.scroll, _cx)
+            .w_full()
             .font_family(Theme::get(_cx).font_family)
             .text_size(px(13.0))
             .line_height(px((13.0 * Theme::get(_cx).line_height).ceil()))
@@ -1105,7 +1110,7 @@ impl Render for StartScreen {
                     this.get_started(window, cx);
                 }
             }))
-            .child(sharex_ui::focus::scroll_viewer(div(), &start_scroll).id("start-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&start_scroll).child(content))
+            .child(sharex_ui::focus::scroll_viewer(div(), &start_scroll).id("start-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&start_scroll).child(content).vertical_scroll_bar(&start_scroll, cx))
             .child(footer)
             .when(self.language_open || self.picker.is_some(), |d| {
                 let e = cx.entity().downgrade();

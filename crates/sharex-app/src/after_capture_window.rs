@@ -34,6 +34,7 @@ use sharex_theme::{Palette, Rgba8};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::IconButton;
 use sharex_ui::flyout::FlyoutMenu;
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{hsla, icon, Theme};
 use sharex_uploaders::UploadersConfig;
 use std::cell::Cell;
@@ -718,12 +719,12 @@ impl AfterCaptureWindow {
             content = content.child(div().flex().flex_col().gap(px(2.0)).child(Self::section_title(tr(m::AfterCaptureWindow_AfterUpload), p)).child(panel));
         }
         // `ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"`.
-        let scroller = sharex_ui::focus::scroll_viewer(div(), &self.scroll).id("after-capture-options").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(content);
+        let scroller = sharex_ui::focus::scroll_viewer(div(), &self.scroll).id("after-capture-options").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(content).vertical_scroll_bar(&self.scroll, cx);
         panel_card(p)
             .flex_1()
             .min_h_0()
             .p(px(4.0))
-            .child(div().size_full().relative().child(scroller).child(gpui::component::scroll::Scrollbar::vertical(&self.scroll)))
+            .child(div().size_full().relative().child(scroller))
     }
 
     fn file_name_box(&self, p: &Palette) -> impl IntoElement {

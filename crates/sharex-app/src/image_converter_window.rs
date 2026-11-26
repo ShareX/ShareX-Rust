@@ -29,6 +29,7 @@ use sharex_tools::image_converter::{
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::disabled_foreground;
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::tooltip::Tooltip;
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form, form::combo_list, hsla, icon, slider::Slider, Theme};
 use std::path::{Path, PathBuf};
@@ -664,7 +665,8 @@ impl ImageConverterWindow {
                 .child(folder)
                 .when(!self.message.trim().is_empty(), |d| {
                     d.child(tool_panel(p).child(div().font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text_secondary)).child(self.message.clone())))
-                }),
+                })
+                .vertical_scroll_bar(&options_scroll, cx),
         )
     }
 
@@ -790,7 +792,7 @@ impl ImageConverterWindow {
                         .relative()
                         // Fluent's `ListBox` background, `SystemChromeMediumLowColor`.
                         .bg(hsla(if p.is_dark() { Rgba8::rgb(0x2B2B2B) } else { Rgba8::rgb(0xF2F2F2) }))
-                        .child(rows)
+                        .child(rows.vertical_scroll_bar(&self.list_scroll, cx))
                         .when(self.list.images.is_empty(), |d| {
                             d.child(
                                 div()

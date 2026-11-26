@@ -24,6 +24,7 @@ use sharex_tools::image_resizer as resizer;
 use sharex_tools::image_thumbnailer as thumbnailer;
 use sharex_ui::combo;
 use sharex_ui::controls::disabled_foreground;
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{dialog, fields, hsla, icon, slider::Slider, Theme};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -569,7 +570,7 @@ impl ImageThumbnailerWindow {
                         .relative()
                         // Fluent's `ListBox` background, `SystemChromeMediumLowColor` (measured on the reference).
                         .bg(hsla(if p.is_dark() { Rgba8::rgb(0x2B2B2B) } else { Rgba8::rgb(0xF2F2F2) }))
-                        .child(rows)
+                        .child(rows.vertical_scroll_bar(&self.list_scroll, cx))
                         .when(self.list.images.is_empty(), |d| {
                             d.child(
                                 div()

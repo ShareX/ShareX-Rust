@@ -10,7 +10,6 @@ use super::selection::NavKey;
 use super::MainWindow;
 use crate::state::AppState;
 use crate::tasks::TaskItem;
-use gpui::component::scroll::Scrollbar;
 use gpui::{
     canvas, div, img, prelude::FluentBuilder, px, uniform_list, AnyElement, App, Context, ImageSource, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, ObjectFit, ParentElement, RenderImage, ScrollStrategy, StatefulInteractiveElement, Styled,
@@ -561,12 +560,13 @@ impl MainWindow {
             .track_scroll(&self.thumbnails.scroll)
             .p(px(LIST_MARGIN))
             .size_full();
+        let list = sharex_ui::scroll_bar::reserve(list, &self.thumbnails.scroll, cx);
         // `ThumbnailList`: the cards are announced as the items of a list.
         sharex_ui::a11y::list(div().id("thumbnail-list"))
             .size_full()
             .relative()
             .child(list)
-            .child(Scrollbar::vertical(&self.thumbnails.scroll))
+            .child(sharex_ui::scroll_bar::vertical(&self.thumbnails.scroll))
             // Measures the view, for the number of cards in a row (`OnThumbnailListSizeChanged`).
             .child(
                 canvas(

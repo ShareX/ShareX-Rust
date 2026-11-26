@@ -24,6 +24,7 @@ use sharex_ui::controls::{button_frame, disabled_foreground};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::fields::{by_value, combo, empty_state, input, text_box, textarea_watermark, watermark};
 use sharex_ui::form::combo_list;
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::instances::{
     self, CustomFileType, DestinationInstance, FileTypeRef, MigrationReport, PremadeFileType, migrate_from_legacy,
@@ -370,7 +371,7 @@ impl DestinationSettingsWindow {
         let new_inst_name_input = make_input("", false, window, cx, &mut subs);
         let rename_input = make_input("", false, window, cx, &mut subs);
         let code_input = make_input("", false, window, cx, &mut subs);
-        let settings_json_input = cx.new(|cx| TextareaState::new(window, cx).default_value("{}".to_string()));
+        let settings_json_input = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).default_value("{}".to_string())));
 
         let (initial_target, first_inst_id, first_inst_name, first_inst_json, first_inst_uploader) = {
             let state = AppState::get(cx);
@@ -1499,7 +1500,7 @@ impl DestinationSettingsWindow {
                 };
                 div().flex_1().min_h(px(90.0)).relative().child(empty_state(i::FILTER, 24.0, p.text_secondary, msg, &p)).into_any_element()
             } else {
-                list.into_any_element()
+                list.vertical_scroll_bar(&scroll, cx).into_any_element()
             });
 
         // Card 3: Live Route Tester
@@ -1791,7 +1792,7 @@ impl DestinationSettingsWindow {
                     ))
                     .into_any_element()
             } else {
-                route_rows.into_any_element()
+                route_rows.vertical_scroll_bar(&scroll, cx).into_any_element()
             });
 
         // Custom file types card
@@ -1944,7 +1945,7 @@ impl DestinationSettingsWindow {
             .child(if table.instances.is_empty() {
                 div().flex_1().min_h(px(120.0)).relative().child(empty_state(i::SERVER, 22.0, p.text_secondary, "No instances yet.", &p)).into_any_element()
             } else {
-                inst_list.into_any_element()
+                inst_list.vertical_scroll_bar(&scroll, cx).into_any_element()
             });
 
         // Right panel: selected instance editor
@@ -2149,7 +2150,7 @@ impl DestinationSettingsWindow {
                     };
                     // The rows scroll inside the card; the action bar below stays on screen.
                     let viewer = sharex_ui::focus::keyed_scroll("inst-settings-scroll", window, cx);
-                    let scroll = sharex_ui::focus::scroll_viewer(div(), &viewer).id("inst-settings-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&viewer).child(body);
+                    let scroll = sharex_ui::focus::scroll_viewer(div(), &viewer).id("inst-settings-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&viewer).child(body).vertical_scroll_bar(&viewer, cx);
                     if s3_page || ftp_page {
                         // These pages bring their own title and cards.
                         div().flex_1().min_h_0().flex().flex_col().child(scroll)

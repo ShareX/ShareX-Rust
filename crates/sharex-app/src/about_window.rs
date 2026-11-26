@@ -309,7 +309,8 @@ impl AboutWindow {
                         .flex_col()
                         .justify_center()
                         .child(div().mx_auto().max_w_full().flex().flex_col().children(sections)),
-                ),
+                )
+                .child(sharex_ui::scroll_bar::vertical(&scroll)),
         )
     }
 }

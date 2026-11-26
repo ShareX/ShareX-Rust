@@ -285,6 +285,72 @@ pub fn reserved_space(always_expand: bool, overflows: bool) -> f32 {
     if always_expand && overflows { SIZE } else { 0.0 }
 }
 
+/// A vertical or horizontal bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Orientation {
+    Vertical,
+    Horizontal,
+}
+
+impl Orientation {
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    /// `p` along and across a bar at `origin`: down and from the left for a vertical bar, right and from the top for
+    /// a horizontal one (the thumb shrinks toward the right or bottom edge).
+    pub fn along_across(self, origin: Point<Pixels>, p: Point<Pixels>) -> (f32, f32) {
+        let (dx, dy) = (f32::from(p.x - origin.x), f32::from(p.y - origin.y));
+        match self {
+            Orientation::Vertical => (dy, dx),
+            Orientation::Horizontal => (dx, dy),
+        }
+    }
+
+    /// The rectangle `along`..`along + len` by `across`..`across + thick` of a bar at `origin`.
+    fn rect(self, origin: Point<Pixels>, along: f32, len: f32, across: f32, thick: f32) -> Bounds<Pixels> {
+        let (x, y, w, h) = match self {
+            Orientation::Vertical => (across, along, thick, len),
+            Orientation::Horizontal => (along, across, len, thick),
+        };
+        Bounds::new(point(origin.x + px(x), origin.y + px(y)), size(px(w), px(h)))
+    }
+
+    /// How far the content is scrolled along this axis (GPUI's offsets are negative).
+    fn offset(self, handle: &dyn ScrollbarHandle) -> f32 {
+        let o = handle.offset();
+        -f32::from(match self {
+            Orientation::Vertical => o.y,
+            Orientation::Horizontal => o.x,
+        })
+    }
+
+    fn set_offset(self, handle: &dyn ScrollbarHandle, offset: f32) {
+        let o = handle.offset();
+        handle.set_offset(match self {
+            Orientation::Vertical => point(o.x, px(-offset)),
+            Orientation::Horizontal => point(px(-offset), o.y),
+        });
+    }
+}
+
+/// Where the bars of a viewport go: the vertical one down the right edge, the horizontal one along the bottom, each
+/// [`SIZE`] thick and short of the corner square when both show (the `ScrollViewer` template's grid). Returns the
+/// vertical bar, the horizontal bar and the corner, each when it shows.
+pub fn layout(viewport: Bounds<Pixels>, content: gpui::Size<Pixels>, vertical: bool, horizontal: bool) -> [Option<Bounds<Pixels>>; 3] {
+    let shows_v = vertical && content.height > viewport.size.height && viewport.size.height > px(0.0);
+    let shows_h = horizontal && content.width > viewport.size.width && viewport.size.width > px(0.0);
+    let corner = if shows_v && shows_h { px(SIZE) } else { px(0.0) };
+    let (o, s) = (viewport.origin, viewport.size);
+    let right = o.x + s.width - px(SIZE);
+    let bottom = o.y + s.height - px(SIZE);
+    [
+        shows_v.then(|| Bounds::new(point(right, o.y), size(px(SIZE), (s.height - corner).max(px(0.0))))),
+        shows_h.then(|| Bounds::new(point(o.x, bottom), size((s.width - corner).max(px(0.0)), px(SIZE)))),
+        (shows_v && shows_h).then(|| Bounds::new(point(right, bottom), size(px(SIZE), px(SIZE)))),
+    ]
+}
+
 /// A held track or arrow button.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Press {
@@ -300,38 +366,39 @@ struct Drag {
     offset: f32,
 }
 
-/// What a bar keeps between frames.
-struct BarState {
+/// What one bar keeps between frames.
+struct AxisState {
     expansion: Expansion,
     hovered: bool,
     /// The part under the pointer, for the hover colours.
     hover_part: Option<Part>,
     drag: Option<Drag>,
     press: Option<Press>,
-    presses: u64,
     /// The bar as last drawn, for the repeat timer.
-    frame: Option<(Bounds<Pixels>, Geometry)>,
-    /// Whether a frame reserved space for an always-expanded bar, to redraw once the overflow changes.
-    reserved: bool,
+    frame: Option<Bounds<Pixels>>,
     /// Wakes the view when a pending expand or collapse is due.
     timer: Option<(Instant, Task<()>)>,
     repeat: Option<Task<()>>,
 }
 
+impl AxisState {
+    fn new(now: Instant) -> Self {
+        Self { expansion: Expansion::new(now), hovered: false, hover_part: None, drag: None, press: None, frame: None, timer: None, repeat: None }
+    }
+}
+
+/// What a scroll viewer's bars keep between frames.
+struct BarState {
+    axes: [AxisState; 2],
+    presses: u64,
+    /// Whether a frame reserved space for an always-expanded bar, to redraw once the overflow changes.
+    reserved: bool,
+}
+
 impl BarState {
     fn new() -> Self {
-        Self {
-            expansion: Expansion::new(Instant::now()),
-            hovered: false,
-            hover_part: None,
-            drag: None,
-            press: None,
-            presses: 0,
-            frame: None,
-            reserved: false,
-            timer: None,
-            repeat: None,
-        }
+        let now = Instant::now();
+        Self { axes: [AxisState::new(now), AxisState::new(now)], presses: 0, reserved: false }
     }
 }
 
@@ -340,16 +407,29 @@ impl BarState {
 /// it draws over the viewer's right edge, wherever it is laid out, after the content.
 #[track_caller]
 pub fn vertical<H: ScrollbarHandle + Clone>(handle: &H) -> ScrollBar {
-    ScrollBar { id: ElementId::CodeLocation(*std::panic::Location::caller()), handle: Rc::new(handle.clone()) }
+    ScrollBar::new(handle, true, false)
+}
+
+/// Both bars and the corner between them, for a viewer that also scrolls sideways (a text box that doesn't wrap).
+#[track_caller]
+pub fn both<H: ScrollbarHandle + Clone>(handle: &H) -> ScrollBar {
+    ScrollBar::new(handle, true, true)
 }
 
 /// See [`vertical`].
 pub struct ScrollBar {
     id: ElementId,
     handle: Rc<dyn ScrollbarHandle>,
+    vertical: bool,
+    horizontal: bool,
 }
 
 impl ScrollBar {
+    #[track_caller]
+    fn new<H: ScrollbarHandle + Clone>(handle: &H, vertical: bool, horizontal: bool) -> Self {
+        Self { id: ElementId::CodeLocation(*std::panic::Location::caller()), handle: Rc::new(handle.clone()), vertical, horizontal }
+    }
+
     /// Overrides the element id, which defaults to the caller's location.
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = id.into();
@@ -357,7 +437,7 @@ impl ScrollBar {
     }
 }
 
-/// Space for an always-expanded bar ([`reserved_space`]) on the scroll viewer `handle` tracks.
+/// Space for an always-expanded vertical bar ([`reserved_space`]) on the scroll viewer `handle` tracks.
 pub fn reserve<E: Styled, H: ScrollbarHandle>(mut element: E, handle: &H, cx: &App) -> E {
     let viewport = handle.viewport_bounds().size.height;
     let overflows = handle.content_size().height > viewport && viewport > px(0.0);
@@ -387,6 +467,17 @@ pub trait ScrollBarExt: ParentElement + Styled + Sized {
 
 impl<E: ParentElement + Styled> ScrollBarExt for E {}
 
+/// Draws a text area's bars (GPUI Kit's `Textarea`, as Fluent's `TextBox` template has a `ScrollViewer`): both bars
+/// when it doesn't wrap (`TextBox` makes it `Auto` with `AcceptsReturn` and `NoWrap`), the vertical one when it does
+/// (`Disabled`). Wrap the state in it where it is made.
+pub fn text_area(mut state: gpui::component::input::TextareaState) -> gpui::component::input::TextareaState {
+    state.set_scrollbar_renderer(Some(Rc::new(|bars: gpui::base::input::EditorScrollbarContext, _: &mut Window, _: &mut App| {
+        let horizontal = bars.axis().has_horizontal();
+        ScrollBar::new(&bars, true, horizontal).into_any_element()
+    })));
+    state
+}
+
 impl IntoElement for ScrollBar {
     type Element = Self;
 
@@ -395,12 +486,19 @@ impl IntoElement for ScrollBar {
     }
 }
 
+/// One bar as prepainted.
+struct BarFrame {
+    orientation: Orientation,
+    bounds: Bounds<Pixels>,
+    geometry: Geometry,
+    hitbox: Hitbox,
+    expansion: f32,
+}
+
 pub struct Prepaint {
     state: Entity<BarState>,
-    bounds: Bounds<Pixels>,
-    geometry: Option<Geometry>,
-    hitbox: Option<Hitbox>,
-    expansion: f32,
+    bars: Vec<BarFrame>,
+    corner: Option<(Bounds<Pixels>, f32)>,
 }
 
 impl Element for ScrollBar {
@@ -427,198 +525,236 @@ impl Element for ScrollBar {
         // these for this frame.
         let viewport = self.handle.viewport_bounds();
         let content = self.handle.content_size();
-        let offset = -f32::from(self.handle.offset().y);
-        let bounds = Bounds::new(point(viewport.origin.x + viewport.size.width - px(SIZE), viewport.origin.y), size(px(SIZE), viewport.size.height));
-        let geometry = Geometry::new(f32::from(bounds.size.height), f32::from(viewport.size.height), f32::from(content.height), offset);
+        let [v_bounds, h_bounds, corner] = layout(viewport, content, self.vertical, self.horizontal);
         let always = Theme::get(cx).always_expand_scroll_bars;
         let now = Instant::now();
         let view = window.current_view();
-        let (expansion, next, animating, reserve_changed) = state.update(cx, |s, _| {
-            let next = s.expansion.tick(now);
-            s.frame = geometry.map(|g| (bounds, g));
-            let reserved = reserved_space(always, geometry.is_some()) > 0.0;
-            let changed = reserved != s.reserved;
-            s.reserved = reserved;
-            if geometry.is_none() {
-                s.drag = None;
-                s.press = None;
+        let mut bars = Vec::new();
+        let mut wakes = Vec::new();
+        let mut animating = false;
+        for (orientation, bounds) in [(Orientation::Vertical, v_bounds), (Orientation::Horizontal, h_bounds)] {
+            let i = orientation.index();
+            let geometry = bounds.and_then(|b| {
+                let (len, viewport, extent) = match orientation {
+                    Orientation::Vertical => (b.size.height, viewport.size.height, content.height),
+                    Orientation::Horizontal => (b.size.width, viewport.size.width, content.width),
+                };
+                Geometry::new(f32::from(len), f32::from(viewport), f32::from(extent), orientation.offset(&*self.handle))
+            });
+            let expansion = state.update(cx, |s, _| {
+                let a = &mut s.axes[i];
+                if let Some(at) = a.expansion.tick(now) {
+                    wakes.push((i, at));
+                }
+                a.frame = geometry.and(bounds);
+                if geometry.is_none() {
+                    a.drag = None;
+                    a.press = None;
+                    a.repeat = None;
+                }
+                animating |= !always && a.expansion.animating(now);
+                if always { 1.0 } else { a.expansion.progress(now) }
+            });
+            if let (Some(bounds), Some(geometry)) = (bounds, geometry) {
+                let hitbox = window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll);
+                bars.push(BarFrame { orientation, bounds, geometry, hitbox, expansion });
             }
-            let expansion = if always { 1.0 } else { s.expansion.progress(now) };
-            (expansion, next, !always && s.expansion.animating(now), changed)
-        });
+        }
         if animating {
             window.request_animation_frame();
         }
-        if let Some(at) = next {
-            schedule_wake(&state, at, view, window, cx);
+        for (i, at) in wakes {
+            schedule_wake(&state, i, at, view, window, cx);
         }
-        if reserve_changed && always {
+        let reserved = self.vertical && reserved_space(always, v_bounds.is_some()) > 0.0;
+        let reserve_changed = state.update(cx, |s, _| std::mem::replace(&mut s.reserved, reserved) != reserved);
+        if reserve_changed {
             // The viewer was laid out with the space of the last frame's overflow; lay it out again.
             window.on_next_frame(move |_, cx| cx.notify(view));
         }
-        let hitbox = geometry.map(|_| window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll));
-        Prepaint { state, bounds, geometry, hitbox, expansion }
+        // `PART_ScrollBarsSeparator` shows while either bar is expanded (`ScrollViewer.IsExpanded`).
+        let corner = corner.map(|b| (b, bars.iter().map(|bar| bar.expansion).fold(0.0, f32::max)));
+        Prepaint { state, bars, corner }
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), p: &mut Prepaint, window: &mut Window, cx: &mut App) {
-        let (Some(geometry), Some(hitbox)) = (p.geometry, p.hitbox.clone()) else { return };
         let theme = Theme::get(cx);
         let colors = Colors::new(theme.palette.is_dark());
         let always = theme.always_expand_scroll_bars;
-        let bounds = p.bounds;
-        let t = p.expansion;
-        let (expanded, hover_part, press, dragging) = {
-            let s = p.state.read(cx);
-            (always || s.expansion.is_expanded(), s.hover_part, s.press, s.drag.is_some())
-        };
-        window.set_cursor_style(CursorStyle::Arrow, &hitbox);
-        let snap = |v: f32, window: &Window| f32::from(window.pixel_snap(px(v)));
-        let x0 = f32::from(bounds.origin.x);
-        let y0 = f32::from(bounds.origin.y);
-
-        // The track, under everything, fading with the expansion.
-        if t > 0.0 {
+        if let Some((bounds, t)) = p.corner
+            && t > 0.0
+        {
             let mut track = colors.track;
             track.a *= t;
             window.paint_quad(fill(bounds, track));
-            for (part, top) in [(Part::LineBack, y0), (Part::LineForward, y0 + geometry.len - SIZE)] {
-                let pressed = press.is_some_and(|pr| pr.part == part) && hover_part == Some(part);
-                let hovered = hover_part == Some(part);
-                let button = Bounds::new(point(px(x0), px(top)), size(px(SIZE), px(SIZE)));
-                if pressed || hovered {
-                    let mut bg = if pressed { colors.button_pressed } else { colors.button_hover };
-                    bg.a *= t;
-                    window.paint_quad(fill(button, bg));
-                }
-                let mut fg = if pressed { colors.arrow_pressed } else { colors.arrow };
-                fg.a *= t;
-                paint_arrow(button, part == Part::LineBack, fg, window);
-            }
         }
-
-        if let Some((start, len)) = geometry.thumb {
-            let (near, far) = thumb_across(t);
-            let top = snap(y0 + start, window);
-            let bottom = snap(y0 + start + len, window);
-            let left = snap(x0 + near, window);
-            let right = snap(x0 + far, window);
-            let hovered = hover_part == Some(Part::Thumb) && !dragging;
-            let color = colors.thumb(expanded, hovered, dragging);
-            window.paint_quad(fill(Bounds::new(point(px(left), px(top)), size(px(right - left), px(bottom - top))), color));
-        }
-
         let view = window.current_view();
-        let handle = self.handle.clone();
-        let state = p.state.clone();
-        let part_at = move |position: Point<Pixels>, expansion: f32| {
-            geometry.part_at(f32::from(position.y - bounds.origin.y), f32::from(position.x - bounds.origin.x), expansion)
-        };
-
-        window.on_mouse_event({
-            let hitbox = hitbox.clone();
-            let state = state.clone();
-            let handle = handle.clone();
-            move |e: &MouseDownEvent, phase, window, cx| {
-                if !phase.bubble() || !hitbox.is_hovered(window) {
-                    return;
-                }
-                // The bar takes the press, as the content under it isn't hit while the pointer is over the bar.
-                cx.stop_propagation();
-                if e.button != MouseButton::Left {
-                    return;
-                }
-                let offset = -f32::from(handle.offset().y);
-                match part_at(e.position, t) {
-                    Some(Part::Thumb) => {
-                        handle.start_drag();
-                        state.update(cx, |s, cx| {
-                            s.drag = Some(Drag { origin: f32::from(e.position.y), offset });
-                            cx.notify();
-                        });
-                    }
-                    Some(part) => {
-                        set_offset(&*handle, geometry.step(part, offset));
-                        let id = state.update(cx, |s, cx| {
-                            s.presses += 1;
-                            s.press = Some(Press { part, id: s.presses });
-                            cx.notify();
-                            s.presses
-                        });
-                        start_repeat(&state, handle.clone(), part, id, view, window, cx);
-                    }
-                    None => {}
-                }
-            }
-        });
-
-        window.on_mouse_event({
-            let hitbox = hitbox.clone();
-            let state = state.clone();
-            let handle = handle.clone();
-            move |e: &MouseMoveEvent, phase, window, cx| {
-                if !phase.bubble() {
-                    return;
-                }
-                let now = Instant::now();
-                let hovered = hitbox.is_hovered(window);
-                let drag = state.read(cx).drag;
-                if let Some(drag) = drag {
-                    if e.pressed_button == Some(MouseButton::Left) {
-                        set_offset(&*handle, geometry.drag(drag.offset, f32::from(e.position.y) - drag.origin));
-                        cx.notify(view);
-                    }
-                }
-                let part = if hovered { part_at(e.position, t) } else { None };
-                state.update(cx, |s, cx| {
-                    let mut changed = part != s.hover_part;
-                    if hovered != s.hovered {
-                        s.hovered = hovered;
-                        if !always {
-                            if hovered { s.expansion.pointer_entered(now) } else { s.expansion.pointer_exited(s.drag.is_some(), now) }
-                        }
-                        changed = true;
-                    }
-                    s.hover_part = part;
-                    if changed {
-                        cx.notify();
-                    }
-                });
-            }
-        });
-
-        window.on_mouse_event({
-            let state = state.clone();
-            move |e: &MouseUpEvent, _, window, cx| {
-                if e.button != MouseButton::Left {
-                    return;
-                }
-                let hovered = hitbox.is_hovered(window);
-                state.update(cx, |s, cx| {
-                    if s.drag.take().is_some() {
-                        handle.end_drag();
-                        if !always {
-                            s.expansion.drag_ended(hovered, Instant::now());
-                        }
-                        cx.notify();
-                    }
-                    if s.press.take().is_some() {
-                        s.repeat = None;
-                        cx.notify();
-                    }
-                });
-            }
-        });
+        for bar in &p.bars {
+            paint_bar(bar, &p.state, &colors, always, window, cx);
+            listen(bar, &p.state, self.handle.clone(), always, view, window);
+        }
     }
 }
 
-fn set_offset(handle: &dyn ScrollbarHandle, offset: f32) {
-    let current = handle.offset();
-    handle.set_offset(point(current.x, px(-offset)));
+/// Paints the track, the arrow buttons and the thumb of `bar`.
+fn paint_bar(bar: &BarFrame, state: &Entity<BarState>, colors: &Colors, always: bool, window: &mut Window, cx: &App) {
+    let (o, origin, g, t) = (bar.orientation, bar.bounds.origin, bar.geometry, bar.expansion);
+    let (expanded, hover_part, press, dragging) = {
+        let a = &state.read(cx).axes[o.index()];
+        (always || a.expansion.is_expanded(), a.hover_part, a.press, a.drag.is_some())
+    };
+    window.set_cursor_style(CursorStyle::Arrow, &bar.hitbox);
+    // The track, under everything, fading with the expansion; the arrow buttons fade with it.
+    if t > 0.0 {
+        let mut track = colors.track;
+        track.a *= t;
+        window.paint_quad(fill(bar.bounds, track));
+        for (part, along) in [(Part::LineBack, 0.0), (Part::LineForward, g.len - SIZE)] {
+            let hovered = hover_part == Some(part);
+            let pressed = hovered && press.is_some_and(|pr| pr.part == part);
+            let button = o.rect(origin, along, SIZE, 0.0, SIZE);
+            if hovered {
+                let mut bg = if pressed { colors.button_pressed } else { colors.button_hover };
+                bg.a *= t;
+                window.paint_quad(fill(button, bg));
+            }
+            let mut fg = if pressed { colors.arrow_pressed } else { colors.arrow };
+            fg.a *= t;
+            let arrow = match (o, part == Part::LineBack) {
+                (Orientation::Vertical, true) => Arrow::Up,
+                (Orientation::Vertical, false) => Arrow::Down,
+                (Orientation::Horizontal, true) => Arrow::Left,
+                (Orientation::Horizontal, false) => Arrow::Right,
+            };
+            paint_arrow(button, arrow, fg, window);
+        }
+    }
+    if let Some((start, len)) = g.thumb {
+        let (near, far) = thumb_across(t);
+        // Snapped to device pixels, as Avalonia rounds the layout.
+        let snap = |v: f32| f32::from(window.pixel_snap(px(v)));
+        let (a0, a1) = (snap(start), snap(start + len));
+        let (c0, c1) = (snap(near), snap(far));
+        let hovered = hover_part == Some(Part::Thumb) && !dragging;
+        window.paint_quad(fill(o.rect(origin, a0, a1 - a0, c0, c1 - c0), colors.thumb(expanded, hovered, dragging)));
+    }
 }
 
-/// Redraws the view when a pending expand or collapse is due.
-fn schedule_wake(state: &Entity<BarState>, at: Instant, view: gpui::EntityId, window: &mut Window, cx: &mut App) {
-    if state.read(cx).timer.as_ref().is_some_and(|(when, _)| *when == at) {
+/// The mouse handlers of `bar`: press, drag and hover.
+fn listen(bar: &BarFrame, state: &Entity<BarState>, handle: Rc<dyn ScrollbarHandle>, always: bool, view: gpui::EntityId, window: &mut Window) {
+    let (o, i, origin, g, t) = (bar.orientation, bar.orientation.index(), bar.bounds.origin, bar.geometry, bar.expansion);
+    let part_at = move |position: Point<Pixels>| {
+        let (along, across) = o.along_across(origin, position);
+        g.part_at(along, across, t)
+    };
+
+    window.on_mouse_event({
+        let hitbox = bar.hitbox.clone();
+        let state = state.clone();
+        let handle = handle.clone();
+        move |e: &MouseDownEvent, phase, window, cx| {
+            if !phase.bubble() || !hitbox.is_hovered(window) {
+                return;
+            }
+            // The bar takes the press, as the content under it isn't hit while the pointer is over the bar.
+            cx.stop_propagation();
+            if e.button != MouseButton::Left {
+                return;
+            }
+            let offset = o.offset(&*handle);
+            match part_at(e.position) {
+                Some(Part::Thumb) => {
+                    handle.start_drag();
+                    let origin = o.along_across(point(px(0.0), px(0.0)), e.position).0;
+                    state.update(cx, |s, cx| {
+                        s.axes[i].drag = Some(Drag { origin, offset });
+                        cx.notify();
+                    });
+                }
+                Some(part) => {
+                    o.set_offset(&*handle, g.step(part, offset));
+                    let id = state.update(cx, |s, cx| {
+                        s.presses += 1;
+                        s.axes[i].press = Some(Press { part, id: s.presses });
+                        cx.notify();
+                        s.presses
+                    });
+                    start_repeat(&state, o, handle.clone(), part, id, view, window, cx);
+                }
+                None => {}
+            }
+        }
+    });
+
+    window.on_mouse_event({
+        let hitbox = bar.hitbox.clone();
+        let state = state.clone();
+        let handle = handle.clone();
+        move |e: &MouseMoveEvent, phase, window, cx| {
+            if !phase.bubble() {
+                return;
+            }
+            let now = Instant::now();
+            let hovered = hitbox.is_hovered(window);
+            if let Some(drag) = state.read(cx).axes[i].drag
+                && e.pressed_button == Some(MouseButton::Left)
+            {
+                let along = o.along_across(point(px(0.0), px(0.0)), e.position).0;
+                o.set_offset(&*handle, g.drag(drag.offset, along - drag.origin));
+                cx.notify(view);
+            }
+            let part = if hovered { part_at(e.position) } else { None };
+            state.update(cx, |s, cx| {
+                let a = &mut s.axes[i];
+                let mut changed = part != a.hover_part;
+                if hovered != a.hovered {
+                    a.hovered = hovered;
+                    if !always {
+                        if hovered {
+                            a.expansion.pointer_entered(now)
+                        } else {
+                            a.expansion.pointer_exited(a.drag.is_some(), now)
+                        }
+                    }
+                    changed = true;
+                }
+                a.hover_part = part;
+                if changed {
+                    cx.notify();
+                }
+            });
+        }
+    });
+
+    window.on_mouse_event({
+        let hitbox = bar.hitbox.clone();
+        let state = state.clone();
+        move |e: &MouseUpEvent, _, window, cx| {
+            if e.button != MouseButton::Left {
+                return;
+            }
+            let hovered = hitbox.is_hovered(window);
+            state.update(cx, |s, cx| {
+                let a = &mut s.axes[i];
+                if a.drag.take().is_some() {
+                    handle.end_drag();
+                    if !always {
+                        a.expansion.drag_ended(hovered, Instant::now());
+                    }
+                    cx.notify();
+                }
+                if a.press.take().is_some() {
+                    a.repeat = None;
+                    cx.notify();
+                }
+            });
+        }
+    });
+}
+
+/// Redraws the view when a pending expand or collapse of bar `i` is due.
+fn schedule_wake(state: &Entity<BarState>, i: usize, at: Instant, view: gpui::EntityId, window: &mut Window, cx: &mut App) {
+    if state.read(cx).axes[i].timer.as_ref().is_some_and(|(when, _)| *when == at) {
         return;
     }
     let delay = at.saturating_duration_since(Instant::now());
@@ -626,12 +762,14 @@ fn schedule_wake(state: &Entity<BarState>, at: Instant, view: gpui::EntityId, wi
         cx.background_executor().timer(delay).await;
         let _ = cx.update(|_, cx| cx.notify(view));
     });
-    state.update(cx, |s, _| s.timer = Some((at, task)));
+    state.update(cx, |s, _| s.axes[i].timer = Some((at, task)));
 }
 
 /// Repeats a held track or arrow button after [`REPEAT_DELAY`], every [`REPEAT_INTERVAL`], while the press is held
 /// and the pointer is still on that part (a page press stops once the thumb reaches the pointer).
-fn start_repeat(state: &Entity<BarState>, handle: Rc<dyn ScrollbarHandle>, part: Part, id: u64, view: gpui::EntityId, window: &mut Window, cx: &mut App) {
+#[allow(clippy::too_many_arguments)]
+fn start_repeat(state: &Entity<BarState>, o: Orientation, handle: Rc<dyn ScrollbarHandle>, part: Part, id: u64, view: gpui::EntityId, window: &mut Window, cx: &mut App) {
+    let i = o.index();
     let weak = state.downgrade();
     let task = window.spawn(cx, async move |cx| {
         let mut delay = REPEAT_DELAY;
@@ -640,21 +778,23 @@ fn start_repeat(state: &Entity<BarState>, handle: Rc<dyn ScrollbarHandle>, part:
             delay = REPEAT_INTERVAL;
             let held = cx.update(|window, cx| {
                 let Some(state) = weak.upgrade() else { return false };
-                let s = state.read(cx);
-                if s.press.map(|p| p.id) != Some(id) {
+                let a = &state.read(cx).axes[i];
+                if a.press.map(|p| p.id) != Some(id) {
                     return false;
                 }
-                let Some((bounds, _)) = s.frame else { return false };
-                let mouse = window.mouse_position();
+                let Some(bounds) = a.frame else { return false };
                 // The thumb has moved since the press: read where it is now.
-                let offset = -f32::from(handle.offset().y);
-                let viewport = handle.viewport_bounds();
-                let Some(g) = Geometry::new(f32::from(bounds.size.height), f32::from(viewport.size.height), f32::from(handle.content_size().height), offset)
-                else {
-                    return false;
+                let offset = o.offset(&*handle);
+                let viewport = handle.viewport_bounds().size;
+                let content = handle.content_size();
+                let (len, viewport, extent) = match o {
+                    Orientation::Vertical => (bounds.size.height, viewport.height, content.height),
+                    Orientation::Horizontal => (bounds.size.width, viewport.width, content.width),
                 };
-                if g.part_at(f32::from(mouse.y - bounds.origin.y), f32::from(mouse.x - bounds.origin.x), 1.0) == Some(part) {
-                    set_offset(&*handle, g.step(part, offset));
+                let Some(g) = Geometry::new(f32::from(len), f32::from(viewport), f32::from(extent), offset) else { return false };
+                let (along, across) = o.along_across(bounds.origin, window.mouse_position());
+                if g.part_at(along, across, 1.0) == Some(part) {
+                    o.set_offset(&*handle, g.step(part, offset));
                     cx.notify(view);
                 }
                 true
@@ -664,18 +804,35 @@ fn start_repeat(state: &Entity<BarState>, handle: Rc<dyn ScrollbarHandle>, part:
             }
         }
     });
-    state.update(cx, |s: &mut BarState, _: &mut Context<BarState>| s.repeat = Some(task));
+    state.update(cx, |s: &mut BarState, _: &mut Context<BarState>| s.axes[i].repeat = Some(task));
 }
 
-/// The arrow glyphs of `PART_LineUpButton` and `PART_LineDownButton` (`PathIcon` data in a 20-unit box), drawn
-/// uniformly scaled into the 8px `ScrollBarButtonArrowIconFontSize` square at the button's centre.
+/// The arrow glyphs of the line buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrow {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// The `PathIcon` data of `PART_LineUpButton` and `PART_LineDownButton` of each bar, in a 20-unit box.
 const ARROW_UP: [(f32, f32); 6] = [(19.091797, 14.970703), (10.0, 5.888672), (0.908203, 14.970703), (0.029297, 14.091797), (10.0, 4.111328), (19.970703, 14.091797)];
 const ARROW_DOWN: [(f32, f32); 6] = [(18.935547, 4.560547), (19.814453, 5.439453), (10.0, 15.253906), (0.185547, 5.439453), (1.064453, 4.560547), (10.0, 13.496094)];
+const ARROW_LEFT: [(f32, f32); 6] = [(14.091797, 19.970703), (4.111328, 10.0), (14.091797, 0.029297), (14.970703, 0.908203), (5.888672, 10.0), (14.970703, 19.091797)];
+const ARROW_RIGHT: [(f32, f32); 6] = [(5.029297, 19.091797), (14.111328, 10.0), (5.029297, 0.908203), (5.908203, 0.029297), (15.888672, 10.0), (5.908203, 19.970703)];
+/// `ScrollBarButtonArrowIconFontSize`.
 const ARROW_ICON: f32 = 8.0;
 
-/// The glyph's points fitted into `ARROW_ICON` (as `Viewbox` stretches the path's bounds) and centred on `center`.
-pub fn arrow_points(up: bool, center: (f32, f32)) -> [(f32, f32); 6] {
-    let pts = if up { ARROW_UP } else { ARROW_DOWN };
+/// The glyph's points fitted into the 8px icon square (as `Viewbox` stretches the path's bounds) and centred on
+/// `center`.
+pub fn arrow_points(arrow: Arrow, center: (f32, f32)) -> [(f32, f32); 6] {
+    let pts = match arrow {
+        Arrow::Up => ARROW_UP,
+        Arrow::Down => ARROW_DOWN,
+        Arrow::Left => ARROW_LEFT,
+        Arrow::Right => ARROW_RIGHT,
+    };
     let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     for (x, y) in pts {
         min_x = min_x.min(x);
@@ -688,9 +845,9 @@ pub fn arrow_points(up: bool, center: (f32, f32)) -> [(f32, f32); 6] {
     pts.map(|(x, y)| (center.0 + (x - cx) * scale, center.1 + (y - cy) * scale))
 }
 
-fn paint_arrow(button: Bounds<Pixels>, up: bool, color: Hsla, window: &mut Window) {
+fn paint_arrow(button: Bounds<Pixels>, arrow: Arrow, color: Hsla, window: &mut Window) {
     let c = button.center();
-    let pts = arrow_points(up, (f32::from(c.x), f32::from(c.y))).map(|(x, y)| point(px(x), px(y)));
+    let pts = arrow_points(arrow, (f32::from(c.x), f32::from(c.y))).map(|(x, y)| point(px(x), px(y)));
     let mut pb = gpui::PathBuilder::fill();
     pb.add_polygon(&pts, true);
     if let Ok(path) = pb.build() {
@@ -878,7 +1035,7 @@ mod tests {
 
     #[test]
     fn arrows_fit_the_8px_icon_at_the_button_centre() {
-        let up = arrow_points(true, (8.0, 8.0));
+        let up = arrow_points(Arrow::Up, (8.0, 8.0));
         let xs = up.map(|p| p.0);
         let ys = up.map(|p| p.1);
         let w = xs.iter().cloned().fold(f32::MIN, f32::max) - xs.iter().cloned().fold(f32::MAX, f32::min);
@@ -887,7 +1044,34 @@ mod tests {
         // The up arrow's apex is its top point, at the centre column.
         assert_eq!(up[4].0, 8.0);
         assert!(up[4].1 < 8.0);
-        let down = arrow_points(false, (8.0, 8.0));
+        let down = arrow_points(Arrow::Down, (8.0, 8.0));
         assert!(down[2].1 > 8.0);
+        let left = arrow_points(Arrow::Left, (8.0, 8.0));
+        assert!(left[1].0 < 8.0 && left[1].1 == 8.0);
+        let right = arrow_points(Arrow::Right, (8.0, 8.0));
+        assert!(right[4].0 > 8.0 && right[4].1 == 8.0);
+    }
+
+    fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+    }
+
+    #[test]
+    fn bars_sit_on_the_right_and_bottom_edges_short_of_the_corner() {
+        let viewport = b(10.0, 20.0, 300.0, 200.0);
+        let tall = size(px(300.0), px(800.0));
+        assert_eq!(layout(viewport, tall, true, true), [Some(b(294.0, 20.0, 16.0, 200.0)), None, None]);
+        let both = size(px(900.0), px(800.0));
+        assert_eq!(layout(viewport, both, true, true), [Some(b(294.0, 20.0, 16.0, 184.0)), Some(b(10.0, 204.0, 284.0, 16.0)), Some(b(294.0, 204.0, 16.0, 16.0))]);
+        // A viewer without a horizontal bar never shows one.
+        assert_eq!(layout(viewport, both, true, false), [Some(b(294.0, 20.0, 16.0, 200.0)), None, None]);
+        assert_eq!(layout(viewport, size(px(300.0), px(200.0)), true, true), [None, None, None]);
+    }
+
+    #[test]
+    fn a_horizontal_bar_measures_along_x_and_across_from_the_top() {
+        let origin = point(px(10.0), px(204.0));
+        assert_eq!(Orientation::Horizontal.along_across(origin, point(px(50.0), px(217.0))), (40.0, 13.0));
+        assert_eq!(Orientation::Vertical.along_across(origin, point(px(50.0), px(217.0))), (13.0, 40.0));
     }
 }

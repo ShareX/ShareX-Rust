@@ -79,6 +79,7 @@ pub struct NetworkMonitorWindow {
     ping_started: Option<Instant>,
     open_combo: Option<Combo>,
     selected_event: Option<usize>,
+    events_scroll: gpui::UniformListScrollHandle,
     /// The monitoring loop; dropping it stops monitoring.
     monitoring: Option<Task<()>>,
     focus: FocusHandle,
@@ -96,6 +97,7 @@ impl NetworkMonitorWindow {
             ping_started: None,
             open_combo: None,
             selected_event: None,
+            events_scroll: gpui::UniformListScrollHandle::new(),
             monitoring: None,
             focus: sharex_ui::focus::initial_focus(window, cx),
         };
@@ -459,7 +461,9 @@ impl NetworkMonitorWindow {
                 })
                 .collect()
         })
+        .track_scroll(&self.events_scroll)
         .size_full();
+        let list = sharex_ui::scroll_bar::reserve(list, &self.events_scroll, cx);
         grow(tool_panel(p), 1.15)
             .min_h_0()
             .flex()
@@ -499,7 +503,7 @@ impl NetworkMonitorWindow {
             .child(
                 // The `ListBox`'s Fluent background (`SystemControlBackgroundChromeMediumLowBrush`: #2B2B2B dark, #F2F2F2
                 // light), which is the palette's menu background in both themes.
-                sharex_ui::a11y::list_box(div().id("nm-events-list"), event_count).flex_1().min_h_0().relative().bg(hsla(p.background_menu)).child(list).when(!has_events, |d| {
+                sharex_ui::a11y::list_box(div().id("nm-events-list"), event_count).flex_1().min_h_0().relative().bg(hsla(p.background_menu)).child(list).child(sharex_ui::scroll_bar::vertical(&self.events_scroll)).when(!has_events, |d| {
                     d.child(
                         div()
                             .absolute()

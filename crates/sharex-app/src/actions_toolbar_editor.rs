@@ -13,6 +13,7 @@ use sharex_core::{HotkeyCategory, HotkeyType};
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
 use sharex_ui::controls::button_frame;
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
 use sharex_ui::{hsla, icon, Theme};
 use std::rc::Rc;
@@ -362,7 +363,7 @@ impl Render for ActionsToolbarEditor {
                 ),
             );
         }
-        let list_box = rows;
+        let list_box = rows.vertical_scroll_bar(&scroll, cx);
 
         let footer = div().flex().justify_end().child(
             sharex_ui::a11y::name(button_frame("close", &p, false, false), tr(m::ActionsToolbarEditorWindow_Close))

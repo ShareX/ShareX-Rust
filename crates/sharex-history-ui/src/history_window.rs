@@ -7,7 +7,6 @@ use crate::widgets::{by_value, checkered, combo, empty_state, text_box, toolbar_
 use crate::{file_exists, is_image, HistoryServices};
 use chrono::{Datelike, Local, NaiveDate};
 use gpui::component::input::{InputEvent, InputState};
-use gpui::component::scroll::Scrollbar;
 use gpui::{
     canvas, div, prelude::FluentBuilder, px, uniform_list, AnyElement, AnyWindowHandle, App, AppContext, Context, DispatchPhase, Entity, FocusHandle,
     Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -1332,6 +1331,7 @@ impl HistoryView {
         let list = uniform_list("history-list", count, cx.processor(move |this, range, window, cx| this.rows(range, width, window, cx)))
             .track_scroll(&self.scroll)
             .size_full();
+        let list = sharex_ui::scroll_bar::reserve(list, &self.scroll, cx);
         let empty_text = if self.items.is_empty() { tr(s::HistoryWindows_No_history_items) } else { tr(s::HistoryWindow_NoItemsMatchCurrentFilters) };
         div()
             .w(px(self.list_width))
@@ -1353,7 +1353,7 @@ impl HistoryView {
                     .min_h_0()
                     .font_weight(FontWeight::NORMAL)
                     .child(list)
-                    .child(Scrollbar::vertical(&self.scroll))
+                    .child(sharex_ui::scroll_bar::vertical(&self.scroll))
                     .when(!self.loaded, |d| d.child(empty_state(i::LOADING, 44.0, p.accent_icon, tr(s::HistoryWindows_Loading), &p)))
                     .when(self.loaded && count == 0, |d| d.child(empty_state(i::HISTORY, 44.0, p.text_secondary, empty_text, &p))),
             )

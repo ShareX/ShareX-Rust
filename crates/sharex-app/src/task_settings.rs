@@ -20,6 +20,7 @@ use sharex_theme::Rgba8;
 use sharex_ui::controls::{button_frame, color_swatch, disabled_foreground};
 use sharex_ui::flyout::{FlyoutEntry, Toggle};
 use sharex_ui::form::{compact_button, frame_input, settings_text_box, text_box_frame};
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::settings::{Card, Page, Row};
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::UploaderService;
@@ -812,7 +813,8 @@ impl Pages {
         let service_names: Vec<SharedString> = services.iter().map(|svc| SharedString::from(svc.service_name())).collect();
 
         let editor_list = editor.clone();
-        let list_row = Row::Custom(Rc::new(move |_, cx| {
+        let list_row = Row::Custom(Rc::new(move |window, cx| {
+            let scroll = sharex_ui::focus::keyed_scroll("uploader-filters-list", window, cx);
             let enabled = t.overrides("UseDefaultUploadSettings", cx);
             let filters = t.shown(cx).upload().uploader_filters;
             let selected = editor_list.read(cx).selected_row.filter(|&idx| idx < filters.len());
@@ -823,6 +825,7 @@ impl Pages {
                 .min_h(px(180.0))
                 .max_h(px(260.0))
                 .overflow_y_scroll()
+                .track_scroll(&scroll)
                 .p(px(4.0))
                 .rounded(px(4.0))
                 .border_1()
@@ -876,7 +879,7 @@ impl Pages {
                 );
             }
 
-            list.into_any_element()
+            list.vertical_scroll_bar(&scroll, cx).into_any_element()
         }));
 
         let editor_combo_get = editor.clone();

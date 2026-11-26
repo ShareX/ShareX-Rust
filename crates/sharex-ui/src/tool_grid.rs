@@ -9,6 +9,7 @@
 //! (`Theme::density`). All columns are as wide as the widest button.
 
 use crate::form::switch_pill;
+use crate::scroll_bar::ScrollBarExt;
 use crate::{hsla, icon, Theme};
 use gpui::{
     div, prelude::FluentBuilder, px, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
@@ -298,9 +299,9 @@ impl Render for ToolGrid {
                             .min_h_0()
                             .when(!self.preview, |d| d.overflow_y_scroll())
                             .track_scroll(&self.scroll)
-                            .child(div().relative().child(content).when(!self.preview, |d| d.child(edit))),
-                    )
-                    .child(gpui::component::scroll::Scrollbar::vertical(&self.scroll)),
+                            .child(div().relative().child(content).when(!self.preview, |d| d.child(edit)))
+                            .vertical_scroll_bar(&self.scroll, cx),
+                    ),
             )
     }
 }

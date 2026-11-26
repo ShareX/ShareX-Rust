@@ -17,6 +17,7 @@ use sharex_ui::controls::{button_frame, disabled_foreground};
 use sharex_ui::fields::{by_value, combo, empty_state, input, text_box, watermark};
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
 use sharex_ui::form::{check_box, combo_list};
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::tooltip::Tooltip;
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::custom::{syntax::Parser, CustomUploaderBody, CustomUploaderDestinationType as Dest, HttpMethod};
@@ -318,7 +319,7 @@ impl CustomUploaderSettings {
         let headers = rows(&item.headers, window, cx);
         let arguments = rows(&item.arguments, window, cx);
         let data_text = item.data.clone();
-        let data = cx.new(|cx| TextareaState::new(window, cx).default_value(data_text));
+        let data = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).default_value(data_text)));
         subs.push(cx.subscribe(&data, |this: &mut Self, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 this.apply(cx);
@@ -602,7 +603,7 @@ impl CustomUploaderSettings {
         self.open_combo = None;
         self.open_syntax_menu = None;
         let syntax_text = self.fields.as_ref().map(|f| f.url.read(cx).value().to_string()).unwrap_or_default();
-        let response = cx.new(|cx| TextareaState::new(window, cx));
+        let response = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx)));
         let syntax = cx.new(|cx| InputState::new(window, cx).default_value(syntax_text));
         let mut subs = Vec::new();
         subs.push(cx.subscribe(&response, |this: &mut Self, _, _: &InputEvent, cx| this.update_syntax_test(cx)));
@@ -872,7 +873,7 @@ impl CustomUploaderSettings {
                     .child(compact("new", true, true, &p).flex_1().h(px(40.0)).child(icon(i::PLUS, 15.0, p.accent_foreground)).child(tr(m::CustomUploaderSettingsWindow_New)).on_click(cx.listener(|this, _, w, cx| this.new_uploader(w, cx))))
                     .child(compact("import", false, true, &p).flex_1().h(px(40.0)).child(icon(i::DOWNLOAD, 15.0, p.text)).child(tr(m::CustomUploaderSettingsWindow_Import)).on_click(cx.listener(|this, _, w, cx| this.import(w, cx)))),
             )
-            .child(if filtered.is_empty() { div().flex_1().relative().child(empty_state(i::SEARCH, 24.0, p.text_secondary, empty_text, &p).px(px(16.0)).text_size(px(12.0)).text_center()).into_any_element() } else { list.into_any_element() })
+            .child(if filtered.is_empty() { div().flex_1().relative().child(empty_state(i::SEARCH, 24.0, p.text_secondary, empty_text, &p).px(px(16.0)).text_size(px(12.0)).text_center()).into_any_element() } else { list.vertical_scroll_bar(&scroll, cx).into_any_element() })
             .child(
                 div()
                     .flex()
@@ -896,7 +897,7 @@ impl CustomUploaderSettings {
             )
     }
 
-    fn key_value(&self, map: Map, title: &'static str, height: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn key_value(&self, map: Map, title: &'static str, height: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Theme::get(cx).palette.clone();
         let Some(f) = &self.fields else { return div().into_any_element() };
         let rows = match map {
@@ -904,7 +905,8 @@ impl CustomUploaderSettings {
             Map::Headers => &f.headers,
             Map::Arguments => &f.arguments,
         };
-        let mut list = div().id(SharedString::from(format!("kv-{title}"))).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(3.0));
+        let scroll = sharex_ui::focus::keyed_scroll(&format!("kv-{title}"), window, cx);
+        let mut list = div().id(SharedString::from(format!("kv-{title}"))).flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).flex().flex_col().gap(px(3.0));
         for (n, (k, v)) in rows.iter().enumerate() {
             let value_target = match map {
                 Map::Parameters => SyntaxTarget::ParameterValue(n),
@@ -937,7 +939,7 @@ impl CustomUploaderSettings {
                     .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(compact(SharedString::from(format!("kv-add-{title}")), false, true, &p).w(px(30.0)).px_0().child(icon(i::PLUS, 15.0, p.text)).on_click(cx.listener(move |this, _, w, cx| this.add_row(map, w, cx)))),
             )
-            .child(list)
+            .child(list.vertical_scroll_bar(&scroll, cx))
             .into_any_element()
     }
 
@@ -1088,8 +1090,8 @@ impl CustomUploaderSettings {
                         div()
                             .flex()
                             .gap(px(8.0))
-                            .child(div().flex_1().child(self.key_value(Map::Parameters, tr(m::CustomUploaderSettingsWindow_Parameters), 300.0, cx)))
-                            .child(div().flex_1().child(self.key_value(Map::Headers, tr(m::CustomUploaderSettingsWindow_Headers), 300.0, cx))),
+                            .child(div().flex_1().child(self.key_value(Map::Parameters, tr(m::CustomUploaderSettingsWindow_Parameters), 300.0, window, cx)))
+                            .child(div().flex_1().child(self.key_value(Map::Headers, tr(m::CustomUploaderSettingsWindow_Headers), 300.0, window, cx))),
                     )
                     .into_any_element()
             }
@@ -1123,7 +1125,7 @@ impl CustomUploaderSettings {
                         div()
                             .flex()
                             .gap(px(8.0))
-                            .child(div().flex_1().child(self.key_value(Map::Arguments, tr(m::CustomUploaderSettingsWindow_Arguments), 330.0, cx)))
+                            .child(div().flex_1().child(self.key_value(Map::Arguments, tr(m::CustomUploaderSettingsWindow_Arguments), 330.0, window, cx)))
                             .when(item.body == CustomUploaderBody::MultipartFormData, |d| {
                                 d.child(
                                     card(&p)
@@ -1234,7 +1236,7 @@ impl CustomUploaderSettings {
             }
         };
         let scroll = sharex_ui::focus::keyed_scroll("section", window, cx);
-        sharex_ui::focus::scroll_viewer(div(), &scroll).id("section").flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).pr(px(4.0)).flex().flex_col().gap(px(10.0)).child(title).child(body).into_any_element()
+        sharex_ui::focus::scroll_viewer(div(), &scroll).id("section").flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).pr(px(4.0)).flex().flex_col().gap(px(10.0)).child(title).child(body).vertical_scroll_bar(&scroll, cx).into_any_element()
     }
 
     /// Beautify or minify the JSON or XML request data.

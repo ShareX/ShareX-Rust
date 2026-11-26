@@ -22,6 +22,7 @@ use sharex_theme::{Palette, Rgba8};
 use sharex_tools::inspect_window::{self as iw, Handle, ListedWindow, WindowDetails};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::fields::{by_value, combo, toolbar_button};
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{hsla, icon, Theme};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -207,7 +208,7 @@ impl InspectWindow {
             .into_iter()
             .map(|property| {
                 let value = property.value.clone();
-                let text = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false).default_value(value));
+                let text = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false).default_value(value)));
                 PropertyView { property, text }
             })
             .collect();
@@ -378,7 +379,7 @@ impl InspectWindow {
                     })),
             );
         }
-        rows
+        rows.vertical_scroll_bar(&keys.scroll, cx)
             .occlude()
             .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
                 // Only a left press can reach the combo's click, which must then leave the list closed.
@@ -495,7 +496,7 @@ impl InspectWindow {
     }
 
     /// Window information: the header with Copy all and Refresh, then the properties or the empty state.
-    fn information(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn information(&self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = &theme.palette;
         let has_selection = self.target.is_some();
         let header = div()
@@ -512,14 +513,17 @@ impl InspectWindow {
                 toolbar_button("refresh", i::REFRESH, tr(t::InspectWindowWindow_Refresh), false, has_selection, p)
                     .when(has_selection, |b| b.on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx)))),
             );
+        let details_scroll = sharex_ui::focus::keyed_scroll("inspect-window-details", window, cx);
         let body = match &self.target {
             Some(target) => div()
                 .id("inspect-window-details")
                 .size_full()
                 .overflow_y_scroll()
+                .track_scroll(&details_scroll)
                 .flex()
                 .flex_col()
                 .children(target.properties.iter().map(|view| detail(view, theme)))
+                .vertical_scroll_bar(&details_scroll, cx)
                 .into_any_element(),
             None => div()
                 .size_full()
@@ -635,7 +639,7 @@ impl Render for InspectWindow {
                             .flex()
                             .gap(px(12.0))
                             .child(div().w(px(300.0)).flex_none().flex().flex_col().gap(px(12.0)).child(self.summary(&p)).children(settings))
-                            .child(self.information(&theme, cx)),
+                            .child(self.information(&theme, window, cx)),
                     ),
             )
     }
