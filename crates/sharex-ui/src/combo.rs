@@ -331,11 +331,10 @@ pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, 
     if !keys.enabled {
         return trigger;
     }
-    let s = state.read(cx);
-    // Avalonia's `:focus-visible`: on for focus from the keyboard (Tab), off for a click or after the list, and it
-    // stays while the pointer moves.
-    let highlight_fill = focused && !keys.open && !s.nav.quiet;
-    let focus = s.focus.clone();
+    let focus = state.read(cx).focus.clone();
+    // Avalonia's `:focus-visible`: on for focus from the keyboard (Tab), off for a click, for focus from code and
+    // after the list, and it stays while the pointer moves.
+    let highlight_fill = focused && !keys.open && !state.read(cx).nav.quiet && crate::focus::keyboard_focused(&focus, window, cx);
     let on_mouse = state.clone();
     let on_key = state.clone();
     let keys = Rc::new(keys);
@@ -343,6 +342,7 @@ pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, 
     let (wheel_focus, wheel_state) = (focus.clone(), state.clone());
     trigger
         .track_focus(&focus)
+        .child(crate::focus::reveal(&focus))
         .key_context(CONTEXT)
         // Any button focuses the element, and none of them is keyboard focus.
         .on_any_mouse_down(move |_, _, cx| {

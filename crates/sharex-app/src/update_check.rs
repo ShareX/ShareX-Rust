@@ -355,9 +355,8 @@ pub fn show(release: Release, cx: &mut App) {
     };
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
-        let focus = sharex_ui::focus::initial_focus(window, cx);
         window.activate_window();
-        cx.new(|_| UpdateWindow { release, focus })
+        cx.new(|cx| UpdateWindow { release, focus: sharex_ui::focus::initial_focus(window, cx) })
     });
     match opened {
         Ok(handle) => cx.global_mut::<OpenUpdateWindow>().0 = Some(handle),

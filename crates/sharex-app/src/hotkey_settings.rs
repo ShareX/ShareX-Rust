@@ -233,7 +233,7 @@ impl HotkeySettingsWindow {
     fn toolbar_button(&self, id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, cx: &mut Context<Self>, action: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> impl IntoElement {
         let p = Theme::get(cx).palette.clone();
         let fg = if enabled { p.text } else { sharex_ui::controls::disabled_foreground(&p) };
-        button_frame(id, &p, false, !enabled)
+        sharex_ui::a11y::name(button_frame(id, &p, false, !enabled), label)
             .h(px(34.0))
             .px(px(9.0))
             .py(px(4.0))
@@ -366,7 +366,7 @@ impl Render for HotkeySettingsWindow {
                 crate::hotkeys::HotkeyStatus::Failed => (i::CIRCLE_X, Rgba8::rgb(0xEF4444), tr(m::HotkeySettingsWindow_RegistrationFailed)),
                 crate::hotkeys::HotkeyStatus::NotConfigured => (i::CIRCLE_DASHED, p.text_secondary, tr(m::HotkeySettingsWindow_NotConfigured)),
             };
-            let task_selector = button_frame(("task", index), &p, false, false)
+            let task_selector = sharex_ui::a11y::name(button_frame(("task", index), &p, false, false), sharex_core::text::hotkey_type_description(job))
                 .flex_1()
                 .min_w_0()
                 .h(px(34.0))
@@ -406,7 +406,7 @@ impl Render for HotkeySettingsWindow {
                     }))
                     .child(task_cell)
                     .child(
-                        button_frame(("edit-row", index), &p, false, false)
+                        sharex_ui::a11y::name(button_frame(("edit-row", index), &p, false, false), tr(m::HotkeySettingsWindow_EditTaskSettings))
                             .size(px(34.0))
                             .flex()
                             .items_center()
@@ -418,7 +418,7 @@ impl Render for HotkeySettingsWindow {
                             })),
                     )
                     .child(
-                        button_frame(("hotkey", index), &p, capturing, false)
+                        sharex_ui::a11y::name(button_frame(("hotkey", index), &p, capturing, false), hotkey_text.clone())
                             .w(px(180.0))
                             .h(px(34.0))
                             .px(px(16.0))
@@ -566,7 +566,7 @@ impl Render for HotkeySettingsWindow {
                 let e1 = entity2.clone();
                 let e2 = entity2.clone();
                 d.child(
-                    div().absolute().inset_0().bg(hsla(p.overlay_modal)).flex().items_center().justify_center().child(
+                    sharex_ui::focus::modal_scope(div()).absolute().inset_0().bg(hsla(p.overlay_modal)).flex().items_center().justify_center().child(
                         div()
                             .id("reset-dialog")
                             .occlude()
@@ -593,15 +593,14 @@ impl Render for HotkeySettingsWindow {
                                     .flex()
                                     .justify_end()
                                     .gap(px(8.0))
-                                    .child(sharex_ui::dialog::button("reset-cancel", &p).child(tr(m::HotkeySettingsWindow_Cancel)).on_click(move |_, _, cx| {
+                                    .child(sharex_ui::a11y::name(sharex_ui::dialog::button("reset-cancel", &p), tr(m::HotkeySettingsWindow_Cancel)).child(tr(m::HotkeySettingsWindow_Cancel)).on_click(move |_, _, cx| {
                                         e1.update(cx, |v, cx| {
                                             v.confirm_reset = false;
                                             cx.notify();
                                         })
                                     }))
                                     .child(
-                                        div()
-                                            .id("reset-confirm")
+                                        sharex_ui::a11y::button(div().id("reset-confirm"), tr(m::HotkeySettingsWindow_Reset))
                                             .h(px(40.0))
                                             .px(px(10.0))
                                             .flex()

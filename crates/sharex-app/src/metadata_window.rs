@@ -507,8 +507,7 @@ impl MetadataWindow {
 
     /// The confirmation over the window (`IsConfirmingStrip`).
     fn confirm_overlay(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("meta-confirm")
+        sharex_ui::focus::modal_scope(div().id("meta-confirm"))
             .absolute()
             .inset_0()
             .occlude()

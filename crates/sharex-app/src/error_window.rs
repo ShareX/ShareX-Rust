@@ -236,19 +236,19 @@ impl ErrorWindow {
             .items_center()
             .gap(px(7.0))
             .when(b.bug_report, |d| {
-                d.child(compact(dialog::button("send-bug-report", p)).child(tr(h::ErrorWindow_Send_bug_report)).on_click(move |_, _, _| sharex_core::shell::open_url(&bug_report)))
+                d.child(compact(sharex_ui::a11y::name(dialog::button("send-bug-report", p), tr(h::ErrorWindow_Send_bug_report))).child(tr(h::ErrorWindow_Send_bug_report)).on_click(move |_, _, _| sharex_core::shell::open_url(&bug_report)))
             })
-            .when(b.open_log, |d| d.child(compact(dialog::button("open-log-file", p)).child(tr(h::ErrorWindow_Open_log_file)).on_click(move |_, _, _| sharex_core::shell::open_path(&log_file))))
+            .when(b.open_log, |d| d.child(compact(sharex_ui::a11y::name(dialog::button("open-log-file", p), tr(h::ErrorWindow_Open_log_file))).child(tr(h::ErrorWindow_Open_log_file)).on_click(move |_, _, _| sharex_core::shell::open_path(&log_file))))
             .child(div().flex_1())
             .when(b.continue_quit, |d| {
-                d.child(compact(dialog::primary_button("continue", p)).child(tr(h::ErrorWindow_Continue)).on_click(cx.listener(|this, _, window, cx| this.press_default(window, cx))))
-                    .child(compact(dialog::button("quit", p)).child(tr(h::ErrorWindow_Quit)).on_click(|_, window, cx| {
+                d.child(compact(sharex_ui::a11y::name(dialog::primary_button("continue", p), tr(h::ErrorWindow_Continue))).child(tr(h::ErrorWindow_Continue)).on_click(cx.listener(|this, _, window, cx| this.press_default(window, cx))))
+                    .child(compact(sharex_ui::a11y::name(dialog::button("quit", p), tr(h::ErrorWindow_Quit))).child(tr(h::ErrorWindow_Quit)).on_click(|_, window, cx| {
                         log::info!("ShareX closing. Reason: Unhandled exception.");
                         window.remove_window();
                         crate::exit(cx);
                     }))
             })
-            .when(b.ok, |d| d.child(compact(dialog::primary_button("ok", p)).child(tr(h::ErrorWindow_OK)).on_click(cx.listener(|this, _, window, cx| this.press_default(window, cx)))))
+            .when(b.ok, |d| d.child(compact(sharex_ui::a11y::name(dialog::primary_button("ok", p), tr(h::ErrorWindow_OK))).child(tr(h::ErrorWindow_OK)).on_click(cx.listener(|this, _, window, cx| this.press_default(window, cx)))))
     }
 }
 

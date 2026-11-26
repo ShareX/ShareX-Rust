@@ -117,6 +117,7 @@ pub fn card() -> Card {
                                         .track(track)
                                         .track_height(2.0)
                                         .fill()
+                                        .name(label(area))
                                         .on_change(move |v, _, cx| {
                                             set_area_spacing(area, v, cx);
                                         }),
