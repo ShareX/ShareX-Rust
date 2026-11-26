@@ -306,7 +306,7 @@ impl ClipboardFormatsPage {
                 // `ListBoxItem` (padding 12,9,12,12) with the template's `Margin="4,2"`: the description, then the
                 // format as a hint, which wraps and keeps its line breaks.
                 format_a11y(format, index, is_selected, list_focused)
-                    .apply(div().id(("clipboard-format", index)))
+                    .apply(div().id(("clipboard-format", index))).map(sharex_ui::focus::list_item)
                     .pl(px(16.0))
                     .pr(px(16.0))
                     .pt(px(11.0))
@@ -343,7 +343,7 @@ impl ClipboardFormatsPage {
             .gap(px(5.0))
             .child(
                 sharex_ui::a11y::list_box(div().id("clipboard-formats-list"), Self::formats(cx).len())
-                    .track_focus(&self.list_focus)
+                    .map(|d| sharex_ui::focus::list_area(d, &self.list_focus))
                     .on_key_down(cx.listener(Self::on_list_key))
                     .min_h(px(260.0))
                     .bg(hsla(p.background_main))

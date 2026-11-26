@@ -356,7 +356,9 @@ impl HistoryView {
         let mut visible = HashSet::new();
         let mut out = Vec::new();
         for row in range {
-            let mut line = div().flex();
+            // Each row is a `ListBoxItem` (`ThumbnailRows`) as wide as the list, so a press anywhere on it, between the
+            // cards or beside the last one, focuses the list.
+            let mut line = sharex_ui::focus::list_item(div().w_full().flex());
             for index in row * columns..((row + 1) * columns).min(loaded) {
                 let item = self.items[self.filtered[index]].clone();
                 visible.insert(item.id);
@@ -532,7 +534,7 @@ impl HistoryView {
             .child(
                 // One list of cards for screen readers; the rows are layout only.
                 sharex_ui::a11y::list_box(div().id("image-grid"), loaded)
-                    .track_focus(&self.list_focus)
+                    .map(|d| sharex_ui::focus::list_area(d, &self.list_focus))
                     .flex_1()
                     .min_h_0()
                     .m(px(6.0))

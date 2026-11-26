@@ -345,7 +345,7 @@ impl Render for ActionsToolbarEditor {
                     .child(div().flex_1().min_w_0().font_weight(FontWeight::NORMAL).whitespace_nowrap().overflow_hidden().text_ellipsis().child(title(job)))
             };
             rows = rows.child(
-                div().p(px(2.0)).child(
+                sharex_ui::focus::list_item(div().p(px(2.0))).child(
                     div()
                         .id(("action-row", index))
                         .min_h(px(36.0))
