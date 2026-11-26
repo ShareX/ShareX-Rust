@@ -2,7 +2,7 @@
 //! main window navigation, the tray menu and the task menus.
 //!
 //! Layout of an item (Fluent `MenuItem` template, measured against the reference): a 16px toggle column (only
-//! when an item of the menu has a check mark) and a 16px icon column (only when an item has an icon), each followed by
+//! when an item of the menu has a check mark or radio dot) and a 16px icon column (only when an item has an icon), each followed by
 //! `MenuIconPresenterMargin` (12px); the header; the input gesture 24px after it; the 8px submenu chevron 12px after
 //! that. Items are 28px tall with padding 7,2 and separators have margins 6,2 (`ShareX.Density.Menu.*`); the menu has
 //! a 1px border, radius 6, padding 6,2 (`ShareX.Density.Menu.Padding`) and a 4px scroller margin above and below.
