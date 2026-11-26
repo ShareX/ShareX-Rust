@@ -15,7 +15,7 @@ use gpui::{
 };
 use serde_json::Value;
 use sharex_theme::Palette;
-use sharex_ui::fields::{by_value, input, text_box};
+use sharex_ui::fields::{by_value, input, text_box_for};
 use sharex_ui::form::check_box;
 use sharex_ui::hsla;
 
@@ -244,7 +244,7 @@ impl SettingsForm {
                 RowControl::Text(state) => labeled(
                     &field.label,
                     p,
-                    text_box(p)
+                    text_box_for(&gpui::Focusable::focus_handle(state, cx), true, p)
                         .min_h(px(32.0))
                         .h(px(32.0))
                         .px(px(8.0))
@@ -255,7 +255,7 @@ impl SettingsForm {
                 RowControl::Lines(state) => labeled(
                     &field.label,
                     p,
-                    text_box(p)
+                    text_box_for(&gpui::Focusable::focus_handle(state, cx), true, p)
                         .flex_1()
                         .min_h(px(72.0))
                         .p(px(6.0))

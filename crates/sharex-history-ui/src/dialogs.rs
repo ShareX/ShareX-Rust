@@ -286,7 +286,7 @@ impl HistoryView {
                     .flex_col()
                     .gap(px(12.0))
                     .child(heading(tr(s::HistoryWindows_History_statistics)))
-                    .child(text_box(&p).flex_1().min_h_0().items_start().py(px(6.0)).child(Textarea::new(state).appearance(false).readonly(true).h_full()))
+                    .child(sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(state, cx), true, &p).flex_1().min_h_0().items_start().py(px(6.0)).child(Textarea::new(state).appearance(false).readonly(true).h_full()))
                     .child(buttons().child(text_button("stats-close", tr(s::HistoryWindows_Close), true, &p).on_click(cx.listener(|this, _, w, cx| this.close_modal(w, cx)))))
                     .into_any_element(),
             ),
@@ -303,7 +303,7 @@ impl HistoryView {
                             div()
                                 .flex()
                                 .gap(px(8.0))
-                                .child(text_box(&p).flex_1().child(div().flex_1().relative().child(sharex_ui::a11y::text_input(crate::widgets::input(folder), tr(s::HistoryWindows_Folder_path))).children(crate::widgets::watermark(folder, tr(s::HistoryWindows_Folder_path), 0.0, cx))))
+                                .child(sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(folder, cx), true, &p).flex_1().child(div().flex_1().relative().child(sharex_ui::a11y::text_input(crate::widgets::input(folder), tr(s::HistoryWindows_Folder_path))).children(crate::widgets::watermark(folder, tr(s::HistoryWindows_Folder_path), 0.0, cx))))
                                 .child(text_button("browse", tr(s::HistoryWindows_Browse), true, &p).on_click(cx.listener(|this, _, _, cx| this.browse_import_folder(cx)))),
                         )
                         .child(
@@ -384,7 +384,7 @@ impl HistoryView {
                 };
                 let mut grid = div().flex().flex_col().gap(px(8.0));
                 for (i, field) in fields.iter().enumerate() {
-                    grid = grid.child(row(labels[i], text_box(&p).child(div().flex_1().child(sharex_ui::a11y::text_input(crate::widgets::input(field), labels[i]))).into_any_element()));
+                    grid = grid.child(row(labels[i], sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(field, cx), true, &p).child(div().flex_1().child(sharex_ui::a11y::text_input(crate::widgets::input(field), labels[i]))).into_any_element()));
                     if i == 1 {
                         // The date is read-only.
                         grid = grid.child(row(tr(s::HistoryWindows_Date), text_box(&p).text_color(hsla(p.text_secondary)).child(date.clone()).into_any_element()));
@@ -396,7 +396,7 @@ impl HistoryView {
                         .gap(px(10.0))
                         .child(div().w(px(120.0)).flex_none().pt(px(8.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(s::HistoryWindows_Tags)))
                         .child(
-                            text_box(&p)
+                            sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(tags, cx), true, &p)
                                 .relative()
                                 .flex_1()
                                 .h(px(110.0))
@@ -431,7 +431,7 @@ impl HistoryView {
                     .gap(px(12.0))
                     .child(heading(title))
                     .child(div().font_weight(FontWeight::NORMAL).child(message.clone()))
-                    .children(input.as_ref().map(|i| text_box(&p).child(div().flex_1().child(crate::widgets::input(i)))))
+                    .children(input.as_ref().map(|i| sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(i, cx), true, &p).child(div().flex_1().child(crate::widgets::input(i)))))
                     .child(
                         buttons()
                             .child(text_button("prompt-confirm", *confirm, true, &p).on_click(cx.listener(|this, _, w, cx| this.confirm_prompt(w, cx))))

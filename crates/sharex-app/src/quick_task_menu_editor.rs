@@ -402,7 +402,7 @@ impl QuickTaskMenuEditor {
                     .gap(px(3.0))
                     .child(div().line_height(px(18.0)).font_weight(FontWeight::NORMAL).child(menu_text))
                     // `TextBox.form-control`: at least 32 high, padding 8,4.
-                    .child(sharex_ui::form::text_box_frame(true, &p).child(sharex_ui::a11y::text_input(sharex_ui::form::frame_input(&editor.name).w_full(), menu_text)))
+                    .child(sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(&editor.name, cx), true, &p).child(sharex_ui::a11y::text_input(sharex_ui::form::frame_input(&editor.name).w_full(), menu_text)))
                     .child(hint(tr(m::QuickTaskMenuEditorWindow_MenuTextHint), &p)),
             )
             .child(

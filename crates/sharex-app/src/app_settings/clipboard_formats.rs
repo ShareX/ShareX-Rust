@@ -13,7 +13,7 @@ use sharex_core::settings::ClipboardFormat;
 use sharex_icons::app as i;
 use sharex_l10n::{helpers as h, main as m, tr};
 use sharex_ui::flyout::{FlyoutEntry, FlyoutMenu};
-use sharex_ui::form::{compact_button, hint, text_box_frame};
+use sharex_ui::form::{compact_button, hint, text_box_frame_for};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::settings::{Card, Page, Row};
 use sharex_ui::{hsla, icon, Theme};
@@ -383,6 +383,7 @@ impl ClipboardFormatsPage {
         let label = |text: &'static str| div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text);
         // The variable menu replaces the input's own Cut, Copy and Paste menu: the builder opens it and returns the
         // empty native menu, which is not shown.
+        let format_focus = gpui::Focusable::focus_handle(&editor.format, cx);
         let format_box = {
             let view = cx.entity().downgrade();
             let input = editor.format.downgrade();
@@ -442,7 +443,7 @@ impl ClipboardFormatsPage {
                                     .gap(px(3.0))
                                     .child(label(tr(m::ApplicationSettingsWindow_Description)))
                                     // `TextBox.form-control`: padding 8,4, so the text starts 8px in.
-                                    .child(text_box_frame(true, &p).min_w(px(300.0)).child(sharex_ui::a11y::text_input(Input::new(&editor.description).appearance(false).px_0(), tr(m::ApplicationSettingsWindow_Description)))),
+                                    .child(text_box_frame_for(&gpui::Focusable::focus_handle(&editor.description, cx), true, &p).min_w(px(300.0)).child(sharex_ui::a11y::text_input(Input::new(&editor.description).appearance(false).px_0(), tr(m::ApplicationSettingsWindow_Description)))),
                             )
                             .child(
                                 div()
@@ -453,7 +454,7 @@ impl ClipboardFormatsPage {
                                     // `Height="150"`, `AcceptsReturn`, wrapping, text at the top.
                                     // The multi-line editor pads its text by its size (8,2 at `Size(16)`, with the 14px text of the
                                     // other inputs), which with 2px here gives the box's padding 8,4.
-                                    .child(text_box_frame(true, &p).h(px(150.0)).items_start().px_0().py(px(2.0)).child(format_box))
+                                    .child(text_box_frame_for(&format_focus, true, &p).h(px(150.0)).items_start().px_0().py(px(2.0)).child(format_box))
                                     .child(hint(tr(m::ApplicationSettingsWindow_RightClickToInsertAVariable), &p).font_weight(FontWeight::NORMAL)),
                             )
                             .child(hint(supported_variables_text(), &p).font_weight(FontWeight::NORMAL))

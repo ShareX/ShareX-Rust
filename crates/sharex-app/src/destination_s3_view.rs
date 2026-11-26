@@ -20,7 +20,7 @@ use serde_json::Value;
 use sharex_theme::Palette;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::fields::by_value;
-use sharex_ui::form::{check_box, combo_box, combo_list, compact_button, text_box_frame};
+use sharex_ui::form::{check_box, combo_box, combo_list, compact_button, text_box_frame, text_box_frame_for};
 use sharex_ui::{hsla, icon};
 use sharex_uploaders::config::{AmazonS3Settings, AmazonS3StorageClass};
 use sharex_uploaders::s3::{S3_ENDPOINTS, s3_endpoint_for, s3_preview_url_at};
@@ -684,7 +684,7 @@ fn with_link(editor: gpui::Div, link: Option<Link>, key: &str, p: &Palette) -> g
 fn text_editor(state: &Entity<InputState>, name: &str, enabled: bool, p: &Palette, cx: &App) -> gpui::Div {
     // Drawn on every render, so it follows the gating check box.
     sharex_ui::focus::skip_input(state, !enabled, cx);
-    text_box_frame(enabled, p).flex_1().min_w_0().child(
+    text_box_frame_for(&gpui::Focusable::focus_handle(state, cx), enabled, p).flex_1().min_w_0().child(
         div().flex_1().min_w_0().child(
             sharex_ui::a11y::text_input(Input::new(state)
                 .appearance(false)

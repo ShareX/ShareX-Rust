@@ -761,7 +761,7 @@ impl DirectoryIndexerWindow {
                 .child(section_heading(tr(s::DirectoryIndexerWindow_Text_output), p))
                 .child(Self::row(
                     tr(s::DirectoryIndexerWindow_Indentation),
-                    fields::text_box(p).flex_1().min_w_0().child(div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(fields::input(&self.indentation_input), tr(s::DirectoryIndexerWindow_Indentation)))),
+                    fields::text_box_for(&gpui::Focusable::focus_handle(&self.indentation_input, cx), true, p).flex_1().min_w_0().child(div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(fields::input(&self.indentation_input), tr(s::DirectoryIndexerWindow_Indentation)))),
                     p,
                 ))
                 .child(self.switch_row(Toggle::EmptyLineAfterFolders, true, p, cx)),
@@ -911,7 +911,7 @@ fn switch_pill(on: bool, enabled: bool, p: &Palette) -> gpui::Div {
 /// A `TextBox` with its placeholder, disabled when `enabled` is false ([`fields::text_box_with`]). It is named after the
 /// placeholder (D034).
 fn text_input(state: &Entity<InputState>, placeholder: &'static str, enabled: bool, p: &Palette, cx: &App) -> gpui::Div {
-    let frame = fields::text_box_with(enabled, p).flex_1().min_w_0().relative();
+    let frame = fields::text_box_for(&gpui::Focusable::focus_handle(state, cx), enabled, p).flex_1().min_w_0().relative();
     sharex_ui::focus::skip_input(state, !enabled, cx);
     frame
         .child(div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), placeholder).readonly(!enabled)))
