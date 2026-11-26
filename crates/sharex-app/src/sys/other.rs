@@ -42,3 +42,9 @@ pub fn show_popup_at(_native_handle: isize, _rect: Option<super::DesktopRect>, _
     false
 }
 
+
+/// The lines GPUI scrolls for one wheel notch: 3 on Linux X11 and Wayland (GPUI's `SCROLL_LINES`); on macOS GPUI
+/// passes the system's line delta on, about 1 a notch.
+pub fn wheel_lines_per_notch() -> f32 {
+    if cfg!(target_os = "macos") { 1.0 } else { 3.0 }
+}

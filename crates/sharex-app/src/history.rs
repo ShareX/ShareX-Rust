@@ -15,8 +15,8 @@ fn download_preview_image(proxy: Option<sharex_uploaders::http::ProxySettings>, 
 }
 
 /// The actions `TaskHelpers.OpenHistory` gives both windows. The photo editor (PE-02), the video trimmer (TL-35), the
-/// animated GIF trimmer (TL-32), Analyze image (TL-23) and the image viewer (TL-28) are not built yet, so their entries
-/// stay hidden, as the windows hide an action that is not given.
+/// animated GIF trimmer (TL-32) and Analyze image (TL-23) are not built yet, so their entries stay hidden, as the
+/// windows hide an action that is not given.
 fn services(cx: &App) -> HistoryServices {
     let proxy = crate::upload::job_proxy(&AppState::get(cx).config);
     HistoryServices {
@@ -31,6 +31,8 @@ fn services(cx: &App) -> HistoryServices {
             let task = AppState::get(cx).default_task_settings();
             crate::pin_to_screen::pin_file(path, &task, cx);
         })),
+        // `ImageViewerWindowIntegration.ShowImage(filePaths, selectedIndex, owner)`.
+        show_images: Some(Rc::new(|paths, index, cx| crate::image_viewer::show_files(paths, index, cx))),
         download_image: Some(Arc::new(move |url, cancel| download_preview_image(proxy.clone(), url, cancel))),
         ..Default::default()
     }

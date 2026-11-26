@@ -501,14 +501,14 @@ impl MainWindow {
             .on_any_mouse_down(cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
                 match e.button {
-                    // Once for a double-click: the image viewer (TL-28) is not ported, so the file opens in its
-                    // application, which a second press would open again. A press that only completes a double-click
+                    // `ShowImagesInViewer`. Once for a double-click: the viewer opens when its image has loaded, so a
+                    // second press could still land here and open another. A press that only completes a double-click
                     // begun elsewhere (the pane appeared under the pointer) still opens it.
                     MouseButton::Left if this.preview.has_image() => {
                         let repeat = is_repeat_press(this.preview.previous_press_opened, e.click_count);
                         this.preview.press_opened = true;
                         if !repeat && let Some(path) = this.preview.path.clone() {
-                            ClickCommand::ShowImage(path).run(cx);
+                            ClickCommand::ShowImages(path).run(cx);
                         }
                     }
                     MouseButton::Right => {

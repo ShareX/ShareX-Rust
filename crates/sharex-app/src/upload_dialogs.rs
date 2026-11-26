@@ -6,7 +6,7 @@ use crate::state::AppState;
 use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui::{
     div, img, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, Global,
-    ImageSource, InteractiveElement, IntoElement, KeyDownEvent, ObjectFit, ParentElement, Render, RenderImage, SharedString,
+    ImageSource, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ObjectFit, ParentElement, Render, RenderImage, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, WindowHandle,
 };
 use sharex_core::settings::TaskSettings;
@@ -444,7 +444,7 @@ impl UploadDialog {
     fn clipboard_card(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let files_scroll = sharex_ui::focus::keyed_scroll("clipboard-files", window, cx);
         match &self.clipboard {
-            ClipboardContent::Image(_, render) => card(p)
+            ClipboardContent::Image(image, render) => card(p)
                 .flex_1()
                 .min_h_0()
                 .child(
@@ -453,6 +453,15 @@ impl UploadDialog {
                         .inset_0()
                         .rounded(px(5.0))
                         .overflow_hidden()
+                        // `OnImagePreviewPressed`: a left press shows the image in the image viewer.
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, {
+                            let image = image.clone();
+                            move |_, _, cx| {
+                                cx.stop_propagation();
+                                crate::image_viewer::show_image(Arc::new(image.clone()), None, cx);
+                            }
+                        })
                         .child(checkered(p.checker_base, p.checker_alt))
                         .child(div().absolute().inset(px(10.0)).child(img(ImageSource::Render(render.clone())).size_full().object_fit(ObjectFit::Contain))),
                 )
