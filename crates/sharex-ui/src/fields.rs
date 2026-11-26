@@ -35,7 +35,8 @@ pub fn checkered(base: Rgba8, alt: Rgba8) -> impl IntoElement {
 /// A toolbar `Button` with an icon and a label (spacing 8), 40px tall; `active` draws the accent fill.
 pub fn toolbar_button(id: impl Into<ElementId>, icon_key: &'static str, label: impl Into<SharedString>, active: bool, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     let fg = if !enabled { disabled_foreground(p) } else if active { p.accent_foreground } else { p.text };
-    button_frame(id, p, active, !enabled)
+    let label: SharedString = label.into();
+    crate::a11y::name(button_frame(id, p, active, !enabled), label.clone())
         .h(px(40.0))
         .px(px(10.0))
         .flex()
@@ -44,13 +45,14 @@ pub fn toolbar_button(id: impl Into<ElementId>, icon_key: &'static str, label: i
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(fg))
         .child(icon(icon_key, 14.0, fg))
-        .child(label.into())
+        .child(label)
 }
 
 /// A `Button` with a text label (height 40, padding 10,6).
 pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     let fg = if enabled { p.text } else { disabled_foreground(p) };
-    content_text(button_frame(id, p, false, !enabled))
+    let label: SharedString = label.into();
+    content_text(crate::a11y::name(button_frame(id, p, false, !enabled), label.clone()))
         .h(px(40.0))
         .px(px(10.0))
         .flex()
@@ -58,7 +60,7 @@ pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>, ena
         .justify_center()
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(fg))
-        .child(label.into())
+        .child(label)
 }
 
 /// A `TextBox` frame (min height 40, padding 8,6) holding a text input.
@@ -153,7 +155,8 @@ fn watermark_text(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
         .child(text.into())
 }
 
-/// A text input for a `text_box` frame, without its own padding (the frame has the `TextBox` padding).
+/// A text input for a `text_box` frame, without its own padding (the frame has the `TextBox` padding). Name it after
+/// its label with [`crate::a11y::text_input`].
 pub fn input(state: &gpui::Entity<gpui::component::input::InputState>) -> gpui::component::input::Input {
     gpui::component::input::Input::new(state).appearance(false).px_0()
 }

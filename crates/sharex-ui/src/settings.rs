@@ -402,6 +402,7 @@ impl SettingsView {
                 })
                 .enabled(enabled);
                 let trigger = combo_box(SharedString::from(format!("{key}-box")), text, *min_width, enabled, open, &p)
+                    .map(|t| crate::a11y::name(t, label.clone().unwrap_or_default()))
                     .h(px(control_h))
                     .pl(px(d.settings_control_padding.left))
                     .pr(px(d.settings_control_padding.right))
@@ -423,7 +424,8 @@ impl SettingsView {
             Row::Text { label, get, set, password } => {
                 let value = get(cx);
                 let state = self.input(&key, value, set.clone(), *password, window, cx);
-                let control = settings_text_box(true, &p, &d).min_w(px(300.0)).flex_1().child(frame_input(&state)).into_any_element();
+                let input = crate::a11y::text_input(frame_input(&state), label.clone().unwrap_or_default());
+                let control = settings_text_box(true, &p, &d).min_w(px(300.0)).flex_1().child(input).into_any_element();
                 labeled(label, div().flex_1().flex().child(control).into_any_element())
             }
             Row::Number { label, min, max, get, set, suffix } => {
@@ -450,8 +452,19 @@ impl SettingsView {
                         state.update(cx, |s, cx| s.set_value(format_number(v), window, cx));
                     }
                 };
+                // A `Spinner` with RangeValue for screen readers, as Avalonia's `NumericUpDown`, named after its label;
+                // Increment and Decrement step it as the spinner's buttons do.
+                let on_step: Rc<dyn Fn(bool, &mut Window, &mut App)> = {
+                    let (up, down) = (Rc::new(step(1.0)), Rc::new(step(-1.0)));
+                    Rc::new(move |increment, window, cx| {
+                        let click = gpui::ClickEvent::default();
+                        if increment { up(&click, window, cx) } else { down(&click, window, cx) }
+                    })
+                };
+                let spin = crate::a11y::RangeA11y::new(label.clone(), value, min, max, 1.0);
                 // `NumericUpDown.form-control`: width 130, height `NumberBoxHeight` (40), a spinner on the right.
-                let control = div()
+                let control = spin
+                    .apply(div().id(SharedString::from(format!("{key}-number"))), gpui::Role::SpinButton, on_step)
                     .flex()
                     .items_center()
                     .gap(px(8.0))
@@ -460,7 +473,7 @@ impl SettingsView {
                             .w(px(130.0))
                             .h(px(d.settings_number_box_height))
                             .pr(px(0.0))
-                            .child(div().flex_1().child(frame_input(&state).text_center()))
+                            .child(div().flex_1().child(crate::a11y::text_input(frame_input(&state), label.clone()).text_center()))
                             // `ButtonSpinner` on the right: two 34px buttons side by side, separated by the border color.
                             .child(
                                 div()
@@ -507,7 +520,13 @@ impl SettingsView {
                 let fg = if enabled { p.text } else { crate::controls::disabled_foreground(&p) };
                 let k = key.clone();
                 let menu = menu.clone();
+                let shown = text(cx);
+                // Named after its label, with the value it shows read after it; without a label, after the value.
                 let button = crate::controls::button_frame(SharedString::from(format!("{key}-menu")), &p, false, !enabled)
+                    .map(|b| match label {
+                        Some(l) => crate::a11y::name(b, l.clone()).aria_description(shown.clone()),
+                        None => crate::a11y::name(b, shown.clone()),
+                    })
                     .min_w(px(*min_width))
                     // Without a label the button stretches (`TaskFlagsMenu`, `HorizontalAlignment.Stretch`).
                     .when(label.is_none(), |b| b.flex_1())
@@ -519,7 +538,7 @@ impl SettingsView {
                     .items_center()
                     .gap(px(7.0))
                     .child(icon(get_icon(cx), 16.0, if enabled { p.accent_icon } else { fg }))
-                    .child(div().flex_1().whitespace_nowrap().overflow_hidden().font_weight(FontWeight::NORMAL).text_color(hsla(fg)).child(text(cx)))
+                    .child(div().flex_1().whitespace_nowrap().overflow_hidden().font_weight(FontWeight::NORMAL).text_color(hsla(fg)).child(shown))
                     .child(icon(sharex_icons::app::CHEVRON_DOWN, 14.0, fg))
                     .when(enabled, |d| {
                         d.on_click(cx.listener(move |v, _, _, cx| {
@@ -559,6 +578,7 @@ impl SettingsView {
                 // `ColorPickerDropdown`: a 24px swatch (radius 4, 6px gap) and a 10px chevron, 62 x 40 as the C# app
                 // draws it (its `MinWidth="130"` does not reach the button).
                 let button = crate::controls::DropdownButton::new(SharedString::from(format!("{key}-color")), div().mr(px(6.0)).child(crate::controls::color_swatch(color, 24.0, 4.0, false, &p)))
+                    .name(label.clone().unwrap_or_default())
                     .open(open)
                     .on_click(cx.listener(move |v, e: &gpui::ClickEvent, window, cx| {
                         if crate::dismiss::just_closed(&k, e) {
@@ -690,9 +710,16 @@ impl Render for SettingsView {
             let indent = 37.0 + 16.0 * page.level as f32;
             let is_parent = page.level == 0 && visible.get(n + 1).is_some_and(|next| next.level > 0);
             let fg = if selected { p.accent_foreground } else { p.text };
+            // A `TreeItem` named after the page, selected while it shows (`SettingsNavigation`'s `TreeView`).
+            let tree_item = div()
+                .id(SharedString::from(format!("nav-{id}")))
+                .role(gpui::Role::TreeItem)
+                .aria_label(page.title.clone())
+                .aria_selected(selected)
+                .aria_level(page.level as usize + 1)
+                .when(is_parent, |d| d.aria_expanded(true));
             nav = nav.child(
-                div()
-                    .id(SharedString::from(format!("nav-{id}")))
+                tree_item
                     .min_h(px(d.settings_nav_item_min_height))
                     .my(px(1.0))
                     .rounded(px(4.0))
@@ -740,12 +767,12 @@ impl Render for SettingsView {
                         div()
                             .flex_1()
                             .relative()
-                            .child(Input::new(&self.search).appearance(false))
+                            .child(crate::a11y::text_input(Input::new(&self.search).appearance(false), sharex_l10n::tr(sharex_l10n::avalonia::SettingsNavigation_Search_settings)))
                             // The input's own padding comes before its text; 9px lines the watermark up with the reference.
                             .children(crate::fields::watermark(&self.search, sharex_l10n::tr(sharex_l10n::avalonia::SettingsNavigation_Search_settings), 9.0, cx)),
                     ),
             )
-            .child(div().id("settings-nav").flex_1().overflow_y_scroll().child(nav));
+            .child(div().id("settings-nav").role(gpui::Role::Tree).flex_1().overflow_y_scroll().child(nav));
 
         // The page: `PageMargin` (28,24,28,32); the title (`PageTitleFontSize` 24px SemiBold accent, `PageTitleIconSize`
         // 22px icon, spacing 9) then `PageTitleMargin` (14px).
@@ -799,8 +826,8 @@ impl Render for SettingsView {
         self.synced.retain(|k, _| k.starts_with(&prefix));
 
         let entity = cx.entity();
-        div()
-            .id("settings")
+        // The window's focus, before Tab moves it to a control, needs a node of its own.
+        crate::a11y::focus_container(div().id("settings"))
             .track_focus(&self.focus)
             .map(crate::focus::tab_navigation)
             .size_full()

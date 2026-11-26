@@ -11,6 +11,12 @@
 //! An open menu takes the keyboard focus and answers the keys as ShareX's menus do ([`nav`]); it keeps the other keys
 //! from the window under it, and gives the focus back when it closes. The item the keyboard highlights has Fluent's
 //! `MenuItem:selected` look, the item under the pointer ShareX's hover look over it.
+//!
+//! Screen readers see a `Menu` of `MenuItem`s named after their headers ([`item_a11y`]), as the C# menus are: a check
+//! mark or a radio dot is a checked state (Toggle), a submenu an expanded state (ExpandCollapse), the input gesture
+//! the keyboard shortcut. The menu holds the keyboard focus and the highlighted item claims it, so moving the
+//! highlight is announced. GPUI puts a submenu, which is drawn deferred, beside the menu in the tree rather than in
+//! it, so a submenu's items are there to read and click but its highlight is not announced as the focus.
 
 mod nav;
 
@@ -46,6 +52,20 @@ impl Toggle {
     fn checked(self) -> bool {
         matches!(self, Toggle::CheckBox(true) | Toggle::Radio(true))
     }
+
+    /// The checked state screen readers get: none for an item without a check mark or radio dot.
+    fn state(self) -> Option<bool> {
+        match self {
+            Toggle::None => None,
+            Toggle::CheckBox(on) | Toggle::Radio(on) => Some(on),
+        }
+    }
+}
+
+/// What a menu item reports to screen readers: its header, its checked state, whether its submenu is open (`open`)
+/// when it has one, its input gesture, and whether it is the keyboard's highlight (`focused`).
+pub fn item_a11y(item: &FlyoutItem, open: bool, focused: bool) -> crate::a11y::MenuItemA11y {
+    crate::a11y::MenuItemA11y::new(item.label.clone(), item.toggle.state(), item.children.is_some().then_some(open), item.gesture.clone(), focused)
 }
 
 /// An icon: an icon key, or a decoded bitmap (window icons).
@@ -586,10 +606,12 @@ impl Render for FlyoutMenu {
             self.shared.borrow_mut().levels.push(cx.entity().downgrade());
         }
         self.sync_submenu(&entries, cx);
-        let (selected, adorned) = {
+        let (selected, adorned, keyboard_item) = {
             let shared = self.shared.borrow();
-            (shared.nav.selected(self.depth), shared.nav.adorned(self.depth))
+            let keyboard_item = shared.nav.focus().filter(|&(depth, _)| depth == self.depth).map(|(_, index)| index);
+            (shared.nav.selected(self.depth), shared.nav.adorned(self.depth), keyboard_item)
         };
+        let open_row = self.open_child.as_ref().map(|(index, _)| *index);
         let lit = highlight(&p);
         let (focus_primary, focus_secondary) = crate::focus::focus_colors(&p);
         let any_children = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.children.is_some()));
@@ -667,8 +689,9 @@ impl Render for FlyoutMenu {
                     let entity = cx.entity();
                     let accent_bg = crate::accent_gradient(&p);
                     let accent_fg = hsla(p.accent_foreground);
-                    let mut row = div()
-                        .id(index)
+                    let a11y = item_a11y(&item, open_row == Some(index), keyboard_item == Some(index));
+                    let mut row = a11y
+                        .apply(div().id(index))
                         .group(group)
                         .h(px(if full { 34.0 } else { d.menu_item_height }))
                         .map(|r| if full { r.px(px(12.0)).py(px(2.0)) } else { thickness_padding(r, d.menu_item_padding) })
@@ -772,8 +795,7 @@ impl Render for FlyoutMenu {
             list = list.child(row);
         }
 
-        div()
-            .id(self.id.clone())
+        crate::a11y::menu(div().id(self.id.clone()))
             .when(!self.passive, |d| d.occlude())
             .when_some(self.focus.clone(), |d, focus| {
                 d.track_focus(&focus)
@@ -912,4 +934,36 @@ pub fn measure(entries: &[FlyoutEntry], full: bool, trim_toggle: bool, cx: &App)
     let width = 2.0 + menu_padding.0 + padding + toggle + icon + content + 24.0 + chevron + 2.0;
     let height = 2.0 + menu_padding.1 + 8.0 + entries.iter().map(|e| entry_height(e, full, d)).sum::<f32>();
     gpui::size(px(width.ceil()), px(height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(entry: FlyoutEntry) -> FlyoutItem {
+        match entry {
+            FlyoutEntry::Item(i) => i,
+            FlyoutEntry::Separator => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn menu_items_are_named_after_their_header_with_the_csharp_states() {
+        // `Show cursor`: a check mark is Toggle, as Avalonia's `MenuItem` peer reports it.
+        let check = item(FlyoutEntry::item("Show cursor", "", |_| {}).toggle(Toggle::CheckBox(true)));
+        let a = item_a11y(&check, false, true);
+        assert_eq!((a.control.role, a.control.name.as_deref(), a.control.toggled, a.control.expanded), (gpui::Role::MenuItem, Some("Show cursor"), Some(true), None));
+        assert!(a.focused);
+        // A radio dot is Toggle too ("Screenshot delay: 1s").
+        let radio = item(FlyoutEntry::item("Screenshot delay: 1s", "", |_| {}).toggle(Toggle::Radio(false)));
+        assert_eq!(item_a11y(&radio, false, false).control.toggled, Some(false));
+        // A submenu is ExpandCollapse, expanded while it is open.
+        let parent = item(FlyoutEntry::parent("Monitor", "", |_| Vec::new()));
+        assert_eq!(item_a11y(&parent, false, false).control.expanded, Some(false));
+        assert_eq!(item_a11y(&parent, true, false).control.expanded, Some(true));
+        // The input gesture is the keyboard shortcut; the accent run is part of the header.
+        let plain = item(FlyoutEntry::item("Image uploader: Imgur", "", |_| {}).accent_text("Imgur").gesture("Ctrl+U"));
+        let a = item_a11y(&plain, false, false);
+        assert_eq!((a.control.name.as_deref(), a.control.shortcut.as_deref(), a.control.toggled), (Some("Image uploader: Imgur"), Some("Ctrl+U"), None));
+    }
 }
