@@ -24,6 +24,8 @@ pub struct IconButton {
     flat: Option<f32>,
     disabled: bool,
     tooltip: Option<SharedString>,
+    /// The name screen readers read out; the tooltip when not set, as ShareX's style names a button after its tooltip.
+    name: Option<SharedString>,
     on_click: Option<ClickHandler>,
     on_right_click: Option<PlainHandler>,
 }
@@ -39,6 +41,7 @@ impl IconButton {
             flat: None,
             disabled: false,
             tooltip: None,
+            name: None,
             on_click: None,
             on_right_click: None,
         }
@@ -75,6 +78,12 @@ impl IconButton {
         self
     }
 
+    /// The name screen readers read out, for a button without a tooltip (`AutomationProperties.Name`).
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Box::new(f));
         self
@@ -97,6 +106,7 @@ impl RenderOnce for IconButton {
             p.text
         };
         let tooltip = self.tooltip.clone();
+        let name = self.name.clone().or_else(|| tooltip.clone()).unwrap_or_default();
         let frame = match self.flat {
             Some(radius) if self.active => button_frame(self.id, &p, true, self.disabled).rounded(px(radius)).border_color(gpui::transparent_black()),
             Some(radius) => {
@@ -110,10 +120,11 @@ impl RenderOnce for IconButton {
                     .border_color(gpui::transparent_black())
                     .when(self.disabled, |d| d.opacity(0.35))
                     .when(!self.disabled, move |d| d.hover(move |s| s.bg(hover).border_color(border)));
-                crate::focus::tab_stop(flat, !self.disabled, &p)
+                crate::focus::tab_stop(flat.role(gpui::Role::Button), !self.disabled, &p)
             }
             None => button_frame(self.id, &p, self.active, self.disabled),
         };
+        let frame = crate::a11y::name(frame, name);
         let mut el = frame
             .w(px(self.size))
             .h(px(self.size))
@@ -151,10 +162,14 @@ pub fn button_frame(id: impl Into<ElementId>, p: &sharex_theme::Palette, active:
 
 /// [`button_frame`], with the hover state only when `hoverable`. An enabled button is a tab stop
 /// ([`crate::focus::tab_stop`]).
+///
+/// It is a `Button` node for screen readers. The frame doesn't know its content, so the caller names it
+/// ([`crate::a11y::name`]) unless it uses a helper that does (`form::compact_button`, `fields::text_button`, ...).
 pub fn button_frame_with(id: impl Into<ElementId>, p: &sharex_theme::Palette, active: bool, disabled: bool, hoverable: bool) -> gpui::Stateful<gpui::Div> {
     let hover = hsla(p.control_background_hover);
     let base = div()
         .id(id)
+        .role(gpui::Role::Button)
         .flex_none()
         .rounded(px(4.0))
         .border_1()
@@ -173,6 +188,8 @@ pub struct DropdownButton {
     height: f32,
     open: bool,
     tooltip: Option<SharedString>,
+    /// The name screen readers read out; the tooltip when not set.
+    name: Option<SharedString>,
     on_click: Option<ClickHandler>,
     chevron_margin: (f32, f32),
     stretch: bool,
@@ -182,7 +199,7 @@ pub struct DropdownButton {
 
 impl DropdownButton {
     pub fn new(id: impl Into<ElementId>, content: impl IntoElement) -> Self {
-        Self { id: id.into(), content: content.into_any_element(), min_width: 60.0, height: 40.0, open: false, tooltip: None, on_click: None, chevron_margin: (0.0, 0.0), stretch: false, compact: false }
+        Self { id: id.into(), content: content.into_any_element(), min_width: 60.0, height: 40.0, open: false, tooltip: None, name: None, on_click: None, chevron_margin: (0.0, 0.0), stretch: false, compact: false }
     }
 
     pub fn min_width(mut self, w: f32) -> Self {
@@ -223,6 +240,12 @@ impl DropdownButton {
         self
     }
 
+    /// The name screen readers read out, for a button without a tooltip.
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Box::new(f));
         self
@@ -244,6 +267,9 @@ impl RenderOnce for DropdownButton {
             .items_center()
             .map(|d| if self.stretch { d.child(div().flex_1().flex().child(self.content)) } else { d.child(self.content).child(div().flex_1()) })
             .child(div().ml(px(self.chevron_margin.0)).mr(px(self.chevron_margin.1)).child(chevron));
+        if let Some(name) = self.name.clone().or_else(|| self.tooltip.clone()) {
+            el = crate::a11y::name(el, name);
+        }
         if let Some(text) = self.tooltip.filter(|_| !self.open) {
             el = el.tooltip(move |window, cx| Tooltip::view(text.clone(), window, cx));
         }

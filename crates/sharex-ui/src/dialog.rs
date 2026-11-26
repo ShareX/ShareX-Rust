@@ -7,7 +7,8 @@ use gpui::{
 };
 use sharex_theme::{Palette, Rgba8};
 
-/// A standard `Button`: height 40 (`MinHeight` where the content is taller), padding 10,6, 13px text.
+/// A standard `Button`: height 40 (`MinHeight` where the content is taller), padding 10,6, 13px text. Name it after
+/// the text the caller puts in it ([`crate::a11y::name`]).
 pub fn button(id: impl Into<ElementId>, p: &Palette) -> gpui::Stateful<gpui::Div> {
     content_text(button_frame(id, p, false, false))
         .min_h(px(40.0))
@@ -21,7 +22,7 @@ pub fn button(id: impl Into<ElementId>, p: &Palette) -> gpui::Stateful<gpui::Div
         .text_color(hsla(p.text))
 }
 
-/// A `Button.primary`: the accent fill with `Accent.Border`.
+/// A `Button.primary`: the accent fill with `Accent.Border`. Name it after its text, as [`button`].
 pub fn primary_button(id: impl Into<ElementId>, p: &Palette) -> gpui::Stateful<gpui::Div> {
     content_text(button_frame(id, p, true, false))
         .border_color(hsla(p.accent_border))
@@ -132,7 +133,9 @@ pub fn option_button(
     description: impl Into<SharedString>,
     p: &Palette,
 ) -> gpui::Stateful<gpui::Div> {
-    button_frame(id, p, false, false)
+    let (title, description): (SharedString, SharedString) = (title.into(), description.into());
+    crate::a11y::name(button_frame(id, p, false, false), title.clone())
+        .aria_description(description.clone())
         .w_full()
         .min_h(px(58.0))
         .px(px(14.0))
@@ -147,7 +150,7 @@ pub fn option_button(
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
-                .child(div().text_color(hsla(p.text)).child(title.into()))
-                .child(div().text_size(px(11.0)).text_color(hsla(p.text_secondary)).child(description.into())),
+                .child(div().text_color(hsla(p.text)).child(title))
+                .child(div().text_size(px(11.0)).text_color(hsla(p.text_secondary)).child(description)),
         )
 }

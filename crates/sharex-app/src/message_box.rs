@@ -485,8 +485,11 @@ impl Render for MessageBoxView {
                 .child(
                     // A `SelectableTextBlock` is a tab stop (after the buttons, before the check box) with Fluent's
                     // focus adorner over its bounds; Enter there still presses the default button.
+                    // A `Text` node for screen readers, as the C# `MessageText` is, so its focus has a node.
                     text_block(14.0, lh)
                         .id("message-box-text")
+                        .role(gpui::Role::Label)
+                        .aria_value(self.mb.text.clone())
                         .tab_index(0)
                         .child(sharex_ui::focus::adorner(&p))
                         .flex_1()
@@ -503,16 +506,16 @@ impl Render for MessageBoxView {
         let entity = cx.entity().downgrade();
         let check = self.mb.check_box_text().map(|text| {
             let entity = entity.clone();
-            sharex_ui::form::check_box_with("message-box-check", self.access_text(text), self.checked, true, &p, move |_, _, cx| {
+            let check = sharex_ui::form::check_box_with("message-box-check", self.access_text(text), self.checked, true, &p, move |_, _, cx| {
                 let _ = entity.update(cx, |v, cx| v.toggle(cx));
-            })
-            .ml(px(8.0))
+            });
+            sharex_ui::a11y::name(check, text.to_string()).ml(px(8.0))
         });
         let default = self.mb.default_index();
         let buttons = self.mb.buttons.definitions().iter().enumerate().map(|(index, (result, label))| {
             let result = *result;
             let active = index == default;
-            sharex_ui::controls::button_frame(("message-box-button", index), &p, active, false)
+            sharex_ui::a11y::name(sharex_ui::controls::button_frame(("message-box-button", index), &p, active, false), tr(*label))
                 .track_focus(&self.buttons[index])
                 .min_w(px(88.0))
                 .h(px(36.0))

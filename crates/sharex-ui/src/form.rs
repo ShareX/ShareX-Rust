@@ -28,10 +28,13 @@ pub fn check_box(
     p: &Palette,
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    check_box_with(id, label.into(), checked, enabled, p, on_toggle)
+    let label: SharedString = label.into();
+    // The label names the check box.
+    crate::a11y::name(check_box_with(id, label.clone(), checked, enabled, p, on_toggle), label)
 }
 
 /// [`check_box`] with any element as its label (an `AccessText` whose access key is underlined while Alt is held).
+/// It is a `CheckBox` for screen readers with its checked state; name it after its text ([`crate::a11y::name`]).
 pub fn check_box_with(
     id: impl Into<ElementId>,
     label: impl IntoElement,
@@ -56,8 +59,7 @@ pub fn check_box_with(
         boxed.bg(hsla(if enabled { p.control_background } else { p.control_background_disabled })).border_color(hsla(p.border))
     };
     // The label is the `CheckBox`'s string content, drawn by its `ContentPresenter` in Inter.
-    content_text(div())
-        .id(id)
+    content_text(crate::a11y::check_box(div().id(id), "", checked))
         .group("check")
         .min_h(px(32.0))
         .my(px(1.0))
@@ -75,7 +77,8 @@ pub fn check_box_with(
 
 /// A `Button.compact` (settings): height 32, padding 10,4.
 pub fn compact_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, p: &Palette, on_click: impl Fn(&mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
-    content_text(button_frame(id, p, false, !enabled))
+    let label: SharedString = label.into();
+    content_text(crate::a11y::name(button_frame(id, p, false, !enabled), label.clone()))
         .h(px(32.0))
         .px(px(10.0))
         .py(px(4.0))
@@ -83,7 +86,7 @@ pub fn compact_button(id: impl Into<ElementId>, label: impl Into<SharedString>, 
         .items_center()
         .justify_center()
         .text_color(hsla(p.text))
-        .child(label.into())
+        .child(label)
         .when(enabled, |d| d.on_click(move |_, w, cx| on_click(w, cx)))
 }
 
@@ -199,7 +202,8 @@ pub fn text_box_frame(enabled: bool, p: &Palette) -> gpui::Div {
 }
 
 /// The text input inside a text box frame. The frame's padding places the text, so the input adds none of its own
-/// (`TextBox.form-control`: the text starts 1px border + 8px padding in, not GPUI's own 10px more).
+/// (`TextBox.form-control`: the text starts 1px border + 8px padding in, not GPUI's own 10px more). Name it after its
+/// label with [`crate::a11y::text_input`].
 pub fn frame_input(state: &gpui::Entity<gpui::component::input::InputState>) -> gpui::component::input::Input {
     gpui::component::input::Input::new(state).appearance(false).px_0().py_0()
 }
@@ -253,13 +257,13 @@ pub fn toggle_switch(
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     let pill = switch_pill(on, p);
-    div()
-        .id(id)
+    let header: SharedString = header.into();
+    crate::a11y::switch(div().id(id), header.clone(), on)
         .flex()
         .flex_col()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(p.text))
-        .child(div().mb(px(4.0)).child(header.into()))
+        .child(div().mb(px(4.0)).child(header))
         .child(div().h(px(32.0)).flex().items_center().child(pill))
         .cursor_pointer()
         .on_click(move |_, w, cx| on_toggle(!on, w, cx))

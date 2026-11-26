@@ -236,7 +236,7 @@ impl ActionsToolbarEditor {
         let p = Theme::get(cx).palette.clone();
         let fg = if enabled { p.text } else { sharex_ui::controls::disabled_foreground(&p) };
         // `Button.compact`: height 34, padding 9,4, icon and text 7 apart.
-        button_frame(id, &p, false, !enabled)
+        sharex_ui::a11y::name(button_frame(id, &p, false, !enabled), label)
             .h(px(34.0))
             .px(px(9.0))
             .py(px(4.0))
@@ -348,7 +348,7 @@ impl Render for ActionsToolbarEditor {
             .child(rows);
 
         let footer = div().flex().justify_end().child(
-            button_frame("close", &p, false, false)
+            sharex_ui::a11y::name(button_frame("close", &p, false, false), tr(m::ActionsToolbarEditorWindow_Close))
                 .w(px(88.0))
                 .h(px(34.0))
                 .flex()
