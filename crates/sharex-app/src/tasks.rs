@@ -166,29 +166,69 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         None => task_helpers::get_file_name(&mut state.config, &task, Some(extension), &metadata),
     };
 
-    if let Some(encoded) = &encoded {
-        if jobs.contains(AfterCaptureTasks::SaveImageToFile) {
-            let folder = task_helpers::get_screenshots_folder(&state.paths, &state.config, &task, &metadata);
-            match task_helpers::handle_exists_file(folder.join(&item.file_name), image_settings.file_exist_action) {
-                // The "file exists" dialog is not ported yet; a unique name is used instead of asking.
-                ExistingFile::Use(path) | ExistingFile::Ask(path) => {
-                    let path = if path.exists() && image_settings.file_exist_action == sharex_core::FileExistAction::Ask {
-                        task_helpers::unique_file_path(&path)
-                    } else {
-                        path
-                    };
-                    match write_file(&path, &encoded.bytes) {
-                        Ok(()) => {
-                            log::info!("Image saved to file: {}", path.display());
-                            item.file_path = Some(path);
+    let target = (encoded.is_some() && jobs.contains(AfterCaptureTasks::SaveImageToFile)).then(|| {
+        let folder = task_helpers::get_screenshots_folder(&state.paths, &state.config, &task, &metadata);
+        task_helpers::handle_exists_file(folder.join(&item.file_name), image_settings.file_exist_action)
+    });
+    match target {
+        // "Ask what to do": the File exists window answers while the task waits, listed, without holding up the app.
+        Some(ExistingFile::Ask(path)) => {
+            list_task(&item, cx);
+            cx.spawn(async move |cx| {
+                let chosen = cx.update(|cx| crate::file_exist_window::ask(path, cx)).recv().await.ok().flatten();
+                cx.update(|cx| {
+                    if still_listed(item.id, cx) {
+                        if let (Some(path), Some(encoded)) = (chosen, &encoded) {
+                            save_image(&mut item, path, &encoded.bytes);
                         }
-                        Err(e) => item.error = Some(format!("{e:#}")),
+                        after_image_saved(item, encoded, metadata, task, cx);
                     }
-                }
-                ExistingFile::Cancel => {}
-            }
+                });
+            })
+            .detach();
         }
+        Some(ExistingFile::Use(path)) => {
+            if let Some(encoded) = &encoded {
+                save_image(&mut item, path, &encoded.bytes);
+            }
+            after_image_saved(item, encoded, metadata, task, cx);
+        }
+        Some(ExistingFile::Cancel) | None => after_image_saved(item, encoded, metadata, task, cx),
     }
+}
+
+/// Lists the task in the main window while it waits for a window (File exists, Save with dialog), or updates its row.
+fn list_task(item: &TaskItem, cx: &mut App) {
+    let tasks = &mut AppState::get_mut(cx).tasks;
+    match tasks.iter_mut().find(|t| t.id == item.id) {
+        Some(t) => *t = item.clone(),
+        None => tasks.push(item.clone()),
+    }
+    crate::main_window::refresh(cx);
+}
+
+/// Whether the task is still listed: one removed from the main window while it waited was stopped
+/// (`TaskManager.Remove`), so it neither comes back nor uploads.
+fn still_listed(id: u64, cx: &App) -> bool {
+    AppState::get(cx).tasks.iter().any(|t| t.id == id)
+}
+
+/// Writes the image where `HandleExistsFile` said, and makes it the task's file (`TaskInfo.FilePath`, which also
+/// names the task after it).
+fn save_image(item: &mut TaskItem, path: PathBuf, bytes: &[u8]) {
+    match write_file(&path, bytes) {
+        Ok(()) => {
+            log::info!("Image saved to file: {}", path.display());
+            item.file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            item.file_path = Some(path);
+        }
+        Err(e) => item.error = Some(format!("{e:#}")),
+    }
+}
+
+/// The after capture tasks after `SaveImageToFile`: the Save with dialog, then the rest ([`finish_capture_task`]).
+fn after_image_saved(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+    let jobs = task.after_capture_job;
     // The file the task saved on its own, before any Save with dialog: the only one an upload may delete (#135).
     let saved_path = item.file_path.clone();
 
@@ -200,8 +240,7 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         let _ = std::fs::create_dir_all(&dir);
         let name = item.file_name.clone();
         // The task is listed as working while the dialog is open.
-        AppState::get_mut(cx).tasks.push(item.clone());
-        crate::main_window::refresh(cx);
+        list_task(&item, cx);
         cx.spawn(async move |cx| {
             let bytes = encoded.as_ref().map(|e| e.bytes.as_slice()).unwrap_or_default();
             let ask = || {
@@ -267,20 +306,47 @@ fn dialog_settled(item: &mut TaskItem, chosen: Option<PathBuf>, saved_path: Opti
 /// `DeleteFile` task may remove after the upload: the one the task saved itself, never one saved in the dialog.
 fn finish_capture_task(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
     let jobs = task.after_capture_job;
-    let uploads = jobs.contains(AfterCaptureTasks::UploadImageToHost);
-    if encoded.is_some() && jobs.contains(AfterCaptureTasks::SaveThumbnailImageToFile) {
-        if let Some(image) = item.image.clone() {
-            let (folder, name) = match &item.file_path {
-                Some(p) => (p.parent().map(Path::to_path_buf).unwrap_or_default(), p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-                None => {
-                    let state = AppState::get_mut(cx);
-                    (task_helpers::get_screenshots_folder(&state.paths, &state.config, &task, &metadata), item.file_name.clone())
-                }
-            };
-            item.thumbnail_file = create_thumbnail(&image, &folder, &name, &task);
+    let image = item.image.clone().filter(|_| encoded.is_some() && jobs.contains(AfterCaptureTasks::SaveThumbnailImageToFile));
+    let Some(image) = image else {
+        return after_thumbnail(item, encoded, delete_path, metadata, task, cx);
+    };
+    let (folder, name) = match &item.file_path {
+        Some(p) => (p.parent().map(Path::to_path_buf).unwrap_or_default(), p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+        None => {
+            let state = AppState::get_mut(cx);
+            (task_helpers::get_screenshots_folder(&state.paths, &state.config, &task, &metadata), item.file_name.clone())
         }
+    };
+    // `CreateThumbnail` puts its file through `HandleExistsFile` too.
+    let Some(path) = thumbnail_path(&image, &folder, &name, &task) else {
+        return after_thumbnail(item, encoded, delete_path, metadata, task, cx);
+    };
+    match task_helpers::handle_exists_file(path, task.image().file_exist_action) {
+        ExistingFile::Ask(path) => {
+            list_task(&item, cx);
+            cx.spawn(async move |cx| {
+                let chosen = cx.update(|cx| crate::file_exist_window::ask(path, cx)).recv().await.ok().flatten();
+                cx.update(|cx| {
+                    if still_listed(item.id, cx) {
+                        item.thumbnail_file = chosen.and_then(|path| write_thumbnail(&image, path, &task));
+                        after_thumbnail(item, encoded, delete_path, metadata, task, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+        ExistingFile::Use(path) => {
+            item.thumbnail_file = write_thumbnail(&image, path, &task);
+            after_thumbnail(item, encoded, delete_path, metadata, task, cx);
+        }
+        ExistingFile::Cancel => after_thumbnail(item, encoded, delete_path, metadata, task, cx),
     }
+}
 
+/// The file jobs (`DoFileJobs`), then the upload, or the history and the notification when nothing is uploaded.
+fn after_thumbnail(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+    let jobs = task.after_capture_job;
+    let uploads = jobs.contains(AfterCaptureTasks::UploadImageToHost);
     if let Some(path) = item.file_path.clone() {
         if jobs.contains(AfterCaptureTasks::CopyFileToClipboard) {
             let _ = copy_file(&path);
@@ -355,8 +421,9 @@ fn write_file(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `TaskHelpers.CreateThumbnail`: a JPEG at most `ThumbnailWidth` x `ThumbnailHeight`, named `<name>-thumbnail.jpg`.
-fn create_thumbnail(image: &image::RgbaImage, folder: &Path, file_name: &str, task: &TaskSettings) -> Option<PathBuf> {
+/// `TaskHelpers.CreateThumbnail`'s file: `<name>-thumbnail.jpg` beside the image, or `None` when the task makes no
+/// thumbnail (no size set, or an image no larger than it with `ThumbnailCheckSize`).
+fn thumbnail_path(image: &image::RgbaImage, folder: &Path, file_name: &str, task: &TaskSettings) -> Option<PathBuf> {
     let s = task.image();
     let (tw, th) = (s.thumbnail_width.max(0) as u32, s.thumbnail_height.max(0) as u32);
     if tw == 0 && th == 0 {
@@ -365,6 +432,14 @@ fn create_thumbnail(image: &image::RgbaImage, folder: &Path, file_name: &str, ta
     if s.thumbnail_check_size && !(image.width() > tw && image.height() > th) {
         return None;
     }
+    let stem = Path::new(file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    Some(folder.join(format!("{stem}{}.jpg", s.thumbnail_name)))
+}
+
+/// `TaskHelpers.CreateThumbnail`: a JPEG at most `ThumbnailWidth` x `ThumbnailHeight`, written to `path`.
+fn write_thumbnail(image: &image::RgbaImage, path: PathBuf, task: &TaskSettings) -> Option<PathBuf> {
+    let s = task.image();
+    let (tw, th) = (s.thumbnail_width.max(0) as u32, s.thumbnail_height.max(0) as u32);
     let (w, h) = (image.width() as f32, image.height() as f32);
     let scale = match (tw, th) {
         (0, th) => th as f32 / h,
@@ -373,8 +448,6 @@ fn create_thumbnail(image: &image::RgbaImage, folder: &Path, file_name: &str, ta
     };
     let (nw, nh) = (((w * scale).round() as u32).max(1), ((h * scale).round() as u32).max(1));
     let thumb = image::imageops::resize(image, nw, nh, image::imageops::FilterType::CatmullRom);
-    let stem = Path::new(file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let path = folder.join(format!("{stem}{}.jpg", s.thumbnail_name));
     let bytes = sharex_imaging::encode(&thumb, image::ImageFormat::Jpeg, 90).ok()?;
     write_file(&path, &bytes).ok()?;
     Some(path)
