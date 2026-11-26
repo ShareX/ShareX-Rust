@@ -661,11 +661,15 @@ fn build(id: SharedString, text: SharedString, on_click: Option<ClickAction>, wi
                 |_, _, _| {},
                 move |_, _, window, _| {
                     let (pressed, moved, released) = (state.clone(), state.clone(), state);
-                    window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+                    window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
                         if phase == DispatchPhase::Capture {
                             pressed.update(cx, |s, _| {
                                 s.plain_click = false;
                                 s.right_pressed = false;
+                                // A drag whose release never reached the window ends with the next left press.
+                                if e.button == MouseButton::Left {
+                                    s.dragging = false;
+                                }
                             });
                         }
                     });
