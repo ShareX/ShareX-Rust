@@ -4,7 +4,8 @@
 //! open ("Only explicit actions may dismiss a pending capture").
 //!
 //! The menu is in a small transparent popup window of its own, as large as the menu and its shadow, so a click beside
-//! it goes to whatever is under it, as beside the C# menu's popup.
+//! it goes to whatever is under it, as beside the C# menu's popup (except on the transparent shadow margin, 16px at the
+//! sides, 8px above and 24px below, which belongs to the window).
 
 use crate::state::AppState;
 use gpui::{
