@@ -353,7 +353,6 @@ impl Render for ImageSplitterWindow {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let can_split = self.can_split();
-        let fg = if can_split { p.text } else { disabled_foreground(&p) };
         if !self.focus.contains_focused(window, cx) && window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
         }
@@ -405,7 +404,7 @@ impl Render for ImageSplitterWindow {
                                 .gap(px(8.0))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_split, &p).rest))
-                                .child(icon(i::SPLIT, 12.0, fg))
+                                .child(sharex_ui::controls::button_icon(i::SPLIT, 12.0, false, can_split, &p))
                                 .child(text_block(tr(s::ImageSplitterWindow_Split_image), cx))
                                 .when(can_split, |d| d.on_click(cx.listener(|this, _, window, cx| this.split(window, cx)))),
                         ),

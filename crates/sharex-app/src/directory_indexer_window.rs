@@ -927,7 +927,6 @@ fn plain_button(id: &'static str, label: &'static str, enabled: bool, p: &Palett
 /// A `Button` holding an icon and a `TextBlock` in a `StackPanel Spacing="8"`, drawn disabled when `enabled` is false.
 /// The text is the button's Inter in normal weight, as measured on the reference.
 fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    let fg = if enabled { p.text } else { disabled_foreground(p) };
     sharex_ui::content_text(sharex_ui::a11y::name(sharex_ui::controls::button_frame(id, p, false, !enabled), label))
         .min_h(px(40.0))
         .px(px(10.0))
@@ -937,7 +936,7 @@ fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, en
         .gap(px(8.0))
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest))
-        .child(icon(icon_key, 12.0, fg))
+        .child(sharex_ui::controls::button_icon(icon_key, 12.0, false, enabled, p))
         .child(label)
 }
 

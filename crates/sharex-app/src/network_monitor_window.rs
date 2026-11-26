@@ -17,7 +17,7 @@ use sharex_theme::{Palette, Rgba8};
 use sharex_tools::network_monitor::{
     self as nm, EventLog, Monitor, ProbeResult, Status, TimeRange, DEFAULT_INTERVAL, INTERVALS, TARGETS,
 };
-use sharex_ui::controls::{button_frame, disabled_foreground};
+use sharex_ui::controls::button_frame;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use std::time::Instant;
@@ -598,7 +598,6 @@ fn section_heading(icon_key: &'static str, text: &'static str, text_line: Pixels
 
 /// A `Button` (height 40, padding 10,6, 13px normal) with an icon and its label 7 apart.
 fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    let fg = if enabled { p.text } else { disabled_foreground(p) };
     sharex_ui::a11y::name(button_frame(id, p, false, !enabled), label)
         .h(px(40.0))
         .px(px(10.0))
@@ -609,7 +608,7 @@ fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, en
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest))
         .when(enabled, |d| d.cursor_pointer())
-        .child(icon(icon_key, 13.0, fg))
+        .child(sharex_ui::controls::button_icon(icon_key, 13.0, false, enabled, p))
         .child(label)
 }
 

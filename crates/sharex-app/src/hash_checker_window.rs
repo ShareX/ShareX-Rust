@@ -13,9 +13,9 @@ use sharex_icons::app as i;
 use sharex_l10n::{tools as t, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_tools::hash_checker::{self as hc, HashType};
-use sharex_ui::controls::disabled_foreground;
+use sharex_ui::controls::button_icon;
 use sharex_ui::combo::{self, ComboKeys};
-use sharex_ui::{dialog, fields, form, hsla, icon, Theme};
+use sharex_ui::{dialog, fields, form, hsla, Theme};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -403,7 +403,6 @@ impl Render for HashCheckerWindow {
             });
 
         let check_or_stop = if idle {
-            let fg = if can_check { p.text } else { disabled_foreground(&p) };
             sharex_ui::a11y::name(sharex_ui::controls::button_frame("hash-check", &p, false, !can_check), tr(t::HashCheckerWindow_Check))
                 .min_h(px(40.0))
                 .px(px(10.0))
@@ -412,7 +411,7 @@ impl Render for HashCheckerWindow {
                 .gap(px(8.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_check, &p).rest))
-                .child(icon(i::SEARCH_CHECK, 13.0, fg))
+                .child(button_icon(i::SEARCH_CHECK, 13.0, false, can_check, &p))
                 .child(tr(t::HashCheckerWindow_Check))
                 .when(can_check, |d| d.on_click(cx.listener(|this, _, window, cx| this.check(window, cx))))
         } else {
@@ -425,7 +424,7 @@ impl Render for HashCheckerWindow {
                 .gap(px(8.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(hsla(p.text))
-                .child(icon(i::STOP, 13.0, p.text))
+                .child(button_icon(i::STOP, 13.0, false, true, &p))
                 .child(tr(t::HashCheckerWindow_Stop))
                 .on_click(cx.listener(|this, _, _, _| this.stop()))
         };
