@@ -8,6 +8,7 @@ mod windows_thumbnail;
 mod windows_drag;
 #[cfg(windows)]
 mod windows_drop;
+pub mod native;
 
 /// Whether ShareX can drag files out of a window here ([`crate::file_drag`]): Windows only so far (#422).
 pub(crate) const FILE_DRAG: bool = cfg!(windows);

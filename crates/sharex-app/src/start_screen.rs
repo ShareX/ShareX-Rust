@@ -15,7 +15,7 @@
 use crate::state::AppState;
 use gpui::{
     div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity,
-    FocusHandle, FontWeight, ImageSource, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render,
+    FocusHandle, FontWeight, ImageSource, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
     RenderImage, SharedString, StatefulInteractiveElement, Styled, Subscription, TextAlign, TitlebarOptions, Window,
     WindowBounds, WindowOptions,
 };
@@ -228,89 +228,8 @@ pub fn mini_window_svg(choice: ThemeChoice, accent_start: Rgba8, accent_end: Rgb
     )
 }
 
-/// Where a window that sizes to its content goes the first time it knows its height.
-#[derive(Clone, Copy)]
-pub(crate) enum Placement {
-    /// `CenterScreen`: centred on the work area of its display, and no taller than it (`FitToWorkingArea`): on a
-    /// short screen the window is capped to the work area and its content scrolls.
-    CenterScreen,
-    /// `CenterOwner`: centred over this window rectangle (desktop pixels).
-    CenterOwner(Option<(i32, i32, i32, i32)>),
-}
-
-/// The height of a window that sizes to its content (`SizeToContent="Height"`, `CanResize="False"`).
-#[derive(Default)]
-pub(crate) struct Fit {
-    placed: bool,
-    max_height: Option<f32>,
-}
-
-impl Fit {
-    /// Whether the window still needs `fit_window` for content of `height`: the first placement, or a height
-    /// (capped to the work area once placed) that differs from the window's.
-    pub(crate) fn needs(&self, height: f32, window: &Window) -> bool {
-        let target = self.max_height.map_or(height, |max| height.min(max));
-        !self.placed || (f32::from(window.viewport_size().height) - target).abs() > 0.5
-    }
-}
-
-/// Resizes the window to `height` (its content's natural height). The first time, it also places the window as
-/// `placement` says; on Windows by moving it, elsewhere only its size follows.
-pub(crate) fn fit_window(fit: &RefCell<Fit>, height: f32, placement: Placement, window: &mut Window, cx: &mut App) {
-    let viewport = window.viewport_size();
-    let mut fit = fit.borrow_mut();
-    if !fit.placed {
-        fit.placed = true;
-        let scale = window.scale_factor();
-        let work = window.display(cx).map(|d| d.visible_bounds());
-        let outer = crate::platform::window_rect(window);
-        if let (Placement::CenterScreen, Some(work)) = (placement, work) {
-            let frame = outer.map(|(_, _, _, h)| h as f32 / scale - f32::from(viewport.height)).unwrap_or(0.0);
-            let available = f32::from(work.size.height) - frame;
-            if height > available {
-                fit.max_height = Some(available);
-            }
-        }
-        let height = fit.max_height.map_or(height, |max| height.min(max));
-        if let Some((x, y, w, h)) = outer {
-            let new_h = h + ((height - f32::from(viewport.height)) * scale).round() as i32;
-            // The work area in desktop pixels: GPUI gives it in the display's logical pixels.
-            let work_px = work.map(|b| {
-                let px = |v: Pixels| (f32::from(v) * scale).round() as i32;
-                (px(b.origin.x), px(b.origin.y), px(b.size.width), px(b.size.height))
-            });
-            let (cx_, cy_) = match placement {
-                Placement::CenterOwner(Some((ox, oy, ow, oh))) => (ox + ow / 2, oy + oh / 2),
-                Placement::CenterScreen => work_px.map_or((x + w / 2, y + h / 2), |(wx, wy, ww, wh)| (wx + ww / 2, wy + wh / 2)),
-                Placement::CenterOwner(None) => (x + w / 2, y + h / 2),
-            };
-            let (mut nx, mut ny) = (cx_ - w / 2, cy_ - new_h / 2);
-            // Kept on the work area of the display the window opened on, unless the owner is on another one.
-            let on_display = |(wx, wy, ww, wh): (i32, i32, i32, i32)| (wx..wx + ww).contains(&cx_) && (wy..wy + wh).contains(&cy_);
-            if let Some((wx, wy, ww, wh)) = work_px.filter(|w| on_display(*w)) {
-                nx = nx.min(wx + ww - w).max(wx);
-                ny = ny.min(wy + wh - new_h).max(wy);
-            }
-            crate::platform::set_window_rect(window, (nx, ny, w, new_h), cx);
-            return;
-        }
-    }
-    let height = fit.max_height.map_or(height, |max| height.min(max));
-    if (f32::from(viewport.height) - height).abs() > 0.5 {
-        window.resize(size(viewport.width, px(height)));
-    }
-}
-
-/// Measures the element it is put in (absolutely, over it) into `cell`.
-pub(crate) fn measure(cell: Rc<Cell<f32>>) -> impl IntoElement {
-    gpui::canvas(move |bounds, _, _| cell.set(f32::from(bounds.size.height)), |_, _, _, _| {}).absolute().inset_0()
-}
-
-/// A `TextBlock` of `size` px: Avalonia rounds each line's height up to whole pixels (`lh` is the font's line
-/// spacing, `Theme::line_height`), with the text at the top of it.
-pub(crate) fn text_block(size: f32, lh: f32) -> gpui::Div {
-    div().text_size(px(size)).line_height(px((size * lh).ceil()))
-}
+// The window that sizes to its content: shared with the icon pack question and the message box.
+pub(crate) use sharex_ui::size_to_content::{fit_window, measure, text_block, Fit, Placement};
 
 /// An SVG drawn at `w` x `h` logical pixels at the window's scale, ready to paint.
 pub(crate) fn svg_image(svg: &[u8], w: f32, h: f32, scale: f32) -> Option<Arc<RenderImage>> {

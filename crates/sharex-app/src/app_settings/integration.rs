@@ -9,7 +9,7 @@
 use crate::integration::{self, Browser, ShellMenu};
 use gpui::App;
 use sharex_icons::app as i;
-use sharex_l10n::{helpers as h, main as m, tr};
+use sharex_l10n::{main as m, tr};
 use sharex_ui::settings::{Card, Page, Row};
 
 /// The options' states, as `RefreshIntegrations` read them.
@@ -169,15 +169,7 @@ fn linux_rows() -> Vec<Row> {
 
 /// `Exception.ShowError`, as `ShortcutHelpers.SetShortcut` shows a failure: an error box over the settings window.
 fn show_error(window: Option<gpui::AnyWindowHandle>, message: String, cx: &mut App) {
-    let Some(handle) = window else { return };
-    let _ = handle.update(cx, |_, window, cx| {
-        let answer = window.prompt(gpui::PromptLevel::Critical, &format!("ShareX - {}", tr(h::Error)), Some(&message), &[tr(h::MyMessageBox_MyMessageBox_OK)], cx);
-        // Dropping the answer would close the box at once.
-        cx.spawn(async move |_| {
-            let _ = answer.await;
-        })
-        .detach();
-    });
+    crate::message_box::show_over(window, crate::message_box::MessageBox::error(message), |_, _, _| {}, cx);
 }
 
 /// The Integration page. Its first card holds start with the system: "Windows" on Windows, with the shell options

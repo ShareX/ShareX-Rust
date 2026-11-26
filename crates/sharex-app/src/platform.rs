@@ -1,4 +1,5 @@
-//! Window operations GPUI does not offer: hiding and showing a window, and keeping it on top.
+//! Window operations GPUI does not offer: hiding and showing a window, popups and notifications. Owners, keeping a
+//! window on top and its place in desktop pixels are in `sharex_ui::native`, re-exported here.
 
 use gpui::Window;
 
@@ -11,18 +12,7 @@ fn hwnd(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
     }
 }
 
-/// The window's native handle (`HWND` on Windows), or 0 where it has none to compare with other windows.
-pub fn native_handle(window: &Window) -> isize {
-    #[cfg(target_os = "windows")]
-    {
-        hwnd(window).map_or(0, |h| h as isize)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = window;
-        0
-    }
-}
+pub use sharex_ui::native::{native_handle, owner, set_owner, set_topmost, set_window_rect, window_rect, Owner};
 
 /// Shows or hides a window without closing it. Returns whether the window was visible before hiding.
 pub fn set_window_visible(window: &mut Window, visible: bool) -> bool {
@@ -46,26 +36,6 @@ pub fn set_window_visible(window: &mut Window, visible: bool) -> bool {
             window.activate_window();
             false
         }
-    }
-}
-
-/// Keeps a window above the others (`Topmost`). Like Avalonia, this does not activate it.
-pub fn set_topmost(window: &mut Window, topmost: bool) {
-    #[cfg(target_os = "windows")]
-    {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        };
-        if let Some(h) = hwnd(window) {
-            unsafe {
-                SetWindowPos(h, if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            }
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (window, topmost);
-        log::warn!("always on top is not supported on this platform yet");
     }
 }
 
@@ -217,87 +187,6 @@ pub fn begin_move_drag(window: &mut Window) {
     window.start_window_move();
     #[cfg(target_os = "windows")]
     let _ = window;
-}
-
-/// A window that another window can belong to (`ShowDialog(owner)`).
-#[derive(Clone, Copy)]
-pub struct Owner(#[cfg(target_os = "windows")] windows_sys::Win32::Foundation::HWND);
-
-pub fn owner(window: &Window) -> Option<Owner> {
-    #[cfg(target_os = "windows")]
-    {
-        hwnd(window).map(Owner)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = window;
-        None
-    }
-}
-
-/// Makes `window` belong to `owner`, so Windows keeps it above its owner. An owner that is always on top is in the
-/// layer above all other windows, so the window joins that layer too.
-pub fn set_owner(window: &mut Window, owner: Owner) {
-    #[cfg(target_os = "windows")]
-    {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWLP_HWNDPARENT, GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOSIZE, WS_EX_TOPMOST,
-        };
-        if let Some(h) = hwnd(window) {
-            unsafe {
-                SetWindowLongPtrW(h, GWLP_HWNDPARENT, owner.0 as isize);
-                if GetWindowLongPtrW(owner.0, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 {
-                    SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                }
-            }
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    let _ = (window, owner);
-}
-
-/// A window's position and size in desktop pixels (x, y, width, height).
-pub fn window_rect(window: &Window) -> Option<(i32, i32, i32, i32)> {
-    #[cfg(target_os = "windows")]
-    {
-        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
-        let h = hwnd(window)?;
-        let mut r = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        (unsafe { GetWindowRect(h, &mut r) } != 0).then(|| (r.left, r.top, r.right - r.left, r.bottom - r.top))
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = window;
-        None
-    }
-}
-
-/// Moves and sizes a window in desktop pixels (x, y, width, height), keeping its place in the z-order. On Windows it
-/// happens right after the current event: moving the window inside it makes Windows report the new size while GPUI is
-/// still busy with the event, so GPUI would drop that report and keep drawing the old size.
-pub fn set_window_rect(window: &mut Window, rect: (i32, i32, i32, i32), cx: &mut gpui::App) {
-    #[cfg(target_os = "windows")]
-    {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
-        let _ = &window;
-        if let Some(h) = hwnd(window) {
-            cx.foreground_executor()
-                .spawn(async move {
-                    unsafe {
-                        SetWindowPos(h, std::ptr::null_mut(), rect.0, rect.1, rect.2, rect.3, SWP_NOZORDER | SWP_NOACTIVATE);
-                    }
-                })
-                .detach();
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        // Without desktop coordinates, only the size follows, in the window's own scale.
-        let _ = cx;
-        let scale = window.scale_factor();
-        window.resize(gpui::size(gpui::px(rect.2 as f32 / scale), gpui::px(rect.3 as f32 / scale)));
-    }
 }
 
 /// The usable area (without the taskbar) of the monitor under the pointer, in desktop pixels (x, y, width, height)

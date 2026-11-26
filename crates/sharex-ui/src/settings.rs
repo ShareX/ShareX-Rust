@@ -870,6 +870,8 @@ impl Render for SettingsView {
                     })
                 }))
             })
+            // A message box over the window, where the system does not disable it: the window takes no clicks.
+            .children(crate::message_box::owner_blocker(window.window_handle(), cx))
     }
 }
 

@@ -2,11 +2,12 @@
 //! parts to export, and the Export, Import and Reset settings buttons. The files and the settings they hold are
 //! `crate::settings_transfer`.
 
+use crate::message_box::{Buttons, DialogResult, Icon, MessageBox};
 use crate::settings_transfer as transfer;
 use crate::state::AppState;
 use gpui::{div, App, IntoElement, Window};
 use sharex_core::settings::transfer::ARCHIVE_EXTENSION;
-use sharex_l10n::{helpers as h, main as m, tr};
+use sharex_l10n::{main as m, tr};
 use sharex_ui::settings::{Card, Row};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -74,17 +75,23 @@ pub fn card() -> Card {
     )
 }
 
-/// An error box over the active window, as `MessageBox.Show(..., MessageBoxIcon.Error)`.
+/// An error box over the active window, as `MessageBox.Show(..., SettingManager_ErrorTitle, OK, Error)`.
 fn show_error(body: String, cx: &mut App) {
-    let Some(handle) = cx.active_window() else { return };
-    let _ = handle.update(cx, |_, window, cx| {
-        let answer = window.prompt(gpui::PromptLevel::Critical, tr(m::SettingManager_ErrorTitle), Some(&body), &[tr(h::MyMessageBox_MyMessageBox_OK)], cx);
-        // Dropping the answer would close the box at once.
-        cx.spawn(async move |_| {
-            let _ = answer.await;
-        })
-        .detach();
-    });
+    crate::message_box::show_over_active(error_box(body), |_, _, _| {}, cx);
+}
+
+fn error_box(body: String) -> MessageBox {
+    MessageBox::new(body, tr(m::SettingManager_ErrorTitle), Buttons::Ok).icon(Icon::Error)
+}
+
+/// `ResetAsync`'s question (`MessageBoxButtons.YesNo`, `MessageBoxIcon.Exclamation`), with the line on what Reset keeps.
+fn reset_box() -> MessageBox {
+    MessageBox::new(
+        format!("{}\n{}", tr(m::ApplicationSettingsForm_btnResetSettings_Click_WouldYouLikeToResetShareXSettings), tr(m::SettingsTransfer_ResetKeepsDestinations)),
+        format!("ShareX - {}", tr(m::Confirmation)),
+        Buttons::YesNo,
+    )
+    .icon(Icon::Warning)
 }
 
 fn start_directory() -> PathBuf {
@@ -179,16 +186,14 @@ fn import(cx: &mut App) {
 
 /// `ResetAsync`: asks first (`MessageBoxButtons.YesNo`), then resets.
 fn reset(window: &mut Window, cx: &mut App) {
-    let answer = window.prompt(
-        gpui::PromptLevel::Warning,
-        &format!("ShareX - {}", tr(m::Confirmation)),
-        Some(&format!("{}\n{}", tr(m::ApplicationSettingsForm_btnResetSettings_Click_WouldYouLikeToResetShareXSettings), tr(m::SettingsTransfer_ResetKeepsDestinations))),
-        &[tr(h::MyMessageBox_MyMessageBox_Yes), tr(h::MyMessageBox_MyMessageBox_No)],
-        cx,
-    );
-    cx.spawn(async move |cx| {
-        if let Ok(0) = answer.await {
-            cx.update(|cx| match transfer::reset(AppState::get_mut(cx)) {
+    crate::message_box::show(
+        reset_box(),
+        Some(window),
+        |answer, _, cx| {
+            if answer != DialogResult::Yes {
+                return;
+            }
+            match transfer::reset(AppState::get_mut(cx)) {
                 Ok(outcome) => {
                     reload(cx);
                     let first = format!("{} {}", tr(m::ApplicationSettingsWindow_SettingsReset), tr(m::SettingsTransfer_ResetKeepsDestinations));
@@ -199,10 +204,10 @@ fn reset(window: &mut Window, cx: &mut App) {
                     set_status(e.to_string(), cx);
                     show_error(e.to_string(), cx);
                 }
-            });
-        }
-    })
-    .detach();
+            }
+        },
+        cx,
+    );
 }
 
 /// The status after an import or reset: what was done, where the old files went, and what is left to do.
@@ -233,4 +238,25 @@ fn reload(cx: &mut App) {
     crate::main_window::refresh(cx);
     super::set_personal_path_text(sharex_core::paths::read_personal_path_config(&sharex_core::paths::personal_path_config_file()), cx);
     cx.refresh_windows();
+}
+
+#[cfg(test)]
+mod message_box_tests {
+    use super::*;
+
+    #[test]
+    fn an_import_error_is_an_ok_box_with_the_error_icon() {
+        let mb = error_box("bad archive".into());
+        assert_eq!((mb.text.as_str(), mb.caption.as_str(), mb.buttons, mb.icon), ("bad archive", tr(m::SettingManager_ErrorTitle), Buttons::Ok, Icon::Error));
+    }
+
+    #[test]
+    fn reset_asks_yes_or_no_with_yes_as_the_default() {
+        let mb = reset_box();
+        assert_eq!((mb.buttons, mb.icon, mb.default_index()), (Buttons::YesNo, Icon::Warning, 0));
+        assert_eq!(mb.caption, format!("ShareX - {}", tr(m::Confirmation)));
+        assert!(mb.text.starts_with(tr(m::ApplicationSettingsForm_btnResetSettings_Click_WouldYouLikeToResetShareXSettings)), "{}", mb.text);
+        // Escape and the close button do nothing: the question needs an answer.
+        assert_eq!(crate::message_box::close_answer(mb.buttons), None);
+    }
 }

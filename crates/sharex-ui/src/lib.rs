@@ -18,15 +18,17 @@ pub mod flyout;
 pub mod focus;
 pub mod form;
 pub mod settings;
+pub mod size_to_content;
 pub mod slider;
 pub mod tool_grid;
 pub mod icon;
 pub mod menu;
+pub mod message_box;
 pub mod tooltip;
 pub mod vector;
 mod sys;
 
-pub use sys::{application, file_thumbnail, set_min_size, FILE_THUMBNAILS};
+pub use sys::{application, file_thumbnail, native, set_min_size, FILE_THUMBNAILS};
 
 pub use icon::{icon, Icon};
 
