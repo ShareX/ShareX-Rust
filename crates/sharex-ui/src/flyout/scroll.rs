@@ -122,10 +122,13 @@ pub(super) fn colors(p: &Palette) -> Colors {
     }
 }
 
+/// A rectangle as x, y, width and height.
+pub(super) type Rect = (f32, f32, f32, f32);
+
 /// The button's background and chevron inside a button at `(x, y)` sized `(w, h)`, pressed or not: the background
 /// rectangle (x, y, w, h) and the chevron's points. The chevron path (20 units) is scaled into the 8px `Viewbox`,
 /// centred across and 5px from the top; a pressed button and its chevron shrink to 98% about the button's centre.
-pub(super) fn button_shape(dir: Dir, (x, y, w, h): (f32, f32, f32, f32), pressed: bool) -> ((f32, f32, f32, f32), [(f32, f32); 6]) {
+pub(super) fn button_shape(dir: Dir, (x, y, w, h): Rect, pressed: bool) -> (Rect, [(f32, f32); 6]) {
     let path = match dir {
         Dir::Up => crate::scroll_bar::ARROW_UP,
         Dir::Down => crate::scroll_bar::ARROW_DOWN,
