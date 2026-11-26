@@ -11,7 +11,7 @@
 //!   right, in `GetButtonDefinitions`'s order, with the default button in the accent color.
 //! - It opens as the modal dialog of its owner (`ShowDialog(owner)`), centred on it: Windows disables the owner while
 //!   it is open, as Avalonia does, and elsewhere the owner ignores input itself (see [`blocks`] and
-//!   [`owner_blocker`]). Without an owner it is centred on the screen and on top of everything. [`show_over_active`]
+//!   [`owner_blocker`]). Without an owner it is centred on the screen and, on Windows, on top of everything. [`show_over_active`]
 //!   takes the active window as the owner, as `MessageBox.Show` without one does (`FindOwner`). On Windows no box has a
 //!   taskbar button (`ShowInTaskbar="False"`) and one without an owner is on top: it belongs to a hidden window, as in
 //!   Avalonia. On Linux and macOS the box is a normal window with a taskbar button and not forced on top (D048).
@@ -253,14 +253,14 @@ pub fn owner_blocker(owner: AnyWindowHandle, cx: &App) -> Option<AnyElement> {
 type OnClosed = Box<dyn FnOnce(DialogResult, bool, &mut App)>;
 
 /// `MessageBox.Show(text, caption, MessageBoxButtons.OK, MessageBoxIcon.Error)` with no owner window: centred on the
-/// screen and on top. `on_closed` runs once when the box closes, however it closes, or at once when it can't open, so
+/// screen and on top (on Windows). `on_closed` runs once when the box closes, however it closes, or at once when it can't open, so
 /// whatever waits on it (the rest of the startup) always goes on.
 pub fn show_error(text: String, caption: String, on_closed: impl FnOnce(&mut App) + 'static, cx: &mut App) {
     show(MessageBox::new(text, caption, Buttons::Ok).icon(Icon::Error), None, move |_, _, cx| on_closed(cx), cx);
 }
 
 /// `MessageBox.Show` without an owner: the owner is the active window (`FindOwner`: the last active, visible window
-/// that is not a message box), or there is none and the box is centred on the screen and on top. For code that runs
+/// that is not a message box), or there is none and the box is centred on the screen and, on Windows, on top. For code that runs
 /// outside any window (a job, a setting's setter); a window's own code passes itself to [`show`].
 pub fn show_over_active(mb: MessageBox, on_closed: impl FnOnce(DialogResult, bool, &mut App) + 'static, cx: &mut App) {
     let owner = cx.active_window().filter(|w| !open_boxes(cx).any(|b| b.window == *w));
@@ -287,7 +287,7 @@ pub fn show_over(owner: Option<AnyWindowHandle>, mb: MessageBox, on_closed: impl
     });
 }
 
-/// `MessageBox.Show`: opens the box over `owner` as its modal dialog, or centred on the screen and on top of
+/// `MessageBox.Show`: opens the box over `owner` as its modal dialog, or centred on the screen and, on Windows, on top of
 /// everything without one. `on_closed` gets the answer and whether the check box was ticked, after the box closed
 /// (`DialogResult::None` when it went without an answer or could not open).
 pub fn show(mb: MessageBox, owner: Option<&mut Window>, on_closed: impl FnOnce(DialogResult, bool, &mut App) + 'static, cx: &mut App) {
@@ -647,8 +647,9 @@ mod tests {
         let options = window_options(bounds, None, "ShareX - Error".into());
         assert_eq!(options.kind, gpui::WindowKind::Normal);
         assert!(options.titlebar.is_some() && !options.is_resizable);
-        // Only Windows takes it off the taskbar and keeps it on top (D048).
-        assert!(!native::hide_from_taskbar(0));
+        // Only Windows takes the box off the taskbar (D048); elsewhere the call does nothing, even for a real handle.
+        #[cfg(not(windows))]
+        assert!(!native::hide_from_taskbar(1));
     }
 
     #[test]
