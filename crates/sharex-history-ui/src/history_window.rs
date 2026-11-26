@@ -1710,19 +1710,23 @@ impl Render for HistoryView {
             .bg(hsla(p.background_main))
             // Before the body: deferred layers of the same priority stack in the order they are laid out, so the
             // open list or date flyout in the body stays above the layer that closes it.
-            // The search suggestions too: their popup is light-dismiss, so a press outside it closes them and goes
-            // no further, while the search box keeps the keyboard.
-            .when(self.popup.is_some(), |d| {
+            .when(self.popup.is_some() && self.popup != Some(Popup::Search), |d| {
                 let e = cx.entity().downgrade();
                 d.child(dismiss_layer(move |_, cx| {
-                    let _ = e.update(cx, |v, cx| {
-                        if v.popup == Some(Popup::Search) {
-                            v.close_search(cx);
-                        } else {
-                            v.close_overlays(cx);
-                        }
-                    });
+                    let _ = e.update(cx, |v, cx| v.close_overlays(cx));
                 }))
+            })
+            // The search suggestions' popup is light-dismiss: a press of any button outside it closes them and goes
+            // no further, and the search box keeps the keyboard.
+            .when(self.popup == Some(Popup::Search), |d| {
+                let e = cx.entity().downgrade();
+                d.child(
+                    gpui::deferred(div().id("search-dismiss").absolute().inset_0().occlude().on_any_mouse_down(move |_, _, cx| {
+                        let _ = e.update(cx, |v, cx| v.close_search(cx));
+                        cx.stop_propagation();
+                    }))
+                    .with_priority(2),
+                )
             })
             .child(body)
             .when_some(menu, |d, (pos, menu)| {
