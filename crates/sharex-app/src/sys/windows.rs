@@ -170,14 +170,14 @@ pub fn window_placement(rect: super::DesktopRect, cx: &gpui::App) -> Option<(gpu
 /// change (`SWP_FRAMECHANGED`). `gpui_display` is the display GPUI has the window on (`Window::display`; on Windows
 /// its id is the `HMONITOR`). When `rect` lies on another monitor, GPUI's `WM_MOVE` handler would update the app
 /// from inside `SetWindowPos` and abort ShareX, so then only the style and the z-order change now and the move
-/// happens right after the update. Returns whether the move waits.
-pub fn place_popup(native_handle: isize, gpui_display: Option<u64>, rect: super::DesktopRect, cx: &gpui::App) -> bool {
+/// happens right after the update.
+pub fn place_popup(native_handle: isize, gpui_display: Option<u64>, rect: super::DesktopRect, cx: &gpui::App) {
     use windows_sys::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONEAREST};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         IsWindow, SetWindowPos, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     };
     if native_handle == 0 {
-        return false;
+        return;
     }
     let h = native_handle as windows_sys::Win32::Foundation::HWND;
     let (x, y, w, hgt) = rect;
@@ -187,7 +187,7 @@ pub fn place_popup(native_handle: isize, gpui_display: Option<u64>, rect: super:
     unsafe {
         if !wait {
             SetWindowPos(h, HWND_TOPMOST, x, y, w, hgt, SWP_FRAMECHANGED | SWP_NOACTIVATE);
-            return false;
+            return;
         }
         SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE);
     }
@@ -203,6 +203,5 @@ pub fn place_popup(native_handle: isize, gpui_display: Option<u64>, rect: super:
             }
         })
         .detach();
-    true
 }
 

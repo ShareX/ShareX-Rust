@@ -63,6 +63,7 @@ pub type DesktopRect = (i32, i32, i32, i32);
 /// The monitor (an index into `monitors`, desktop pixels) a window at `rect` belongs to, as Windows picks it for a
 /// window (`MonitorFromRect` with `MONITOR_DEFAULTTONEAREST`): the one it overlaps most (the first of equals),
 /// otherwise the nearest. An empty rect counts as its top left pixel. `None` without monitors.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn monitor_for_rect(rect: DesktopRect, monitors: &[DesktopRect]) -> Option<usize> {
     let (x, y, w, h) = (rect.0, rect.1, rect.2.max(1), rect.3.max(1));
     let overlap = |m: &DesktopRect| {
@@ -89,6 +90,7 @@ pub fn monitor_for_rect(rect: DesktopRect, monitors: &[DesktopRect]) -> Option<u
 /// (#416). On Windows GPUI's `WM_MOVE` handler updates the app when the window lands on another monitor than the one
 /// GPUI has it on (`gpui_monitor`), and that panics and aborts ShareX while the app is already being updated. An
 /// unknown monitor counts as another one.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn move_must_wait(gpui_monitor: Option<u64>, target_monitor: Option<u64>) -> bool {
     gpui_monitor.is_none() || gpui_monitor != target_monitor
 }
