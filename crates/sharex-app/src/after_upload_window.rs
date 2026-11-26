@@ -381,18 +381,18 @@ impl AfterUploadWindow {
     }
 
     fn copy_image(&self) {
-        if let Some(preview) = &self.preview {
-            if let Err(e) = sharex_core::clipboard::copy_image(&preview.source) {
-                log::error!("{e:#}");
-            }
+        if let Some(preview) = &self.preview
+            && let Err(e) = sharex_core::clipboard::copy_image(&preview.source)
+        {
+            log::error!("{e:#}");
         }
     }
 
     fn copy_selected(&self) {
-        if let Some(text) = selected_text(&self.formats, self.selected) {
-            if let Err(e) = sharex_core::clipboard::copy_text(text) {
-                log::error!("{e:#}");
-            }
+        if let Some(text) = selected_text(&self.formats, self.selected)
+            && let Err(e) = sharex_core::clipboard::copy_text(text)
+        {
+            log::error!("{e:#}");
         }
     }
 
