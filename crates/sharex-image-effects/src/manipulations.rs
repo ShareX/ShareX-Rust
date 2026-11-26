@@ -5,7 +5,6 @@
 use crate::Applied;
 use image::{Rgba, RgbaImage};
 use sharex_core::image_effects::{Margins, PresetEffect};
-use sharex_imaging::effects::skia;
 use tiny_skia::{FilterQuality, Paint, PathBuilder, Pattern, Pixmap, SpreadMode, Transform};
 
 type Px = [u8; 4];
@@ -41,6 +40,7 @@ fn from_pixmap(pixmap: &Pixmap) -> RgbaImage {
 
 /// `SkiaImageHelpers.CreateBitmap(w, h)` cleared to `color` (`canvas.Clear(color)`).
 fn new_pixmap(w: u32, h: u32, color: Px) -> Pixmap {
+    crate::check_size(w as i64, h as i64);
     let mut pixmap = Pixmap::new(w.max(1), h.max(1)).expect("non-empty size");
     if color[3] > 0 {
         pixmap.fill(tiny_skia::Color::from_rgba8(color[0], color[1], color[2], color[3]));
@@ -160,6 +160,7 @@ fn add_canvas(img: &RgbaImage, m: Margins, color: Px) -> Option<RgbaImage> {
     if m.uniform() == 0 || iw + horizontal < 1 || ih + vertical < 1 {
         return None;
     }
+    crate::check_size(iw as i64 + horizontal as i64, ih as i64 + vertical as i64);
     let (w, h) = (iw + horizontal, ih + vertical);
     let mut out = RgbaImage::new(w as u32, h as u32);
     image::imageops::replace(&mut out, img, m.left as i64, m.top as i64);

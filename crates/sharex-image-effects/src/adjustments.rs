@@ -116,6 +116,60 @@ fn change_gamma(image: &RgbaImage, value: f32) -> RgbaImage {
     out
 }
 
+/// `SkiaImageHelpers.ReplaceColor`: every pixel equal to the source color (or, with a threshold, within that sum of
+/// RGB differences of it) becomes the target color. The source is the first pixel with `auto_source`.
+fn replace_color(image: &RgbaImage, source: [u8; 4], target: [u8; 4], auto_source: bool, threshold: i32) -> RgbaImage {
+    let mut px = crate::filters::lock(image);
+    let source = if auto_source { px.first().copied().unwrap_or(source) } else { source };
+    for c in px.iter_mut() {
+        let hit = if threshold == 0 {
+            *c == source
+        } else {
+            // `ColorHelpers.ColorsAreClose`: the sum of the RGB differences, alpha left out.
+            (0..3).map(|i| (c[i] as i32 - source[i] as i32).abs()).sum::<i32>() <= threshold
+        };
+        if hit {
+            *c = target;
+        }
+    }
+    crate::filters::unlock(image.width(), image.height(), px)
+}
+
+/// `ColorHelpers.PerceivedBrightness`.
+fn perceived_brightness(c: [u8; 3]) -> i32 {
+    let [r, g, b] = c.map(|v| v as f64);
+    ((r * r * 0.299) + (g * g * 0.587) + (b * b * 0.114)).sqrt() as i32
+}
+
+/// `SkiaImageHelpers.SelectiveColor`: each pixel takes the color of the palette (light to dark in `palette_size`
+/// steps, one per perceived brightness) nearest to its own perceived brightness, keeping its alpha.
+fn selective_color(image: &RgbaImage, light: [u8; 3], dark: [u8; 3], palette_size: i32) -> RgbaImage {
+    let size = palette_size.max(2);
+    let mut palette: Vec<(i32, [u8; 3])> = Vec::new();
+    for i in 0..size {
+        let t = i as f32 / (size - 1) as f32;
+        // `ColorHelpers.Lerp`, truncating each channel.
+        let color = [0, 1, 2].map(|c| (light[c] as f32 + (dark[c] as f32 - light[c] as f32) * t) as i32 as u8);
+        let key = perceived_brightness(color);
+        if !palette.iter().any(|(k, _)| *k == key) {
+            palette.push((key, color));
+        }
+    }
+    let mut px = crate::filters::lock(image);
+    for c in px.iter_mut() {
+        let b = perceived_brightness([c[0], c[1], c[2]]);
+        // `Aggregate` keeps the current entry only when it is strictly closer, so a tie goes to the later one.
+        let mut best = palette[0];
+        for &next in &palette[1..] {
+            if (best.0 - b).abs() >= (next.0 - b).abs() {
+                best = next;
+            }
+        }
+        c[..3].copy_from_slice(&best.1);
+    }
+    crate::filters::unlock(image.width(), image.height(), px)
+}
+
 pub(crate) fn apply(effect: &PresetEffect, image: RgbaImage) -> Applied {
     let m = match effect.type_name() {
         "Alpha" => alpha(effect.float("Value"), effect.float("Addition")),
@@ -134,6 +188,17 @@ pub(crate) fn apply(effect: &PresetEffect, image: RgbaImage) -> Applied {
         "Saturation" => saturation(effect.float("Value")),
         "Sepia" => sepia(effect.float("Value")),
         "Gamma" => return Applied::Done(Some(change_gamma(&image, effect.float("Value")))),
+        "ReplaceColor" => {
+            let (s, t) = (effect.color("SourceColor"), effect.color("TargetColor"));
+            let out = replace_color(&image, [s.r, s.g, s.b, s.a], [t.r, t.g, t.b, t.a], effect.bool("AutoSourceColor"), effect.int("Threshold"));
+            return Applied::Done(Some(out));
+        }
+        "SelectiveColor" => {
+            let (l, d) = (effect.color("LightColor"), effect.color("DarkColor"));
+            // `MathHelpers.Clamp(PaletteSize, 2, 100)` in `Apply`.
+            let out = selective_color(&image, [l.r, l.g, l.b], [d.r, d.g, d.b], effect.int("PaletteSize").clamp(2, 100));
+            return Applied::Done(Some(out));
+        }
         _ => return Applied::NotPorted(image),
     };
     Applied::Done(Some(apply_matrix(&image, &m)))

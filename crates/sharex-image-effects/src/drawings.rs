@@ -924,6 +924,7 @@ fn solid(c: Px, anti_alias: bool) -> tiny_skia::Paint<'static> {
 
 /// `SkiaImageHelpers.CreateBitmap`: a transparent bitmap (at least 1 x 1).
 fn empty(w: u32, h: u32) -> Pixmap {
+    crate::check_size(w as i64, h as i64);
     Pixmap::new(w.max(1), h.max(1)).expect("non-empty size")
 }
 

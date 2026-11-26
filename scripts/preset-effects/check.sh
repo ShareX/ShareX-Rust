@@ -24,7 +24,7 @@ TOOL="$ROOT/target/debug/examples/effect_parity"; [ -f "$TOOL.exe" ] && TOOL="$T
 E="$ROOT/target/debug/examples/preset_parity"; [ -f "$E.exe" ] && E="$E.exe"
 [ -f "$ROOT/target/effect-ref/in.png" ] || "$TOOL" gen "$ROOT/target/effect-ref/in.png"
 type="$1"; shift
-tag="$type"; if [ $# -gt 0 ]; then tag="$type-$(echo "$*" | tr ' =#/",' '_-____' | cut -c1-60)"; fi
+tag="$type"; if [ $# -gt 0 ]; then tag="$type-$(echo "$*" | tr ' =#/",:{}\' '_-_________' | cut -c1-60)"; fi
 IN="${INPUT:-$ROOT/target/effect-ref/in.png}"
 "$EXE" apply "$type" "$IN" "$R/out/$tag.cs.png" "$@"
 "$E" "$type" "$IN" "$R/out/$tag.rs.png" "$@"

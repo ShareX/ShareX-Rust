@@ -84,12 +84,12 @@ fn round_trip(c: Px) -> Px {
 }
 
 /// `new SkiaPixelBuffer(bmp, true)`: the straight pixels of the premultiplied bitmap.
-fn lock(image: &RgbaImage) -> Vec<Px> {
+pub(crate) fn lock(image: &RgbaImage) -> Vec<Px> {
     image.as_raw().chunks_exact(4).map(|c| round_trip([c[0], c[1], c[2], c[3]])).collect()
 }
 
 /// `SkiaPixelBuffer.Unlock`: the pixels written back to a premultiplied bitmap.
-fn unlock(w: u32, h: u32, px: Vec<Px>) -> RgbaImage {
+pub(crate) fn unlock(w: u32, h: u32, px: Vec<Px>) -> RgbaImage {
     RgbaImage::from_raw(w, h, px.into_iter().flat_map(round_trip).collect()).expect("pixel count matches the size")
 }
 
@@ -118,11 +118,13 @@ fn from_pixmap(pixmap: &Pixmap) -> RgbaImage {
 
 /// `SkiaImageHelpers.CreateBitmap(width, height)`: a transparent canvas (at least 1 x 1).
 fn canvas(w: i32, h: i32) -> Pixmap {
+    crate::check_size(w as i64, h as i64);
     Pixmap::new(w.max(1) as u32, h.max(1) as u32).expect("non-empty size")
 }
 
 /// Builds `w` x `h` pixels row by row, rows split over the CPU cores (`Parallel.For` over rows).
 fn par_rows(w: usize, h: usize, f: impl Fn(usize, &mut [Px]) + Sync) -> Vec<Px> {
+    crate::check_size(w as i64, h as i64);
     let mut out = vec![TRANSPARENT; w * h];
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(h.max(1));
     if threads <= 1 || w * h < 65_536 {
@@ -469,6 +471,7 @@ fn add_glow(
 
 /// `SkiaImageHelpers.AddCanvas(img, margin)`: the image on a transparent canvas `margin` larger on every side.
 fn add_canvas(image: &RgbaImage, margin: i32) -> RgbaImage {
+    crate::check_size(image.width() as i64 + margin as i64 * 2, image.height() as i64 + margin as i64 * 2);
     let (w, h) = (image.width() as i32 + margin * 2, image.height() as i32 + margin * 2);
     let mut out = RgbaImage::new(w.max(1) as u32, h.max(1) as u32);
     for (x, y, p) in image.enumerate_pixels() {
