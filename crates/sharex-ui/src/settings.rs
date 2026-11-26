@@ -539,6 +539,8 @@ impl SettingsView {
             Row::Menu { label, icon: get_icon, text, menu, min_width, enabled } => {
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
                 let fg = if enabled { p.text } else { crate::controls::disabled_foreground(&p) };
+                // The value is a `TextBlock`, which keeps its colour when the button is disabled.
+                let value_fg = crate::controls::button_text(crate::controls::ButtonContent::TextBlock, enabled, &p).rest;
                 let k = key.clone();
                 let menu = menu.clone();
                 let shown = text(cx);
@@ -559,7 +561,7 @@ impl SettingsView {
                     .items_center()
                     .gap(px(7.0))
                     .child(icon(get_icon(cx), 16.0, if enabled { p.accent_icon } else { fg }))
-                    .child(div().flex_1().whitespace_nowrap().overflow_hidden().font_weight(FontWeight::NORMAL).text_color(hsla(fg)).child(shown))
+                    .child(div().flex_1().whitespace_nowrap().overflow_hidden().font_weight(FontWeight::NORMAL).text_color(hsla(value_fg)).child(shown))
                     .child(icon(sharex_icons::app::CHEVRON_DOWN, 14.0, fg))
                     .when(enabled, |d| {
                         d.on_click(cx.listener(move |v, _, _, cx| {

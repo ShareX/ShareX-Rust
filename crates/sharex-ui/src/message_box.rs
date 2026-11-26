@@ -550,7 +550,13 @@ impl Render for MessageBoxView {
         let buttons = self.mb.buttons.definitions().iter().enumerate().map(|(index, (result, label))| {
             let result = *result;
             let active = index == default;
-            crate::a11y::name(crate::controls::button_frame(("message-box-button", index), &p, active, false), tr(*label))
+            // The default button has ShareX's `.active` look in every state; the others hold a string.
+            let frame = if active {
+                crate::controls::button_frame(("message-box-button", index), &p, true, false).text_color(hsla(p.accent_foreground))
+            } else {
+                crate::controls::text_button_frame(("message-box-button", index), crate::controls::ButtonContent::Text, true, &p)
+            };
+            crate::a11y::name(frame, tr(*label))
                 .track_focus(&self.buttons[index])
                 .min_w(px(88.0))
                 .h(px(36.0))
@@ -561,7 +567,6 @@ impl Render for MessageBoxView {
                 .justify_center()
                 .text_size(px(13.0))
                 .font_weight(FontWeight::NORMAL)
-                .text_color(hsla(if active { p.accent_foreground } else { p.text }))
                 .child(self.access_text(tr(*label)))
                 .on_click(cx.listener(move |v, _, window, cx| v.press(result, window, cx)))
         });

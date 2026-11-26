@@ -15,7 +15,7 @@ use gpui::{
 use sharex_icons::app as i;
 use sharex_l10n::{helpers as h, main as m, tr, Key};
 use sharex_theme::Palette;
-use sharex_ui::controls::{button_frame, disabled_foreground};
+use sharex_ui::controls::{text_button_frame, ButtonContent};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{content_text, hsla, icon, Theme};
 use sharex_uploaders::MigrationReport;
@@ -262,11 +262,10 @@ pub(crate) fn card(p: &Palette) -> gpui::Div {
 /// `Button.compact`: at least `min_width` wide, padding 14,5, 40px tall like ShareX's buttons; the primary one is
 /// filled with the accent.
 pub(crate) fn dialog_button(id: &'static str, label: &'static str, min_width: f32, primary: bool, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    let fg = if !enabled && !primary { disabled_foreground(p) } else if primary { p.accent_foreground } else { p.text };
-    // `Button.primary`: the accent with `Accent.Border`; disabled, the normal control background at 35%.
-    let accent = primary && enabled;
-    sharex_ui::a11y::name(button_frame(id, p, accent, !enabled), label)
-        .when(accent, |b| b.border_color(hsla(p.accent_border)))
+    // `Button.primary`: the accent with `Accent.Border`; disabled, the normal control background at 35% with the accent
+    // foreground and border kept. The other buttons hold a string.
+    let content = if primary { ButtonContent::Primary } else { ButtonContent::Text };
+    sharex_ui::a11y::name(text_button_frame(id, content, enabled, p), label)
         .min_w(px(min_width))
         .h(px(40.0))
         .px(px(14.0))
@@ -274,7 +273,6 @@ pub(crate) fn dialog_button(id: &'static str, label: &'static str, min_width: f3
         .items_center()
         .justify_center()
         .font_weight(FontWeight::NORMAL)
-        .text_color(hsla(fg))
         .child(label)
 }
 

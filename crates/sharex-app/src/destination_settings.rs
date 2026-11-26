@@ -20,7 +20,7 @@ use serde_json::Value;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
 use sharex_theme::Palette;
-use sharex_ui::controls::{button_frame, disabled_foreground};
+use sharex_ui::controls::{disabled_foreground, text_button_frame, ButtonContent};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::fields::{by_value, combo, empty_state, input, text_box, textarea_watermark, watermark};
 use sharex_ui::form::combo_list;
@@ -1285,9 +1285,10 @@ fn dense_input(state: &Entity<InputState>, mark: &'static str, p: &Palette, cx: 
         .child(div().flex_1().relative().child(input(state)).children(watermark(state, mark, 0.0, cx)))
 }
 
+/// `Button.compact` (height 32, padding 10,4) holding a string, optionally primary; its text takes the colour of each
+/// state, and a disabled primary button keeps the accent foreground.
 fn compact_btn(id: impl Into<gpui::ElementId>, primary: bool, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    let fg = if !enabled { disabled_foreground(p) } else if primary { p.accent_foreground } else { p.text };
-    button_frame(id, p, primary && enabled, !enabled)
+    text_button_frame(id, if primary { ButtonContent::Primary } else { ButtonContent::Text }, enabled, p)
         .h(px(32.0))
         .px(px(10.0))
         .flex()
@@ -1295,7 +1296,6 @@ fn compact_btn(id: impl Into<gpui::ElementId>, primary: bool, enabled: bool, p: 
         .justify_center()
         .gap(px(6.0))
         .font_weight(FontWeight::NORMAL)
-        .text_color(hsla(fg))
 }
 
 fn badge(text: impl Into<SharedString>, accent: bool, p: &Palette) -> gpui::Div {
@@ -1773,7 +1773,7 @@ impl DestinationSettingsWindow {
                     .child(inst_combo)
                     .child(
                         compact_btn("add-dest-route", true, can_add, &p)
-                            .child(icon(i::PLUS, 14.0, if can_add { p.accent_foreground } else { disabled_foreground(&p) }))
+                            .child(icon(i::PLUS, 14.0, p.accent_foreground))
                             .child("Add route")
                             .when(can_add, |d| d.on_click(cx.listener(|this, _, _, cx| this.add_file_type_route(cx)))),
                     ),

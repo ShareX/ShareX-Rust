@@ -546,7 +546,7 @@ impl ImageThumbnailerWindow {
                         .items_center()
                         .gap(px(8.0))
                         .child(
-                            sharex_ui::a11y::name(dialog::button("thumbnail-add", p), tr(s::ImageThumbnailerWindow_Add))
+                            sharex_ui::a11y::name(dialog::button_for("thumbnail-add", sharex_ui::controls::ButtonContent::TextBlock, true, p), tr(s::ImageThumbnailerWindow_Add))
                                 .gap(px(8.0))
                                 .child(icon(i::PLUS, 12.0, p.text))
                                 .child(text_block(tr(s::ImageThumbnailerWindow_Add), cx))
@@ -700,7 +700,7 @@ impl Render for ImageThumbnailerWindow {
                         .items_center()
                         .gap(px(8.0))
                         .font_weight(FontWeight::NORMAL)
-                        .text_color(hsla(fg))
+                        .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_generate, &p).rest))
                         .child(icon(i::IMAGES, 12.0, fg))
                         // Normal weight here, unlike the Add button's TextBlock (measured on the reference).
                         .child(text_block(tr(s::ImageThumbnailerWindow_Generate_thumbnails), cx).font_weight(FontWeight::NORMAL))

@@ -573,14 +573,8 @@ impl AfterCaptureWindow {
     fn goal_option(&self, goal: Goal, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let checked = self.goal == goal;
         let (label, description) = goal.text();
-        let ring_color = if p.is_dark() { Rgba8::argb(0x99FFFFFF) } else { Rgba8::argb(0x99000000) };
-        let hover_border = hsla(p.accent_border);
-        let mut ring = div().size(px(20.0)).flex_none().rounded_full().flex().items_center().justify_center();
-        ring = if checked {
-            ring.bg(hsla(p.accent_start)).child(div().size(px(8.0)).rounded_full().bg(hsla(p.accent_foreground)))
-        } else {
-            ring.border_1().border_color(hsla(ring_color)).group_hover("goal", move |s| s.border_color(hover_border))
-        };
+        let ring = sharex_ui::form::radio_glyph(checked, "goal", p);
+        let text = sharex_ui::form::radio_text(sharex_ui::form::RadioContent::TextBlock, true, p);
         let id = ("after-capture-goal", goal as usize);
         sharex_ui::a11y::radio_button(div().id(id), label, checked)
             .group("goal")
@@ -590,6 +584,7 @@ impl AfterCaptureWindow {
             .flex()
             .items_start()
             .gap(px(8.0))
+            .text_color(hsla(text.rest))
             .cursor_pointer()
             // Fluent's template centres the circle in the first 32px; the content is at the top, after `Padding="7,1"`.
             .child(div().pt(px(6.0)).child(ring))

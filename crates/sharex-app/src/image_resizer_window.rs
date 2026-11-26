@@ -741,7 +741,7 @@ impl ImageResizerWindow {
                         .items_center()
                         .gap(px(8.0))
                         .child(
-                            sharex_ui::a11y::name(dialog::button("resize-add", p), tr(s::ImageThumbnailerWindow_Add))
+                            sharex_ui::a11y::name(dialog::button_for("resize-add", sharex_ui::controls::ButtonContent::TextBlock, true, p), tr(s::ImageThumbnailerWindow_Add))
                                 .gap(px(8.0))
                                 .child(icon(i::PLUS, 12.0, p.text))
                                 .child(text_block(tr(s::ImageThumbnailerWindow_Add), cx))
@@ -1050,7 +1050,7 @@ impl Render for ImageResizerWindow {
                         .items_center()
                         .gap(px(8.0))
                         .font_weight(FontWeight::NORMAL)
-                        .text_color(hsla(fg))
+                        .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_resize, &p).rest))
                         .child(icon(i::RESIZE, 12.0, fg))
                         .child(text_block(tr(s::ImageResizerWindow_Resize_image), cx))
                         .when(can_resize, |d| d.on_click(cx.listener(|this, _, window, cx| this.resize(window, cx)))),

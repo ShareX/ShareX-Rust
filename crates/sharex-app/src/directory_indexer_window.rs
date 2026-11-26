@@ -908,33 +908,20 @@ fn switch_pill(on: bool, enabled: bool, p: &Palette) -> gpui::Div {
         .child(div().size(px(10.0)).rounded_full().bg(hsla(dim)))
 }
 
-/// A `TextBox` with its placeholder, disabled when `enabled` is false. It is named after the placeholder (D034).
+/// A `TextBox` with its placeholder, disabled when `enabled` is false ([`fields::text_box_with`]). It is named after the
+/// placeholder (D034).
 fn text_input(state: &Entity<InputState>, placeholder: &'static str, enabled: bool, p: &Palette, cx: &App) -> gpui::Div {
-    let mut frame = fields::text_box(p).flex_1().min_w_0().relative();
-    if !enabled {
-        frame = frame.bg(hsla(p.control_background_disabled)).text_color(hsla(disabled_foreground(p)));
-    }
+    let frame = fields::text_box_with(enabled, p).flex_1().min_w_0().relative();
     sharex_ui::focus::skip_input(state, !enabled, cx);
     frame
-        .child(div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), placeholder).disabled(!enabled)))
+        .child(div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), placeholder).readonly(!enabled)))
         .children(fields::watermark(state, placeholder, 8.0, cx))
+        .when(!enabled, |d| d.child(fields::disabled_input_cover()))
 }
 
 /// A `Button` with text content (Inter), drawn disabled when `enabled` is false.
 fn plain_button(id: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    if enabled {
-        return sharex_ui::a11y::name(dialog::button(id, p), label).child(label);
-    }
-    sharex_ui::content_text(sharex_ui::a11y::name(sharex_ui::controls::button_frame(id, p, false, true), label))
-        .min_h(px(40.0))
-        .px(px(10.0))
-        .py(px(6.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .font_weight(FontWeight::NORMAL)
-        .text_color(hsla(p.text))
-        .child(label)
+    sharex_ui::a11y::name(dialog::button_for(id, sharex_ui::controls::ButtonContent::Text, enabled, p), label).child(label)
 }
 
 /// A `Button` holding an icon and a `TextBlock` in a `StackPanel Spacing="8"`, drawn disabled when `enabled` is false.
@@ -949,7 +936,7 @@ fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, en
         .items_center()
         .gap(px(8.0))
         .font_weight(FontWeight::NORMAL)
-        .text_color(hsla(fg))
+        .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest))
         .child(icon(icon_key, 12.0, fg))
         .child(label)
 }

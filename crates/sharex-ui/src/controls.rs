@@ -156,18 +156,60 @@ pub fn disabled_foreground(p: &sharex_theme::Palette) -> Rgba8 {
     p.text_disabled
 }
 
+/// What a ShareX `Button` holds, which decides the colour of its text in each state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonContent {
+    /// A string (`Content="..."`). Fluent's template colours it: ShareX's `ShareX.Brush.Text` at rest,
+    /// `ButtonForegroundPointerOver` and `Pressed` ([`sharex_theme::Palette::text_strong`]) while hovered or pressed, and
+    /// `ButtonForegroundDisabled` ([`sharex_theme::Palette::text_disabled`]) when disabled.
+    Text,
+    /// An explicit `TextBlock`, alone or beside an icon. The global `TextBlock` style sets `ShareX.Brush.Text.Secondary`
+    /// on it, which wins over the template, so it keeps that colour in every state.
+    TextBlock,
+    /// `Button.primary`: ShareX sets `ShareX.Brush.Accent.Foreground` on the content in every state, disabled included.
+    Primary,
+}
+
+/// The text colours of a control whose content changes colour by state: at rest, and while the pointer is over it or
+/// pressing it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StateText {
+    pub rest: Rgba8,
+    pub hover: Rgba8,
+}
+
+impl StateText {
+    pub fn same(color: Rgba8) -> Self {
+        Self { rest: color, hover: color }
+    }
+}
+
+/// The text colours of a button holding `content`, under the 35% opacity of a disabled button. Measured on the
+/// reference (#504): a string goes from 216 to 255 (dark) and 78 to 0 (light) while hovered or pressed, and is 69 /
+/// 217 disabled; a `TextBlock` stays 216 / 78 hovered and is 100 / 190 disabled; a disabled primary button keeps its
+/// dark accent foreground.
+pub fn button_text(content: ButtonContent, enabled: bool, p: &sharex_theme::Palette) -> StateText {
+    match (content, enabled) {
+        (ButtonContent::Text, true) => StateText { rest: p.text, hover: p.text_strong },
+        (ButtonContent::Text, false) => StateText::same(disabled_foreground(p)),
+        (ButtonContent::TextBlock, _) => StateText::same(p.text_secondary),
+        (ButtonContent::Primary, _) => StateText::same(p.accent_foreground),
+    }
+}
+
 /// The frame of a standard ShareX button: background, 1px border, radius 4 and the hover/active/disabled states.
+/// Pressing it puts the background back to `Control.Background` (ShareX's `Button:pressed`).
 pub fn button_frame(id: impl Into<ElementId>, p: &sharex_theme::Palette, active: bool, disabled: bool) -> gpui::Stateful<gpui::Div> {
     button_frame_with(id, p, active, disabled, true)
 }
 
-/// [`button_frame`], with the hover state only when `hoverable`. An enabled button is a tab stop
+/// [`button_frame`], with the hover and pressed states only when `hoverable`. An enabled button is a tab stop
 /// ([`crate::focus::tab_stop`]).
 ///
 /// It is a `Button` node for screen readers. The frame doesn't know its content, so the caller names it
 /// ([`crate::a11y::name`]) unless it uses a helper that does (`form::compact_button`, `fields::text_button`, ...).
 pub fn button_frame_with(id: impl Into<ElementId>, p: &sharex_theme::Palette, active: bool, disabled: bool, hoverable: bool) -> gpui::Stateful<gpui::Div> {
-    let hover = hsla(p.control_background_hover);
+    let (hover, pressed) = (hsla(p.control_background_hover), hsla(p.control_background));
     let base = div()
         .id(id)
         .role(gpui::Role::Button)
@@ -176,8 +218,27 @@ pub fn button_frame_with(id: impl Into<ElementId>, p: &sharex_theme::Palette, ac
         .border_1()
         .border_color(hsla(p.border));
     let base = if active { base.bg(accent_gradient(p)) } else { base.bg(hsla(p.control_background)) };
-    let base = base.when(disabled, |d| d.opacity(0.35)).when(!active && !disabled && hoverable, move |d| d.hover(move |s| s.bg(hover)));
+    let base = base
+        .when(disabled, |d| d.opacity(0.35))
+        .when(!active && !disabled && hoverable, move |d| d.hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)));
     crate::focus::tab_stop(base, !disabled, p)
+}
+
+/// [`button_frame`] for a button holding `content`, with its text in the colour of each state ([`button_text`]): the
+/// hover and pressed styles set the background and the text together, because GPUI takes one hover style per element.
+/// A primary button has the accent fill while enabled. Put the text in it as a child; an icon beside a `TextBlock`
+/// takes `button_text(..).rest`.
+pub fn text_button_frame(id: impl Into<ElementId>, content: ButtonContent, enabled: bool, p: &sharex_theme::Palette) -> gpui::Stateful<gpui::Div> {
+    let primary = content == ButtonContent::Primary;
+    let text = button_text(content, enabled, p);
+    let (hover, pressed) = (hsla(p.control_background_hover), hsla(p.control_background));
+    let (rest_text, hover_text) = (hsla(text.rest), hsla(text.hover));
+    button_frame_with(id, p, primary && enabled, !enabled, false)
+        .text_color(rest_text)
+        .when(primary, |d| d.border_color(hsla(p.accent_border)))
+        .when(enabled && !primary, move |d| {
+            d.hover(move |s| s.bg(hover).text_color(hover_text)).active(move |s| s.bg(pressed).text_color(hover_text))
+        })
 }
 
 /// A dropdown button: content on the left and a 10px chevron on the right (the picker dropdowns).
@@ -314,4 +375,42 @@ pub fn checker(size: f32, cell: f32, base: Rgba8, alt: Rgba8) -> gpui::Div {
         rows = rows.child(row);
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sharex_theme::Palette;
+
+    #[test]
+    fn a_button_holding_a_string_takes_fluents_pointer_over_and_disabled_foregrounds() {
+        // Measured on the reference (#504): "Browse..." in the Directory indexer and "Add..." in the settings go from
+        // 216 to 255 (dark) and 78 to 0 (light) while hovered or pressed.
+        let dark = Palette::dark();
+        assert_eq!(button_text(ButtonContent::Text, true, &dark), StateText { rest: Rgba8::rgb(0xD8DADB), hover: Rgba8::WHITE });
+        assert_eq!(button_text(ButtonContent::Text, false, &dark), StateText::same(Rgba8::argb(0x66FFFFFF)));
+        let light = Palette::light();
+        assert_eq!(button_text(ButtonContent::Text, true, &light), StateText { rest: Rgba8::rgb(0x4E4E4E), hover: Rgba8::BLACK });
+        assert_eq!(button_text(ButtonContent::Text, false, &light), StateText::same(Rgba8::argb(0x66000000)));
+    }
+
+    #[test]
+    fn a_button_holding_a_text_block_keeps_the_secondary_text_hovered_and_disabled() {
+        // Measured on the reference (#504): "Import..." stays 78 hovered (light); a disabled "Generate output" is
+        // Text.Secondary under the 35% opacity (100 dark, 190 light), not the disabled foreground (69, 217).
+        for p in [Palette::dark(), Palette::light()] {
+            assert_eq!(button_text(ButtonContent::TextBlock, true, &p), StateText::same(p.text_secondary));
+            assert_eq!(button_text(ButtonContent::TextBlock, false, &p), StateText::same(p.text_secondary));
+        }
+    }
+
+    #[test]
+    fn a_primary_button_keeps_the_accent_foreground_when_disabled() {
+        // Measured on the reference (#504): a disabled "Test" in the Custom uploader settings draws its text darker
+        // than its background in the dark theme, as the dark accent foreground under 35% does.
+        for p in [Palette::dark(), Palette::light()] {
+            assert_eq!(button_text(ButtonContent::Primary, true, &p), StateText::same(p.accent_foreground));
+            assert_eq!(button_text(ButtonContent::Primary, false, &p), StateText::same(p.accent_foreground));
+        }
+    }
 }

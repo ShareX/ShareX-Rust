@@ -5,7 +5,7 @@ use gpui::{
     ParentElement, SharedString, Styled, Window,
 };
 use sharex_theme::{Palette, Rgba8};
-use crate::controls::{button_frame, disabled_foreground};
+use crate::controls::{button_frame, button_text, disabled_foreground, text_button_frame, ButtonContent};
 use crate::{content_text, hsla, icon};
 
 /// `ShareX.Brush.Checkered`: 30px tiles of 15px squares from the element's top-left corner.
@@ -32,9 +32,11 @@ pub fn checkered(base: Rgba8, alt: Rgba8) -> impl IntoElement {
     .inset_0()
 }
 
-/// A toolbar `Button` with an icon and a label (spacing 8), 40px tall; `active` draws the accent fill.
+/// A toolbar `Button` with an icon and a `TextBlock` (spacing 8), 40px tall; `active` draws the accent fill. Disabled,
+/// the icon takes `ButtonForegroundDisabled` and the `TextBlock` keeps its colour ([`ButtonContent::TextBlock`]).
 pub fn toolbar_button(id: impl Into<ElementId>, icon_key: &'static str, label: impl Into<SharedString>, active: bool, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     let fg = if !enabled { disabled_foreground(p) } else if active { p.accent_foreground } else { p.text };
+    let text = if active && enabled { fg } else { button_text(ButtonContent::TextBlock, enabled, p).rest };
     let label: SharedString = label.into();
     crate::a11y::name(button_frame(id, p, active, !enabled), label.clone())
         .h(px(40.0))
@@ -43,28 +45,34 @@ pub fn toolbar_button(id: impl Into<ElementId>, icon_key: &'static str, label: i
         .items_center()
         .gap(px(7.0))
         .font_weight(FontWeight::NORMAL)
-        .text_color(hsla(fg))
+        .text_color(hsla(text))
         .child(icon(icon_key, 14.0, fg))
         .child(label)
 }
 
-/// A `Button` with a text label (height 40, padding 10,6).
+/// A `Button` with a string label (height 40, padding 10,6), its text in the colour of each state
+/// ([`ButtonContent::Text`]).
 pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    let fg = if enabled { p.text } else { disabled_foreground(p) };
     let label: SharedString = label.into();
-    content_text(crate::a11y::name(button_frame(id, p, false, !enabled), label.clone()))
+    content_text(crate::a11y::name(text_button_frame(id, ButtonContent::Text, enabled, p), label.clone()))
         .h(px(40.0))
         .px(px(10.0))
         .flex()
         .items_center()
         .justify_center()
         .font_weight(FontWeight::NORMAL)
-        .text_color(hsla(fg))
         .child(label)
 }
 
 /// A `TextBox` frame (min height 40, padding 8,6) holding a text input.
 pub fn text_box(p: &Palette) -> gpui::Div {
+    text_box_with(true, p)
+}
+
+/// [`text_box`], disabled when `enabled` is false: ShareX's `TextBox:disabled` draws `Control.Background.Disabled` and
+/// keeps the text in `ShareX.Brush.Text.Secondary`, with no opacity (measured on the reference's Directory indexer,
+/// #504: 216 dark, 78 light), and takes no pointer.
+pub fn text_box_with(enabled: bool, p: &Palette) -> gpui::Div {
     let hover = hsla(p.control_background_hover);
     content_text(div())
         .min_h(px(40.0))
@@ -74,10 +82,18 @@ pub fn text_box(p: &Palette) -> gpui::Div {
         .rounded(px(4.0))
         .border_1()
         .border_color(hsla(p.border))
-        .bg(hsla(p.control_background))
-        .hover(move |s| s.bg(hover))
+        .bg(hsla(if enabled { p.control_background } else { p.control_background_disabled }))
+        .when(enabled, |d| d.hover(move |s| s.bg(hover)))
         .font_weight(FontWeight::NORMAL)
-        .text_color(hsla(p.text))
+        .text_color(hsla(if enabled { p.text } else { p.text_secondary }))
+}
+
+/// Goes over the input of a disabled [`text_box_with`] to take the pointer, as a disabled control does. GPUI Kit's
+/// `Input` draws a disabled input's text at half opacity, where ShareX's `TextBox:disabled` keeps it at full strength,
+/// so a disabled text box makes its input read-only (`Input::readonly`) under this instead of disabling it, and skips
+/// it in tab navigation ([`crate::focus::skip_input`]). The wheel still reaches the scroll viewer behind it.
+pub fn disabled_input_cover() -> gpui::Div {
+    div().absolute().inset_0().block_mouse_except_scroll()
 }
 
 /// A `ComboBox` (height 40, padding 12,7 with the chevron in a 38px column) showing `text`, or the placeholder in
