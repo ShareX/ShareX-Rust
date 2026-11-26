@@ -2,8 +2,9 @@
 //! a side panel, and the Team and Links sections with clickable links. One window at a time
 //! (`AboutWindowIntegration.Show`); Esc closes it.
 //!
-//! Not ported: the ShareX Clicker easter egg (SW-05, dropped) and the update check status (AS-11, #37). The C# app hides
-//! the update status when update checks are disabled, which is what this window shows until AS-11 lands.
+//! Not ported: the ShareX Clicker easter egg (SW-05, dropped). The update status under the product name (AS-11, #37)
+//! is checked when the window opens: "Checking for updates...", then "ShareX is up to date.", "Update check failed." or
+//! a button that opens the update window (`update_check`).
 
 use gpui::{
     div, img, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, FocusHandle, FontWeight, Global,
@@ -11,6 +12,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, TextAlign, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
 };
 use sharex_l10n::{main as m, tr};
+use crate::update_check::UpdateStatus;
 use sharex_ui::{hsla, Theme};
 use std::sync::Arc;
 
@@ -104,7 +106,15 @@ pub fn show(cx: &mut App) {
         });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        cx.new(|_| AboutWindow { product_name, logo: None, focus })
+        let entity = cx.new(|_| AboutWindow { product_name, logo: None, focus, update: UpdateStatus::Checking });
+        let weak = entity.downgrade();
+        crate::update_check::check_in_background(cx, move |status, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.update = status;
+                cx.notify();
+            });
+        });
+        entity
     });
     match opened {
         Ok(handle) => cx.global_mut::<OpenAboutWindow>().0 = Some(handle),
@@ -132,6 +142,7 @@ pub struct AboutWindow {
     /// The logo and its size in device pixels, decoded again when the window's scale changes.
     logo: Option<(u32, Arc<RenderImage>)>,
     focus: FocusHandle,
+    update: UpdateStatus,
 }
 
 impl AboutWindow {
@@ -149,8 +160,35 @@ impl AboutWindow {
         self.logo.as_ref().map(|(_, image)| image.clone())
     }
 
+    /// `UpdatePanel`: the status text, or the "newer version" button that opens the update window.
+    fn update_status(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let text = |t: &'static str| div().w_full().text_align(TextAlign::Center).text_size(px(12.0)).font_weight(FontWeight::NORMAL).child(t);
+        match &self.update {
+            UpdateStatus::Checking => text(tr(m::AboutWindow_CheckingForUpdates)).into_any_element(),
+            UpdateStatus::UpToDate => text(tr(m::AboutWindow_UpToDate)).into_any_element(),
+            UpdateStatus::Failed => text(tr(m::AboutWindow_UpdateCheckFailed)).into_any_element(),
+            UpdateStatus::Available(release) => {
+                let release = release.clone();
+                let p = &theme.palette;
+                div()
+                    .id("about-update-available")
+                    .w_full()
+                    .text_align(TextAlign::Center)
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(hsla(p.link))
+                    .underline()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |_, _, _, cx| crate::update_check::show(release.clone(), cx)))
+                    .map(|d| sharex_ui::focus::tab_stop(d, true, &theme.palette))
+                    .child(tr(m::AboutWindow_NewVersionAvailable))
+                    .into_any_element()
+            }
+        }
+    }
+
     /// The left column (`AboutPanel`): 300px wide, 24px padding.
-    fn side_panel(&self, theme: &Theme, logo: Option<Arc<RenderImage>>) -> impl IntoElement + use<> {
+    fn side_panel(&self, theme: &Theme, logo: Option<Arc<RenderImage>>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = &theme.palette;
         div()
             .w(px(300.0))
@@ -198,9 +236,8 @@ impl AboutWindow {
                     .text_size(px(21.0))
                     .child(self.product_name.clone()),
             )
-            // `AboutDetailsPanel`: the build name and update status, empty until AS-11. The grid keeps its row
-            // spacing.
-            .child(div().w_full())
+            // `AboutDetailsPanel`: the update status.
+            .child(self.update_status(theme, cx))
             .child(div().flex_1())
             .child(
                 div()
@@ -303,7 +340,7 @@ impl Render for AboutWindow {
                     window.remove_window();
                 }
             }))
-            .child(self.side_panel(&theme, logo))
+            .child(self.side_panel(&theme, logo, cx))
             .child(self.sections_view(&theme))
     }
 }

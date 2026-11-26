@@ -14,6 +14,7 @@ pub mod paths;
 mod serde_enum;
 pub mod settings;
 pub mod shell;
+pub mod sys;
 pub mod task_helpers;
 pub mod text;
 
