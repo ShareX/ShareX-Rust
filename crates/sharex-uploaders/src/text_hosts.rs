@@ -134,10 +134,10 @@ pub fn pastebin_upload_at(
         return result;
     };
     let trimmed = resp.text.trim().to_string();
-    result.response = trimmed.clone();
     if !resp.is_success() {
         return result;
     }
+    result.response = trimmed.clone();
     if is_http_url(&trimmed) {
         result.is_success = true;
         result.url = if settings.raw_url {
@@ -438,7 +438,7 @@ pub fn paste2_upload_at(job: &Job, text: &str, text_format: &str, description: &
     let Some(resp) = http::request(job, &mut result.errors, Method::Post, endpoint, &[], Body::Multipart(form)) else {
         return result;
     };
-    result.response = resp.text.clone();
+    result.set_response(&resp);
     if resp.is_success() {
         result.is_success = true;
         result.url = resp.url;
@@ -497,7 +497,7 @@ pub fn slexy_upload_at(job: &Job, text: &str, settings: &SlexySettings, endpoint
     let Some(resp) = http::request(job, &mut result.errors, Method::Post, endpoint, &[], Body::Multipart(form)) else {
         return result;
     };
-    result.response = resp.text.clone();
+    result.set_response(&resp);
     if resp.is_success() {
         result.is_success = true;
         result.url = resp.url;
@@ -555,7 +555,7 @@ pub fn paste_ee_upload_at(job: &Job, config: &UploadersConfig, text: &str, endpo
     ) else {
         return result;
     };
-    result.response = resp.text.clone();
+    result.set_response(&resp);
     if !resp.is_success() {
         return result;
     }
@@ -606,7 +606,7 @@ pub fn upaste_upload_at(job: &Job, config: &UploadersConfig, text: &str, endpoin
     let Some(resp) = http::request(job, &mut result.errors, Method::Post, endpoint, &headers, Body::Multipart(form)) else {
         return result;
     };
-    result.response = resp.text.clone();
+    result.set_response(&resp);
     if !resp.is_success() {
         return result;
     }
@@ -656,7 +656,7 @@ pub fn one_time_secret_upload_at(
     let Some(resp) = http::request(job, &mut result.errors, Method::Post, endpoint, &headers, Body::Multipart(form)) else {
         return result;
     };
-    result.response = resp.text.clone();
+    result.set_response(&resp);
     if !resp.is_success() {
         return result;
     }
@@ -695,7 +695,7 @@ pub fn pastie_upload_at(job: &Job, config: &UploadersConfig, text: &str, endpoin
     let Some(resp) = http::request(job, &mut result.errors, Method::Post, endpoint, &[], body) else {
         return result;
     };
-    result.response = resp.text.clone();
+    result.set_response(&resp);
     if resp.is_success() {
         result.is_success = true;
         result.url = resp.url;
@@ -798,7 +798,7 @@ pub fn private_bin_upload_at(job: &Job, settings: &PrivateBinSettings, text: &st
     ) else {
         return result;
     };
-    result.response = resp.text.clone();
+    result.set_response(&resp);
 
     if resp.is_success() {
         if let Ok(parsed) = serde_json::from_str::<PrivateBinResponse>(&resp.text) {

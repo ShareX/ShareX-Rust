@@ -173,7 +173,7 @@ pub fn upload_with_oauth_at(
         return result;
     };
 
-    result.response = resp.text.clone();
+    result.set_response(&resp);
     if !resp.is_success() {
         result.response_info = Some(resp);
         return result;

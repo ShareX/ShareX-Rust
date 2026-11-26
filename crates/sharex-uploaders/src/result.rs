@@ -51,6 +51,14 @@ impl UploadResult {
         if !self.shortened_url.is_empty() { &self.shortened_url } else { &self.url }
     }
 
+    /// Keeps a response's text as `Response` only when its status is 2xx. C#'s `SendRequestAsync` and
+    /// `SendRequestFileAsync` give `null` for a non-2xx status (the text goes into the error report instead), so a
+    /// failed upload has no "Show response..." entry in the task menu. Imgur sets `ReturnResponseOnError` and keeps
+    /// the text itself.
+    pub fn set_response(&mut self, response: &ResponseInfo) {
+        self.response = if response.is_success() { response.text.clone() } else { String::new() };
+    }
+
     pub fn errors_text(&self) -> String {
         self.errors.join("\n\n")
     }
@@ -66,5 +74,21 @@ impl UploadResult {
                 *u = format!("https://{rest}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_response_keeps_only_2xx_text() {
+        let mut r = UploadResult::default();
+        r.set_response(&ResponseInfo { status: 200, text: "ok".into(), ..Default::default() });
+        assert_eq!(r.response, "ok");
+        r.set_response(&ResponseInfo { status: 500, text: "Internal error".into(), ..Default::default() });
+        assert_eq!(r.response, "");
+        r.set_response(&ResponseInfo { status: 404, text: "missing".into(), ..Default::default() });
+        assert_eq!(r.response, "");
     }
 }

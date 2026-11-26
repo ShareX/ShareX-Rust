@@ -54,7 +54,7 @@ fn send_file(
     let body = Body::Multipart(Multipart::new(args).file(form_name, file_name, data));
     match http::request(job, &mut result.errors, Method::Post, url, headers, body) {
         Some(r) => {
-            result.response = r.text.clone();
+            result.set_response(&r);
             result.is_success = r.is_success();
             result.response_info = Some(r);
             result.is_success

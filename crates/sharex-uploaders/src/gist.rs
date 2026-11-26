@@ -129,7 +129,7 @@ pub fn upload_with_auth(
     ) else {
         return result;
     };
-    result.response = resp.text.clone();
+    result.set_response(&resp);
     result.is_success = resp.is_success();
     if !resp.is_success() {
         return result;

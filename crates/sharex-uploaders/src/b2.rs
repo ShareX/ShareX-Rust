@@ -167,7 +167,7 @@ pub fn upload_with_endpoint(
                 };
                 result.is_success = true;
                 result.url = remote_location;
-                result.response = resp.text.clone();
+                result.set_response(&resp);
                 result.response_info = Some(resp);
                 return result;
             }
