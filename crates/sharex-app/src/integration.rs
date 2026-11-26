@@ -306,7 +306,10 @@ impl Browser {
 
     /// `FileHelpers.GetAbsolutePath(manifest)`: the manifest in the executable's folder.
     pub fn manifest_path(self, exe: &Path) -> PathBuf {
-        exe.with_file_name(self.manifest_file_name())
+        // Split on either separator, as `AppLocation::new` does, so the Windows values are the same in tests elsewhere.
+        let exe = exe.to_string_lossy();
+        let folder = exe.rfind(['\\', '/']).map_or("", |i| &exe[..=i]);
+        PathBuf::from(format!("{folder}{}", self.manifest_file_name()))
     }
 }
 

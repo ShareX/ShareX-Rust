@@ -117,6 +117,7 @@ fn browser_card(browser: Browser, get: fn(&States) -> bool, set: fn(&mut States,
         ),
     };
     let install = gpui::SharedString::from(tr(install));
+    let search = vec![install.clone()];
     Card::new(
         tr(title),
         vec![
@@ -135,6 +136,8 @@ fn browser_card(browser: Browser, get: fn(&States) -> bool, set: fn(&mut States,
             })),
         ],
     )
+    // The C# search also matches the button's text.
+    .search_terms(search)
 }
 
 /// The Linux card: the file manager entries. Errors (a foreign file in the way, a read-only folder) show in an error box.
