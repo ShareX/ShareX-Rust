@@ -211,6 +211,35 @@ impl ImageList {
         }
     }
 
+    /// Clears the selection (`SelectedImage = null`, as the Image combiner does after adding or removing).
+    pub fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.primary = None;
+        self.anchor = None;
+        self.active = None;
+    }
+
+    /// Whether the selected image (`primary`) can move by `delta` rows (`CanMoveUp`, `CanMoveDown`).
+    pub fn can_move(&self, delta: i64) -> bool {
+        self.primary.is_some_and(|i| {
+            let target = i as i64 + delta;
+            i < self.images.len() && target >= 0 && (target as usize) < self.images.len()
+        })
+    }
+
+    /// `MoveUp` / `MoveDown`: moves the selected image by `delta` rows (`Images.Move`); it stays the selected row.
+    pub fn move_primary(&mut self, delta: i64) -> bool {
+        if !self.can_move(delta) {
+            return false;
+        }
+        let Some(from) = self.primary else { return false };
+        let to = (from as i64 + delta) as usize;
+        let item = self.images.remove(from);
+        self.images.insert(to, item);
+        self.select_only(to);
+        true
+    }
+
     /// `PreviewFilePath`: the selected image, or the first one.
     pub fn preview_file(&self) -> Option<&Path> {
         self.primary.and_then(|i| self.images.get(i)).or(self.images.first()).map(PathBuf::as_path)

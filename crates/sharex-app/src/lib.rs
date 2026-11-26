@@ -27,6 +27,7 @@ pub mod hotkey_settings;
 pub mod hotkeys;
 pub mod icon_converter_window;
 pub mod icon_pack_prompt;
+pub mod image_combiner_window;
 pub mod image_converter_window;
 pub mod image_resizer_window;
 pub mod image_splitter_window;
