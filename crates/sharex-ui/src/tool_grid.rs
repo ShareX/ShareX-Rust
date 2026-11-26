@@ -65,12 +65,30 @@ pub struct ToolGrid {
     /// The spacing preview: the categories alone (no Edit button), drawn only, so the pointer and the wheel go
     /// through it.
     preview: bool,
+    /// Opened from a menu item (the tray menu's Tools): the `MenuItem`'s popup frame ([`ToolGrid::in_submenu`]).
+    submenu: bool,
 }
 
 impl ToolGrid {
-    /// `radius` is the corner radius of the frame: 8 for the navigation flyout, 6 as a menu's submenu.
+    /// `radius` is the corner radius of the frame: 8 for the navigation flyout (`FlyoutPresenter.tool-grid-flyout`).
     pub fn new(source: ToolGridSource, radius: f32, on_close: Rc<dyn Fn(&mut Window, &mut App)>) -> Self {
-        Self { source, editing: false, radius, on_close, scroll: gpui::ScrollHandle::new(), column: Default::default(), preview: false }
+        Self { source, editing: false, radius, on_close, scroll: gpui::ScrollHandle::new(), column: Default::default(), preview: false, submenu: false }
+    }
+
+    /// The grid as a menu item's submenu (`AddLazyGridSubmenu`): it is drawn in the `MenuItem`'s popup, so it has the
+    /// submenu frame of [`crate::flyout::chrome`] rather than the navigation flyout's.
+    pub(crate) fn in_submenu(mut self) -> Self {
+        self.submenu = true;
+        self
+    }
+
+    /// The frame: the submenu's, or the navigation flyout's (ShareX's border at `radius`).
+    fn frame(&self, p: &sharex_theme::Palette) -> crate::flyout::Chrome {
+        if self.submenu {
+            crate::flyout::chrome(false, 1, p)
+        } else {
+            crate::flyout::Chrome { radius: self.radius, border: p.border, shadow: true }
+        }
     }
 
     /// The grid as the spacing preview draws it: `MainWindow.PopulateGridMenuCategories` alone, without the Edit
@@ -151,6 +169,7 @@ impl Render for ToolGrid {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let d = theme.density.clone();
+        let frame = self.frame(&p);
         let categories = self.shown(cx);
         let column = column_width(&categories, self.editing, |s, size, weight| shaped_width(s, size, weight, window, cx), cx);
         self.column.set(Some(column));
@@ -270,16 +289,16 @@ impl Render for ToolGrid {
             .font_weight(FontWeight::NORMAL)
             .bg(hsla(p.background_menu))
             .border_1()
-            .border_color(hsla(p.border))
-            .rounded(px(self.radius))
+            .border_color(hsla(frame.border))
+            .rounded(px(frame.radius))
             .map(|g| crate::flyout::thickness_padding(g, d.tool_grid_padding))
-            .shadow(vec![gpui::BoxShadow {
+            .when(frame.shadow, |g| g.shadow(vec![gpui::BoxShadow {
                 color: hsla(sharex_theme::Rgba8::argb(0x40000000)),
                 offset: gpui::point(px(0.0), px(8.0)),
                 blur_radius: px(16.0),
                 spread_radius: px(0.0),
                 inset: false,
-            }])
+            }]))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             // Taller than the window, it scrolls (keeping 4px from the window's edges).
             .max_h(window.viewport_size().height - px(8.0))
@@ -327,4 +346,21 @@ pub fn as_menu(source: &ToolGridSource, cx: &App) -> Vec<crate::flyout::FlyoutEn
         }
     }
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_grid_in_a_menu_item_has_the_submenu_frame() {
+        let source = ToolGridSource { categories: Rc::new(|_: &App| Vec::new()), set_visible: Rc::new(|_, _, _| {}) };
+        let grid = || ToolGrid::new(source.clone(), 8.0, Rc::new(|_: &mut Window, _: &mut App| {}));
+        for p in [sharex_theme::Palette::dark(), sharex_theme::Palette::light()] {
+            // The navigation flyout keeps ShareX's `tool-grid-flyout` frame; in a menu item it is the submenu's.
+            let nav = grid().frame(&p);
+            assert_eq!((nav.radius, nav.border, nav.shadow), (8.0, p.border, true));
+            assert_eq!(grid().in_submenu().frame(&p), crate::flyout::chrome(false, 1, &p));
+        }
+    }
 }
