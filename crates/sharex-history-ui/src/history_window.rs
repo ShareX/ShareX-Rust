@@ -947,8 +947,8 @@ impl HistoryView {
                 self.confirm_delete(m.shift, window, cx);
                 true
             }
-            "u" | "e" | "p" if ctrl => {
-                if let Some(handoff) = crate::menu::Handoff::for_ctrl_key(key) {
+            k if ctrl && crate::menu::Handoff::for_ctrl_key(k).is_some() => {
+                if let Some(handoff) = crate::menu::Handoff::for_ctrl_key(k) {
                     self.run_handoff(handoff, cx);
                 }
                 true
