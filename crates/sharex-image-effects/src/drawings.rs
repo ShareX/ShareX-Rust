@@ -299,13 +299,27 @@ fn draw_particles_from_folder(e: &PresetEffect, canvas: &mut Pixmap) {
         no_overlap_offset: e.int("NoOverlapOffset"),
         edge_overlap: e.bool("EdgeOverlap"),
     };
-    // `ImageFilesCache`: each file loaded once.
+    // `ImageFilesCache`: each file loaded once, while the cache stays under 1 GiB; past that a file is loaded for
+    // each particle it draws, so a folder of large photos can't use up the memory.
+    const CACHE_BYTES: usize = 1 << 30;
     let mut cache: Vec<Option<Option<Pixmap>>> = vec![None; files.len()];
+    let mut cached = 0usize;
     let mut rects: Vec<(i32, i32, i32, i32)> = Vec::new();
     for _ in 0..e.int("ImageCount").clamp(1, 1000) {
         let index = random_fast().next_max(files.len() as i32) as usize;
-        let particle = cache[index].get_or_insert_with(|| load_image(&files[index]).map(|i| to_pixmap(&i)));
-        if let Some(particle) = particle {
+        if cache[index].is_none() {
+            let loaded = load_image(&files[index]).map(|i| to_pixmap(&i));
+            let size = loaded.as_ref().map_or(0, |p| p.data().len());
+            if cached + size > CACHE_BYTES {
+                if let Some(particle) = &loaded {
+                    draw_particle(canvas, particle, &options, &mut rects);
+                }
+                continue;
+            }
+            cached += size;
+            cache[index] = Some(loaded);
+        }
+        if let Some(Some(particle)) = &cache[index] {
             draw_particle(canvas, particle, &options, &mut rects);
         }
     }
@@ -848,7 +862,8 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+            // On bytes: a character after `%` may be more than one byte.
+            if let Some(v) = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
                 out.push(v);
                 i += 3;
                 continue;
@@ -899,6 +914,12 @@ fn load_image(path: &FsPath) -> Option<RgbaImage> {
     use image::ImageDecoder;
     let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
     let mut decoder = reader.into_decoder().ok()?;
+    // `from_decoder` skips the image crate's allocation limit, so a tiny file claiming a huge size would abort the
+    // process; such a file reads as unreadable, as the C# `LoadImage` returns null when decoding fails.
+    let (w, h) = decoder.dimensions();
+    if !crate::fits(w as i64, h as i64) || decoder.total_bytes() > (1u64 << 31) {
+        return None;
+    }
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut decoded = image::DynamicImage::from_decoder(decoder).ok()?;
     decoded.apply_orientation(orientation);

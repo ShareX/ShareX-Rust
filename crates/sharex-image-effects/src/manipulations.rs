@@ -401,6 +401,8 @@ fn skia_rotation(degrees: f32) -> Transform {
 /// `SkiaImageHelpers.RotateImage(bmp, angle, upsize, clip)`: turned about its center with Mitchell sampling, on a
 /// canvas grown to hold it (`upsize`), or the input's size with the image shrunk to fit (neither) or clipped.
 fn rotate_image(src: &RgbaImage, angle: f32, upsize: bool, clip: bool) -> RgbaImage {
+    // An infinite angle (a huge value in the JSON) has no rotation; fail the effect rather than return 1 x 1.
+    assert!(angle.is_finite(), "rotation angle {angle}");
     if angle == 0.0 {
         return src.clone();
     }
@@ -779,6 +781,8 @@ fn scale(effect: &PresetEffect, src: RgbaImage) -> RgbaImage {
 /// pixel).
 fn add_skew(src: &RgbaImage, x: i32, y: i32) -> RgbaImage {
     let (w, h) = (src.width() as i32, src.height() as i32);
+    // In i64: `w + x.abs()` wraps for a skew near `i32::MAX`, which `.max(1)` would hide.
+    crate::check_size(w as i64 + (x as i64).abs(), h as i64 + (y as i64).abs());
     let mut out = new_pixmap((w + x.abs()).max(1) as u32, (h + y.abs()).max(1) as u32, [0; 4]);
     let (start_x, start_y) = (-x.min(0), -y.min(0));
     let (end_x, end_y) = (x.max(0), y.max(0));

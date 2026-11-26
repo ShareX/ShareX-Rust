@@ -189,7 +189,9 @@ fn box_blur(px: &mut [Px], w: usize, h: usize, range: i32) {
         return;
     }
     let range = if range % 2 == 0 { range + 1 } else { range };
-    let half = (range / 2) as i64;
+    // A box wider than the image already covers every pixel of a line, so a larger one gives the same pixels; this
+    // keeps a huge radius from running for ages.
+    let half = ((range / 2) as i64).min(w.max(h) as i64);
     for _ in 0..2 {
         box_blur_horizontal(px, w, h, half);
         box_blur_vertical(px, w, h, half);
@@ -416,6 +418,8 @@ fn matrix_convolution(effect: &PresetEffect, image: &RgbaImage) -> RgbaImage {
 /// `SkiaImageHelpers.GaussianBlur(bmp, radius)`: a horizontal then a vertical Gaussian kernel of `2 radius + 1`,
 /// sigma `radius / 3`.
 fn gaussian_blur(image: &RgbaImage, radius: i32) -> RgbaImage {
+    // The two kernels hold `2 radius + 1` doubles each; a radius too large for memory fails the effect.
+    crate::check_size(radius.max(0) as i64 * 2 + 1, 4);
     let size = (radius.max(0) * 2 + 1) as usize;
     let sigma = radius as f64 / 3.0;
     let horizontal = Kernel::gaussian(1, size, sigma);
@@ -1056,6 +1060,8 @@ fn wavy_edges(image: &RgbaImage, depth: i32, range: i32, sides: i64) -> RgbaImag
     if depth < 1 || range < 1 || sides == 0 {
         return image.clone();
     }
+    // A depth near `i32::MAX` saturates the wave into a polygon the rasterizer can't fill.
+    assert!(depth <= 1_000_000, "a wave depth of {depth} is too large");
     let (w, h) = (image.width() as i32, image.height() as i32);
     let has = |side: i64| sides & side != 0;
     let horizontal_count = 2.max((w / range + 1) / 2 * 2) - 1;

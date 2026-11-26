@@ -68,13 +68,19 @@ pub fn is_ported(type_name: &str) -> bool {
     )
 }
 
-/// The largest image an effect makes: 2 GiB of pixels, about what Skia allocates. Checked before allocating, since a
-/// failed allocation aborts the process where a failed check is a panic [`apply_effect`] turns into a failed effect.
-const MAX_IMAGE_BYTES: i64 = i32::MAX as i64;
+/// The largest image an effect makes or reads: 1 GiB of pixels (16384 x 16384), well past any screenshot. Checked
+/// before allocating, since a failed allocation aborts the process where a failed check is a panic [`apply_effect`]
+/// turns into a failed effect. An effect keeps a few copies alive at once, so it peaks at a few times this.
+const MAX_IMAGE_BYTES: i64 = 1 << 30;
+
+/// Whether a `w` x `h` RGBA image is within [`MAX_IMAGE_BYTES`].
+pub(crate) fn fits(w: i64, h: i64) -> bool {
+    w >= 0 && h >= 0 && w.saturating_mul(h).saturating_mul(4) <= MAX_IMAGE_BYTES
+}
 
 /// Fails the effect (a panic, caught by [`apply_effect`]) when a `w` x `h` image would be negative or too large.
 pub(crate) fn check_size(w: i64, h: i64) {
-    assert!(w >= 0 && h >= 0 && w.saturating_mul(h).saturating_mul(4) <= MAX_IMAGE_BYTES, "an image of {w} x {h} is too large");
+    assert!(fits(w, h), "an image of {w} x {h} is too large");
 }
 
 /// What a group module did with an effect.
