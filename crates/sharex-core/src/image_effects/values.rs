@@ -69,6 +69,10 @@ impl Margins {
         }
     }
 
+    pub fn has_negative(&self) -> bool {
+        self.left < 0 || self.top < 0 || self.right < 0 || self.bottom < 0
+    }
+
     /// `ImageMarginsConverter.ConvertFrom`: one value for every side, or four.
     pub fn parse(text: &str) -> Option<Self> {
         match ints(text)?.as_slice() {
@@ -248,7 +252,8 @@ impl Gradient {
                 a.iter()
                     .filter_map(|s| {
                         let color = s.get("Color").and_then(Value::as_str).and_then(parse_color).unwrap_or(Rgba8::BLACK);
-                        let location = s.get("Location").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                        // `GradientStop.Location` clamps to 0..100.
+                        let location = (s.get("Location").and_then(Value::as_f64).unwrap_or(0.0) as f32).clamp(0.0, 100.0);
                         s.is_object().then_some(GradientStop { color, location })
                     })
                     .collect()
@@ -363,6 +368,8 @@ mod tests {
         assert_eq!(g.mode, GradientMode::Horizontal);
         assert_eq!(g.stops[1], GradientStop { color: Rgba8::rgb(0x6236FF), location: 100.0 });
         assert_eq!(g.to_json(), json);
+        let far: Value = serde_json::from_str(r#"{"Colors":[{"Color":"Red","Location":150.0}]}"#).unwrap();
+        assert_eq!(Gradient::from_json(&far).unwrap().stops[0].location, 100.0);
     }
 
     #[test]

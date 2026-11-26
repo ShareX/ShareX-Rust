@@ -429,6 +429,7 @@ pub struct TaskSettingsImage {
     pub image_auto_jpeg_quality: bool,
     pub file_exist_action: FileExistAction,
     /// Read whole, replacing the default list (`ObjectCreationHandling.Replace`); missing, it is the default preset.
+    #[serde(deserialize_with = "crate::image_effects::deserialize_presets")]
     pub image_effect_presets: Vec<crate::image_effects::ImageEffectPreset>,
     pub selected_image_effect_preset: i32,
     pub show_image_effects_window_after_capture: bool,

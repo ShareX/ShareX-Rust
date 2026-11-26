@@ -26,9 +26,7 @@ fn without_glow_gradient(mut effect: PresetEffect) -> PresetEffect {
 fn presets_save_back_as_the_csharp_app_saved_them() {
     let saved = serde_json::to_string_pretty(&presets()).unwrap();
     // A Windows checkout may have turned the fixture's line ends into CRLF.
-    assert_eq!(saved, DEFAULTS.replace("
-", "
-").trim_end());
+    assert_eq!(saved, DEFAULTS.replace("\r\n", "\n").trim_end());
 }
 
 #[test]
@@ -112,6 +110,44 @@ fn setters_clamp_as_the_csharp_setters_do() {
     // A value saved out of range reads clamped, as Json.NET sets it through the setter.
     shadow.set_raw("Opacity", Value::from(0.0));
     assert_eq!(shadow.float("Opacity"), 0.1);
+}
+
+#[test]
+fn blur_radius_is_odd_and_crop_margins_are_not_negative() {
+    let mut blur = PresetEffect::new(effect_def("Blur").unwrap());
+    blur.set_int("Radius", 4);
+    assert_eq!(blur.int("Radius"), 5);
+    blur.set_raw("Radius", Value::from(6));
+    assert_eq!(blur.int("Radius"), 7);
+    let mut crop = PresetEffect::new(effect_def("Crop").unwrap());
+    crop.set_margins("Margin", Margins { left: -10, top: 0, right: 0, bottom: 0 });
+    assert_eq!(crop.margins("Margin"), Margins::all(0));
+    crop.set_raw("Margin", Value::from("-10, 0, 0, 0"));
+    assert_eq!(crop.margins("Margin"), Margins::all(0));
+    // A canvas takes negative margins.
+    let mut canvas = PresetEffect::new(effect_def("Canvas").unwrap());
+    canvas.set_margins("Margin", Margins::all(-5));
+    assert_eq!(canvas.margins("Margin"), Margins::all(-5));
+}
+
+#[test]
+fn a_byte_stays_in_its_range() {
+    let mut conv = PresetEffect::new(effect_def("MatrixConvolution").unwrap());
+    conv.set_int("Offset", 300);
+    assert_eq!(conv.raw("Offset"), Some(&Value::from(255)));
+    conv.set_raw("Offset", Value::from(-1));
+    assert_eq!(conv.int("Offset"), 0);
+}
+
+#[test]
+fn null_presets_do_not_fail_the_settings() {
+    use crate::settings::task::TaskSettingsImage;
+    let none: TaskSettingsImage = serde_json::from_str(r#"{"ImageEffectPresets":null}"#).unwrap();
+    assert!(none.image_effect_presets.is_empty());
+    let some: TaskSettingsImage = serde_json::from_str(r#"{"ImageEffectPresets":[null,{"Name":"a","Effects":[]}]}"#).unwrap();
+    assert_eq!(some.image_effect_presets.len(), 1);
+    let missing: TaskSettingsImage = serde_json::from_str("{}").unwrap();
+    assert_eq!(missing.image_effect_presets, default_presets());
 }
 
 #[test]

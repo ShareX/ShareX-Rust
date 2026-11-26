@@ -197,7 +197,16 @@ impl PresetEffect {
     fn clamp(&self, name: &str, v: f64) -> f64 {
         let (min, max) = self.clamps(name);
         let v = min.map_or(v, |m| v.max(m));
-        max.map_or(v, |m| v.min(m))
+        let mut v = max.map_or(v, |m| v.min(m));
+        if let Some(PropKind::Byte { .. }) = self.prop_def(name).map(|p| p.kind) {
+            // A `byte` holds 0 to 255; Json.NET refuses anything else.
+            v = v.clamp(0.0, 255.0);
+        }
+        if self.type_name() == "Blur" && name == "Radius" && (v as i64) % 2 == 0 {
+            // `Blur.Radius` makes an even radius odd.
+            v += 1.0;
+        }
+        v
     }
 
     /// An integer property, clamped as its setter clamps it.
@@ -265,10 +274,16 @@ impl PresetEffect {
     }
 
     pub fn margins(&self, name: &str) -> Margins {
-        self.parsed(name, Margins::parse).unwrap_or_default()
+        let crop = self.type_name() == "Crop";
+        // `Crop.Margin` refuses a margin with a negative side, keeping its default.
+        self.parsed(name, |s| Margins::parse(s).filter(|m| !crop || !m.has_negative())).unwrap_or_default()
     }
 
+    /// Sets a margins property; a `Crop` margin with a negative side is refused, as its setter refuses it.
     pub fn set_margins(&mut self, name: &str, m: Margins) {
+        if self.type_name() == "Crop" && m.has_negative() {
+            return;
+        }
         self.set_raw(name, Value::String(m.format()));
     }
 
@@ -428,6 +443,13 @@ impl ImageEffectPreset {
             &self.name
         }
     }
+}
+
+/// Reads `ImageEffectPresets`: `null` is no presets and a `null` preset is dropped, where serde would refuse them and
+/// fail the whole settings file (Json.NET takes both).
+pub fn deserialize_presets<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ImageEffectPreset>, D::Error> {
+    let items: Option<Vec<Option<ImageEffectPreset>>> = Option::deserialize(d)?;
+    Ok(items.unwrap_or_default().into_iter().flatten().collect())
 }
 
 /// The C# default of `TaskSettingsImage.ImageEffectPresets`.

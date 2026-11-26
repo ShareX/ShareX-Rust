@@ -219,11 +219,11 @@
           "Type": "Horizontal",
           "Colors": [
             {
-              "Color": "255, 3, 135",
+              "Color": "184, 11, 195",
               "Location": 0.0
             },
             {
-              "Color": "255, 143, 3",
+              "Color": "98, 54, 255",
               "Location": 100.0
             }
           ]
@@ -236,11 +236,11 @@
           "Type": "Horizontal",
           "Colors": [
             {
-              "Color": "184, 11, 195",
+              "Color": "255, 3, 135",
               "Location": 0.0
             },
             {
-              "Color": "98, 54, 255",
+              "Color": "255, 143, 3",
               "Location": 100.0
             }
           ]
@@ -253,11 +253,11 @@
           "Type": "Horizontal",
           "Colors": [
             {
-              "Color": "0, 187, 138",
+              "Color": "184, 11, 195",
               "Location": 0.0
             },
             {
-              "Color": "0, 105, 163",
+              "Color": "98, 54, 255",
               "Location": 100.0
             }
           ]
@@ -309,11 +309,11 @@
           "Type": "ForwardDiagonal",
           "Colors": [
             {
-              "Color": "0, 187, 138",
+              "Color": "184, 11, 195",
               "Location": 0.0
             },
             {
-              "Color": "0, 105, 163",
+              "Color": "98, 54, 255",
               "Location": 100.0
             }
           ]
