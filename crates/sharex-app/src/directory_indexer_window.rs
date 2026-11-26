@@ -905,13 +905,14 @@ fn switch_pill(on: bool, enabled: bool, p: &Palette) -> gpui::Div {
         .child(div().size(px(10.0)).rounded_full().bg(hsla(dim)))
 }
 
-/// A `TextBox` with its placeholder, disabled when `enabled` is false.
+/// A `TextBox` with its placeholder, disabled when `enabled` is false ([`fields::text_box_with`]).
 fn text_input(state: &Entity<InputState>, placeholder: &'static str, enabled: bool, p: &Palette, cx: &App) -> gpui::Div {
     let frame = fields::text_box_with(enabled, p).flex_1().min_w_0().relative();
     sharex_ui::focus::skip_input(state, !enabled, cx);
     frame
-        .child(div().flex_1().min_w_0().child(Input::new(state).appearance(false).px_0().disabled(!enabled)))
+        .child(div().flex_1().min_w_0().child(Input::new(state).appearance(false).px_0().readonly(!enabled)))
         .children(fields::watermark(state, placeholder, 8.0, cx))
+        .when(!enabled, |d| d.child(fields::disabled_input_cover()))
 }
 
 /// A `Button` with text content (Inter), drawn disabled when `enabled` is false.
