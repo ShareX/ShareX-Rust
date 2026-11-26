@@ -8135,6 +8135,7 @@ dependencies = [
  "anyhow",
  "image",
  "sharex-render",
+ "sharex-theme",
  "tiny-skia",
 ]
 

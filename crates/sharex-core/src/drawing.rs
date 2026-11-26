@@ -97,7 +97,7 @@ impl DColor {
             "blue" => Rgba8::rgb(0x0000FF),
             "yellow" => Rgba8::rgb(0xFFFF00),
             "cornflowerblue" => Rgba8::rgb(0x6495ED),
-            _ => return Rgba8::parse(t).map(DColor),
+            _ => return Rgba8::from_known_name(t).or_else(|| Rgba8::parse(t)).map(DColor),
         };
         Some(DColor(named))
     }
@@ -133,6 +133,8 @@ mod color_tests {
         assert_eq!(c[1].0, Rgba8 { r: 1, g: 2, b: 3, a: 128 });
         assert_eq!(c[2].0, Rgba8::TRANSPARENT);
         assert_eq!(c[3].0, Rgba8::rgb(0x00FF00));
+        // Any `KnownColor` web color name.
+        assert_eq!(DColor::parse("LightGray").map(|c| c.0), Some(Rgba8::rgb(0xD3D3D3)));
         assert_eq!(serde_json::to_string(&c[..2]).unwrap(), r#"["255, 0, 0","128, 1, 2, 3"]"#);
     }
 }

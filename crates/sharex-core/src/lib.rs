@@ -7,6 +7,7 @@ pub mod destinations;
 pub mod drawing;
 pub mod enums;
 pub mod files;
+pub mod image_effects;
 pub mod input_key;
 pub mod locale;
 pub mod name_parser;

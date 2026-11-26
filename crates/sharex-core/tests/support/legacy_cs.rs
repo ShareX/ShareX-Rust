@@ -634,6 +634,18 @@ fn element_type(ty: &str) -> Option<String> {
     (t.chars().next()?.is_ascii_uppercase()).then_some(t)
 }
 
+/// The class of a polymorphic item, from the `$type` Json.NET writes for it
+/// (`"ShareX.ImageEffectsLib.Canvas, ShareX.ImageEffectsLib"`), or the declared element type.
+fn concrete_type(value: &Value, declared: &str) -> String {
+    match value.get("$type").and_then(Value::as_str) {
+        Some(t) => {
+            let full = t.split(',').next().unwrap_or(t).trim();
+            full.rsplit('.').next().unwrap_or(full).to_string()
+        }
+        None => declared.to_string(),
+    }
+}
+
 pub fn compare(index: &mut CsIndex, class: &str, hint_project: &str, rust: &Value, report: &mut Report) {
     let mut stack = Vec::new();
     compare_at(index, class, hint_project, rust, Vec::new(), &mut stack, report);
@@ -689,11 +701,11 @@ fn compare_at(
         let mut child_path = path.clone();
         child_path.push(Seg::Key(m.name.clone()));
         match value {
-            Value::Object(_) => compare_at(index, &inner, &info.project, value, child_path, stack, report),
+            Value::Object(_) => compare_at(index, &concrete_type(value, &inner), &info.project, value, child_path, stack, report),
             Value::Array(items) => match items.first() {
                 Some(first @ Value::Object(_)) => {
                     child_path.push(Seg::First);
-                    compare_at(index, &inner, &info.project, first, child_path, stack, report)
+                    compare_at(index, &concrete_type(first, &inner), &info.project, first, child_path, stack, report)
                 }
                 _ => {
                     report.unchecked.insert((format!("{class}.{} ({inner}: empty list in the Rust JSON)", m.name), inner.clone()));
@@ -706,7 +718,8 @@ fn compare_at(
         }
     }
     let ignore_rust_only = report.ignore_rust_only;
-    for key in obj.keys().filter(|_| !ignore_rust_only) {
+    // `$type` is Json.NET's type name of a polymorphic item (`TypeNameHandling.Auto`), not a member.
+    for key in obj.keys().filter(|k| !ignore_rust_only && k.as_str() != "$type") {
         if !names.contains(key.as_str()) {
             add(report, key, Kind::RustOnly);
         }
