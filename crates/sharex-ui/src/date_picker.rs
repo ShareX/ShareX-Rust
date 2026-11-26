@@ -299,8 +299,6 @@ pub struct DatePicker {
     pub on_accept: OnDate,
 }
 
-/// The date picker `id`: the closed button, and the flyout over it while `picker.open`. The call site closes the
-/// flyout for a click outside it (with a dismiss layer), which changes nothing.
 /// What screen readers read for the closed picker: Avalonia's `PART_FlyoutButton` is a `Button` named after its first
 /// part's text alone ("26"); this one is named after the whole date it shows, in its order.
 fn button_name(order: [Field; 3], date: Ymd, month_names: &[SharedString; 12]) -> String {
@@ -312,6 +310,8 @@ fn button_name(order: [Field; 3], date: Ymd, month_names: &[SharedString; 12]) -
     order.into_iter().map(part).collect::<Vec<_>>().join(" ")
 }
 
+/// The date picker `id`: the closed button, and the flyout over it while `picker.open`. The call site closes the
+/// flyout for a click outside it (with a dismiss layer), which changes nothing.
 pub fn date_picker(id: impl Into<ElementId>, picker: DatePicker, p: &Palette, window: &mut Window, cx: &mut App) -> gpui::AnyElement {
     let id = id.into();
     let state = state(id.clone(), window, cx);

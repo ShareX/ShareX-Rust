@@ -721,14 +721,13 @@ impl Render for SettingsView {
             let indent = 37.0 + 16.0 * page.level as f32;
             let is_parent = page.level == 0 && visible.get(n + 1).is_some_and(|next| next.level > 0);
             let fg = if selected { p.accent_foreground } else { p.text };
-            // A `TreeItem` named after the page, selected while it shows (`SettingsNavigation`'s `TreeView`).
+            // A `TreeItem` named after the page, selected while it shows (`SettingsNavigation`'s `TreeView`, whose items
+            // report no level or expanded state).
             let tree_item = div()
                 .id(SharedString::from(format!("nav-{id}")))
                 .role(gpui::Role::TreeItem)
                 .aria_label(page.title.clone())
-                .aria_selected(selected)
-                .aria_level(page.level as usize + 1)
-                .when(is_parent, |d| d.aria_expanded(true));
+                .aria_selected(selected);
             nav = nav.child(
                 tree_item
                     .min_h(px(d.settings_nav_item_min_height))
