@@ -341,7 +341,8 @@ impl HistoryView {
         }
     }
 
-    fn cards(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn cards(&mut self, range: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let ring = sharex_ui::focus::keyboard_focused(&self.list_focus, window, cx);
         let p = Theme::get(cx).palette.clone();
         let settings = self.image_settings();
         let (tw, th) = (settings.thumbnail_size.width.max(32) as f32, settings.thumbnail_size.height.max(32) as f32);
@@ -454,10 +455,11 @@ impl HistoryView {
                     .when(header == HeaderPosition::Top, |d| d.child(name()))
                     .child(frame)
                     .when(header == HeaderPosition::Bottom, |d| d.child(name()))
+                    .when(ring && self.cursor == Some(index), |d| d.relative().child(sharex_ui::combo::focus_ring(&p)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                            window.focus(&this.focus, cx);
+                            sharex_ui::focus::list_clicked(&this.list_focus, index, this.cursor, window, cx);
                             this.popup = None;
                             if let Some(g) = this.grid.as_mut() {
                                 g.suppress_open = e.modifiers.control || e.modifiers.shift || e.modifiers.platform;
@@ -476,7 +478,7 @@ impl HistoryView {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                            window.focus(&this.focus, cx);
+                            sharex_ui::focus::list_clicked(&this.list_focus, index, this.cursor, window, cx);
                             let id = this.items[this.filtered[index]].id;
                             if !this.selection.contains(&id) {
                                 this.select_card(index, Modifiers::default(), cx);
@@ -518,7 +520,7 @@ impl HistoryView {
             None => 0,
         };
         let rows = loaded.div_ceil(columns);
-        let list = uniform_list("image-history", rows, cx.processor(|this, range, _, cx| this.cards(range, cx))).track_scroll(&self.scroll).size_full();
+        let list = uniform_list("image-history", rows, cx.processor(|this, range, window, cx| this.cards(range, window, cx))).track_scroll(&self.scroll).size_full();
         let empty_text = if self.items.is_empty() { tr(s::HistoryWindows_No_image_history_items) } else { tr(s::ImageHistoryWindow_NoItemsMatchCurrentFilter) };
         let empty = self.loaded && self.filtered.is_empty();
         div()
@@ -529,6 +531,7 @@ impl HistoryView {
             .child(
                 // One list of cards for screen readers; the rows are layout only.
                 sharex_ui::a11y::list_box(div().id("image-grid"), loaded)
+                    .track_focus(&self.list_focus)
                     .flex_1()
                     .min_h_0()
                     .m(px(6.0))
