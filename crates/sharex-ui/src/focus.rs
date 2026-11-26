@@ -27,6 +27,8 @@
 //! - A press on empty space, a label or a scroll bar doesn't move the focus: Avalonia focuses only a focusable
 //!   control under the pointer, so a text box keeps its caret and selectable text its selection
 //!   ([`tab_navigation`]). The root takes the focus from a press only while no control has it.
+//! - A press on a list's or a tree's empty area doesn't move the focus either: `ListBox` and `TreeView` aren't
+//!   focusable, only their items are ([`list_area`], [`list_item`]).
 //!
 //! GPUI keeps the order: every focusable element registers in paint order, which is the layout order, and
 //! `Window::focus_next` wraps. A window takes part by putting [`tab_navigation`] on its root element; controls
@@ -272,7 +274,8 @@ pub enum ListKind {
 /// Makes `element` a list that is one tab stop with `handle` ([`list_focus`]): the arrow keys of its `kind`, Home and
 /// End move to another of its `count` items, from `active`, stopping at the ends, and call `select` with it. Draw the
 /// focus adorner on the item at `active` while [`keyboard_focused`] is true for `handle`: after Tab, and in a tree
-/// after the arrow keys too.
+/// after the arrow keys too. Mark each item with [`list_item`], so that a press on it focuses the list
+/// ([`list_area`]).
 pub fn list_keys<E: InteractiveElement>(
     element: E,
     handle: &FocusHandle,
@@ -281,7 +284,7 @@ pub fn list_keys<E: InteractiveElement>(
     kind: ListKind,
     select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> E {
-    element.track_focus(handle).on_key_down(move |e: &KeyDownEvent, window, cx| {
+    list_area(element, handle).on_key_down(move |e: &KeyDownEvent, window, cx| {
         // A window that took the key first (a hotkey being captured) keeps it.
         if e.keystroke.modifiers.modified() || window.default_prevented() {
             return;
@@ -297,6 +300,47 @@ pub fn list_keys<E: InteractiveElement>(
             }
         }
     })
+}
+
+/// Makes `element` the part of a list or tree that holds its focus `handle` (one tab stop for the whole list), whose
+/// items are marked with [`list_item`]. A press on an item gives the list the focus, as a press on a `ListBoxItem`
+/// or `TreeViewItem` focuses it. A press anywhere else in it (below the last item, between items, on its scroll bar)
+/// leaves the focus where it is: `ListBox` and `TreeView` aren't focusable themselves, and Avalonia focuses only a
+/// focusable element under the pointer (`FocusManager.OnPreviewPointerEventHandler`), so a text box keeps its caret.
+/// While no control in the window has the focus (none is focused, or the focused one is no longer drawn), the list
+/// still takes it, so the keyboard has somewhere to go, as the window's root does ([`tab_navigation`]).
+///
+/// [`list_keys`] calls it; a list that handles its own keys calls it instead of `track_focus`.
+pub fn list_area<E: InteractiveElement>(element: E, handle: &FocusHandle) -> E {
+    // The press starts unmarked on the way down (capture), an item marks it on the way back up, and the list reads
+    // it after its items: bubble listeners run in reverse order, and a parent registers its listeners before its
+    // children. This one runs before the list's own focus listener, which GPUI registered before it and skips once
+    // the default is prevented.
+    element
+        .track_focus(handle)
+        .capture_any_mouse_down(|_, _, _| ITEM_PRESS.set(false))
+        .on_any_mouse_down(|_, window, cx| {
+            if !press_focuses_list(ITEM_PRESS.take(), takes_part(window, cx)) {
+                window.prevent_default();
+            }
+        })
+}
+
+/// Marks `element` as an item of a [`list_area`]: a press on it gives the list the focus. A control inside the item
+/// that takes the focus itself (a row's button) still does.
+pub fn list_item<E: InteractiveElement>(element: E) -> E {
+    element.on_any_mouse_down(|_, _, _| ITEM_PRESS.set(true))
+}
+
+/// Whether a press inside a list gives it the focus: a press on an item does, a press elsewhere in it only while
+/// no control in a window with [`tab_navigation`] has the focus (`focused`: one that is drawn has it).
+fn press_focuses_list(on_item: bool, focused: bool) -> bool {
+    on_item || !focused
+}
+
+thread_local! {
+    /// Whether the press a [`list_area`] is handling landed on one of its [`list_item`]s.
+    static ITEM_PRESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Where a key moves the keyboard in a list of `count` items from `active` (`SelectingItemsControl` with
@@ -844,6 +888,17 @@ mod tests {
         assert_eq!(keyboard_item(Some(2), 3), Some(2));
         assert_eq!(keyboard_item(None, 0), None);
         assert_eq!(list_step("down", false, 3, keyboard_item(None, 3)), Some(1));
+    }
+
+    #[test]
+    fn only_a_press_on_an_item_focuses_a_list() {
+        // An item: the list takes the focus, from a text box or from nothing.
+        assert!(press_focuses_list(true, true));
+        assert!(press_focuses_list(true, false));
+        // The empty area: the focused control keeps it.
+        assert!(!press_focuses_list(false, true));
+        // Nothing has the focus: the list takes it, so the keyboard reaches the window.
+        assert!(press_focuses_list(false, false));
     }
 
     #[test]

@@ -94,7 +94,7 @@
     <value>The previous settings were copied to {0}</value>
   </data>
   <data name="SettingsTransfer_ResetKeepsDestinations" xml:space="preserve">
-    <value>Destinations and the credentials stored for them are kept.</value>
+    <value>Destinations are kept, and so are the credentials stored for each destination. A destination that uses the default account loses its sign-in, because UploadersConfig.json is reset (it is backed up first).</value>
   </data>
   <data name="SettingsTransfer_ResetDefaultAccount" xml:space="preserve">
     <value>These destinations used the default account, which was reset: {0}</value>

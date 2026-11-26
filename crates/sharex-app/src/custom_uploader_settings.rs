@@ -799,7 +799,7 @@ impl CustomUploaderSettings {
             let fg = if selected { p.accent_foreground } else { p.text };
             list = list.child(
                 sharex_ui::a11y::OptionA11y::new(title.clone(), n, selected, focus.is_focused(window) && active == Some(n))
-                    .apply(div().id(("uploader", index)))
+                    .apply(div().id(("uploader", index))).map(sharex_ui::focus::list_item)
                     .relative()
                     .rounded(px(4.0))
                     .px(px(7.0))
@@ -1369,7 +1369,7 @@ impl Render for CustomUploaderSettings {
                     let hover = hsla(p.control_background_hover);
                     tabs = tabs.child(
                         sharex_ui::a11y::OptionA11y::new(section_title(n), n, selected, focus.is_focused(window) && selected)
-                            .apply(div().id(("tab", n)))
+                            .apply(div().id(("tab", n))).map(sharex_ui::focus::list_item)
                             .relative()
                             .px(px(11.0))
                             .py(px(6.0))

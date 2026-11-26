@@ -518,7 +518,7 @@ impl ResponseWindow {
             let focus = focus.clone();
             bar = bar.child(
                 sharex_ui::a11y::OptionA11y::new(sec.label(), sec.index(), selected, focus.is_focused(window) && selected)
-                    .apply(div().id(SharedString::from(format!("response-tab-{}", sec.index()))))
+                    .apply(div().id(SharedString::from(format!("response-tab-{}", sec.index())))).map(sharex_ui::focus::list_item)
                     .relative()
                     .px(px(11.0))
                     .py(px(6.0))

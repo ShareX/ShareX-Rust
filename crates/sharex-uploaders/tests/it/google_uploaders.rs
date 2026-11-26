@@ -72,6 +72,7 @@ fn valid_oauth(access_token: &str, refresh_token: &str, expire_date: &str) -> OA
             expire_date: Some(expire_date.into()),
         }),
         proof: None,
+        legacy_proof: None,
         secret_ref: None,
     }
 }

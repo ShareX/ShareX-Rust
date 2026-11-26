@@ -125,6 +125,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disable_update_check_is_read_and_kept_from_a_legacy_file() {
+        assert!(!ApplicationConfig::default().disable_update_check());
+        let on: ApplicationConfig = serde_json::from_str(r#"{"AutoCheckUpdate":true,"DisableUpdateCheck":true}"#).unwrap();
+        assert!(on.disable_update_check());
+        let written = serde_json::to_value(&on).unwrap();
+        assert_eq!(written["DisableUpdateCheck"], serde_json::json!(true));
+        let again: ApplicationConfig = serde_json::from_value(written).unwrap();
+        assert!(again.disable_update_check());
+        let off: ApplicationConfig = serde_json::from_str(r#"{"DisableUpdateCheck":false}"#).unwrap();
+        assert!(!off.disable_update_check());
+    }
+
+    #[test]
+    fn disable_update_check_reads_values_like_convert_to_boolean() {
+        let read = |v: &str| {
+            let c: ApplicationConfig = serde_json::from_str(&format!(r#"{{"DisableUpdateCheck":{v}}}"#)).unwrap();
+            c.disable_update_check()
+        };
+        for on in ["true", "1", "2", "-1", "1.5", r#""true""#, r#""TRUE""#, r#""True""#] {
+            assert!(read(on), "{on}");
+        }
+        for off in ["false", "0", "0.0", "null", r#""false""#, r#""0""#, r#""""#, r#""yes""#, "[]", "{}"] {
+            assert!(!read(off), "{off}");
+        }
+        assert!(!serde_json::from_str::<ApplicationConfig>("{}").unwrap().disable_update_check());
+    }
+
+    #[test]
     fn application_config_round_trips_unknown_fields() {
         let json = r#"{"DefaultTaskSettings":{"AfterCaptureJob":"SaveImageToFile","Job":"None","SomethingNew":{"A":1},
             "CaptureSettings":{"ShowCursor":false,"FFmpegOptions":{"VideoCodec":"libx264"}}},

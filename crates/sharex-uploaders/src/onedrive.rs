@@ -603,6 +603,7 @@ mod tests {
                 expire_date: Some("2099-01-01T00:00:00Z".into()),
             }),
             proof: None,
+            legacy_proof: None,
             secret_ref: None,
         };
 
@@ -735,6 +736,7 @@ mod tests {
                 expire_date: Some("2099-01-01T00:00:00Z".into()),
             }),
             proof: None,
+            legacy_proof: None,
             secret_ref: None,
         };
         let res = upload_with_segment_size_at(

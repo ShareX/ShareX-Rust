@@ -325,7 +325,7 @@ impl QuickTaskMenuEditor {
             };
             let a11y = sharex_ui::a11y::OptionA11y::new(title, index, is_selected, is_selected && list_focused).description(summary);
             rows = rows.child(
-                div().p(px(2.0)).child(
+                sharex_ui::focus::list_item(div().p(px(2.0))).child(
                     a11y.apply(div().id(("quick-task-row", index)))
                         .min_h(px(42.0))
                         .px(px(8.0))
