@@ -321,7 +321,7 @@ pub fn show(mb: MessageBox, owner: Option<&mut Window>, on_closed: impl FnOnce(D
             }
         }
         native::hide_from_taskbar(native::native_handle(window));
-        // `WindowStartupLocation.CenterScreen` and `Topmost`, so nothing hides it (startup waits on it).
+        // `WindowStartupLocation.CenterScreen` and `Topmost` (on top on Windows only, D048), so nothing hides it (startup waits on it).
         if owner_info.is_none() {
             native::set_topmost(window, true);
             window.activate_window();
