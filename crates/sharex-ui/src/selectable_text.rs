@@ -27,7 +27,7 @@ use crate::{
     Theme,
 };
 use gpui::{
-    div, point, prelude::FluentBuilder, px, App, AppContext, ClipboardItem, Bounds, Context, CursorStyle, Div, DispatchPhase, Entity, WeakEntity, FocusHandle, HighlightStyle,
+    div, point, prelude::FluentBuilder, px, App, AppContext, ClipboardItem, Bounds, Context, CursorStyle, Div, DispatchPhase, Entity, MouseDownEvent, WeakEntity, FocusHandle, HighlightStyle,
     InteractiveElement, KeyDownEvent, Modifiers, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
     SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, TextLayout, Window,
 };
@@ -340,7 +340,7 @@ fn byte_to_char(text: &str, byte: usize) -> usize {
 }
 
 /// The state of one selectable text, kept across frames under its id.
-pub struct SelectableTextState {
+struct SelectableTextState {
     focus: FocusHandle,
     text: SharedString,
     chars: Vec<char>,
@@ -401,11 +401,6 @@ impl SelectableTextState {
 
     fn selected_text(&self) -> Option<String> {
         self.selection.selected(&self.chars)
-    }
-
-    /// The selection, for tests and for views that read it.
-    pub fn selection(&self) -> Selection {
-        self.selection
     }
 }
 
@@ -556,9 +551,9 @@ fn build(id: SharedString, text: SharedString, on_click: Option<ClickAction>, wi
     });
     let p = Theme::get(cx).palette.clone();
     let mac = cx.platform_info().is_mac();
-    let (focus, range, menu, dragging) = {
+    let (focus, range, menu) = {
         let s = state.read(cx);
-        (s.focus.clone(), s.byte_range(), s.menu.clone(), s.dragging)
+        (s.focus.clone(), s.byte_range(), s.menu.clone())
     };
 
     // The selected text in `SelectionForegroundBrush`; its background is painted under the text, below.
@@ -656,44 +651,54 @@ fn build(id: SharedString, text: SharedString, on_click: Option<ClickAction>, wi
         .children(selection)
         .child(styled)
         .child(focus::adorner_for(&focus, &p))
-        // While the left button is held, the pointer anywhere in the window moves the selection's end, as the
-        // pointer is captured to the text.
-        .when(dragging, |d| {
-            let moved = (state.clone(), layout.clone());
-            let released = state.clone();
-            d.child(
-                gpui::canvas(
-                    |_, _, _| {},
-                    move |_, _, window, _| {
-                        window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
-                            if phase == DispatchPhase::Bubble && e.pressed_button == Some(MouseButton::Left) {
-                                let (state, layout) = &moved;
-                                let byte = index_at(layout, e.position);
-                                state.update(cx, |s, cx| {
-                                    let index = s.index(byte);
-                                    let before = s.selection;
-                                    let chars = std::mem::take(&mut s.chars);
-                                    s.selection.drag(&chars, index);
-                                    s.chars = chars;
-                                    if s.selection != before {
-                                        cx.notify();
-                                    }
-                                });
+        // The pointer is captured to the text while the left button is held: a move anywhere in the window moves the
+        // selection's end, and the release ends it. Registered every frame, so a release or a move that comes before
+        // the next frame still counts. Any press first forgets an earlier press on this text (capture phase, before the
+        // text's own press listeners), so a release over it after a press elsewhere neither opens a link nor the flyout.
+        .child({
+            let (state, layout) = (state.clone(), layout.clone());
+            gpui::canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    let (pressed, moved, released) = (state.clone(), state.clone(), state);
+                    window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture {
+                            pressed.update(cx, |s, _| {
+                                s.plain_click = false;
+                                s.right_pressed = false;
+                            });
+                        }
+                    });
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                        if phase != DispatchPhase::Bubble || !moved.read(cx).dragging {
+                            return;
+                        }
+                        if e.pressed_button != Some(MouseButton::Left) {
+                            // Released where no release reached the window.
+                            moved.update(cx, |s, _| s.dragging = false);
+                            return;
+                        }
+                        let byte = index_at(&layout, e.position);
+                        moved.update(cx, |s, cx| {
+                            let index = s.index(byte);
+                            let before = s.selection;
+                            let chars = std::mem::take(&mut s.chars);
+                            s.selection.drag(&chars, index);
+                            s.chars = chars;
+                            if s.selection != before {
+                                cx.notify();
                             }
                         });
-                        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
-                            if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
-                                released.update(cx, |s, cx| {
-                                    s.dragging = false;
-                                    cx.notify();
-                                });
-                            }
-                        });
-                    },
-                )
-                .absolute()
-                .size_0(),
+                    });
+                    window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble && e.button == MouseButton::Left && released.read(cx).dragging {
+                            released.update(cx, |s, _| s.dragging = false);
+                        }
+                    });
+                },
             )
+            .absolute()
+            .size_0()
         })
         .when_some(menu, |d, (position, menu)| {
             // A press of either button outside the flyout closes it and goes no further (light dismiss).
