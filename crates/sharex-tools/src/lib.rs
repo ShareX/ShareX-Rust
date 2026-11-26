@@ -6,6 +6,7 @@ pub mod animated_gif_trimmer;
 pub mod directory_indexer;
 pub mod hash_checker;
 pub mod icon_converter;
+pub mod image_combiner;
 pub mod image_converter;
 pub mod image_resizer;
 pub mod image_splitter;
