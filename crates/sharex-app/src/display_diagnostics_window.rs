@@ -244,15 +244,15 @@ fn write_report(path: PathBuf, text: &str) -> std::io::Result<PathBuf> {
     std::fs::write(&path, text).map(|()| path)
 }
 
-/// The error message box when saving fails (`MessageBox.Show(ex.Message, Title, OK, Error)`).
+/// The error message box when saving fails (`MessageBox.Show(this, ex.Message, Title, OK, Error)`).
 fn save_failed(message: &str, window: &mut Window, cx: &mut App) {
     log::warn!("saving the display diagnostics report failed: {message}");
-    // The prompt closes when its receiver is dropped, so it is kept until the box is closed.
-    let answer = window.prompt(gpui::PromptLevel::Critical, message, None, &[tr(sharex_l10n::helpers::MyMessageBox_MyMessageBox_OK)], cx);
-    cx.spawn(async move |_| {
-        let _ = answer.await;
-    })
-    .detach();
+    crate::message_box::show(save_failed_box(message), Some(window), |_, _, _| {}, cx);
+}
+
+fn save_failed_box(message: &str) -> crate::message_box::MessageBox {
+    use crate::message_box::{Buttons, Icon, MessageBox};
+    MessageBox::new(message, tr(m::DisplayDiagnosticsWindow_Title), Buttons::Ok).icon(Icon::Error)
 }
 
 /// What the report needs from the app and GPUI.
@@ -709,6 +709,13 @@ impl Render for DisplayDiagnosticsWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_save_is_an_error_box_captioned_with_the_window_title() {
+        use crate::message_box::{Buttons, Icon};
+        let mb = save_failed_box("Access is denied.");
+        assert_eq!((mb.text.as_str(), mb.caption.as_str(), mb.buttons, mb.icon), ("Access is denied.", tr(m::DisplayDiagnosticsWindow_Title), Buttons::Ok, Icon::Error));
+    }
 
     fn monitor(number: i32, primary: bool, bounds: Rect, work: Rect) -> LayoutMonitor {
         LayoutMonitor { number, name: String::new(), primary, bounds, working_area: work, scale_percent: 100 }

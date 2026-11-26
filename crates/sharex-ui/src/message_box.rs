@@ -131,6 +131,11 @@ impl MessageBox {
         Self { text: text.into(), caption: caption.into(), buttons, ..Default::default() }
     }
 
+    /// `Exception.ShowError`: the error's text in an OK box with the error icon, captioned "ShareX - Error".
+    pub fn error(text: impl Into<String>) -> Self {
+        Self::new(text, format!("ShareX - {}", tr(sharex_l10n::helpers::Error)), Buttons::Ok).icon(Icon::Error)
+    }
+
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = icon;
         self
@@ -257,6 +262,11 @@ pub fn show_error(text: String, caption: String, on_closed: impl FnOnce(&mut App
 /// outside any window (a job, a setting's setter); a window's own code passes itself to [`show`].
 pub fn show_over_active(mb: MessageBox, on_closed: impl FnOnce(DialogResult, bool, &mut App) + 'static, cx: &mut App) {
     let owner = cx.active_window().filter(|w| !open_boxes(cx).any(|b| b.window == *w));
+    show_over(owner, mb, on_closed, cx);
+}
+
+/// [`show`] over the window `owner`, or without an owner when there is none or it has closed.
+pub fn show_over(owner: Option<AnyWindowHandle>, mb: MessageBox, on_closed: impl FnOnce(DialogResult, bool, &mut App) + 'static, cx: &mut App) {
     let pending = Rc::new(RefCell::new(Some((mb, Box::new(on_closed) as OnClosed))));
     if let Some(owner) = owner {
         let for_owner = pending.clone();
@@ -266,7 +276,6 @@ pub fn show_over_active(mb: MessageBox, on_closed: impl FnOnce(DialogResult, boo
             }
         });
     }
-    // No active window, or it went away: no owner.
     let left = pending.borrow_mut().take();
     if let Some((mb, on_closed)) = left {
         show(mb, None, on_closed, cx);
@@ -612,6 +621,12 @@ mod tests {
 
     fn yes_no() -> MessageBox {
         MessageBox::new("Do you really want to delete this file?", "ShareX - File delete confirmation", Buttons::YesNo).check_box("Don't remind me again")
+    }
+
+    #[test]
+    fn show_error_is_an_ok_box_with_the_error_icon() {
+        let mb = MessageBox::error("boom");
+        assert_eq!((mb.text.as_str(), mb.caption.as_str(), mb.buttons, mb.icon, mb.default_index()), ("boom", "ShareX - Error", Buttons::Ok, Icon::Error, 0));
     }
 
     #[test]

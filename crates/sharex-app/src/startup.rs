@@ -4,8 +4,8 @@
 //! here between reads. The entry itself is the system's (`crate::sys::startup`).
 
 use crate::sys::startup::{self as sys, StartupState};
-use gpui::{App, Global, PromptLevel};
-use sharex_l10n::{helpers as h, main as m, tr};
+use gpui::{App, Global};
+use sharex_l10n::{main as m, tr};
 
 /// The option's label. The reference text names Windows, which is right on Windows only, so elsewhere the option says
 /// it runs when the user logs in.
@@ -102,20 +102,9 @@ pub fn set(enable: bool, cx: &mut App) {
     refresh(cx);
 }
 
-/// The error box, over the active window once the current update is done.
+/// The error box (`Exception.ShowError`), over the active window once the current update is done.
 fn show_error(message: String, cx: &mut App) {
-    cx.defer(move |cx| {
-        let Some(window) = cx.active_window() else { return };
-        let _ = window.update(cx, |_, window, cx| {
-            let title = format!("ShareX - {}", tr(m::Error));
-            // Dropping the answer would close the box at once.
-            let answer = window.prompt(PromptLevel::Critical, &title, Some(&message), &[tr(h::MyMessageBox_MyMessageBox_OK)], cx);
-            cx.spawn(async move |_| {
-                let _ = answer.await;
-            })
-            .detach();
-        });
-    });
+    cx.defer(move |cx| crate::message_box::show_over_active(crate::message_box::MessageBox::error(message), |_, _, _| {}, cx));
 }
 
 #[cfg(test)]

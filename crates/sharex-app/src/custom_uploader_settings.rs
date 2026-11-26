@@ -266,6 +266,12 @@ fn uploaders(cx: &App) -> &Vec<CustomUploaderItem> {
     &AppState::get(cx).uploaders.custom_uploaders_list
 }
 
+/// `OnClearClick`'s question.
+fn clear_box() -> crate::message_box::MessageBox {
+    use crate::message_box::{Buttons, Icon, MessageBox};
+    MessageBox::new(tr(m::CustomUploaderSettingsWindow_ClearConfirmation), tr(m::CustomUploaderSettingsWindow_ConfirmationTitle), Buttons::YesNo).icon(Icon::Question)
+}
+
 impl CustomUploaderSettings {
     /// The uploaders that match the search, with their indexes.
     fn filtered(&self, cx: &App) -> Vec<(usize, String, String)> {
@@ -435,23 +441,31 @@ impl CustomUploaderSettings {
     }
 
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let answer = window.prompt(gpui::PromptLevel::Warning, tr(m::CustomUploaderSettingsWindow_ClearConfirmation), None, &["Yes", "No"], cx);
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(0) = answer.await {
-                let _ = this.update_in(cx, |this, window, cx| {
-                    let config = &mut AppState::get_mut(cx).uploaders;
-                    config.custom_uploaders_list.clear();
-                    config.custom_image_uploader_selected = 0;
-                    config.custom_text_uploader_selected = 0;
-                    config.custom_file_uploader_selected = 0;
-                    config.custom_url_shortener_selected = 0;
-                    config.custom_url_sharing_service_selected = 0;
-                    this.select(None, window, cx);
-                    this.status = tr(m::CustomUploaderSettingsWindow_AllRemoved).into();
+        let this = cx.entity().downgrade();
+        let handle = window.window_handle();
+        crate::message_box::show(
+            clear_box(),
+            Some(window),
+            move |answer, _, cx| {
+                if answer != crate::message_box::DialogResult::Yes {
+                    return;
+                }
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        let config = &mut AppState::get_mut(cx).uploaders;
+                        config.custom_uploaders_list.clear();
+                        config.custom_image_uploader_selected = 0;
+                        config.custom_text_uploader_selected = 0;
+                        config.custom_file_uploader_selected = 0;
+                        config.custom_url_shortener_selected = 0;
+                        config.custom_url_sharing_service_selected = 0;
+                        this.select(None, window, cx);
+                        this.status = tr(m::CustomUploaderSettingsWindow_AllRemoved).into();
+                    });
                 });
-            }
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 
     fn import_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1516,5 +1530,19 @@ mod tests {
         assert_eq!(insert_token_in_text("abc", 10..20, "{response}"), ("abc{response}".to_string(), 13));
         assert_eq!(insert_token_in_text("aéb", 2..3, "{xml:url}"), ("a{xml:url}b".to_string(), 10));
         assert_eq!(insert_token_in_text("aéb", 2..2, "{xml:url}"), ("a{xml:url}éb".to_string(), 10));
+    }
+}
+
+#[cfg(test)]
+mod message_box_tests {
+    use super::*;
+    use crate::message_box::{Buttons, Icon};
+
+    #[test]
+    fn clearing_asks_a_yes_no_question() {
+        let mb = clear_box();
+        assert_eq!((mb.buttons, mb.icon, mb.default_index()), (Buttons::YesNo, Icon::Question, 0));
+        assert_eq!(mb.caption, tr(m::CustomUploaderSettingsWindow_ConfirmationTitle));
+        assert_eq!(mb.text, tr(m::CustomUploaderSettingsWindow_ClearConfirmation));
     }
 }
