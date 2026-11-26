@@ -44,6 +44,10 @@ pub enum Answer {
     Cancel,
 }
 
+/// What closing the window with its close button (or Alt+F4), or a window that can't open, answers: Cancel. The
+/// reference overwrites the file then (`FilePath` keeps the path it was given); see DIFFERENCES.md.
+pub const CLOSED: Answer = Answer::Cancel;
+
 /// What the window shows for an existing file, and what its buttons give.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileExist {
@@ -155,7 +159,7 @@ pub fn ask(path: PathBuf, cx: &mut App) -> async_channel::Receiver<Option<PathBu
         let view = cx.new(|cx| FileExistWindow::new(FileExist::new(path), for_window, window, cx));
         let weak = view.downgrade();
         window.on_window_should_close(cx, move |_, cx| {
-            let _ = weak.update(cx, |v, _| v.reply(None));
+            let _ = weak.update(cx, |v, _| v.reply(v.info.resolve(&CLOSED, Path::exists)));
             true
         });
         view
@@ -181,7 +185,7 @@ pub struct FileExistWindow {
 impl FileExistWindow {
     fn new(info: FileExist, reply: async_channel::Sender<Option<PathBuf>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Gone without an answer (ShareX quits): the task does not save.
-        cx.on_release(|v: &mut Self, _| v.reply(None)).detach();
+        cx.on_release(|v: &mut Self, _| v.reply(v.info.resolve(&CLOSED, Path::exists))).detach();
         let stem = info.stem.clone();
         let name = cx.new(|cx| InputState::new(window, cx).default_value(stem));
         // `UpdateNewNameAction` on `TextChanged`.
@@ -271,9 +275,10 @@ impl FileExistWindow {
     fn name_box(&self, p: &Palette, window: &Window, cx: &App) -> gpui::Div {
         let hover = hsla(p.control_background_hover);
         let focused = self.name.read(cx).focus_handle(cx).is_focused(window);
+        // The input is taller than the 32px box would be with Fluent's own text box; the box keeps 32.
         content_text(div())
             .relative()
-            .min_h(px(32.0))
+            .h(px(32.0))
             .px(px(8.0))
             .flex()
             .items_center()
@@ -362,7 +367,9 @@ impl Render for FileExistWindow {
             .gap(px(8.0))
             .child(icon(i::FILE, 16.0, p.accent_icon))
             .child(
-                line(13.0, lh)
+                // Cascadia Mono 13 lines are 16 apart in ShareX.
+                div()
+                    .line_height(px(16.0))
                     .id("file-exist-path")
                     .flex_1()
                     .min_w_0()
@@ -492,6 +499,13 @@ mod tests {
         assert_eq!(f.resolve(&Answer::Overwrite, none), Some(PathBuf::from("dir/shot.png")));
         assert_eq!(f.resolve(&Answer::UniqueName, none), Some(PathBuf::from("dir/shot (2).png")));
         assert_eq!(f.resolve(&Answer::Cancel, none), None);
+    }
+
+    #[test]
+    fn closing_the_window_does_not_save() {
+        let f = info("dir/shot.png", "dir/shot (2).png");
+        assert_eq!(CLOSED, Answer::Cancel);
+        assert_eq!(f.resolve(&CLOSED, |_| true), None);
     }
 
     #[test]
