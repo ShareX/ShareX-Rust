@@ -97,7 +97,7 @@ fn create_window(bounds: Bounds<Pixels>, cx: &mut App) -> Option<WindowHandle<Tr
     };
     let result = cx.open_window(options, |window, cx| {
         // A plain popup: no Windows frame or border around the transparent window.
-        crate::platform::make_menu_popup(window, false, None);
+        crate::platform::make_menu_popup(window, false, None, cx);
         crate::platform::set_window_visible(window, false);
         cx.new(|cx| {
             let activation = cx.observe_window_activation(window, |_, window, cx| {
