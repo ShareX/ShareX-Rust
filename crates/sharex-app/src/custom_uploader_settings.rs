@@ -740,14 +740,15 @@ fn field_label(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
     div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(text.into())
 }
 
-/// `TextBox.dense`: min height 30, padding 7,4, with its watermark.
-fn dense(state: &Entity<InputState>, mark: Option<&'static str>, syntax: bool, p: &Palette, cx: &App) -> gpui::Div {
+/// `TextBox.dense`: min height 30, padding 7,4, with its watermark. `name` names it for screen readers: the label
+/// drawn above it, or its watermark when it has none (D034).
+fn dense(state: &Entity<InputState>, mark: Option<&'static str>, name: &'static str, syntax: bool, p: &Palette, cx: &App) -> gpui::Div {
     text_box(p)
         .min_h(px(30.0))
         .h(px(30.0))
         .px(px(7.0))
         .when(syntax, |d| d.font_family("Cascadia Mono"))
-        .child(div().flex_1().relative().child(input(state)).children(mark.and_then(|m| watermark(state, m, 0.0, cx))))
+        .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(input(state), name)).children(mark.and_then(|m| watermark(state, m, 0.0, cx))))
 }
 
 /// `Button.compact` (height 30, padding 10,4) holding `content`, its text in the colour of each state.
@@ -862,14 +863,15 @@ impl CustomUploaderSettings {
                     .h(px(30.0))
                     .pl(px(29.0))
                     .child(div().absolute().left(px(9.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 15.0, p.text)))
-                    .child(div().flex_1().relative().child(input(&self.search)).children(watermark(&self.search, tr(m::CustomUploaderSettingsWindow_SearchUploaders), 0.0, cx))),
+                    // Named after its watermark: it has no label (D034).
+                    .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(input(&self.search), tr(m::CustomUploaderSettingsWindow_SearchUploaders))).children(watermark(&self.search, tr(m::CustomUploaderSettingsWindow_SearchUploaders), 0.0, cx))),
             )
             .child(
                 div()
                     .flex()
                     .gap(px(5.0))
-                    .child(compact("new", ButtonContent::Primary, true, &p).flex_1().h(px(40.0)).child(icon(i::PLUS, 15.0, p.accent_foreground)).child(tr(m::CustomUploaderSettingsWindow_New)).on_click(cx.listener(|this, _, w, cx| this.new_uploader(w, cx))))
-                    .child(compact("import", ButtonContent::TextBlock, true, &p).flex_1().h(px(40.0)).child(button_icon(i::DOWNLOAD, 15.0, false, true, &p)).child(tr(m::CustomUploaderSettingsWindow_Import)).on_click(cx.listener(|this, _, w, cx| this.import(w, cx)))),
+                    .child(sharex_ui::a11y::name(compact("new", ButtonContent::Primary, true, &p), tr(m::CustomUploaderSettingsWindow_New)).flex_1().h(px(40.0)).child(icon(i::PLUS, 15.0, p.accent_foreground)).child(tr(m::CustomUploaderSettingsWindow_New)).on_click(cx.listener(|this, _, w, cx| this.new_uploader(w, cx))))
+                    .child(sharex_ui::a11y::name(compact("import", ButtonContent::TextBlock, true, &p), tr(m::CustomUploaderSettingsWindow_Import)).flex_1().h(px(40.0)).child(button_icon(i::DOWNLOAD, 15.0, false, true, &p)).child(tr(m::CustomUploaderSettingsWindow_Import)).on_click(cx.listener(|this, _, w, cx| this.import(w, cx)))),
             )
             .child(if filtered.is_empty() { div().flex_1().relative().child(empty_state(i::SEARCH, 24.0, p.text_secondary, empty_text, &p).px(px(16.0)).text_size(px(12.0)).text_center()).into_any_element() } else { list.vertical_scroll_bar(&scroll, cx).into_any_element() })
             .child(
@@ -889,8 +891,8 @@ impl CustomUploaderSettings {
                         div()
                             .flex()
                             .gap(px(4.0))
-                            .child(compact("export-all", ButtonContent::Text, total > 0, &p).flex_1().h(px(40.0)).child(tr(m::CustomUploaderSettingsWindow_ExportAll)).when(total > 0, |d| d.on_click(cx.listener(|this, _, w, cx| this.export_all(w, cx)))))
-                            .child(compact("clear-all", ButtonContent::Text, total > 0, &p).flex_1().h(px(40.0)).child(tr(m::CustomUploaderSettingsWindow_ClearAll)).when(total > 0, |d| d.on_click(cx.listener(|this, _, w, cx| this.clear(w, cx))))),
+                            .child(sharex_ui::a11y::name(compact("export-all", ButtonContent::Text, total > 0, &p), tr(m::CustomUploaderSettingsWindow_ExportAll)).flex_1().h(px(40.0)).child(tr(m::CustomUploaderSettingsWindow_ExportAll)).when(total > 0, |d| d.on_click(cx.listener(|this, _, w, cx| this.export_all(w, cx)))))
+                            .child(sharex_ui::a11y::name(compact("clear-all", ButtonContent::Text, total > 0, &p), tr(m::CustomUploaderSettingsWindow_ClearAll)).flex_1().h(px(40.0)).child(tr(m::CustomUploaderSettingsWindow_ClearAll)).when(total > 0, |d| d.on_click(cx.listener(|this, _, w, cx| this.clear(w, cx))))),
                     ),
             )
     }
@@ -915,8 +917,8 @@ impl CustomUploaderSettings {
                 div()
                     .flex()
                     .gap(px(4.0))
-                    .child(div().flex_basis(gpui::relative(0.38)).flex_grow(0.38).min_w_0().child(dense(k, Some(tr(m::CustomUploaderKeyValueEditor_Name)), false, &p, cx)))
-                    .child(div().flex_basis(gpui::relative(0.62)).flex_grow(0.62).min_w_0().child(self.syntax_dense(v, Some(tr(m::CustomUploaderKeyValueEditor_Value)), value_target, &p, cx)))
+                    .child(div().flex_basis(gpui::relative(0.38)).flex_grow(0.38).min_w_0().child(dense(k, Some(tr(m::CustomUploaderKeyValueEditor_Name)), tr(m::CustomUploaderKeyValueEditor_Name), false, &p, cx)))
+                    .child(div().flex_basis(gpui::relative(0.62)).flex_grow(0.62).min_w_0().child(self.syntax_dense(v, Some(tr(m::CustomUploaderKeyValueEditor_Value)), tr(m::CustomUploaderKeyValueEditor_Value), value_target, &p, cx)))
                     .child(compact(SharedString::from(format!("kv-remove-{title}-{n}")), ButtonContent::TextBlock, true, &p).w(px(30.0)).px_0().child(button_icon(i::TRASH, 14.0, false, true, &p)).on_click(cx.listener(move |this, _, _, cx| this.remove_row(map, n, cx)))),
             );
         }
@@ -1026,7 +1028,7 @@ impl CustomUploaderSettings {
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
-                    .child(card(&p).gap(px(7.0)).child(card_title(tr(m::CustomUploaderSettingsWindow_Identity), &p)).child(field_label(tr(m::CustomUploaderSettingsWindow_Name), &p)).child(dense(&f.name, Some(tr(m::CustomUploaderSettingsWindow_NamePlaceholder)), false, &p, cx)))
+                    .child(card(&p).gap(px(7.0)).child(card_title(tr(m::CustomUploaderSettingsWindow_Identity), &p)).child(field_label(tr(m::CustomUploaderSettingsWindow_Name), &p)).child(dense(&f.name, Some(tr(m::CustomUploaderSettingsWindow_NamePlaceholder)), tr(m::CustomUploaderSettingsWindow_Name), false, &p, cx)))
                     .child(
                         card(&p)
                             .gap(px(8.0))
@@ -1068,7 +1070,7 @@ impl CustomUploaderSettings {
                                         .child(field_label(tr(m::CustomUploaderSettingsWindow_Method), &p))
                                         .child(self.combo_field(
                                             Combo::Method,
-                                            combo("method", Some(item.request_method.name().into()), "", true, &p).h(px(30.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                            sharex_ui::a11y::name(combo("method", Some(item.request_method.name().into()), "", true, &p), tr(m::CustomUploaderSettingsWindow_Method)).h(px(30.0)).on_click(cx.listener(move |this, _, _, cx| {
                                                 this.open_syntax_menu = None;
                                                 this.open_combo = if open { None } else { Some(Combo::Method) };
                                                 cx.notify();
@@ -1081,7 +1083,7 @@ impl CustomUploaderSettings {
                                             cx,
                                         )),
                                 )
-                                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.0)).child(field_label(tr(m::CustomUploaderSettingsWindow_RequestURL), &p)).child(self.syntax_dense(&f.request_url, None, SyntaxTarget::RequestUrl, &p, cx))),
+                                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.0)).child(field_label(tr(m::CustomUploaderSettingsWindow_RequestURL), &p)).child(self.syntax_dense(&f.request_url, None, tr(m::CustomUploaderSettingsWindow_RequestURL), SyntaxTarget::RequestUrl, &p, cx))),
                         ),
                     )
                     .child(
@@ -1103,7 +1105,7 @@ impl CustomUploaderSettings {
                     card(&p).gap(px(5.0)).child(field_label(tr(m::CustomUploaderSettingsWindow_BodyType), &p)).child(
                         self.combo_field(
                             Combo::Body,
-                            combo("body", Some(body_name(item.body).into()), "", true, &p).h(px(30.0)).on_click(cx.listener(move |this, _, _, cx| {
+                            sharex_ui::a11y::name(combo("body", Some(body_name(item.body).into()), "", true, &p), tr(m::CustomUploaderSettingsWindow_BodyType)).h(px(30.0)).on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_syntax_menu = None;
                                 this.open_combo = if open { None } else { Some(Combo::Body) };
                                 cx.notify();
@@ -1131,7 +1133,7 @@ impl CustomUploaderSettings {
                                         .gap(px(7.0))
                                         .child(card_title(tr(m::CustomUploaderSettingsWindow_UploadedFile), &p))
                                         .child(field_label(tr(m::CustomUploaderSettingsWindow_FileFormName), &p))
-                                        .child(self.syntax_dense(&f.file_form_name, None, SyntaxTarget::FileFormName, &p, cx))
+                                        .child(self.syntax_dense(&f.file_form_name, None, tr(m::CustomUploaderSettingsWindow_FileFormName), SyntaxTarget::FileFormName, &p, cx))
                                         .child(field_label(tr(m::CustomUploaderSettingsWindow_FileFormNameDescription), &p)),
                                 )
                             }),
@@ -1148,10 +1150,10 @@ impl CustomUploaderSettings {
                                     .gap(px(5.0))
                                     .child(card_title(tr(m::CustomUploaderSettingsWindow_RequestData), &p).flex_1())
                                     .child(self.syntax_menu_button(SyntaxTarget::BodyData, &p, cx))
-                                    .child(compact("beautify", ButtonContent::Text, true, &p).child(tr(m::CustomUploaderSettingsWindow_Beautify)).on_click(cx.listener(|this, _, w, cx| this.format_data(true, w, cx))))
-                                    .when(json, |d| d.child(compact("minify", ButtonContent::Text, true, &p).child(tr(m::CustomUploaderSettingsWindow_Minify)).on_click(cx.listener(|this, _, w, cx| this.format_data(false, w, cx))))),
+                                    .child(sharex_ui::a11y::name(compact("beautify", ButtonContent::Text, true, &p), tr(m::CustomUploaderSettingsWindow_Beautify)).child(tr(m::CustomUploaderSettingsWindow_Beautify)).on_click(cx.listener(|this, _, w, cx| this.format_data(true, w, cx))))
+                                    .when(json, |d| d.child(sharex_ui::a11y::name(compact("minify", ButtonContent::Text, true, &p), tr(m::CustomUploaderSettingsWindow_Minify)).child(tr(m::CustomUploaderSettingsWindow_Minify)).on_click(cx.listener(|this, _, w, cx| this.format_data(false, w, cx))))),
                             )
-                            .child(text_box(&p).h(px(300.0)).items_start().py(px(4.0)).font_family("Cascadia Mono").child(Textarea::new(&data_state).appearance(false).h_full())),
+                            .child(text_box(&p).h(px(300.0)).items_start().py(px(4.0)).font_family("Cascadia Mono").child(Textarea::new(&data_state).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_RequestData)).h_full())),
                     );
                 } else {
                     col = col.child(card(&p).p(px(32.0)).items_center().gap(px(8.0)).child(icon(i::FILE_CODE, 28.0, p.text_secondary)).child(field_label(tr(m::CustomUploaderSettingsWindow_NoAdditionalBodyFields), &p)));
@@ -1161,10 +1163,10 @@ impl CustomUploaderSettings {
             3 => {
                 let syntax_test_click = cx.listener(|this, _, w, cx| this.open_syntax_test(w, cx));
                 let mut row = |label: &'static str, state: &Entity<InputState>, target: SyntaxTarget| {
-                    card(&p).gap(px(5.0)).child(card_title(label, &p)).child(self.syntax_dense(state, None, target, &p, cx))
+                    card(&p).gap(px(5.0)).child(card_title(label, &p)).child(self.syntax_dense(state, None, label, target, &p, cx))
                 };
                 let result_card = row(tr(m::CustomUploaderSettingsWindow_ResultURL), &f.url, SyntaxTarget::ResultUrl).child(
-                    div().flex().justify_end().child(compact("syntax-test", ButtonContent::TextBlock, true, &p).h(px(36.0)).child(button_icon(i::FLASK, 14.0, false, true, &p)).child(tr(m::CustomUploaderSettingsWindow_TestURLSyntaxButton)).on_click(syntax_test_click)),
+                    div().flex().justify_end().child(sharex_ui::a11y::name(compact("syntax-test", ButtonContent::TextBlock, true, &p), tr(m::CustomUploaderSettingsWindow_TestURLSyntaxButton)).h(px(36.0)).child(button_icon(i::FLASK, 14.0, false, true, &p)).child(tr(m::CustomUploaderSettingsWindow_TestURLSyntaxButton)).on_click(syntax_test_click)),
                 );
                 let thumb_card = row(tr(m::CustomUploaderSettingsWindow_ThumbnailURL), &f.thumbnail_url, SyntaxTarget::ThumbnailUrl);
                 let del_card = row(tr(m::CustomUploaderSettingsWindow_DeletionURL), &f.deletion_url, SyntaxTarget::DeletionUrl);
@@ -1207,7 +1209,7 @@ impl CustomUploaderSettings {
                                     .gap(px(5.0))
                                     .child(self.combo_field(
                                         Combo::Test(k),
-                                        combo(SharedString::from(format!("test-combo-{k}")), current, "", !names.is_empty(), &p).h(px(30.0)).font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |this, _, _, cx| {
+                                        sharex_ui::a11y::name(combo(SharedString::from(format!("test-combo-{k}")), current, "", !names.is_empty(), &p), kind_name(kind)).h(px(30.0)).font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |this, _, _, cx| {
                                             this.open_combo = if open { None } else { Some(Combo::Test(k)) };
                                             cx.notify();
                                         })),
@@ -1219,7 +1221,7 @@ impl CustomUploaderSettings {
                                         cx,
                                     ))
                                     .child(div().flex_1())
-                                    .child(compact(SharedString::from(format!("test-{k}")), ButtonContent::Primary, !self.testing && !names.is_empty(), &p).h(px(40.0)).child(tr(m::CustomUploaderSettingsWindow_Test)).on_click(cx.listener(move |this, _, w, cx| this.test(kind, w, cx)))),
+                                    .child(sharex_ui::a11y::name(compact(SharedString::from(format!("test-{k}")), ButtonContent::Primary, !self.testing && !names.is_empty(), &p), tr(m::CustomUploaderSettingsWindow_Test)).h(px(40.0)).child(tr(m::CustomUploaderSettingsWindow_Test)).on_click(cx.listener(move |this, _, w, cx| this.test(kind, w, cx)))),
                             )
                             .into_any_element(),
                     );
@@ -1261,7 +1263,8 @@ impl CustomUploaderSettings {
         let toggle_target = target.clone();
         let icon_fg = if is_open { p.accent_foreground } else { p.accent_icon };
         let chevron_fg = if is_open { p.accent_foreground } else { p.text_secondary };
-        let button = compact(target.button_id(), if is_open { ButtonContent::Primary } else { ButtonContent::TextBlock }, true, p)
+        // Named after its tooltip.
+        let button = sharex_ui::a11y::name(compact(target.button_id(), if is_open { ButtonContent::Primary } else { ButtonContent::TextBlock }, true, p), "Insert syntax token")
             .px(px(7.0))
             .gap(px(4.0))
             .cursor_pointer()
@@ -1285,12 +1288,12 @@ impl CustomUploaderSettings {
             .into_any_element()
     }
 
-    fn syntax_dense(&self, state: &Entity<InputState>, mark: Option<&'static str>, target: SyntaxTarget, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn syntax_dense(&self, state: &Entity<InputState>, mark: Option<&'static str>, name: &'static str, target: SyntaxTarget, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         div()
             .flex()
             .items_center()
             .gap(px(4.0))
-            .child(div().flex_1().min_w_0().child(dense(state, mark, true, p, cx)))
+            .child(div().flex_1().min_w_0().child(dense(state, mark, name, true, p, cx)))
             .child(self.syntax_menu_button(target, p, cx))
             .into_any_element()
     }
@@ -1318,9 +1321,9 @@ impl CustomUploaderSettings {
                 .gap(px(10.0))
                 .child(header(i::FLASK, tr(m::CustomUploaderSettingsWindow_TestURLSyntax)))
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_ResponseText), &p))
-                .child(text_box(&p).h(px(230.0)).items_start().py(px(4.0)).font_family("Cascadia Mono").child(Textarea::new(response).appearance(false).h_full()))
+                .child(text_box(&p).h(px(230.0)).items_start().py(px(4.0)).font_family("Cascadia Mono").child(Textarea::new(response).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_ResponseText)).h_full()))
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_URLSyntax), &p))
-                .child(self.syntax_dense(syntax, None, SyntaxTarget::SyntaxTest, &p, cx))
+                .child(self.syntax_dense(syntax, None, tr(m::CustomUploaderSettingsWindow_URLSyntax), SyntaxTarget::SyntaxTest, &p, cx))
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_Result), &p))
                 .child(text_box(&p).min_h(px(30.0)).px(px(7.0)).font_family("Cascadia Mono").child(result.clone()))
                 .into_any_element(),
