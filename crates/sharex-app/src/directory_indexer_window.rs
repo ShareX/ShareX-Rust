@@ -648,8 +648,8 @@ impl DirectoryIndexerWindow {
     fn switch_row(&self, toggle: Toggle, enabled: bool, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let mut settings = self.settings.clone();
         let on = *toggle.value(&mut settings);
-        div()
-            .id(toggle.id())
+        // A toggle switch named after the text beside it (the C# `ToggleSwitch` has no name, D034).
+        sharex_ui::a11y::switch(div().id(toggle.id()), toggle.label(), on)
             .min_h(px(32.0))
             .flex()
             .items_center()
@@ -694,7 +694,7 @@ impl DirectoryIndexerWindow {
                     .mr(px(6.0))
                     .flex()
                     .justify_center()
-                    .child(div().w(px(text_width)).child(Input::new(&self.depth_input).appearance(false).px_0())),
+                    .child(div().w(px(text_width)).child(sharex_ui::a11y::text_input(Input::new(&self.depth_input).appearance(false).px_0(), tr(s::DirectoryIndexerWindow_Maximum_depth)))),
             )
             .children(fields::watermark(&self.depth_input, tr(s::DirectoryIndexerWindow_0_is_unlimited), 8.0, cx))
             .child(div().h_full().flex().child(spin("up", i::CHEVRON_UP, 1, false)).child(spin("down", i::CHEVRON_DOWN, -1, true)))
@@ -707,7 +707,7 @@ impl DirectoryIndexerWindow {
             .map(|c| SharedString::from(if c.value == IndexerOutput::Txt { tr(s::DirectoryIndexerViewModel_Text) } else { c.name }))
             .collect();
         let selected = choices.iter().position(|c| c.value == self.settings.output).unwrap_or(0);
-        let trigger = fields::combo("indexer-output", names.get(selected).cloned(), "", true, p).on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+        let trigger = sharex_ui::a11y::name(fields::combo("indexer-output", names.get(selected).cloned(), "", true, p), tr(s::DirectoryIndexerWindow_Output_format)).on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
             if sharex_ui::dismiss::just_closed("indexer-output", e) {
                 return;
             }
@@ -760,7 +760,7 @@ impl DirectoryIndexerWindow {
                 .child(section_heading(tr(s::DirectoryIndexerWindow_Text_output), p))
                 .child(Self::row(
                     tr(s::DirectoryIndexerWindow_Indentation),
-                    fields::text_box(p).flex_1().min_w_0().child(div().flex_1().min_w_0().child(fields::input(&self.indentation_input))),
+                    fields::text_box(p).flex_1().min_w_0().child(div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(fields::input(&self.indentation_input), tr(s::DirectoryIndexerWindow_Indentation)))),
                     p,
                 ))
                 .child(self.switch_row(Toggle::EmptyLineAfterFolders, true, p, cx)),
@@ -838,6 +838,8 @@ impl DirectoryIndexerWindow {
                     .child(
                         Textarea::new(&self.output_view)
                             .appearance(false)
+                            // Named after the panel's heading (D034).
+                            .aria_label(tr(s::DirectoryIndexerWindow_Generated_output))
                             .readonly(true)
                             .with_size(gpui::component::Size::XSmall)
                             .text_size(px(13.0))
@@ -905,7 +907,7 @@ fn switch_pill(on: bool, enabled: bool, p: &Palette) -> gpui::Div {
         .child(div().size(px(10.0)).rounded_full().bg(hsla(dim)))
 }
 
-/// A `TextBox` with its placeholder, disabled when `enabled` is false.
+/// A `TextBox` with its placeholder, disabled when `enabled` is false. It is named after the placeholder (D034).
 fn text_input(state: &Entity<InputState>, placeholder: &'static str, enabled: bool, p: &Palette, cx: &App) -> gpui::Div {
     let mut frame = fields::text_box(p).flex_1().min_w_0().relative();
     if !enabled {
@@ -913,16 +915,16 @@ fn text_input(state: &Entity<InputState>, placeholder: &'static str, enabled: bo
     }
     sharex_ui::focus::skip_input(state, !enabled, cx);
     frame
-        .child(div().flex_1().min_w_0().child(Input::new(state).appearance(false).px_0().disabled(!enabled)))
+        .child(div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), placeholder).disabled(!enabled)))
         .children(fields::watermark(state, placeholder, 8.0, cx))
 }
 
 /// A `Button` with text content (Inter), drawn disabled when `enabled` is false.
 fn plain_button(id: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     if enabled {
-        return dialog::button(id, p).child(label);
+        return sharex_ui::a11y::name(dialog::button(id, p), label).child(label);
     }
-    sharex_ui::content_text(sharex_ui::controls::button_frame(id, p, false, true))
+    sharex_ui::content_text(sharex_ui::a11y::name(sharex_ui::controls::button_frame(id, p, false, true), label))
         .min_h(px(40.0))
         .px(px(10.0))
         .py(px(6.0))
@@ -938,7 +940,7 @@ fn plain_button(id: &'static str, label: &'static str, enabled: bool, p: &Palett
 /// The text is the button's Inter in normal weight, as measured on the reference.
 fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     let fg = if enabled { p.text } else { disabled_foreground(p) };
-    sharex_ui::content_text(sharex_ui::controls::button_frame(id, p, false, !enabled))
+    sharex_ui::content_text(sharex_ui::a11y::name(sharex_ui::controls::button_frame(id, p, false, !enabled), label))
         .min_h(px(40.0))
         .px(px(10.0))
         .py(px(6.0))

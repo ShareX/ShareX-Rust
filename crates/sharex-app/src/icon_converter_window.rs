@@ -320,7 +320,7 @@ impl IconConverterWindow {
             .child(section_heading(tr(s::IconConverterWindow_Image), p))
             .child(path_text(path, p).flex_1())
             .child(
-                sharex_ui::content_text(sharex_ui::controls::button_frame("icon-browse", p, false, !enabled))
+                sharex_ui::content_text(sharex_ui::a11y::name(sharex_ui::controls::button_frame("icon-browse", p, false, !enabled), tr(s::IconConverterWindow_Browse)))
                     .min_h(px(40.0))
                     .px(px(10.0))
                     .py(px(6.0))
@@ -489,8 +489,7 @@ fn radio_button(
     } else {
         ring.border_1().border_color(hsla(ring_color)).group_hover("radio", move |s| s.border_color(hover_border))
     };
-    div()
-        .id(id)
+    sharex_ui::a11y::radio_button(div().id(id), label, checked)
         .group("radio")
         .min_h(px(32.0))
         .flex()
@@ -540,7 +539,7 @@ impl Render for IconConverterWindow {
                     .gap(px(12.0))
                     .child(div().flex_1().min_w_0().font_weight(FontWeight::NORMAL).child(self.status.clone()))
                     .child(
-                        sharex_ui::controls::button_frame("icon-convert", &p, false, !can_convert)
+                        sharex_ui::a11y::name(sharex_ui::controls::button_frame("icon-convert", &p, false, !can_convert), tr(s::IconConverterWindow_Convert))
                             .min_h(px(40.0))
                             .px(px(10.0))
                             .py(px(6.0))
