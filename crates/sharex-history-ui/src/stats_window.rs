@@ -548,7 +548,7 @@ impl StatsView {
                 .items_center()
                 .gap(px(8.0))
                 .font_weight(FontWeight::NORMAL)
-                .text_color(hsla(fg))
+                .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, !disabled, &p).rest))
                 .child(icon(icon_key, 14.0, fg))
                 .child(label)
         };

@@ -265,9 +265,8 @@ impl HashCheckerWindow {
             .child(row_label(label, p))
             .child(text_box(state, label, placeholder, idle, false, false, p, cx))
             .child(
-                sharex_ui::a11y::name(dialog::button(if second { "browse-second" } else { "browse-first" }, p), tr(t::HashCheckerWindow_Browse))
+                sharex_ui::a11y::name(dialog::button_for(if second { "browse-second" } else { "browse-first" }, sharex_ui::controls::ButtonContent::Text, idle, p), tr(t::HashCheckerWindow_Browse))
                     .min_w(px(88.0))
-                    .when(!idle, |d| d.text_color(hsla(disabled_foreground(p))))
                     .child(tr(t::HashCheckerWindow_Browse))
                     .when(idle, |d| d.on_click(cx.listener(move |this, _, window, cx| this.browse(second, window, cx)))),
             )
@@ -412,7 +411,7 @@ impl Render for HashCheckerWindow {
                 .items_center()
                 .gap(px(8.0))
                 .font_weight(FontWeight::NORMAL)
-                .text_color(hsla(fg))
+                .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_check, &p).rest))
                 .child(icon(i::SEARCH_CHECK, 13.0, fg))
                 .child(tr(t::HashCheckerWindow_Check))
                 .when(can_check, |d| d.on_click(cx.listener(|this, _, window, cx| this.check(window, cx))))
