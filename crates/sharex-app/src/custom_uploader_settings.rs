@@ -646,8 +646,17 @@ impl CustomUploaderSettings {
         // `IsReadOnly`, `AcceptsReturn`, `TextWrapping="Wrap"`.
         let result = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(true)));
         let mut subs = Vec::new();
-        subs.push(cx.subscribe_in(&response, window, |this: &mut Self, _, _: &InputEvent, window, cx| this.update_syntax_test(window, cx)));
-        subs.push(cx.subscribe_in(&syntax, window, |this: &mut Self, _, _: &InputEvent, window, cx| this.update_syntax_test(window, cx)));
+        // Only an edit re-parses, as the reference's bindings do: focus changes leave the result (and a selection in it).
+        subs.push(cx.subscribe_in(&response, window, |this: &mut Self, _, e: &InputEvent, window, cx| {
+            if matches!(e, InputEvent::Change) {
+                this.update_syntax_test(window, cx);
+            }
+        }));
+        subs.push(cx.subscribe_in(&syntax, window, |this: &mut Self, _, e: &InputEvent, window, cx| {
+            if matches!(e, InputEvent::Change) {
+                this.update_syntax_test(window, cx);
+            }
+        }));
         self.modal = Some(Modal::SyntaxTest { response, syntax, result, _subs: subs });
         self.update_syntax_test(window, cx);
     }
@@ -666,7 +675,7 @@ impl CustomUploaderSettings {
             Ok(r) => r,
             Err(e) => format!("{}\n{e}", tr(m::CustomUploaderSettingsWindow_Error)),
         };
-        // The boxes also report focus changes; only a new result replaces the text (and a selection in it).
+        // An edit that leaves the result as it was keeps its text (and a selection in it).
         if result.read(cx).value() != text.as_str() {
             result.update(cx, |s, cx| s.set_value(text, window, cx));
         }

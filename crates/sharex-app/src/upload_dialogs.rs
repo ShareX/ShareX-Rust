@@ -784,21 +784,23 @@ fn select_font() -> gpui::Font {
 fn select_text_widths_estimate(values: &[String], cx: &App) -> Vec<f32> {
     let text_system = cx.text_system();
     let font_id = text_system.resolve_font(&select_font());
-    values
-        .iter()
-        .map(|v| v.chars().map(|c| text_system.advance(font_id, px(SELECT_FONT_SIZE), c).map(|s| f32::from(s.width)).unwrap_or(0.0)).sum())
-        .collect()
+    let measure = |line: &str| line.chars().map(|c| text_system.advance(font_id, px(SELECT_FONT_SIZE), c).map(|s| f32::from(s.width)).unwrap_or(0.0)).sum();
+    values.iter().map(|v| select_text_width(v, measure)).collect()
 }
 
 fn select_text_widths(values: &[String], window: &Window) -> Vec<f32> {
-    values
-        .iter()
-        .map(|v| {
-            let text = SharedString::from(v.clone());
-            let run = gpui::TextRun { len: text.len(), font: select_font(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
-            f32::from(window.text_system().shape_line(text, px(SELECT_FONT_SIZE), &[run], None).width)
-        })
-        .collect()
+    let measure = |line: &str| {
+        let text = SharedString::from(line.to_string());
+        let run = gpui::TextRun { len: text.len(), font: select_font(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        f32::from(window.text_system().shape_line(text, px(SELECT_FONT_SIZE), &[run], None).width)
+    };
+    values.iter().map(|v| select_text_width(v, measure)).collect()
+}
+
+/// An option's text is as wide as its widest line (a value taken from a response can hold line breaks), measured
+/// one line at a time.
+fn select_text_width(value: &str, measure: impl Fn(&str) -> f32) -> f32 {
+    value.split('\n').map(|line| measure(line.trim_end_matches('\r'))).fold(0.0, f32::max)
 }
 
 /// Pure state for the per-upload destination picker (R008 §3.3): the routed instance cannot take the upload, so
@@ -1733,6 +1735,10 @@ mod tests {
         assert_eq!(select_layout(&[10.0; 10]).columns, 1);
         assert_eq!(select_layout(&[10.0; 11]).columns, 2);
         assert_eq!(select_layout(&[10.0; 11]).rows, 10);
+        // An option with line breaks is measured line by line and takes its widest line.
+        let chars = |line: &str| line.chars().count() as f32;
+        assert_eq!(select_text_width("ab\r\nabcd\nabc", chars), 4.0);
+        assert_eq!(select_text_width("abc", chars), 3.0);
         // One short option: the window keeps its 200x50 minimum width; 8 + 40 + 8 is above the minimum height.
         let one = select_layout(&[8.0]);
         assert_eq!((one.width, one.height), (200.0, 56.0));
