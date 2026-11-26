@@ -654,7 +654,8 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
         .write(true)
         .create_new(true)
         .open(&temp)?;
-    let written = file.write_all(&data);
+    // On disk before it is published and the source is removed, so a power loss cannot leave an empty file.
+    let written = file.write_all(&data).and_then(|()| file.sync_all());
     drop(file);
     if let Err(e) = written.and_then(|()| crate::sys::rename_no_replace(&temp, to)) {
         let _ = std::fs::remove_file(&temp);
