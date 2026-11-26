@@ -19,6 +19,7 @@
 //! it, so a submenu's items are there to read and click but its highlight is not announced as the focus.
 
 mod nav;
+mod scroll;
 
 use crate::tool_grid::{ToolGrid, ToolGridSource};
 use crate::{controls::disabled_foreground, hsla, icon, Theme};
@@ -276,6 +277,13 @@ pub struct FlyoutMenu {
     /// Submenus open to the left of this menu first (it is itself a submenu that opened to the left).
     prefer_left: bool,
     scroll: gpui::ScrollHandle,
+    /// The scroll buttons the last frame showed ([`scroll::Buttons::new`]).
+    buttons: scroll::Buttons,
+    /// The scroll button held down, and the task repeating its line while it is held.
+    press: Option<(scroll::Dir, gpui::Task<()>)>,
+    /// Whether the menu has been drawn: a submenu first drawn with the keyboard's focus in it scrolls that row to the
+    /// top ([`scroll::row_top`]).
+    drawn: bool,
     /// Drawn only (the spacing preview): it neither blocks the pointer nor scrolls.
     passive: bool,
     /// Separators without the `compact-menu-separator` class: 1px with no margin.
@@ -413,6 +421,9 @@ impl FlyoutMenu {
             row_bounds: Default::default(),
             prefer_left: false,
             scroll: gpui::ScrollHandle::new(),
+            buttons: Default::default(),
+            press: None,
+            drawn: false,
             passive: false,
             plain_separators: false,
             bounds: Default::default(),
@@ -485,6 +496,9 @@ impl FlyoutMenu {
                     row_bounds: Default::default(),
                     prefer_left: false,
                     scroll: gpui::ScrollHandle::new(),
+                    buttons: Default::default(),
+                    press: None,
+                    drawn: false,
                     passive: false,
                     plain_separators: self.plain_separators,
                     bounds: Default::default(),
@@ -600,7 +614,8 @@ impl FlyoutMenu {
 
     /// The pointer entered or left row `index` of level `depth`.
     fn pointer(&mut self, depth: usize, index: usize, entered: bool, cx: &mut Context<Self>) {
-        if self.shared.borrow().hold_focus.is_some() {
+        // A held scroll button keeps the pointer (`RepeatButton` captures it), so the rows don't see it meanwhile.
+        if self.shared.borrow().hold_focus.is_some() || self.press.is_some() {
             return;
         }
         let root = self.shared.borrow().root.clone();
@@ -648,18 +663,65 @@ impl FlyoutMenu {
     }
 
     /// Scrolls row `index` into view (`BringIntoView` on the focused item), from where the rows were in the last frame.
+    /// The viewport is the one between the scroll buttons of the last frame; a button that appears afterwards takes
+    /// its room from the items, as in the C# menu, where a row brought into view from the top of the menu ends up
+    /// mostly behind the down button once the up button shows.
     fn reveal(&self, index: usize) {
         let Some(row) = self.row_bounds.borrow().get(index).copied() else { return };
         let view = self.scroll.bounds();
-        let offset = self.scroll.offset();
-        let y = if row.top() < view.top() {
-            offset.y + (view.top() - row.top())
-        } else if row.bottom() > view.bottom() {
-            offset.y - (row.bottom() - view.bottom())
-        } else {
+        let (row, view) = ((f32::from(row.top()), f32::from(row.bottom())), (f32::from(view.top()), f32::from(view.bottom())));
+        if let Some(scrolled) = scroll::reveal(self.scrolled(), row, view) {
+            self.scroll_to(px(-scrolled));
+        }
+    }
+
+    /// How far down the menu is scrolled.
+    fn scrolled(&self) -> f32 {
+        -f32::from(self.scroll.offset().y)
+    }
+
+    /// One line in `dir` (a click on a scroll button, or a repeat while it is held).
+    fn line(&self, dir: scroll::Dir) {
+        let max = f32::from(self.scroll.max_offset().y);
+        self.scroll_to(px(-scroll::line(self.scrolled(), max, dir)));
+    }
+
+    /// A scroll button pressed: it repeats its line after [`scroll::DELAY`] and then every [`scroll::INTERVAL`] while
+    /// it is held, wherever the pointer goes (`RepeatButton`); the line of the click itself comes on the release.
+    fn press_button(&mut self, dir: scroll::Dir, window: &mut Window, cx: &mut Context<Self>) {
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let mut delay = scroll::DELAY;
+            loop {
+                cx.background_executor().timer(delay).await;
+                delay = scroll::INTERVAL;
+                let held = this.update(cx, |this, cx| {
+                    let held = this.press.as_ref().is_some_and(|(d, _)| *d == dir);
+                    if held {
+                        this.line(dir);
+                        cx.notify();
+                    }
+                    held
+                });
+                if !matches!(held, Ok(true)) {
+                    break;
+                }
+            }
+        });
+        self.press = Some((dir, task));
+        cx.notify();
+    }
+
+    /// The left button released while scroll button `dir` is held: a click (one more line) when the pointer is still
+    /// `over` it.
+    fn release_button(&mut self, dir: scroll::Dir, over: bool, cx: &mut Context<Self>) {
+        if !self.press.as_ref().is_some_and(|(d, _)| *d == dir) {
             return;
-        };
-        self.scroll_to(y);
+        }
+        self.press = None;
+        if over {
+            self.line(dir);
+        }
+        cx.notify();
     }
 
     /// Scrolls by the height of the menu (`ScrollViewer.PageUp`/`PageDown`).
@@ -726,6 +788,26 @@ impl Render for FlyoutMenu {
         let any_toggles = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle != Toggle::None));
         let any_icons = has_icons(&entries);
         let gesture_width = gesture_column_width(&entries, full, cx);
+
+        // The scroll buttons: the items with the 4px scroller margins, and the room the menu has for them within its
+        // maximum height (below), less its border and padding.
+        let heights: Vec<f32> = entries.iter().map(|e| entry_height(e, full, self.plain_separators, &d)).collect();
+        let extent = 8.0 + heights.iter().sum::<f32>();
+        let area = f32::from(window.viewport_size().height) - 8.0 - 2.0 - d.menu_padding.top - d.menu_padding.bottom;
+        if !self.drawn {
+            self.drawn = true;
+            // A submenu opened from the keyboard has its first row focused before it is laid out (see `row_top`).
+            if let Some(index) = keyboard_item.filter(|_| self.depth > 0) {
+                self.scroll.set_offset(gpui::point(px(0.0), px(-scroll::row_top(heights.iter().copied(), index))));
+            }
+        }
+        let laid_out_max = (self.scroll.bounds().size.height > px(0.0)).then(|| f32::from(self.scroll.max_offset().y));
+        let buttons = scroll::Buttons::new(self.scrolled(), extent, area, self.buttons, laid_out_max);
+        self.buttons = buttons;
+        // A held button that goes (the end is reached) stops repeating, and its release is no click.
+        if self.press.as_ref().is_some_and(|(dir, _)| !buttons.shows(*dir)) {
+            self.press = None;
+        }
 
         let mut list = div().flex().flex_col().py(px(4.0));
         for (index, entry) in entries.into_iter().enumerate() {
@@ -950,7 +1032,8 @@ impl Render for FlyoutMenu {
             .when(self.depth == 0 && self.shared.borrow().hold_focus.is_some(), |d| {
                 d.on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| this.pointer_moved(e.position, cx)))
             })
-            // A menu taller than the window scrolls (the presenter's `ScrollViewer`), keeping 4px from its edges.
+            // A menu taller than the window scrolls (the presenter's `ScrollViewer`, `FluentMenuScrollViewer`), keeping
+            // 4px from its edges.
             .max_h(window.viewport_size().height - px(8.0))
             .child({
                 let store = self.bounds.clone();
@@ -965,9 +1048,70 @@ impl Render for FlyoutMenu {
                     .min_h_0()
                     .flex()
                     .flex_col()
+                    .when(buttons.up, |d| d.child(self.scroll_button(scroll::Dir::Up, &p, cx)))
                     .child(div().id("flyout-scroll").flex_1().min_h_0().when(!self.passive, |d| d.overflow_y_scroll()).track_scroll(&self.scroll).child(list))
-                    .child(gpui::component::scroll::Scrollbar::vertical(&self.scroll)),
+                    .when(buttons.down, |d| d.child(self.scroll_button(scroll::Dir::Down, &p, cx))),
             )
+    }
+}
+
+impl FlyoutMenu {
+    /// A scroll button (`RepeatButton` in `FluentMenuScrollViewer`), docked above or below the items: as wide as the
+    /// menu inside its padding, transparent at rest, the base colour at 10% under the pointer and at 40% (and 98% of
+    /// its size) while pressed, the chevron in the base colour. It scrolls on a press, never on hover.
+    fn scroll_button(&self, dir: scroll::Dir, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = scroll::colors(p);
+        let pressed = self.press.as_ref().is_some_and(|(d, _)| *d == dir);
+        let passive = self.passive;
+        let menu = cx.entity().downgrade();
+        let view = cx.entity_id();
+        gpui::canvas(
+            move |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+            move |bounds, hitbox, window, _| {
+                let hovered = !passive && hitbox.is_hovered(window);
+                let frame = (f32::from(bounds.origin.x), f32::from(bounds.origin.y), f32::from(bounds.size.width), f32::from(bounds.size.height));
+                let ((x, y, w, h), points) = scroll::button_shape(dir, frame, pressed);
+                let background = if pressed { Some(colors.pressed) } else if hovered { Some(colors.hover) } else { None };
+                if let Some(background) = background {
+                    let rect = Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h)));
+                    window.paint_quad(gpui::fill(rect, hsla(background)).corner_radii(px(scroll::RADIUS)));
+                }
+                let mut path = gpui::PathBuilder::fill();
+                path.add_polygon(&points.map(|(x, y)| gpui::point(px(x), px(y))), true);
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, hsla(colors.chevron));
+                }
+                if passive {
+                    return;
+                }
+                window.on_mouse_event({
+                    let hitbox = hitbox.clone();
+                    move |_: &gpui::MouseMoveEvent, phase, window, cx| {
+                        if phase == gpui::DispatchPhase::Bubble && hitbox.is_hovered(window) != hovered {
+                            cx.notify(view);
+                        }
+                    }
+                });
+                window.on_mouse_event({
+                    let (hitbox, menu) = (hitbox.clone(), menu.clone());
+                    move |e: &gpui::MouseDownEvent, phase, window, cx| {
+                        if phase == gpui::DispatchPhase::Bubble && e.button == gpui::MouseButton::Left && hitbox.is_hovered(window) {
+                            cx.stop_propagation();
+                            let _ = menu.update(cx, |this, cx| this.press_button(dir, window, cx));
+                        }
+                    }
+                });
+                window.on_mouse_event(move |e: &gpui::MouseUpEvent, phase, window, cx| {
+                    if phase == gpui::DispatchPhase::Bubble && e.button == gpui::MouseButton::Left {
+                        let over = hitbox.is_hovered(window);
+                        let _ = menu.update(cx, |this, cx| this.release_button(dir, over, cx));
+                    }
+                });
+            },
+        )
+        .w_full()
+        .h(px(scroll::BUTTON_HEIGHT))
+        .flex_none()
     }
 }
 
