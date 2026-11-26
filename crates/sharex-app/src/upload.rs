@@ -531,13 +531,17 @@ fn finish(
         crate::main_window::show_message(&error, cx);
         crate::notification::show_task_error(&general, &error, cx);
     } else if job != TaskJob::ShareURL {
-        notify_upload_done(&item, &result, elapsed, &advanced, &general, cx);
+        // `TaskManager.Task_TaskCompleted` opens the After upload window right after the toast, when it shows one.
+        if notify_upload_done(&item, &result, elapsed, &advanced, &general, cx) && after.contains(AfterUploadTasks::ShowAfterUploadWindow) {
+            crate::after_upload_window::show(item.clone(), Some(elapsed), advanced.auto_close_after_upload_form, cx);
+        }
     }
     crate::main_window::refresh(cx);
 }
 
 /// The notification of a finished upload (`TaskManager.Task_TaskCompleted`): the URL, or the file path when there is
-/// none, after `BalloonTipContentFormat`, with the image when one was captured or downloaded.
+/// none, after `BalloonTipContentFormat`, with the image when one was captured or downloaded. Returns whether it was
+/// shown.
 fn notify_upload_done(
     item: &TaskItem,
     result: &UploadResult,
@@ -545,7 +549,7 @@ fn notify_upload_done(
     advanced: &sharex_core::settings::TaskSettingsAdvanced,
     general: &sharex_core::settings::task::TaskSettingsGeneral,
     cx: &mut App,
-) {
+) -> bool {
     let mut text = result.best_url().to_string();
     if text.is_empty() {
         text = item.file_path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
@@ -555,7 +559,7 @@ fn notify_upload_done(
     }
     let image = (item.data_kind == DataKind::Image).then(|| item.image.clone()).flatten();
     let notification = crate::notification::TaskResult { text, url: Some(result.best_url().to_string()), file_path: item.file_path.clone(), image };
-    crate::notification::show_task_completed(general, notification, cx);
+    crate::notification::show_task_completed(general, notification, cx)
 }
 
 /// `TaskManager.StopAllTasks`: stops the running uploads. A preparing or working task is stopping until its upload

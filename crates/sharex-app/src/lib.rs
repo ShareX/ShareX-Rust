@@ -2,6 +2,7 @@
 //! tasks.
 
 pub mod about_window;
+pub mod after_upload_window;
 pub mod actions_toolbar;
 pub mod actions_toolbar_editor;
 pub mod app_settings;
@@ -56,6 +57,7 @@ pub mod tasks;
 pub mod upload;
 pub mod upload_dialogs;
 pub mod update_check;
+pub mod upload_info;
 pub mod upload_jobs;
 pub mod tray;
 pub(crate) mod tray_menu;
