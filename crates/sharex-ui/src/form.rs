@@ -114,6 +114,11 @@ pub fn combo_box(id: impl Into<ElementId>, text: impl Into<SharedString>, min_wi
 /// The drop-down list of a combo box (`ComboBoxItem`: padding 10,8, radius 4, the selected item in the accent).
 /// `keys` is the keyboard highlight from [`crate::combo::ComboState::list`]: the highlighted item gets Fluent's focus
 /// rectangle once the keyboard has moved it, and is scrolled into view.
+///
+/// Screen readers see a `ListBox` of options named after the items, the selected one selected (Avalonia's
+/// `ComboBoxItem` peers). The highlighted item claims the focus, which counts where an element inside the same
+/// drop-down holds it (an editable combo's list); a plain combo reports it as its value instead
+/// ([`crate::a11y::combo_box`]).
 pub fn combo_list(
     id: impl Into<ElementId>,
     items: Vec<SharedString>,
@@ -125,9 +130,9 @@ pub fn combo_list(
 ) -> AnyElement {
     let on_select = std::rc::Rc::new(on_select);
     let hover = hsla(p.control_background_hover);
+    let count = items.len();
     // The items are the scrolling element's own children, so `ScrollHandle::scroll_to_item` finds them.
-    let mut list = div()
-        .id(id)
+    let mut list = crate::a11y::list_box(div().id(id), count)
         .occlude()
         .track_scroll(&keys.scroll)
         .flex()
@@ -136,9 +141,9 @@ pub fn combo_list(
         let f = on_select.clone();
         let is_selected = i == selected;
         let ring = keys.ring && keys.highlight == Some(i);
+        let a11y = crate::a11y::OptionA11y::new(item.clone(), i, is_selected, keys.highlight == Some(i));
         list = list.child(
-            div()
-                .id(i)
+            a11y.apply(div().id(i))
                 .relative()
                 // Items keep their height in the scrolling column instead of shrinking to fit it.
                 .flex_none()

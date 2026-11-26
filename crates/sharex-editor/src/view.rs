@@ -131,7 +131,7 @@ pub struct EditorView {
     layers: AnnotationLayers,
     effect_textures: EffectTextures,
     pub(crate) layer_dirty: bool,
-    stale: Vec<Arc<RenderImage>>,
+    pub(crate) stale: Vec<Arc<RenderImage>>,
     pub(crate) popup: Option<Popup>,
     pointer_down: bool,
     /// The pointer over the canvas, in image pixels, for the hover outline; `None` once it leaves or while dragging.
@@ -1325,7 +1325,7 @@ impl EditorView {
         };
         CanvasFrame {
             canvas_resize: self.canvas_size_paint(&p),
-            background: self.background.layers.as_ref().map(|l| (l.under.clone(), l.over.clone(), l.layout)),
+            background: self.background.layers.as_ref().map(|l| l.frame.clone()),
             palette: p,
             image_size: (self.editor.document.width() as f32, self.editor.document.height() as f32),
             tiles: self.tiles.iter().map(|t| (t.x, t.y, t.width, t.height, t.image.clone())).collect(),
@@ -1353,8 +1353,8 @@ struct CanvasFrame {
     crop: Option<sharex_annotate::Rect>,
     crop_handles: Vec<(CropHandle, sharex_annotate::Point)>,
     canvas_resize: Option<crate::canvas_size::CanvasResizePaint>,
-    /// The Background panel's frame layers and layout.
-    background: Option<(Arc<RenderImage>, Arc<RenderImage>, sharex_render::background::Layout)>,
+    /// The Background panel's frame.
+    background: Option<crate::background_panel::FramePaint>,
     region: Option<(EditorTool, sharex_annotate::Rect)>,
     handles: Vec<sharex_annotate::Point>,
     hover: Option<HoverOutline>,
@@ -1374,22 +1374,13 @@ impl CanvasFrame {
         let clip = pl.host;
 
         // The Background panel's frame: under the image, the image clipped to its viewport, and the frame again on top.
-        let frame = self.background.as_ref().map(|(under, over, l)| {
-            let z = pl.zoom;
-            let origin = point(pl.origin.x - px(l.image_origin.0 * z), pl.origin.y - px(l.image_origin.1 * z));
-            let bounds = Bounds::new(origin, size(px(l.width as f32 * z), px(l.height as f32 * z)));
-            let vp = Bounds::from_corners(
-                point(origin.x + px(l.viewport.left * z), origin.y + px(l.viewport.top * z)),
-                point(origin.x + px(l.viewport.right * z), origin.y + px(l.viewport.bottom * z)),
-            );
-            (under.clone(), over.clone(), bounds, vp)
-        });
+        let frame = self.background.as_ref().map(|f| (f, f.bounds(pl.origin, pl.zoom).1));
         window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
-            if let Some((under, _, bounds, _)) = &frame {
-                let _ = window.paint_image(*bounds, *bounds, Corners::default(), under.clone(), 0, false);
+            if let Some((f, _)) = &frame {
+                f.paint_under(pl.origin, pl.zoom, window);
             }
         });
-        let image_clip = frame.as_ref().map_or(clip, |(.., vp)| vp.intersect(&clip));
+        let image_clip = frame.as_ref().map_or(clip, |(_, vp)| vp.intersect(&clip));
         window.with_content_mask(Some(gpui::ContentMask { bounds: image_clip }), |window| {
             if frame.is_none() {
             // Checkered background (30px tiles of 15px squares, scaled with the zoom) and its 1px border.
@@ -1442,10 +1433,8 @@ impl CanvasFrame {
                 .collect();
             self.layers.paint(window, |p| pl.to_window(p), &image_tiles);
         });
-        if let Some((_, over, bounds, _)) = &frame {
-            window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
-                let _ = window.paint_image(*bounds, *bounds, Corners::default(), over.clone(), 0, false);
-            });
+        if let Some((f, _)) = &frame {
+            window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| f.paint_over(pl.origin, pl.zoom, window));
         }
 
         self.paint_scroll_bars(pl, window);
