@@ -260,7 +260,7 @@ fn row_a11y(task: &str, hotkey: &str, index: usize, selected: bool) -> sharex_ui
 }
 
 impl Render for HotkeySettingsWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let state = AppState::get(cx);
@@ -352,10 +352,28 @@ impl Render for HotkeySettingsWindow {
             }));
 
         // The hotkey column is as wide as the widest hotkey (`SharedSizeGroup="HotkeyButtonWidth"`).
-        let mut rows = div().flex().flex_col();
+        // The `ListBox` is one tab stop: the arrow keys move the selection, and the buttons in a row are reached with
+        // the pointer, not with Tab (`TabNavigation="Once"`).
+        let focus = sharex_ui::focus::list_focus("hotkey-rows", window, cx);
+        let scroll = sharex_ui::focus::list_scroll("hotkey-rows", window, cx);
+        let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
+        let has_focus = focus.is_focused(window);
+        let current = self.selected;
+        let view = cx.entity().downgrade();
+        let to = scroll.clone();
+        let select = move |n: usize, _: &mut Window, cx: &mut gpui::App| {
+            to.scroll_to_item(n);
+            let _ = view.update(cx, |v, cx| {
+                v.selected = Some(n);
+                cx.notify();
+            });
+        };
+        let rows = sharex_ui::a11y::list_box(div().id("hotkey-rows"), hotkeys.len()).track_scroll(&scroll);
+        let mut rows = sharex_ui::focus::list_keys(rows, &focus, hotkeys.len(), current, false, select).flex_1().overflow_y_scroll().flex().flex_col();
         let hover = hsla(p.control_background_hover);
         for (index, hk) in hotkeys.iter().enumerate() {
             let selected = self.selected == Some(index);
+            let focus = focus.clone();
             let capturing = self.capturing == Some(index);
             let job = hk.task_settings.job;
             let customized = !hk.task_settings.is_using_default_settings();
@@ -367,6 +385,7 @@ impl Render for HotkeySettingsWindow {
                 crate::hotkeys::HotkeyStatus::NotConfigured => (i::CIRCLE_DASHED, p.text_secondary, tr(m::HotkeySettingsWindow_NotConfigured)),
             };
             let task_selector = sharex_ui::a11y::name(button_frame(("task", index), &p, false, false), sharex_core::text::hotkey_type_description(job))
+                .tab_stop(false)
                 .flex_1()
                 .min_w_0()
                 .h(px(34.0))
@@ -389,9 +408,11 @@ impl Render for HotkeySettingsWindow {
                     task_cell = task_cell.child(div().absolute().top(px(36.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
                 }
             }
-            let a11y = row_a11y(sharex_core::text::hotkey_type_description(job), &hotkey_text, index, selected);
+            let mut a11y = row_a11y(sharex_core::text::hotkey_type_description(job), &hotkey_text, index, selected);
+            a11y.focused = has_focus && selected;
             rows = rows.child(
                 a11y.apply(div().id(("row", index)))
+                    .relative()
                     .px(px(4.0))
                     .py(px(3.0))
                     .rounded(px(4.0))
@@ -400,13 +421,18 @@ impl Render for HotkeySettingsWindow {
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    .on_click(cx.listener(move |v, _, _, cx| {
+                    .on_click(cx.listener(move |v, _, window, cx| {
+                        // A click on one of the row's buttons leaves the focus on the button.
+                        if window.focused(cx).is_none_or(|f| f == v.focus || f == focus) {
+                            sharex_ui::focus::list_clicked(&focus, index, current, window, cx);
+                        }
                         v.selected = Some(index);
                         cx.notify();
                     }))
                     .child(task_cell)
                     .child(
                         sharex_ui::a11y::name(button_frame(("edit-row", index), &p, false, false), tr(m::HotkeySettingsWindow_EditTaskSettings))
+                            .tab_stop(false)
                             .size(px(34.0))
                             .flex()
                             .items_center()
@@ -419,6 +445,7 @@ impl Render for HotkeySettingsWindow {
                     )
                     .child(
                         sharex_ui::a11y::name(button_frame(("hotkey", index), &p, capturing, false), hotkey_text.clone())
+                            .tab_stop(false)
                             .w(px(180.0))
                             .h(px(34.0))
                             .px(px(16.0))
@@ -441,7 +468,8 @@ impl Render for HotkeySettingsWindow {
                             .justify_center()
                             .tooltip(move |w, cx| sharex_ui::tooltip::Tooltip::view(SharedString::from(status_text), w, cx))
                             .child(icon(status_icon, 19.0, status_color)),
-                    ),
+                    )
+                    .when(ring && selected, |d| d.child(sharex_ui::combo::focus_ring(&p))),
             );
         }
         let empty = hotkeys.is_empty();
@@ -467,7 +495,7 @@ impl Render for HotkeySettingsWindow {
                     .child(div().flex_1().child(tr(m::HotkeySettingsWindow_Task).to_uppercase()))
                     .child(div().w(px(216.0)).child(tr(m::HotkeySettingsWindow_Hotkey).to_uppercase())),
             )
-            .child(sharex_ui::a11y::list_box(div().id("hotkey-rows"), hotkeys.len()).flex_1().overflow_y_scroll().child(rows))
+            .child(rows)
             .when(empty, |d| {
                 d.child(
                     div()
