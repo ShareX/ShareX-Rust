@@ -250,7 +250,7 @@ impl AboutWindow {
     }
 
     /// `SectionsViewer`: the sections centred in the rest of the window, scrolling when they do not fit.
-    fn sections_view(&self, theme: &Theme) -> impl IntoElement + use<> {
+    fn sections_view(&self, theme: &Theme, scroll: gpui::ScrollHandle) -> impl IntoElement + use<> {
         let p = &theme.palette;
         // `HyperlinkButton` foreground: `ShareX.Brush.Link`.
         let link_color = hsla(p.link);
@@ -294,11 +294,12 @@ impl AboutWindow {
         });
         // `Margin="22,14,14,14"`.
         div().flex_1().min_w_0().h_full().pt(px(14.0)).pb(px(14.0)).pl(px(22.0)).pr(px(14.0)).child(
-            div()
+            sharex_ui::focus::scroll_viewer(div(), &scroll)
                 .id("about-sections")
                 .size_full()
                 .overflow_x_hidden()
                 .overflow_y_scroll()
+                .track_scroll(&scroll)
                 // Centred while the sections fit; when the window is narrower they keep to the left edge and no wider
                 // than the view (horizontal scrolling is disabled), as the `ScrollViewer` does.
                 .child(
@@ -341,7 +342,7 @@ impl Render for AboutWindow {
                 }
             }))
             .child(self.side_panel(&theme, logo, cx))
-            .child(self.sections_view(&theme))
+            .child(self.sections_view(&theme, sharex_ui::focus::keyed_scroll("about-sections", window, cx)))
     }
 }
 

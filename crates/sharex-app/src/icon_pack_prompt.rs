@@ -166,6 +166,8 @@ impl IconPackPrompt {
             )
             .child(text_block(12.0, lh).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(description)))
             .on_click(cx.listener(move |this, _, _, cx| this.select(pack, cx)))
+            // `ModernCard` and `LegacyCard` are `Button`s: tab stops, and Enter or Space picks the pack.
+            .map(|d| sharex_ui::focus::tab_stop(d, true, p))
     }
 }
 
@@ -220,6 +222,7 @@ impl Render for IconPackPrompt {
         div()
             .id("icon-pack-prompt")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .font_family(theme.font_family)
             .text_size(px(13.0))

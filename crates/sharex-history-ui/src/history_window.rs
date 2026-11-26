@@ -95,6 +95,8 @@ pub struct HistoryView {
     pub(crate) services: HistoryServices,
     pub(crate) window_handle: AnyWindowHandle,
     pub(crate) focus: FocusHandle,
+    /// The list's (or the grid's) own focus: a `ListBox`, one tab stop whose arrow keys move the cursor.
+    pub(crate) list_focus: FocusHandle,
 
     /// Every item, newest first.
     pub(crate) items: Vec<HistoryItem>,
@@ -337,6 +339,7 @@ impl HistoryView {
             services,
             window_handle: window.window_handle(),
             focus: cx.focus_handle(),
+            list_focus: cx.focus_handle().tab_stop(true),
             items: Vec::new(),
             filtered: Vec::new(),
             loaded: false,
@@ -889,8 +892,14 @@ impl HistoryView {
             _ => {}
         }
         // The list's shortcuts (`OnHistoryListKeyDown`) work while it has the keyboard focus.
-        if !self.focus.is_focused(window) || self.modal.is_some() {
+        if !(self.focus.is_focused(window) || self.list_focus.is_focused(window)) || self.modal.is_some() {
             return;
+        }
+        // The arrow keys move the keyboard into the list, without the focus adorner (`ListBox` focuses with `Focus()`).
+        let nav = !(m.control || m.alt || m.platform) && matches!(key, "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown");
+        if nav {
+            window.focus(&self.list_focus, cx);
+            sharex_ui::focus::moved_without_adorner(window, cx);
         }
         let ctrl = m.control || m.platform;
         let row = self.cursor.unwrap_or(0);
@@ -1229,8 +1238,9 @@ impl HistoryView {
             .on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, _, cx| this.open_columns_menu(e.position, cx)))
     }
 
-    fn rows(&mut self, range: std::ops::Range<usize>, width: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn rows(&mut self, range: std::ops::Range<usize>, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = Theme::get(cx).palette.clone();
+        let ring = sharex_ui::focus::keyboard_focused(&self.list_focus, window, cx);
         let cells = self.columns.arrange(width);
         let hover = hsla(p.control_background_hover);
         range
@@ -1273,10 +1283,11 @@ impl HistoryView {
                         .when(selected, |d| d.bg(accent_gradient(&p)))
                         .when(!selected, |d| d.hover(move |s| s.bg(hover)))
                         .child(line)
+                        .when(ring && self.cursor == Some(row), |d| d.child(sharex_ui::combo::focus_ring(&p)))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                                window.focus(&this.focus, cx);
+                                sharex_ui::focus::list_clicked(&this.list_focus, row, this.cursor, window, cx);
                                 this.popup = None;
                                 if e.click_count >= 2 {
                                     this.try_open();
@@ -1289,7 +1300,7 @@ impl HistoryView {
                         .on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                                window.focus(&this.focus, cx);
+                                sharex_ui::focus::list_clicked(&this.list_focus, row, this.cursor, window, cx);
                                 let id = this.filtered.get(row).map(|&i| this.items[i].id);
                                 if id.is_some_and(|id| !this.selection.contains(&id)) {
                                     this.select_row(row, Modifiers::default(), cx);
@@ -1308,7 +1319,7 @@ impl HistoryView {
     pub(crate) fn focus_item(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index < self.filtered.len() {
             self.cursor = Some(index);
-            window.focus(&self.focus, cx);
+            window.focus(&self.list_focus, cx);
             cx.notify();
         }
     }
@@ -1318,7 +1329,7 @@ impl HistoryView {
         // The columns panel is inside the list's 1px border and the rows' 10px margins.
         let width = (self.list_width - 2.0 - 20.0).max(MIN_COLUMN_WIDTH);
         let count = self.filtered.len();
-        let list = uniform_list("history-list", count, cx.processor(move |this, range, _, cx| this.rows(range, width, cx)))
+        let list = uniform_list("history-list", count, cx.processor(move |this, range, window, cx| this.rows(range, width, window, cx)))
             .track_scroll(&self.scroll)
             .size_full();
         let empty_text = if self.items.is_empty() { tr(s::HistoryWindows_No_history_items) } else { tr(s::HistoryWindow_NoItemsMatchCurrentFilters) };
@@ -1336,6 +1347,7 @@ impl HistoryView {
             .child(self.header(width, cx))
             .child(
                 sharex_ui::a11y::list_box(div().id("history-list-area"), count)
+                    .track_focus(&self.list_focus)
                     .relative()
                     .flex_1()
                     .min_h_0()

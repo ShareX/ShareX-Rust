@@ -287,6 +287,11 @@ impl MainWindow {
         }
     }
 
+    /// Scrolls the list until the task at `index` is in view (`ScrollTaskIntoView`).
+    pub(super) fn reveal_list_task(&self, index: usize) {
+        self.task_list.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+    }
+
     /// Up, Down, Home and End while the list view has focus (`TryMoveListSelection`; Left and Right do nothing here).
     pub(super) fn list_key(&mut self, key: NavKey, extend: bool, cx: &mut Context<Self>) {
         if matches!(key, NavKey::Left | NavKey::Right) {
