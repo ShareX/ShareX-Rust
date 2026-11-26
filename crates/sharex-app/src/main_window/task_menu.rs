@@ -180,11 +180,10 @@ impl Command {
     pub(super) fn available(self) -> bool {
         !matches!(
             self,
-            // Downloading without uploading (#441), the photo and pixel editors (PE-02, PE-05), the video and GIF
-            // trimmers (TL-35, TL-32), the image beautifier (TL-09), image effects (TL-19), deleting from Amazon S3
-            // (UP-18), analyze image (TL-23), the QR code (TL-20) and OCR (TL-24).
-            Command::Download
-                | Command::PhotoEditor
+            // The photo and pixel editors (PE-02, PE-05), the video and GIF trimmers (TL-35, TL-32), the image
+            // beautifier (TL-09), image effects (TL-19), deleting from Amazon S3 (UP-18), analyze image (TL-23), the QR
+            // code (TL-20) and OCR (TL-24).
+            Command::PhotoEditor
                 | Command::PixelEditor
                 | Command::TrimVideo
                 | Command::TrimGif
@@ -713,6 +712,13 @@ impl MainWindow {
                     crate::upload_jobs::upload_file(file(t), task, cx);
                 }
             }
+            Command::Download => {
+                // `UploadInfoManager.Download`: the first selected task's URL (`Result.URL`), as a download-only task.
+                if let Some((t, _)) = first.filter(|(_, s)| s.file_url) {
+                    let task = AppState::get(cx).default_task_settings();
+                    crate::upload_jobs::download_file(t.url.clone().unwrap_or_default(), task, cx);
+                }
+            }
             Command::EditImage => {
                 if let Some((t, _)) = first.filter(|(_, s)| s.image_file) {
                     crate::jobs::annotate_image_from_file(&file(t), cx);
@@ -771,8 +777,7 @@ impl MainWindow {
                     crate::error_window::show_task_errors(t, cx);
                 }
             }
-            Command::Download
-            | Command::PhotoEditor
+            Command::PhotoEditor
             | Command::PixelEditor
             | Command::TrimVideo
             | Command::TrimGif
@@ -1030,7 +1035,7 @@ mod tests {
         assert_eq!(
             shape(&nodes),
             [
-                "Open>", "Copy>", "Upload", "!Download", "EditImage", "!PhotoEditor", "!PixelEditor", "ResizeImage", "!BeautifyImage", "!ImageEffects", "PinToScreen", "DeleteItem",
+                "Open>", "Copy>", "Upload", "Download", "EditImage", "!PhotoEditor", "!PixelEditor", "ResizeImage", "!BeautifyImage", "!ImageEffects", "PinToScreen", "DeleteItem",
                 "DeleteFile", "ShortenUrl>", "ShareUrl>", "!AnalyzeImage", "GoogleLens", "BingVisualSearch", "!QrCode", "!Ocr", "ShowResponse", "-", "ClearTasks", "SwitchView",
             ]
         );
@@ -1079,7 +1084,7 @@ mod tests {
         let nodes = task_menu(&input(&[url, image, image]));
         assert_eq!(
             shape(&nodes),
-            ["Open>", "Copy>", "!Download", "!PhotoEditor", "!PixelEditor", "ResizeImage", "DeleteItem", "ShortenUrl>", "ShareUrl>", "GoogleLens", "BingVisualSearch", "!QrCode", "!CombineImages>", "-", "ClearTasks", "SwitchView"]
+            ["Open>", "Copy>", "Download", "!PhotoEditor", "!PixelEditor", "ResizeImage", "DeleteItem", "ShortenUrl>", "ShareUrl>", "GoogleLens", "BingVisualSearch", "!QrCode", "!CombineImages>", "-", "ClearTasks", "SwitchView"]
         );
         let copy = children(&nodes, Submenu::Copy);
         assert!(shape(&copy).contains(&"Copy(HtmlLinkedImage)".to_string()));

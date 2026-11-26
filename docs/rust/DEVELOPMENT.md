@@ -13,6 +13,16 @@ cargo run -p sharex -- --image-editor path/to/image.png    # the standalone Imag
 cargo test --workspace
 ```
 
+A build makes two executables, which ship together in one folder (the C# app's `ShareX.exe` and
+`ShareX_NativeMessagingHost.exe`):
+
+- `sharex`: ShareX. `cargo build` builds only this one (`default-members`).
+- `sharex-native-messaging-host`: the browser extension's native messaging host (`cargo build -p
+  sharex-native-messaging-host`). On Windows its build also puts `host-manifest-chrome.json` and
+  `host-manifest-firefox.json` next to the executables; the Integration page registers those files with Chrome and
+  Firefox, and they name the host by its file name. A release builds both (`cargo build --release -p sharex -p
+  sharex-native-messaging-host`) and ships the two executables, the two manifests and `ShareX_File_Icon.ico`.
+
 Without `-portable` (or `-sandbox`, which saves nothing) ShareX uses the real personal folder (`Documents/ShareX` or the
 path in `PersonalPath.cfg`) and writes its settings there on exit, like the C# ShareX: use `-portable` while developing.
 A new settings folder opens the start screen first, as the C# app does on its first run; it saves its choices when
