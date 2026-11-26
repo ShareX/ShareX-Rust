@@ -361,6 +361,18 @@ mod tests {
     }
 
     #[test]
+    fn a_dibv5_is_read_like_a_dib() {
+        // `CF_DIBV5`: a 124-byte `BITMAPV5HEADER`, then the pixels. Its alpha is dropped like a DIB's.
+        let mut d = dib(1, 1, 32, BI_RGB, 0, &[]);
+        d[0..4].copy_from_slice(&124u32.to_le_bytes());
+        d.resize(124, 0);
+        d.extend_from_slice(&[30, 20, 10, 7]);
+        assert_eq!(dib_pixel_offset(&d), Some(124));
+        let image = bitmap(BitmapFormat::Dib, d).decode().unwrap();
+        assert_eq!(image.get_pixel(0, 0).0, [10, 20, 30, 255]);
+    }
+
+    #[test]
     fn dibs_avalonia_does_not_read_are_refused() {
         let pixels = [0u8; 16];
         assert!(dib_pixel_offset(&dib(2, 2, 32, BI_RGB, 0, &pixels)).is_some());
