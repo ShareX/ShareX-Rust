@@ -101,8 +101,8 @@ impl Render for FontFamilyPicker {
                     let e = entity.clone();
                     let name: SharedString = family.clone().into();
                     let tip = name.clone();
-                    div()
-                        .id(("font", n))
+                    // A `Button.picker-button` named after its font, in the `ItemsControl`'s `List`.
+                    sharex_ui::a11y::button(div().id(("font", n)), name.clone())
                         .w_full()
                         .h(px(32.0))
                         .px(px(8.0))
@@ -137,7 +137,7 @@ impl Render for FontFamilyPicker {
             .when(self.matches.is_empty(), |d| {
                 d.child(div().mx(px(8.0)).my(px(6.0)).text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(tr(s::FontFamilyPickerDropdown_Nomatchingfonts)))
             })
-            .child(list)
+            .child(sharex_ui::a11y::list(div().id("font-family-list")).child(list))
     }
 }
 
