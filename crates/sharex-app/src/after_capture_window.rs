@@ -1009,9 +1009,11 @@ mod tests {
     #[test]
     fn continue_resolves_the_goal_and_the_extras() {
         use AfterCaptureTasks as T;
-        let mut task = TaskSettings::default();
-        task.after_capture_job = flags(&[T::CopyImageToClipboard, T::SaveImageToFile, T::UploadImageToHost, T::ShowAfterCaptureWindow]);
-        task.after_upload_job = AfterUploadTasks::CopyURLToClipboard;
+        let mut task = TaskSettings {
+            after_capture_job: flags(&[T::CopyImageToClipboard, T::SaveImageToFile, T::UploadImageToHost, T::ShowAfterCaptureWindow]),
+            after_upload_job: AfterUploadTasks::CopyURLToClipboard,
+            ..Default::default()
+        };
         // Copy file path, with Delete file still checked from before: it is hidden for this goal, so it is dropped.
         let choices = Choices {
             goal: Goal::CopyFilePath,
@@ -1031,8 +1033,7 @@ mod tests {
     #[test]
     fn continue_with_copy_url_uploads_to_the_chosen_destination() {
         use AfterCaptureTasks as T;
-        let mut task = TaskSettings::default();
-        task.after_upload_job = AfterUploadTasks::None;
+        let mut task = TaskSettings { after_upload_job: AfterUploadTasks::None, ..Default::default() };
         let file = DestinationOption { label: "FTP".into(), image: "FileUploader".into(), file: Some("FTP".into()) };
         let choices = Choices { goal: Goal::CopyUrl, capture_checked: T::DeleteFile, upload_checked: AfterUploadTasks::None, destination: Some(&file), file_already_saved: false };
         apply_continue(&mut task, &choices);
@@ -1050,8 +1051,7 @@ mod tests {
 
     #[test]
     fn copy_keeps_only_copy_image() {
-        let mut task = TaskSettings::default();
-        task.after_upload_job = AfterUploadTasks::OpenURL;
+        let mut task = TaskSettings { after_upload_job: AfterUploadTasks::OpenURL, ..Default::default() };
         apply_copy(&mut task);
         assert_eq!(task.after_capture_job, AfterCaptureTasks::CopyImageToClipboard);
         assert_eq!(task.after_upload_job, AfterUploadTasks::OpenURL);
@@ -1069,8 +1069,7 @@ mod tests {
     #[test]
     fn destinations_list_what_is_set_up() {
         let mut config = UploadersConfig::default();
-        let mut task = TaskSettings::default();
-        task.image_destination = "Imgur".into();
+        let mut task = TaskSettings { image_destination: "Imgur".into(), ..Default::default() };
         let (options, selected) = destination_options(&task, &config);
         // Imgur works anonymously; File uploader itself is never listed, a custom uploader only with one set up.
         assert_eq!(options.first().map(|o| o.image.as_str()), Some("Imgur"));
