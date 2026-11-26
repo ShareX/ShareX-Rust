@@ -356,10 +356,38 @@ impl ImageEffectsWindow {
 
     pub(super) fn close_gradient(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.gradient.is_some() {
+            // A location typed and not yet committed counts, as `NumericUpDown` commits when it loses the focus.
+            self.commit_locations(cx);
             self.edit_gradient(Gradient::sort, window, cx);
         }
         self.gradient = None;
         cx.notify();
+    }
+
+    /// The typed locations of the stops whose box text changed, clamped to 0..100; true when one changed.
+    fn commit_locations(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(edit) = &self.gradient else { return false };
+        let Some(prop) = self.editors.get(edit.row).map(|e| e.prop) else { return false };
+        let typed: Vec<Option<i32>> = edit.locations.iter().map(|s| parse_int(s.read(cx).value().trim().trim_end_matches('%'))).collect();
+        let Some(effect) = self.model.effect_mut() else { return false };
+        let mut gradient = effect.gradient(prop.name);
+        let mut stops = sorted_stops(&gradient);
+        let mut changed = false;
+        for (stop, typed) in stops.iter_mut().zip(typed) {
+            // Only a box whose text differs from the stop's own: leaving a box alone keeps a fractional location.
+            if let Some(v) = typed
+                && v != stop.location.round() as i32
+            {
+                stop.location = v.clamp(0, 100) as f32;
+                changed = true;
+            }
+        }
+        if changed {
+            gradient.stops = stops;
+            gradient.sort();
+            effect.set_gradient(prop.name, &gradient);
+        }
+        changed
     }
 
     /// `RebuildStops`: a location box per stop, in location order.
@@ -371,27 +399,19 @@ impl ImageEffectsWindow {
             stops.iter().map(|s| cx.new(|cx| InputState::new(window, cx).default_value(format!("{}", s.location.round() as i32)))).collect();
         let subscriptions = locations
             .iter()
-            .enumerate()
-            .map(|(index, state)| {
-                cx.subscribe_in(state, window, move |this: &mut Self, state, e: &InputEvent, window, cx| match e {
+            .map(|state| {
+                cx.subscribe_in(state, window, move |this: &mut Self, _, e: &InputEvent, window, cx| match e {
+                    // `NumericUpDown Minimum="0" Maximum="100"`, then `ReorderStops`. The boxes are rebuilt only when
+                    // a location changed, so the box the focus moved to stays.
                     InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                        // `NumericUpDown Minimum="0" Maximum="100"`, then `ReorderStops`.
-                        let text = state.read(cx).value().to_string();
-                        if let Some(v) = parse_int(text.trim_end_matches('%')) {
-                            this.edit_gradient(
-                                |g| {
-                                    let mut stops = sorted_stops(g);
-                                    if let Some(s) = stops.get_mut(index) {
-                                        s.location = v.clamp(0, 100) as f32;
-                                    }
-                                    g.stops = stops;
-                                    g.sort();
-                                },
-                                window,
-                                cx,
-                            );
+                        if this.commit_locations(cx) {
+                            // The stops moved: a stop's colour picker would now point at another stop.
+                            if this.picker.as_ref().is_some_and(|p| p.stop.is_some()) {
+                                this.picker = None;
+                            }
+                            this.options_changed(window, cx);
+                            this.rebuild_gradient(window, cx);
                         }
-                        this.rebuild_gradient(window, cx);
                     }
                     _ => {}
                 })
@@ -677,8 +697,9 @@ impl ImageEffectsWindow {
             {
                 let _ = this.update_in(cx, |this, window, cx| {
                     if let Some(state) = this.editors.get(row).and_then(|e| e.inputs.first()).cloned() {
-                        // Set as if typed, so the change applies.
+                        // `set_value` sends no change event: apply it as the C# `TextChanged` does.
                         state.update(cx, |s, cx| s.set_value(path.to_string_lossy().into_owned(), window, cx));
+                        this.input_changed(row, window, cx);
                     }
                 });
             }

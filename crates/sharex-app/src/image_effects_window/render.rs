@@ -334,6 +334,7 @@ impl Render for ImageEffectsWindow {
         if !self.focus.contains_focused(window, cx) && window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
         }
+        self.reload_if_changed(window, cx);
         let popups_open = self.open_combo.is_some() || self.picker.is_some() || self.gradient.is_some();
         div()
             .id("image-effects")

@@ -526,6 +526,7 @@ fn image_effect_preset_menu(cx: &App) -> Vec<FlyoutEntry> {
             FlyoutEntry::item(preset.display_name().to_string(), "", move |cx| {
                 let task = &mut AppState::get_mut(cx).config.default_task_settings;
                 task.image_settings.get_or_insert_with(Default::default).selected_image_effect_preset = index as i32;
+                crate::image_effects_window::presets_changed();
             })
             .toggle(Toggle::Radio(index as i32 == selected))
             .bold_when_checked()

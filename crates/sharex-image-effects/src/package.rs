@@ -62,12 +62,18 @@ fn collect_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 /// `ImageEffectPackager.ExtractPackage`: the package's images into `destination` (keeping their folders, never
 /// outside it) and its `Config.json`, or `None` without one. A package over 100 MB unpacked is refused.
 pub fn extract(package: &Path, destination: &Path) -> std::io::Result<Option<String>> {
+    extract_within(package, destination, MAX_UNCOMPRESSED)
+}
+
+fn extract_within(package: &Path, destination: &Path, limit: u64) -> std::io::Result<Option<String>> {
     let mut archive = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(package)?)).map_err(std::io::Error::other)?;
     let total: u64 = (0..archive.len()).filter_map(|i| archive.by_index_raw(i).ok().map(|e| e.size())).sum();
-    if total > MAX_UNCOMPRESSED {
-        return Err(std::io::Error::other(format!("the package is {total} bytes unpacked, more than {MAX_UNCOMPRESSED}")));
+    if total > limit {
+        return Err(std::io::Error::other(format!("the package is {total} bytes unpacked, more than {limit}")));
     }
     std::fs::create_dir_all(destination)?;
+    // The declared sizes can lie: the bytes really written count against the same limit.
+    let mut budget = limit;
     let mut config = None;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(std::io::Error::other)?;
@@ -84,10 +90,20 @@ pub fn extract(package: &Path, destination: &Path) -> std::io::Result<Option<Str
                 std::fs::create_dir_all(parent)?;
             }
             let mut out = std::fs::File::create(&target)?;
-            std::io::copy(&mut entry.by_ref().take(MAX_UNCOMPRESSED), &mut out)?;
+            let written = std::io::copy(&mut entry.by_ref().take(budget + 1), &mut out)?;
+            if written > budget {
+                drop(out);
+                let _ = std::fs::remove_file(&target);
+                return Err(std::io::Error::other(format!("the package unpacks to more than {limit} bytes")));
+            }
+            budget -= written;
         } else if config.is_none() && name.eq_ignore_ascii_case(CONFIG_FILE_NAME) {
             let mut text = String::new();
-            entry.by_ref().take(MAX_UNCOMPRESSED).read_to_string(&mut text)?;
+            let read = entry.by_ref().take(budget + 1).read_to_string(&mut text)? as u64;
+            if read > budget {
+                return Err(std::io::Error::other(format!("the package unpacks to more than {limit} bytes")));
+            }
+            budget -= read;
             config = Some(text.trim_start_matches('\u{feff}').to_string());
         }
     }
@@ -171,6 +187,25 @@ mod tests {
         let out = dir.join("out");
         assert_eq!(extract(&file, &out).unwrap().as_deref(), Some("{}"));
         assert!(!dir.join("escape.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_bytes_written_count_against_one_limit() {
+        let dir = temp_dir("budget");
+        let file = dir.join("big.sxie");
+        {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            for name in ["a.png", "b.png", "c.png"] {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(&[7u8; 400]).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        // Each entry fits, the three together don't.
+        assert!(extract_within(&file, &dir.join("out"), 1000).is_err());
+        assert!(extract_within(&file, &dir.join("out2"), 1200).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -766,7 +766,7 @@ impl MainWindow {
             }
             Command::ImageEffects => {
                 if let Some((t, _)) = first.filter(|(_, s)| s.image_file) {
-                    crate::image_effects_window::show_tool(Some(file(t)), cx);
+                    crate::image_effects_window::show_tool(Some(file(t)), None, cx);
                 }
             }
             Command::PinToScreen => {
