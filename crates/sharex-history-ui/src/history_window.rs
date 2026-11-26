@@ -128,6 +128,9 @@ pub struct HistoryView {
     pub(crate) advanced_visible: bool,
     pub(crate) adv: Advanced,
     pub(crate) popup: Option<Popup>,
+    /// The width of the Host combo's column, which holds the combo to it; its list is at least as wide as the combo
+    /// (`MinWidth="{Binding Bounds.Width}"`).
+    host_box_width: Rc<std::cell::Cell<f32>>,
     menu: Option<(Point<Pixels>, Entity<FlyoutMenu>)>,
     pub(crate) modal: Option<Modal>,
     preview: Preview,
@@ -371,6 +374,7 @@ impl HistoryView {
             advanced_visible: false,
             adv,
             popup: None,
+            host_box_width: Rc::default(),
             menu: None,
             modal: None,
             preview: Preview::default(),
@@ -1447,7 +1451,9 @@ impl HistoryView {
         let (host_frame, host_keys) = edit_combo::keyboard(host_frame, &host_nav, host_keys, window, cx);
         let host_list = (self.popup == Some(Popup::Host)).then(|| {
             let keys = host_nav.read(cx).list();
-            self.list_popup(Popup::Host, keys, Some((host_nav.clone(), host_keys.clone())), host_width, cx)
+            let column = self.host_box_width.get();
+            let laid_out = if column > 0.0 { host_width.min(column) } else { host_width };
+            self.list_popup(Popup::Host, keys, Some((host_nav.clone(), host_keys.clone())), laid_out, cx)
         });
         let type_nav = combo::state("type-combo", window, cx);
         let type_keys = {
@@ -1520,7 +1526,17 @@ impl HistoryView {
                     .items_center()
                     .gap(px(8.0))
                     .child(check("filter-host", tr(s::HistoryWindows_Host), a.filter_host, cx, |t, v| t.adv.filter_host = v))
-                    .child(div().relative().flex_1().min_w_0().child(host_frame).children(host_list)),
+                    .child({
+                        // The `*` column: the box is as wide as it asks, up to this.
+                        let store = self.host_box_width.clone();
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .child(gpui::canvas(move |bounds, _, _| store.set(f32::from(bounds.size.width)), |_, _, _, _| {}).absolute().inset_0())
+                            .child(host_frame)
+                            .children(host_list)
+                    }),
             )
             .child(check("filter-date", tr(s::HistoryWindows_Date_range), a.filter_date, cx, |t, v| t.adv.filter_date = v))
             .child(from_picker)
