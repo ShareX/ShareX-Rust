@@ -2,8 +2,9 @@
 //! color, gradient or picture, inside a rounded box with a drop shadow, optional padding in the image's corner color
 //! and smart padding, which crops a uniform border off the image.
 //!
-//! The frame is drawn as two layers around the image so the editor can keep drawing the image and annotations live in
-//! between: [`Layers::under`] goes below the image and [`Layers::over`] on top, with a hole where the image shows.
+//! [`compose`] draws the whole frame on the CPU for export. The editor draws it on the GPU instead (quads for the fill
+//! and the box, the GPU's box shadow for the shadow) and only the few small [`corner_patches`] where the rounded box
+//! covers the image on the CPU, so moving a slider does not redraw and upload the whole output.
 
 use crate::effects::{gaussian_blur, radius_to_sigma};
 use image::RgbaImage;
@@ -123,31 +124,111 @@ fn rounded(r: Rect, radius: f32) -> Option<tiny_skia::Path> {
     crate::shapes::rounded_rect(r, radius)
 }
 
-/// The two layers around the image.
-pub struct Layers {
-    pub layout: Layout,
-    /// The fill, the shadow and the rounded box in `corner_color`.
-    pub under: Pixmap,
-    /// The same with a hole where the image shows: the viewport inside the rounded box.
-    pub over: Pixmap,
+/// The rounded box's corner radius, no more than half its shorter side.
+pub fn box_radius(layout: &Layout, s: &Settings) -> f32 {
+    s.corner_radius.min(layout.frame_box.width() / 2.0).min(layout.frame_box.height() / 2.0).max(0.0)
 }
 
-/// Draws the layers for `layout`; `corner_color` is the image's top-left pixel, which fills the padding
-/// (`SmartPaddingColor`).
-pub fn layers(layout: Layout, s: &Settings, corner_color: Rgba8, backdrop: Option<(Rgba8, Rgba8)>) -> Option<Layers> {
+/// Where a background picture goes: scaled to cover the frame, centered (`Stretch.UniformToFill`), as its top-left
+/// corner and its scale.
+pub fn picture_cover(layout: &Layout, picture_width: u32, picture_height: u32) -> (f32, f32, f32) {
+    let (w, h) = (layout.width as f32, layout.height as f32);
+    let (pw, ph) = (picture_width.max(1) as f32, picture_height.max(1) as f32);
+    let scale = (w / pw).max(h / ph);
+    ((w - pw * scale) / 2.0, (h - ph * scale) / 2.0, scale)
+}
+
+/// The rounded box's drop shadow (`CreateCanvasShadow`): the box moved down, in the shadow color with its alpha
+/// scaled from 80, blurred by a Gaussian.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shadow {
+    pub rect: Rect,
+    pub corner_radius: f32,
+    pub sigma: f32,
+    pub color: Rgba8,
+}
+
+/// The frame's shadow, or `None` when it has none.
+pub fn shadow(layout: &Layout, s: &Settings) -> Option<Shadow> {
+    if s.shadow_radius <= 0.0 {
+        return None;
+    }
+    let alpha = (s.shadow_color.a as f32 * SHADOW_ALPHA / DEFAULT_SHADOW_ALPHA).round().clamp(0.0, 255.0) as u8;
+    let b = layout.frame_box;
+    Some(Shadow {
+        rect: Rect::new(b.left, b.top + SHADOW_OFFSET_Y, b.right, b.bottom + SHADOW_OFFSET_Y),
+        corner_radius: box_radius(layout, s),
+        sigma: radius_to_sigma(s.shadow_radius),
+        color: s.shadow_color.with_alpha(alpha),
+    })
+}
+
+impl Shadow {
+    /// The shadow's coverage (0 to 1) at a point: the rounded rectangle convolved with the Gaussian, integrated in
+    /// closed form along x and sampled four times along y. This is the formula the GPU draws box shadows with, so a
+    /// piece drawn here lines up with the GPU's shadow around it.
+    pub fn coverage(&self, x: f32, y: f32) -> f32 {
+        let (hw, hh) = (self.rect.width() / 2.0, self.rect.height() / 2.0);
+        if hw <= 0.0 || hh <= 0.0 {
+            return 0.0;
+        }
+        let (px, py) = (x - (self.rect.left + hw), y - (self.rect.top + hh));
+        let sigma = self.sigma.max(f32::EPSILON);
+        let corner = self.corner_radius.min(hw).min(hh).max(0.0);
+        let (low, high) = (py - hh, py + hh);
+        let start = (-3.0 * sigma).clamp(low, high);
+        let end = (3.0 * sigma).clamp(low, high);
+        let step = (end - start) / 4.0;
+        let mut sample = start + step * 0.5;
+        let mut alpha = 0.0;
+        for _ in 0..4 {
+            alpha += blur_along_x(px, py - sample, sigma, corner, hw, hh) * gaussian(sample, sigma) * step;
+            sample += step;
+        }
+        alpha.clamp(0.0, 1.0)
+    }
+}
+
+/// The GPU shader's approximation of the error function.
+fn erf(x: f32) -> f32 {
+    let (s, a) = (x.signum(), x.abs());
+    let mut v = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a;
+    v *= v;
+    s - s / (v * v)
+}
+
+fn blur_along_x(x: f32, y: f32, sigma: f32, corner: f32, hw: f32, hh: f32) -> f32 {
+    let delta = (hh - corner - y.abs()).min(0.0);
+    let curved = hw - corner + (corner * corner - delta * delta).max(0.0).sqrt();
+    let k = std::f32::consts::FRAC_1_SQRT_2 / sigma;
+    (0.5 + 0.5 * erf((x + curved) * k)) - (0.5 + 0.5 * erf((x - curved) * k))
+}
+
+fn gaussian(x: f32, sigma: f32) -> f32 {
+    (-(x * x) / (2.0 * sigma * sigma)).exp() / ((2.0 * std::f32::consts::PI).sqrt() * sigma)
+}
+
+/// The editor's checkerboard behind a see-through frame (15px squares) when `backdrop` is set, then the fill, into
+/// `pixmap`, which sees the output through `t`.
+fn paint_fill(pixmap: &mut Pixmap, layout: &Layout, s: &Settings, backdrop: Option<(Rgba8, Rgba8)>, t: Transform) {
     let (w, h) = (layout.width, layout.height);
-    let mut under = Pixmap::new(w, h)?;
-    let full = tiny_skia::Rect::from_xywh(0.0, 0.0, w as f32, h as f32)?;
-    // The editor's checkerboard behind a see-through frame (15px squares).
+    let Some(full) = tiny_skia::Rect::from_xywh(0.0, 0.0, w as f32, h as f32) else { return };
     if let Some((base, alt)) = backdrop {
-        under.fill(color(base));
         let mut paint = Paint::default();
+        paint.set_color(color(base));
+        pixmap.fill_rect(full, &paint, t, None);
         paint.set_color(color(alt));
-        for cy in 0..h.div_ceil(15) {
-            for cx in 0..w.div_ceil(15) {
+        // Only the squares the pixmap shows.
+        let inv = t.invert().unwrap_or_default();
+        let mut seen = [tiny_skia::Point::from_xy(0.0, 0.0), tiny_skia::Point::from_xy(pixmap.width() as f32, pixmap.height() as f32)];
+        inv.map_points(&mut seen);
+        let cell = |v: f32, n: u32, up: bool| ((if up { (v / 15.0).ceil() } else { (v / 15.0).floor() }).max(0.0) as u32).min(n);
+        let (cols, rows) = (w.div_ceil(15), h.div_ceil(15));
+        for cy in cell(seen[0].y, rows, false)..cell(seen[1].y, rows, true) {
+            for cx in cell(seen[0].x, cols, false)..cell(seen[1].x, cols, true) {
                 if (cx + cy) % 2 == 0 {
                     if let Some(r) = tiny_skia::Rect::from_xywh(cx as f32 * 15.0, cy as f32 * 15.0, 15.0, 15.0) {
-                        under.fill_rect(r, &paint, Transform::identity(), None);
+                        pixmap.fill_rect(r, &paint, t, None);
                     }
                 }
             }
@@ -155,7 +236,11 @@ pub fn layers(layout: Layout, s: &Settings, corner_color: Rgba8, backdrop: Optio
     }
     match &s.fill {
         Fill::Transparent => {}
-        Fill::Color(c) => under.fill(color(*c)),
+        Fill::Color(c) => {
+            let mut paint = Paint::default();
+            paint.set_color(color(*c));
+            pixmap.fill_rect(full, &paint, t, None);
+        }
         Fill::Gradient(a, b) => {
             let shader = LinearGradient::new(
                 tiny_skia::Point::from_xy(0.0, 0.0),
@@ -165,31 +250,35 @@ pub fn layers(layout: Layout, s: &Settings, corner_color: Rgba8, backdrop: Optio
                 Transform::identity(),
             );
             if let Some(shader) = shader {
-                under.fill_rect(full, &Paint { shader, anti_alias: true, ..Default::default() }, Transform::identity(), None);
+                pixmap.fill_rect(full, &Paint { shader, anti_alias: true, ..Default::default() }, t, None);
             }
         }
         Fill::Image(img) => {
             if let Some(src) = crate::effects::pixmap_from_rgba(img.width().max(1), img.height().max(1), img.as_raw()) {
-                let scale = (w as f32 / src.width() as f32).max(h as f32 / src.height() as f32);
-                let (dw, dh) = (src.width() as f32 * scale, src.height() as f32 * scale);
-                let t = Transform::from_row(scale, 0.0, 0.0, scale, (w as f32 - dw) / 2.0, (h as f32 - dh) / 2.0);
-                under.fill_rect(full, &Paint { shader: Pattern::new(src.as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, 1.0, t), anti_alias: true, ..Default::default() }, Transform::identity(), None);
+                let (x, y, scale) = picture_cover(layout, src.width(), src.height());
+                let pt = Transform::from_row(scale, 0.0, 0.0, scale, x, y);
+                let paint = Paint { shader: Pattern::new(src.as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, 1.0, pt), anti_alias: true, ..Default::default() };
+                pixmap.fill_rect(full, &paint, t, None);
             }
         }
     }
+}
+
+/// Everything below the image: the fill, the shadow and the rounded box in `corner_color`, the image's top-left
+/// pixel, which fills the padding (`SmartPaddingColor`).
+fn under(layout: &Layout, s: &Settings, corner_color: Rgba8) -> Option<Pixmap> {
+    let (w, h) = (layout.width, layout.height);
+    let mut under = Pixmap::new(w, h)?;
+    paint_fill(&mut under, layout, s, None, Transform::identity());
     let box_path = rounded(layout.frame_box, s.corner_radius);
-    // The shadow of the rounded box (`CreateCanvasShadow`): offset down, the shadow color with alpha scaled from 80.
-    if s.shadow_radius > 0.0 {
-        if let Some(path) = &box_path {
-            let alpha = (s.shadow_color.a as f32 * SHADOW_ALPHA / DEFAULT_SHADOW_ALPHA).round().clamp(0.0, 255.0) as u8;
-            let mut shadow = Pixmap::new(w, h)?;
-            let mut paint = Paint::default();
-            paint.set_color(color(s.shadow_color.with_alpha(alpha)));
-            paint.anti_alias = true;
-            shadow.fill_path(path, &paint, FillRule::Winding, Transform::from_translate(0.0, SHADOW_OFFSET_Y), None);
-            let blurred = gaussian_blur(&shadow, radius_to_sigma(s.shadow_radius));
-            under.draw_pixmap(0, 0, blurred.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
-        }
+    if let (Some(sh), Some(path)) = (shadow(layout, s), &box_path) {
+        let mut shadow = Pixmap::new(w, h)?;
+        let mut paint = Paint::default();
+        paint.set_color(color(sh.color));
+        paint.anti_alias = true;
+        shadow.fill_path(path, &paint, FillRule::Winding, Transform::from_translate(0.0, SHADOW_OFFSET_Y), None);
+        let blurred = gaussian_blur(&shadow, sh.sigma);
+        under.draw_pixmap(0, 0, blurred.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     }
     if let Some(path) = &box_path {
         let mut paint = Paint::default();
@@ -197,15 +286,70 @@ pub fn layers(layout: Layout, s: &Settings, corner_color: Rgba8, backdrop: Optio
         paint.anti_alias = true;
         under.fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
     }
-    // The over layer: everything outside the viewport-inside-the-box shape.
-    let mut over = under.clone();
-    if let Some(hole) = hole_mask(&layout, s) {
-        let mut clear = Paint::default();
-        clear.set_color(tiny_skia::Color::BLACK);
-        clear.blend_mode = tiny_skia::BlendMode::DestinationOut;
-        over.fill_rect(full, &clear, Transform::identity(), Some(&hole));
+    Some(under)
+}
+
+/// A piece of the frame drawn over the image, with its top-left corner at `(x, y)` in output pixels.
+pub struct CornerPatch {
+    pub x: i32,
+    pub y: i32,
+    pub pixmap: Pixmap,
+}
+
+/// The pieces of the frame that cover the image where the rounded box cuts its corners off: the checkerboard, the
+/// fill and the shadow, outside the box and inside the viewport. There are none when the padding is at least the
+/// corner radius. The editor draws the rest of the frame on the GPU and these over the image, so a change to the
+/// frame redraws only these few small pieces on the CPU.
+pub fn corner_patches(layout: &Layout, s: &Settings, backdrop: Option<(Rgba8, Rgba8)>) -> Vec<CornerPatch> {
+    let r = box_radius(layout, s);
+    let (b, vp) = (layout.frame_box, layout.viewport);
+    if r <= 0.0 {
+        return Vec::new();
     }
-    Some(Layers { layout, under, over })
+    let Some(path) = rounded(b, s.corner_radius) else { return Vec::new() };
+    let shadow = shadow(layout, s);
+    let squares = [
+        Rect::new(b.left, b.top, b.left + r, b.top + r),
+        Rect::new(b.right - r, b.top, b.right, b.top + r),
+        Rect::new(b.left, b.bottom - r, b.left + r, b.bottom),
+        Rect::new(b.right - r, b.bottom - r, b.right, b.bottom),
+    ];
+    let mut out = Vec::new();
+    for sq in squares {
+        let (l, t, rt, bt) = (sq.left.max(vp.left), sq.top.max(vp.top), sq.right.min(vp.right), sq.bottom.min(vp.bottom));
+        if rt <= l || bt <= t {
+            continue;
+        }
+        let (x0, y0) = (l.floor() as i32, t.floor() as i32);
+        let (pw, ph) = ((rt.ceil() as i32 - x0).max(1) as u32, (bt.ceil() as i32 - y0).max(1) as u32);
+        let Some(mut patch) = Pixmap::new(pw, ph) else { continue };
+        let to_patch = Transform::from_translate(-x0 as f32, -y0 as f32);
+        paint_fill(&mut patch, layout, s, backdrop, to_patch);
+        if let Some(sh) = shadow {
+            let c = sh.color;
+            for (i, p) in patch.pixels_mut().iter_mut().enumerate() {
+                let (px, py) = ((i as u32 % pw) as f32, (i as u32 / pw) as f32);
+                let a = sh.coverage(x0 as f32 + px + 0.5, y0 as f32 + py + 0.5) * c.a as f32 / 255.0;
+                let keep = 1.0 - a;
+                let alpha = (255.0 * a + p.alpha() as f32 * keep).round().clamp(0.0, 255.0) as u8;
+                let mix = |src: u8, dst: u8| ((src as f32 * a + dst as f32 * keep).round().clamp(0.0, 255.0) as u8).min(alpha);
+                *p = tiny_skia::PremultipliedColorU8::from_rgba(mix(c.r, p.red()), mix(c.g, p.green()), mix(c.b, p.blue()), alpha).unwrap_or(*p);
+            }
+        }
+        // Keep what lies outside the box and inside the viewport.
+        let (Some(mut inside), Some(mut in_vp)) = (tiny_skia::Mask::new(pw, ph), tiny_skia::Mask::new(pw, ph)) else { continue };
+        inside.fill_path(&path, FillRule::Winding, true, to_patch);
+        if let Some(v) = tiny_skia::Rect::from_ltrb(vp.left, vp.top, vp.right, vp.bottom) {
+            in_vp.fill_path(&PathBuilder::from_rect(v), FillRule::Winding, false, to_patch);
+        }
+        for ((p, a), v) in patch.pixels_mut().iter_mut().zip(inside.data()).zip(in_vp.data()) {
+            let k = (255 - *a as u32) * *v as u32;
+            let f = |c: u8| ((c as u32 * k + 32512) / 65025) as u8;
+            *p = tiny_skia::PremultipliedColorU8::from_rgba(f(p.red()), f(p.green()), f(p.blue()), f(p.alpha())).unwrap_or(tiny_skia::PremultipliedColorU8::TRANSPARENT);
+        }
+        out.push(CornerPatch { x: x0, y: y0, pixmap: patch });
+    }
+    out
 }
 
 
@@ -229,7 +373,7 @@ pub fn compose(image: &RgbaImage, source: &RgbaImage, s: &Settings) -> RgbaImage
     let insets = if s.smart_padding { smart_insets(source) } else { (0, 0, 0, 0) };
     let layout = layout(image.width(), image.height(), insets, s);
     let corner = source.get_pixel_checked(0, 0).map(|p| Rgba8 { r: p.0[0], g: p.0[1], b: p.0[2], a: p.0[3] }).unwrap_or(Rgba8::TRANSPARENT);
-    let Some(Layers { mut under, .. }) = layers(layout, s, corner, None) else { return image.clone() };
+    let Some(mut under) = under(&layout, s, corner) else { return image.clone() };
     if let Some(img) = crate::effects::pixmap_from_rgba(image.width().max(1), image.height().max(1), image.as_raw()) {
         let clip = hole_mask(&layout, s);
         let t = Transform::from_translate(layout.image_origin.0, layout.image_origin.1);
@@ -354,6 +498,44 @@ mod tests {
         assert_eq!(out.get_pixel(50, 45).0, [0, 200, 0, 255]);
         // A rounded corner of the box shows the fill.
         assert_eq!(out.get_pixel(20, 20).0, [0x22, 0x22, 0x22, 255]);
+    }
+
+    #[test]
+    fn analytic_shadow_matches_the_blurred_shadow() {
+        // The GPU's closed-form shadow against the exported one (the box filled and blurred on the CPU).
+        let s = Settings { padding: 0.0, margin: 60.0, smart_padding: false, corner_radius: 20.0, shadow_radius: 30.0, fill: Fill::Transparent, ..settings() };
+        let l = layout(200, 120, (0, 0, 0, 0), &s);
+        let sh = shadow(&l, &s).unwrap();
+        let mut mask = Pixmap::new(l.width, l.height).unwrap();
+        let mut paint = Paint::default();
+        paint.set_color(tiny_skia::Color::BLACK);
+        paint.anti_alias = true;
+        mask.fill_path(&rounded(sh.rect, sh.corner_radius).unwrap(), &paint, FillRule::Winding, Transform::identity(), None);
+        let blurred = gaussian_blur(&mask, sh.sigma);
+        let w = l.width;
+        for (x, y) in [(40, 40), (60, 200), (150, 30), (300, 150), (20, 230), (160, 120), (310, 60)] {
+            let cpu = blurred.pixels()[(y * w + x) as usize].alpha() as f32 / 255.0;
+            let gpu = sh.coverage(x as f32 + 0.5, y as f32 + 0.5);
+            assert!((cpu - gpu).abs() < 0.06, "at ({x}, {y}): blurred {cpu}, analytic {gpu}");
+        }
+    }
+
+    #[test]
+    fn corner_patches_cover_the_cut_corners_of_the_image() {
+        let s = Settings { padding: 0.0, margin: 20.0, smart_padding: false, corner_radius: 16.0, shadow_radius: 0.0, ..settings() };
+        let l = layout(100, 80, (0, 0, 0, 0), &s);
+        let patches = corner_patches(&l, &s, None);
+        assert_eq!(patches.len(), 4);
+        let tl = &patches[0];
+        assert_eq!((tl.x, tl.y, tl.pixmap.width(), tl.pixmap.height()), (20, 20, 16, 16));
+        // The very corner shows the fill, the inside of the arc is left to the image.
+        let px = |x: u32, y: u32| tl.pixmap.pixel(x, y).unwrap();
+        assert_eq!((px(0, 0).red(), px(0, 0).alpha()), (0x22, 255));
+        assert_eq!(px(15, 15).alpha(), 0);
+        // The padding covers the arc: nothing to patch.
+        let padded = Settings { padding: 16.0, ..s.clone() };
+        assert!(corner_patches(&layout(100, 80, (0, 0, 0, 0), &padded), &padded, None).is_empty());
+        assert!(corner_patches(&l, &Settings { corner_radius: 0.0, ..s }, None).is_empty());
     }
 
     #[test]

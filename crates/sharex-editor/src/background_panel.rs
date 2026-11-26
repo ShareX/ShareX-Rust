@@ -4,8 +4,8 @@
 
 use crate::view::EditorView;
 use gpui::{
-    div, prelude::FluentBuilder, px, AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, RenderImage,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, point, prelude::FluentBuilder, px, size, AnyElement, AppContext, Bounds, Context, Corners, Edges, Entity, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Point, RenderImage, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
 use sharex_annotate::Rgba8;
 use sharex_l10n::{image_editor as s, tr};
@@ -44,12 +44,110 @@ fn modes() -> Vec<(&'static str, sharex_l10n::Key)> {
     modes
 }
 
-/// The drawn frame around the image, at image scale, kept until the settings or the image change.
+/// The frame around the image, kept until the settings, the image or the checkerboard change.
 pub(crate) struct FrameLayers {
     key: (usize, u64, (Rgba8, Rgba8)),
+    pub(crate) frame: FramePaint,
+}
+
+/// What fills the frame on the GPU.
+#[derive(Clone)]
+pub(crate) enum FrameFill {
+    None,
+    Color(Rgba8),
+    /// From the top-left corner to the bottom-right corner.
+    Gradient(Rgba8, Rgba8),
+    /// The picture's tiles (x, y, width, height in picture pixels), placed at `(x, y)` in output pixels at `scale`.
+    Picture { tiles: Vec<(u32, u32, u32, u32, Arc<RenderImage>)>, x: f32, y: f32, scale: f32 },
+}
+
+/// How the canvas paints the frame. Everything is a GPU primitive (quads, the GPU's analytic box shadow, the
+/// picture's tiles) except the few small corner patches where the rounded box covers the image, so changing a slider
+/// costs a few hundred CPU pixels at most instead of drawing, blurring and uploading the whole output.
+#[derive(Clone)]
+pub(crate) struct FramePaint {
     pub(crate) layout: Layout,
-    pub(crate) under: Arc<RenderImage>,
-    pub(crate) over: Arc<RenderImage>,
+    /// The checkerboard behind a see-through fill, `None` when the fill is opaque.
+    backdrop: Option<(Rgba8, Rgba8)>,
+    fill: FrameFill,
+    shadow: Option<background::Shadow>,
+    box_radius: f32,
+    /// The image's top-left pixel, which fills the padding (`SmartPaddingColor`).
+    box_color: Rgba8,
+    /// Drawn over the image: (x, y, width, height) in output pixels.
+    patches: Vec<(i32, i32, u32, u32, Arc<RenderImage>)>,
+}
+
+impl FramePaint {
+    /// Where the output's (0, 0) lands in the window when the image's (0, 0) lands at `image_origin`.
+    fn origin(&self, image_origin: Point<Pixels>, zoom: f32) -> Point<Pixels> {
+        point(image_origin.x - px(self.layout.image_origin.0 * zoom), image_origin.y - px(self.layout.image_origin.1 * zoom))
+    }
+
+    /// The whole output and the viewport, in window pixels.
+    pub(crate) fn bounds(&self, image_origin: Point<Pixels>, zoom: f32) -> (Bounds<Pixels>, Bounds<Pixels>) {
+        let o = self.origin(image_origin, zoom);
+        let l = &self.layout;
+        (Bounds::new(o, size(px(l.width as f32 * zoom), px(l.height as f32 * zoom))), rect_bounds(o, zoom, l.viewport))
+    }
+
+    /// Everything below the image: the checkerboard, the fill, the shadow and the rounded box.
+    pub(crate) fn paint_under(&self, image_origin: Point<Pixels>, zoom: f32, window: &mut Window) {
+        let o = self.origin(image_origin, zoom);
+        let (bounds, _) = self.bounds(image_origin, zoom);
+        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            if let Some((base, alt)) = self.backdrop {
+                // GPUI's checkerboard colors the squares whose column plus row is odd, the CPU frame the even ones.
+                window.paint_quad(gpui::fill(bounds, hsla(alt)));
+                window.paint_quad(gpui::fill(bounds, gpui::checkerboard(hsla(base), 15.0 * zoom * window.scale_factor())));
+            }
+            match &self.fill {
+                FrameFill::None => {}
+                FrameFill::Color(c) => window.paint_quad(gpui::fill(bounds, hsla(*c))),
+                FrameFill::Gradient(a, b) => {
+                    // GPUI's 135° gradient reaches its ends past the corners on a non-square box; moving the stops
+                    // in makes it run exactly from the top-left corner to the bottom-right one.
+                    let (from, to) = gradient_stops(self.layout.width as f32, self.layout.height as f32);
+                    window.paint_quad(gpui::fill(bounds, gpui::linear_gradient(135.0, gpui::linear_color_stop(hsla(*a), from), gpui::linear_color_stop(hsla(*b), to))));
+                }
+                FrameFill::Picture { tiles, x, y, scale } => {
+                    for (tx, ty, tw, th, image) in tiles {
+                        let r = sharex_annotate::Rect::new(x + *tx as f32 * scale, y + *ty as f32 * scale, x + (tx + tw) as f32 * scale, y + (ty + th) as f32 * scale);
+                        let b = rect_bounds(o, zoom, r);
+                        let _ = window.paint_image(b, b, Corners::default(), image.clone(), 0, false);
+                    }
+                }
+            }
+            let frame_box = rect_bounds(o, zoom, self.layout.frame_box);
+            if let Some(sh) = &self.shadow {
+                let shadow = gpui::BoxShadow::new(px(0.0), px(0.0), hsla(sh.color)).blur_radius(px(sh.sigma * zoom));
+                window.paint_drop_shadows(rect_bounds(o, zoom, sh.rect), Corners::all(px(sh.corner_radius * zoom)), &[shadow]);
+            }
+            if self.box_color.a > 0 {
+                window.paint_quad(gpui::quad(frame_box, Corners::all(px(self.box_radius * zoom)), hsla(self.box_color), Edges::default(), gpui::transparent_black(), gpui::BorderStyle::Solid));
+            }
+        });
+    }
+
+    /// The corner patches, over the image and its annotations.
+    pub(crate) fn paint_over(&self, image_origin: Point<Pixels>, zoom: f32, window: &mut Window) {
+        let o = self.origin(image_origin, zoom);
+        for (x, y, w, h, image) in &self.patches {
+            let b = Bounds::new(point(o.x + px(*x as f32 * zoom), o.y + px(*y as f32 * zoom)), size(px(*w as f32 * zoom), px(*h as f32 * zoom)));
+            let _ = window.paint_image(b, b, Corners::default(), image.clone(), 0, false);
+        }
+    }
+}
+
+/// The stops that make GPUI's 135° gradient over a `w` x `h` box run from the top-left corner to the bottom-right one.
+fn gradient_stops(w: f32, h: f32) -> (f32, f32) {
+    let k = w.hypot(h) / w.max(h).max(1.0);
+    (0.5 - k / 2.0, 0.5 + k / 2.0)
+}
+
+/// `r` in output pixels, in window pixels.
+fn rect_bounds(origin: Point<Pixels>, zoom: f32, r: sharex_annotate::Rect) -> Bounds<Pixels> {
+    Bounds::from_corners(point(origin.x + px(r.left * zoom), origin.y + px(r.top * zoom)), point(origin.x + px(r.right * zoom), origin.y + px(r.bottom * zoom)))
 }
 
 #[derive(Default)]
@@ -65,6 +163,8 @@ pub(crate) struct BackgroundState {
     insets: Option<(usize, (u32, u32, u32, u32))>,
     /// The loaded background picture, by path.
     picture: Option<(String, Option<Arc<image::RgbaImage>>)>,
+    /// The background picture's GPU tiles, with the picture they were made from.
+    picture_tiles: Option<(Arc<image::RgbaImage>, Vec<(u32, u32, u32, u32, Arc<RenderImage>)>)>,
     pub(crate) layers: Option<FrameLayers>,
 }
 
@@ -168,7 +268,7 @@ impl EditorView {
     /// Draws the frame layers again when the settings, the image or the checkerboard changed.
     pub(crate) fn update_background_layers(&mut self, p: &Palette) {
         let Some(s) = self.background_settings() else {
-            self.background.layers = None;
+            self.release_background_images(true);
             return;
         };
         let key = (Arc::as_ptr(&self.editor.document.image) as usize, self.background.version, (p.checker_base, p.checker_alt));
@@ -178,12 +278,53 @@ impl EditorView {
         let insets = if s.smart_padding { self.smart_insets() } else { (0, 0, 0, 0) };
         let layout = background::layout(self.editor.document.width(), self.editor.document.height(), insets, &s);
         let corner = self.editor.document.image.get_pixel_checked(0, 0).map(|px| Rgba8 { r: px.0[0], g: px.0[1], b: px.0[2], a: px.0[3] }).unwrap_or(Rgba8::TRANSPARENT);
-        self.background.layers = background::layers(layout, &s, corner, Some((p.checker_base, p.checker_alt))).map(|l| FrameLayers {
+        let checker = (p.checker_base, p.checker_alt);
+        let (fill, opaque) = match &s.fill {
+            Fill::Transparent => (FrameFill::None, false),
+            Fill::Color(c) => (FrameFill::Color(*c), c.a == 255),
+            Fill::Gradient(a, b) => (FrameFill::Gradient(*a, *b), a.a == 255 && b.a == 255),
+            Fill::Image(img) => {
+                if self.background.picture_tiles.as_ref().is_none_or(|(k, _)| !Arc::ptr_eq(k, img)) {
+                    let tiles = crate::surface::tiles(img).into_iter().map(|t| (t.x, t.y, t.width, t.height, t.image)).collect();
+                    if let Some((_, old)) = self.background.picture_tiles.replace((img.clone(), tiles)) {
+                        self.stale.extend(old.into_iter().map(|t| t.4));
+                    }
+                }
+                let tiles = self.background.picture_tiles.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
+                let (x, y, scale) = background::picture_cover(&layout, img.width(), img.height());
+                (FrameFill::Picture { tiles, x, y, scale }, false)
+            }
+        };
+        let patches = background::corner_patches(&layout, &s, Some(checker))
+            .into_iter()
+            .map(|c| (c.x, c.y, c.pixmap.width(), c.pixmap.height(), crate::surface::pixmap_image(&c.pixmap)))
+            .collect();
+        self.release_background_images(!matches!(s.fill, Fill::Image(_)));
+        self.background.layers = Some(FrameLayers {
             key,
-            layout,
-            under: crate::surface::pixmap_image(&l.under),
-            over: crate::surface::pixmap_image(&l.over),
+            frame: FramePaint {
+                layout,
+                backdrop: (!opaque).then_some(checker),
+                fill,
+                shadow: background::shadow(&layout, &s),
+                box_radius: background::box_radius(&layout, &s),
+                box_color: corner,
+                patches,
+            },
         });
+    }
+
+    /// Hands the frame's GPU images to the window to free: the corner patches, and the picture's tiles too when
+    /// `picture` is set.
+    fn release_background_images(&mut self, picture: bool) {
+        if let Some(l) = self.background.layers.take() {
+            self.stale.extend(l.frame.patches.into_iter().map(|p| p.4));
+        }
+        if picture {
+            if let Some((_, tiles)) = self.background.picture_tiles.take() {
+                self.stale.extend(tiles.into_iter().map(|t| t.4));
+            }
+        }
     }
 
     /// The flattened image in its frame while the panel is open (`GetSnapshot`).
@@ -542,5 +683,34 @@ impl EditorView {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gradient_stops;
+
+    /// GPUI's linear gradient position at `(x, y)` in a `w` x `h` box (its shader), with the stops applied.
+    fn gpui_t(w: f32, h: f32, x: f32, y: f32, stops: (f32, f32)) -> f32 {
+        let a = (135.0f32 - 90.0).to_radians();
+        let (mut dx, mut dy) = (a.cos(), a.sin());
+        if w > h { dy *= h / w } else { dx *= w / h }
+        let (px, py) = (x - w / 2.0, y - h / 2.0);
+        let t = (px * dx + py * dy) / dx.hypot(dy);
+        let t = if dx.abs() > dy.abs() { (t + w / 2.0) / w } else { (t + h / 2.0) / h };
+        (t - stops.0) / (stops.1 - stops.0)
+    }
+
+    #[test]
+    fn gradient_stops_match_the_corner_to_corner_gradient() {
+        for (w, h) in [(400.0, 300.0), (300.0, 400.0), (500.0, 500.0), (1920.0, 200.0)] {
+            let stops = gradient_stops(w, h);
+            for (x, y) in [(0.0, 0.0), (w, h), (w / 2.0, h / 2.0), (w * 0.3, h * 0.8), (w, 0.0)] {
+                // tiny-skia's gradient from (0, 0) to (w, h).
+                let want = (x * w + y * h) / (w * w + h * h);
+                let got = gpui_t(w, h, x, y, stops);
+                assert!((want - got).abs() < 1e-4, "{w}x{h} at ({x}, {y}): {want} vs {got}");
+            }
+        }
     }
 }
