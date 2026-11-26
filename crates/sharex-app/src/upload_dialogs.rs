@@ -1177,7 +1177,7 @@ impl PromptDialog {
             .child(div().flex_1().min_w_0().h(line_box(17.0, line_height)).text_size(px(17.0)).text_color(hsla(p.accent_text)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(heading))
     }
 
-    fn body(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn body(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let hover = hsla(p.control_background_hover);
         match &self.body {
             PromptBody::InputBox { input: state, .. } => card(p)
@@ -1198,12 +1198,29 @@ impl PromptDialog {
                 )
                 .into_any_element(),
             PromptBody::Select(select) => {
-                let mut list = div().id("select-options").size_full().p(px(6.0)).overflow_y_scroll().flex().flex_col().gap(px(2.0));
+                // One tab stop: Up, Down, Home and End move the selection, Enter takes it.
+                let focus = sharex_ui::focus::list_focus("select-options", window, cx);
+                let scroll = sharex_ui::focus::list_scroll("select-options", window, cx);
+                let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
+                let current = Some(select.selected);
+                let (view, to) = (cx.entity().downgrade(), scroll.clone());
+                let pick = move |idx: usize, _: &mut Window, cx: &mut gpui::App| {
+                    to.scroll_to_item(idx);
+                    let _ = view.update(cx, |this, cx| {
+                        if let PromptBody::Select(s) = &mut this.body {
+                            s.select_index(idx);
+                            cx.notify();
+                        }
+                    });
+                };
+                let list = sharex_ui::a11y::list_box(div().id("select-options"), select.values.len()).track_scroll(&scroll);
+                let mut list = sharex_ui::focus::list_keys(list, &focus, select.values.len(), current, false, pick).size_full().p(px(6.0)).overflow_y_scroll().flex().flex_col().gap(px(2.0));
                 for (idx, value) in select.values.iter().enumerate() {
                     let is_selected = idx == select.selected;
+                    let focus = focus.clone();
                     list = list.child(
-                        content_text(div())
-                            .id(("select-option", idx))
+                        sharex_ui::a11y::OptionA11y::new(value.clone(), idx, is_selected, focus.is_focused(window) && is_selected)
+                            .apply(content_text(div()).id(("select-option", idx)))
                             .px(px(10.0))
                             .py(px(8.0))
                             .rounded(px(4.0))
@@ -1216,7 +1233,9 @@ impl PromptDialog {
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .child(value.clone())
+                            .when(ring && is_selected, |d| d.child(sharex_ui::combo::focus_ring(p)))
                             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                                sharex_ui::focus::list_clicked(&focus, idx, current, window, cx);
                                 if let PromptBody::Select(s) = &mut this.body {
                                     s.select_index(idx);
                                     cx.notify();
@@ -1248,13 +1267,30 @@ impl PromptDialog {
                             .child(if picker.route_label.is_empty() { picker.target_name.clone() } else { format!("{} -> {}", picker.route_label, picker.target_name) }),
                     )
                     .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(picker.reason.clone()));
-                let mut list = div().id("instance-picker-options").flex_1().min_h_0().overflow_y_scroll().p(px(6.0)).flex().flex_col().gap(px(2.0));
+                // One tab stop: Up, Down, Home and End move the selection, Enter takes it.
+                let focus = sharex_ui::focus::list_focus("instance-picker-options", window, cx);
+                let scroll = sharex_ui::focus::list_scroll("instance-picker-options", window, cx);
+                let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
+                let current = picker.selected;
+                let (view, to) = (cx.entity().downgrade(), scroll.clone());
+                let pick = move |idx: usize, _: &mut Window, cx: &mut gpui::App| {
+                    to.scroll_to_item(idx);
+                    let _ = view.update(cx, |this, cx| {
+                        if let PromptBody::PickInstance(picker) = &mut this.body {
+                            picker.select_index(idx);
+                            cx.notify();
+                        }
+                    });
+                };
+                let list = sharex_ui::a11y::list_box(div().id("instance-picker-options"), picker.instances.len()).track_scroll(&scroll);
+                let mut list = sharex_ui::focus::list_keys(list, &focus, picker.instances.len(), current, false, pick).flex_1().min_h_0().overflow_y_scroll().p(px(6.0)).flex().flex_col().gap(px(2.0));
                 for (idx, instance) in picker.instances.iter().enumerate() {
                     let is_selected = picker.selected == Some(idx);
+                    let focus = focus.clone();
                     let sub_fg = if is_selected { p.accent_foreground } else { p.text_secondary };
                     list = list.child(
-                        content_text(div())
-                            .id(("instance-picker-option", idx))
+                        sharex_ui::a11y::OptionA11y::new(instance.name.clone(), idx, is_selected, focus.is_focused(window) && is_selected)
+                            .apply(content_text(div()).id(("instance-picker-option", idx)))
                             .px(px(10.0))
                             .py(px(8.0))
                             .rounded(px(4.0))
@@ -1282,7 +1318,9 @@ impl PromptDialog {
                                             .child(instance.uploader.clone()),
                                     ),
                             )
+                            .when(ring && is_selected, |d| d.child(sharex_ui::combo::focus_ring(p)))
                             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                                sharex_ui::focus::list_clicked(&focus, idx, current, window, cx);
                                 if let PromptBody::PickInstance(picker) = &mut this.body {
                                     picker.select_index(idx);
                                     cx.notify();
@@ -1441,7 +1479,7 @@ impl PromptDialog {
 }
 
 impl Render for PromptDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
         let (p, font_family, line_height) = (theme.palette.clone(), theme.font_family, theme.line_height);
         let is_email = matches!(self.body, PromptBody::Email { .. });
@@ -1455,7 +1493,7 @@ impl Render for PromptDialog {
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
-                .child(self.body(&p, cx))
+                .child(self.body(&p, window, cx))
                 .child(self.footer(&p, cx))
         } else {
             div()
@@ -1464,7 +1502,7 @@ impl Render for PromptDialog {
                 .flex_col()
                 .when(!fits_content, |d| d.size_full())
                 .child(self.header(&p, cx))
-                .child(self.body(&p, cx))
+                .child(self.body(&p, window, cx))
                 .child(self.footer(&p, cx))
                 .when(fits_content, |d| d.child(sharex_ui::dialog::size_to_content()))
         };
