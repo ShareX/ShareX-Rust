@@ -263,7 +263,7 @@ pub(crate) fn dialog_button(id: &'static str, label: &'static str, min_width: f3
     let fg = if !enabled && !primary { disabled_foreground(p) } else if primary { p.accent_foreground } else { p.text };
     // `Button.primary`: the accent with `Accent.Border`; disabled, the normal control background at 35%.
     let accent = primary && enabled;
-    button_frame(id, p, accent, !enabled)
+    sharex_ui::a11y::name(button_frame(id, p, accent, !enabled), label)
         .when(accent, |b| b.border_color(hsla(p.accent_border)))
         .min_w(px(min_width))
         .h(px(40.0))

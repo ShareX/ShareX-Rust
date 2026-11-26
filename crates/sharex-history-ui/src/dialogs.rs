@@ -301,7 +301,7 @@ impl HistoryView {
                             div()
                                 .flex()
                                 .gap(px(8.0))
-                                .child(text_box(&p).flex_1().child(div().flex_1().relative().child(crate::widgets::input(folder)).children(crate::widgets::watermark(folder, tr(s::HistoryWindows_Folder_path), 0.0, cx))))
+                                .child(text_box(&p).flex_1().child(div().flex_1().relative().child(sharex_ui::a11y::text_input(crate::widgets::input(folder), tr(s::HistoryWindows_Folder_path))).children(crate::widgets::watermark(folder, tr(s::HistoryWindows_Folder_path), 0.0, cx))))
                                 .child(text_button("browse", tr(s::HistoryWindows_Browse), true, &p).on_click(cx.listener(|this, _, _, cx| this.browse_import_folder(cx)))),
                         )
                         .child(
@@ -382,7 +382,7 @@ impl HistoryView {
                 };
                 let mut grid = div().flex().flex_col().gap(px(8.0));
                 for (i, field) in fields.iter().enumerate() {
-                    grid = grid.child(row(labels[i], text_box(&p).child(div().flex_1().child(crate::widgets::input(field))).into_any_element()));
+                    grid = grid.child(row(labels[i], text_box(&p).child(div().flex_1().child(sharex_ui::a11y::text_input(crate::widgets::input(field), labels[i]))).into_any_element()));
                     if i == 1 {
                         // The date is read-only.
                         grid = grid.child(row(tr(s::HistoryWindows_Date), text_box(&p).text_color(hsla(p.text_secondary)).child(date.clone()).into_any_element()));
@@ -400,7 +400,7 @@ impl HistoryView {
                                 .h(px(110.0))
                                 .items_start()
                                 .py(px(6.0))
-                                .child(Textarea::new(tags).appearance(false).h_full())
+                                .child(Textarea::new(tags).appearance(false).aria_label(tr(s::HistoryWindows_Tags)).h_full())
                                 // The frame padding 8,6 and the textarea's 10,8 come before the text.
                                 .children(crate::widgets::textarea_watermark(tags, tr(s::HistoryWindows_One_key_value_pair_per_line), 18.0, 14.0, cx)),
                         ),
@@ -582,7 +582,7 @@ impl HistoryView {
             let select = select.clone();
             move |i, w, cx| select(i, w, cx)
         });
-        let trigger = crate::widgets::combo("header-combo", Some(header_names[header_index].into()), "", true, &p).on_click(cx.listener(|this, _, _, cx| {
+        let trigger = sharex_ui::a11y::name(crate::widgets::combo("header-combo", Some(header_names[header_index].into()), "", true, &p), tr(s::HistoryWindows_Thumbnail_header)).on_click(cx.listener(|this, _, _, cx| {
             if let Some(f) = this.image_form() {
                 f.header_open = !f.header_open;
             }
@@ -598,10 +598,10 @@ impl HistoryView {
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .child(row(tr(s::HistoryWindows_Thumbnail_width), number_box("thumb-width", &width, 32, 800, 10, &p, cx)))
-            .child(row(tr(s::HistoryWindows_Thumbnail_height), number_box("thumb-height", &height, 32, 800, 10, &p, cx)))
+            .child(row(tr(s::HistoryWindows_Thumbnail_width), number_box("thumb-width", tr(s::HistoryWindows_Thumbnail_width), &width, 32, 800, 10, &p, cx)))
+            .child(row(tr(s::HistoryWindows_Thumbnail_height), number_box("thumb-height", tr(s::HistoryWindows_Thumbnail_height), &height, 32, 800, 10, &p, cx)))
             .child(row(tr(s::HistoryWindows_Thumbnail_header), header_combo.into_any_element()))
-            .child(row(tr(s::HistoryWindows_Items_per_batch), number_box("batch", &batch, 0, 100000, 50, &p, cx)));
+            .child(row(tr(s::HistoryWindows_Items_per_batch), number_box("batch", tr(s::HistoryWindows_Items_per_batch), &batch, 0, 100000, 50, &p, cx)));
         for (id, text, on, index) in toggles {
             grid = grid.child(toggle_switch(
                 id,
@@ -659,8 +659,10 @@ impl HistoryView {
     }
 }
 
-/// A `NumericUpDown`: a text box with the up and down buttons on the right.
-fn number_box(id: &'static str, state: &Entity<InputState>, min: i32, max: i32, step: i32, p: &sharex_theme::Palette, cx: &mut Context<HistoryView>) -> AnyElement {
+/// A `NumericUpDown`: a text box with the up and down buttons on the right. The text box is named `name` (the label
+/// in front of it).
+#[allow(clippy::too_many_arguments)]
+fn number_box(id: &'static str, name: &'static str, state: &Entity<InputState>, min: i32, max: i32, step: i32, p: &sharex_theme::Palette, cx: &mut Context<HistoryView>) -> AnyElement {
     let spin = |delta: i32| {
         let state = state.clone();
         move |this: &mut HistoryView, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<HistoryView>| {
@@ -686,7 +688,7 @@ fn number_box(id: &'static str, state: &Entity<InputState>, min: i32, max: i32, 
     text_box(p)
         .h(px(40.0))
         .pr_0()
-        .child(div().flex_1().child(crate::widgets::input(state)))
+        .child(div().flex_1().child(sharex_ui::a11y::text_input(crate::widgets::input(state), name)))
         .child(
             div()
                 .h_full()

@@ -541,7 +541,7 @@ impl StatsView {
             .unwrap_or_default();
         let action = |id: &'static str, icon_key: &'static str, label: &'static str, disabled: bool| {
             let fg = if disabled { sharex_ui::controls::disabled_foreground(&p) } else { p.text };
-            button_frame(id, &p, false, disabled)
+            sharex_ui::a11y::name(button_frame(id, &p, false, disabled), label)
                 .h(px(40.0))
                 .px(px(10.0))
                 .flex()
@@ -826,7 +826,8 @@ impl StatsView {
                                 let select = select.clone();
                                 move |i, w, cx| select(i, w, cx)
                             });
-                            let trigger = sharex_ui::form::combo_box("span-combo", current_name.clone(), 140.0, true, self.span_open, &p).on_click(cx.listener(|this, _, _, cx| {
+                            // Named after the card's title it sits beside.
+                            let trigger = sharex_ui::a11y::name(sharex_ui::form::combo_box("span-combo", current_name.clone(), 140.0, true, self.span_open, &p), tr(s::StatsWindow_EveryDay)).on_click(cx.listener(|this, _, _, cx| {
                                 this.span_open = !this.span_open;
                                 cx.notify();
                             }));
@@ -919,7 +920,7 @@ impl StatsView {
         let note = peak.map(|h| tr(s::StatsWindow_BusiestTime).replace("{0}", &hour_span(h))).unwrap_or_default();
         let filter_button = |id: &'static str, label: &'static str, f: StatsFilter, cx: &mut Context<Self>| {
             let active = filter == f;
-            button_frame(id, &p, active, false)
+            sharex_ui::a11y::name(button_frame(id, &p, active, false), label)
                 .h(px(32.0))
                 .px(px(12.0))
                 .flex()
