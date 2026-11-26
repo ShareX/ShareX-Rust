@@ -533,11 +533,15 @@ impl ResponseWindow {
                     .child(icon(sec.icon(), 15.0, sharex_ui::controls::list_item_icon_color(selected, p)))
                     .child(SharedString::from(sec.label()))
                     .when(ring && selected, |d| d.child(sharex_ui::combo::focus_ring(p)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        sharex_ui::focus::list_clicked(&focus, sec.index(), active, window, cx);
-                        this.section = sec;
-                        cx.notify();
-                    })),
+                    .map(|d| {
+                        let view = cx.entity().downgrade();
+                        sharex_ui::focus::select_on_press(d, &focus, sec.index(), active, move |_, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.section = sec;
+                                cx.notify();
+                            });
+                        })
+                    }),
             );
         }
         div().flex().child(bar)
@@ -667,6 +671,7 @@ fn content_card(p: &Palette) -> gpui::Div {
         .rounded(px(6.0))
 }
 
+/// A content card holding a `TextBox.response-text`: no border or background of its own, padding 11.
 fn editor_card(state: &Entity<TextareaState>, readonly: bool, p: &Palette) -> gpui::Div {
     content_card(p)
         .flex_1()
@@ -675,7 +680,26 @@ fn editor_card(state: &Entity<TextareaState>, readonly: bool, p: &Palette) -> gp
         .font_family("Cascadia Mono")
         .text_size(px(12.0))
         .font_weight(FontWeight::NORMAL)
+        .child(focused_response_text(state.clone(), p))
         .child(Textarea::new(state).appearance(false).readonly(readonly).h_full())
+}
+
+/// The focused look of a `TextBox.response-text`, laid over the card inside its border and under the text. The class
+/// sets `BorderThickness` 0 and a transparent background, but Fluent's and ShareX's `TextBox:focus` setters on
+/// `PART_BorderElement` still apply: measured on the reference in dark and light, a focused box (read-only or not)
+/// gets a 2px `ShareX.Brush.Border` border inside the card's own 1px one and the `Control.Background` fill, with the
+/// `TextBox`'s corner radius of 4, and the text doesn't move.
+fn focused_response_text(state: Entity<TextareaState>, p: &Palette) -> impl IntoElement {
+    let look = sharex_ui::form::focused_text_box_look(true, true, p);
+    gpui::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            let Some(look) = look.filter(|_| gpui::Focusable::focus_handle(&state, cx).is_focused(window)) else { return };
+            window.paint_quad(gpui::quad(bounds, gpui::Corners::all(px(4.0)), hsla(look.background), gpui::Edges::all(px(look.border_width)), hsla(look.border), gpui::BorderStyle::Solid));
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 fn action_button(id: &'static str, icon_key: &'static str, label: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {

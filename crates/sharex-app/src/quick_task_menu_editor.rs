@@ -325,24 +325,31 @@ impl QuickTaskMenuEditor {
             };
             let a11y = sharex_ui::a11y::OptionA11y::new(title, index, is_selected, is_selected && list_focused).description(summary);
             rows = rows.child(
-                sharex_ui::focus::list_item(div().p(px(2.0))).child(
-                    a11y.apply(div().id(("quick-task-row", index)))
-                        .min_h(px(42.0))
-                        .px(px(8.0))
-                        .py(px(5.0))
-                        .rounded(px(4.0))
-                        .flex()
-                        .items_center()
-                        .when(is_selected, |d| d.bg(hover))
-                        .hover(move |s| s.bg(hover))
-                        .child(content)
-                        .when(ring && current == Some(index), |d| d.relative().child(sharex_ui::combo::focus_ring(&p)))
-                        .on_click(cx.listener(move |v, _, window, cx| {
-                            sharex_ui::focus::list_clicked(&focus, index, v.selected, window, cx);
-                            v.selected = Some(index);
-                            cx.notify();
-                        })),
-                ),
+                // The `ListBoxItem`, padding 2: a press anywhere on it selects, and it is the option screen readers see.
+                sharex_ui::focus::list_item(a11y.apply(div().id(("quick-task-item", index))).p(px(2.0)))
+                    .map(|d| {
+                        let view = cx.entity().downgrade();
+                        sharex_ui::focus::select_on_press(d, &focus, index, selected, move |_, cx| {
+                            let _ = view.update(cx, |v, cx| {
+                                v.selected = Some(index);
+                                cx.notify();
+                            });
+                        })
+                    })
+                    .child(
+                        div()
+                            .id(("quick-task-row", index))
+                            .min_h(px(42.0))
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(4.0))
+                            .flex()
+                            .items_center()
+                            .when(is_selected, |d| d.bg(hover))
+                            .hover(move |s| s.bg(hover))
+                            .child(content)
+                            .when(ring && current == Some(index), |d| d.relative().child(sharex_ui::combo::focus_ring(&p))),
+                    ),
             );
         }
         rows.vertical_scroll_bar_inside_border(&scroll, 1.0, cx).into_any_element()

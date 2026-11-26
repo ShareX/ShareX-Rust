@@ -345,25 +345,31 @@ impl Render for ActionsToolbarEditor {
                     .child(div().flex_1().min_w_0().font_weight(FontWeight::NORMAL).whitespace_nowrap().overflow_hidden().text_ellipsis().child(title(job)))
             };
             rows = rows.child(
-                sharex_ui::focus::list_item(div().p(px(2.0))).child(
-                    div()
-                        .id(("action-row", index))
-                        .min_h(px(36.0))
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .rounded(px(4.0))
-                        .flex()
-                        .items_center()
-                        .when(is_selected, |d| d.bg(hover))
-                        .hover(move |s| s.bg(hover))
-                        .child(content)
-                        .when(ring && current == Some(index), |d| d.relative().child(sharex_ui::combo::focus_ring(&p)))
-                        .on_click(cx.listener(move |v, _, window, cx| {
-                            sharex_ui::focus::list_clicked(&focus, index, v.selected, window, cx);
-                            v.selected = Some(index);
-                            cx.notify();
-                        })),
-                ),
+                // The `ListBoxItem`, padding 2: a press anywhere on it selects.
+                sharex_ui::focus::list_item(div().id(("action-item", index)).p(px(2.0)))
+                    .map(|d| {
+                        let view = cx.entity().downgrade();
+                        sharex_ui::focus::select_on_press(d, &focus, index, selected, move |_, cx| {
+                            let _ = view.update(cx, |v, cx| {
+                                v.selected = Some(index);
+                                cx.notify();
+                            });
+                        })
+                    })
+                    .child(
+                        div()
+                            .id(("action-row", index))
+                            .min_h(px(36.0))
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(4.0))
+                            .flex()
+                            .items_center()
+                            .when(is_selected, |d| d.bg(hover))
+                            .hover(move |s| s.bg(hover))
+                            .child(content)
+                            .when(ring && current == Some(index), |d| d.relative().child(sharex_ui::combo::focus_ring(&p))),
+                    ),
             );
         }
         let list_box = rows.vertical_scroll_bar_inside_border(&scroll, 1.0, cx);

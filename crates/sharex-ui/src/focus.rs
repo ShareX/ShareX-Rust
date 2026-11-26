@@ -39,8 +39,8 @@ use crate::hsla;
 use gpui::{
     px, AnyWindowHandle, App, AvailableSpace, BorderStyle, Bounds, BoxShadow, Context, Corners, Div, Edges, Element,
     ElementId, Entity, FocusHandle, Focusable, Global, GlobalElementId, InspectorElementId, InteractiveElement,
-    IntoElement, KeyDownEvent, LayoutId, ParentElement, Pixels, Point, ScrollHandle, StatefulInteractiveElement, Style,
-    Styled, WeakFocusHandle, Window,
+    IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, ScrollHandle,
+    StatefulInteractiveElement, Style, Styled, WeakFocusHandle, Window,
 };
 use sharex_theme::{Palette, Rgba8};
 use std::cell::RefCell;
@@ -372,6 +372,56 @@ pub fn list_clicked(handle: &FocusHandle, index: usize, active: Option<usize>, w
         moved_without_adorner(window, cx);
     }
     window.focus(handle, cx);
+}
+
+/// What a mouse press on an item of a `ListBox` or `TreeView` does, by button. The item selects as the button goes
+/// down, not when it comes up (`ItemSelectionEventTriggers.ShouldTriggerSelection`: the left and right buttons of a
+/// mouse select on `PointerPressed`), and only the left button moves the focus (`FocusManager` focuses on a left
+/// press). The middle and other buttons do neither.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ItemPress {
+    select: bool,
+    focus: bool,
+}
+
+/// [`ItemPress`] for a press of `button`.
+fn item_press(button: MouseButton) -> ItemPress {
+    match button {
+        MouseButton::Left => ItemPress { select: true, focus: true },
+        MouseButton::Right => ItemPress { select: true, focus: false },
+        _ => ItemPress { select: false, focus: false },
+    }
+}
+
+/// Makes `element`, item `index` of a list with `handle` ([`list_focus`]) whose keyboard item is `active`, select as a
+/// `ListBoxItem` or `TreeViewItem` does with a mouse: a left press gives the list the focus
+/// ([`list_clicked`]) and calls `select`, a right press calls `select` and leaves the focus where it is, and other
+/// buttons do nothing. The release does nothing, so a press that drags off the item has still selected it. A screen
+/// reader's click selects the item without moving the focus, as UI Automation's `Select` does.
+pub fn select_on_press<E: StatefulInteractiveElement>(
+    element: E,
+    handle: &FocusHandle,
+    index: usize,
+    active: Option<usize>,
+    select: impl Fn(&mut Window, &mut App) + 'static,
+) -> E {
+    let select = std::rc::Rc::new(select);
+    let on_press = select.clone();
+    let handle = handle.clone();
+    element
+        .on_any_mouse_down(move |e: &MouseDownEvent, window, cx| {
+            let press = item_press(e.button);
+            if press.focus {
+                list_clicked(&handle, index, active, window, cx);
+            } else {
+                // Keeps the list from taking the focus: GPUI focuses it on any button, after this listener.
+                window.prevent_default();
+            }
+            if press.select {
+                on_press(window, cx);
+            }
+        })
+        .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| select(window, cx))
 }
 
 /// The focused handle if the keyboard moved the focus to it. Drops the mark once the focus has moved some other
@@ -901,5 +951,13 @@ mod tests {
     fn the_adorner_brushes_follow_the_theme() {
         assert_eq!(focus_colors(&Palette::get(sharex_theme::ThemeKind::Dark)), (Rgba8::rgb(0xFFFFFF), Rgba8::argb(0x99000000)));
         assert_eq!(focus_colors(&Palette::get(sharex_theme::ThemeKind::Light)), (Rgba8::rgb(0x000000), Rgba8::argb(0x99FFFFFF)));
+    }
+
+    #[test]
+    fn a_list_item_selects_on_a_left_or_right_press_and_only_the_left_focuses() {
+        assert_eq!(item_press(MouseButton::Left), ItemPress { select: true, focus: true });
+        assert_eq!(item_press(MouseButton::Right), ItemPress { select: true, focus: false });
+        assert_eq!(item_press(MouseButton::Middle), ItemPress { select: false, focus: false });
+        assert_eq!(item_press(MouseButton::Navigate(gpui::NavigationDirection::Back)), ItemPress { select: false, focus: false });
     }
 }
