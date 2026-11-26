@@ -1,0 +1,16 @@
+[package]
+name = "sharex-image-effects"
+description = "Applies ShareX's image effect presets (ShareX.ImageEffectsLib) to an image."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sharex-core.workspace = true
+sharex-imaging.workspace = true
+sharex-render.workspace = true
+image.workspace = true
+tiny-skia.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
