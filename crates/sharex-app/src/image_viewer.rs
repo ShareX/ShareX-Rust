@@ -52,23 +52,10 @@ pub fn show_image(image: Arc<RgbaImage>, name: Option<String>, cx: &mut App) {
     }
 }
 
-/// `TaskHelpers.OpenImageViewer()`: asks for an image file ("Open image"), then shows it with the other images of its
-/// folder; nothing opens when none is chosen. The reference opens its window first and the picker over it; here the
-/// picker comes first, so the viewer, which is on top, can't cover it.
+/// `TaskHelpers.OpenImageViewer()`: opens the viewer empty with the Open image file picker over it, then shows the
+/// chosen file with the other images of its folder; the viewer closes when none is chosen or it doesn't load.
 pub fn show_picker(cx: &mut App) {
-    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: Some(tr(h::ImageViewerWindow_Open_image).into()),
-    });
-    cx.spawn(async move |cx| {
-        let path = receiver.await.ok().and_then(|r| r.ok()).flatten().and_then(|paths| paths.into_iter().next());
-        if let Some(path) = path {
-            cx.update(|cx| open(Start::File(path), cx));
-        }
-    })
-    .detach();
+    open(Start::Pick, cx);
 }
 
 /// What the viewer opens with.
@@ -76,6 +63,8 @@ enum Start {
     File(PathBuf),
     Files(Vec<PathBuf>, usize),
     Image(Arc<RgbaImage>, Option<String>),
+    /// The parameterless `ImageViewerWindow()`, which asks for a file once it has opened.
+    Pick,
 }
 
 /// The screen the viewer covers: the monitor under the pointer (`CaptureHelpers.GetActiveScreenBounds`).
@@ -133,17 +122,21 @@ struct Opening {
     playlist: Playlist,
     name: Option<String>,
     decoded: Option<Decoded>,
+    pick: bool,
 }
 
 fn load_start(start: Start, area: (f32, f32), scale: f32) -> Opening {
     let playlist = match start {
         Start::File(path) => Playlist::from_file(&path),
         Start::Files(paths, index) => Playlist::from_files(&paths, index, Path::is_file),
-        Start::Image(image, name) => return Opening { playlist: Playlist::default(), name, decoded: Some(prepare(image, area, scale)) },
+        Start::Image(image, name) => {
+            return Opening { playlist: Playlist::default(), name, decoded: Some(prepare(image, area, scale)), pick: false };
+        }
+        Start::Pick => return Opening { playlist: Playlist::default(), name: None, decoded: None, pick: true },
     };
     // A missing file, or none of the files an image file that exists: the window opens empty.
     let Some(playlist) = playlist else {
-        return Opening { playlist: Playlist::default(), name: None, decoded: None };
+        return Opening { playlist: Playlist::default(), name: None, decoded: None, pick: false };
     };
     let path = playlist.current().map(Path::to_path_buf);
     let decoded = path.as_deref().and_then(|p| match load_file(p, area, scale) {
@@ -155,7 +148,7 @@ fn load_start(start: Start, area: (f32, f32), scale: f32) -> Opening {
     });
     // The status names the file it tried, whether or not it loaded (`CurrentImageFilePath`).
     let name = path.map(|p| p.to_string_lossy().into_owned());
-    Opening { playlist, name, decoded }
+    Opening { playlist, name, decoded, pick: false }
 }
 
 fn open(start: Start, cx: &mut App) {
@@ -269,7 +262,43 @@ impl ImageViewer {
             viewer.replace_image(decoded, cx);
             viewer.close_on_deactivate = true;
         }
+        if opening.pick {
+            // `OnOpened`: once the window is up and active, so the picker opens over it (GPUI gives the picker the
+            // active window as its owner).
+            cx.on_next_frame(window, |this, window, cx| this.pick(window, cx));
+        }
         viewer
+    }
+
+    /// `SelectImageAsync`: asks for an image file; when one is chosen and loads, shows it with the other images of its
+    /// folder and activates the window again, otherwise closes the window.
+    fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr(h::ImageViewerWindow_Open_image).into()),
+        });
+        let (w, h, scale) = self.screen;
+        cx.spawn_in(window, async move |this, cx| {
+            let path = receiver.await.ok().and_then(|r| r.ok()).flatten().and_then(|paths| paths.into_iter().next());
+            let opening = match path {
+                Some(path) => Some(cx.background_executor().spawn(async move { load_start(Start::File(path), (w, h), scale) }).await),
+                None => None,
+            };
+            let _ = this.update_in(cx, |this, window, cx| match opening {
+                Some(Opening { playlist, name, decoded: Some(decoded), .. }) => {
+                    this.playlist = playlist;
+                    this.name = name;
+                    this.replace_image(decoded, cx);
+                    this.close_on_deactivate = true;
+                    window.activate_window();
+                    window.focus(&this.focus, cx);
+                }
+                _ => this.close(window, cx),
+            });
+        })
+        .detach();
     }
 
     fn has_image(&self) -> bool {
@@ -587,8 +616,8 @@ impl Render for ImageViewer {
             )
         });
         let (left, right) = (self.playlist.can_go_left(), self.playlist.can_go_right());
-        div()
-            .id("image-viewer")
+        // A `Pane` node for the keyboard focus the window keeps.
+        sharex_ui::a11y::focus_container(div().id("image-viewer"))
             .size_full()
             .relative()
             .overflow_hidden()
