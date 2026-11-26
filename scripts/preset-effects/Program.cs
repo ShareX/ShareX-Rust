@@ -43,6 +43,34 @@ static class Program
             Console.Write(Schema.Rust(Serializer()));
             return 0;
         }
+        if (args[0] == "apply")
+        {
+            // apply <Type> <in.png> <out.png> [Property=<JSON value> ...]: the effect with these values, read as Json.NET
+            // reads a saved preset, run on the image as the after capture task runs it.
+            var json = new Newtonsoft.Json.Linq.JObject { ["$type"] = $"ShareX.ImageEffectsLib.{args[1]}, ShareX.ImageEffectsLib" };
+            foreach (var a in args.Skip(4))
+            {
+                var kv = a.Split('=', 2);
+                Newtonsoft.Json.Linq.JToken value;
+                try { value = Newtonsoft.Json.Linq.JToken.Parse(kv[1]); } catch (JsonReaderException) { value = kv[1]; }
+                json[kv[0]] = value;
+            }
+            var reader = JsonSerializer.Create(new JsonSerializerSettings
+            {
+                TypeNameHandling = TypeNameHandling.Auto,
+                ObjectCreationHandling = ObjectCreationHandling.Replace,
+                Converters = { new StringEnumConverter() },
+            });
+            var effect = (ImageEffect)json.ToObject(typeof(ImageEffect), reader);
+            using var src = SkiaSharp.SKBitmap.Decode(args[2]);
+            using var bmp = src.Copy(SkiaSharp.SKColorType.Bgra8888);
+            using var result = effect.Apply(bmp.Copy());
+            if (result == null) { Console.WriteLine("NULL"); return 2; }
+            using var img = SkiaSharp.SKImage.FromBitmap(result);
+            using var data = img.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+            File.WriteAllBytes(args[3], data.ToArray());
+            return 0;
+        }
         if (args[0] == "names")
         {
             foreach (var t in EffectTypes()) Console.WriteLine($"{t.Name}\t{Activator.CreateInstance(t, true)}");

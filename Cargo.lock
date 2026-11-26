@@ -8129,6 +8129,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharex-image-effects"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "serde_json",
+ "sharex-core",
+ "sharex-imaging",
+ "sharex-render",
+ "tiny-skia",
+]
+
+[[package]]
 name = "sharex-imaging"
 version = "0.1.0"
 dependencies = [
