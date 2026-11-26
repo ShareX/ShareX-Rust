@@ -1,0 +1,312 @@
+//! The Quick task menu (`QuickTaskMenu`): the After capture task "Show quick task menu" opens it at the pointer after a
+//! capture. Continue goes on with the capture's own tasks, a preset (`QuickTaskPresets`) replaces its after capture and
+//! after upload tasks, and "Edit this menu...", Cancel and Escape drop the capture. A click outside the menu leaves it
+//! open ("Only explicit actions may dismiss a pending capture").
+//!
+//! The menu is in a small transparent popup window of its own, as large as the menu and its shadow, so a click beside
+//! it goes to whatever is under it, as beside the C# menu's popup.
+
+use crate::state::AppState;
+use gpui::{
+    div, point, px, size, App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Pixels, Render, Styled,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+};
+use sharex_core::settings::{QuickTaskInfo, TaskSettings};
+use sharex_icons::app as i;
+use sharex_l10n::{main as m, tr};
+use sharex_ui::flyout::{FlyoutEntry, FlyoutMenu};
+use sharex_ui::Theme;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// The room around the menu for its shadow (offset 0,8 and blur 16), in logical pixels: left and right, top, bottom.
+const SHADOW: (f32, f32, f32) = (16.0, 8.0, 24.0);
+
+/// A row of the menu, in the order `ShowMenuCore` adds them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Row {
+    Continue,
+    /// A preset, by its index in `QuickTaskPresets`.
+    Preset(usize),
+    Separator,
+    Edit,
+    Cancel,
+}
+
+/// The menu's rows: Continue, a separator, the presets (one without after capture tasks is a separator) and a
+/// separator after them when there are any, "Edit this menu...", a separator and Cancel.
+pub fn rows(presets: &[QuickTaskInfo]) -> Vec<Row> {
+    let mut rows = vec![Row::Continue, Row::Separator];
+    if !presets.is_empty() {
+        rows.extend(presets.iter().enumerate().map(|(index, p)| if p.is_valid() { Row::Preset(index) } else { Row::Separator }));
+        rows.push(Row::Separator);
+    }
+    rows.extend([Row::Edit, Row::Separator, Row::Cancel]);
+    rows
+}
+
+/// What a click on a row does to the pending capture (`TaskInfoSelected` in `UploadManager.RunImageTask`): the
+/// settings it continues with, or none when it is dropped. A preset replaces the after capture and after upload tasks;
+/// the capture then goes on without the menu, and with the After capture window only when the preset has it.
+pub fn choose(row: &Row, presets: &[QuickTaskInfo], task: &TaskSettings) -> Option<TaskSettings> {
+    match row {
+        Row::Continue => Some(task.clone()),
+        Row::Preset(index) => presets.get(*index).filter(|p| p.is_valid()).map(|preset| {
+            let mut task = task.clone();
+            task.after_capture_job = preset.after_capture_tasks;
+            task.after_upload_job = preset.after_upload_tasks;
+            task
+        }),
+        Row::Separator | Row::Edit | Row::Cancel => None,
+    }
+}
+
+/// Where the menu goes, in desktop pixels: its top left corner is where Continue's centre is under the pointer
+/// (`popup.HorizontalOffset = -center.X`), slid back inside the work area when it does not fit there
+/// (`SlideX | SlideY`). `anchor` is Continue's centre in the menu and `work` the work area (x, y, width, height).
+pub fn menu_origin(cursor: (i32, i32), menu: (i32, i32), anchor: (i32, i32), work: (i32, i32, i32, i32)) -> (i32, i32) {
+    let slide = |at: i32, length: i32, start: i32, extent: i32| at.min(start + extent - length).max(start);
+    (slide(cursor.0 - anchor.0, menu.0, work.0, work.2), slide(cursor.1 - anchor.1, menu.1, work.1, work.3))
+}
+
+type Continued = Box<dyn FnOnce(TaskSettings, &mut App)>;
+
+/// The capture waiting on the menu; taken by the row that settles it, dropped with the menu otherwise.
+type Pending = Rc<RefCell<Option<(TaskSettings, Continued)>>>;
+
+fn entries(presets: &[QuickTaskInfo], pending: &Pending) -> Vec<FlyoutEntry> {
+    rows(presets)
+        .into_iter()
+        .map(|row| {
+            let (label, icon) = match &row {
+                Row::Continue => (tr(m::QuickTaskMenu_ShowMenu_Continue).to_string(), i::CIRCLE_PLAY),
+                Row::Preset(index) => {
+                    let preset = &presets[*index];
+                    // `GetAfterCaptureTaskIcon(AfterCaptureTasks.GetFlags().FirstOrDefault())`.
+                    let first = sharex_core::AfterCaptureTasks::ALL.iter().map(|(f, _)| *f).find(|f| preset.after_capture_tasks.contains(*f));
+                    (preset.label(), first.map_or(i::CIRCLE, crate::menus::after_capture_icon))
+                }
+                Row::Edit => (tr(m::QuickTaskMenu_ShowMenu_Edit_this_menu___).to_string(), i::EDIT),
+                Row::Cancel => (tr(m::QuickTaskMenu_ShowMenu_Cancel).to_string(), i::CLOSE),
+                Row::Separator => return FlyoutEntry::Separator,
+            };
+            let pending = pending.clone();
+            let presets = presets.to_vec();
+            FlyoutEntry::item(label, icon, move |cx| {
+                let Some((task, continued)) = pending.borrow_mut().take() else { return };
+                let chosen = choose(&row, &presets, &task);
+                let edit = row == Row::Edit;
+                // After the menu has closed (`Dispatcher.UIThread.Post(action, DispatcherPriority.Background)`).
+                cx.defer(move |cx| {
+                    if let Some(task) = chosen {
+                        continued(task, cx);
+                    } else if edit {
+                        edit_menu(cx);
+                    }
+                });
+            })
+        })
+        .collect()
+}
+
+/// "Edit this menu..." (`QuickTaskMenuEditorIntegration.Show`).
+fn edit_menu(_cx: &mut App) {
+    // The Quick task menu editor is AS-08 (#34).
+    log::warn!("the Quick task menu editor is not ported yet");
+}
+
+struct QuickTaskMenuWindow {
+    menu: Entity<FlyoutMenu>,
+}
+
+impl Render for QuickTaskMenuWindow {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .pl(px(SHADOW.0))
+            .pt(px(SHADOW.1))
+            .child(self.menu.clone())
+    }
+}
+
+/// Shows the menu for a capture whose `task` has "Show quick task menu" on. `continued` runs with the settings the
+/// capture goes on with when Continue or a preset is chosen, and never when it is dropped.
+pub fn show(task: TaskSettings, continued: impl FnOnce(TaskSettings, &mut App) + 'static, cx: &mut App) {
+    let presets = AppState::get(cx).config.quick_task_presets.clone();
+    let pending: Pending = Rc::new(RefCell::new(Some((task, Box::new(continued)))));
+    let built = entries(&presets, &pending);
+    let menu_size = sharex_ui::flyout::measure(&built, false, true, cx);
+    let anchor = {
+        let d = &Theme::get(cx).density;
+        // Continue's centre in the menu: past the 1px border, the menu padding and the 4px scroller margin.
+        point(menu_size.width / 2.0, px(1.0 + d.menu_padding.top + 4.0 + d.menu_item_height / 2.0))
+    };
+    let window_size = size(menu_size.width + px(2.0 * SHADOW.0), menu_size.height + px(SHADOW.1 + SHADOW.2));
+    let shadow = point(px(SHADOW.0), px(SHADOW.1));
+    let place = place(menu_size, anchor, cx);
+    let bounds = place.as_ref().map_or_else(
+        || Bounds::centered(None, window_size, cx),
+        |p| Bounds::new(p.bounds.origin - shadow, window_size),
+    );
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        focus: true,
+        show: true,
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        display_id: place.as_ref().and_then(|p| p.display),
+        window_background: WindowBackgroundAppearance::Transparent,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let physical = place.map(|p| p.physical);
+    let opened = cx.open_window(options, move |window, cx| {
+        // A plain topmost popup, in front and active (`placementWindow.Activate()`), at the exact desktop pixels on
+        // Windows; the menu window opens on its monitor, so this does not move it across monitors.
+        let rect = physical.map(|(x, y)| {
+            let scale = window.scale_factor();
+            let device = |v: f32| (v * scale).round() as i32;
+            (x - device(SHADOW.0), y - device(SHADOW.1), device(f32::from(window_size.width)), device(f32::from(window_size.height)))
+        });
+        crate::platform::make_menu_popup(window, true, rect);
+        let menu = cx.new(|_| {
+            let source_presets = presets.clone();
+            let source_pending = pending.clone();
+            FlyoutMenu::new("quick-task-menu", move |_| entries(&source_presets, &source_pending), |window, _| {
+                crate::platform::hide_window_now(window);
+                window.remove_window();
+            })
+            // `continueItem.Focus()`.
+            .focused(0)
+        });
+        cx.new(|_| QuickTaskMenuWindow { menu })
+    });
+    if let Err(e) = opened {
+        // The capture is dropped, as when the C# menu's window closes without a choice.
+        log::error!("opening the Quick task menu failed: {e:#}");
+    }
+}
+
+/// Where the menu window opens: the menu's logical bounds and display, and its top left corner in desktop pixels.
+/// None where the pointer or the monitors cannot be read (Wayland), where it opens centred.
+struct Place {
+    bounds: Bounds<Pixels>,
+    display: Option<gpui::DisplayId>,
+    physical: (i32, i32),
+}
+
+fn place(menu: gpui::Size<Pixels>, anchor: gpui::Point<Pixels>, cx: &App) -> Option<Place> {
+    let cursor = sharex_capture::cursor_position()?;
+    let screens = crate::actions_toolbar::screens();
+    let screen = crate::actions_toolbar::screen_at(&screens, cursor)?;
+    let device = |v: Pixels| (f32::from(v) * screen.scale).round() as i32;
+    let work = (screen.work.x, screen.work.y, screen.work.width, screen.work.height);
+    let physical = menu_origin(cursor, (device(menu.width), device(menu.height)), (device(anchor.x), device(anchor.y)), work);
+    let (bounds, display) = crate::actions_toolbar::placement(physical, menu, cx)?;
+    Some(Place { bounds, display, physical })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sharex_core::{AfterCaptureTasks as C, AfterUploadTasks as U};
+
+    #[test]
+    fn the_default_menu_rows() {
+        use Row::*;
+        let rows = rows(&QuickTaskInfo::default_presets());
+        assert_eq!(
+            rows,
+            vec![
+                Continue,
+                Separator,
+                Preset(0),
+                Preset(1),
+                Preset(2),
+                Preset(3),
+                Separator,
+                Preset(5),
+                Preset(6),
+                Preset(7),
+                Preset(8),
+                Separator,
+                Edit,
+                Separator,
+                Cancel
+            ]
+        );
+    }
+
+    #[test]
+    fn without_presets_the_menu_skips_their_separator() {
+        assert_eq!(rows(&[]), vec![Row::Continue, Row::Separator, Row::Edit, Row::Separator, Row::Cancel]);
+    }
+
+    #[test]
+    fn each_row_settles_the_capture_as_the_reference_does() {
+        let presets = QuickTaskInfo::default_presets();
+        let mut task = TaskSettings::default();
+        task.after_capture_job = C::ShowQuickTaskMenu | C::ShowAfterCaptureWindow | C::CopyImageToClipboard;
+        task.after_upload_job = U::OpenURL;
+
+        // Continue: the capture's own tasks, the After capture window included.
+        assert_eq!(choose(&Row::Continue, &presets, &task), Some(task.clone()));
+
+        // A preset replaces both sets of tasks (so neither the menu nor the After capture window comes back).
+        let chosen = choose(&Row::Preset(0), &presets, &task).unwrap();
+        assert_eq!(chosen.after_capture_job, C::SaveImageToFile | C::UploadImageToHost);
+        assert_eq!(chosen.after_upload_job, U::CopyURLToClipboard);
+        assert_eq!(chosen.image_settings, task.image_settings);
+        let chosen = choose(&Row::Preset(6), &presets, &task).unwrap();
+        assert_eq!((chosen.after_capture_job, chosen.after_upload_job), (C::SaveImageToFile, U::None));
+
+        // Edit this menu, Cancel, a separator and a preset that is gone drop the capture.
+        for row in [Row::Edit, Row::Cancel, Row::Separator, Row::Preset(4), Row::Preset(99)] {
+            assert_eq!(choose(&row, &presets, &task), None, "{row:?}");
+        }
+    }
+
+    #[test]
+    fn the_menu_opens_with_continue_under_the_pointer_and_slides_into_the_work_area() {
+        let work = (0, 0, 1920, 1040);
+        // Room everywhere: Continue's centre is on the pointer.
+        assert_eq!(menu_origin((800, 500), (300, 500), (150, 21), work), (650, 479));
+        // Near the top left corner, the menu slides right and down.
+        assert_eq!(menu_origin((10, 5), (300, 500), (150, 21), work), (0, 0));
+        // Near the bottom right corner, it slides left and up to stay inside.
+        assert_eq!(menu_origin((1915, 1030), (300, 500), (150, 21), work), (1620, 540));
+        // A second monitor left of the first, with a taskbar at its top.
+        assert_eq!(menu_origin((-1900, 10), (300, 500), (150, 21), (-1920, 40, 1920, 1040)), (-1920, 40));
+        // Taller than the work area: from its top.
+        assert_eq!(menu_origin((500, 500), (300, 1200), (150, 21), work), (350, 0));
+    }
+
+    #[test]
+    fn preset_rows_show_the_label_and_the_first_tasks_icon() {
+        let presets = QuickTaskInfo::default_presets();
+        let pending: Pending = Rc::new(RefCell::new(None));
+        let built = entries(&presets, &pending);
+        let item = |index: usize| match &built[index] {
+            FlyoutEntry::Item(item) => (item.label.to_string(), item.icon.clone()),
+            FlyoutEntry::Separator => panic!("row {index} is a separator"),
+        };
+        assert_eq!(built.len(), 15);
+        assert!(matches!(built[1], FlyoutEntry::Separator));
+        assert!(matches!(built[6], FlyoutEntry::Separator));
+        let (label, icon) = item(5);
+        // "Annotate, Save, Upload, Copy URL": Annotate image comes first among its tasks.
+        assert_eq!(label, "Annotate, Save, Upload, Copy URL");
+        assert!(matches!(icon, sharex_ui::flyout::EntryIcon::Key(k) if k == i::IMAGE_EDITOR));
+        let (label, icon) = item(2);
+        assert_eq!(label, "Save, Upload, Copy URL");
+        assert!(matches!(icon, sharex_ui::flyout::EntryIcon::Key(k) if k == i::SAVE));
+        assert!(matches!(item(0).1, sharex_ui::flyout::EntryIcon::Key(k) if k == i::CIRCLE_PLAY));
+        assert!(matches!(item(14).1, sharex_ui::flyout::EntryIcon::Key(k) if k == i::CLOSE));
+    }
+}

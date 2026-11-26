@@ -34,7 +34,6 @@ ApplicationConfig.FirstTimeRunDate # Rust does not use the first run date; kept 
 ApplicationConfig.PNGStripColorSpaceInformation # Not modelled yet; kept through `other`
 ApplicationConfig.PrintSettings # Print image feature is not ported yet; kept through `other`
 ApplicationConfig.ProxySettings # Not a typed field: the app reads it from `other` (job_proxy); kept through `other`
-ApplicationConfig.QuickTaskPresets # Quick task menu is not ported yet; kept through `other`
 ApplicationConfig.RotateImageByExifOrientationData # Not modelled yet; kept through `other`
 ApplicationConfig.ScreenRecordRegion # Screen record region memory is not modelled yet; kept through `other`
 ApplicationConfig.URLEncodeIgnoreEmoji # Not modelled yet; kept through `other`

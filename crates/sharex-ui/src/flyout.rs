@@ -396,6 +396,13 @@ impl FlyoutMenu {
         self
     }
 
+    /// Opens with item `index` focused and highlighted, as a menu whose item is focused from code (`item.Focus()`)
+    /// when it opens: Enter runs it and the arrow keys move on from it.
+    pub fn focused(self, index: usize) -> Self {
+        self.shared.borrow_mut().nav.focus_initial(index);
+        self
+    }
+
     /// A menu in the standard `ContextMenu` style: 34px items with padding 12,8 and the accent gradient on hover,
     /// the toggle column only when an item has a toggle.
     pub fn context(id: impl Into<SharedString>, source: impl Fn(&App) -> Vec<FlyoutEntry> + 'static, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
