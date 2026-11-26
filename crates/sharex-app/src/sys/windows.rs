@@ -153,3 +153,56 @@ pub fn show_popup_at(native_handle: isize, rect: Option<super::DesktopRect>, act
     true
 }
 
+/// Where a window that goes over `rect` (desktop pixels) opens: on the display of the monitor that holds most of it,
+/// in that display's logical pixels, so the move onto `rect` after it opens stays on that monitor (#416). `None` when
+/// the monitors cannot be read.
+pub fn window_placement(rect: super::DesktopRect, cx: &gpui::App) -> Option<(gpui::Bounds<gpui::Pixels>, Option<gpui::DisplayId>)> {
+    let monitors = sharex_capture::monitors().ok()?;
+    let rects: Vec<super::DesktopRect> = monitors.iter().map(|m| (m.bounds.x, m.bounds.y, m.bounds.width as i32, m.bounds.height as i32)).collect();
+    let m = &monitors[super::monitor_for_rect(rect, &rects)?];
+    let scale = m.scale_factor.max(0.1);
+    let size = gpui::size(gpui::px(rect.2 as f32 / scale), gpui::px(rect.3 as f32 / scale));
+    Some(crate::actions_toolbar::placement_on(m, (rect.0, rect.1), size, cx))
+}
+
+/// The way to move a GPUI window from inside an app update (an `open_window` builder, a window update or an event)
+/// (#416): moves it over `rect` (desktop pixels) in front of everything, without activating it, and applies a style
+/// change (`SWP_FRAMECHANGED`). `gpui_display` is the display GPUI has the window on (`Window::display`; on Windows
+/// its id is the `HMONITOR`). When `rect` lies on another monitor, GPUI's `WM_MOVE` handler would update the app
+/// from inside `SetWindowPos` and abort ShareX, so then only the style and the z-order change now and the move
+/// happens right after the update. Returns whether the move waits.
+pub fn place_popup(native_handle: isize, gpui_display: Option<u64>, rect: super::DesktopRect, cx: &gpui::App) -> bool {
+    use windows_sys::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONEAREST};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsWindow, SetWindowPos, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+    if native_handle == 0 {
+        return false;
+    }
+    let h = native_handle as windows_sys::Win32::Foundation::HWND;
+    let (x, y, w, hgt) = rect;
+    let target = windows_sys::Win32::Foundation::RECT { left: x, top: y, right: x + w, bottom: y + hgt };
+    let monitor = unsafe { MonitorFromRect(&target, MONITOR_DEFAULTTONEAREST) } as u64;
+    let wait = super::move_must_wait(gpui_display, (monitor != 0).then_some(monitor));
+    unsafe {
+        if !wait {
+            SetWindowPos(h, HWND_TOPMOST, x, y, w, hgt, SWP_FRAMECHANGED | SWP_NOACTIVATE);
+            return false;
+        }
+        SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE);
+    }
+    // Every window should open on the display that holds its rect (`display_id`), so this is only the safety net.
+    log::warn!("a window opened on another monitor than {rect:?}; it moves there after this update");
+    cx.foreground_executor()
+        .spawn(async move {
+            unsafe {
+                // The window may be gone by then.
+                if IsWindow(h) != 0 {
+                    SetWindowPos(h, std::ptr::null_mut(), x, y, w, hgt, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+            }
+        })
+        .detach();
+    true
+}
+

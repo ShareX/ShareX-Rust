@@ -60,6 +60,83 @@ pub mod recycle;
 /// A rectangle in desktop pixels: x, y, width, height.
 pub type DesktopRect = (i32, i32, i32, i32);
 
+/// The monitor (an index into `monitors`, desktop pixels) a window at `rect` belongs to, as Windows picks it for a
+/// window (`MonitorFromRect` with `MONITOR_DEFAULTTONEAREST`): the one it overlaps most (the first of equals),
+/// otherwise the nearest. An empty rect counts as its top left pixel. `None` without monitors.
+pub fn monitor_for_rect(rect: DesktopRect, monitors: &[DesktopRect]) -> Option<usize> {
+    let (x, y, w, h) = (rect.0, rect.1, rect.2.max(1), rect.3.max(1));
+    let overlap = |m: &DesktopRect| {
+        let ow = (x + w).min(m.0 + m.2) - x.max(m.0);
+        let oh = (y + h).min(m.1 + m.3) - y.max(m.1);
+        if ow > 0 && oh > 0 { ow as i64 * oh as i64 } else { 0 }
+    };
+    let gap = |m: &DesktopRect| {
+        let dx = (m.0 - (x + w)).max(x - (m.0 + m.2)).max(0) as i64;
+        let dy = (m.1 - (y + h)).max(y - (m.1 + m.3)).max(0) as i64;
+        dx * dx + dy * dy
+    };
+    let mut best: Option<(usize, i64)> = None;
+    for (i, m) in monitors.iter().enumerate() {
+        let area = overlap(m);
+        if area > 0 && best.is_none_or(|(_, b)| area > b) {
+            best = Some((i, area));
+        }
+    }
+    best.map(|(i, _)| i).or_else(|| monitors.iter().enumerate().min_by_key(|(_, m)| gap(m)).map(|(i, _)| i))
+}
+
+/// Whether moving a GPUI window onto `target_monitor` must wait until the app update it is asked for in is done
+/// (#416). On Windows GPUI's `WM_MOVE` handler updates the app when the window lands on another monitor than the one
+/// GPUI has it on (`gpui_monitor`), and that panics and aborts ShareX while the app is already being updated. An
+/// unknown monitor counts as another one.
+pub fn move_must_wait(gpui_monitor: Option<u64>, target_monitor: Option<u64>) -> bool {
+    gpui_monitor.is_none() || gpui_monitor != target_monitor
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::{monitor_for_rect, move_must_wait};
+
+    /// A 1920x1080 primary monitor with a 2560x1440 one to its right, 200 pixels higher.
+    const MONITORS: [super::DesktopRect; 2] = [(0, 0, 1920, 1080), (1920, -200, 2560, 1440)];
+
+    #[test]
+    fn a_rect_belongs_to_the_monitor_it_overlaps_most() {
+        assert_eq!(monitor_for_rect((100, 100, 400, 300), &MONITORS), Some(0));
+        assert_eq!(monitor_for_rect((2000, 0, 400, 300), &MONITORS), Some(1));
+        // Straddling the edge: 100 pixels on the first monitor, 300 on the second.
+        assert_eq!(monitor_for_rect((1820, 100, 400, 300), &MONITORS), Some(1));
+        assert_eq!(monitor_for_rect((1620, 100, 400, 300), &MONITORS), Some(0));
+        // Half and half: the first of equals.
+        assert_eq!(monitor_for_rect((1720, 100, 400, 300), &MONITORS), Some(0));
+    }
+
+    #[test]
+    fn a_rect_off_every_monitor_belongs_to_the_nearest() {
+        assert_eq!(monitor_for_rect((100, 2000, 400, 300), &MONITORS), Some(0));
+        assert_eq!(monitor_for_rect((5000, 0, 400, 300), &MONITORS), Some(1));
+        // Above both: 400 pixels from the first, more than 1700 from the second.
+        assert_eq!(monitor_for_rect((100, -500, 100, 100), &MONITORS), Some(0));
+        assert_eq!(monitor_for_rect((0, 0, 10, 10), &[]), None);
+    }
+
+    #[test]
+    fn an_empty_rect_is_its_top_left_pixel() {
+        // On the shared edge the pixel is the second monitor's first column.
+        assert_eq!(monitor_for_rect((1920, 100, 0, 0), &MONITORS), Some(1));
+        assert_eq!(monitor_for_rect((1919, 100, 0, 0), &MONITORS), Some(0));
+    }
+
+    #[test]
+    fn a_move_waits_only_when_it_changes_or_cannot_tell_the_monitor() {
+        assert!(!move_must_wait(Some(7), Some(7)));
+        assert!(move_must_wait(Some(7), Some(8)));
+        assert!(move_must_wait(Some(7), None));
+        assert!(move_must_wait(None, Some(7)));
+        assert!(move_must_wait(None, None));
+    }
+}
+
 /// What the main window's taskbar button shows (`TaskbarProgressBarStatus` and the value `TaskbarManager` sets).
 /// [`set_taskbar_progress`] sets it on Windows (`ITaskbarList3`); macOS and Linux do nothing: the Avalonia app's
 /// `TaskbarManager` needs the main window's `HWND`, which .NET only has on Windows, so neither the Dock nor a Linux

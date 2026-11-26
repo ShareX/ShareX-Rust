@@ -221,13 +221,18 @@ fn to_physical(p: gpui::Point<Pixels>) -> Option<(i32, i32)> {
 pub(crate) fn placement(physical: (i32, i32), size: gpui::Size<Pixels>, cx: &App) -> Option<(Bounds<Pixels>, Option<gpui::DisplayId>)> {
     let monitors = sharex_capture::monitors().unwrap_or_default();
     let m = monitors.iter().find(|m| m.bounds.contains(physical.0, physical.1)).or(monitors.first())?;
+    Some(placement_on(m, physical, size, cx))
+}
+
+/// [`placement`] on the monitor `m`, which need not hold `physical` (a window that mostly lies on `m`).
+pub(crate) fn placement_on(m: &sharex_capture::MonitorInfo, physical: (i32, i32), size: gpui::Size<Pixels>, cx: &App) -> (Bounds<Pixels>, Option<gpui::DisplayId>) {
     let scale = m.scale_factor.max(0.1);
     let displays = cx.displays();
     let all: Vec<Bounds<Pixels>> = displays.iter().map(|d| d.bounds()).collect();
     let display = crate::notification::match_display(m.logical, &all).map(|i| displays[i].clone());
     let base = display.as_ref().map_or(point(px(m.logical.0), px(m.logical.1)), |d| d.bounds().origin);
     let origin = point(base.x + px((physical.0 - m.bounds.x) as f32 / scale), base.y + px((physical.1 - m.bounds.y) as f32 / scale));
-    Some((Bounds::new(origin, size), display.map(|d| d.id())))
+    (Bounds::new(origin, size), display.map(|d| d.id()))
 }
 
 /// What sets the bar's `Topmost` in `ActionsToolbarWindow`, besides opening it.
@@ -416,7 +421,7 @@ fn open(cx: &mut App) {
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         // A plain popup without Windows 11's frame, activated (`Activate()`), where GPUI placed it.
-        crate::platform::make_menu_popup(window, true, None);
+        crate::platform::make_menu_popup(window, true, None, cx);
         if !topmost {
             crate::platform::set_topmost(window, false);
         }
@@ -635,7 +640,7 @@ impl ActionsToolbarWindow {
         let opened = cx.open_window(options, move |window, cx| {
             // A plain popup without the Windows 11 frame, where GPUI placed it; it never takes the focus. Its exact
             // place and size follow after this event.
-            crate::platform::make_menu_popup(window, false, None);
+            crate::platform::make_menu_popup(window, false, None, cx);
             let content = Some(sharex_ui::tooltip::Tooltip::view(text, window, cx));
             cx.new(|_| TooltipWindow { content })
         });
