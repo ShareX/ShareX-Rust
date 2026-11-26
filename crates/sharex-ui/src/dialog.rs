@@ -1,31 +1,29 @@
 //! Standard buttons and in-window dialogs.
 
-use crate::{content_text, controls::button_frame, hsla, icon, Theme};
+use crate::controls::{button_frame, text_button_frame, ButtonContent};
+use crate::{content_text, hsla, icon, Theme};
 use gpui::{
     div, px, AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window,
 };
 use sharex_theme::{Palette, Rgba8};
 
-/// A standard `Button`: height 40 (`MinHeight` where the content is taller), padding 10,6, 13px text. Name it after
-/// the text the caller puts in it ([`crate::a11y::name`]).
+/// A standard `Button` holding a string: height 40 (`MinHeight` where the content is taller), padding 10,6, 13px text
+/// in the colour of each state ([`ButtonContent::Text`]). Name it after the text the caller puts in it
+/// ([`crate::a11y::name`]).
 pub fn button(id: impl Into<ElementId>, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    content_text(button_frame(id, p, false, false))
-        .min_h(px(40.0))
-        .px(px(10.0))
-        .py(px(6.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(13.0))
-        .font_weight(gpui::FontWeight::NORMAL)
-        .text_color(hsla(p.text))
+    button_for(id, ButtonContent::Text, true, p)
 }
 
 /// A `Button.primary`: the accent fill with `Accent.Border`. Name it after its text, as [`button`].
 pub fn primary_button(id: impl Into<ElementId>, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    content_text(button_frame(id, p, true, false))
-        .border_color(hsla(p.accent_border))
+    button_for(id, ButtonContent::Primary, true, p)
+}
+
+/// [`button`] for any content, disabled when `enabled` is false: a `TextBlock` (alone or beside an icon) keeps its
+/// colour when hovered, and a primary button keeps the accent foreground when disabled ([`crate::controls::button_text`]).
+pub fn button_for(id: impl Into<ElementId>, content: ButtonContent, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    content_text(text_button_frame(id, content, enabled, p))
         .min_h(px(40.0))
         .px(px(10.0))
         .py(px(6.0))
@@ -34,7 +32,6 @@ pub fn primary_button(id: impl Into<ElementId>, p: &Palette) -> gpui::Stateful<g
         .justify_center()
         .text_size(px(13.0))
         .font_weight(gpui::FontWeight::NORMAL)
-        .text_color(hsla(p.accent_foreground))
 }
 
 /// `SizeToContent="Height"`: put this inside the element whose natural height the window's content should have

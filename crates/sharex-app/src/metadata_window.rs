@@ -610,7 +610,7 @@ fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, en
         .flex()
         .items_center()
         .gap(px(8.0))
-        .text_color(hsla(fg))
+        .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest))
         .child(icon(icon_key, 14.0, fg))
         .child(text_block(label, cx))
 }

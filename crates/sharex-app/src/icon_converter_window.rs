@@ -18,10 +18,10 @@ use gpui::{
 use image::RgbaImage;
 use sharex_icons::app as i;
 use sharex_l10n::{tools as s, tr};
-use sharex_theme::{Palette, Rgba8};
+use sharex_theme::Palette;
 use sharex_tools::icon_converter::{self as ic, IconBitDepth};
 use sharex_ui::controls::disabled_foreground;
-use sharex_ui::{form, hsla, icon, Theme};
+use sharex_ui::{form, form::RadioContent, hsla, icon, Theme};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -320,7 +320,7 @@ impl IconConverterWindow {
             .child(section_heading(tr(s::IconConverterWindow_Image), p))
             .child(path_text(path, p).flex_1())
             .child(
-                sharex_ui::content_text(sharex_ui::controls::button_frame("icon-browse", p, false, !enabled))
+                sharex_ui::content_text(sharex_ui::controls::text_button_frame("icon-browse", sharex_ui::controls::ButtonContent::Text, enabled, p))
                     .min_h(px(40.0))
                     .px(px(10.0))
                     .py(px(6.0))
@@ -328,7 +328,6 @@ impl IconConverterWindow {
                     .items_center()
                     .justify_center()
                     .font_weight(FontWeight::NORMAL)
-                    .text_color(hsla(if enabled { p.text } else { disabled_foreground(p) }))
                     .child(tr(s::IconConverterWindow_Browse))
                     .when(enabled, |d| d.on_click(cx.listener(|this, _, window, cx| this.browse(window, cx)))),
             )
@@ -470,9 +469,7 @@ fn path_text(text: String, p: &Palette) -> gpui::Div {
     div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
 }
 
-/// A Fluent `RadioButton` (`MinHeight` 32) with a `TextBlock FontWeight="Normal"` as its content: a 20px circle with
-/// a 1px `SystemBaseMediumColor` ring (the accent border on hover), filled with the accent and an 8px
-/// `Accent.Foreground` dot when checked (`ControlStyles.axaml`, measured on the reference), 8px from the text.
+/// A Fluent `RadioButton` ([`sharex_ui::form::radio_button`]) with a `TextBlock FontWeight="Normal"` as its content.
 fn radio_button(
     id: impl Into<gpui::ElementId>,
     label: &'static str,
@@ -480,31 +477,7 @@ fn radio_button(
     theme: &Theme,
     on_select: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    let p = &theme.palette;
-    let ring_color = if p.is_dark() { Rgba8::argb(0x99FFFFFF) } else { Rgba8::argb(0x99000000) };
-    let hover_border = hsla(p.accent_border);
-    let mut ring = div().size(px(20.0)).flex_none().rounded_full().flex().items_center().justify_center();
-    ring = if checked {
-        ring.bg(hsla(p.accent_start)).child(div().size(px(8.0)).rounded_full().bg(hsla(p.accent_foreground)))
-    } else {
-        ring.border_1().border_color(hsla(ring_color)).group_hover("radio", move |s| s.border_color(hover_border))
-    };
-    div()
-        .id(id)
-        .group("radio")
-        .min_h(px(32.0))
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .font_family(theme.font_family)
-        .line_height(relative(theme.line_height))
-        .font_weight(FontWeight::NORMAL)
-        .text_color(hsla(p.text))
-        .cursor_pointer()
-        .child(ring)
-        .child(label)
-        .on_click(move |_, window, cx| on_select(window, cx))
-        .map(|d| sharex_ui::focus::tab_stop(d, true, p))
+    sharex_ui::form::radio_button(id, label, RadioContent::TextBlock, text_block(label, theme), checked, &theme.palette, on_select)
 }
 
 impl Render for IconConverterWindow {
@@ -547,7 +520,7 @@ impl Render for IconConverterWindow {
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .text_color(hsla(fg))
+                            .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_convert, &p).rest))
                             .child(icon(i::FILE_DOWNLOAD, 12.0, fg))
                             .child(text_block(tr(s::IconConverterWindow_Convert), &theme))
                             .when(can_convert, |d| d.on_click(cx.listener(|this, _, window, cx| this.convert(window, cx)))),

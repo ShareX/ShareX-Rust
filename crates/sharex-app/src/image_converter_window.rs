@@ -766,7 +766,7 @@ impl ImageConverterWindow {
                         .items_center()
                         .gap(px(8.0))
                         .child(
-                            dialog::button("convert-add", p)
+                            dialog::button_for("convert-add", sharex_ui::controls::ButtonContent::TextBlock, true, p)
                                 .gap(px(8.0))
                                 .child(icon(i::PLUS, 12.0, p.text))
                                 .child(text_block(tr(s::ImageThumbnailerWindow_Add), cx))
@@ -918,7 +918,7 @@ impl Render for ImageConverterWindow {
                         .items_center()
                         .gap(px(8.0))
                         .font_weight(FontWeight::NORMAL)
-                        .text_color(hsla(fg))
+                        .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_convert, &p).rest))
                         .child(icon(i::REFRESH, 12.0, fg))
                         .child(text_block(tr(s::ImageConverterWindow_Convert_images), cx))
                         .when(can_convert, |d| d.on_click(cx.listener(|this, _, window, cx| this.convert(window, cx)))),

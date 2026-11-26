@@ -241,7 +241,7 @@ impl HotkeySettingsWindow {
             .items_center()
             .gap(px(7.0))
             .child(icon(icon_key, 14.0, fg))
-            .child(div().text_color(hsla(fg)).child(label))
+            .child(div().text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, &p).rest)).child(label))
             .when(enabled, |d| d.on_click(cx.listener(move |v, _, _, cx| action(v, cx))))
     }
 }

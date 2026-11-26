@@ -734,7 +734,7 @@ impl StartupWindow {
             .justify_center()
             .gap(px(8.0))
             .font_weight(FontWeight::NORMAL)
-            .text_color(hsla(fg))
+            .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, !self.busy, p).rest))
             .child(icon(icon_key, 24.0, fg))
             .child(label)
     }

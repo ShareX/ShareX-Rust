@@ -597,7 +597,7 @@ fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, en
         .items_center()
         .gap(px(7.0))
         .font_weight(FontWeight::NORMAL)
-        .text_color(hsla(fg))
+        .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest))
         .when(enabled, |d| d.cursor_pointer())
         .child(icon(icon_key, 13.0, fg))
         .child(label)
