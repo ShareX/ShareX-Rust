@@ -3,7 +3,7 @@
 
 use crate::columns::{ColumnLayout, HistoryColumn, MIN_COLUMN_WIDTH};
 use crate::dialogs::Modal;
-use crate::widgets::{by_value, checkered, combo, empty_state, text_box, toolbar_button, watermark};
+use crate::widgets::{by_value, checkered, combo, empty_state, toolbar_button, watermark};
 use crate::{file_exists, is_image, HistoryServices};
 use chrono::{Datelike, Local, NaiveDate};
 use gpui::component::input::{InputEvent, InputState};
@@ -1401,7 +1401,7 @@ impl HistoryView {
             }
         };
         // The combo is named after the check box in front of it.
-        let host_frame = sharex_ui::a11y::name(text_box(&p).id("host-box"), tr(s::HistoryWindows_Host))
+        let host_frame = sharex_ui::a11y::name(sharex_ui::fields::edit_combo_box(&gpui::Focusable::focus_handle(&a.host, cx), &p).id("host-box"), tr(s::HistoryWindows_Host))
             .w(px(96.0))
             .pr_0()
             .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(crate::widgets::input(&a.host), tr(s::HistoryWindows_Host))).children(watermark(&a.host, tr(s::HistoryWindows_All_hosts), 0.0, cx)))

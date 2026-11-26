@@ -94,6 +94,26 @@ pub fn text_box_for(focus: &gpui::FocusHandle, enabled: bool, p: &Palette) -> gp
     text_box_with(enabled, p).child(crate::form::focused_text_box(focus, enabled, p))
 }
 
+/// An editable `ComboBox` (`IsEditable`): a [`text_box`]-sized frame whose fill, hover, border and text part are
+/// painted by [`crate::form::edit_combo_frame`] ([`crate::form::edit_combo_look`]), so the text part can cover the
+/// border left of the drop-down column while the input whose focus handle is `focus` has the focus or the pointer is
+/// over that part. Add the input and an [`crate::form::EDIT_COMBO_DROP_WIDTH`] drop-down column (border included)
+/// after it.
+pub fn edit_combo_box(focus: &gpui::FocusHandle, p: &Palette) -> gpui::Div {
+    content_text(div())
+        .min_h(px(40.0))
+        .px(px(8.0))
+        .flex()
+        .items_center()
+        .rounded(px(4.0))
+        // Laid out as the text box's 1px border; the frame element paints it.
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .font_weight(FontWeight::NORMAL)
+        .text_color(hsla(p.text))
+        .child(crate::form::edit_combo_frame(focus))
+}
+
 /// Goes over the input of a disabled [`text_box_with`] to take the pointer, as a disabled control does. GPUI Kit's
 /// `Input` draws a disabled input's text at half opacity, where ShareX's `TextBox:disabled` keeps it at full strength,
 /// so a disabled text box makes its input read-only (`Input::readonly`) under this instead of disabling it, and skips
