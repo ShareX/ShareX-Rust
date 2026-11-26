@@ -54,6 +54,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::Ruler => crate::ruler::open(cx),
         HotkeyType::ImageResizer => crate::image_resizer_window::show(Vec::new(), cx),
         HotkeyType::ImageSplitter => crate::image_splitter_window::show(cx),
+        HotkeyType::ImageCombiner => crate::image_combiner_window::show(Vec::new(), task, cx),
         HotkeyType::ImageConverter => crate::image_converter_window::show(Vec::new(), cx),
         HotkeyType::IconConverter => crate::icon_converter_window::show(cx),
         HotkeyType::ImageThumbnailer => crate::image_thumbnailer_window::show(cx),

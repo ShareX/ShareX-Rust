@@ -386,7 +386,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 t!(MainMenuBuilder_BackgroundRemover, i::BACKGROUND_REMOVER),
                 ToolEntry { action: Rc::new(job(HotkeyType::IconConverter)), ..t!(MainMenuBuilder_IconConverter, i::ICON_CONVERTER) },
                 t!(MainMenuBuilder_ImageBeautifier, i::IMAGE_BEAUTIFIER),
-                t!(MainMenuBuilder_ImageCombiner, i::COMBINE),
+                ToolEntry { action: Rc::new(job(HotkeyType::ImageCombiner)), ..t!(MainMenuBuilder_ImageCombiner, i::COMBINE) },
                 t!(MainMenuBuilder_ImageComparer, i::IMAGE_COMPARER),
                 image_converter,
                 image_editor,
