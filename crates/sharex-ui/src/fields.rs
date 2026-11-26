@@ -91,9 +91,9 @@ pub fn text_box_with(enabled: bool, p: &Palette) -> gpui::Div {
 /// Goes over the input of a disabled [`text_box_with`] to take the pointer, as a disabled control does. GPUI Kit's
 /// `Input` draws a disabled input's text at half opacity, where ShareX's `TextBox:disabled` keeps it at full strength,
 /// so a disabled text box makes its input read-only (`Input::readonly`) under this instead of disabling it, and skips
-/// it in tab navigation ([`crate::focus::skip_input`]).
-pub fn disabled_input_cover() -> gpui::Stateful<gpui::Div> {
-    div().id("disabled-input-cover").absolute().inset_0().occlude()
+/// it in tab navigation ([`crate::focus::skip_input`]). The wheel still reaches the scroll viewer behind it.
+pub fn disabled_input_cover() -> gpui::Div {
+    div().absolute().inset_0().block_mouse_except_scroll()
 }
 
 /// A `ComboBox` (height 40, padding 12,7 with the chevron in a 38px column) showing `text`, or the placeholder in
