@@ -650,11 +650,13 @@ impl ImageConverterWindow {
                 .on_click(cx.listener(|this, _, window, cx| this.browse_output_folder(window, cx))),
         );
         // `ScrollViewer HorizontalScrollBarVisibility="Disabled"` around the options.
+        let options_scroll = sharex_ui::focus::keyed_scroll("convert-options", window, cx);
         div().w(px(340.0)).flex_none().min_h_0().child(
-            div()
+            sharex_ui::focus::scroll_viewer(div(), &options_scroll)
                 .id("convert-options")
                 .size_full()
                 .overflow_y_scroll()
+                .track_scroll(&options_scroll)
                 .flex()
                 .flex_col()
                 .gap(px(12.0))

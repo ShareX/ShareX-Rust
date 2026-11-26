@@ -765,7 +765,7 @@ impl CustomUploaderSettings {
         let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
         let active = filtered.iter().position(|(i, _, _)| self.selected == Some(*i));
         let rows: Vec<usize> = filtered.iter().map(|(i, _, _)| *i).collect();
-        let scroll = sharex_ui::focus::list_scroll("uploader-list", window, cx);
+        let scroll = sharex_ui::focus::keyed_scroll("uploader-list", window, cx);
         let view = cx.entity().downgrade();
         let to = scroll.clone();
         let select = move |n: usize, window: &mut Window, cx: &mut gpui::App| {
@@ -1219,7 +1219,8 @@ impl CustomUploaderSettings {
                 grid.into_any_element()
             }
         };
-        div().id("section").flex_1().min_h_0().overflow_y_scroll().pr(px(4.0)).flex().flex_col().gap(px(10.0)).child(title).child(body).into_any_element()
+        let scroll = sharex_ui::focus::keyed_scroll("section", window, cx);
+        sharex_ui::focus::scroll_viewer(div(), &scroll).id("section").flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).pr(px(4.0)).flex().flex_col().gap(px(10.0)).child(title).child(body).into_any_element()
     }
 
     /// Beautify or minify the JSON or XML request data.

@@ -1410,7 +1410,8 @@ impl DestinationSettingsWindow {
             })
             .collect();
 
-        let mut list = div().id("ext-routes-list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(4.0));
+        let scroll = sharex_ui::focus::keyed_scroll("ext-routes-list", window, cx);
+        let mut list = sharex_ui::focus::scroll_viewer(div(), &scroll).id("ext-routes-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).flex().flex_col().gap(px(4.0));
         for (idx, r) in filtered.iter().enumerate() {
             let (ok, desc) = describe_route_target(&r.target, table, uploaders);
             let ext_edit = r.extension.clone();
@@ -1663,7 +1664,8 @@ impl DestinationSettingsWindow {
             );
         }
 
-        let mut route_rows = div().id("dest-routes-list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(5.0));
+        let scroll = sharex_ui::focus::keyed_scroll("dest-routes-list", window, cx);
+        let mut route_rows = sharex_ui::focus::scroll_viewer(div(), &scroll).id("dest-routes-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).flex().flex_col().gap(px(5.0));
         for (idx, route) in table.routes.iter().enumerate() {
             let ft_key = route.file_type.to_key();
             let ft_name = table.file_type_name(&route.file_type);
@@ -1883,7 +1885,7 @@ impl DestinationSettingsWindow {
         // Left sidebar: instances list + create new
         // A list as the app's others (a `ListBox`): one tab stop, the arrow keys move the selection.
         let focus = sharex_ui::focus::list_focus("instances-list", window, cx);
-        let scroll = sharex_ui::focus::list_scroll("instances-list", window, cx);
+        let scroll = sharex_ui::focus::keyed_scroll("instances-list", window, cx);
         let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
         let ids: Vec<String> = table.instances.iter().map(|i| i.id.clone()).collect();
         let current = ids.iter().position(|id| self.selected_instance_id.as_deref() == Some(id.as_str()));
@@ -2146,7 +2148,8 @@ impl DestinationSettingsWindow {
                         None => div(),
                     };
                     // The rows scroll inside the card; the action bar below stays on screen.
-                    let scroll = div().id("inst-settings-scroll").flex_1().min_h_0().overflow_y_scroll().child(body);
+                    let viewer = sharex_ui::focus::keyed_scroll("inst-settings-scroll", window, cx);
+                    let scroll = sharex_ui::focus::scroll_viewer(div(), &viewer).id("inst-settings-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&viewer).child(body);
                     if s3_page || ftp_page {
                         // These pages bring their own title and cards.
                         div().flex_1().min_h_0().flex().flex_col().child(scroll)

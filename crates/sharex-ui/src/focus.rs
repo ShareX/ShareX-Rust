@@ -222,7 +222,7 @@ pub fn list_focus(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -
 /// The scroll position of a list that is one tab stop, kept across frames under `id`: track it on the list and
 /// scroll to the item the keyboard moves to (`ScrollHandle::scroll_to_item`), as `ListBox` brings its focused item
 /// into view.
-pub fn list_scroll(id: &str, window: &mut Window, cx: &mut App) -> ScrollHandle {
+pub fn keyed_scroll(id: &str, window: &mut Window, cx: &mut App) -> ScrollHandle {
     window.use_keyed_state(gpui::SharedString::from(format!("{id}-scroll")), cx, |_, _| ScrollHandle::new()).read(cx).clone()
 }
 

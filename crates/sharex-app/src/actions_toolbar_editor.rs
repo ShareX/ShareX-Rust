@@ -296,7 +296,7 @@ impl Render for ActionsToolbarEditor {
         let hover = hsla(p.control_background_hover);
         // `ListBox ActionList`: one tab stop, the arrow keys move the selection.
         let focus = sharex_ui::focus::list_focus("action-list", window, cx);
-        let scroll = sharex_ui::focus::list_scroll("action-list", window, cx);
+        let scroll = sharex_ui::focus::keyed_scroll("action-list", window, cx);
         let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
         let (view, to) = (cx.entity().downgrade(), scroll.clone());
         let pick = move |n: usize, _: &mut Window, cx: &mut gpui::App| {

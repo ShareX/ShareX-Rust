@@ -468,7 +468,7 @@ impl MainWindow {
             })
     }
 
-    fn navigation(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn navigation(&mut self, scroll: gpui::ScrollHandle, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = Theme::get(cx);
         let (p, d) = (theme.palette.clone(), theme.density.clone());
         let sections = menus::navigation(cx);
@@ -516,7 +516,7 @@ impl MainWindow {
             }
             panel = panel.child(wrapper);
         }
-        div()
+        sharex_ui::focus::scroll_viewer(div(), &scroll)
             .id("navigation")
             .flex_none()
             .min_w(px(d.nav_min_width))
@@ -525,6 +525,7 @@ impl MainWindow {
             .border_r_1()
             .border_color(hsla(p.border))
             .overflow_y_scroll()
+            .track_scroll(&scroll)
             .text_size(px(13.0))
             .child(panel)
     }
@@ -782,7 +783,7 @@ impl Render for MainWindow {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let title_bar = self.title_bar(window, cx);
-        let navigation = self.navigation(cx);
+        let navigation = self.navigation(sharex_ui::focus::keyed_scroll("navigation", window, cx), cx);
         if is_list_view(cx) {
             self.release_thumbnails();
         } else {

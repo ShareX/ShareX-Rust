@@ -376,6 +376,7 @@ impl ClipboardFormatsPage {
 
     /// `ClipboardFormatEditorOverlay`: the modal scrim over the whole window and the 640px editor on it.
     fn editor_overlay(&self, editor: &Editor, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let body_scroll = sharex_ui::focus::keyed_scroll("clipboard-format-editor-body", window, cx);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let label = |text: &'static str| div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text);
@@ -421,11 +422,12 @@ impl ClipboardFormatsPage {
                     ),
             )
             .child(
-                div()
+                sharex_ui::focus::scroll_viewer(div(), &body_scroll)
                     .id("clipboard-format-editor-body")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&body_scroll)
                     .child(
                         div()
                             .mr(px(4.0))

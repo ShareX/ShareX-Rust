@@ -723,7 +723,7 @@ impl Render for SettingsView {
         let item = d.settings_nav_item_margin;
         // The `TreeView` is one tab stop; Up, Down, Home and End move the selection, which shows its page.
         let focus = crate::focus::list_focus("settings-nav", window, cx);
-        let scroll = crate::focus::list_scroll("settings-nav", window, cx);
+        let scroll = crate::focus::keyed_scroll("settings-nav", window, cx);
         let ring = crate::focus::keyboard_focused(&focus, window, cx);
         let current = visible.iter().position(|pg| pg.id == self.selected);
         let ids: Vec<&'static str> = visible.iter().map(|pg| pg.id).collect();

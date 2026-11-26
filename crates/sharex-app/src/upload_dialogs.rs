@@ -1200,7 +1200,7 @@ impl PromptDialog {
             PromptBody::Select(select) => {
                 // One tab stop: Up, Down, Home and End move the selection, Enter takes it.
                 let focus = sharex_ui::focus::list_focus("select-options", window, cx);
-                let scroll = sharex_ui::focus::list_scroll("select-options", window, cx);
+                let scroll = sharex_ui::focus::keyed_scroll("select-options", window, cx);
                 let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
                 let current = Some(select.selected);
                 let (view, to) = (cx.entity().downgrade(), scroll.clone());
@@ -1269,7 +1269,7 @@ impl PromptDialog {
                     .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(picker.reason.clone()));
                 // One tab stop: Up, Down, Home and End move the selection, Enter takes it.
                 let focus = sharex_ui::focus::list_focus("instance-picker-options", window, cx);
-                let scroll = sharex_ui::focus::list_scroll("instance-picker-options", window, cx);
+                let scroll = sharex_ui::focus::keyed_scroll("instance-picker-options", window, cx);
                 let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
                 let current = picker.selected;
                 let (view, to) = (cx.entity().downgrade(), scroll.clone());

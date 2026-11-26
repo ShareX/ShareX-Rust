@@ -355,7 +355,7 @@ impl Render for HotkeySettingsWindow {
         // The `ListBox` is one tab stop: the arrow keys move the selection, and the buttons in a row are reached with
         // the pointer, not with Tab (`TabNavigation="Once"`).
         let focus = sharex_ui::focus::list_focus("hotkey-rows", window, cx);
-        let scroll = sharex_ui::focus::list_scroll("hotkey-rows", window, cx);
+        let scroll = sharex_ui::focus::keyed_scroll("hotkey-rows", window, cx);
         let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
         let has_focus = focus.is_focused(window);
         let current = self.selected;
