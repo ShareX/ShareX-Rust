@@ -379,6 +379,13 @@ thread_local! {
     static RESTORE: RefCell<Vec<(WeakFocusHandle, Option<WeakFocusHandle>)>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Whether an open menu has the keyboard focus. A menu drawn deferred from inside a view (a scroll bar's menu) is
+/// still that view's descendant for keys, so a window that captures Escape at its root checks this to leave the key
+/// to the menu, as a key in the C# menu's popup never reaches the window.
+pub fn has_focus(window: &Window) -> bool {
+    RESTORE.with(|r| r.borrow().iter().any(|(menu, _)| menu.upgrade().is_some_and(|m| m.is_focused(window))))
+}
+
 /// The focus a menu taking it from `focused` gives back: what `focused` had, when it is a menu itself (one menu
 /// replacing another).
 fn focus_to_restore(focused: Option<FocusHandle>) -> Option<WeakFocusHandle> {

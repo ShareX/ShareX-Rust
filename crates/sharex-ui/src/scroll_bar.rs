@@ -701,6 +701,7 @@ impl Element for ScrollBar {
                         self.handle.end_drag();
                     }
                     a.press = None;
+                    a.right_press = false;
                     a.repeat = None;
                     a.hovered = false;
                     a.hover_part = None;
