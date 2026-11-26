@@ -679,7 +679,8 @@ fn editor_card(state: &Entity<TextareaState>, readonly: bool, p: &Palette) -> gp
 }
 
 fn action_button(id: &'static str, icon_key: &'static str, label: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    button_frame(id, p, false, false)
+    // Named after its text.
+    sharex_ui::a11y::name(button_frame(id, p, false, false), label)
         .min_h(px(30.0))
         .px(px(10.0))
         .py(px(4.0))
