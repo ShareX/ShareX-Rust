@@ -210,7 +210,8 @@ fn read_files(data: &IDataObject) -> Vec<PathBuf> {
 }
 
 /// Whether the drag has virtual files: no `CF_HDROP`, `FileContents` listed and a `FileGroupDescriptorW` with entries
-/// (`ProvideFormats` and `OleVirtualFileData.TryCreateFiles`).
+/// (`ProvideFormats` and `OleVirtualFileData.TryCreateFiles`). Unlike Avalonia it does not ask for each file's contents
+/// while the drag is over the window, so a source that lists files it cannot give still counts as files.
 fn has_virtual_files(data: &IDataObject) -> bool {
     let formats = listed_formats(data);
     if formats.contains(&CF_HDROP.0) || !formats.contains(&file_contents_format()) {

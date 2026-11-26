@@ -142,7 +142,8 @@ fn u32_at(data: &[u8], at: usize) -> u32 {
 /// or `BI_BITFIELDS` (16 or 32 bits), more colours than the bit depth has, or pixels that do not fit.
 ///
 /// The offset is the one GDI uses: the colour masks follow only a 40-byte header (later headers hold them), and a
-/// colour table follows when the header counts one.
+/// colour table follows when the header counts one. Avalonia adds the masks after any header and skips a colour table
+/// above 8 bits, which misreads those rare DIBs (D031).
 pub fn dib_pixel_offset(data: &[u8]) -> Option<usize> {
     if data.len() < INFO_HEADER {
         return None;
