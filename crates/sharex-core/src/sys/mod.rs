@@ -1,0 +1,85 @@
+//! Platform code for `sharex-core` (R003 §6 rule 4): each function here picks the platform's module.
+
+#[cfg(windows)]
+mod windows;
+
+/// The registry key ShareX's system options live under, in `HKEY_LOCAL_MACHINE` and `HKEY_CURRENT_USER`
+/// (`SystemOptions.RegistryPath`).
+pub const SYSTEM_OPTIONS_KEY: &str = r"SOFTWARE\ShareX";
+
+/// `SystemOptions.GetSystemOptionString`: the string value `name` under [`SYSTEM_OPTIONS_KEY`], read from
+/// `HKEY_LOCAL_MACHINE` first and from `HKEY_CURRENT_USER` when the machine has no string there. An empty string
+/// in `HKEY_LOCAL_MACHINE` is a value, so the user's key is not read. Windows only: elsewhere there is no
+/// registry and the option is never set.
+pub fn system_option_string(name: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::system_option_string(SYSTEM_OPTIONS_KEY, name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        None
+    }
+}
+
+/// Gives the finished file `from` the name `to` in one step, failing instead of replacing a file named `to`, like
+/// .NET's `File.Move`. Both paths must be in the same folder. Windows: `MoveFileExW` without
+/// `MOVEFILE_REPLACE_EXISTING`, which also works on FAT32 and exFAT. Elsewhere: a hard link, then `from` is
+/// removed (the old `PersonalPath.cfg` this is for only ever existed on Windows).
+pub fn rename_no_replace(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        windows::rename_no_replace(from, to)
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::hard_link(from, to)?;
+        let _ = std::fs::remove_file(from);
+        Ok(())
+    }
+}
+
+/// Whether .NET would throw `FileNotFoundException` for `error` from a folder operation: Windows'
+/// `ERROR_FILE_NOT_FOUND`. On Linux and macOS .NET reports a missing path in a folder operation as
+/// `DirectoryNotFoundException`, so nothing counts there.
+pub fn is_file_not_found(error: &std::io::Error) -> bool {
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
+    cfg!(windows) && error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND)
+}
+
+/// The order of `GetSystemOptionString`: the machine's value, and the user's only when the machine has none. An
+/// empty machine value counts as a value.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn machine_then_user(
+    machine: impl FnOnce() -> Option<String>,
+    user: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    machine().or_else(user)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_machine_value_wins_and_an_empty_one_still_counts() {
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(machine_then_user(|| some("M"), || some("U")), some("M"));
+        assert_eq!(machine_then_user(|| None, || some("U")), some("U"));
+        // `GetValueString` returned "", which is not null, so `HKEY_CURRENT_USER` is not read.
+        assert_eq!(
+            machine_then_user(|| some(""), || panic!("the user key was read")),
+            some("")
+        );
+        assert_eq!(machine_then_user(|| None, || None), None);
+    }
+
+    #[test]
+    fn only_windows_file_not_found_counts_as_file_not_found() {
+        let not_found = std::io::Error::from_raw_os_error(2);
+        assert_eq!(is_file_not_found(&not_found), cfg!(windows));
+        assert!(!is_file_not_found(&std::io::Error::from_raw_os_error(3)));
+        assert!(!is_file_not_found(&std::io::Error::other("x")));
+    }
+}
