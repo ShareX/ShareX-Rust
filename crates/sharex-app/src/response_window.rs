@@ -16,6 +16,7 @@ use sharex_ui::controls::button_frame;
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::http::ResponseInfo;
 use sharex_uploaders::UploadResult;
+use crate::migration_report::line_box;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
@@ -442,7 +443,7 @@ impl ResponseWindow {
         cx.notify();
     }
 
-    fn header(&self, p: &Palette) -> gpui::Div {
+    fn header(&self, p: &Palette, line_height: f32) -> gpui::Div {
         let summary = if self.result.is_error() {
             tr(u::ResponseWindow_The_upload_completed_with_an_error)
         } else {
@@ -477,16 +478,19 @@ impl ResponseWindow {
                     .flex_col()
                     .gap(px(3.0))
                     .child(
+                        // Avalonia rounds each line up to whole pixels: 24px text takes 32, 13px text 18.
                         div()
                             .text_size(px(24.0))
+                            .line_height(line_box(24.0, line_height))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(p.text))
                             .child(SharedString::from(tr(u::ResponseWindow_Upload_response))),
                     )
                     .child(
+                        // `TextBlock.page-description` keeps the global `TextBlock`'s SemiBold.
                         div()
                             .text_size(px(13.0))
-                            .font_weight(FontWeight::NORMAL)
+                            .line_height(line_box(13.0, line_height))
                             .text_color(hsla(p.text_secondary))
                             .child(SharedString::from(summary)),
                     ),
@@ -523,6 +527,8 @@ impl ResponseWindow {
                     .relative()
                     .px(px(11.0))
                     .py(px(6.0))
+                    // The label's line is rounded up to 18, so the item is 30 high.
+                    .line_height(line_box(13.0, Theme::get(cx).line_height))
                     .rounded(px(4.0))
                     .cursor_pointer()
                     .flex()
@@ -619,6 +625,7 @@ impl ResponseWindow {
     }
 
     fn response_text_panel(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let line_height = Theme::get(cx).line_height;
         let text_entity = self.response_text.clone();
         let bar = div()
             .flex()
@@ -652,8 +659,9 @@ impl ResponseWindow {
             .child(content_card(p).p(px(8.0)).child(bar))
             // `FormatStatusText`'s row: hidden it is empty, but the grid's `RowSpacing` still puts 8 on each side of it,
             // so the text card sits 8 lower than on the other two pages (measured on the reference: 226 against 218).
+            // Shown, it is a plain `TextBlock`: 13px SemiBold on an 18px line, wrapped.
             .child(div().when_some(self.format_error.clone(), |d, err| {
-                d.text_size(px(12.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(SharedString::from(err))
+                d.line_height(line_box(13.0, line_height)).text_color(hsla(p.task_cancel_border)).child(SharedString::from(err))
             }))
             .child(editor_card(&self.response_text, false, p))
             .into_any_element()
@@ -722,7 +730,7 @@ impl Render for ResponseWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
-        let header = self.header(&p);
+        let header = self.header(&p, theme.line_height);
         let tabs = self.tabs(&p, window, cx);
         let body = match self.section {
             Section::Result => self.result_panel(&p),

@@ -1378,7 +1378,7 @@ impl CustomUploaderSettings {
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_Result), &p))
                 // `TextBox.dense` (padding 7,4), 90 high and read-only: it takes the focus, with the focused border,
                 // and its text can be selected and copied. The extra-small textarea pads its text 4 left and right and 0
-                // above and below, so 3 more makes the 7.
+                // above and below, so 3 more makes the 7; its text is 12, where the `TextBox`'s is 14 like the boxes above.
                 .child(
                     text_box_for(&gpui::Focusable::focus_handle(result, cx), true, &p)
                         .h(px(90.0))
@@ -1386,7 +1386,7 @@ impl CustomUploaderSettings {
                         .px(px(3.0))
                         .py(px(4.0))
                         .font_family("Cascadia Mono")
-                        .child(Textarea::new(result).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_Result)).readonly(true).with_size(gpui::component::Size::XSmall).h_full()),
+                        .child(Textarea::new(result).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_Result)).readonly(true).with_size(gpui::component::Size::XSmall).text_size(px(14.0)).h_full()),
                 )
                 .into_any_element(),
         };
