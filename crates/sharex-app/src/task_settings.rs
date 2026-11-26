@@ -564,6 +564,12 @@ impl Pages {
             let p = Theme::get(cx).palette.clone();
             let fg = if enabled { p.text } else { disabled_foreground(&p) };
             let mut axis_box = |key: &'static str, axis: RegionAxis, min: f64, max: f64| {
+                let name = tr(match axis {
+                    RegionAxis::X => m::TaskSettingsWindow_X,
+                    RegionAxis::Y => m::TaskSettingsWindow_Y,
+                    RegionAxis::Width => m::TaskSettingsWindow_Width,
+                    RegionAxis::Height => m::TaskSettingsWindow_Height,
+                });
                 let get: GetNumber = Rc::new(move |cx| {
                     let r = t.shown(cx).capture().capture_custom_region;
                     match axis {
@@ -580,7 +586,7 @@ impl Pages {
                         cap.capture_custom_region = update_custom_region_component(cap.capture_custom_region, axis, v.round() as i32);
                     });
                 });
-                number_control(&ui_region, key, NumberSpec::int(min, max).enabled(enabled), get, set, window, cx)
+                number_control(&ui_region, key, name, NumberSpec::int(min, max).enabled(enabled), get, set, window, cx)
             };
             let cell_label = |label: Key| {
                 div()
@@ -813,8 +819,7 @@ impl Pages {
             let p = Theme::get(cx).palette.clone();
             let hover = hsla(p.control_background_hover);
 
-            let mut list = div()
-                .id("uploader-filters-list")
+            let mut list = sharex_ui::a11y::list_box(div().id("uploader-filters-list"), filters.len())
                 .min_h(px(180.0))
                 .max_h(px(260.0))
                 .overflow_y_scroll()
@@ -832,9 +837,9 @@ impl Pages {
                 let is_selected = selected == Some(idx);
                 let title = filter_title(filter);
                 let editor = editor_list.clone();
+                let a11y = sharex_ui::a11y::OptionA11y::new(title.clone(), idx, is_selected, false);
                 list = list.child(
-                    div()
-                        .id(("uploader-filter-row", idx))
+                    a11y.apply(div().id(("uploader-filter-row", idx)))
                         .px(px(10.0))
                         .py(px(6.0))
                         .rounded(px(4.0))
@@ -899,7 +904,7 @@ impl Pages {
             let control = settings_text_box(enabled, &p, &Theme::get(cx).density)
                 .min_w(px(300.0))
                 .flex_1()
-                .child(frame_input(&input_state).disabled(!enabled))
+                .child(sharex_ui::a11y::text_input(frame_input(&input_state), tr(m::TaskSettingsWindow_Extensions)).disabled(!enabled))
                 .into_any_element();
             div()
                 .flex()
@@ -1160,7 +1165,7 @@ impl Pages {
 
             let ui_toggle = ui_color.clone();
             let mut wrapper = div().relative().child(
-                button_frame("canvas-fill-color-btn", &p, open, !enabled)
+                sharex_ui::a11y::name(button_frame("canvas-fill-color-btn", &p, open, !enabled), tr(m::TaskSettingsWindow_CanvasFillColor))
                     .min_w(px(130.0))
                     .h(px(32.0))
                     .px(px(8.0))
@@ -1209,8 +1214,8 @@ impl Pages {
                     let ui_s = ui_swatch.clone();
                     let hex_s = hex_input.clone();
                     grid = grid.child(
-                        div()
-                            .id(("canvas-swatch", idx))
+                        // Named after its color, as `ColorPickerPanel` names its swatches.
+                        sharex_ui::a11y::button(div().id(("canvas-swatch", idx)), c.to_hex_argb())
                             .cursor_pointer()
                             .child(color_swatch(c, 24.0, 4.0, false, &p))
                             .on_click(move |_, window, cx| {
@@ -1259,7 +1264,7 @@ impl Pages {
                     .child(
                         text_box_frame(true, &p)
                             .w(px(6.0 * 28.0))
-                            .child(Input::new(&hex_input).appearance(false)),
+                            .child(sharex_ui::a11y::text_input(Input::new(&hex_input).appearance(false), tr(m::TaskSettingsWindow_CanvasFillColor))),
                     );
                 wrapper = wrapper.child(
                     div()
@@ -1329,7 +1334,7 @@ impl Pages {
                 };
                 t.set(path, value, cx);
             });
-            let control = number_control(&ui, key, spec.enabled(is_enabled), get, set, window, cx);
+            let control = number_control(&ui, key, tr(label), spec.enabled(is_enabled), get, set, window, cx);
             div()
                 .flex()
                 .items_center()
@@ -1369,7 +1374,7 @@ impl Pages {
             let control = settings_text_box(is_enabled, &p, &Theme::get(cx).density)
                 .min_w(px(300.0))
                 .flex_1()
-                .child(frame_input(&input_state).disabled(!is_enabled))
+                .child(sharex_ui::a11y::text_input(frame_input(&input_state), tr(label)).disabled(!is_enabled))
                 .into_any_element();
             div()
                 .flex()
@@ -1558,9 +1563,12 @@ impl NumberSpec {
     }
 }
 
+/// A `NumericUpDown`; its text box is named `name`, the label in front of it.
+#[allow(clippy::too_many_arguments)]
 fn number_control(
     ui: &Entity<TaskSettingsUiState>,
     key: &'static str,
+    name: &'static str,
     spec: NumberSpec,
     get: GetNumber,
     set: SetNumber,
@@ -1601,7 +1609,7 @@ fn number_control(
         .w(px(130.0))
         .h(px(Theme::get(cx).density.settings_number_box_height))
         .pr(px(0.0))
-        .child(div().flex_1().child(frame_input(&state).text_center().disabled(!enabled)))
+        .child(div().flex_1().child(sharex_ui::a11y::text_input(frame_input(&state), name).text_center().disabled(!enabled)))
         .child(
             div()
                 .h_full()

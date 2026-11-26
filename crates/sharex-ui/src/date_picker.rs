@@ -324,8 +324,10 @@ pub fn date_picker(id: impl Into<ElementId>, picker: DatePicker, p: &Palette, wi
     let hover_bg = hsla(p.control_background_hover);
     let hover_border = hsla(p.border);
     let spacer = hsla(spacer_color(p));
-    let mut button = div()
-        .id(id.clone())
+    // Avalonia's `PART_FlyoutButton` is a `Button`; it is named after the date it shows (Avalonia's takes the first
+    // part's text only).
+    let name: Vec<SharedString> = picker.order.into_iter().map(text).collect();
+    let mut button = crate::a11y::button(div().id(id.clone()), name.join(" "))
         .track_focus(&s.focus)
         .relative()
         .flex()
@@ -693,8 +695,7 @@ fn flyout_button(state: &Entity<DatePickerState>, picker: &Rc<DatePicker>, targe
     );
     let (left, top) = glyph_origin(((WIDTH - 2.0) / 2.0, BUTTONS_HEIGHT), (w, h));
     let on_click = (state.clone(), picker.clone());
-    div()
-        .id(if accept { "date-accept" } else { "date-dismiss" })
+    crate::a11y::button(div().id(if accept { "date-accept" } else { "date-dismiss" }), "")
         .relative()
         .flex_1()
         .h_full()

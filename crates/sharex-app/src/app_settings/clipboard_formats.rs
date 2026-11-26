@@ -383,7 +383,7 @@ impl ClipboardFormatsPage {
         let format_box = {
             let view = cx.entity().downgrade();
             let input = editor.format.downgrade();
-            Textarea::new(&editor.format).appearance(false).with_size(gpui::component::Size::Size(px(16.0))).size_full().context_menu(move |menu, window, cx| {
+            Textarea::new(&editor.format).appearance(false).aria_label(tr(m::ApplicationSettingsWindow_Format)).with_size(gpui::component::Size::Size(px(16.0))).size_full().context_menu(move |menu, window, cx| {
                 let (position, handle, input) = (window.mouse_position(), window.window_handle(), input.clone());
                 let _ = view.update(cx, |this, cx| this.open_variable_menu(position, handle, input, cx));
                 menu
@@ -438,7 +438,7 @@ impl ClipboardFormatsPage {
                                     .gap(px(3.0))
                                     .child(label(tr(m::ApplicationSettingsWindow_Description)))
                                     // `TextBox.form-control`: padding 8,4, so the text starts 8px in.
-                                    .child(text_box_frame(true, &p).min_w(px(300.0)).child(Input::new(&editor.description).appearance(false).px_0())),
+                                    .child(text_box_frame(true, &p).min_w(px(300.0)).child(sharex_ui::a11y::text_input(Input::new(&editor.description).appearance(false).px_0(), tr(m::ApplicationSettingsWindow_Description)))),
                             )
                             .child(
                                 div()
