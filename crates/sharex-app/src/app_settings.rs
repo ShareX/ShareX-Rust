@@ -5,6 +5,7 @@ pub mod clipboard_formats;
 mod integration;
 pub mod spacing;
 
+use crate::message_box::{Buttons, Icon, MessageBox};
 use crate::state::AppState;
 use gpui::{App, SharedString};
 use sharex_core::text::enum_description;
@@ -203,20 +204,19 @@ fn open_personal_folder(window: &mut gpui::Window, cx: &mut App) {
     if folder.is_dir() {
         sharex_core::shell::open_path(&folder);
     } else {
-        let message = format!("{}\n{}", tr(h::Helpers_OpenFolder_Folder_not_exist_), folder.display());
-        // Dropping the answer would close the dialog at once.
-        let answer = window.prompt(gpui::PromptLevel::Info, &message, None, &[tr(h::MyMessageBox_MyMessageBox_OK)], cx);
-        cx.spawn(async move |_| {
-            let _ = answer.await;
-        })
-        .detach();
+        crate::message_box::show(folder_missing_box(&folder), Some(window), |_, _, _| {}, cx);
     }
 }
 
+/// `FileHelpers.OpenFolder`'s box for a folder that does not exist.
+fn folder_missing_box(folder: &std::path::Path) -> MessageBox {
+    MessageBox::new(format!("{}\n{}", tr(h::Helpers_OpenFolder_Folder_not_exist_), folder.display()), "ShareX", Buttons::Ok).icon(Icon::Information)
+}
+
 /// `FlushPersonalPath`: writes a changed personal folder path to `PersonalPath.cfg`. The new folder is used from
-/// the next start; the settings and history in the old folder stay where they are. Returns the message to show
-/// when the file cannot be written.
-fn flush_personal_path(cx: &mut App) -> Option<String> {
+/// the next start; the settings and history in the old folder stay where they are. Returns the box to show when the
+/// file cannot be written.
+fn flush_personal_path(cx: &mut App) -> Option<MessageBox> {
     let edit = cx.default_global::<PersonalPathEdit>();
     if !std::mem::take(&mut edit.dirty) {
         return None;
@@ -232,12 +232,19 @@ fn flush_personal_path(cx: &mut App) -> Option<String> {
         }
         Err(e) => {
             log::error!("cannot write {}: {e}", file.display());
-            Some(if e.kind() == std::io::ErrorKind::PermissionDenied {
-                tr(m::Program_WritePersonalPathConfig_Cant_access_to_file).replace("{0}", &file.display().to_string())
-            } else {
-                e.to_string()
-            })
+            Some(personal_path_error_box(&e, &file))
         }
+    }
+}
+
+/// `PersonalPathManager.WriteConfig`'s boxes: a warning when the file can't be accessed, otherwise the error
+/// (`Exception.ShowError`).
+fn personal_path_error_box(e: &std::io::Error, file: &std::path::Path) -> MessageBox {
+    if e.kind() == std::io::ErrorKind::PermissionDenied {
+        MessageBox::new(tr(m::Program_WritePersonalPathConfig_Cant_access_to_file).replace("{0}", &file.display().to_string()), "ShareX", Buttons::Ok)
+            .icon(Icon::Warning)
+    } else {
+        MessageBox::error(e.to_string())
     }
 }
 
@@ -691,13 +698,15 @@ pub fn open(cx: &mut App) {
                     AppState::get_mut(cx).save();
                     crate::hotkeys::register_all(cx);
                     // `PersonalPathManager.WriteConfig` shows a message box and the window still closes.
-                    if let Some(message) = flush_personal_path(cx) {
-                        let answer = window.prompt(gpui::PromptLevel::Warning, &message, None, &[tr(h::MyMessageBox_MyMessageBox_OK)], cx);
-                        cx.spawn(async move |cx| {
-                            let _ = answer.await;
-                            let _ = handle.update(cx, |_, window, _| window.remove_window());
-                        })
-                        .detach();
+                    if let Some(mb) = flush_personal_path(cx) {
+                        crate::message_box::show(
+                            mb,
+                            Some(window),
+                            move |_, _, cx| {
+                                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                            },
+                            cx,
+                        );
                         return false;
                     }
                     true
@@ -705,6 +714,29 @@ pub fn open(cx: &mut App) {
             });
         }
         Err(e) => log::error!("{e:#}"),
+    }
+}
+
+#[cfg(test)]
+mod message_box_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_personal_folder_is_an_information_box() {
+        let folder = std::path::Path::new("missing-folder");
+        let mb = folder_missing_box(folder);
+        assert_eq!(mb.text, format!("{}\n{}", tr(h::Helpers_OpenFolder_Folder_not_exist_), folder.display()));
+        assert_eq!((mb.caption.as_str(), mb.buttons, mb.icon), ("ShareX", Buttons::Ok, Icon::Information));
+    }
+
+    #[test]
+    fn writing_the_personal_path_warns_on_access_and_shows_other_errors() {
+        let file = std::path::Path::new("PersonalPath.cfg");
+        let denied = personal_path_error_box(&std::io::Error::from(std::io::ErrorKind::PermissionDenied), file);
+        assert_eq!((denied.caption.as_str(), denied.buttons, denied.icon), ("ShareX", Buttons::Ok, Icon::Warning));
+        assert!(denied.text.contains("PersonalPath.cfg"), "{}", denied.text);
+        let other = personal_path_error_box(&std::io::Error::other("disk full"), file);
+        assert_eq!(other, MessageBox::error("disk full"));
     }
 }
 

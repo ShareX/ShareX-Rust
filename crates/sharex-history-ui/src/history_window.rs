@@ -404,12 +404,16 @@ impl HistoryView {
         (self.on_save)(out, cx);
     }
 
-    /// Loads the history (`RefreshHistoryAsync`).
+    /// Loads the history (`RefreshHistoryAsync`). A history that can't be read is empty, after an error box
+    /// (`HistoryManager.GetHistoryItems`).
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.loaded = false;
         cx.notify();
         let path = self.db_path.clone();
-        let task = cx.background_executor().spawn(async move { History::open(&path).and_then(|h| h.load()) });
+        let task = cx.background_executor().spawn({
+            let path = path.clone();
+            async move { History::open(&path).and_then(|h| h.load()) }
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -417,6 +421,7 @@ impl HistoryView {
                     Ok(items) => items,
                     Err(e) => {
                         log::error!("loading the history failed: {e:#}");
+                        sharex_ui::message_box::show_over_active(read_error_box(&path, &e), |_, _, _| {}, cx);
                         Vec::new()
                     }
                 };
@@ -1723,6 +1728,8 @@ impl Render for HistoryView {
                 .child(gpui::deferred(gpui::anchored().position(pos).child(menu)).with_priority(3))
             })
             .children(modal)
+            // A message box over the window, where the system does not disable it: the window takes no clicks.
+            .children(sharex_ui::message_box::owner_blocker(window.window_handle(), cx))
     }
 }
 
@@ -1893,5 +1900,28 @@ mod tests {
         // A file that was never uploaded has no URL to read.
         let local = HistoryItem { file_name: "notes.txt".into(), ..Default::default() };
         assert_eq!(item_a11y(&local, 1, false, false).description, None);
+    }
+}
+
+/// `HistoryManager.GetHistoryItems`'s box when the history file can't be read.
+fn read_error_box(path: &std::path::Path, e: &anyhow::Error) -> sharex_ui::message_box::MessageBox {
+    use sharex_ui::message_box::{Buttons, Icon, MessageBox};
+    let text = format!("{} {}\n\n{e:#}", tr(s::HistoryManager_ErrorOccurredWhileReadingHistoryFile), path.display());
+    MessageBox::new(text, format!("ShareX - {}", tr(s::HistoryManager_Error)), Buttons::Ok).icon(Icon::Error)
+}
+
+#[cfg(test)]
+mod read_error_tests {
+    use super::*;
+
+    #[test]
+    fn an_unreadable_history_is_an_error_box_naming_the_file() {
+        use sharex_ui::message_box::{Buttons, Icon};
+        let path = std::path::Path::new("History.db");
+        let mb = read_error_box(path, &anyhow::anyhow!("file is not a database"));
+        assert_eq!((mb.buttons, mb.icon), (Buttons::Ok, Icon::Error));
+        assert_eq!(mb.caption, format!("ShareX - {}", tr(s::HistoryManager_Error)));
+        assert!(mb.text.starts_with(&format!("{} History.db\n\n", tr(s::HistoryManager_ErrorOccurredWhileReadingHistoryFile))), "{}", mb.text);
+        assert!(mb.text.ends_with("file is not a database"), "{}", mb.text);
     }
 }

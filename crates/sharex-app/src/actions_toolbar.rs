@@ -759,7 +759,7 @@ fn show_editor(cx: &mut App) {
         owner,
         owner_rect.map(|r| Rect::new(r.0, r.1, r.2, r.3)),
         move |cx| {
-            crate::sys::set_window_enabled(native, true);
+            sharex_ui::native::set_window_enabled(native, true);
             if is_current(bar, cx) {
                 change_topmost(bar, TopmostChange::EditorClosed { stayed_on_top }, cx);
                 refresh(cx);
@@ -768,7 +768,7 @@ fn show_editor(cx: &mut App) {
         cx,
     );
     if is_modal(cx) {
-        crate::sys::set_window_enabled(native, false);
+        sharex_ui::native::set_window_enabled(native, false);
     } else {
         // The editor did not open.
         change_topmost(bar, TopmostChange::EditorClosed { stayed_on_top }, cx);
