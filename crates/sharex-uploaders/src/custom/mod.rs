@@ -525,7 +525,7 @@ impl CustomUploaderItem {
 
     /// `ParseResponse`: the URLs from the response, or the error message.
     pub fn parse_response(&self, result: &mut UploadResult, response: &ResponseInfo, input: &Input, is_shortened_url: bool, interaction: &Arc<dyn Interaction>) {
-        result.set_response(&response);
+        result.set_response(response);
         result.response_info = Some(response.clone());
         let parser = Parser { file_name: input.file_name.into(), response: Some(response.clone()), url_encode: true, interaction: interaction.clone(), ..Default::default() };
         let parsed = (|| -> Result<(), String> {
