@@ -4,8 +4,9 @@
 use crate::controls::{text_button_frame, ButtonContent, StateText};
 use crate::{accent_gradient, content_text, hsla, icon, Theme};
 use gpui::{
-    div, prelude::FluentBuilder, px, AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder, px, AnyElement, App, BorderStyle, Bounds, Corners, Edges, Element, ElementId, FocusHandle, FontWeight,
+    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, SharedString,
+    StatefulInteractiveElement, Style, Styled, Window,
 };
 use sharex_theme::{Palette, Rgba8, ThemeKind};
 
@@ -252,7 +253,10 @@ pub fn combo_list(
 }
 
 /// The frame of a `TextBox` around a text input: `Control.Background`, 1px border, radius 4, padding 8,4,
-/// height 32 in settings.
+/// height 32 in settings. This is the frame at rest and hovered only; a `TextBox` takes [`text_box_frame_for`], which
+/// adds the focused look. Use this one for a `NumericUpDown`, whose focused look ShareX takes off
+/// (`NumericUpDown /template/ TextBox:focus` sets the border thickness to 0, so its frame stays 1px: measured on the
+/// reference's Upload settings, #521), and for a box that holds no input.
 pub fn text_box_frame(enabled: bool, p: &Palette) -> gpui::Div {
     let hover = hsla(p.control_background_hover);
     content_text(div())
@@ -268,6 +272,96 @@ pub fn text_box_frame(enabled: bool, p: &Palette) -> gpui::Div {
         .text_color(hsla(if enabled { p.text } else { p.text_secondary }))
 }
 
+/// The frame of a `TextBox` around the text input whose focus handle is `focus` ([`text_box_frame`] with the focused
+/// look, [`focused_text_box`]). Add the input and the frame's other children after it.
+pub fn text_box_frame_for(focus: &FocusHandle, enabled: bool, p: &Palette) -> gpui::Div {
+    text_box_frame(enabled, p).child(focused_text_box(focus, enabled, p))
+}
+
+/// How a `TextBox` looks while its input has the focus, over its rest look: Fluent's focused template sets
+/// `TextControlBorderThemeThicknessFocused` (2) on `PART_BorderElement`, and ShareX's `TextBox:focus` sets its
+/// `ShareX.Brush.Border` and `Control.Background` there, after its `:pointerover` style, so a focused box under the
+/// pointer keeps the rest background.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FocusedTextBox {
+    /// The border, drawn inward from the box's edge.
+    pub border_width: f32,
+    pub border: Rgba8,
+    pub background: Rgba8,
+}
+
+/// The look of an enabled `TextBox` whose input has the focus, or `None` when it has its rest look (a disabled box
+/// can't take the focus). Measured on the reference's Custom uploader settings, History and Application settings
+/// (#521): the border is 2px in both themes (31 dark, 229 light) for single-line, multi-line and auto-complete boxes,
+/// the fill stays 46 / 245 with the pointer over it, and the text doesn't move.
+pub fn focused_text_box_look(focused: bool, enabled: bool, p: &Palette) -> Option<FocusedTextBox> {
+    (focused && enabled).then_some(FocusedTextBox { border_width: 2.0, border: p.border, background: p.control_background })
+}
+
+/// The focused look of a `TextBox` ([`focused_text_box_look`]) while `focus` has the focus, for a frame built by hand
+/// on [`text_box_frame`] or [`crate::fields::text_box`]: add it as the frame's first child, so it is drawn over the
+/// frame's background and border and under the input, as `PART_BorderElement` is drawn under the text. It covers the
+/// frame's 1px border and grows inward, so nothing in the box moves: Fluent's template places the text by the
+/// `TextBox`'s own 1px `BorderThickness`, not the focused border's.
+pub fn focused_text_box(focus: &FocusHandle, enabled: bool, p: &Palette) -> impl IntoElement + use<> {
+    FocusedBorder { focus: focus.clone(), look: focused_text_box_look(true, enabled, p) }
+}
+
+/// A child laid over its text box frame (absolute, inset 0) that paints `look` while `focus` has the focus. Focus
+/// changes redraw the window, so it is read when painting.
+struct FocusedBorder {
+    focus: FocusHandle,
+    /// The focused look, `None` for a disabled box.
+    look: Option<FocusedTextBox>,
+}
+
+impl IntoElement for FocusedBorder {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for FocusedBorder {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        let style = Style { position: gpui::Position::Absolute, inset: Edges::all(gpui::Length::Definite(px(0.0).into())), ..Style::default() };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut Window, _: &mut App) {}
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, _: &mut App) {
+        let Some(look) = self.look.filter(|_| self.focus.is_focused(window)) else { return };
+        // An absolute child is laid out inside its parent's border: grow by the frame's border, as laid out, to cover it.
+        let edge = px(laid_out_border(TEXT_BOX_BORDER, window.scale_factor()));
+        let bounds = Bounds::new(bounds.origin - gpui::point(edge, edge), gpui::size(bounds.size.width + edge * 2.0, bounds.size.height + edge * 2.0));
+        window.paint_quad(gpui::quad(bounds, Corners::all(px(TEXT_BOX_RADIUS)), hsla(look.background), Edges::all(px(look.border_width)), hsla(look.border), BorderStyle::Solid));
+    }
+}
+
+/// The width, in logical pixels, GPUI lays out a `logical` border at on a display with this `scale` factor: whole
+/// device pixels, ties toward zero, at least one (`round_stroke_to_device_pixel`). A 1px border is 1 device pixel
+/// at 150%, not 1.5.
+fn laid_out_border(logical: f32, scale: f32) -> f32 {
+    (logical * scale - 0.5).ceil().max(1.0) / scale
+}
+
+/// The border and corner radius of a [`text_box_frame`].
+const TEXT_BOX_BORDER: f32 = 1.0;
+const TEXT_BOX_RADIUS: f32 = 4.0;
+
 /// The text input inside a text box frame. The frame's padding places the text, so the input adds none of its own
 /// (`TextBox.form-control`: the text starts 1px border + 8px padding in, not GPUI's own 10px more). Name it after its
 /// label with [`crate::a11y::text_input`].
@@ -276,12 +370,19 @@ pub fn frame_input(state: &gpui::Entity<gpui::component::input::InputState>) -> 
 }
 
 /// A `TextBox.form-control` in a settings window: [`text_box_frame`] with the settings window spacing
-/// (`ShareX.Density.Settings.ControlMinHeight` and `ControlPadding`).
+/// (`ShareX.Density.Settings.ControlMinHeight` and `ControlPadding`), without the focused look: for a
+/// `NumericUpDown.form-control` (a `TextBox` takes [`settings_text_box_for`]).
 pub fn settings_text_box(enabled: bool, p: &Palette, d: &sharex_theme::Density) -> gpui::Div {
     text_box_frame(enabled, p)
         .h(px(d.settings_control_min_height))
         .pl(px(d.settings_control_padding.left))
         .pr(px(d.settings_control_padding.right))
+}
+
+/// A `TextBox.form-control` in a settings window around the input whose focus handle is `focus`:
+/// [`settings_text_box`] with the focused look ([`focused_text_box`]).
+pub fn settings_text_box_for(focus: &FocusHandle, enabled: bool, p: &Palette, d: &sharex_theme::Density) -> gpui::Div {
+    settings_text_box(enabled, p, d).child(focused_text_box(focus, enabled, p))
 }
 
 /// A section title in a settings card (`TextBlock.section-title`: 15px SemiBold, margin 0,4,0,3).
@@ -340,6 +441,40 @@ pub fn toggle_switch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_focused_text_box_draws_a_2px_border_and_keeps_its_rest_background() {
+        // Measured on the reference (#521): the Request URL box in the Custom uploader settings is 1px of 31 on 46 at
+        // rest, 58 hovered, and 2px of 31 on 46 focused, hovered or not (dark); 229 on 245, 235 and 2px (light).
+        let dark = Palette::dark();
+        assert_eq!(
+            focused_text_box_look(true, true, &dark),
+            Some(FocusedTextBox { border_width: 2.0, border: Rgba8::rgb(0x1F1F1F), background: Rgba8::rgb(0x2E2E2E) })
+        );
+        let light = Palette::light();
+        let look = focused_text_box_look(true, true, &light).unwrap();
+        assert_eq!((look.border_width, look.border, look.background), (2.0, light.border, light.control_background));
+        assert_ne!(look.background, light.control_background_hover);
+    }
+
+    #[test]
+    fn the_focused_border_covers_the_frames_border_as_gpui_lays_it_out() {
+        // GPUI snaps a 1px border to whole device pixels, ties toward zero: 1 at 100%, 125% and 150%, 2 at 200%,
+        // 2 at 250%. The focused border grows by that much, so it covers the frame's edge and no more.
+        for (scale, device) in [(1.0, 1.0), (1.25, 1.0), (1.5, 1.0), (2.0, 2.0), (2.5, 2.0), (3.0, 3.0)] {
+            assert!((laid_out_border(1.0, scale) * scale - device).abs() < 1e-5, "{scale}");
+        }
+    }
+
+    #[test]
+    fn an_unfocused_or_disabled_text_box_keeps_its_rest_look() {
+        for p in [Palette::dark(), Palette::light()] {
+            assert_eq!(focused_text_box_look(false, true, &p), None);
+            assert_eq!(focused_text_box_look(false, false, &p), None);
+            // GPUI keeps a disabled input focusable; Avalonia doesn't focus a disabled `TextBox`.
+            assert_eq!(focused_text_box_look(true, false, &p), None);
+        }
+    }
 
     #[test]
     fn a_ticked_check_box_draws_its_label_in_fluents_checked_foreground() {

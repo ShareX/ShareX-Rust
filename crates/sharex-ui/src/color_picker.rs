@@ -443,7 +443,7 @@ impl Render for ColorPicker {
             .child(div().absolute().top_0().bottom_0().left_0().w(px(22.0)).bg(hsla(original)))
             .child(div().absolute().top_0().bottom_0().right_0().w(px(22.0)).bg(hsla(color)));
 
-        let hex = crate::form::text_box_frame(true, &p).flex_1().h(px(28.0)).px(px(6.0)).flex().items_center().child(Input::new(&self.hex).appearance(false).px_0().font_family("Consolas"));
+        let hex = crate::form::text_box_frame_for(&gpui::Focusable::focus_handle(&self.hex, cx), true, &p).flex_1().h(px(28.0)).px(px(6.0)).flex().items_center().child(Input::new(&self.hex).appearance(false).px_0().font_family("Consolas"));
 
         let tip = sharex_l10n::tr(sharex_l10n::image_editor::ColorPickerPanel_Pickcolorfromscreen);
         let eyedropper = crate::controls::IconButton::new("pick-from-screen", sharex_icons::app::SCREEN_COLOR_PICKER)

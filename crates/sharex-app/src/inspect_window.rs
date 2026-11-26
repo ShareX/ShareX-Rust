@@ -514,6 +514,7 @@ impl InspectWindow {
                     .when(has_selection, |b| b.on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx)))),
             );
         let details_scroll = sharex_ui::focus::keyed_scroll("inspect-window-details", window, cx);
+        let app: &App = cx;
         let body = match &self.target {
             Some(target) => div()
                 .id("inspect-window-details")
@@ -522,7 +523,7 @@ impl InspectWindow {
                 .track_scroll(&details_scroll)
                 .flex()
                 .flex_col()
-                .children(target.properties.iter().map(|view| detail(view, theme)))
+                .children(target.properties.iter().map(|view| detail(view, theme, app)))
                 .vertical_scroll_bar(&details_scroll, cx)
                 .into_any_element(),
             None => div()
@@ -567,7 +568,7 @@ const VALUE_LINE_HEIGHT: f32 = 15.0;
 
 /// One property: its `row-label` name above a read-only `TextBox.detail-value` (Consolas, padding 10,8, min height
 /// 40), 5 apart, 10 below.
-fn detail(view: &PropertyView, theme: &Theme) -> impl IntoElement {
+fn detail(view: &PropertyView, theme: &Theme, cx: &App) -> impl IntoElement {
     let p = &theme.palette;
     let lines = if view.property.multiline { view.property.value.lines().count().max(1) } else { 1 };
     let text_height = lines as f32 * VALUE_LINE_HEIGHT;
@@ -593,6 +594,7 @@ fn detail(view: &PropertyView, theme: &Theme) -> impl IntoElement {
                 .text_size(px(13.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(hsla(p.text))
+                .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(&view.text, cx), true, p))
                 .child(
                     div().w_full().h(px(text_height)).child(
                         Textarea::new(&view.text)

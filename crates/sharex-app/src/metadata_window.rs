@@ -474,6 +474,7 @@ impl MetadataWindow {
                     .flex_none()
                     .relative()
                     .when(!search_enabled, |d| d.bg(hsla(p.control_background_disabled)))
+                    .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(&self.search_input, cx), search_enabled, p))
                     .child(div().flex_1().min_w_0().mr(px(26.0)).child(sharex_ui::a11y::text_input(fields::input(&self.search_input), tr(s::MetadataWindow_Search_metadata)).disabled(!search_enabled)))
                     .children(fields::watermark(&self.search_input, tr(s::MetadataWindow_Search_metadata), 8.0, cx))
                     .child(div().absolute().right(px(7.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 14.0, p.text_secondary))),

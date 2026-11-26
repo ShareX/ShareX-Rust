@@ -403,6 +403,7 @@ impl UploadDialog {
                     .bg(hsla(p.control_background))
                     .hover(move |s| s.bg(hover))
                     .font_weight(FontWeight::NORMAL)
+                    .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(state, cx), true, p))
                     .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(input(state), label)).children(watermark(state, placeholder, 0.0, cx))),
             )
             .when(invalid, |d| d.child(div().h(line_box(12.0, line_height)).text_size(px(12.0)).font_weight(FontWeight::NORMAL).text_color(hsla(error_text(p))).child(validation)))
@@ -410,7 +411,7 @@ impl UploadDialog {
     }
 
     /// The text box filling `Border.editor-card` (`TextBox` padding 12, its template border inside the card's).
-    fn text_card(&self, readonly: bool, p: &Palette) -> AnyElement {
+    fn text_card(&self, readonly: bool, p: &Palette, cx: &App) -> AnyElement {
         let Some(state) = &self.text else { return div().into_any_element() };
         // Named after the heading above it, as the Error window's text is (D034).
         let name = match self.kind {
@@ -431,6 +432,7 @@ impl UploadDialog {
                     .border_color(hsla(p.border))
                     .bg(hsla(p.control_background))
                     .hover(move |s| s.bg(hover))
+                    .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(state, cx), true, p))
                     // `TextBox` padding 12, less the textarea's own editor padding of 10,8.
                     .px(px(2.0))
                     .py(px(4.0))
@@ -468,7 +470,7 @@ impl UploadDialog {
                         .child(div().absolute().inset(px(10.0)).child(img(ImageSource::Render(render.clone())).size_full().object_fit(ObjectFit::Contain))),
                 )
                 .into_any_element(),
-            ClipboardContent::Text(_) => self.text_card(true, p),
+            ClipboardContent::Text(_) => self.text_card(true, p, cx),
             ClipboardContent::Files(files) => card(p)
                 .flex_1()
                 .min_h_0()
@@ -587,7 +589,7 @@ impl Render for UploadDialog {
         let (p, font_family, line_height) = (theme.palette.clone(), theme.font_family, theme.line_height);
         let body = match self.kind {
             Kind::ShortenUrl | Kind::UploadUrl => self.url_card(&p, cx),
-            Kind::Text => self.text_card(false, &p),
+            Kind::Text => self.text_card(false, &p, cx),
             Kind::Clipboard => self.clipboard_card(&p, window, cx),
         };
         let fits_content = matches!(self.kind, Kind::ShortenUrl | Kind::UploadUrl);
@@ -1213,6 +1215,7 @@ impl PromptDialog {
                         .bg(hsla(p.control_background))
                         .hover(move |s| s.bg(hover))
                         .font_weight(FontWeight::NORMAL)
+                        .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(state, cx), true, p))
                         // Named after the title above it (D034).
                         .child(div().flex_1().child(sharex_ui::a11y::text_input(input(state), prompt.display_title().to_string()))),
                 )
@@ -1365,6 +1368,7 @@ impl PromptDialog {
                         .border_1()
                         .border_color(hsla(p.border))
                         .bg(hsla(p.control_background))
+                        .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(textarea, cx), true, p))
                         .px(px(2.0))
                         .py(px(4.0))
                         .font_family("Cascadia Mono")
@@ -1388,6 +1392,7 @@ impl PromptDialog {
                         .bg(hsla(p.control_background))
                         .hover(move |s| s.bg(hover))
                         .font_weight(FontWeight::NORMAL)
+                        .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(state, cx), true, p))
                         .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(input(state), name)).children(watermark(state, placeholder, 0.0, cx)))
                 };
                 div()
@@ -1437,6 +1442,7 @@ impl PromptDialog {
                                     .border_color(hsla(p.border))
                                     .bg(hsla(p.control_background))
                                     .hover(move |s| s.bg(hover))
+                                    .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(message, cx), true, p))
                                     .px(px(2.0))
                                     .py(px(4.0))
                                     .font_weight(FontWeight::NORMAL)

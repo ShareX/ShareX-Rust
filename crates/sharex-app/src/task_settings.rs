@@ -19,7 +19,7 @@ use sharex_l10n::{main as m, tr, Key};
 use sharex_theme::Rgba8;
 use sharex_ui::controls::{button_frame, color_swatch, disabled_foreground};
 use sharex_ui::flyout::{FlyoutEntry, Toggle};
-use sharex_ui::form::{compact_button, frame_input, settings_text_box, text_box_frame};
+use sharex_ui::form::{compact_button, frame_input, settings_text_box, settings_text_box_for, text_box_frame_for};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::settings::{Card, Page, Row};
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
@@ -904,7 +904,7 @@ impl Pages {
             let input_state = ensure_extensions_input(&editor_ext, window, cx);
             let label_fg = if enabled { p.text } else { disabled_foreground(&p) };
             sharex_ui::focus::skip_input(&input_state, !enabled, cx);
-            let control = settings_text_box(enabled, &p, &Theme::get(cx).density)
+            let control = settings_text_box_for(&gpui::Focusable::focus_handle(&input_state, cx), enabled, &p, &Theme::get(cx).density)
                 .min_w(px(300.0))
                 .flex_1()
                 .child(sharex_ui::a11y::text_input(frame_input(&input_state), tr(m::TaskSettingsWindow_Extensions)).disabled(!enabled))
@@ -1265,7 +1265,7 @@ impl Pages {
                     })
                     .child(grid)
                     .child(
-                        text_box_frame(true, &p)
+                        text_box_frame_for(&gpui::Focusable::focus_handle(&hex_input, cx), true, &p)
                             .w(px(6.0 * 28.0))
                             .child(sharex_ui::a11y::text_input(Input::new(&hex_input).appearance(false), tr(m::TaskSettingsWindow_CanvasFillColor))),
                     );
@@ -1374,7 +1374,7 @@ impl Pages {
                 cx,
             );
             sharex_ui::focus::skip_input(&input_state, !is_enabled, cx);
-            let control = settings_text_box(is_enabled, &p, &Theme::get(cx).density)
+            let control = settings_text_box_for(&gpui::Focusable::focus_handle(&input_state, cx), is_enabled, &p, &Theme::get(cx).density)
                 .min_w(px(300.0))
                 .flex_1()
                 .child(sharex_ui::a11y::text_input(frame_input(&input_state), tr(label)).disabled(!is_enabled))

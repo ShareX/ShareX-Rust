@@ -723,7 +723,8 @@ impl AfterCaptureWindow {
             .child(div().size_full().relative().child(scroller))
     }
 
-    fn file_name_box(&self, p: &Palette) -> impl IntoElement {
+    fn file_name_box(&self, p: &Palette, cx: &App) -> impl IntoElement {
+        let focus = gpui::Focusable::focus_handle(&self.file_name, cx);
         let input = sharex_ui::a11y::text_input(sharex_ui::form::frame_input(&self.file_name), tr(m::AfterCaptureWindow_FileName));
         div()
             .flex_none()
@@ -732,7 +733,7 @@ impl AfterCaptureWindow {
             .gap(px(4.0))
             .child(div().line_height(px(LINE)).child(tr(m::AfterCaptureWindow_FileName)))
             // `MinHeight="32" Padding="8,5"`.
-            .child(sharex_ui::form::text_box_frame(true, p).font_weight(FontWeight::NORMAL).child(input))
+            .child(sharex_ui::form::text_box_frame_for(&focus, true, p).font_weight(FontWeight::NORMAL).child(input))
     }
 
     fn buttons(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -898,7 +899,7 @@ impl Render for AfterCaptureWindow {
                             .flex_col()
                             .gap(px(10.0))
                             .child(self.options_card(&p, window, cx))
-                            .child(self.file_name_box(&p))
+                            .child(self.file_name_box(&p, cx))
                             .child(self.buttons(&p, cx)),
                     )
                     .child(self.preview_panel(&p, cx)),
