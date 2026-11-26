@@ -1131,6 +1131,19 @@ impl Render for StatsView {
             .id("stats-window")
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
+            // `OnWindowKeyDown`: Escape closes the open list, then the window. A scroll bar's open menu takes it itself.
+            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                use sharex_ui::escape::{self, Escape};
+                match escape::route(&e.keystroke.key, escape::blocked(window, cx), this.span_open, false) {
+                    Escape::ClosePopup => {
+                        this.span_open = false;
+                        cx.notify();
+                    }
+                    Escape::CloseWindow => escape::close_window(window, cx, |_, _| true),
+                    Escape::Ignore | Escape::CloseModal => return,
+                }
+                cx.stop_propagation();
+            }))
             .size_full()
             .font_family(theme.font_family)
             .text_size(px(13.0))

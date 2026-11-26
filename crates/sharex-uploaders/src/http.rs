@@ -1019,8 +1019,18 @@ pub fn download_file(job: &Job, url: &str, path: &std::path::Path) -> anyhow::Re
     Ok(())
 }
 
-/// The error report of a failed request (`ProcessError`).
-pub fn error_report(error: &str, request_url: &str, response: Option<&ResponseInfo>) -> String {
+/// What the Stack trace section of an error report holds: the error and each cause below it, one per line, innermost
+/// last. A Rust error carries no .NET stack trace, so the cause chain stands in for it (D044).
+pub fn error_chain(error: &anyhow::Error) -> String {
+    let mut out = error.to_string();
+    for cause in error.chain().skip(1) {
+        out.push_str(&format!("\nCaused by: {cause}"));
+    }
+    out
+}
+
+/// The error report of a failed request (`ProcessError`). `trace` is the Stack trace section, see [`error_chain`].
+pub fn error_report(error: &str, request_url: &str, response: Option<&ResponseInfo>, trace: &str) -> String {
     let mut out = format!("{}\n{error}\n", tr(s::Uploader_Error_message));
     if !request_url.is_empty() {
         out.push_str(&format!("\n{}\n{request_url}\n", tr(s::Uploader_Request_URL)));
@@ -1038,6 +1048,7 @@ pub fn error_report(error: &str, request_url: &str, response: Option<&ResponseIn
         }
         out.push_str(&format!("\n{}:\n{}\n", tr(s::ResponseWindow_Response_text), r.text));
     }
+    out.push_str(&format!("\n{}\n{trace}", tr(s::Uploader_Stack_trace)));
     out
 }
 
@@ -1048,13 +1059,13 @@ pub fn request(job: &Job, errors: &mut Vec<String>, method: Method, url: &str, h
         Ok(r) if r.is_success() => Some(r),
         Ok(r) => {
             let message = format!("Response status code does not indicate success: {} ({}).", r.status, r.status_text);
-            errors.push(error_report(&message, url, Some(&r)));
+            errors.push(error_report(&message, url, Some(&r), &message));
             log::warn!("upload error: {} {}", r.status, url::remove_query(url));
             Some(r)
         }
         Err(e) => {
             if !job.is_cancelled() {
-                errors.push(error_report(&e.to_string(), url, None));
+                errors.push(error_report(&e.to_string(), url, None, &error_chain(&e)));
             }
             None
         }
@@ -1064,6 +1075,23 @@ pub fn request(job: &Job, errors: &mut Vec<String>, method: Method, url: &str, h
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn error_report_ends_with_a_stack_trace_section() {
+        let r = ResponseInfo { status: 500, status_text: "Internal Server Error".into(), text: "oops".into(), ..Default::default() };
+        let message = "Response status code does not indicate success: 500 (Internal Server Error).";
+        let report = error_report(message, "https://example.test/up", Some(&r), message);
+        let tail = format!("{}:\noops\n\n{}\n{message}", tr(s::ResponseWindow_Response_text), tr(s::Uploader_Stack_trace));
+        assert!(report.ends_with(&tail), "{report}");
+    }
+
+    #[test]
+    fn error_chain_lists_the_causes() {
+        let e = anyhow::anyhow!("connection refused").context("sending the request").context("upload failed");
+        assert_eq!(error_chain(&e), "upload failed\nCaused by: sending the request\nCaused by: connection refused");
+        let report = error_report(&e.to_string(), "", None, &error_chain(&e));
+        assert!(report.ends_with(&format!("{}\nupload failed\nCaused by: sending the request\nCaused by: connection refused", tr(s::Uploader_Stack_trace))), "{report}");
+    }
 
     #[test]
     fn percentage_divides_first_like_progress_manager() {

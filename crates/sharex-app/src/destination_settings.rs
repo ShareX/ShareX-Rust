@@ -188,16 +188,19 @@ pub fn open_tab(tab: usize, cx: &mut App) {
     };
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
-        window.on_window_should_close(cx, |_, cx| {
-            crate::main_window::refresh(cx);
-            true
-        });
+        window.on_window_should_close(cx, closing);
         cx.new(|cx| DestinationSettingsWindow::new(tab.min(TABS.len() - 1), window, cx))
     });
     match result {
         Ok(handle) => cx.global_mut::<OpenWindow>().0 = Some(handle),
         Err(e) => log::error!("opening destination settings window failed: {e:#}"),
     }
+}
+
+/// Closing the window, by its caption's close button or Escape.
+fn closing(_: &mut Window, cx: &mut gpui::App) -> bool {
+    crate::main_window::refresh(cx);
+    true
 }
 
 /// Parses comma-, semicolon-, or whitespace-separated extensions into normalized lowercase strings without leading dots.
@@ -2381,6 +2384,19 @@ impl Render for DestinationSettingsWindow {
             .id("destination-settings-window")
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
+            // `OnWindowKeyDown`: Escape closes an open list, then the window.
+            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                use sharex_ui::escape::{self, Escape};
+                match escape::route(&e.keystroke.key, escape::blocked(window, cx), this.open_combo.is_some(), false) {
+                    Escape::ClosePopup => {
+                        this.open_combo = None;
+                        cx.notify();
+                    }
+                    Escape::CloseWindow => escape::close_window(window, cx, closing),
+                    Escape::Ignore | Escape::CloseModal => return,
+                }
+                cx.stop_propagation();
+            }))
             .size_full()
             .relative()
             .font_family(font_family)

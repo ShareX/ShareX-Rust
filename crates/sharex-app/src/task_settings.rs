@@ -1875,7 +1875,8 @@ fn open(t: Target, cx: &mut App) {
         Ok(handle) => {
             let _ = handle.update(cx, |view, window, cx| {
                 view.section_title_top = 1.0;
-                window.on_window_should_close(cx, |_, cx| {
+                // The caption's close button and Escape.
+                view.on_close(window, cx, |_, cx| {
                     AppState::get_mut(cx).save();
                     cx.refresh_windows();
                     true
