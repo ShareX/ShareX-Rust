@@ -23,7 +23,6 @@ use sharex_theme::{Palette, Rgba8};
 use sharex_tools::image_resizer as resizer;
 use sharex_tools::image_thumbnailer as thumbnailer;
 use sharex_ui::combo;
-use sharex_ui::controls::disabled_foreground;
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{dialog, fields, hsla, icon, slider::Slider, Theme};
 use std::collections::BTreeSet;
@@ -548,7 +547,7 @@ impl ImageThumbnailerWindow {
                         .child(
                             sharex_ui::a11y::name(dialog::button_for("thumbnail-add", sharex_ui::controls::ButtonContent::TextBlock, true, p), tr(s::ImageThumbnailerWindow_Add))
                                 .gap(px(8.0))
-                                .child(icon(i::PLUS, 12.0, p.text))
+                                .child(sharex_ui::controls::button_icon(i::PLUS, 12.0, false, true, p))
                                 .child(text_block(tr(s::ImageThumbnailerWindow_Add), cx))
                                 .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
                         )
@@ -558,7 +557,7 @@ impl ImageThumbnailerWindow {
                                 .px(px(10.0))
                                 .flex()
                                 .items_center()
-                                .child(icon(i::TRASH, 12.0, if can_remove { p.text } else { disabled_foreground(p) }))
+                                .child(sharex_ui::controls::button_icon(i::TRASH, 12.0, false, can_remove, p))
                                 .when(can_remove, |d| d.on_click(cx.listener(|this, _, _, cx| this.remove(cx)))),
                         )
                         .child(div().flex_1().flex().justify_end().text_color(hsla(p.text_secondary)).child(image_count_text(self.list.images.len()))),
@@ -669,7 +668,6 @@ impl Render for ImageThumbnailerWindow {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let can_generate = self.can_generate(cx);
-        let fg = if can_generate { p.text } else { disabled_foreground(&p) };
         if !self.focus.contains_focused(window, cx) && window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
         }
@@ -701,7 +699,7 @@ impl Render for ImageThumbnailerWindow {
                         .gap(px(8.0))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_generate, &p).rest))
-                        .child(icon(i::IMAGES, 12.0, fg))
+                        .child(sharex_ui::controls::button_icon(i::IMAGES, 12.0, false, can_generate, &p))
                         // Normal weight here, unlike the Add button's TextBlock (measured on the reference).
                         .child(text_block(tr(s::ImageThumbnailerWindow_Generate_thumbnails), cx).font_weight(FontWeight::NORMAL))
                         .when(can_generate, |d| d.on_click(cx.listener(|this, _, window, cx| this.generate(window, cx)))),

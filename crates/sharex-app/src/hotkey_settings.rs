@@ -233,7 +233,6 @@ impl HotkeySettingsWindow {
 
     fn toolbar_button(&self, id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, cx: &mut Context<Self>, action: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> impl IntoElement {
         let p = Theme::get(cx).palette.clone();
-        let fg = if enabled { p.text } else { sharex_ui::controls::disabled_foreground(&p) };
         sharex_ui::a11y::name(button_frame(id, &p, false, !enabled), label)
             .h(px(34.0))
             .px(px(9.0))
@@ -241,7 +240,7 @@ impl HotkeySettingsWindow {
             .flex()
             .items_center()
             .gap(px(7.0))
-            .child(icon(icon_key, 14.0, fg))
+            .child(sharex_ui::controls::button_icon(icon_key, 14.0, false, enabled, &p))
             .child(div().text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, &p).rest)).child(label))
             .when(enabled, |d| d.on_click(cx.listener(move |v, _, _, cx| action(v, cx))))
     }
@@ -398,7 +397,7 @@ impl Render for HotkeySettingsWindow {
                 .child(div().w(px(18.0)).flex().justify_center().child(icon(crate::menus::job_icon(job), 16.0, p.accent_icon)))
                 .child(div().flex_1().whitespace_nowrap().overflow_hidden().child(sharex_core::text::hotkey_type_description(job)))
                 .children(customized.then(|| icon(i::EDIT, 14.0, p.accent_icon)))
-                .child(icon(i::CHEVRON_DOWN, 14.0, p.text))
+                .child(sharex_ui::controls::button_icon(i::CHEVRON_DOWN, 14.0, false, true, &p))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     v.selected = Some(index);
                     v.open_task_menu(index, cx);
@@ -438,7 +437,7 @@ impl Render for HotkeySettingsWindow {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon(i::EDIT, 17.0, p.text))
+                            .child(sharex_ui::controls::button_icon(i::EDIT, 17.0, false, true, &p))
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 v.selected = Some(index);
                                 crate::task_settings::open_for_hotkey(index, cx);

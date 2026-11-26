@@ -389,7 +389,7 @@ impl MainWindow {
         let is_dark = p.is_dark();
         // Each is a `Button` named as the C# app names it (`AutomationProperties.Name`).
         let caption = |id: &'static str, name: &'static str, area: Option<WindowControlArea>| {
-            let mut b = sharex_ui::a11y::button(div().id(id), name).w(px(46.0)).h(px(TITLE_BAR_HEIGHT)).flex().items_center().justify_center();
+            let mut b = sharex_ui::a11y::button(div().id(id).group(sharex_ui::controls::BUTTON_GROUP), name).w(px(46.0)).h(px(TITLE_BAR_HEIGHT)).flex().items_center().justify_center();
             if let Some(a) = area {
                 b = b.window_control_area(a);
             }
@@ -425,13 +425,13 @@ impl MainWindow {
             .child(
                 caption("theme-toggle", tr(if is_dark { m::ApplicationSettingsWindow_Dark } else { m::ApplicationSettingsWindow_Light }), None)
                     .hover(move |s| s.bg(hover))
-                    .child(icon(if is_dark { i::CAPTION_MOON } else { i::CAPTION_SUN }, 16.0, p.text))
+                    .child(sharex_ui::controls::button_icon(if is_dark { i::CAPTION_MOON } else { i::CAPTION_SUN }, 16.0, false, true, &p))
                     .on_click(cx.listener(|_, _, _, cx| crate::theme::toggle(cx))),
             )
             .child(
                 caption("topmost", tr(m::MainWindow_AlwaysOnTop), None)
                     .hover(move |s| s.bg(hover))
-                    .child(icon(if self.topmost { i::CAPTION_UNPIN } else { i::CAPTION_PIN }, 16.0, p.text))
+                    .child(sharex_ui::controls::button_icon(if self.topmost { i::CAPTION_UNPIN } else { i::CAPTION_PIN }, 16.0, false, true, &p))
                     .on_click(cx.listener(|v, _, window, cx| {
                         v.topmost = !v.topmost;
                         crate::platform::set_topmost(window, v.topmost);
@@ -442,27 +442,23 @@ impl MainWindow {
                 d.child(
                     caption("minimize", tr(m::MainWindow_Minimize), Some(WindowControlArea::Min))
                         .hover(move |s| s.bg(hover))
-                        .child(icon(i::CAPTION_MINIMIZE, 16.0, p.text))
+                        .child(sharex_ui::controls::button_icon(i::CAPTION_MINIMIZE, 16.0, false, true, &p))
                         .on_click(|_, window, _| window.minimize_window()),
                 )
                 .child(
                     caption("maximize", tr(m::MainWindow_MaximizeOrRestore), Some(WindowControlArea::Max))
                         .hover(move |s| s.bg(hover))
-                        .child(icon(if maximized { i::CAPTION_RESTORE } else { i::CAPTION_MAXIMIZE }, 16.0, p.text))
+                        .child(sharex_ui::controls::button_icon(if maximized { i::CAPTION_RESTORE } else { i::CAPTION_MAXIMIZE }, 16.0, false, true, &p))
                         .on_click(|_, window, _| window.zoom_window()),
                 )
                 .child(
                     caption("close", tr(m::ActionsToolbarWindow_Close), Some(WindowControlArea::Close))
                         .when(!maximized, |d| d.rounded_tr(px(7.0)))
-                        .group("close")
                         .hover(|s| s.bg(hsla(sharex_theme::Rgba8::rgb(0xC42B1C))))
-                        .child(
-                            div()
-                                .relative()
-                                .size(px(16.0))
-                                .child(icon(i::CAPTION_CLOSE, 16.0, p.text))
-                                .child(div().absolute().inset_0().invisible().group_hover("close", |s| s.visible()).child(icon(i::CAPTION_CLOSE, 16.0, sharex_theme::Rgba8::WHITE))),
-                        )
+                        // ShareX sets `Foreground="White"` on the hovered button, but Fluent's content presenter setter
+                        // wins: measured on the reference, the glyph is 255 on the red in the dark theme and 0 in the
+                        // light one (#514).
+                        .child(sharex_ui::controls::button_icon(i::CAPTION_CLOSE, 16.0, false, true, &p))
                         .on_click(|_, window, cx| close(window, cx)),
                 )
             })
