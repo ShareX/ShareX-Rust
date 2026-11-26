@@ -504,7 +504,7 @@ impl ResponseWindow {
                 cx.notify();
             });
         };
-        let mut bar = sharex_ui::focus::list_keys(sharex_ui::a11y::list_box(div().id("response-tabs"), Section::ALL.len()), &focus, Section::ALL.len(), active, true, select)
+        let mut bar = sharex_ui::focus::list_keys(sharex_ui::a11y::list_box(div().id("response-tabs"), Section::ALL.len()), &focus, Section::ALL.len(), active, sharex_ui::focus::ListKind::Horizontal, select)
             .bg(hsla(p.background_toolbar))
             .rounded(px(6.0))
             .p(px(4.0))

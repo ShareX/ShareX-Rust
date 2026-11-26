@@ -427,8 +427,8 @@ impl StartScreen {
             cx.stop_propagation();
             if Some(i) != current {
                 self.select(list, i, cx);
-                // `ListBox` moves the focus to the next item with the arrow keys (`NavigationMethod.Directional`).
-                sharex_ui::focus::moved_by_keyboard(window, cx);
+                // `ListBox` moves the focus to the next item with the arrow keys, without the focus adorner (`Focus()`).
+                sharex_ui::focus::moved_without_adorner(window, cx);
             }
         }
     }
@@ -514,7 +514,7 @@ impl StartScreen {
                         d.cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             // Another item takes the focus from the pointer, without the focus rectangle.
                             if this.selected(list, cx) != Some(index) {
-                                sharex_ui::focus::moved_by_pointer(window, cx);
+                                sharex_ui::focus::moved_without_adorner(window, cx);
                             }
                             window.focus(&this.list_focus(list), cx);
                             this.select(list, index, cx);
@@ -1076,7 +1076,12 @@ impl Render for StartScreen {
                 |_, _, _, _| {},
             ).absolute().inset_0())
             .child(text_block(12.0, lh).flex_1().min_w_0().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::StartScreen_SettingsNote)))
-            .child(primary_button("start-get-started", tr(m::StartScreen_GetStarted), 8.0, 36.0, 24.0, 8.0, &p).on_click(cx.listener(|this, _, window, cx| this.get_started(window, cx))));
+            .child(
+                primary_button("start-get-started", tr(m::StartScreen_GetStarted), 8.0, 36.0, 24.0, 8.0, &p)
+                    .on_click(cx.listener(|this, _, window, cx| this.get_started(window, cx)))
+                    // The footer is the `DockPanel`'s first child, so Get started is the first tab stop.
+                    .tab_index(-1),
+            );
 
         let start_scroll = sharex_ui::focus::keyed_scroll("start-scroll", window, cx);
         div()

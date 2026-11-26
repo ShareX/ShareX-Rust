@@ -369,7 +369,7 @@ impl Render for HotkeySettingsWindow {
             });
         };
         let rows = sharex_ui::a11y::list_box(div().id("hotkey-rows"), hotkeys.len()).track_scroll(&scroll);
-        let mut rows = sharex_ui::focus::list_keys(rows, &focus, hotkeys.len(), current, false, select).flex_1().overflow_y_scroll().flex().flex_col();
+        let mut rows = sharex_ui::focus::list_keys(rows, &focus, hotkeys.len(), current, sharex_ui::focus::ListKind::Vertical, select).flex_1().overflow_y_scroll().flex().flex_col();
         let hover = hsla(p.control_background_hover);
         for (index, hk) in hotkeys.iter().enumerate() {
             let selected = self.selected == Some(index);

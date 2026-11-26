@@ -734,7 +734,7 @@ impl Render for SettingsView {
             let _ = view.update(cx, |v, cx| v.select(ids[n], cx));
         };
         let nav = div().id("settings-nav").role(gpui::Role::Tree).track_scroll(&scroll);
-        let mut nav = crate::focus::list_keys(nav, &focus, visible.len(), current, false, select).flex_1().overflow_y_scroll().flex().flex_col();
+        let mut nav = crate::focus::list_keys(nav, &focus, visible.len(), current, crate::focus::ListKind::Tree, select).flex_1().overflow_y_scroll().flex().flex_col();
         let hover = hsla(p.control_background_hover);
         for (n, page) in visible.iter().enumerate() {
             let selected = page.id == self.selected;

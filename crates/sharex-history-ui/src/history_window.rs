@@ -895,11 +895,11 @@ impl HistoryView {
         if !(self.focus.is_focused(window) || self.list_focus.is_focused(window)) || self.modal.is_some() {
             return;
         }
-        // The arrow keys move the keyboard into the list, with the focus adorner on the item they move to.
+        // The arrow keys move the keyboard into the list, without the focus adorner (`ListBox` focuses with `Focus()`).
         let nav = !(m.control || m.alt || m.platform) && matches!(key, "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown");
         if nav {
             window.focus(&self.list_focus, cx);
-            sharex_ui::focus::moved_by_keyboard(window, cx);
+            sharex_ui::focus::moved_without_adorner(window, cx);
         }
         let ctrl = m.control || m.platform;
         let row = self.cursor.unwrap_or(0);

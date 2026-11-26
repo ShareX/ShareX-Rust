@@ -1214,7 +1214,7 @@ impl PromptDialog {
                     });
                 };
                 let list = sharex_ui::a11y::list_box(div().id("select-options"), select.values.len()).track_scroll(&scroll);
-                let mut list = sharex_ui::focus::list_keys(list, &focus, select.values.len(), current, false, pick).size_full().p(px(6.0)).overflow_y_scroll().flex().flex_col().gap(px(2.0));
+                let mut list = sharex_ui::focus::list_keys(list, &focus, select.values.len(), current, sharex_ui::focus::ListKind::Vertical, pick).size_full().p(px(6.0)).overflow_y_scroll().flex().flex_col().gap(px(2.0));
                 for (idx, value) in select.values.iter().enumerate() {
                     let is_selected = idx == select.selected;
                     let focus = focus.clone();
@@ -1283,7 +1283,7 @@ impl PromptDialog {
                     });
                 };
                 let list = sharex_ui::a11y::list_box(div().id("instance-picker-options"), picker.instances.len()).track_scroll(&scroll);
-                let mut list = sharex_ui::focus::list_keys(list, &focus, picker.instances.len(), current, false, pick).flex_1().min_h_0().overflow_y_scroll().p(px(6.0)).flex().flex_col().gap(px(2.0));
+                let mut list = sharex_ui::focus::list_keys(list, &focus, picker.instances.len(), current, sharex_ui::focus::ListKind::Vertical, pick).flex_1().min_h_0().overflow_y_scroll().p(px(6.0)).flex().flex_col().gap(px(2.0));
                 for (idx, instance) in picker.instances.iter().enumerate() {
                     let is_selected = picker.selected == Some(idx);
                     let focus = focus.clone();

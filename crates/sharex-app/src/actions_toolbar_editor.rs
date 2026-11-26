@@ -307,7 +307,7 @@ impl Render for ActionsToolbarEditor {
             });
         };
         let rows = div().id("action-list").track_scroll(&scroll);
-        let mut rows = sharex_ui::focus::list_keys(rows, &focus, list.len(), selected, false, pick)
+        let mut rows = sharex_ui::focus::list_keys(rows, &focus, list.len(), selected, sharex_ui::focus::ListKind::Vertical, pick)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()

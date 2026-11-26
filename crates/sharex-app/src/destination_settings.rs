@@ -1897,7 +1897,7 @@ impl DestinationSettingsWindow {
             let _ = view.update(cx, |this, cx| this.select_instance(Some(ids[idx].clone()), window, cx));
         };
         let inst_list = sharex_ui::a11y::list_box(div().id("instances-list"), count).track_scroll(&scroll);
-        let mut inst_list = sharex_ui::focus::list_keys(inst_list, &focus, count, current, false, select).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(3.0));
+        let mut inst_list = sharex_ui::focus::list_keys(inst_list, &focus, count, current, sharex_ui::focus::ListKind::Vertical, select).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(3.0));
         for (idx, inst) in table.instances.iter().enumerate() {
             let selected = self.selected_instance_id.as_deref() == Some(inst.id.as_str());
             let focus = focus.clone();
@@ -2321,7 +2321,7 @@ impl Render for DestinationSettingsWindow {
             });
         };
         let tabs = sharex_ui::a11y::list_box(div().id("dest-tabs"), TABS.len());
-        let mut tabs = sharex_ui::focus::list_keys(tabs, &focus, TABS.len(), current, true, select).flex().gap(px(4.0));
+        let mut tabs = sharex_ui::focus::list_keys(tabs, &focus, TABS.len(), current, sharex_ui::focus::ListKind::Horizontal, select).flex().gap(px(4.0));
         for (idx, (label, icon_key)) in TABS.iter().enumerate() {
             let active = self.tab == idx;
             let focus = focus.clone();

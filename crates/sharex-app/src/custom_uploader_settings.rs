@@ -787,7 +787,7 @@ impl CustomUploaderSettings {
             let _ = view.update(cx, |this, cx| this.select(Some(rows[n]), window, cx));
         };
         let list = sharex_ui::a11y::list_box(div().id("uploader-list"), filtered.len()).track_scroll(&scroll);
-        let mut list = sharex_ui::focus::list_keys(list, &focus, filtered.len(), active, false, select).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.0));
+        let mut list = sharex_ui::focus::list_keys(list, &focus, filtered.len(), active, sharex_ui::focus::ListKind::Vertical, select).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.0));
         for (n, (index, title, host)) in filtered.iter().enumerate() {
             let index = *index;
             let selected = self.selected == Some(index);
@@ -1353,7 +1353,7 @@ impl Render for CustomUploaderSettings {
                     });
                 };
                 let tabs = sharex_ui::a11y::list_box(div().id("uploader-sections"), SECTIONS.len());
-                let mut tabs = sharex_ui::focus::list_keys(tabs, &focus, SECTIONS.len(), active, true, select).flex().gap(px(3.0));
+                let mut tabs = sharex_ui::focus::list_keys(tabs, &focus, SECTIONS.len(), active, sharex_ui::focus::ListKind::Horizontal, select).flex().gap(px(3.0));
                 for (n, (_, icon_key)) in SECTIONS.iter().enumerate() {
                     let selected = self.section == n;
                     let focus = focus.clone();
