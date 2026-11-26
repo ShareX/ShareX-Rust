@@ -287,7 +287,15 @@ impl QuickTaskMenuEditor {
             .border_1()
             .border_color(hsla(p.border))
             .flex()
-            .flex_col();
+            .flex_col()
+            // `OnTaskListDoubleTapped`: anywhere in the list, after a row's click has selected it, edits the selection.
+            .on_click(cx.listener(|v, e: &gpui::ClickEvent, window, cx| {
+                if e.click_count() == 2
+                    && let Some(selected) = v.selection(cx)
+                {
+                    v.open_editor(Some(selected), window, cx);
+                }
+            }));
         for (index, task) in list.iter().enumerate() {
             let is_selected = selected == Some(index);
             let focus = focus.clone();
@@ -300,17 +308,20 @@ impl QuickTaskMenuEditor {
                     .flex()
                     .flex_col()
                     .gap(px(1.0))
-                    .child(div().font_weight(FontWeight::NORMAL).whitespace_nowrap().overflow_hidden().text_ellipsis().child(title.clone()))
-                    .child(div().text_size(px(12.0)).font_weight(FontWeight::NORMAL).whitespace_nowrap().overflow_hidden().text_ellipsis().child(summary.clone()))
+                    // Avalonia rounds each line up to whole pixels: 18 for the 13px title, 16 for the 12px summary.
+                    .child(div().line_height(px(18.0)).font_weight(FontWeight::NORMAL).whitespace_nowrap().overflow_hidden().text_ellipsis().child(title.clone()))
+                    .child(div().line_height(px(16.0)).text_size(px(12.0)).font_weight(FontWeight::NORMAL).whitespace_nowrap().overflow_hidden().text_ellipsis().child(summary.clone()))
             } else {
                 div()
                     .flex_1()
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .child(div().flex_1().h(px(1.0)).bg(hsla(p.border)))
-                    .child(div().text_size(px(12.0)).font_weight(FontWeight::NORMAL).child(title.clone()))
-                    .child(div().flex_1().h(px(1.0)).bg(hsla(p.border)))
+                    // Avalonia centres the 1px lines on the 16px hint line at 7.5 and draws them at 8; GPUI rounds
+                    // down, so the 1px top margin puts them on the same row.
+                    .child(div().flex_1().h(px(1.0)).mt(px(1.0)).bg(hsla(p.border)))
+                    .child(div().line_height(px(16.0)).text_size(px(12.0)).font_weight(FontWeight::NORMAL).child(title.clone()))
+                    .child(div().flex_1().h(px(1.0)).mt(px(1.0)).bg(hsla(p.border)))
             };
             let a11y = sharex_ui::a11y::OptionA11y::new(title, index, is_selected, is_selected && list_focused).description(summary);
             rows = rows.child(
@@ -326,13 +337,9 @@ impl QuickTaskMenuEditor {
                         .hover(move |s| s.bg(hover))
                         .child(content)
                         .when(ring && current == Some(index), |d| d.relative().child(sharex_ui::combo::focus_ring(&p)))
-                        .on_click(cx.listener(move |v, e: &gpui::ClickEvent, window, cx| {
+                        .on_click(cx.listener(move |v, _, window, cx| {
                             sharex_ui::focus::list_clicked(&focus, index, v.selected, window, cx);
                             v.selected = Some(index);
-                            // `OnTaskListDoubleTapped`.
-                            if e.click_count() == 2 {
-                                v.open_editor(Some(index), window, cx);
-                            }
                             cx.notify();
                         })),
                 ),
@@ -358,7 +365,7 @@ impl QuickTaskMenuEditor {
                 .flex()
                 .flex_col()
                 .gap(px(5.0))
-                .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child(heading))
+                .child(div().text_size(px(14.0)).line_height(px(19.0)).font_weight(FontWeight::SEMIBOLD).child(heading))
                 .child(div().flex().flex_col().children(boxes))
         };
         let capture_boxes = AfterCaptureTasks::ALL
@@ -393,10 +400,10 @@ impl QuickTaskMenuEditor {
                     .flex()
                     .flex_col()
                     .gap(px(3.0))
-                    .child(div().font_weight(FontWeight::NORMAL).child(menu_text))
+                    .child(div().line_height(px(18.0)).font_weight(FontWeight::NORMAL).child(menu_text))
                     // `TextBox.form-control`: at least 32 high, padding 8,4.
                     .child(sharex_ui::form::text_box_frame(true, &p).child(sharex_ui::a11y::text_input(sharex_ui::form::frame_input(&editor.name).w_full(), menu_text)))
-                    .child(sharex_ui::form::hint(tr(m::QuickTaskMenuEditorWindow_MenuTextHint), &p).font_weight(FontWeight::NORMAL)),
+                    .child(hint(tr(m::QuickTaskMenuEditorWindow_MenuTextHint), &p)),
             )
             .child(
                 div()
@@ -428,8 +435,8 @@ impl QuickTaskMenuEditor {
                             .flex()
                             .flex_col()
                             .gap(px(1.0))
-                            .child(div().text_size(px(19.0)).font_weight(FontWeight::SEMIBOLD).child(title))
-                            .child(sharex_ui::form::hint(tr(m::QuickTaskMenuEditorWindow_ChooseActions), &p).font_weight(FontWeight::NORMAL)),
+                            .child(div().text_size(px(19.0)).line_height(px(26.0)).font_weight(FontWeight::SEMIBOLD).child(title))
+                            .child(hint(tr(m::QuickTaskMenuEditorWindow_ChooseActions), &p)),
                     ),
             )
             .child(
@@ -472,9 +479,9 @@ impl QuickTaskMenuEditor {
                     .items_center()
                     .gap(px(9.0))
                     .child(icon(i::RESET, 20.0, p.accent_icon))
-                    .child(div().flex_1().text_size(px(18.0)).font_weight(FontWeight::SEMIBOLD).child(tr(m::QuickTaskMenuEditorWindow_ResetPrompt))),
+                    .child(div().flex_1().text_size(px(18.0)).line_height(px(24.0)).font_weight(FontWeight::SEMIBOLD).child(tr(m::QuickTaskMenuEditorWindow_ResetPrompt))),
             )
-            .child(div().font_weight(FontWeight::NORMAL).child(tr(m::QuickTaskMenuEditorWindow_ResetConfirmation)))
+            .child(div().line_height(px(18.0)).font_weight(FontWeight::NORMAL).child(tr(m::QuickTaskMenuEditorWindow_ResetConfirmation)))
             .child(
                 div()
                     .flex()
@@ -490,6 +497,12 @@ impl QuickTaskMenuEditor {
             );
         sharex_ui::dialog::modal(panel, p, |_, _| {}).into_any_element()
     }
+}
+
+/// A `TextBlock.hint` (12px, `Text.Secondary`, wrapping), on lines of 16px: Avalonia rounds each line up to whole
+/// pixels, as it does the 18px lines of 13px text, 19 of 14px, 24 of 18px and 26 of 19px set here.
+fn hint(text: &'static str, p: &Palette) -> gpui::Div {
+    sharex_ui::form::hint(text, p).line_height(px(16.0)).font_weight(FontWeight::NORMAL)
 }
 
 /// The overlays' `Button.compact` holding a string (the window's style: height 34, padding 9,4), at least 84 wide.
@@ -562,7 +575,7 @@ impl Render for QuickTaskMenuEditor {
             .flex()
             .items_center()
             .gap(px(10.0))
-            .child(sharex_ui::form::hint(tr(m::QuickTaskMenuEditorWindow_SeparatorHint), &p).flex_1().font_weight(FontWeight::NORMAL))
+            .child(hint(tr(m::QuickTaskMenuEditorWindow_SeparatorHint), &p).flex_1())
             .child(
                 sharex_ui::a11y::name(text_button_frame("close", ButtonContent::Text, true, &p), tr(m::QuickTaskMenuEditorWindow_Close))
                     .w(px(88.0))
