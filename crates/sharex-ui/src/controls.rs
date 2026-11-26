@@ -98,13 +98,6 @@ impl IconButton {
 impl RenderOnce for IconButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = Theme::get(cx).palette.clone();
-        let icon_color = if self.disabled {
-            disabled_foreground(&p)
-        } else if self.active {
-            p.accent_foreground
-        } else {
-            p.text
-        };
         let tooltip = self.tooltip.clone();
         let name = self.name.clone().or_else(|| tooltip.clone()).unwrap_or_default();
         let frame = match self.flat {
@@ -114,6 +107,7 @@ impl RenderOnce for IconButton {
                 let (hover, border) = (hsla(p.control_background_hover), hsla(p.border));
                 let flat = div()
                     .id(self.id)
+                    .group(BUTTON_GROUP)
                     .flex_none()
                     .rounded(px(radius))
                     .border_1()
@@ -131,7 +125,7 @@ impl RenderOnce for IconButton {
             .flex()
             .items_center()
             .justify_center()
-            .child(icon(self.icon, self.icon_size, icon_color));
+            .child(button_icon(self.icon, self.icon_size, self.active, !self.disabled, &p));
         if let Some(text) = tooltip {
             el = el.tooltip(move |window, cx| Tooltip::view(text.clone(), window, cx));
         }
@@ -154,6 +148,33 @@ impl RenderOnce for IconButton {
 /// content in (under the 35% opacity).
 pub fn disabled_foreground(p: &sharex_theme::Palette) -> Rgba8 {
     p.text_disabled
+}
+
+/// The GPUI group of every ShareX button frame in this module, so that content inside a button can follow its hover
+/// and pressed state ([`crate::Icon::hover_color`]). A custom button that holds an icon from [`button_icon`] joins it
+/// with `.group(BUTTON_GROUP)`.
+pub const BUTTON_GROUP: &str = "sharex-button";
+
+/// The colours of an icon in a button, which has no `Foreground` of its own and so takes the content presenter's
+/// (#514): `ShareX.Brush.Text` at rest, Fluent's `ButtonForegroundPointerOver` and `Pressed`
+/// ([`sharex_theme::Palette::text_strong`]) while hovered or pressed, and `ButtonForegroundDisabled` under the 35%
+/// opacity when disabled, even beside a `TextBlock` that keeps its colour. On an `active` (`.active`, `.primary`)
+/// button ShareX sets `Accent.Foreground` on the icon itself, which it keeps in every state. Measured on the reference's
+/// Custom uploader settings and main window: 216 to 255 (dark) and 78 to 0 (light), disabled 68 / 217, and 17 on a
+/// primary button.
+pub fn button_icon_color(active: bool, enabled: bool, p: &sharex_theme::Palette) -> StateText {
+    if active {
+        StateText::same(p.accent_foreground)
+    } else {
+        button_text(ButtonContent::Text, enabled, p)
+    }
+}
+
+/// An icon in a button, in the colour of each of the button's states ([`button_icon_color`]). The button must be in
+/// [`BUTTON_GROUP`], as every frame of this module is.
+pub fn button_icon(key: &'static str, size: f32, active: bool, enabled: bool, p: &sharex_theme::Palette) -> crate::Icon {
+    let color = button_icon_color(active, enabled, p);
+    icon(key, size, color.rest).hover_color(color.hover)
 }
 
 /// What a ShareX `Button` holds, which decides the colour of its text in each state.
@@ -212,6 +233,7 @@ pub fn button_frame_with(id: impl Into<ElementId>, p: &sharex_theme::Palette, ac
     let (hover, pressed) = (hsla(p.control_background_hover), hsla(p.control_background));
     let base = div()
         .id(id)
+        .group(BUTTON_GROUP)
         .role(gpui::Role::Button)
         .flex_none()
         .rounded(px(4.0))
@@ -401,6 +423,32 @@ mod tests {
         for p in [Palette::dark(), Palette::light()] {
             assert_eq!(button_text(ButtonContent::TextBlock, true, &p), StateText::same(p.text_secondary));
             assert_eq!(button_text(ButtonContent::TextBlock, false, &p), StateText::same(p.text_secondary));
+        }
+    }
+
+    #[test]
+    fn an_icon_in_a_button_takes_fluents_pointer_over_foreground_even_beside_a_text_block() {
+        // Measured on the reference (#514): "Import...", the help and the bottom toolbar buttons in the Custom uploader
+        // settings and the main window's caption buttons go from 216 to 255 (dark) and 78 to 0 (light) hovered or
+        // pressed, while the "Import..." `TextBlock` stays 216 / 78. A disabled one is 68 dark and 217 light.
+        let dark = Palette::dark();
+        assert_eq!(button_icon_color(false, true, &dark), StateText { rest: Rgba8::rgb(0xD8DADB), hover: Rgba8::WHITE });
+        assert_eq!(button_icon_color(false, true, &dark), button_text(ButtonContent::Text, true, &dark));
+        assert_ne!(button_icon_color(false, true, &dark), button_text(ButtonContent::TextBlock, true, &dark));
+        let light = Palette::light();
+        assert_eq!(button_icon_color(false, true, &light), StateText { rest: Rgba8::rgb(0x4E4E4E), hover: Rgba8::BLACK });
+        for p in [dark, light] {
+            assert_eq!(button_icon_color(false, false, &p), StateText::same(disabled_foreground(&p)));
+        }
+    }
+
+    #[test]
+    fn an_icon_in_an_active_or_primary_button_keeps_the_accent_foreground() {
+        // Measured on the reference (#514): the "New" icon is 17,17,17 at rest, hovered and pressed in both themes.
+        // ShareX sets it on the icon itself, which also wins over the disabled foreground.
+        for p in [Palette::dark(), Palette::light()] {
+            assert_eq!(button_icon_color(true, true, &p), StateText::same(p.accent_foreground));
+            assert_eq!(button_icon_color(true, false, &p), StateText::same(p.accent_foreground));
         }
     }
 

@@ -13,7 +13,7 @@ use sharex_icons::app as i;
 use sharex_l10n::{tools as s, tr};
 use sharex_theme::Palette;
 use sharex_tools::metadata::{self, MetadataError, MetadataValue};
-use sharex_ui::controls::{button_frame, disabled_foreground};
+use sharex_ui::controls::button_frame;
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{fields, hsla, icon, Theme};
 use std::path::{Path, PathBuf};
@@ -602,7 +602,6 @@ fn entry_row(group: usize, index: usize, e: &MetadataEntry, p: &Palette) -> impl
 /// A `Button` holding an icon and a `TextBlock` (`StackPanel Spacing="8"`): the TextBlock font at the button's normal
 /// weight (measured on the reference).
 fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette, cx: &App) -> gpui::Stateful<gpui::Div> {
-    let fg = if enabled { p.text } else { disabled_foreground(p) };
     sharex_ui::a11y::name(button_frame(id, p, false, !enabled), label)
         .min_h(px(40.0))
         .px(px(10.0))
@@ -611,7 +610,7 @@ fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, en
         .items_center()
         .gap(px(8.0))
         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest))
-        .child(icon(icon_key, 14.0, fg))
+        .child(sharex_ui::controls::button_icon(icon_key, 14.0, false, enabled, p))
         .child(text_block(label, cx))
 }
 

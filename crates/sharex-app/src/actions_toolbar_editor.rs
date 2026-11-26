@@ -12,7 +12,7 @@ use gpui::{
 use sharex_core::{HotkeyCategory, HotkeyType};
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
-use sharex_ui::controls::{button_frame, button_text, text_button_frame, ButtonContent};
+use sharex_ui::controls::{button_frame, button_icon, button_text, text_button_frame, ButtonContent};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
 use sharex_ui::{hsla, icon, Theme};
@@ -242,7 +242,6 @@ impl ActionsToolbarEditor {
 /// A `Button.compact` of an editor's toolbar (the window's own style: height 34, padding 9,4) holding an icon and a
 /// `TextBlock` 7 apart; the icon takes the button's 13px font size. Add the click handler while `enabled`.
 pub(crate) fn toolbar_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &sharex_theme::Palette) -> gpui::Stateful<gpui::Div> {
-    let fg = if enabled { p.text } else { sharex_ui::controls::disabled_foreground(p) };
     sharex_ui::a11y::name(button_frame(id, p, false, !enabled), label)
         .h(px(34.0))
         .px(px(9.0))
@@ -250,7 +249,7 @@ pub(crate) fn toolbar_button(id: &'static str, icon_key: &'static str, label: &'
         .flex()
         .items_center()
         .gap(px(7.0))
-        .child(icon(icon_key, 13.0, fg))
+        .child(button_icon(icon_key, 13.0, false, enabled, p))
         .child(div().text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest)).child(label))
 }
 

@@ -20,7 +20,6 @@ use sharex_icons::app as i;
 use sharex_l10n::{tools as s, tr};
 use sharex_theme::Palette;
 use sharex_tools::icon_converter::{self as ic, IconBitDepth};
-use sharex_ui::controls::disabled_foreground;
 use sharex_ui::{form, form::RadioContent, hsla, icon, Theme};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -485,7 +484,6 @@ impl Render for IconConverterWindow {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let can_convert = self.can_convert();
-        let fg = if can_convert { p.text } else { disabled_foreground(&p) };
         if !self.focus.contains_focused(window, cx) && window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
         }
@@ -521,7 +519,7 @@ impl Render for IconConverterWindow {
                             .items_center()
                             .gap(px(8.0))
                             .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_convert, &p).rest))
-                            .child(icon(i::FILE_DOWNLOAD, 12.0, fg))
+                            .child(sharex_ui::controls::button_icon(i::FILE_DOWNLOAD, 12.0, false, can_convert, &p))
                             .child(text_block(tr(s::IconConverterWindow_Convert), &theme))
                             .when(can_convert, |d| d.on_click(cx.listener(|this, _, window, cx| this.convert(window, cx)))),
                     ),
