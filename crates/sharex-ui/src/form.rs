@@ -1,7 +1,7 @@
 //! Form controls in ShareX's style (`ShareX.Avalonia/Theming/ControlStyles.axaml`): check box, combo box, text box,
 //! numeric up-down and buttons.
 
-use crate::{accent_gradient, content_text, controls::button_frame, hsla, icon, Theme};
+use crate::{accent_gradient, content_text, controls::button_frame_with, hsla, icon, Theme};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window,
@@ -106,7 +106,9 @@ pub fn check_box_with(
 pub fn compact_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, p: &Palette, on_click: impl Fn(&mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
     let label: SharedString = label.into();
     let text = compact_button_text(enabled, p);
-    content_text(crate::a11y::name(button_frame(id, p, false, !enabled), label.clone()))
+    let hover_background = hsla(p.control_background_hover);
+    // GPUI takes one hover style per element, so the frame leaves its hover to the one below.
+    content_text(crate::a11y::name(button_frame_with(id, p, false, !enabled, false), label.clone()))
         .h(px(32.0))
         .px(px(10.0))
         .py(px(4.0))
@@ -114,7 +116,7 @@ pub fn compact_button(id: impl Into<ElementId>, label: impl Into<SharedString>, 
         .items_center()
         .justify_center()
         .text_color(hsla(text.rest))
-        .when(enabled, |d| d.hover(move |s| s.text_color(hsla(text.hover))))
+        .when(enabled, |d| d.hover(move |s| s.bg(hover_background).text_color(hsla(text.hover))))
         .child(label)
         .when(enabled, |d| d.on_click(move |_, w, cx| on_click(w, cx)))
 }
