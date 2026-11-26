@@ -508,12 +508,13 @@ impl StartScreen {
         let list_focused = enabled && focus.is_focused(window);
         let mut el = sharex_ui::a11y::name(sharex_ui::a11y::list_box(div().id(id), items.len()), choices_name(list))
             .flex()
-            .when(enabled, |d| d.track_focus(&focus).on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| this.list_key(list, e, window, cx))));
+            .when(enabled, |d| sharex_ui::focus::list_area(d, &focus).on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| this.list_key(list, e, window, cx))));
         for (index, item) in items.into_iter().enumerate() {
             let ring = focused && selected == Some(index);
             el = el.child(
                 choice_a11y(list, index, selected == Some(index), list_focused)
                     .apply(div().id((id, index)))
+                    .map(sharex_ui::focus::list_item)
                     .relative()
                     .when(matches!(list, Choices::Theme | Choices::IconPack | Choices::Spacing), |d| d.flex_1().min_w_0())
                     .when(enabled, |d| {

@@ -296,6 +296,7 @@ mod tests {
                 expire_date: Some(expire_date.into()),
             }),
             proof: None,
+            legacy_proof: None,
             secret_ref: None,
         }
     }

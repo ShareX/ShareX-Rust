@@ -106,7 +106,8 @@ pub fn show(cx: &mut App) {
         });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let entity = cx.new(|_| AboutWindow { product_name, logo: None, focus, update: UpdateStatus::Checking });
+        let update_disabled = crate::state::AppState::get(cx).config.disable_update_check();
+        let entity = cx.new(|_| AboutWindow { product_name, logo: None, focus, update: UpdateStatus::Checking, update_disabled });
         let weak = entity.downgrade();
         crate::update_check::check_in_background(cx, move |status, cx| {
             let _ = weak.update(cx, |this, cx| {
@@ -143,6 +144,8 @@ pub struct AboutWindow {
     logo: Option<(u32, Arc<RenderImage>)>,
     focus: FocusHandle,
     update: UpdateStatus,
+    /// `SystemOptions.DisableUpdateCheck`: the update panel is hidden and no check runs.
+    update_disabled: bool,
 }
 
 impl AboutWindow {
@@ -237,7 +240,7 @@ impl AboutWindow {
                     .child(self.product_name.clone()),
             )
             // `AboutDetailsPanel`: the update status.
-            .child(self.update_status(theme, cx))
+            .children((!self.update_disabled).then(|| self.update_status(theme, cx)))
             .child(div().flex_1())
             .child(
                 div()

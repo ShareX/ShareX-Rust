@@ -251,6 +251,7 @@ fn personal_path_error_box(e: &std::io::Error, file: &std::path::Path) -> Messag
 pub fn pages(cx: &App) -> Vec<Page> {
     let config = &AppState::get(cx).config;
     let binary = config.binary_units;
+    let disable_update_check = config.disable_update_check();
     let personal = personal_folder_preview(cx).display().to_string();
     let screenshots = {
         let state = AppState::get(cx);
@@ -289,14 +290,19 @@ pub fn pages(cx: &App) -> Vec<Page> {
                     ],
                 )
                 .label_width(220.0),
+            ]
+            .into_iter()
+            // `UpdatesVisible`: `SystemOptions.DisableUpdateCheck` hides the Updates card.
+            .chain((!disable_update_check).then(|| {
                 Card::new(
                     tr(m::ApplicationSettingsWindow_Updates),
                     vec![
                         check!(m::ApplicationSettingsWindow_AutomaticallyCheckForUpdates, auto_check_update),
                         enum_combo!(m::ApplicationSettingsWindow_UpdateChannelLabel, UpdateChannel, update_channel),
                     ],
-                ),
-            ],
+                )
+            }))
+            .collect(),
         },
         Page {
             id: "theme",

@@ -268,8 +268,19 @@ fn open_window(
             v.update(cx, |v, cx| v.save_settings(window, cx));
             true
         });
-        let focus = view.read(cx).focus.clone();
-        window.focus(&focus, cx);
+        if images {
+            // `ImageHistoryWindow.OnOpened` focuses the search box, whose `AutoCompleteBox.OnGotFocus` selects its
+            // text.
+            let search = view.read(cx).search.clone();
+            search.update(cx, |s, cx| {
+                s.focus(window, cx);
+                s.select_all(window, cx);
+            });
+        } else {
+            // `HistoryWindow.OnOpened` focuses the window itself, so the search box waits for Tab or a click.
+            let focus = view.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        }
         view
     })
 }
@@ -1275,7 +1286,7 @@ impl HistoryView {
                     }
                 });
                 Some(
-                    row_element
+                    row_element.map(sharex_ui::focus::list_item)
                         .h(px(ROW_HEIGHT))
                         .px(px(10.0))
                         .when(selected, |d| d.bg(accent_gradient(&p)))
@@ -1346,7 +1357,7 @@ impl HistoryView {
             .child(self.header(width, cx))
             .child(
                 sharex_ui::a11y::list_box(div().id("history-list-area"), count)
-                    .track_focus(&self.list_focus)
+                    .map(|d| sharex_ui::focus::list_area(d, &self.list_focus))
                     .relative()
                     .flex_1()
                     .min_h_0()

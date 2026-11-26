@@ -696,6 +696,29 @@ mod tests {
     }
 
     #[test]
+    fn reset_leaves_the_destinations_file_untouched() {
+        let dir = temp_dir("reset-keeps-secrets");
+        std::fs::write(dir.join("ApplicationConfig.json"), r#"{"ApplicationVersion":"22.4.0","ShowTray":false}"#).unwrap();
+        let mut current = state(&dir, false);
+        current.routes.update(|t| {
+            t.instances.push(instance("a", "Kept", Some("instance:amazons3:a")));
+            Ok(())
+        })
+        .unwrap();
+        // Reset takes no secret store, so the keyring entry cannot be touched by it; the destination's secret_ref is what keeps it reachable.
+        let routes_file = current.routes.path().to_path_buf();
+        let before = std::fs::read(&routes_file).unwrap();
+        let outcome = reset(&mut current).unwrap();
+        assert_eq!(std::fs::read(&routes_file).unwrap(), before);
+        assert_eq!(current.routes.snapshot().instances[0].secret_ref.as_deref(), Some("instance:amazons3:a"));
+        // Only the three legacy files are copied to the backup: the routes file is not changed, so it needs no copy.
+        let backup = outcome.backup.unwrap();
+        assert!(!backup.join("FileTypeRoutes.json").exists());
+        assert!(outcome.default_account_instances.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_reset_that_cannot_save_puts_the_files_back_and_changes_nothing() {
         let dir = temp_dir("reset-fails");
         std::fs::write(dir.join("ApplicationConfig.json"), r#"{"ApplicationVersion":"22.4.0","ShowTray":false}"#).unwrap();

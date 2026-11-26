@@ -1243,7 +1243,7 @@ impl PromptDialog {
                     let focus = focus.clone();
                     list = list.child(
                         sharex_ui::a11y::OptionA11y::new(value.clone(), idx, is_selected, focus.is_focused(window) && is_selected)
-                            .apply(content_text(div()).id(("select-option", idx)))
+                            .apply(content_text(div()).id(("select-option", idx))).map(sharex_ui::focus::list_item)
                             .px(px(10.0))
                             .py(px(8.0))
                             .rounded(px(4.0))
@@ -1313,7 +1313,7 @@ impl PromptDialog {
                     let sub_fg = if is_selected { p.accent_foreground } else { p.text_secondary };
                     list = list.child(
                         sharex_ui::a11y::OptionA11y::new(instance.name.clone(), idx, is_selected, focus.is_focused(window) && current == Some(idx))
-                            .apply(content_text(div()).id(("instance-picker-option", idx)))
+                            .apply(content_text(div()).id(("instance-picker-option", idx))).map(sharex_ui::focus::list_item)
                             .px(px(10.0))
                             .py(px(8.0))
                             .rounded(px(4.0))
