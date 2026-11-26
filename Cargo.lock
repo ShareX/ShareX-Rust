@@ -8146,6 +8146,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharex-native-messaging-host"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "sharex-region"
 version = "0.1.0"
 dependencies = [

@@ -8,6 +8,7 @@ for behavior and appearance until the port replaces them.
 | Crate | Role | Depends on UI? |
 | --- | --- | --- |
 | `sharex` | The application binary: startup, command line, wiring of the features. | yes |
+| `sharex-native-messaging-host` | The second binary, `sharex-native-messaging-host` (`ShareX.NativeMessagingHost`): the browser starts it for each message from the ShareX extension; it echoes the message back, saves it to a temp file and starts `sharex -NativeMessagingInput <file>`. Ships beside `sharex` with the browser manifests its build copies there. | no |
 | `sharex-theme` | Theme tokens: the ShareX Dark/Light palettes, fonts, density (`ShareXTheme.axaml`, `ControlStyles.axaml`). | no |
 | `sharex-icons` | The Modern and Legacy SVG icon packs embedded at build time, key constants generated from `AppIcons.cs`, rasterization with resvg. | no |
 | `sharex-l10n` | UI strings generated at build time from the original RESX catalogs (every ShareX language) plus `resx/<catalog>/Strings.resx` for strings that exist only in the Rust app (English only). | no |
