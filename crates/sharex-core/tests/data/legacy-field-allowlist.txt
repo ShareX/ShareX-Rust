@@ -76,7 +76,6 @@ TaskSettingsTools.AIOptions # Tool options for tools that are not ported yet; ke
 TaskSettingsTools.BackgroundRemoverOptions # Tool options for tools that are not ported yet; kept through `other`
 TaskSettingsTools.BorderlessWindowSettings # Tool options for tools that are not ported yet; kept through `other`
 TaskSettingsTools.ColorPickerOptions # Tool options for tools that are not ported yet; kept through `other`
-TaskSettingsTools.ImageCombinerOptions # Tool options for tools that are not ported yet; kept through `other`
 TaskSettingsTools.IndexerSettings # Tool options for tools that are not ported yet; kept through `other`
 TaskSettingsTools.MouseHighlighterOptions # Tool options for tools that are not ported yet; kept through `other`
 TaskSettingsTools.VideoConverterOptions # Tool options for tools that are not ported yet; kept through `other`

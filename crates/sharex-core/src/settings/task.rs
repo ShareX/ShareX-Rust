@@ -277,6 +277,12 @@ impl TaskSettings {
             .pin_to_screen_options = options.clone();
     }
 
+    pub fn set_image_combiner_options(&mut self, options: &ImageCombinerOptions) {
+        self.tools_settings
+            .get_or_insert_with(TaskSettingsTools::default)
+            .image_combiner_options = options.clone();
+    }
+
     /// The text shown for a workflow (`TaskSettings.ToString`): the description or the job's name.
     pub fn display_name(&self) -> String {
         if !self.description.is_empty() {
@@ -766,6 +772,42 @@ impl Default for PinToScreenOptions {
     }
 }
 
+named_enum! {
+    /// `ImageCombinerOrientation` (ShareX.Tools).
+    pub enum ImageCombinerOrientation { Horizontal, Vertical }
+}
+
+named_enum! {
+    /// `ImageCombinerAlignment` (ShareX.Tools): across the orientation.
+    pub enum ImageCombinerAlignment { LeftOrTop, Center, RightOrBottom }
+}
+
+/// Options for the Image combiner (`ShareX.Tools.ImageCombinerOptions`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct ImageCombinerOptions {
+    pub orientation: ImageCombinerOrientation,
+    pub alignment: ImageCombinerAlignment,
+    pub space: i32,
+    pub wrap_after: i32,
+    pub auto_fill_background: bool,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for ImageCombinerOptions {
+    fn default() -> Self {
+        Self {
+            orientation: ImageCombinerOrientation::Vertical,
+            alignment: ImageCombinerAlignment::LeftOrTop,
+            space: 0,
+            wrap_after: 0,
+            auto_fill_background: true,
+            other: Other::new(),
+        }
+    }
+}
+
 /// Tools section of `TaskSettings` (`TaskSettingsTools`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
@@ -776,6 +818,8 @@ pub struct TaskSettingsTools {
     pub image_editor_options: sharex_annotate::EditorOptions,
     #[serde(deserialize_with = "null_as_default")]
     pub pin_to_screen_options: PinToScreenOptions,
+    #[serde(deserialize_with = "null_as_default")]
+    pub image_combiner_options: ImageCombinerOptions,
     #[serde(flatten)]
     pub other: Other,
 }
@@ -1171,5 +1215,23 @@ mod image_capture_tools_tests {
         assert_eq!(written["BorderColor"], "100, 149, 237");
         assert_eq!(written["MinimizeSize"], "120, 80");
         assert_eq!(serde_json::from_value::<PinToScreenOptions>(written).unwrap(), o);
+    }
+
+    #[test]
+    fn image_combiner_options_read_and_write_sharex_json() {
+        let defaults = ImageCombinerOptions::default();
+        assert_eq!(defaults.orientation, ImageCombinerOrientation::Vertical);
+        assert!(defaults.auto_fill_background);
+        let json = r#"{ "Orientation": "Horizontal", "Alignment": "Center", "Space": 8, "WrapAfter": 3,
+            "AutoFillBackground": false }"#;
+        let o: ImageCombinerOptions = serde_json::from_str(json).unwrap();
+        assert_eq!(o.orientation, ImageCombinerOrientation::Horizontal);
+        assert_eq!(o.alignment, ImageCombinerAlignment::Center);
+        assert_eq!((o.space, o.wrap_after, o.auto_fill_background), (8, 3, false));
+        let written = serde_json::to_value(&o).unwrap();
+        assert_eq!(written["Alignment"], "Center");
+        assert_eq!(serde_json::from_value::<ImageCombinerOptions>(written).unwrap(), o);
+        let tools: TaskSettingsTools = serde_json::from_str(r#"{ "ImageCombinerOptions": null }"#).unwrap();
+        assert_eq!(tools.image_combiner_options, defaults);
     }
 }

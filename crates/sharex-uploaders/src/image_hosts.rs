@@ -128,11 +128,12 @@ pub fn chevereto(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name
     let Some(resp) = http::request(job, &mut result.errors, Method::Post, &endpoint, &[], Body::Multipart(form)) else {
         return result;
     };
-    result.response = resp.text.clone();
+    result.set_response(&resp);
     let http_ok = resp.is_success();
+    // The body is read on a failed status too, for Chevereto's own error message.
+    let parsed = serde_json::from_str::<CheveretoResponse>(&resp.text);
     result.response_info = Some(resp);
-
-    let Ok(parsed) = serde_json::from_str::<CheveretoResponse>(&result.response) else {
+    let Ok(parsed) = parsed else {
         return result;
     };
 
@@ -217,7 +218,7 @@ pub fn vgyme_at(
     let Some(resp) = http::request(job, &mut result.errors, Method::Post, endpoint, &[], Body::Multipart(form)) else {
         return result;
     };
-    result.response = resp.text.clone();
+    result.set_response(&resp);
     let http_ok = resp.is_success();
     result.response_info = Some(resp);
     if !http_ok {
@@ -376,7 +377,7 @@ pub fn imageshack_at(
     let Some(resp) = http::request(job, &mut result.errors, Method::Post, &endpoint, &[], Body::Multipart(form)) else {
         return result;
     };
-    result.response = resp.text.clone();
+    result.set_response(&resp);
     let http_ok = resp.is_success();
     result.response_info = Some(resp);
     if !http_ok {
@@ -599,7 +600,7 @@ pub fn flickr_at(
     let Some(resp) = http::request(job, &mut result.errors, Method::Post, upload_url, &[], Body::Multipart(form)) else {
         return result;
     };
-    result.response = resp.text.clone();
+    result.set_response(&resp);
     let http_ok = resp.is_success();
     result.response_info = Some(resp);
     if !http_ok {
@@ -773,7 +774,7 @@ pub fn photobucket_at(
     let Some(resp) = http::request(job, &mut result.errors, Method::Post, &target_url, &[], Body::Multipart(form)) else {
         return result;
     };
-    result.response = resp.text.clone();
+    result.set_response(&resp);
     let http_ok = resp.is_success();
     result.response_info = Some(resp);
     if !http_ok {
