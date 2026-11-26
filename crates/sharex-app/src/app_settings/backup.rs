@@ -256,6 +256,8 @@ mod message_box_tests {
         assert_eq!((mb.buttons, mb.icon, mb.default_index()), (Buttons::YesNo, Icon::Warning, 0));
         assert_eq!(mb.caption, format!("ShareX - {}", tr(m::Confirmation)));
         assert!(mb.text.starts_with(tr(m::ApplicationSettingsForm_btnResetSettings_Click_WouldYouLikeToResetShareXSettings)), "{}", mb.text);
+        // The question says that destinations and their stored credentials are kept (#454).
+        assert!(mb.text.ends_with(tr(m::SettingsTransfer_ResetKeepsDestinations)), "{}", mb.text);
         // Escape and the close button do nothing: the question needs an answer.
         assert_eq!(crate::message_box::close_answer(mb.buttons), None);
     }
