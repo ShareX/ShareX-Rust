@@ -111,9 +111,8 @@ fn entries(presets: &[QuickTaskInfo], pending: &Pending) -> Vec<FlyoutEntry> {
 }
 
 /// "Edit this menu..." (`QuickTaskMenuEditorIntegration.Show`).
-fn edit_menu(_cx: &mut App) {
-    // The Quick task menu editor is AS-08 (#34).
-    log::warn!("the Quick task menu editor is not ported yet");
+fn edit_menu(cx: &mut App) {
+    crate::quick_task_menu_editor::open(cx);
 }
 
 struct QuickTaskMenuWindow {
