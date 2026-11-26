@@ -291,26 +291,48 @@ pub fn upload_text_with_extension(text: String, task: TaskSettings, extension: &
     let advanced = task.advanced();
     let state = AppState::get_mut(cx);
     let file_name = task_helpers::get_file_name(&mut state.config, &task, Some(extension), &TaskMetadata::default());
-    let mut file_path = None;
-    if advanced.text_task_save_as_file {
+    let target = advanced.text_task_save_as_file.then(|| {
         let folder = task_helpers::get_screenshots_folder(&state.paths, &state.config, &task, &TaskMetadata::default());
-        let path = match task_helpers::handle_exists_file(folder.join(&file_name), task.image().file_exist_action) {
-            ExistingFile::Use(p) => Some(p),
-            ExistingFile::Ask(p) => Some(task_helpers::unique_file_path(&p)),
-            ExistingFile::Cancel => None,
-        };
-        if let Some(path) = path {
-            let saved = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, text.as_bytes()));
-            match saved {
-                Ok(()) => {
-                    log::info!("Text saved to file: {}", path.display());
-                    file_path = Some(path);
+        task_helpers::handle_exists_file(folder.join(&file_name), task.image().file_exist_action)
+    });
+    let id = add_task(file_name, None, DataKind::Text, None, cx);
+    match target {
+        // "Ask what to do": the task is listed while the File exists window waits for the answer.
+        Some(ExistingFile::Ask(path)) => {
+            crate::main_window::refresh(cx);
+            cx.spawn(async move |cx| {
+                let chosen = cx.update(|cx| crate::file_exist_window::ask(path, cx)).recv().await.ok().flatten();
+                cx.update(|cx| {
+                    // Removed from the main window meanwhile: the task was stopped.
+                    if AppState::get(cx).tasks.iter().any(|t| t.id == id) {
+                        save_text_and_upload(id, text, chosen, task, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+        Some(ExistingFile::Use(path)) => save_text_and_upload(id, text, Some(path), task, cx),
+        Some(ExistingFile::Cancel) | None => save_text_and_upload(id, text, None, task, cx),
+    }
+}
+
+/// `DoTextJobs`: saves the text to `path` (`TaskInfo.FilePath`, which also names the task after it), then uploads it.
+fn save_text_and_upload(id: u64, text: String, path: Option<PathBuf>, task: TaskSettings, cx: &mut App) {
+    let mut file_path = None;
+    if let Some(path) = path {
+        let saved = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, text.as_bytes()));
+        match saved {
+            Ok(()) => {
+                log::info!("Text saved to file: {}", path.display());
+                if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == id) {
+                    t.file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    t.file_path = Some(path.clone());
                 }
-                Err(e) => log::error!("saving the text failed: {e}"),
+                file_path = Some(path);
             }
+            Err(e) => log::error!("saving the text failed: {e}"),
         }
     }
-    let id = add_task(file_name, file_path.clone(), DataKind::Text, None, cx);
     crate::upload::start(id, Payload::Data(DataKind::Text, Arc::from(text.into_bytes())), TEXT_UPLOAD_JOB, task, file_path, TaskMetadata::default(), cx);
 }
 
@@ -404,15 +426,14 @@ fn download_url(url: String, upload: bool, task: TaskSettings, cx: &mut App) {
             let head_url = url.clone();
             cx.background_executor().spawn(async move { sharex_uploaders::http::file_name_from_server(&head_job, &head_url) }).await
         };
-        let _ = cx.update(|cx| {
-            let file_name = downloaded_file_name(server_name, file_name);
+        let file_name = downloaded_file_name(server_name, file_name);
+        let requested = cx.update(|cx| {
             let state = AppState::get(cx);
-            let folder = task_helpers::get_screenshots_folder(&state.paths, &state.config, &task, &TaskMetadata::default());
-            let path = match task_helpers::handle_exists_file(folder.join(&file_name), task.image().file_exist_action) {
-                ExistingFile::Use(p) => Some(p),
-                ExistingFile::Ask(p) => Some(task_helpers::unique_file_path(&p)),
-                ExistingFile::Cancel => None,
-            };
+            task_helpers::get_screenshots_folder(&state.paths, &state.config, &task, &TaskMetadata::default()).join(&file_name)
+        });
+        // "Ask what to do" waits for the File exists window here, with the row still "Starting".
+        let path = crate::file_exist_window::handle_exists_file(requested, task.image().file_exist_action, cx).await;
+        let _ = cx.update(|cx| {
             let kind = find_data_type(Path::new(&file_name), &task);
             let proceed = match AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == id) {
                 Some(t) => finish_head(t, file_name, path.clone(), kind),
