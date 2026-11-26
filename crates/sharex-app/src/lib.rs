@@ -52,6 +52,7 @@ pub mod theme;
 pub mod tasks;
 pub mod upload;
 pub mod upload_dialogs;
+pub mod update_check;
 pub mod upload_jobs;
 pub mod tray;
 pub(crate) mod tray_menu;
@@ -565,6 +566,7 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
         log::error!("opening the main window failed: {e:#}");
     }
     icon_pack_prompt::show_once_with_main_window(cx);
+    update_check::auto_check(cx);
     use_command_line_args(&options, cx);
     if AppState::get(cx).config.actions_toolbar_run_at_startup {
         actions_toolbar::show(cx);
