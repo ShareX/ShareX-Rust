@@ -285,6 +285,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         tray_action(m::ApplicationSettingsWindow_OnTrayIconDoubleLeftClickLabel, |c| c.tray_left_double_click_action, |c, v| c.tray_left_double_click_action = v),
                         tray_action(m::ApplicationSettingsWindow_OnTrayIconLeftClickLabel, |c| c.tray_left_click_action, |c, v| c.tray_left_click_action = v),
                         tray_action(m::ApplicationSettingsWindow_OnTrayIconMiddleClickLabel, |c| c.tray_middle_click_action, |c, v| c.tray_middle_click_action = v),
+                        Row::button(tr(m::ApplicationSettingsWindow_EditQuickTaskMenu), |_, cx| crate::quick_task_menu_editor::open(cx)),
                     ],
                 )
                 .label_width(220.0),

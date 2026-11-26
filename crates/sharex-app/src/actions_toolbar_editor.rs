@@ -31,7 +31,7 @@ pub fn menu_categories() -> Vec<HotkeyCategory> {
 }
 
 /// Removes the item at `index` (`OnRemoveClick`); returns the new selection, the item now at that place or the last.
-pub fn remove_at(list: &mut Vec<HotkeyType>, index: usize) -> Option<usize> {
+pub fn remove_at<T>(list: &mut Vec<T>, index: usize) -> Option<usize> {
     if index >= list.len() {
         return None;
     }
@@ -40,7 +40,7 @@ pub fn remove_at(list: &mut Vec<HotkeyType>, index: usize) -> Option<usize> {
 }
 
 /// Moves the item at `index` up (-1) or down (1) (`MoveSelected`); returns its new index, or `None` when it cannot move.
-pub fn move_item(list: &mut [HotkeyType], index: usize, offset: isize) -> Option<usize> {
+pub fn move_item<T>(list: &mut [T], index: usize, offset: isize) -> Option<usize> {
     let target = index.checked_add_signed(offset)?;
     if index >= list.len() || target >= list.len() {
         return None;
@@ -235,18 +235,22 @@ impl ActionsToolbarEditor {
 
     fn text_button(&self, id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, cx: &mut Context<Self>, action: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> gpui::Stateful<gpui::Div> {
         let p = Theme::get(cx).palette.clone();
-        // `Button.compact`: height 34, padding 9,4, icon and text 7 apart.
-        sharex_ui::a11y::name(button_frame(id, &p, false, !enabled), label)
-            .h(px(34.0))
-            .px(px(9.0))
-            .py(px(4.0))
-            .flex()
-            .items_center()
-            .gap(px(7.0))
-            .child(button_icon(icon_key, 14.0, false, enabled, &p))
-            .child(div().text_color(hsla(button_text(ButtonContent::TextBlock, enabled, &p).rest)).child(label))
-            .when(enabled, |d| d.on_click(cx.listener(move |v, _, _, cx| action(v, cx))))
+        toolbar_button(id, icon_key, label, enabled, &p).when(enabled, |d| d.on_click(cx.listener(move |v, _, _, cx| action(v, cx))))
     }
+}
+
+/// A `Button.compact` of an editor's toolbar (the window's own style: height 34, padding 9,4) holding an icon and a
+/// `TextBlock` 7 apart; the icon takes the button's 13px font size. Add the click handler while `enabled`.
+pub(crate) fn toolbar_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &sharex_theme::Palette) -> gpui::Stateful<gpui::Div> {
+    sharex_ui::a11y::name(button_frame(id, p, false, !enabled), label)
+        .h(px(34.0))
+        .px(px(9.0))
+        .py(px(4.0))
+        .flex()
+        .items_center()
+        .gap(px(7.0))
+        .child(button_icon(icon_key, 13.0, false, enabled, p))
+        .child(div().text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest)).child(label))
 }
 
 impl Focusable for ActionsToolbarEditor {
