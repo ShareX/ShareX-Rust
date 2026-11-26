@@ -295,11 +295,20 @@ fn include_pre_release(channel: UpdateChannel) -> bool {
     channel == UpdateChannel::PreRelease
 }
 
+/// Builds the proxy job and pre-release flag for an update check, or `None` when `SystemOptions.DisableUpdateCheck` is set.
+fn check_request(config: &sharex_core::settings::ApplicationConfig) -> Option<(Job, bool)> {
+    if config.disable_update_check() {
+        return None;
+    }
+    Some((Job { proxy: crate::upload::job_proxy(config), ..Default::default() }, include_pre_release(config.update_channel)))
+}
+
 /// Runs a check with the app's proxy and update channel off the UI thread and hands the status to `done` on it.
 pub fn check_in_background(cx: &mut App, done: impl FnOnce(UpdateStatus, &mut App) + 'static) {
-    let config = &AppState::get(cx).config;
-    let job = Job { proxy: crate::upload::job_proxy(config), ..Default::default() };
-    let pre = include_pre_release(config.update_channel);
+    // `SystemOptions.DisableUpdateCheck`, read before every request: nothing is sent and `done` never runs.
+    let Some((job, pre)) = check_request(&AppState::get(cx).config) else {
+        return;
+    };
     cx.spawn(async move |cx| {
         let status = check_on_thread(API_URL.to_string(), job, CURRENT_VERSION.to_string(), pre, TIMEOUT).await;
         cx.update(|cx| done(status, cx));
@@ -309,10 +318,15 @@ pub fn check_in_background(cx: &mut App, done: impl FnOnce(UpdateStatus, &mut Ap
 
 static STARTUP_CHECKED: AtomicBool = AtomicBool::new(false);
 
+/// `AllowAutoUpdate = !SystemOptions.DisableUpdateCheck && AutoCheckUpdate`.
+fn should_auto_check(config: &sharex_core::settings::ApplicationConfig) -> bool {
+    !config.disable_update_check() && config.auto_check_update
+}
+
 /// The check at startup (`GitHubUpdateManager.ConfigureAutoUpdate`): when `AutoCheckUpdate` is on, once per run, in the
 /// background. Silent when up to date or offline; a newer version opens the update window.
 pub fn auto_check(cx: &mut App) {
-    if !AppState::get(cx).config.auto_check_update || STARTUP_CHECKED.swap(true, AtomicOrdering::Relaxed) {
+    if !should_auto_check(&AppState::get(cx).config) || STARTUP_CHECKED.swap(true, AtomicOrdering::Relaxed) {
         return;
     }
     check_in_background(cx, |status, cx| {
@@ -642,6 +656,26 @@ mod tests {
         let requests = server.join().unwrap();
         assert!(requests[0].starts_with("GET /repos/ShareX/ShareX-Rust/releases"), "{}", requests[0]);
         assert!(requests[0].to_ascii_lowercase().contains("accept: application/vnd.github+json"));
+    }
+
+    #[test]
+    fn disable_update_check_stops_the_startup_check() {
+        let mut config = sharex_core::settings::ApplicationConfig::default();
+        assert!(should_auto_check(&config));
+        config.auto_check_update = false;
+        assert!(!should_auto_check(&config));
+        let disabled: sharex_core::settings::ApplicationConfig =
+            serde_json::from_str(r#"{"AutoCheckUpdate":true,"DisableUpdateCheck":true}"#).unwrap();
+        assert!(!should_auto_check(&disabled));
+    }
+
+    #[test]
+    fn disable_update_check_stops_check_request() {
+        let config = sharex_core::settings::ApplicationConfig::default();
+        assert!(check_request(&config).is_some());
+        let disabled: sharex_core::settings::ApplicationConfig =
+            serde_json::from_str(r#"{"DisableUpdateCheck":true}"#).unwrap();
+        assert!(check_request(&disabled).is_none());
     }
 
     #[test]

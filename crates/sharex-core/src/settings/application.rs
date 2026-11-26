@@ -356,6 +356,21 @@ impl ApplicationConfig {
         Some(v)
     }
 
+    /// `SystemOptions.DisableUpdateCheck`: when set, the update check never contacts GitHub, the About window has no
+    /// update panel and the Updates settings are hidden. The C# app reads it from the Windows registry; here it is
+    /// the `DisableUpdateCheck` key of `ApplicationConfig.json`, kept through the `other` map so a file with it
+    /// loads and saves unchanged (D042).
+    pub fn disable_update_check(&self) -> bool {
+        // `Convert.ToBoolean` on the stored value: `true`, a non-zero number or the text "true" (any case) is on;
+        // missing, null, `false`, 0 and any other text are off.
+        match self.other_value("DisableUpdateCheck") {
+            Some(Value::Bool(b)) => *b,
+            Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
+            Some(Value::String(s)) => s.trim().eq_ignore_ascii_case("true"),
+            _ => false,
+        }
+    }
+
     pub fn other_bool(&self, path: &str, default: bool) -> bool {
         self.other_value(path)
             .and_then(Value::as_bool)
