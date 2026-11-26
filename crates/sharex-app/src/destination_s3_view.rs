@@ -542,14 +542,14 @@ fn render_row<V: 'static>(
             let Some(state) = state_of(form, spec.key) else {
                 return div().into_any_element();
             };
-            let editor = text_editor(state, enabled, p, cx);
+            let editor = text_editor(state, &label, enabled, p, cx);
             labeled(&label, with_link(editor, spec.link, spec.key, p), p).into_any_element()
         }
         RowKind::Concurrency => {
             let Some(state) = state_of(form, spec.key) else {
                 return div().into_any_element();
             };
-            labeled(&label, number_editor(state, spec.key, enabled, p, cx), p).into_any_element()
+            labeled(&label, number_editor(state, spec.key, &label, enabled, p, cx), p).into_any_element()
         }
         RowKind::Endpoints => {
             let (Some(endpoint), Some(region)) = (
@@ -568,6 +568,7 @@ fn render_row<V: 'static>(
             });
             let editor = combo_control(
                 format!("{id_prefix}-s3-endpoints"),
+                &label,
                 S3Combo::Endpoints,
                 endpoint_names(),
                 selected,
@@ -598,6 +599,7 @@ fn render_row<V: 'static>(
             });
             let editor = combo_control(
                 format!("{id_prefix}-s3-storage-class"),
+                &label,
                 S3Combo::StorageClass,
                 storage_class_labels(),
                 // Legacy `EnumCombo` shows the first entry when the value matches none.
@@ -678,23 +680,26 @@ fn with_link(editor: gpui::Div, link: Option<Link>, key: &str, p: &Palette) -> g
         ))
 }
 
-fn text_editor(state: &Entity<InputState>, enabled: bool, p: &Palette, cx: &App) -> gpui::Div {
+/// A text box, named `name` (the row's label) for screen readers (D034).
+fn text_editor(state: &Entity<InputState>, name: &str, enabled: bool, p: &Palette, cx: &App) -> gpui::Div {
     // Drawn on every render, so it follows the gating check box.
     sharex_ui::focus::skip_input(state, !enabled, cx);
     text_box_frame(enabled, p).flex_1().min_w_0().child(
         div().flex_1().min_w_0().child(
-            Input::new(state)
+            sharex_ui::a11y::text_input(Input::new(state)
                 .appearance(false)
-                .px_0()
+                .px_0(), name.to_string())
                 .disabled(!enabled),
         ),
     )
 }
 
-/// A `NumericUpDown`: the number box with two 34px spinner buttons on the right.
+/// A `NumericUpDown`: the number box with two 34px spinner buttons on the right. The number box is named `name`
+/// (the row's label) for screen readers (D034).
 fn number_editor(
     state: &Entity<InputState>,
     key: &str,
+    name: &str,
     enabled: bool,
     p: &Palette,
     cx: &App,
@@ -736,9 +741,9 @@ fn number_editor(
             .pr(px(0.0))
             .child(
                 div().flex_1().min_w_0().child(
-                    Input::new(state)
+                    sharex_ui::a11y::text_input(Input::new(state)
                         .appearance(false)
-                        .px_0()
+                        .px_0(), name.to_string())
                         .disabled(!enabled),
                 ),
             )
@@ -752,10 +757,12 @@ fn number_editor(
     )
 }
 
-/// A combo box (`ComboBox.form-control`) whose list the window opens and closes through the hooks.
+/// A combo box (`ComboBox.form-control`) whose list the window opens and closes through the hooks, named `name` (the
+/// row's label) for screen readers (D034).
 #[allow(clippy::too_many_arguments)]
 fn combo_control<V: 'static>(
     id: String,
+    name: &str,
     which: S3Combo,
     items: Vec<SharedString>,
     selected: Option<usize>,
@@ -786,7 +793,7 @@ fn combo_control<V: 'static>(
     let text = selected
         .and_then(|i| items.get(i).cloned())
         .unwrap_or_default();
-    let trigger = combo_box(SharedString::from(id.clone()), text, 0.0, true, is_open, p)
+    let trigger = sharex_ui::a11y::name(combo_box(SharedString::from(id.clone()), text, 0.0, true, is_open, p), name.to_string())
         .w_full()
         .on_click(cx.listener(move |this, _, _, cx| set_open(this, which, !is_open, cx)));
     let (trigger, list_keys) =

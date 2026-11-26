@@ -648,7 +648,7 @@ fn render_row<V: 'static>(
         }
         RowKind::Text => {
             let Some(state) = state_of(form, spec.key) else { return div().into_any_element() };
-            labeled(&label, text_editor(state, enabled, p, cx), p).into_any_element()
+            labeled(&label, text_editor(state, &label, enabled, p, cx), p).into_any_element()
         }
         RowKind::Combo(which) => {
             let Some(state) = state_of(form, which.key()).cloned() else { return div().into_any_element() };
@@ -660,6 +660,7 @@ fn render_row<V: 'static>(
             });
             let editor = combo_control(
                 format!("{id_prefix}-ftp-{}", spec.key),
+                &label,
                 which,
                 which.labels(),
                 // Legacy `EnumCombo` shows the first entry when the value matches none.
@@ -695,18 +696,21 @@ fn labeled(label: &str, editor: impl IntoElement, p: &Palette) -> gpui::Div {
         .child(editor)
 }
 
-fn text_editor(state: &Entity<InputState>, enabled: bool, p: &Palette, cx: &App) -> gpui::Div {
+/// A text box, named `name` (the row's label) for screen readers (D034).
+fn text_editor(state: &Entity<InputState>, name: &str, enabled: bool, p: &Palette, cx: &App) -> gpui::Div {
     // Drawn on every render, so it follows the protocol.
     sharex_ui::focus::skip_input(state, !enabled, cx);
     text_box_frame(enabled, p).flex_1().min_w_0().child(
-        div().flex_1().min_w_0().child(Input::new(state).appearance(false).px_0().disabled(!enabled)),
+        div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), name.to_string()).disabled(!enabled)),
     )
 }
 
-/// A combo box whose list the window opens and closes through the hooks.
+/// A combo box whose list the window opens and closes through the hooks, named `name` (the row's label) for screen
+/// readers (D034).
 #[allow(clippy::too_many_arguments)]
 fn combo_control<V: 'static>(
     id: String,
+    name: &str,
     which: FtpCombo,
     items: Vec<SharedString>,
     selected: Option<usize>,
@@ -734,7 +738,7 @@ fn combo_control<V: 'static>(
         move |i, w, cx| select(i, w, cx)
     });
     let text = selected.and_then(|i| items.get(i).cloned()).unwrap_or_default();
-    let trigger = combo_box(SharedString::from(id.clone()), text, 0.0, enabled, is_open, p)
+    let trigger = sharex_ui::a11y::name(combo_box(SharedString::from(id.clone()), text, 0.0, enabled, is_open, p), name.to_string())
         .w_full()
         .when(enabled, |d| d.on_click(cx.listener(move |this, _, _, cx| set_open(this, which, !is_open, cx))));
     let (trigger, list_keys) = combo::attach(SharedString::from(id.clone()), trigger, keys, p, window, cx);

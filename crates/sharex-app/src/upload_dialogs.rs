@@ -403,7 +403,7 @@ impl UploadDialog {
                     .bg(hsla(p.control_background))
                     .hover(move |s| s.bg(hover))
                     .font_weight(FontWeight::NORMAL)
-                    .child(div().flex_1().relative().child(input(state)).children(watermark(state, placeholder, 0.0, cx))),
+                    .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(input(state), label)).children(watermark(state, placeholder, 0.0, cx))),
             )
             .when(invalid, |d| d.child(div().h(line_box(12.0, line_height)).text_size(px(12.0)).font_weight(FontWeight::NORMAL).text_color(hsla(error_text(p))).child(validation)))
             .into_any_element()
@@ -412,6 +412,11 @@ impl UploadDialog {
     /// The text box filling `Border.editor-card` (`TextBox` padding 12, its template border inside the card's).
     fn text_card(&self, readonly: bool, p: &Palette) -> AnyElement {
         let Some(state) = &self.text else { return div().into_any_element() };
+        // Named after the heading above it, as the Error window's text is (D034).
+        let name = match self.kind {
+            Kind::Clipboard => tr(m::ClipboardUploadWindow_ClipboardUpload),
+            _ => tr(u::TextUploadWindow_Text_upload),
+        };
         let hover = hsla(p.control_background_hover);
         card(p)
             .flex_1()
@@ -430,7 +435,7 @@ impl UploadDialog {
                     .px(px(2.0))
                     .py(px(4.0))
                     .font_weight(FontWeight::NORMAL)
-                    .child(Textarea::new(state).appearance(false).readonly(readonly).h_full()),
+                    .child(Textarea::new(state).appearance(false).aria_label(name).readonly(readonly).h_full()),
             )
             .into_any_element()
     }
@@ -553,7 +558,8 @@ fn dialog_button(id: &'static str, label: &'static str, min_width: f32, primary:
     // `Button.primary`: the accent with `Accent.Border`; disabled, the normal control background at 35% with the accent
     // foreground and border kept. The other buttons hold a string.
     let content = if primary { ButtonContent::Primary } else { ButtonContent::Text };
-    text_button_frame(id, content, enabled, p)
+    // Named after its text.
+    sharex_ui::a11y::name(text_button_frame(id, content, enabled, p), label)
         .min_w(px(min_width))
         .h(px(40.0))
         .px(px(14.0))
@@ -1182,7 +1188,7 @@ impl PromptDialog {
     fn body(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let hover = hsla(p.control_background_hover);
         match &self.body {
-            PromptBody::InputBox { input: state, .. } => card(p)
+            PromptBody::InputBox { input: state, state: prompt } => card(p)
                 .p(px(12.0))
                 .child(
                     content_text(div())
@@ -1196,7 +1202,8 @@ impl PromptDialog {
                         .bg(hsla(p.control_background))
                         .hover(move |s| s.bg(hover))
                         .font_weight(FontWeight::NORMAL)
-                        .child(div().flex_1().child(input(state))),
+                        // Named after the title above it (D034).
+                        .child(div().flex_1().child(sharex_ui::a11y::text_input(input(state), prompt.display_title().to_string()))),
                 )
                 .into_any_element(),
             PromptBody::Select(select) => {
@@ -1335,7 +1342,7 @@ impl PromptDialog {
                 }
                 card(p).flex_1().min_h_0().flex().flex_col().child(info).child(list.vertical_scroll_bar(&scroll, cx)).into_any_element()
             }
-            PromptBody::OutputBox { textarea, .. } => card(p)
+            PromptBody::OutputBox { textarea, title, .. } => card(p)
                 .flex_1()
                 .min_h_0()
                 .flex()
@@ -1352,12 +1359,13 @@ impl PromptDialog {
                         .font_family("Cascadia Mono")
                         .text_size(px(12.0))
                         .font_weight(FontWeight::NORMAL)
-                        .child(Textarea::new(textarea).appearance(false).readonly(true).h_full()),
+                        // Named after the title above it (D034).
+                        .child(Textarea::new(textarea).appearance(false).aria_label(output_box_display_title(title).to_string()).readonly(true).h_full()),
                 )
                 .into_any_element(),
             PromptBody::Email { to_email, subject, message } => {
                 // `EmailWindow.axaml`: `Border.section-card` (radius 8, padding 16) with To, Subject and Message.
-                let field_box = |state: &Entity<InputState>, placeholder: &'static str, cx: &App| {
+                let field_box = |state: &Entity<InputState>, name: &'static str, placeholder: &'static str, cx: &App| {
                     content_text(div())
                         .h(px(32.0))
                         .px(px(8.0))
@@ -1369,7 +1377,7 @@ impl PromptDialog {
                         .bg(hsla(p.control_background))
                         .hover(move |s| s.bg(hover))
                         .font_weight(FontWeight::NORMAL)
-                        .child(div().flex_1().relative().child(input(state)).children(watermark(state, placeholder, 0.0, cx)))
+                        .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(input(state), name)).children(watermark(state, placeholder, 0.0, cx)))
                 };
                 div()
                     .flex_1()
@@ -1389,7 +1397,7 @@ impl PromptDialog {
                             .flex_col()
                             .gap(px(5.0))
                             .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(u::EmailWindow_To_email)))
-                            .child(field_box(to_email, tr(u::EmailWindow_name_example_com), cx)),
+                            .child(field_box(to_email, tr(u::EmailWindow_To_email), tr(u::EmailWindow_name_example_com), cx)),
                     )
                     .child(
                         div()
@@ -1398,7 +1406,7 @@ impl PromptDialog {
                             .flex_col()
                             .gap(px(5.0))
                             .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(u::EmailWindow_Subject)))
-                            .child(field_box(subject, tr(u::EmailWindow_Email_subject), cx)),
+                            .child(field_box(subject, tr(u::EmailWindow_Subject), tr(u::EmailWindow_Email_subject), cx)),
                     )
                     .child(
                         div()
@@ -1421,7 +1429,7 @@ impl PromptDialog {
                                     .px(px(2.0))
                                     .py(px(4.0))
                                     .font_weight(FontWeight::NORMAL)
-                                    .child(Textarea::new(message).appearance(false).h_full()),
+                                    .child(Textarea::new(message).appearance(false).aria_label(tr(u::EmailWindow_Message)).h_full()),
                             ),
                     )
                     .into_any_element()
