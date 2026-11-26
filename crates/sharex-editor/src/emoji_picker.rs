@@ -165,13 +165,14 @@ impl EmojiPicker {
     }
 }
 
-/// One emoji button (`Button.effect-item.emoji-tile`) with its preview and name tooltip.
+/// One emoji button (`Button.effect-item.emoji-tile`) with its preview and name tooltip. Screen readers read the
+/// name, as ShareX names a button after its tooltip (`ControlStyles.axaml`).
 fn tile(index: usize, size: u32, p: &sharex_theme::Palette, entity: &Entity<EmojiPicker>) -> impl IntoElement {
     let entry = &catalog()[index];
     let name: SharedString = entry.name.clone().into();
     let preview = cached_preview(index, size).flatten();
     let e = entity.clone();
-    sharex_ui::controls::button_frame(("emoji", index), p, false, false)
+    sharex_ui::a11y::button(sharex_ui::controls::button_frame(("emoji", index), p, false, false), name.clone())
         .w(px(TILE))
         .h(px(TILE))
         .m(px(2.0))
@@ -273,7 +274,8 @@ impl Render for EmojiPicker {
                     .mx(px(12.0))
                     .mt(px(8.0))
                     .mb(px(12.0))
-                    .when(!empty, |d| d.child(div().size_full().pb(px(8.0)).child(grid)))
+                    // The tiles' `ItemsControl` is a `List` for screen readers.
+                    .when(!empty, |d| d.child(sharex_ui::a11y::list(div().id("emoji-grid")).size_full().pb(px(8.0)).child(grid)))
                     .when(empty, |d| {
                         d.flex().flex_col().items_center().justify_center().gap(px(8.0))
                             .child(div().text_color(hsla(p.text)).child(tr(s::EmojiPickerDialogView_NoMatches)))
