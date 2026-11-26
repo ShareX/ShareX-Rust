@@ -112,6 +112,10 @@ pub struct ApplicationConfig {
     pub actions_toolbar_lock_position: bool,
     pub actions_toolbar_stay_top_most: bool,
 
+    /// The Quick task menu's entries (`QuickTaskPresets`); a preset without after capture tasks is a separator.
+    #[serde(deserialize_with = "super::task::null_as_default")]
+    pub quick_task_presets: Vec<QuickTaskInfo>,
+
     /// `SettingsBase.ApplicationVersion`: empty on the first run.
     pub application_version: String,
 
@@ -211,6 +215,7 @@ impl Default for ApplicationConfig {
             actions_toolbar_position: DPoint::default(),
             actions_toolbar_lock_position: false,
             actions_toolbar_stay_top_most: true,
+            quick_task_presets: QuickTaskInfo::default_presets(),
             application_version: String::new(),
             other: Map::new(),
         }
@@ -232,6 +237,66 @@ pub struct ClipboardFormat {
 impl ClipboardFormat {
     pub fn new(description: impl Into<String>, format: impl Into<String>) -> Self {
         Self { description: description.into(), format: format.into() }
+    }
+}
+
+/// A Quick task menu entry (`QuickTaskInfo`): a name and the tasks a capture continues with. ShareX writes the
+/// name of a preset it never named (the default separator) as `null`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct QuickTaskInfo {
+    pub name: Option<String>,
+    pub after_capture_tasks: AfterCaptureTasks,
+    pub after_upload_tasks: AfterUploadTasks,
+}
+
+impl QuickTaskInfo {
+    pub fn new(name: &str, after_capture_tasks: AfterCaptureTasks, after_upload_tasks: AfterUploadTasks) -> Self {
+        Self { name: Some(name.to_string()), after_capture_tasks, after_upload_tasks }
+    }
+
+    /// `IsValid`: a preset without after capture tasks is a separator.
+    pub fn is_valid(&self) -> bool {
+        !self.after_capture_tasks.is_empty()
+    }
+
+    /// `GetDefaultPresets`.
+    pub fn default_presets() -> Vec<QuickTaskInfo> {
+        use AfterCaptureTasks as C;
+        use AfterUploadTasks as U;
+        vec![
+            Self::new("Save, Upload, Copy URL", C::SaveImageToFile | C::UploadImageToHost, U::CopyURLToClipboard),
+            Self::new("Save, Copy image", C::SaveImageToFile | C::CopyImageToClipboard, U::None),
+            Self::new("Save, Copy image file", C::SaveImageToFile | C::CopyFileToClipboard, U::None),
+            Self::new("Annotate, Save, Upload, Copy URL", C::AnnotateImage | C::SaveImageToFile | C::UploadImageToHost, U::CopyURLToClipboard),
+            Self::default(),
+            Self::new("Upload, Copy URL", C::UploadImageToHost, U::CopyURLToClipboard),
+            Self::new("Save", C::SaveImageToFile, U::None),
+            Self::new("Copy image", C::CopyImageToClipboard, U::None),
+            Self::new("Annotate", C::AnnotateImage, U::None),
+        ]
+    }
+
+    /// `ToString`: the name, or without one the localized after capture tasks, and the after upload tasks when it
+    /// uploads.
+    pub fn label(&self) -> String {
+        if let Some(name) = self.name.as_deref().filter(|n| !n.is_empty()) {
+            return name.to_string();
+        }
+        let mut parts: Vec<&str> = AfterCaptureTasks::ALL
+            .iter()
+            .filter(|(f, _)| self.after_capture_tasks.contains(*f))
+            .map(|(f, _)| crate::text::after_capture_task_description(*f))
+            .collect();
+        if self.after_capture_tasks.contains(AfterCaptureTasks::UploadImageToHost) {
+            parts.extend(
+                AfterUploadTasks::ALL
+                    .iter()
+                    .filter(|(f, _)| self.after_upload_tasks.contains(*f))
+                    .map(|(f, _)| crate::text::after_upload_task_description(*f)),
+            );
+        }
+        parts.join(", ")
     }
 }
 

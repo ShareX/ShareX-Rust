@@ -288,6 +288,12 @@ impl Nav {
         }
     }
 
+    /// Focuses row `index` of the menu itself as the menu opens (`item.Focus()` from code): it is highlighted,
+    /// without the focus adorner.
+    pub(crate) fn focus_initial(&mut self, index: usize) {
+        self.focus_row(0, index, false);
+    }
+
     /// A key pressed while the menu has the keyboard focus.
     pub(crate) fn key(&mut self, key: Key, rows: Rows) -> Outcome {
         if matches!(key, Key::Tab | Key::BackTab) {
@@ -539,6 +545,19 @@ mod tests {
         let nav = Nav::default();
         assert_eq!(shown(&nav), vec![None]);
         assert_eq!(nav.focus(), None);
+    }
+
+    #[test]
+    fn a_menu_can_open_with_an_item_focused() {
+        // The Quick task menu: Continue, a separator, two presets.
+        let quick = |path: &[usize]| if path.is_empty() { vec![ITEM, SEP, ITEM, ITEM] } else { vec![] };
+        let mut nav = Nav::default();
+        nav.focus_initial(0);
+        assert_eq!((shown(&nav), nav.focus(), nav.adorned(0)), (vec![Some(0)], Some((0, 0)), None));
+        assert_eq!(nav.clone().key(Enter, &quick), Outcome::Activate { depth: 0, index: 0 });
+        assert_eq!(nav.clone().key(Escape, &quick), Outcome::Close);
+        nav.key(Down, &quick);
+        assert_eq!(shown(&nav), vec![Some(2)]);
     }
 
     #[test]

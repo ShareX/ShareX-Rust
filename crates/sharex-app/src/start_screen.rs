@@ -504,12 +504,16 @@ impl StartScreen {
         let focus = self.list_focus(list);
         let focused = sharex_ui::focus::keyboard_focused(&focus, window, cx);
         let selected = self.selected(list, cx);
-        let mut el = div().id(id).flex().when(enabled, |d| d.track_focus(&focus).on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| this.list_key(list, e, window, cx))));
+        // A `ListBox` named after its section title, whose selected item claims the focus while the list has it.
+        let list_focused = enabled && focus.is_focused(window);
+        let mut el = sharex_ui::a11y::name(sharex_ui::a11y::list_box(div().id(id), items.len()), choices_name(list))
+            .flex()
+            .when(enabled, |d| d.track_focus(&focus).on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| this.list_key(list, e, window, cx))));
         for (index, item) in items.into_iter().enumerate() {
             let ring = focused && selected == Some(index);
             el = el.child(
-                div()
-                    .id((id, index))
+                choice_a11y(list, index, selected == Some(index), list_focused)
+                    .apply(div().id((id, index)))
                     .relative()
                     .when(matches!(list, Choices::Theme | Choices::IconPack | Choices::Spacing), |d| d.flex_1().min_w_0())
                     .when(enabled, |d| {
@@ -871,7 +875,8 @@ impl StartScreen {
                 this.language_open = !this.language_open;
                 cx.notify();
             }));
-        let trigger = combo::keyboard(trigger, &nav, keys, p, window, cx);
+        // Named after the title in front of it (D034).
+        let trigger = sharex_ui::a11y::name(combo::keyboard(trigger, &nav, keys, p, window, cx), remove_trailing_colon(tr(m::ApplicationSettingsWindow_LanguageLabel)).to_string());
         let space = self.language_space.clone();
         let mut el = div()
             .relative()
@@ -910,15 +915,16 @@ impl StartScreen {
         _cx: &mut Context<Self>,
     ) -> AnyElement {
         let hover = hsla(p.control_background_hover);
-        let mut list = div().id("start-language-list").occlude().track_scroll(&keys.scroll).flex().flex_col();
+        // A `ListBox` of options, as `form::combo_list` is.
+        let mut list = sharex_ui::a11y::list_box(div().id("start-language-list"), names.len()).occlude().track_scroll(&keys.scroll).flex().flex_col();
         for (index, name) in names.into_iter().enumerate() {
             let f = select.clone();
             let is_selected = index == selected;
             let ring = keys.ring && keys.highlight == Some(index);
             let mark = self.language_mark(SupportedLanguage::ALL[index], p, window);
             list = list.child(
-                div()
-                    .id(index)
+                sharex_ui::a11y::OptionA11y::new(name.clone(), index, is_selected, keys.highlight == Some(index))
+                    .apply(div().id(index))
                     .relative()
                     .flex_none()
                     .px(px(10.0))
@@ -1150,8 +1156,7 @@ fn check_box(label: &'static str, checked: bool, lh: f32, p: &Palette) -> gpui::
     } else {
         boxed.bg(hsla(p.control_background)).border_color(hsla(p.border)).group_hover("start-check", move |s| s.bg(hover))
     };
-    div()
-        .id("start-follow-accent")
+    sharex_ui::a11y::check_box(div().id("start-follow-accent"), label, checked)
         .group("start-check")
         .min_h(px(32.0))
         .flex()
@@ -1160,6 +1165,29 @@ fn check_box(label: &'static str, checked: bool, lh: f32, p: &Palette) -> gpui::
         .cursor_pointer()
         .child(boxed)
         .child(text_block(13.0, lh).min_w_0().text_color(hsla(p.text_secondary)).child(label))
+}
+
+/// What a choice list is named for screen readers: its section title (the C# lists have no name, D034).
+fn choices_name(list: Choices) -> SharedString {
+    match list {
+        Choices::Theme => remove_trailing_colon(tr(m::ApplicationSettingsWindow_ThemeLabel)).to_string().into(),
+        Choices::Accent => remove_trailing_colon(tr(m::ApplicationSettingsWindow_AccentColorLabel)).to_string().into(),
+        Choices::IconPack => remove_trailing_colon(tr(m::ApplicationSettingsWindow_IconPackLabel)).to_string().into(),
+        Choices::Spacing => tr(m::ApplicationSettingsWindow_Spacing).into(),
+    }
+}
+
+/// What a choice reports to screen readers: an option named after the text on its tile, or a swatch after its color,
+/// where the C# items read out their .NET type (D032). The selected choice is the one the arrow keys move, so it
+/// claims the focus while the list has it.
+fn choice_a11y(list: Choices, index: usize, selected: bool, list_focused: bool) -> sharex_ui::a11y::OptionA11y {
+    let name: SharedString = match list {
+        Choices::Theme => ThemeChoice::ALL[index].label().into(),
+        Choices::Accent => ACCENT_PRESETS[index].into(),
+        Choices::IconPack => tr(if index == 1 { m::ApplicationSettingsWindow_IconPackLegacy } else { m::ApplicationSettingsWindow_IconPackModern }).into(),
+        Choices::Spacing => tr(if index == 1 { m::ApplicationSettingsWindow_SpacingCompact } else { m::StartScreen_Spacious }).into(),
+    };
+    sharex_ui::a11y::OptionA11y::new(name, index, selected, selected && list_focused)
 }
 
 /// A `Button.primary` with its own corner radius, min height, padding and SemiBold text (the start screen's Get
@@ -1287,6 +1315,21 @@ mod tests {
         assert_eq!(remove_trailing_colon("Accent color: "), "Accent color");
         assert_eq!(remove_trailing_colon("テーマ："), "テーマ");
         assert_eq!(remove_trailing_colon("Spacing"), "Spacing");
+    }
+
+    #[test]
+    fn a_choice_is_named_after_its_tile_and_claims_the_focus_only_while_its_list_has_it() {
+        assert_eq!(choices_name(Choices::Theme).as_ref(), remove_trailing_colon(tr(m::ApplicationSettingsWindow_ThemeLabel)));
+        assert_eq!(choices_name(Choices::Spacing).as_ref(), tr(m::ApplicationSettingsWindow_Spacing));
+        let dark = choice_a11y(Choices::Theme, 2, true, true);
+        assert_eq!((dark.name.as_ref(), dark.index, dark.selected, dark.focused), (tr(m::ApplicationSettingsWindow_Dark), 2, true, true));
+        assert_eq!(choice_a11y(Choices::Accent, 0, false, true).name.as_ref(), DEFAULT_ACCENT);
+        assert_eq!(choice_a11y(Choices::IconPack, 1, false, true).name.as_ref(), tr(m::ApplicationSettingsWindow_IconPackLegacy));
+        assert_eq!(choice_a11y(Choices::Spacing, 0, false, true).name.as_ref(), tr(m::StartScreen_Spacious));
+        // Only the selected choice claims the focus, and only while its list has the keyboard.
+        assert!(!choice_a11y(Choices::Theme, 1, false, true).focused);
+        let unfocused = choice_a11y(Choices::Theme, 2, true, false);
+        assert!(unfocused.selected && !unfocused.focused);
     }
 
     #[test]

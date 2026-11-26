@@ -474,7 +474,7 @@ impl MetadataWindow {
                     .flex_none()
                     .relative()
                     .when(!search_enabled, |d| d.bg(hsla(p.control_background_disabled)))
-                    .child(div().flex_1().min_w_0().mr(px(26.0)).child(fields::input(&self.search_input).disabled(!search_enabled)))
+                    .child(div().flex_1().min_w_0().mr(px(26.0)).child(sharex_ui::a11y::text_input(fields::input(&self.search_input), tr(s::MetadataWindow_Search_metadata)).disabled(!search_enabled)))
                     .children(fields::watermark(&self.search_input, tr(s::MetadataWindow_Search_metadata), 8.0, cx))
                     .child(div().absolute().right(px(7.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 14.0, p.text_secondary))),
             );
@@ -603,7 +603,7 @@ fn entry_row(group: usize, index: usize, e: &MetadataEntry, p: &Palette) -> impl
 /// weight (measured on the reference).
 fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette, cx: &App) -> gpui::Stateful<gpui::Div> {
     let fg = if enabled { p.text } else { disabled_foreground(p) };
-    button_frame(id, p, false, !enabled)
+    sharex_ui::a11y::name(button_frame(id, p, false, !enabled), label)
         .min_h(px(40.0))
         .px(px(10.0))
         .py(px(6.0))

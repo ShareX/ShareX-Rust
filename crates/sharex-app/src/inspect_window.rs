@@ -308,7 +308,8 @@ impl InspectWindow {
             }
         });
         let keys = ComboKeys::new(self.list_open, names, None, set_open, select);
-        let trigger = combo("inspect-window-list", None, tr(t::InspectWindowWindow_Select_window), true, p).on_click(cx.listener(|this, e, window, cx| {
+        // Named after its watermark, as it has no label (D034).
+        let trigger = sharex_ui::a11y::name(combo("inspect-window-list", None, tr(t::InspectWindowWindow_Select_window), true, p), tr(t::InspectWindowWindow_Select_window)).on_click(cx.listener(|this, e, window, cx| {
             // The press that closed the list (outside it) must not open it again.
             if !this.list_open && sharex_ui::dismiss::just_closed(LIST_POPUP, e) {
                 return;
@@ -466,8 +467,7 @@ impl InspectWindow {
                 .child(section_heading(tr(t::InspectWindowWindow_Window_settings).to_string()))
                 .child(
                     // `ToggleSwitch` with the same On and Off content beside the switch.
-                    div()
-                        .id("always-on-top")
+                    sharex_ui::a11y::switch(div().id("always-on-top"), tr(t::InspectWindowWindow_Always_on_top), top_most)
                         .h(px(32.0))
                         .flex()
                         .items_center()
@@ -490,7 +490,7 @@ impl InspectWindow {
                                 .child(div().flex_1().text_color(hsla(p.text_secondary)).child(tr(t::InspectWindowWindow_Opacity)))
                                 .child(format!("{opacity:.0}%")),
                         )
-                        .child(sharex_ui::slider::Slider::new("opacity", opacity, 10.0, 100.0).step(10.0).width(266.0).on_change(on_opacity)),
+                        .child(sharex_ui::slider::Slider::new("opacity", opacity, 10.0, 100.0).name(tr(t::InspectWindowWindow_Opacity)).step(10.0).width(266.0).on_change(on_opacity)),
                 ),
         )
     }
@@ -597,6 +597,8 @@ fn detail(view: &PropertyView, theme: &Theme) -> impl IntoElement {
                     div().w_full().h(px(text_height)).child(
                         Textarea::new(&view.text)
                             .appearance(false)
+                            // Named after the property above it (D034).
+                            .aria_label(view.property.name)
                             .readonly(true)
                             .with_size(gpui::component::Size::XSmall)
                             .text_size(px(13.0))

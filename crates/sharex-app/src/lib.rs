@@ -46,6 +46,7 @@ pub mod pin_to_screen;
 pub mod pin_to_screen_options;
 pub(crate) mod platform;
 pub(crate) mod progress_ui;
+pub mod quick_task_menu;
 pub mod response_window;
 pub mod ruler;
 pub mod start_screen;

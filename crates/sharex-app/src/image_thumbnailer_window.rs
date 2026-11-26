@@ -441,7 +441,7 @@ impl ImageThumbnailerWindow {
                     .mr(px(6.0))
                     .flex()
                     .justify_center()
-                    .child(div().w(px(text_width)).relative().top(px(1.0)).child(Input::new(state).appearance(false).px_0())),
+                    .child(div().w(px(text_width)).relative().top(px(1.0)).child(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), tr(if is_width { s::ImageThumbnailerWindow_Width } else { s::ImageThumbnailerWindow_Height })))),
             )
             .child(
                 div()
@@ -546,7 +546,7 @@ impl ImageThumbnailerWindow {
                         .items_center()
                         .gap(px(8.0))
                         .child(
-                            dialog::button("thumbnail-add", p)
+                            sharex_ui::a11y::name(dialog::button("thumbnail-add", p), tr(s::ImageThumbnailerWindow_Add))
                                 .gap(px(8.0))
                                 .child(icon(i::PLUS, 12.0, p.text))
                                 .child(text_block(tr(s::ImageThumbnailerWindow_Add), cx))
@@ -596,6 +596,7 @@ impl ImageThumbnailerWindow {
             div().flex().items_center().gap(px(10.0)).child(row_label(label, p).w(px(90.0)).flex_none()).child(control)
         };
         let quality = Slider::new("thumbnail-quality", f32::from(self.quality), 0.0, 100.0)
+            .name(tr(s::ImageThumbnailerWindow_JPEG_quality))
             // The `*` column: 360 less the border, the 16px padding, the 90px label, the 40px value and two 10px gaps;
             // Fluent's horizontal slider height, as measured for the resizer.
             .width(176.0)
@@ -639,7 +640,7 @@ impl ImageThumbnailerWindow {
             .child(
                 fields::text_box(p)
                     .relative()
-                    .child(div().flex_1().min_w_0().child(fields::input(&self.file_name_input)))
+                    .child(div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(fields::input(&self.file_name_input), tr(s::ImageThumbnailerWindow_File_name_template))))
                     .children(fields::watermark(&self.file_name_input, tr(s::ImageThumbnailerWindow_filename_th), 8.0, cx)),
             )
             .child(
@@ -648,7 +649,7 @@ impl ImageThumbnailerWindow {
                     .items_center()
                     .gap(px(8.0))
                     .child(path_text(self.output_folder.to_string_lossy().into_owned(), p).flex_1())
-                    .child(dialog::button("thumbnail-browse", p).child(tr(s::ImageThumbnailerWindow_Browse)).on_click(cx.listener(|this, _, window, cx| this.browse_output_folder(window, cx)))),
+                    .child(sharex_ui::a11y::name(dialog::button("thumbnail-browse", p), tr(s::ImageThumbnailerWindow_Browse)).child(tr(s::ImageThumbnailerWindow_Browse)).on_click(cx.listener(|this, _, window, cx| this.browse_output_folder(window, cx)))),
             );
 
         div()
@@ -691,7 +692,7 @@ impl Render for ImageThumbnailerWindow {
             .child(div().flex_1().min_h_0().flex().gap(px(12.0)).child(self.image_list(&p, window, cx)).child(self.options(&p, window, cx)))
             .child(
                 div().flex().justify_end().child(
-                    sharex_ui::controls::button_frame("thumbnail-generate", &p, false, !can_generate)
+                    sharex_ui::a11y::name(sharex_ui::controls::button_frame("thumbnail-generate", &p, false, !can_generate), tr(s::ImageThumbnailerWindow_Generate_thumbnails))
                         .min_h(px(40.0))
                         .px(px(10.0))
                         .py(px(6.0))

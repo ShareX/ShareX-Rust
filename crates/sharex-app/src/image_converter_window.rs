@@ -127,6 +127,19 @@ impl Combo {
         }
     }
 
+    /// The label in front of the combo box, which names it for screen readers (D034).
+    fn label(self) -> &'static str {
+        tr(match self {
+            Combo::Format => s::ImageConverterWindow_OutputFormat,
+            Combo::PngBitDepth => s::ImageConverterWindow_PNGBitDepth,
+            Combo::PngCompressionLevel => s::ImageConverterWindow_PNGCompressionLevel,
+            Combo::PngFilter => s::ImageConverterWindow_PNGFilter,
+            Combo::BmpBitDepth => s::ImageConverterWindow_BMPBitDepth,
+            Combo::GifQuality => s::ImageConverterWindow_Quality,
+            Combo::JpegSubsampling => s::ImageConverterWindow_JPEGSubsampling,
+        })
+    }
+
     /// The items, as the view model's option lists give them.
     fn items(self) -> Vec<SharedString> {
         let localized = |type_name: &str, names: &[&'static str]| names.iter().map(|n| SharedString::from(enum_description(type_name, n))).collect();
@@ -446,7 +459,7 @@ impl ImageConverterWindow {
         // `ComboBox` (padding 8,6, min height 40, Fluent's `MinWidth` 64) keeps its content's width up to the panel's,
         // the selected item in SemiBold.
         let mut button =
-            fields::combo(id, text, "", true, p).min_w(px(64.0)).max_w_full().font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |this, e, _, cx| this.toggle_combo(combo, e, cx)));
+            sharex_ui::a11y::name(fields::combo(id, text, "", true, p), combo.label()).min_w(px(64.0)).max_w_full().font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |this, e, _, cx| this.toggle_combo(combo, e, cx)));
         // The combo boxes that share their label's `ToolTip.Tip`.
         let hint = match combo {
             Combo::PngCompressionLevel => Some(tr(s::ImageConverterWindow_PNGCompressionHint)),
@@ -454,7 +467,7 @@ impl ImageConverterWindow {
             _ => None,
         };
         if let Some(hint) = hint {
-            button = button.tooltip(move |w, cx| Tooltip::view(hint.into(), w, cx));
+            button = button.aria_description(hint).tooltip(move |w, cx| Tooltip::view(hint.into(), w, cx));
         }
         let select = std::rc::Rc::new(fields::by_value(cx, move |this: &mut Self, index: usize, window, cx| {
             this.open_combo = None;
@@ -491,7 +504,10 @@ impl ImageConverterWindow {
 
     /// A `Grid ColumnDefinitions="110,*,Auto"` row: the label, a slider in the `*` column and its value.
     fn slider_row(&self, label: AnyElement, id: &'static str, value: u8, text: String, hint: Option<&'static str>, set: fn(&mut ConvertOptions, u8), cx: &mut Context<Self>) -> gpui::Div {
+        // Named after its label (D034).
+        let name = tr(if id == "convert-effort" { s::ImageConverterWindow_WebPCompressionEffort } else { s::ImageConverterWindow_Quality });
         let slider = Slider::new(id, f32::from(value), 0.0, 100.0)
+            .name(name)
             // The `*` column (136px) and Fluent's horizontal slider height, as on the Image resizer.
             .width(136.0)
             .height(50.0)
@@ -585,8 +601,8 @@ impl ImageConverterWindow {
         let base_low = if p.is_dark() { Rgba8::argb(0x33FFFFFF) } else { Rgba8::argb(0x33000000) };
         let [r, g, b, _] = self.options.background_color.0;
         let mut color = div().relative().child(
-            div()
-                .id(BACKGROUND_KEY)
+            // A `Button` named after the row's label (D034).
+            sharex_ui::a11y::button(div().id(BACKGROUND_KEY), tr(s::ImageConverterWindow_BackgroundColor))
                 .w(px(64.0))
                 .h(px(32.0))
                 .p(px(2.0))
@@ -644,9 +660,9 @@ impl ImageConverterWindow {
             .child(jpeg_subsampling)
             .child(background)
             .child(row_label(tr(s::ImageConverterWindow_FileNameTemplate), p).min_h(px(18.0)))
-            .child(fields::text_box(p).child(fields::input(&self.file_name_input)));
+            .child(fields::text_box(p).child(sharex_ui::a11y::text_input(fields::input(&self.file_name_input), tr(s::ImageConverterWindow_FileNameTemplate))));
         let folder = tool_panel(p).p(px(16.0)).flex().items_center().gap(px(8.0)).child(path_text(self.output_folder.clone(), p).flex_1()).child(
-            dialog::button("convert-browse", p)
+            sharex_ui::a11y::name(dialog::button("convert-browse", p), tr(s::ImageThumbnailerWindow_Browse))
                 .child(tr(s::ImageThumbnailerWindow_Browse))
                 .on_click(cx.listener(|this, _, window, cx| this.browse_output_folder(window, cx))),
         );
@@ -768,7 +784,7 @@ impl ImageConverterWindow {
                         .items_center()
                         .gap(px(8.0))
                         .child(
-                            dialog::button("convert-add", p)
+                            sharex_ui::a11y::name(dialog::button("convert-add", p), tr(s::ImageThumbnailerWindow_Add))
                                 .gap(px(8.0))
                                 .child(icon(i::PLUS, 12.0, p.text))
                                 .child(text_block(tr(s::ImageThumbnailerWindow_Add), cx))
@@ -912,7 +928,7 @@ impl Render for ImageConverterWindow {
             )
             .child(
                 div().flex().justify_end().child(
-                    sharex_ui::controls::button_frame("convert-run", &p, false, !can_convert)
+                    sharex_ui::a11y::name(sharex_ui::controls::button_frame("convert-run", &p, false, !can_convert), tr(s::ImageConverterWindow_Convert_images))
                         .min_h(px(40.0))
                         .px(px(10.0))
                         .py(px(6.0))
@@ -948,6 +964,14 @@ impl Render for ImageConverterWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_combo_is_named_after_its_label() {
+        assert_eq!(Combo::Format.label(), tr(s::ImageConverterWindow_OutputFormat));
+        assert_eq!(Combo::PngCompressionLevel.label(), tr(s::ImageConverterWindow_PNGCompressionLevel));
+        assert_eq!(Combo::GifQuality.label(), tr(s::ImageConverterWindow_Quality));
+        assert_eq!(Combo::JpegSubsampling.label(), tr(s::ImageConverterWindow_JPEGSubsampling));
+    }
 
     fn with(format: Format, f: impl FnOnce(&mut ConvertOptions)) -> ConvertOptions {
         let mut o = ConvertOptions { format, ..Default::default() };

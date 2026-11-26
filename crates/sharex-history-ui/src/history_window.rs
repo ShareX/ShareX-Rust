@@ -682,10 +682,15 @@ impl HistoryView {
         show(files, selected, cx);
     }
 
-    /// Runs an application action on the primary item's file (`InvokeFileService`).
-    pub(crate) fn run_file_service(&self, action: Option<crate::FileAction>, image_only: bool, cx: &mut App) {
-        let (Some(action), Some(item)) = (action, self.primary_item()) else { return };
-        if file_exists(&item.file_path) && (!image_only || is_image(&item.file_path)) {
+    /// Hands the primary item's file to another feature, when the file is one the feature takes
+    /// (`InvokeFileService`, `OnTrimVideoClick`, `OnTrimAnimatedGifClick`, `ShowSelectedImage`).
+    pub(crate) fn run_handoff(&self, handoff: crate::menu::Handoff, cx: &mut App) {
+        if handoff == crate::menu::Handoff::ShowImagePreview {
+            self.show_selected_image(cx);
+            return;
+        }
+        let (Some(action), Some(item)) = (handoff.action(&self.services), self.primary_item()) else { return };
+        if handoff.accepts(&item.file_path) {
             action(std::path::Path::new(&item.file_path), cx);
         }
     }
@@ -941,16 +946,10 @@ impl HistoryView {
                 self.confirm_delete(m.shift, window, cx);
                 true
             }
-            "u" if ctrl => {
-                self.run_file_service(self.services.upload_file.clone(), false, cx);
-                true
-            }
-            "e" if ctrl => {
-                self.run_file_service(self.services.edit_image.clone(), true, cx);
-                true
-            }
-            "p" if ctrl => {
-                self.run_file_service(self.services.pin_to_screen.clone(), true, cx);
+            k if ctrl && crate::menu::Handoff::for_ctrl_key(k).is_some() => {
+                if let Some(handoff) = crate::menu::Handoff::for_ctrl_key(k) {
+                    self.run_handoff(handoff, cx);
+                }
                 true
             }
             "a" if ctrl => {
