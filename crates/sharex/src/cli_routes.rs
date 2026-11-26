@@ -492,6 +492,10 @@ fn run_upload(args: &[String], paths: &AppPaths, app_config: &ApplicationConfig,
         &interaction,
     );
     if !result.errors.is_empty() {
+        if !result.error_title.is_empty() {
+            eprintln!("{}
+", result.error_title);
+        }
         eprintln!("{}", result.errors_text());
         return 1;
     }

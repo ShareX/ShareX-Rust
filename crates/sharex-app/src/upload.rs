@@ -294,7 +294,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
             if after.contains(AfterUploadTasks::ShareURL) {
                 let to_share = result.best_url().to_string();
                 let shared = sharex_uploaders::share_url(&job, &config, &sharing_service, &to_share, &interaction);
-                result.errors.extend(shared.errors);
+                add_errors(&mut result, shared);
             }
         }
         if shorten_only && !job.is_cancelled() {
@@ -304,7 +304,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
         }
         if share_only && !job.is_cancelled() {
             let shared = sharex_uploaders::share_url(&job, &config, &sharing_service, &result.url, &interaction);
-            result.errors.extend(shared.errors);
+            add_errors(&mut result, shared);
             result.is_url_expected = false;
         }
         (result, elapsed, job.is_cancelled(), downloaded_image, routed)
@@ -374,6 +374,14 @@ fn final_route(routed: Option<&sharex_uploaders::RouteResolution>, host: String,
 /// `WorkerTask.ReplaceReservedCharacters`-like file names: characters that break URLs become `_`.
 fn replace_reserved(name: &str) -> String {
     name.chars().map(|c| if c.is_ascii_alphanumeric() || "-._~".contains(c) { c } else { '_' }).collect()
+}
+
+/// `Info.Result.Errors.Add(result.Errors)`: another result's errors, and its error title when this one has none.
+fn add_errors(result: &mut UploadResult, other: UploadResult) {
+    result.errors.extend(other.errors);
+    if result.error_title.is_empty() {
+        result.error_title = other.error_title;
+    }
 }
 
 /// Whether the upload succeeded: the condition the after upload jobs also need (`DoAfterUploadJobs` runs when
@@ -577,6 +585,18 @@ pub fn stop(ids: &[u64], cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_url_keeps_the_share_service_error_title() {
+        // A share-only task starts from an empty result, so the notification shows the service's "{0} error" title.
+        let mut result = UploadResult { url: "https://u".into(), ..Default::default() };
+        add_errors(&mut result, UploadResult { errors: vec!["denied".into()], error_title: "Twitter error".into(), ..Default::default() });
+        assert_eq!((result.errors.as_slice(), result.error_title.as_str()), (&["denied".to_string()][..], "Twitter error"));
+        // An upload's own title stays.
+        add_errors(&mut result, UploadResult { errors: vec!["again".into()], error_title: "Other error".into(), ..Default::default() });
+        assert_eq!(result.error_title, "Twitter error");
+        assert_eq!(result.errors.len(), 2);
+    }
 
     /// Only the legacy selection (`FTPSelected*`) that an unmigrated built-in FTP destination reads; which instance a
     /// migrated hotkey uploads to is decided by its route overrides (see the migration tests), not here.
