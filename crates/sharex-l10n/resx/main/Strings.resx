@@ -105,4 +105,10 @@
   <data name="ApplicationSettingsWindow_StartupDisabledInSystemSettings" xml:space="preserve">
     <value>Startup has been disabled in the system settings</value>
   </data>
+  <data name="UpdateMessageWindow_OpenReleasePage" xml:space="preserve">
+    <value>Open release page</value>
+  </data>
+  <data name="UpdateMessageWindow_NotesCut" xml:space="preserve">
+    <value>The release notes are cut here. See the release page for the rest.</value>
+  </data>
 </root>
