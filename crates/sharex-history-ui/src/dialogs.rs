@@ -270,6 +270,7 @@ impl HistoryView {
     }
 
     pub(crate) fn render_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let edit_scroll = sharex_ui::focus::keyed_scroll("edit-scroll", window, cx);
         let p = Theme::get(cx).palette.clone();
         let heading = |text: &str| div().text_size(px(15.0)).text_color(hsla(p.text)).child(SharedString::from(text.to_string()));
         let buttons = || div().flex().justify_end().gap(px(8.0));
@@ -412,7 +413,7 @@ impl HistoryView {
                         .flex_col()
                         .gap(px(12.0))
                         .child(heading(tr(s::HistoryWindows_Edit_history_item)))
-                        .child(div().id("edit-scroll").max_h(px(520.0)).overflow_y_scroll().pr(px(8.0)).child(grid))
+                        .child(sharex_ui::focus::scroll_viewer(div(), &edit_scroll).id("edit-scroll").max_h(px(520.0)).overflow_y_scroll().track_scroll(&edit_scroll).pr(px(8.0)).child(grid))
                         .child(
                             buttons()
                                 .child(text_button("edit-save", tr(s::HistoryWindows_Save), true, &p).on_click(cx.listener(|this, _, w, cx| this.save_edit(w, cx))))
@@ -544,6 +545,7 @@ impl HistoryView {
 
     /// The Image history settings dialog (`SettingsDialog` of `ImageHistoryWindow`).
     fn image_settings_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let settings_scroll = sharex_ui::focus::keyed_scroll("image-settings-scroll", window, cx);
         let p = Theme::get(cx).palette.clone();
         let Some(Modal::ImageSettings(form)) = &self.modal else { return div().into_any_element() };
         let header_index = match form.header {
@@ -627,7 +629,7 @@ impl HistoryView {
             .flex_col()
             .gap(px(14.0))
             .child(div().text_size(px(15.0)).text_color(hsla(p.text)).child(tr(s::HistoryWindows_Image_history_settings)))
-            .child(div().id("image-settings-scroll").max_h(px(540.0)).overflow_y_scroll().pr(px(8.0)).child(grid))
+            .child(sharex_ui::focus::scroll_viewer(div(), &settings_scroll).id("image-settings-scroll").max_h(px(540.0)).overflow_y_scroll().track_scroll(&settings_scroll).pr(px(8.0)).child(grid))
             .child(
                 div()
                     .flex()

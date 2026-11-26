@@ -650,11 +650,13 @@ impl ImageConverterWindow {
                 .on_click(cx.listener(|this, _, window, cx| this.browse_output_folder(window, cx))),
         );
         // `ScrollViewer HorizontalScrollBarVisibility="Disabled"` around the options.
+        let options_scroll = sharex_ui::focus::keyed_scroll("convert-options", window, cx);
         div().w(px(340.0)).flex_none().min_h_0().child(
-            div()
+            sharex_ui::focus::scroll_viewer(div(), &options_scroll)
                 .id("convert-options")
                 .size_full()
                 .overflow_y_scroll()
+                .track_scroll(&options_scroll)
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
@@ -693,9 +695,9 @@ impl ImageConverterWindow {
             if let Some(row) = self.list.active_row() {
                 self.list_scroll.scroll_to_item(row);
             }
-            // `ListBox` moves the focus to the next item with the arrow keys (`NavigationMethod.Directional`).
+            // `ListBox` moves the focus to the next item with the arrow keys, without the focus adorner (`Focus()`).
             if self.list.active_row() != before {
-                sharex_ui::focus::moved_by_keyboard(window, cx);
+                sharex_ui::focus::moved_without_adorner(window, cx);
             }
         } else {
             return;
@@ -742,7 +744,7 @@ impl ImageConverterWindow {
                     .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                         // Another item takes the focus from the pointer, without the focus rectangle.
                         if this.list.active_row() != Some(index) {
-                            sharex_ui::focus::moved_by_pointer(window, cx);
+                            sharex_ui::focus::moved_without_adorner(window, cx);
                         }
                         window.focus(&this.list_focus, cx);
                         let m = e.modifiers();

@@ -256,7 +256,7 @@ impl Focusable for ActionsToolbarEditor {
 }
 
 impl Render for ActionsToolbarEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let list = AppState::get(cx).config.actions_toolbar_list.clone();
@@ -294,9 +294,32 @@ impl Render for ActionsToolbarEditor {
             .child(square("move-down", i::CHEVRON_DOWN, tr(m::ActionsToolbarEditorWindow_MoveDown), can_down, 1));
 
         let hover = hsla(p.control_background_hover);
-        let mut rows = div().flex().flex_col();
+        // `ListBox ActionList`: one tab stop, the arrow keys move the selection.
+        let focus = sharex_ui::focus::list_focus("action-list", window, cx);
+        let scroll = sharex_ui::focus::keyed_scroll("action-list", window, cx);
+        let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
+        let (view, to) = (cx.entity().downgrade(), scroll.clone());
+        let pick = move |n: usize, _: &mut Window, cx: &mut gpui::App| {
+            to.scroll_to_item(n);
+            let _ = view.update(cx, |v, cx| {
+                v.selected = Some(n);
+                cx.notify();
+            });
+        };
+        let rows = div().id("action-list").track_scroll(&scroll);
+        let current = sharex_ui::focus::keyboard_item(selected, list.len());
+        let mut rows = sharex_ui::focus::list_keys(rows, &focus, list.len(), current, sharex_ui::focus::ListKind::Vertical, pick)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .bg(hsla(p.background_main))
+            .border_1()
+            .border_color(hsla(p.border))
+            .flex()
+            .flex_col();
         for (index, job) in list.iter().copied().enumerate() {
             let is_selected = selected == Some(index);
+            let focus = focus.clone();
             // `Border.action-row`: at least 36 high, padding 8,4, radius 4, inside the item's padding of 2.
             let content = if job == HotkeyType::None {
                 div()
@@ -330,22 +353,16 @@ impl Render for ActionsToolbarEditor {
                         .when(is_selected, |d| d.bg(hover))
                         .hover(move |s| s.bg(hover))
                         .child(content)
-                        .on_click(cx.listener(move |v, _, _, cx| {
+                        .when(ring && current == Some(index), |d| d.relative().child(sharex_ui::combo::focus_ring(&p)))
+                        .on_click(cx.listener(move |v, _, window, cx| {
+                            sharex_ui::focus::list_clicked(&focus, index, v.selected, window, cx);
                             v.selected = Some(index);
                             cx.notify();
                         })),
                 ),
             );
         }
-        let list_box = div()
-            .id("action-list")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .bg(hsla(p.background_main))
-            .border_1()
-            .border_color(hsla(p.border))
-            .child(rows);
+        let list_box = rows;
 
         let footer = div().flex().justify_end().child(
             sharex_ui::a11y::name(button_frame("close", &p, false, false), tr(m::ActionsToolbarEditorWindow_Close))
@@ -362,6 +379,7 @@ impl Render for ActionsToolbarEditor {
         div()
             .id("actions-toolbar-editor")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
