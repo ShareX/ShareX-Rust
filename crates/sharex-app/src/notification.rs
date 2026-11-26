@@ -903,7 +903,7 @@ fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, pl
         let rect = (device(x), device(y), device(window_size.0), device(window_size.1));
         let margin = device(SHADOW_MARGIN);
         let card_rect = (rect.0 + margin, rect.1 + margin, rect.2 - 2 * margin, rect.3 - 2 * margin);
-        crate::platform::make_notification_window(window, rect);
+        crate::platform::make_notification_window(window, rect, cx);
         if is_layer {
             let card = Bounds::new(point(px(SHADOW_MARGIN), px(SHADOW_MARGIN)), size(px(layout.width), px(layout.height)));
             crate::sys::layer_toast::restrict_input(window, card);

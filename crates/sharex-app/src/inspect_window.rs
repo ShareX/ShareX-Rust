@@ -792,7 +792,7 @@ fn pick_point(instruction: &'static str, cx: &mut App, done: impl FnOnce(Option<
         };
         let s = state.clone();
         let opened: anyhow::Result<WindowHandle<Picker>> = cx.open_window(options, move |window, cx| {
-            platform::make_menu_popup(window, index == focused, Some(monitor_rect(&s, index, cx)));
+            platform::make_menu_popup(window, index == focused, Some(monitor_rect(&s, index, cx)), cx);
             if index == focused {
                 let focus = s.read(cx).focus.clone();
                 window.focus(&focus, cx);

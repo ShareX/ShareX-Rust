@@ -1,7 +1,7 @@
 //! Window operations GPUI does not offer: hiding and showing a window, popups and notifications. Owners, keeping a
 //! window on top and its place in desktop pixels are in `sharex_ui::native`, re-exported here.
 
-use gpui::Window;
+use gpui::{App, Window};
 
 #[cfg(target_os = "windows")]
 fn hwnd(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
@@ -41,8 +41,10 @@ pub fn set_window_visible(window: &mut Window, visible: bool) -> bool {
 
 /// Makes a window a plain popup without any frame (GPUI's popups are overlapped windows, which Windows gives a
 /// border), without Windows 11's border, rounded corners and shadow, and brings it to the front. `rect` (desktop
-/// pixels: x, y, width, height) places it exactly; otherwise it stays where its visible frame was.
-pub fn make_menu_popup(window: &mut Window, activate: bool, rect: Option<(i32, i32, i32, i32)>) {
+/// pixels: x, y, width, height) places it exactly; otherwise it stays where its visible frame was. Open the window on
+/// the display that holds `rect` (`display_id`): a move onto another monitor waits until the current app update is
+/// done (`sys::place_popup`, #416).
+pub fn make_menu_popup(window: &mut Window, activate: bool, rect: Option<(i32, i32, i32, i32)>, cx: &App) {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::Graphics::Dwm::{
@@ -53,6 +55,7 @@ pub fn make_menu_popup(window: &mut Window, activate: bool, rect: Option<(i32, i
             WS_POPUP, WS_VISIBLE,
         };
         let Some(h) = hwnd(window) else { return };
+        let display = window.display(cx).map(|d| u64::from(d.id()));
         let none: u32 = 0xFFFF_FFFE; // DWMWA_COLOR_NONE
         let corners = DWMWCP_DONOTROUND;
         let policy = DWMNCRP_DISABLED;
@@ -70,10 +73,10 @@ pub fn make_menu_popup(window: &mut Window, activate: bool, rect: Option<(i32, i
             // shows the wait cursor over a new window whose thread is still busy creating it).
             let visible_bit = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_VISIBLE;
             SetWindowLongPtrW(h, GWL_STYLE, (WS_POPUP | visible_bit) as isize);
-            if let Some((x, y, w, hgt)) = rect {
-                SetWindowPos(h, HWND_TOPMOST, x, y, w, hgt, SWP_FRAMECHANGED | SWP_NOACTIVATE);
+            if let Some(rect) = rect {
+                crate::sys::place_popup(h as isize, display, rect, cx);
             } else if have {
-                SetWindowPos(h, HWND_TOPMOST, visible.left, visible.top, visible.right - visible.left, visible.bottom - visible.top, SWP_FRAMECHANGED | SWP_NOACTIVATE);
+                crate::sys::place_popup(h as isize, display, (visible.left, visible.top, visible.right - visible.left, visible.bottom - visible.top), cx);
             } else {
                 SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE);
             }
@@ -86,13 +89,13 @@ pub fn make_menu_popup(window: &mut Window, activate: bool, rect: Option<(i32, i
         }
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = (window, activate, rect);
+    let _ = (window, activate, rect, cx);
 }
 
 /// Makes a window a notification: a plain topmost popup at `rect` (desktop pixels: x, y, width, height) that never
 /// takes the focus and stays out of the taskbar and Alt+Tab (`WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`). Elsewhere GPUI's
 /// popup window already is one.
-pub fn make_notification_window(window: &mut Window, rect: (i32, i32, i32, i32)) {
+pub fn make_notification_window(window: &mut Window, rect: (i32, i32, i32, i32), cx: &App) {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -112,10 +115,10 @@ pub fn make_notification_window(window: &mut Window, rect: (i32, i32, i32, i32))
                 }
             }
         }
-        make_menu_popup(window, false, Some(rect));
+        make_menu_popup(window, false, Some(rect), cx);
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = (window, rect);
+    let _ = (window, rect, cx);
 }
 
 /// GPUI's window procedure, which every GPUI window shares, called by [`no_activate_proc`] for everything else.
