@@ -137,8 +137,16 @@ impl Render for QuickTaskMenuWindow {
 pub fn show(task: TaskSettings, continued: impl FnOnce(TaskSettings, &mut App) + 'static, cx: &mut App) {
     let presets = AppState::get(cx).config.quick_task_presets.clone();
     let pending: Pending = Rc::new(RefCell::new(Some((task, Box::new(continued)))));
-    let built = entries(&presets, &pending);
-    let menu_size = sharex_ui::flyout::measure(&built, false, true, cx);
+    let menu = cx.new(|_| {
+        FlyoutMenu::new("quick-task-menu", move |_| entries(&presets, &pending), |window, _| {
+            crate::platform::hide_window_now(window);
+            window.remove_window();
+        })
+        // Bare `new Separator()`s, and `continueItem.Focus()`.
+        .plain_separators()
+        .focused(0)
+    });
+    let menu_size = menu.read(cx).size(cx);
     let anchor = {
         let d = &Theme::get(cx).density;
         // Continue's centre in the menu: past the 1px border, the menu padding and the 4px scroller margin.
@@ -175,16 +183,6 @@ pub fn show(task: TaskSettings, continued: impl FnOnce(TaskSettings, &mut App) +
             (x - device(SHADOW.0), y - device(SHADOW.1), device(f32::from(window_size.width)), device(f32::from(window_size.height)))
         });
         crate::platform::make_menu_popup(window, true, rect);
-        let menu = cx.new(|_| {
-            let source_presets = presets.clone();
-            let source_pending = pending.clone();
-            FlyoutMenu::new("quick-task-menu", move |_| entries(&source_presets, &source_pending), |window, _| {
-                crate::platform::hide_window_now(window);
-                window.remove_window();
-            })
-            // `continueItem.Focus()`.
-            .focused(0)
-        });
         cx.new(|_| QuickTaskMenuWindow { menu })
     });
     if let Err(e) = opened {

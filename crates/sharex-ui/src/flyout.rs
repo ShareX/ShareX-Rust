@@ -278,6 +278,8 @@ pub struct FlyoutMenu {
     scroll: gpui::ScrollHandle,
     /// Drawn only (the spacing preview): it neither blocks the pointer nor scrolls.
     passive: bool,
+    /// Separators without the `compact-menu-separator` class: 1px with no margin.
+    plain_separators: bool,
     /// Where the menu was in the window in the last frame.
     bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The level: 0 for the menu itself, one more for each submenu.
@@ -292,15 +294,41 @@ pub struct FlyoutMenu {
 /// What the levels of one menu share.
 struct Shared {
     nav: Nav,
+    /// The menu opened with an item focused ([`FlyoutMenu::focused`]) keeps that focus while the pointer rests where
+    /// it was when the menu opened: GPUI reports the row under a resting pointer as entered on the first frame, where
+    /// Avalonia leaves the focused item highlighted until the pointer moves. GPUI does not know where the pointer is
+    /// before the window's first mouse move (Windows sends one when a window appears under the pointer), so the place
+    /// of that first move, once there was one.
+    hold_focus: Option<FocusHold>,
     /// The menu itself, whose entries lead to every submenu.
     root: Builder,
     /// Each open level's view, by level.
     levels: Vec<WeakEntity<FlyoutMenu>>,
 }
 
+/// A focus held until the pointer moves ([`Shared::hold_focus`]): the place of the window's first mouse move, once
+/// there was one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct FocusHold {
+    first_move: Option<gpui::Point<Pixels>>,
+}
+
+impl FocusHold {
+    /// A mouse move to `position`: whether it lets the focus go (the pointer left the place of the first move).
+    fn releases(&mut self, position: gpui::Point<Pixels>) -> bool {
+        match self.first_move {
+            None => {
+                self.first_move = Some(position);
+                false
+            }
+            Some(first) => first != position,
+        }
+    }
+}
+
 impl Shared {
     fn new(root: Builder) -> Rc<RefCell<Self>> {
-        Rc::new(RefCell::new(Shared { nav: Nav::default(), root, levels: Vec::new() }))
+        Rc::new(RefCell::new(Shared { nav: Nav::default(), hold_focus: None, root, levels: Vec::new() }))
     }
 }
 
@@ -386,6 +414,7 @@ impl FlyoutMenu {
             prefer_left: false,
             scroll: gpui::ScrollHandle::new(),
             passive: false,
+            plain_separators: false,
             bounds: Default::default(),
         }
     }
@@ -396,11 +425,41 @@ impl FlyoutMenu {
         self
     }
 
+    /// Draws the separators as a bare `new Separator()` in a `ContextMenu` (the Quick task menu): 1px with no margin,
+    /// rather than with the `compact-menu-separator` margins.
+    pub fn plain_separators(mut self) -> Self {
+        self.plain_separators = true;
+        self
+    }
+
     /// Opens with item `index` focused and highlighted, as a menu whose item is focused from code (`item.Focus()`)
     /// when it opens: Enter runs it and the arrow keys move on from it.
     pub fn focused(self, index: usize) -> Self {
-        self.shared.borrow_mut().nav.focus_initial(index);
+        let mut shared = self.shared.borrow_mut();
+        shared.nav.focus_initial(index);
+        shared.hold_focus = Some(FocusHold::default());
+        drop(shared);
         self
+    }
+
+    /// The pointer moved over the menu: once it has left the place it was at when the menu opened, a held focus
+    /// ([`Shared::hold_focus`]) is let go and the row under the pointer is entered as GPUI reported it before.
+    fn pointer_moved(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let released = match self.shared.borrow_mut().hold_focus.as_mut() {
+            Some(hold) => hold.releases(position),
+            None => return,
+        };
+        if !released {
+            return;
+        }
+        self.shared.borrow_mut().hold_focus = None;
+        let row = self.row_bounds.borrow().iter().position(|b| b.contains(&position));
+        if let Some(index) = row {
+            let enabled = matches!((self.source)(cx).get(index), Some(FlyoutEntry::Item(i)) if i.enabled);
+            if enabled {
+                self.pointer(self.depth, index, true, cx);
+            }
+        }
     }
 
     /// A menu in the standard `ContextMenu` style: 34px items with padding 12,8 and the accent gradient on hover,
@@ -427,6 +486,7 @@ impl FlyoutMenu {
                     prefer_left: false,
                     scroll: gpui::ScrollHandle::new(),
                     passive: false,
+                    plain_separators: self.plain_separators,
                     bounds: Default::default(),
                     depth,
                     shared: self.shared.clone(),
@@ -540,6 +600,9 @@ impl FlyoutMenu {
 
     /// The pointer entered or left row `index` of level `depth`.
     fn pointer(&mut self, depth: usize, index: usize, entered: bool, cx: &mut Context<Self>) {
+        if self.shared.borrow().hold_focus.is_some() {
+            return;
+        }
         let root = self.shared.borrow().root.clone();
         let changed = {
             let rows = |path: &[usize]| rows_at(&root, path, cx);
@@ -612,9 +675,9 @@ impl FlyoutMenu {
         self.scroll.set_offset(gpui::point(offset.x, y.min(px(0.0)).max(-max)));
     }
 
-    /// This menu's size.
-    fn size(&self, cx: &App) -> gpui::Size<Pixels> {
-        measure(&(self.source)(cx), self.full, self.trim_toggle, cx)
+    /// This menu's size, measured with the theme's font.
+    pub fn size(&self, cx: &App) -> gpui::Size<Pixels> {
+        measure_menu(&(self.source)(cx), self.full, self.trim_toggle, self.plain_separators, cx)
     }
 
     /// Whether the submenu of row `index` opens to the left: when it does not fit right of this menu (or this menu
@@ -668,6 +731,7 @@ impl Render for FlyoutMenu {
         for (index, entry) in entries.into_iter().enumerate() {
             let row: AnyElement = match entry {
                 FlyoutEntry::Separator if full => div().mb(px(1.0)).h(px(1.0)).bg(hsla(p.separator)).into_any_element(),
+                FlyoutEntry::Separator if self.plain_separators => div().h(px(1.0)).bg(hsla(p.separator)).into_any_element(),
                 FlyoutEntry::Separator => div()
                     .ml(px(d.menu_separator_margin.left))
                     .mr(px(d.menu_separator_margin.right))
@@ -883,6 +947,9 @@ impl Render for FlyoutMenu {
                 inset: false,
             }])
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(self.depth == 0 && self.shared.borrow().hold_focus.is_some(), |d| {
+                d.on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| this.pointer_moved(e.position, cx)))
+            })
             // A menu taller than the window scrolls (the presenter's `ScrollViewer`), keeping 4px from its edges.
             .max_h(window.viewport_size().height - px(8.0))
             .child({
@@ -930,9 +997,10 @@ pub(crate) fn thickness_padding<E: Styled>(e: E, t: sharex_theme::Thickness) -> 
 }
 
 /// The height of a menu row: items, or separators.
-fn entry_height(entry: &FlyoutEntry, full: bool, d: &sharex_theme::Density) -> f32 {
+fn entry_height(entry: &FlyoutEntry, full: bool, plain_separators: bool, d: &sharex_theme::Density) -> f32 {
     match (entry, full) {
         (FlyoutEntry::Separator, true) => 2.0,
+        (FlyoutEntry::Separator, false) if plain_separators => 1.0,
         (FlyoutEntry::Separator, false) => d.menu_separator_margin.top + 1.0 + d.menu_separator_margin.bottom,
         (_, true) => 34.0,
         (_, false) => d.menu_item_height,
@@ -958,6 +1026,10 @@ fn gesture_column_width(entries: &[FlyoutEntry], full: bool, cx: &App) -> f32 {
 
 /// The size a menu takes, measured with the theme's font: the widest item and the height of all rows.
 pub fn measure(entries: &[FlyoutEntry], full: bool, trim_toggle: bool, cx: &App) -> gpui::Size<gpui::Pixels> {
+    measure_menu(entries, full, trim_toggle, false, cx)
+}
+
+fn measure_menu(entries: &[FlyoutEntry], full: bool, trim_toggle: bool, plain_separators: bool, cx: &App) -> gpui::Size<gpui::Pixels> {
     let theme = Theme::get(cx);
     let d = &theme.density;
     let text = cx.text_system();
@@ -995,7 +1067,7 @@ pub fn measure(entries: &[FlyoutEntry], full: bool, trim_toggle: bool, cx: &App)
     let chevron = if any_children { 12.0 + 8.0 } else { 0.0 };
     let menu_padding = (d.menu_padding.left + d.menu_padding.right, d.menu_padding.top + d.menu_padding.bottom);
     let width = 2.0 + menu_padding.0 + padding + toggle + icon + content + 24.0 + chevron + 2.0;
-    let height = 2.0 + menu_padding.1 + 8.0 + entries.iter().map(|e| entry_height(e, full, d)).sum::<f32>();
+    let height = 2.0 + menu_padding.1 + 8.0 + entries.iter().map(|e| entry_height(e, full, plain_separators, d)).sum::<f32>();
     gpui::size(px(width.ceil()), px(height))
 }
 
@@ -1028,6 +1100,25 @@ mod tests {
         let plain = item(FlyoutEntry::item("Image uploader: Imgur", "", |_| {}).accent_text("Imgur").gesture("Ctrl+U"));
         let a = item_a11y(&plain, false, false);
         assert_eq!((a.control.name.as_deref(), a.control.shortcut.as_deref(), a.control.toggled), (Some("Image uploader: Imgur"), Some("Ctrl+U"), None));
+    }
+
+    #[test]
+    fn a_held_focus_goes_once_the_pointer_leaves_where_it_first_moved() {
+        let at = |x: f32, y: f32| gpui::point(px(x), px(y));
+        let mut hold = FocusHold::default();
+        // The move Windows sends when the menu appears under the pointer, and the same place again, keep it.
+        assert!(!hold.releases(at(147.0, 160.0)));
+        assert!(!hold.releases(at(147.0, 160.0)));
+        // A move anywhere else lets it go.
+        assert!(hold.releases(at(148.0, 160.0)));
+    }
+
+    #[test]
+    fn plain_separators_are_one_pixel_without_margins() {
+        let d = sharex_theme::Density::default();
+        assert_eq!(entry_height(&FlyoutEntry::Separator, false, true, &d), 1.0);
+        assert_eq!(entry_height(&FlyoutEntry::Separator, false, false, &d), d.menu_separator_margin.top + 1.0 + d.menu_separator_margin.bottom);
+        assert_eq!(entry_height(&FlyoutEntry::Separator, true, true, &d), 2.0);
     }
 
     #[test]
