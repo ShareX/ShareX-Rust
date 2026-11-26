@@ -494,7 +494,7 @@ impl StartScreen {
     }
 
     /// `ListBox` keys: the arrow keys move the selection, Home and End go to the ends.
-    fn list_key(&mut self, list: Choices, e: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn list_key(&mut self, list: Choices, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let n = Self::count(list);
         let current = self.selected(list, cx);
         let next = match e.keystroke.key.as_str() {
@@ -508,6 +508,8 @@ impl StartScreen {
             cx.stop_propagation();
             if Some(i) != current {
                 self.select(list, i, cx);
+                // `ListBox` moves the focus to the next item with the arrow keys (`NavigationMethod.Directional`).
+                sharex_ui::focus::moved_by_keyboard(window, cx);
             }
         }
     }
@@ -579,9 +581,9 @@ impl StartScreen {
     #[allow(clippy::too_many_arguments)]
     fn choices(&self, list: Choices, id: &'static str, items: Vec<AnyElement>, enabled: bool, p: &Palette, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let focus = self.list_focus(list);
-        let focused = focus.is_focused(window) && window.last_input_was_keyboard();
+        let focused = sharex_ui::focus::keyboard_focused(&focus, window, cx);
         let selected = self.selected(list, cx);
-        let mut el = div().id(id).flex().when(enabled, |d| d.track_focus(&focus).on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| this.list_key(list, e, cx))));
+        let mut el = div().id(id).flex().when(enabled, |d| d.track_focus(&focus).on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| this.list_key(list, e, window, cx))));
         for (index, item) in items.into_iter().enumerate() {
             let ring = focused && selected == Some(index);
             el = el.child(
@@ -591,6 +593,10 @@ impl StartScreen {
                     .when(matches!(list, Choices::Theme | Choices::IconPack | Choices::Spacing), |d| d.flex_1().min_w_0())
                     .when(enabled, |d| {
                         d.cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            // Another item takes the focus from the pointer, without the focus rectangle.
+                            if this.selected(list, cx) != Some(index) {
+                                sharex_ui::focus::moved_by_pointer(window, cx);
+                            }
                             window.focus(&this.list_focus(list), cx);
                             this.select(list, index, cx);
                         }))

@@ -421,7 +421,7 @@ impl AfterUploadWindow {
     }
 
     /// The `ListBox`'s keys: Up, Down, Home and End move the selection.
-    fn on_list_key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_list_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let m = e.keystroke.modifiers;
         if self.formats.is_empty() || m.control || m.alt || m.platform || m.shift {
             return;
@@ -434,6 +434,10 @@ impl AfterUploadWindow {
             ("end", _) => last,
             _ => return,
         };
+        // `ListBox` moves the focus to the next item with the arrow keys (`NavigationMethod.Directional`).
+        if self.selected != Some(target) {
+            sharex_ui::focus::moved_by_keyboard(window, cx);
+        }
         self.select(target, cx);
         cx.stop_propagation();
     }
@@ -498,7 +502,7 @@ impl AfterUploadWindow {
 
     fn format_list(&self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hover = hsla(p.control_background_hover);
-        let focused = self.list_focus.is_focused(window) && window.last_input_was_keyboard();
+        let focused = sharex_ui::focus::keyboard_focused(&self.list_focus, window, cx);
         let mut rows = sharex_ui::a11y::list_box(div().id("after-upload-formats"), self.formats.len())
             .track_focus(&self.list_focus)
             .track_scroll(&self.list_scroll)
@@ -552,6 +556,10 @@ impl AfterUploadWindow {
                     )
                     .when(focused && selected, |d| d.child(sharex_ui::combo::focus_ring(p)))
                     .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                        // Another item takes the focus from the pointer, without the focus rectangle.
+                        if this.selected != Some(index) {
+                            sharex_ui::focus::moved_by_pointer(window, cx);
+                        }
                         window.focus(&this.list_focus, cx);
                         this.select(index, cx);
                         // `OnFormatDoubleTapped`.

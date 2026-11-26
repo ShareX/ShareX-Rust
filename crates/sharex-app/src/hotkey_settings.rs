@@ -566,7 +566,7 @@ impl Render for HotkeySettingsWindow {
                 let e1 = entity2.clone();
                 let e2 = entity2.clone();
                 d.child(
-                    div().absolute().inset_0().bg(hsla(p.overlay_modal)).flex().items_center().justify_center().child(
+                    sharex_ui::focus::modal_scope(div()).absolute().inset_0().bg(hsla(p.overlay_modal)).flex().items_center().justify_center().child(
                         div()
                             .id("reset-dialog")
                             .occlude()

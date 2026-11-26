@@ -470,8 +470,7 @@ impl ClipboardFormatsPage {
         let viewport = window.viewport_size();
         let menu = editor.menu.clone();
         let close_menu = cx.entity().downgrade();
-        let scrim = div()
-            .id("clipboard-format-editor-overlay")
+        let scrim = sharex_ui::focus::modal_scope(sharex_ui::focus::layer(3, div()).id("clipboard-format-editor-overlay"))
             .w(viewport.width)
             .h(viewport.height)
             .occlude()

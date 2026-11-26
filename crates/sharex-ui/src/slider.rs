@@ -205,7 +205,6 @@ impl RenderOnce for Slider {
         let p = Theme::get(cx).palette.clone();
         let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| DragState { dragging: false, focus: cx.focus_handle().tab_stop(true) });
         let focus = state.read(cx).focus.clone();
-        let (primary, secondary) = crate::focus::focus_colors(&p);
         let (small, large) = (self.small_change, self.large_change);
         let (value, min, max, step) = (self.value, self.min, self.max, self.step);
         let accent = p.accent_border;
@@ -286,7 +285,6 @@ impl RenderOnce for Slider {
         .size_full();
         a11y.apply(div().id(self.id.clone()), gpui::Role::Slider, on_step)
             .track_focus(&focus)
-            .focus_visible(move |s| crate::focus::adorner(s, primary, secondary))
             .on_key_down(move |e: &KeyDownEvent, window, cx| {
                 let key = e.keystroke.key.as_str();
                 if e.keystroke.modifiers.modified() || !handles_key(key) {
@@ -300,6 +298,7 @@ impl RenderOnce for Slider {
             .map(|d| if fill { d.flex_1().min_w_0() } else { d.w(px(width)) })
             .h(px(self.height))
             .child(canvas)
+            .child(crate::focus::adorner_for(&focus, &p))
     }
 }
 
