@@ -212,6 +212,70 @@ pub fn keyboard_focused(handle: &FocusHandle, window: &Window, cx: &mut App) -> 
     marked(window, cx).is_some_and(|f| f == *handle)
 }
 
+/// The focus handle of a list that is one tab stop, kept across frames under `id` (unique in its view). Avalonia's
+/// `ListBox`, `TreeView` and a `ListBox` of tab headers are `KeyboardNavigation.TabNavigation="Once"`: Tab enters
+/// the list on its selected item and leaves it on the next Tab; the arrow keys move between the items.
+pub fn list_focus(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> FocusHandle {
+    window.use_keyed_state(id, cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone()
+}
+
+/// The scroll position of a list that is one tab stop, kept across frames under `id`: track it on the list and
+/// scroll to the item the keyboard moves to (`ScrollHandle::scroll_to_item`), as `ListBox` brings its focused item
+/// into view.
+pub fn list_scroll(id: &str, window: &mut Window, cx: &mut App) -> ScrollHandle {
+    window.use_keyed_state(gpui::SharedString::from(format!("{id}-scroll")), cx, |_, _| ScrollHandle::new()).read(cx).clone()
+}
+
+/// Makes `element` a list that is one tab stop with `handle` ([`list_focus`]): Up and Down (Left and Right for a
+/// `horizontal` strip of tab headers), Home and End move to another of its `count` items, from `active`, stopping
+/// at the ends, and call `select` with it. The item they move to shows the focus adorner: draw it on the item at
+/// `active` while [`keyboard_focused`] is true for `handle`.
+pub fn list_keys<E: InteractiveElement>(
+    element: E,
+    handle: &FocusHandle,
+    count: usize,
+    active: Option<usize>,
+    horizontal: bool,
+    select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> E {
+    element.track_focus(handle).on_key_down(move |e: &KeyDownEvent, window, cx| {
+        if e.keystroke.modifiers.modified() {
+            return;
+        }
+        let Some(next) = list_step(e.keystroke.key.as_str(), horizontal, count, active) else { return };
+        cx.stop_propagation();
+        if Some(next) != active {
+            select(next, window, cx);
+            moved_by_keyboard(window, cx);
+        }
+    })
+}
+
+/// Where a key moves the keyboard in a list of `count` items from `active` (`SelectingItemsControl` with
+/// `WrapSelection` off): one item along the list's direction, or to either end. `None` for a key the list leaves
+/// alone; with nothing active, any of them goes to the first item.
+pub fn list_step(key: &str, horizontal: bool, count: usize, active: Option<usize>) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    let (back, on) = if horizontal { ("left", "right") } else { ("up", "down") };
+    match (key, active) {
+        ("home", _) => Some(0),
+        ("end", _) => Some(last),
+        (k, None) if k == back || k == on => Some(0),
+        (k, Some(i)) if k == back => Some(i.saturating_sub(1).min(last)),
+        (k, Some(i)) if k == on => Some((i + 1).min(last)),
+        _ => None,
+    }
+}
+
+/// A click on item `index` of a list with `handle` ([`list_focus`]), whose keyboard item is `active`: the list takes
+/// the focus, and another item takes it without the focus adorner (`NavigationMethod.Pointer`).
+pub fn list_clicked(handle: &FocusHandle, index: usize, active: Option<usize>, window: &mut Window, cx: &mut App) {
+    if active != Some(index) {
+        moved_by_pointer(window, cx);
+    }
+    window.focus(handle, cx);
+}
+
 /// The focused handle if the keyboard moved the focus to it. Drops the mark once the focus has moved some other
 /// way: a click or code focused something else in its window, or another window took the focus.
 fn marked(window: &Window, cx: &mut App) -> Option<FocusHandle> {
@@ -650,6 +714,26 @@ mod tests {
         assert_eq!(land_in(&[1, 2, 3], Some(3), false, &[], &[3]), Some(3));
         // A modal without stops that can take the focus doesn't hold Tab.
         assert_eq!(land_in(&[1, 2, 3], Some(1), false, &[3], &[3]), Some(2));
+    }
+
+    #[test]
+    fn the_arrow_keys_move_along_a_list_without_wrapping() {
+        assert_eq!(list_step("down", false, 4, Some(1)), Some(2));
+        assert_eq!(list_step("up", false, 4, Some(1)), Some(0));
+        assert_eq!(list_step("down", false, 4, Some(3)), Some(3));
+        assert_eq!(list_step("up", false, 4, Some(0)), Some(0));
+        assert_eq!(list_step("home", false, 4, Some(2)), Some(0));
+        assert_eq!(list_step("end", false, 4, Some(0)), Some(3));
+        // Nothing selected yet: the first item.
+        assert_eq!(list_step("down", false, 4, None), Some(0));
+        assert_eq!(list_step("up", false, 4, None), Some(0));
+        // A strip of tab headers goes with Left and Right; a list leaves those to the window.
+        assert_eq!(list_step("right", true, 3, Some(0)), Some(1));
+        assert_eq!(list_step("left", true, 3, Some(1)), Some(0));
+        assert_eq!(list_step("down", true, 3, Some(0)), None);
+        assert_eq!(list_step("right", false, 3, Some(0)), None);
+        assert_eq!(list_step("down", false, 0, None), None);
+        assert_eq!(list_step("space", false, 3, Some(0)), None);
     }
 
     #[test]

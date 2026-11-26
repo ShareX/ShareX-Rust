@@ -1881,16 +1881,32 @@ impl DestinationSettingsWindow {
         }
 
         // Left sidebar: instances list + create new
-        let mut inst_list = div().id("instances-list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(3.0));
+        // A list as the app's others (a `ListBox`): one tab stop, the arrow keys move the selection.
+        let focus = sharex_ui::focus::list_focus("instances-list", window, cx);
+        let scroll = sharex_ui::focus::list_scroll("instances-list", window, cx);
+        let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
+        let ids: Vec<String> = table.instances.iter().map(|i| i.id.clone()).collect();
+        let current = ids.iter().position(|id| self.selected_instance_id.as_deref() == Some(id.as_str()));
+        let view = cx.entity().downgrade();
+        let to = scroll.clone();
+        let count = ids.len();
+        let select = move |idx: usize, window: &mut Window, cx: &mut gpui::App| {
+            to.scroll_to_item(idx);
+            let _ = view.update(cx, |this, cx| this.select_instance(Some(ids[idx].clone()), window, cx));
+        };
+        let inst_list = sharex_ui::a11y::list_box(div().id("instances-list"), count).track_scroll(&scroll);
+        let mut inst_list = sharex_ui::focus::list_keys(inst_list, &focus, count, current, false, select).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(3.0));
         for (idx, inst) in table.instances.iter().enumerate() {
             let selected = self.selected_instance_id.as_deref() == Some(inst.id.as_str());
+            let focus = focus.clone();
             let hover = hsla(p.control_background_hover);
             let fg = if selected { p.accent_foreground } else { p.text };
             let sub_fg = if selected { p.accent_foreground } else { p.text_secondary };
             let id_click = inst.id.clone();
             inst_list = inst_list.child(
-                div()
-                    .id(("inst-item", idx))
+                sharex_ui::a11y::OptionA11y::new(inst.name.clone(), idx, selected, focus.is_focused(window) && selected)
+                    .apply(div().id(("inst-item", idx)))
+                    .relative()
                     .rounded(px(4.0))
                     .px(px(8.0))
                     .py(px(6.0))
@@ -1901,7 +1917,11 @@ impl DestinationSettingsWindow {
                     .when(!selected, |d| d.hover(move |s| s.bg(hover)))
                     .child(div().text_color(hsla(fg)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(inst.name.clone()))
                     .child(div().text_size(px(11.0)).font_weight(FontWeight::NORMAL).text_color(hsla(sub_fg)).child(inst.uploader.clone()))
-                    .on_click(cx.listener(move |this, _, w, cx| this.select_instance(Some(id_click.clone()), w, cx))),
+                    .when(ring && selected, |d| d.child(sharex_ui::combo::focus_ring(&p)))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        sharex_ui::focus::list_clicked(&focus, idx, current, w, cx);
+                        this.select_instance(Some(id_click.clone()), w, cx);
+                    })),
             );
         }
 
@@ -2285,14 +2305,29 @@ impl Render for DestinationSettingsWindow {
             (s.routes.snapshot(), s.uploaders.clone())
         };
 
-        let mut tabs = div().flex().gap(px(4.0));
+        // Tab headers as the app's other strips (a `ListBox`): one tab stop whose Left and Right keys switch tabs.
+        let focus = sharex_ui::focus::list_focus("dest-tabs", window, cx);
+        let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
+        let current = Some(self.tab);
+        let view = cx.entity().downgrade();
+        let select = move |idx: usize, _: &mut Window, cx: &mut gpui::App| {
+            let _ = view.update(cx, |this, cx| {
+                this.tab = idx;
+                this.open_combo = None;
+                cx.notify();
+            });
+        };
+        let tabs = sharex_ui::a11y::list_box(div().id("dest-tabs"), TABS.len());
+        let mut tabs = sharex_ui::focus::list_keys(tabs, &focus, TABS.len(), current, true, select).flex().gap(px(4.0));
         for (idx, (label, icon_key)) in TABS.iter().enumerate() {
             let active = self.tab == idx;
+            let focus = focus.clone();
             let fg = if active { p.accent_foreground } else { p.text };
             let hover = hsla(p.control_background_hover);
             tabs = tabs.child(
-                div()
-                    .id(("dest-tab", idx))
+                sharex_ui::a11y::OptionA11y::new(*label, idx, active, focus.is_focused(window) && active)
+                    .apply(div().id(("dest-tab", idx)))
+                    .relative()
                     .px(px(12.0))
                     .py(px(7.0))
                     .rounded(px(4.0))
@@ -2305,7 +2340,9 @@ impl Render for DestinationSettingsWindow {
                     .when(!active, |d| d.hover(move |s| s.bg(hover)))
                     .child(icon(icon_key, 15.0, fg))
                     .child(*label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .when(ring && active, |d| d.child(sharex_ui::combo::focus_ring(&p)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        sharex_ui::focus::list_clicked(&focus, idx, current, window, cx);
                         this.tab = idx;
                         this.open_combo = None;
                         cx.notify();
