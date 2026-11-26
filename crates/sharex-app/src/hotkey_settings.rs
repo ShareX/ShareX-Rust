@@ -171,7 +171,7 @@ impl HotkeySettingsWindow {
                     if let Some(key) = new_key {
                         // `OnHotkeyKeyDown` checks only the key: Escape clears the hotkey whatever the modifiers.
                         if key == 27 {
-                            v.stop_capture(Some(key), cx);
+                            v.clear_and_stop_capture(Some(key), cx);
                             return;
                         }
                         v.apply_key(index, key, state, cx);
@@ -203,6 +203,14 @@ impl HotkeySettingsWindow {
     /// press uses up the check.
     fn take_ending_key(&mut self, code: Option<i32>) -> bool {
         self.capture_ended.take().is_some_and(|(t, key)| t.elapsed() < CAPTURE_KEY_GRACE && code == Some(key))
+    }
+
+    /// `ClearAndStopCapture`: Escape leaves the row without a hotkey, even with modifiers held.
+    fn clear_and_stop_capture(&mut self, ended_by: Option<i32>, cx: &mut Context<Self>) {
+        if let Some(h) = self.capturing.and_then(|index| AppState::get_mut(cx).hotkeys.hotkeys.get_mut(index)) {
+            h.hotkey_info = HotkeyInfo::default();
+        }
+        self.stop_capture(ended_by, cx);
     }
 
     /// Ends the capture; `ended_by` is the key code that ended it, if a key did.
@@ -250,7 +258,7 @@ impl HotkeySettingsWindow {
         // `ClearAndStopCapture`, whatever the modifiers, also on Windows: the key reader polls and can miss a short
         // press.
         if k.key == "escape" {
-            self.stop_capture(None, cx);
+            self.clear_and_stop_capture(None, cx);
             return;
         }
         if cfg!(windows) {
