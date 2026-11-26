@@ -2,8 +2,8 @@
 
 use crate::Theme;
 use gpui::{
-    canvas, div, px, App, Corners, ElementId, InteractiveElement, IntoElement, ParentElement, RenderImage, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window,
+    canvas, div, px, App, Corners, InteractiveElement, IntoElement, ParentElement, RenderImage, RenderOnce, StatefulInteractiveElement,
+    Styled, Window,
 };
 use sharex_icons::IconPack;
 use sharex_theme::Rgba8;
@@ -84,29 +84,26 @@ impl RenderOnce for Icon {
         let base = div().size(px(size)).flex_none();
         match hover.filter(|&h| h != color) {
             None => base.child(raster(key, faded(color), pack, dark)),
-            // Both colours are laid out on top of each other and the button group's state picks the one painted:
-            // GPUI takes styles, not paint closures, from a group's hover and active state.
+            // Both colours are laid out on top of each other and the button group's state picks the one shown: GPUI
+            // takes styles, not paint closures, from a group's hover and active state. Opacity rather than visibility,
+            // because a hidden element registers no listeners, so it would miss the press that `group_active` tracks.
             Some(hover) => {
                 let group = crate::controls::BUTTON_GROUP;
                 let layer = |id: &'static str| div().id(id).absolute().inset_0();
-                base.relative().child(
-                    div()
-                        .id(ElementId::Name(SharedString::from(format!("icon-{key}"))))
-                        .size_full()
-                        .child(
-                            layer("rest")
-                                .group_hover(group, |s| s.invisible())
-                                .group_active(group, |s| s.invisible())
-                                .child(raster(key, faded(color), pack, dark)),
-                        )
-                        .child(
-                            layer("hover")
-                                .invisible()
-                                .group_hover(group, |s| s.visible())
-                                .group_active(group, |s| s.visible())
-                                .child(raster(key, faded(hover), pack, dark)),
-                        ),
-                )
+                base.relative()
+                    .child(
+                        layer("rest")
+                            .group_hover(group, |s| s.opacity(0.0))
+                            .group_active(group, |s| s.opacity(0.0))
+                            .child(raster(key, faded(color), pack, dark)),
+                    )
+                    .child(
+                        layer("hover")
+                            .opacity(0.0)
+                            .group_hover(group, |s| s.opacity(1.0))
+                            .group_active(group, |s| s.opacity(1.0))
+                            .child(raster(key, faded(hover), pack, dark)),
+                    )
             }
         }
     }

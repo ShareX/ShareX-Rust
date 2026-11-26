@@ -455,7 +455,7 @@ impl MainWindow {
                     caption("close", tr(m::ActionsToolbarWindow_Close), Some(WindowControlArea::Close))
                         .when(!maximized, |d| d.rounded_tr(px(7.0)))
                         .hover(|s| s.bg(hsla(sharex_theme::Rgba8::rgb(0xC42B1C))))
-                        // ShareX sets  on the hovered button, but Fluent's content presenter setter
+                        // ShareX sets `Foreground="White"` on the hovered button, but Fluent's content presenter setter
                         // wins: measured on the reference, the glyph is 255 on the red in the dark theme and 0 in the
                         // light one (#514).
                         .child(sharex_ui::controls::button_icon(i::CAPTION_CLOSE, 16.0, false, true, &p))
