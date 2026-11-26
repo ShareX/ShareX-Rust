@@ -599,10 +599,17 @@ impl Element for ScrollBar {
 /// Paints the track, the arrow buttons and the thumb of `bar`.
 fn paint_bar(bar: &BarFrame, state: &Entity<BarState>, colors: &Colors, always: bool, window: &mut Window, cx: &App) {
     let (o, origin, g, t) = (bar.orientation, bar.bounds.origin, bar.geometry, bar.expansion);
-    let (expanded, hover_part, press, dragging) = {
+    let (expanded, press, dragging) = {
         let a = &state.read(cx).axes[o.index()];
-        (always || a.expansion.is_expanded(), a.hover_part, a.press, a.drag.is_some())
+        (always || a.expansion.is_expanded(), a.press, a.drag.is_some())
     };
+    // The part under the pointer as drawn now: the thumb grows under a pointer that stays still, and Avalonia
+    // re-evaluates `:pointerover` then.
+    let hover_part = bar.hitbox.is_hovered(window).then(|| {
+        let (along, across) = o.along_across(origin, window.mouse_position());
+        g.part_at(along, across, t)
+    });
+    let hover_part = hover_part.flatten();
     window.set_cursor_style(CursorStyle::Arrow, &bar.hitbox);
     // The track, under everything, fading with the expansion; the arrow buttons fade with it.
     if t > 0.0 {
