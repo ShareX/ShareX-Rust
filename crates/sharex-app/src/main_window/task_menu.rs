@@ -1,11 +1,12 @@
 //! The task context menu of the thumbnail and list views (`MainWindow.BuildTaskContextMenu`, with `BuildOpenTaskMenu`
-//! and `BuildCopyTaskMenu`), the menu of the area beside the tasks, the window's task shortcuts (`OnWindowKeyDown`)
-//! and what they run (`UploadInfoManager`, `UploadInfoStatus`).
+//! and `BuildCopyTaskMenu`), the menu of the area beside the tasks, the window's keys (`OnWindowKeyDown`: Escape, the
+//! task shortcuts and Ctrl+V) and what they run (`UploadInfoManager`, `UploadInfoStatus`).
 //!
 //! The menu is built from the selection each time it opens. An entry the C# app hides is left out. An entry it shows
 //! whose feature the Rust app does not have yet is shown disabled; MW-04 in `docs/rust/FEATURES.md` lists them.
 
 use super::MainWindow;
+use crate::message_box::{Buttons, DialogResult, MessageBox};
 use crate::state::AppState;
 use crate::tasks::TaskItem;
 use gpui::{App, AppContext, Context, Pixels, Point, Window};
@@ -13,7 +14,7 @@ use sharex_core::destinations::{FILE_DESTINATIONS, URL_SHARING_SERVICES, URL_SHO
 use sharex_core::files::{file_name_extension, is_image_file, is_text_file, is_video_file, IMAGE_EXTENSIONS};
 use sharex_core::name_parser::{NameParser, NameParserType};
 use sharex_icons::app as i;
-use sharex_l10n::{helpers as h, main as m, tr};
+use sharex_l10n::{main as m, tr};
 use sharex_ui::flyout::{FlyoutEntry, FlyoutMenu};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -175,6 +176,8 @@ pub(super) enum Command {
     ShowResponse,
     ClearTasks,
     SwitchView,
+    /// Ctrl+V (`UploadManager.ClipboardUploadMainWindow`): not a menu entry.
+    ClipboardUpload,
 }
 
 impl Command {
@@ -466,6 +469,7 @@ pub(super) fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<
         "c" if shift => Command::Copy(CopyItem::File),
         "c" if alt => Command::Copy(CopyItem::Image),
         "c" if ctrl => Command::TryCopy,
+        "v" if ctrl => Command::ClipboardUpload,
         "u" if ctrl => Command::Upload,
         "d" if ctrl => Command::Download,
         "e" if ctrl => Command::EditImage,
@@ -474,6 +478,49 @@ pub(super) fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<
         "delete" => Command::DeleteItem,
         _ => return None,
     })
+}
+
+/// Where a key the main window gets goes (`OnWindowKeyDown`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum KeyRoute {
+    /// Nothing happens.
+    Ignore,
+    /// Escape closes the open menu, which takes the keyboard while it is open.
+    CloseMenu,
+    /// Escape closes the window (`Close()`), whatever the modifiers.
+    CloseWindow,
+    Run(Command),
+}
+
+/// `OnWindowKeyDown`: an open menu takes the keys, then Escape closes the window, then the shortcuts. A window with a
+/// dialog open over it takes no keys at all (`ShowDialog` disables its owner).
+pub(super) fn route_key(key: &str, ctrl: bool, shift: bool, alt: bool, menu_open: bool, dialog_open: bool) -> KeyRoute {
+    if dialog_open {
+        KeyRoute::Ignore
+    } else if menu_open {
+        if key == "escape" { KeyRoute::CloseMenu } else { KeyRoute::Ignore }
+    } else if key == "escape" {
+        KeyRoute::CloseWindow
+    } else {
+        shortcut(key, ctrl, shift, alt).map_or(KeyRoute::Ignore, KeyRoute::Run)
+    }
+}
+
+/// `TaskHelpers.ConfirmFileDelete` after its message box: whether to delete, and whether "Don't remind me again" turns
+/// `ShowFileDeleteConfirmation` off, which only Yes does.
+pub(super) fn file_delete_answer(result: DialogResult, dont_remind: bool) -> (bool, bool) {
+    let delete = result == DialogResult::Yes;
+    (delete, delete && dont_remind)
+}
+
+/// The message box of `ConfirmFileDelete`.
+pub(super) fn file_delete_confirmation() -> MessageBox {
+    MessageBox::new(
+        tr(m::MainForm_tsmiDeleteSelectedFile_Click_Do_you_really_want_to_delete_this_file_),
+        format!("ShareX - {}", tr(m::MainForm_tsmiDeleteSelectedFile_Click_File_delete_confirmation)),
+        Buttons::YesNo,
+    )
+    .check_box(tr(m::FileDeleteConfirmation_DontRemindAgain))
 }
 
 /// `UploadInfoParser` patterns.
@@ -618,22 +665,24 @@ impl MainWindow {
         cx.stop_propagation();
     }
 
-    /// A key the window gets (`OnWindowKeyDown`): with a menu open, Escape closes it and other keys do nothing, as the
-    /// open menu takes the keyboard; otherwise the task shortcuts run.
+    /// A key the window gets (`OnWindowKeyDown`), as [`route_key`] sends it.
     pub(super) fn window_key_down(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
-        if self.task_area_menu.is_some() || self.flyout.is_some() {
-            if k.key == "escape" {
+        let menu_open = self.task_area_menu.is_some() || self.flyout.is_some();
+        let dialog_open = window.has_active_prompt() || crate::message_box::blocks(window.window_handle(), cx);
+        match route_key(&k.key, k.modifiers.control || k.modifiers.platform, k.modifiers.shift, k.modifiers.alt, menu_open, dialog_open) {
+            KeyRoute::Ignore => return,
+            KeyRoute::CloseMenu => {
                 self.task_area_menu = None;
                 self.flyout = None;
                 cx.notify();
-                cx.stop_propagation();
             }
-            return;
+            KeyRoute::CloseWindow => super::close(window, cx),
+            KeyRoute::Run(command) => {
+                let tasks = self.selected_tasks(cx);
+                self.run_command(command, &tasks, window, cx);
+            }
         }
-        let Some(command) = shortcut(&k.key, k.modifiers.control || k.modifiers.platform, k.modifiers.shift, k.modifiers.alt) else { return };
-        let tasks = self.selected_tasks(cx);
-        self.run_command(command, &tasks, window, cx);
         cx.stop_propagation();
     }
 
@@ -740,6 +789,11 @@ impl MainWindow {
             }
             Command::ClearTasks => super::clear_tasks(cx),
             Command::SwitchView => super::switch_task_view_mode(cx),
+            // After the key's event: the content viewer may open, or the upload may ask first in the active window.
+            Command::ClipboardUpload => cx.defer(|cx| {
+                let task = AppState::get(cx).default_task_settings();
+                crate::upload_dialogs::clipboard_upload_main_window(task, cx);
+            }),
             Command::ShowErrors => {
                 // `UploadInfoManager.ShowErrors`: the first selected task's errors.
                 if let Some(t) = tasks.first() {
@@ -843,8 +897,8 @@ impl MainWindow {
     }
 
     /// `DeleteSelectedFiles`: after `ConfirmFileDelete`, each selected task's file goes to the Recycle Bin or the trash
-    /// and the tasks are removed. The prompt has no "Don't remind me again" box: `ShowFileDeleteConfirmation` is in
-    /// Application settings.
+    /// and the tasks are removed. The confirmation is ShareX's message box with "Don't remind me again"; answering Yes
+    /// with it ticked turns `ShowFileDeleteConfirmation` off and saves the settings.
     fn delete_files(&mut self, tasks: &[TaskItem], window: &mut Window, cx: &mut Context<Self>) {
         let ids: Vec<u64> = tasks.iter().map(|t| t.id).collect();
         let files: Vec<PathBuf> = tasks.iter().filter_map(|t| t.file_path.clone()).collect();
@@ -862,14 +916,22 @@ impl MainWindow {
             delete(cx);
             return;
         }
-        let question = tr(m::MainForm_tsmiDeleteSelectedFile_Click_Do_you_really_want_to_delete_this_file_);
-        let answer = window.prompt(gpui::PromptLevel::Info, question, None, &[tr(h::MyMessageBox_MyMessageBox_Yes), tr(h::MyMessageBox_MyMessageBox_No)], cx);
-        cx.spawn(async move |_, cx| {
-            if let Ok(0) = answer.await {
-                cx.update(delete);
-            }
-        })
-        .detach();
+        crate::message_box::show(
+            file_delete_confirmation(),
+            Some(window),
+            move |result, dont_remind, cx| {
+                let (delete_files, turn_off) = file_delete_answer(result, dont_remind);
+                if turn_off {
+                    let state = AppState::get_mut(cx);
+                    state.config.show_file_delete_confirmation = false;
+                    state.save();
+                }
+                if delete_files {
+                    delete(cx);
+                }
+            },
+            cx,
+        );
     }
 }
 
@@ -1117,7 +1179,50 @@ mod tests {
         assert_eq!(shortcut("p", true, false, false), Some(Command::PinToScreen));
         assert_eq!(shortcut("delete", false, true, false), Some(Command::DeleteFile));
         assert_eq!(shortcut("delete", false, false, false), Some(Command::DeleteItem));
-        assert_eq!(shortcut("v", true, false, false), None);
+        // Ctrl+V with any other modifier too, as the reference checks only Ctrl; V alone does nothing.
+        assert_eq!(shortcut("v", true, false, false), Some(Command::ClipboardUpload));
+        assert_eq!(shortcut("v", true, true, false), Some(Command::ClipboardUpload));
+        assert_eq!(shortcut("v", false, false, false), None);
+        assert_eq!(shortcut("v", false, true, false), None);
+    }
+
+    #[test]
+    fn keys_go_to_the_menu_then_escape_closes_the_window() {
+        // An open menu takes Escape, and the other keys do nothing.
+        assert_eq!(route_key("escape", false, false, false, true, false), KeyRoute::CloseMenu);
+        assert_eq!(route_key("v", true, false, false, true, false), KeyRoute::Ignore);
+        assert_eq!(route_key("delete", false, false, false, true, false), KeyRoute::Ignore);
+        // Without one, Escape closes the window whatever the modifiers, before any shortcut.
+        assert_eq!(route_key("escape", false, false, false, false, false), KeyRoute::CloseWindow);
+        assert_eq!(route_key("escape", true, true, false, false, false), KeyRoute::CloseWindow);
+        assert_eq!(route_key("v", true, false, false, false, false), KeyRoute::Run(Command::ClipboardUpload));
+        assert_eq!(route_key("delete", false, true, false, false, false), KeyRoute::Run(Command::DeleteFile));
+        assert_eq!(route_key("x", false, false, false, false, false), KeyRoute::Ignore);
+        // A dialog over the window (the delete confirmation, a prompt) takes every key.
+        assert_eq!(route_key("escape", false, false, false, false, true), KeyRoute::Ignore);
+        assert_eq!(route_key("escape", false, false, false, true, true), KeyRoute::Ignore);
+        assert_eq!(route_key("v", true, false, false, false, true), KeyRoute::Ignore);
+    }
+
+    #[test]
+    fn only_yes_deletes_and_only_yes_turns_the_confirmation_off() {
+        assert_eq!(file_delete_answer(DialogResult::Yes, false), (true, false));
+        assert_eq!(file_delete_answer(DialogResult::Yes, true), (true, true));
+        // No with the box ticked: nothing is deleted and the confirmation stays on (`if (result != Yes) return false`).
+        assert_eq!(file_delete_answer(DialogResult::No, true), (false, false));
+        assert_eq!(file_delete_answer(DialogResult::No, false), (false, false));
+        assert_eq!(file_delete_answer(DialogResult::None, true), (false, false));
+    }
+
+    #[test]
+    fn the_delete_confirmation_is_the_reference_message_box() {
+        let mb = file_delete_confirmation();
+        assert_eq!(mb.text, "Do you really want to delete this file?");
+        assert_eq!(mb.caption, "ShareX - File delete confirmation");
+        assert_eq!(mb.buttons, Buttons::YesNo);
+        assert_eq!(mb.icon, crate::message_box::Icon::None);
+        assert_eq!(mb.default_index(), 0);
+        assert_eq!(mb.check_box.as_deref(), Some("Don't remind me again"));
     }
 
     #[test]

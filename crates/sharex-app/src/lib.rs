@@ -33,7 +33,7 @@ pub mod integration;
 pub mod jobs;
 pub mod main_window;
 pub mod menus;
-mod message_box;
+pub mod message_box;
 pub mod metadata_window;
 pub mod migration_report;
 pub mod monitor_test_window;

@@ -164,3 +164,31 @@ pub fn set_window_enabled(native_handle: isize, enabled: bool) -> bool {
     unsafe { EnableWindow(native_handle as windows_sys::Win32::Foundation::HWND, enabled.into()) };
     true
 }
+
+/// Takes a window off the taskbar (`ShowInTaskbar="False"`), by its native handle. GPUI gives every window
+/// `WS_EX_APPWINDOW`, which puts even an owned window there. The taskbar only sees the change while the window is
+/// hidden, so a visible window is hidden for it and shown again (call it before the window's first frame). Returns
+/// whether it was handled.
+pub fn hide_from_taskbar(native_handle: isize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, IsWindowVisible, SetWindowLongPtrW, ShowWindow, GWL_EXSTYLE, SW_HIDE, SW_SHOW, WS_EX_APPWINDOW,
+    };
+    if native_handle == 0 {
+        return false;
+    }
+    let h = native_handle as windows_sys::Win32::Foundation::HWND;
+    unsafe {
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        if ex & WS_EX_APPWINDOW != 0 {
+            let visible = IsWindowVisible(h) != 0;
+            if visible {
+                ShowWindow(h, SW_HIDE);
+            }
+            SetWindowLongPtrW(h, GWL_EXSTYLE, (ex & !WS_EX_APPWINDOW) as isize);
+            if visible {
+                ShowWindow(h, SW_SHOW);
+            }
+        }
+    }
+    true
+}
