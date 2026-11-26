@@ -68,6 +68,10 @@ pub(crate) fn file_drag_source() -> Option<gpui::WindowId> {
     }
 }
 
+/// Whether [`file_thumbnail`] can give anything here: Windows only, where `NativeMethods.GetFileThumbnail` works. On
+/// macOS, X11 and Wayland the C# call fails, and a caller goes straight to what it does without one.
+pub const FILE_THUMBNAILS: bool = cfg!(windows);
+
 /// The system's thumbnail of a file, asked for at `width` x `height` pixels, keeping its aspect ratio
 /// (`NativeMethods.GetFileThumbnail`). The shell may return it larger than asked (a portrait video asked for at
 /// 200 x 150 comes back 113 x 200), so fit the result to the box, as `CreatePreview` does after it. On Windows this is the shell's thumbnail, the picture Explorer shows for the

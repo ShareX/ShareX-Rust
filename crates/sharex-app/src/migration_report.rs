@@ -239,12 +239,12 @@ impl Render for MigrationReportWindow {
 }
 
 /// The height of a one-line `TextBlock`: Avalonia rounds the line height up to whole pixels.
-fn line_box(font_size: f32, line_height: f32) -> gpui::Pixels {
+pub(crate) fn line_box(font_size: f32, line_height: f32) -> gpui::Pixels {
     px((font_size * line_height).ceil())
 }
 
 /// Closes a dialog window after the current event.
-fn close(window: &mut Window, cx: &mut App) {
+pub(crate) fn close(window: &mut Window, cx: &mut App) {
     let handle = window.window_handle();
     cx.defer(move |cx| {
         let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -253,13 +253,13 @@ fn close(window: &mut Window, cx: &mut App) {
 
 /// The card around the dialog content (`Border.input-card` and its siblings): margin 18,14, `Background.Panel`,
 /// 1px border, radius 6.
-fn card(p: &Palette) -> gpui::Div {
+pub(crate) fn card(p: &Palette) -> gpui::Div {
     div().relative().mx(px(18.0)).my(px(14.0)).bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0))
 }
 
 /// `Button.compact`: at least `min_width` wide, padding 14,5, 40px tall like ShareX's buttons; the primary one is
 /// filled with the accent.
-fn dialog_button(id: &'static str, label: &'static str, min_width: f32, primary: bool, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn dialog_button(id: &'static str, label: &'static str, min_width: f32, primary: bool, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     let fg = if !enabled && !primary { disabled_foreground(p) } else if primary { p.accent_foreground } else { p.text };
     // `Button.primary`: the accent with `Accent.Border`; disabled, the normal control background at 35%.
     let accent = primary && enabled;

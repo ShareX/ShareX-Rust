@@ -175,6 +175,10 @@ async fn connect(account: &FtpAccount, options: &TransferOptions) -> Result<Conn
     let port = u16::try_from(account.port).ok().filter(|p| *p > 0).ok_or_else(|| format!("The port {} is not valid.", account.port))?;
     check_account(account)?;
     let user = account.username.as_deref().filter(|u| !u.trim().is_empty()).ok_or("The SFTP account has no user name.")?;
+    if options.known_hosts.is_none() {
+        // Before any connection: a host key is never accepted without being remembered.
+        return Err("The known hosts file is missing, so there is no place to remember the host key and the connection was refused.".into());
+    }
     let id = host_id(account.host(), port);
     let timeout = options.timeout;
 

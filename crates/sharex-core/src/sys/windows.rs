@@ -1,0 +1,216 @@
+//! Windows registry reads for the system options (`SystemOptions`, `RegistryHelpers.GetValueString`).
+
+use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_EXPAND_SZ, REG_VALUE_TYPE, RRF_NOEXPAND,
+    RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
+};
+
+/// `SystemOptions.GetSystemOptionString`: `HKEY_LOCAL_MACHINE\<key>`, then `HKEY_CURRENT_USER\<key>` when the
+/// first gave no string.
+pub fn system_option_string(key: &str, name: &str) -> Option<String> {
+    super::machine_then_user(
+        || registry_string(HKEY_LOCAL_MACHINE, key, name),
+        || registry_string(HKEY_CURRENT_USER, key, name),
+    )
+}
+
+/// `RegistryHelpers.GetValueString`: `RegistryKey.GetValue(name) as string` in the default registry view.
+/// A `REG_SZ` value is returned as it is and a `REG_EXPAND_SZ` value with its environment variables expanded,
+/// like .NET's `GetValue`. A missing key or value, a value of another type (`REG_DWORD`, `REG_MULTI_SZ`, ...) and
+/// a key that cannot be read are all `None`, where .NET returns `null`.
+pub fn registry_string(hive: HKEY, key: &str, name: &str) -> Option<String> {
+    let key = wide(key);
+    let name = wide(name);
+    // `RRF_RT_REG_SZ` without `RRF_NOEXPAND` takes `REG_SZ` and, expanded, `REG_EXPAND_SZ`. The size of an
+    // expanded string is only known once it is read, so a buffer that turns out too small is grown and the read
+    // is tried again.
+    let mut bytes: u32 = 0;
+    // The stored type, which the expanding read below reports as `REG_SZ`.
+    let mut kind: REG_VALUE_TYPE = 0;
+    // SAFETY: both strings are NUL-terminated and outlive the call; a null data pointer asks for the size only.
+    let status = unsafe {
+        RegGetValueW(
+            hive,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+            &mut kind,
+            std::ptr::null_mut(),
+            &mut bytes,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    for _ in 0..4 {
+        let mut buffer = vec![0u16; (bytes as usize).div_ceil(2) + 1];
+        let mut size = (buffer.len() * 2) as u32;
+        // SAFETY: `buffer` is valid for `size` bytes, and the strings are NUL-terminated.
+        let status = unsafe {
+            RegGetValueW(
+                hive,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buffer.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if status == ERROR_MORE_DATA {
+            bytes = size.max(bytes.saturating_mul(2));
+            continue;
+        }
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let text = &buffer[..(size as usize / 2).min(buffer.len())];
+        let text = if kind == REG_EXPAND_SZ {
+            // After the expansion `size` may still be that of the stored text, so the expanded text ends at its NUL.
+            &text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())]
+        } else {
+            // `size` counts the terminating NUL. Like .NET, only that one NUL is removed, so a NUL inside the value
+            // stays in the text.
+            text.strip_suffix(&[0]).unwrap_or(text)
+        };
+        return Some(String::from_utf16_lossy(text));
+    }
+    None
+}
+
+/// `MoveFileExW(from, to, 0)`: a move that fails when `to` exists.
+pub fn rename_no_replace(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let path = |p: &std::path::Path| -> Vec<u16> {
+        p.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    };
+    let (from, to) = (path(from), path(to));
+    // SAFETY: both paths are NUL-terminated and outlive the call.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::System::Registry::{
+        REG_DWORD, REG_MULTI_SZ, REG_SZ, RegDeleteTreeW, RegSetKeyValueW,
+    };
+
+    /// A throwaway key under `HKEY_CURRENT_USER\Software`, deleted with everything in it when dropped. Never
+    /// ShareX's own key.
+    struct TestKey(String);
+
+    impl TestKey {
+        fn new(label: &str) -> Self {
+            let key = Self(format!(
+                r"Software\ShareX-Rust-Test-{label}-{}",
+                std::process::id()
+            ));
+            key.delete();
+            key
+        }
+
+        fn set(&self, name: &str, kind: u32, data: &[u8]) {
+            let (key, name) = (wide(&self.0), wide(name));
+            // SAFETY: the strings are NUL-terminated and `data` is valid for its length. The key is created
+            // when it does not exist yet.
+            let status = unsafe {
+                RegSetKeyValueW(
+                    HKEY_CURRENT_USER,
+                    key.as_ptr(),
+                    name.as_ptr(),
+                    kind,
+                    data.as_ptr().cast(),
+                    data.len() as u32,
+                )
+            };
+            assert_eq!(status, ERROR_SUCCESS, "writing the test value {}", self.0);
+        }
+
+        fn set_string(&self, name: &str, kind: u32, text: &str) {
+            let data: Vec<u8> = wide(text).iter().flat_map(|c| c.to_le_bytes()).collect();
+            self.set(name, kind, &data);
+        }
+
+        fn delete(&self) {
+            let key = wide(&self.0);
+            // SAFETY: the string is NUL-terminated. A key that is not there is not an error here.
+            unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key.as_ptr()) };
+        }
+    }
+
+    impl Drop for TestKey {
+        fn drop(&mut self) {
+            self.delete();
+        }
+    }
+
+    #[test]
+    fn registry_strings_read_like_dotnet_get_value_as_string() {
+        let key = TestKey::new("strings");
+        key.set_string("Plain", REG_SZ, r"D:\ShareX data");
+        key.set_string("Empty", REG_SZ, "");
+        key.set_string("Expand", REG_EXPAND_SZ, r"%SystemRoot%\ShareX");
+        key.set("Number", REG_DWORD, &1u32.to_le_bytes());
+        key.set("Multi", REG_MULTI_SZ, &[b'a', 0, 0, 0, 0, 0]);
+        key.set_string("Long", REG_SZ, &"x".repeat(5000));
+        let read = |name: &str| registry_string(HKEY_CURRENT_USER, &key.0, name);
+
+        assert_eq!(read("Plain").as_deref(), Some(r"D:\ShareX data"));
+        assert_eq!(read("Empty").as_deref(), Some(""));
+        let system_root = std::env::var("SystemRoot").unwrap();
+        assert_eq!(read("Expand"), Some(format!(r"{system_root}\ShareX")));
+        assert_eq!(read("Long").map(|s| s.len()), Some(5000));
+        // Not a string: `GetValue(name) as string` is null.
+        assert_eq!(read("Number"), None);
+        assert_eq!(read("Multi"), None);
+        assert_eq!(read("Missing"), None);
+        assert_eq!(
+            registry_string(HKEY_CURRENT_USER, &format!(r"{}\NoSuchKey", key.0), "Plain"),
+            None
+        );
+    }
+
+    #[test]
+    fn only_the_terminating_nul_is_removed() {
+        let key = TestKey::new("nul");
+        let data: Vec<u8> = "ab\0cd\0"
+            .encode_utf16()
+            .flat_map(|c| c.to_le_bytes())
+            .collect();
+        key.set("Embedded", REG_SZ, &data);
+        assert_eq!(
+            registry_string(HKEY_CURRENT_USER, &key.0, "Embedded").as_deref(),
+            Some("ab\0cd")
+        );
+        key.set_string("Terminated", REG_SZ, "abc");
+        key.set("Unterminated", REG_SZ, &[b'a', 0, b'b', 0]);
+        let read = |name: &str| registry_string(HKEY_CURRENT_USER, &key.0, name);
+        assert_eq!(read("Terminated").as_deref(), Some("abc"));
+        assert_eq!(read("Unterminated").as_deref(), Some("ab"));
+    }
+
+    #[test]
+    fn the_user_key_is_read_when_the_machine_has_no_string() {
+        // `HKEY_LOCAL_MACHINE` has no such key, so the value comes from `HKEY_CURRENT_USER`.
+        let key = TestKey::new("fallback");
+        key.set_string("PersonalPath", REG_SZ, r"E:\Team\ShareX");
+        assert_eq!(
+            system_option_string(&key.0, "PersonalPath").as_deref(),
+            Some(r"E:\Team\ShareX")
+        );
+        assert_eq!(system_option_string(&key.0, "Other"), None);
+    }
+}

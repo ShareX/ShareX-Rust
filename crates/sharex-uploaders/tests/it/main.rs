@@ -19,6 +19,7 @@ mod history_route_snapshot;
 mod imgur;
 mod instance_oauth;
 mod instances;
+mod legacy_fields;
 mod migration_fixtures;
 mod oauth;
 mod oauth_null_roundtrip;
