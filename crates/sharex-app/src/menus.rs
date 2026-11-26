@@ -354,6 +354,8 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     image_converter.action = Rc::new(job(HotkeyType::ImageConverter));
     let mut image_thumbnailer = t!(MainMenuBuilder_ImageThumbnailer, i::IMAGE_THUMBNAILER);
     image_thumbnailer.action = Rc::new(job(HotkeyType::ImageThumbnailer));
+    let mut image_watermark = t!(MainMenuBuilder_ImageWatermark, i::STAMP);
+    image_watermark.action = Rc::new(job(HotkeyType::ImageWatermark));
     let mut image_viewer = t!(MainMenuBuilder_ImageViewer, i::EYE);
     image_viewer.action = Rc::new(job(HotkeyType::ImageViewer));
     let mut classic_ruler = t!(MainMenuBuilder_ClassicRuler, i::RULER);
@@ -397,7 +399,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 new_badge(t!(MainMenuBuilder_PhotoEditor, i::LAYERS)),
                 new_badge(t!(MainMenuBuilder_PixelEditor, i::PIXEL_EDITOR)),
                 image_viewer,
-                t!(MainMenuBuilder_ImageWatermark, i::STAMP),
+                image_watermark,
             ],
         ),
         ToolCategory::new(

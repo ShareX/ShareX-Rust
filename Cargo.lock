@@ -8212,7 +8212,9 @@ dependencies = [
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
+ "sharex-imaging",
  "socket2",
+ "tiny-skia",
  "windows-sys 0.61.2",
 ]
 

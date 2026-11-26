@@ -32,6 +32,7 @@ pub mod image_converter_window;
 pub mod image_resizer_window;
 pub mod image_splitter_window;
 pub mod image_thumbnailer_window;
+pub mod image_watermark_window;
 pub mod image_viewer;
 pub mod inspect_window;
 pub mod integration;
