@@ -25,7 +25,7 @@ fn send_file(job: &Job, result: &mut UploadResult, url: &str, headers: &[(String
     let body = Body::Multipart(Multipart::new(args).file(form_name, file_name, data));
     match http::request(job, &mut result.errors, Method::Post, url, headers, body) {
         Some(r) => {
-            result.response = r.text.clone();
+            result.set_response(&r);
             result.is_success = r.is_success();
             result.response_info = Some(r);
             result.is_success
@@ -118,7 +118,7 @@ pub fn owncloud(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name:
     let Some(r) = http::request(job, &mut result.errors, Method::Put, &upload_url, &headers, body) else {
         return result;
     };
-    result.response = r.text.clone();
+    result.set_response(&r);
     result.is_success = r.is_success();
     result.response_info = Some(r);
     if !result.is_success {
@@ -356,7 +356,7 @@ pub fn hastebin(job: &Job, config: &UploadersConfig, text: &str, file_name: &str
     let domain = if config.hastebin_custom_domain.is_empty() { "https://hastebin.com".to_string() } else { config.hastebin_custom_domain.clone() };
     let response = http::request(job, &mut result.errors, Method::Post, &url::combine(&domain, "documents"), &[], Body::Bytes(text.as_bytes().to_vec(), None));
     let Some(response) = response.filter(|r| r.is_success()) else { return result };
-    result.response = response.text.clone();
+    result.set_response(&response);
     result.is_success = true;
     if let Some(key) = json(&response.text).as_ref().and_then(|v| str_at(v, "key").map(str::to_string)) {
         let mut url = url::combine(&domain, &key);
@@ -474,7 +474,7 @@ pub fn shorten(job: &Job, config: &UploadersConfig, kind: &str, long_url: &str, 
     }
     let get = |result: &mut UploadResult, url: &str, args: Vec<(String, String)>| -> Option<String> {
         let r = http::request(job, &mut result.errors, Method::Get, &url::with_query(url, &args), &[], Body::None)?;
-        result.response = r.text.clone();
+        result.set_response(&r);
         r.is_success().then_some(r.text)
     };
     let a = |k: &str, v: &str| (k.to_string(), v.to_string());
@@ -531,7 +531,7 @@ pub fn shorten(job: &Job, config: &UploadersConfig, kind: &str, long_url: &str, 
             }
             args.extend([a("action", "shorturl"), a("url", long_url), a("format", "simple")]);
             if let Some(r) = http::request(job, &mut result.errors, Method::Post, &config.yourls_api_url, &[], Body::Multipart(Multipart::new(args))) {
-                result.response = r.text.clone();
+                result.set_response(&r);
                 if r.is_success() {
                     result.shortened_url = r.text;
                 }
@@ -564,7 +564,7 @@ pub fn shorten(job: &Job, config: &UploadersConfig, kind: &str, long_url: &str, 
             let headers = vec![("X-API-KEY".to_string(), k.api_key.clone().unwrap_or_default())];
             let r = http::request(job, &mut result.errors, Method::Post, &url::combine(&host, "/api/v2/links"), &headers, Body::Bytes(body.to_string().into_bytes(), Some("application/json".into())));
             if let Some(r) = r.filter(|r| r.is_success()) {
-                result.response = r.text.clone();
+                result.set_response(&r);
                 if let Some(link) = json(&r.text).as_ref().and_then(|v| str_at(v, "link").map(str::to_string)) {
                     result.shortened_url = link;
                 }
@@ -576,7 +576,7 @@ pub fn shorten(job: &Job, config: &UploadersConfig, kind: &str, long_url: &str, 
                 if config.zero_width_shortener_token.is_empty() { Vec::new() } else { vec![("Authorization".into(), format!("Bearer {}", config.zero_width_shortener_token))] };
             let body = serde_json::json!({ "url": long_url }).to_string();
             if let Some(r) = http::request(job, &mut result.errors, Method::Post, &api, &headers, Body::Bytes(body.into_bytes(), Some("application/json".into()))).filter(|r| r.is_success()) {
-                result.response = r.text.clone();
+                result.set_response(&r);
                 if let Some(v) = json(&r.text) {
                     result.shortened_url = match str_at(&v, "url").or_else(|| str_at(&v, "URL")) {
                         Some(u) => u.to_string(),
@@ -629,7 +629,7 @@ pub fn pushbullet_push_link(job: &Job, settings: &PushbulletSettings, api_url: &
         ("body".to_string(), target_url.to_string()),
     ];
     if let Some(r) = http::request(job, &mut result.errors, Method::Post, api_url, &headers, Body::Multipart(Multipart::new(args))) {
-        result.response = r.text.clone();
+        result.set_response(&r);
         result.is_success = r.is_success();
         result.response_info = Some(r);
     }

@@ -525,7 +525,7 @@ impl CustomUploaderItem {
 
     /// `ParseResponse`: the URLs from the response, or the error message.
     pub fn parse_response(&self, result: &mut UploadResult, response: &ResponseInfo, input: &Input, is_shortened_url: bool, interaction: &Arc<dyn Interaction>) {
-        result.response = response.text.clone();
+        result.set_response(&response);
         result.response_info = Some(response.clone());
         let parser = Parser { file_name: input.file_name.into(), response: Some(response.clone()), url_encode: true, interaction: interaction.clone(), ..Default::default() };
         let parsed = (|| -> Result<(), String> {
@@ -657,6 +657,16 @@ mod tests {
         let response = ResponseInfo { status: 200, text: r#"{"url":"https://x/y.png"}"#.into(), ..Default::default() };
         item.parse_response(&mut result, &response, &Input { file_name: "a.png", input: "" }, false, &i);
         assert_eq!(result.url, "https://x/y.png");
+        assert_eq!(result.response, r#"{"url":"https://x/y.png"}"#);
+
+        // A failed status keeps the response info for the error report but no Response, as C#'s
+        // SendRequestFileAsync gives null, so the task menu has no "Show response..." (#442).
+        let mut failed = UploadResult::default();
+        let response = ResponseInfo { status: 500, status_text: "Internal Server Error".into(), text: "Internal error".into(), ..Default::default() };
+        item.parse_response(&mut failed, &response, &Input { file_name: "a.png", input: "" }, false, &i);
+        assert!(!failed.is_success);
+        assert_eq!(failed.response, "");
+        assert_eq!(failed.response_info.as_ref().map(|r| r.text.as_str()), Some("Internal error"));
     }
 
     #[test]

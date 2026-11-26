@@ -122,7 +122,7 @@ pub fn bitly_shorten_at(
         &[bearer],
         Body::Bytes(body, Some("application/json".into())),
     ) {
-        result.response = resp.text.clone();
+        result.set_response(&resp);
         if resp.is_success()
             && let Ok(parsed) = serde_json::from_str::<BitlyShortenResponse>(&resp.text)
             && let Some(link) = parsed.link.filter(|l| !l.is_empty())
@@ -196,7 +196,7 @@ pub fn firebase_shorten_at(job: &Job, config: &UploadersConfig, long_url: &str, 
         &[],
         Body::Bytes(body, Some("application/json".into())),
     ) {
-        result.response = resp.text.clone();
+        result.set_response(&resp);
         if resp.is_success()
             && let Ok(parsed) = serde_json::from_str::<FirebaseResponse>(&resp.text)
             && let Some(short) = parsed.short_link.filter(|s| !s.is_empty())

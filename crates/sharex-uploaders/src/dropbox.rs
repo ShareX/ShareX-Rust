@@ -288,7 +288,7 @@ pub fn upload_at(
     ) else {
         return result;
     };
-    result.response = resp.text.clone();
+    result.set_response(&resp);
     if !resp.is_success() {
         return result;
     }
