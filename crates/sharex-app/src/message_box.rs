@@ -174,8 +174,9 @@ impl Render for MessageBoxWindow {
                                             .child(icon(i::CIRCLE_X, 24.0, ERROR_COLOR)),
                                     )
                                     .child(
-                                        // `FontSize="14"`, wrapped, vertically centered beside the icon.
-                                        content_text(div())
+                                        // `FontSize="14"`, wrapped, vertically centered beside the icon. A `Text` node for
+                                        // screen readers, as the C# `MessageText` is.
+                                        content_text(div().id("message-text").role(gpui::Role::Label).aria_value(self.text.clone()))
                                             .flex_1()
                                             .min_w_0()
                                             .self_center()
@@ -198,7 +199,7 @@ impl Render for MessageBoxWindow {
                             .justify_end()
                             .child(
                                 // `MinWidth="88"`, `Height="36"`, the default button `active`.
-                                content_text(button_frame("message-box-ok", &p, true, false))
+                                content_text(sharex_ui::a11y::name(button_frame("message-box-ok", &p, true, false), ok))
                                     .min_w(px(88.0))
                                     .h(px(36.0))
                                     .px(px(10.0))

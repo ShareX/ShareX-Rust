@@ -126,6 +126,17 @@ impl Row {
         }
     }
 
+    /// The name screen readers read for the row's control: its label, which the C# app leaves unlinked (its combo
+    /// boxes, text boxes, sliders and number boxes have no name). A check box is named after its own text.
+    pub(crate) fn control_name(&self) -> SharedString {
+        match self {
+            Row::Check { label, .. } | Row::Number { label, .. } => label.clone(),
+            Row::Combo { label, .. } | Row::Text { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.clone().unwrap_or_default(),
+            Row::Visible { row, .. } => row.control_name(),
+            _ => SharedString::default(),
+        }
+    }
+
     fn label(&self) -> Option<&str> {
         match self {
             Row::Check { label, .. } | Row::Number { label, .. } => Some(label),
@@ -402,7 +413,7 @@ impl SettingsView {
                 })
                 .enabled(enabled);
                 let trigger = combo_box(SharedString::from(format!("{key}-box")), text, *min_width, enabled, open, &p)
-                    .map(|t| crate::a11y::name(t, label.clone().unwrap_or_default()))
+                    .map(|t| crate::a11y::name(t, row.control_name()))
                     .h(px(control_h))
                     .pl(px(d.settings_control_padding.left))
                     .pr(px(d.settings_control_padding.right))
@@ -424,7 +435,7 @@ impl SettingsView {
             Row::Text { label, get, set, password } => {
                 let value = get(cx);
                 let state = self.input(&key, value, set.clone(), *password, window, cx);
-                let input = crate::a11y::text_input(frame_input(&state), label.clone().unwrap_or_default());
+                let input = crate::a11y::text_input(frame_input(&state), row.control_name());
                 let control = settings_text_box(true, &p, &d).min_w(px(300.0)).flex_1().child(input).into_any_element();
                 labeled(label, div().flex_1().flex().child(control).into_any_element())
             }
@@ -461,7 +472,7 @@ impl SettingsView {
                         if increment { up(&click, window, cx) } else { down(&click, window, cx) }
                     })
                 };
-                let spin = crate::a11y::RangeA11y::new(label.clone(), value, min, max, 1.0);
+                let spin = crate::a11y::RangeA11y::new(row.control_name(), value, min, max, 1.0);
                 // `NumericUpDown.form-control`: width 130, height `NumberBoxHeight` (40), a spinner on the right.
                 let control = spin
                     .apply(div().id(SharedString::from(format!("{key}-number"))), gpui::Role::SpinButton, on_step)
@@ -473,7 +484,7 @@ impl SettingsView {
                             .w(px(130.0))
                             .h(px(d.settings_number_box_height))
                             .pr(px(0.0))
-                            .child(div().flex_1().child(crate::a11y::text_input(frame_input(&state), label.clone()).text_center()))
+                            .child(div().flex_1().child(crate::a11y::text_input(frame_input(&state), row.control_name()).text_center()))
                             // `ButtonSpinner` on the right: two 34px buttons side by side, separated by the border color.
                             .child(
                                 div()
@@ -578,7 +589,7 @@ impl SettingsView {
                 // `ColorPickerDropdown`: a 24px swatch (radius 4, 6px gap) and a 10px chevron, 62 x 40 as the C# app
                 // draws it (its `MinWidth="130"` does not reach the button).
                 let button = crate::controls::DropdownButton::new(SharedString::from(format!("{key}-color")), div().mr(px(6.0)).child(crate::controls::color_swatch(color, 24.0, 4.0, false, &p)))
-                    .name(label.clone().unwrap_or_default())
+                    .name(row.control_name())
                     .open(open)
                     .on_click(cx.listener(move |v, e: &gpui::ClickEvent, window, cx| {
                         if crate::dismiss::just_closed(&k, e) {
@@ -899,4 +910,24 @@ pub fn follow_window_width(handle: gpui::WindowHandle<SettingsView>, old: &share
             window.resize(gpui::size(px(width), viewport.height));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_settings_control_is_named_after_its_label() {
+        let combo = Row::combo("Language:", vec!["English".into()], |_| 0, |_, _| {});
+        assert_eq!(combo.control_name().as_ref(), "Language:");
+        let text = Row::text("Browser path", |_| String::new(), |_, _| {});
+        assert_eq!(text.control_name().as_ref(), "Browser path");
+        let number = Row::number("Drop window size", 1.0, 100.0, |_| 1.0, |_, _| {});
+        assert_eq!(number.control_name().as_ref(), "Drop window size");
+        // A hidden-when row keeps its control's name; a row without a label has none.
+        let shown = Row::check("Show tray icon", |_| true, |_, _| {}).visible_when(|_| true);
+        assert_eq!(shown.control_name().as_ref(), "Show tray icon");
+        assert_eq!(Row::text_buttons(|_| String::new(), |_, _| {}, Vec::new()).control_name().as_ref(), "");
+        assert_eq!(Row::hint("A hint").control_name().as_ref(), "");
+    }
 }
