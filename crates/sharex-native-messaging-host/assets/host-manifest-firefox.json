@@ -1,0 +1,9 @@
+{
+  "name": "ShareX",
+  "description": "ShareX",
+  "path": "sharex-native-messaging-host.exe",
+  "type": "stdio",
+  "allowed_extensions": [
+    "firefox@getsharex.com"
+  ]
+}

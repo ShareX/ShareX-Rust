@@ -1,0 +1,22 @@
+//! Puts the browser manifests (`host-manifest-chrome.json`, `host-manifest-firefox.json`) next to the Windows
+//! executables, where the C# app ships them: the Integration page registers their paths, and their `path` names this
+//! host relative to their own folder. Packaging (zip, installer) takes them from there with the executables.
+
+fn main() {
+    const MANIFESTS: [&str; 2] = ["host-manifest-chrome.json", "host-manifest-firefox.json"];
+    for name in MANIFESTS {
+        println!("cargo:rerun-if-changed=assets/{name}");
+    }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    // OUT_DIR is `<target>/<profile>/build/<pkg>-<hash>/out`; the executables are in `<target>/<profile>`.
+    let Some(profile_dir) = std::env::var_os("OUT_DIR").and_then(|d| std::path::Path::new(&d).ancestors().nth(3).map(std::path::Path::to_path_buf)) else {
+        return;
+    };
+    for name in MANIFESTS {
+        if let Err(e) = std::fs::copy(format!("assets/{name}"), profile_dir.join(name)) {
+            println!("cargo:warning={name} could not be copied next to the executable: {e}");
+        }
+    }
+}

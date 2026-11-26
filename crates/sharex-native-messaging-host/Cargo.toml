@@ -1,0 +1,18 @@
+[package]
+name = "sharex-native-messaging-host"
+description = "ShareX's native messaging host: receives a message from the ShareX browser extension and hands it to ShareX."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Started by the browser for every message, so it stays small: no UI framework, no async runtime, no HTTP.
+[[bin]]
+name = "sharex-native-messaging-host"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+# Starting ShareX outside the browser's job object (`CreateProcessW`) and the message box (`MessageBoxW`).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+serde_json.workspace = true
