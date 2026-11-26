@@ -18,9 +18,8 @@ const MAX_NAME_CHARS: usize = 128;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Playlist {
     pub images: Vec<PathBuf>,
+    /// The ends stop: `SupportWrap` is never set.
     pub index: usize,
-    /// `SupportWrap`: no caller sets it, so the ends stop.
-    pub wrap: bool,
 }
 
 impl Playlist {
@@ -35,13 +34,14 @@ impl Playlist {
         Some(Self::on_file(listed.unwrap_or_default(), path))
     }
 
-    /// The listed images, on `path` (compared without case, as `StringComparison.OrdinalIgnoreCase`), or just `path`
-    /// when the list does not have it.
+    /// The listed images (all in `path`'s folder), on `path`, found by its name without case as
+    /// `StringComparison.OrdinalIgnoreCase` does, or just `path` when the list does not have it.
     pub fn on_file(listed: Vec<PathBuf>, path: &Path) -> Self {
-        let target = path.as_os_str().to_string_lossy().to_lowercase();
-        match listed.iter().position(|p| p.as_os_str().to_string_lossy().to_lowercase() == target) {
-            Some(index) => Self { images: listed, index, wrap: false },
-            None => Self { images: vec![path.to_path_buf()], index: 0, wrap: false },
+        let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+        let target = name(path);
+        match listed.iter().position(|p| target.is_some() && name(p) == target) {
+            Some(index) => Self { images: listed, index },
+            None => Self { images: vec![path.to_path_buf()], index: 0 },
         }
     }
 
@@ -63,7 +63,7 @@ impl Playlist {
             return None;
         }
         let index = kept_selected.unwrap_or_else(|| selected.min(images.len() - 1));
-        Some(Self { images, index, wrap: false })
+        Some(Self { images, index })
     }
 
     pub fn current(&self) -> Option<&Path> {
@@ -77,22 +77,22 @@ impl Playlist {
 
     /// `CanNavigateLeft`.
     pub fn can_go_left(&self) -> bool {
-        self.can_navigate() && (self.wrap || self.index > 0)
+        self.can_navigate() && self.index > 0
     }
 
     /// `CanNavigateRight`.
     pub fn can_go_right(&self) -> bool {
-        self.can_navigate() && (self.wrap || self.index + 1 < self.images.len())
+        self.can_navigate() && self.index + 1 < self.images.len()
     }
 
-    /// The index `Navigate(offset)` goes to: around the ends with `wrap`, else stopping at them; `None` when it stays.
+    /// The index `Navigate(offset)` goes to, stopping at the ends; `None` when it stays.
     pub fn target(&self, offset: isize) -> Option<usize> {
         if !self.can_navigate() {
             return None;
         }
         let len = self.images.len() as isize;
         let next = self.index as isize + offset;
-        let next = if self.wrap { next.rem_euclid(len) } else { next.clamp(0, len - 1) } as usize;
+        let next = next.clamp(0, len - 1) as usize;
         (next != self.index).then_some(next)
     }
 
@@ -135,10 +135,9 @@ pub fn status_text(position: Option<(usize, usize)>, name: Option<&str>, size: O
     parts.join("  |  ")
 }
 
-/// `Path.GetFileName`: what follows the last `\`, `/` (or `:` on Windows).
-fn file_name(path: &str) -> &str {
-    let separators: &[char] = if cfg!(windows) { &['\\', '/', ':'] } else { &['/'] };
-    path.rsplit(separators).next().unwrap_or(path)
+/// `Path.GetFileName`: the last part of the path.
+fn file_name(path: &str) -> std::borrow::Cow<'_, str> {
+    Path::new(path).file_name().map_or(path.into(), |n| n.to_string_lossy())
 }
 
 /// The image's `MatrixTransform`, around its top left corner (`RenderTransformOrigin="0,0"`): the scale, and the
@@ -296,8 +295,8 @@ mod tests {
         let listed = list(&["/f/A.png", "/f/b.png", "/f/c.png"]);
         let p = Playlist::on_file(listed.clone(), Path::new("/f/B.PNG"));
         assert_eq!((p.images.len(), p.index), (3, 1));
-        let p = Playlist::on_file(listed, Path::new("/g/x.png"));
-        assert_eq!(p.images, list(&["/g/x.png"]));
+        let p = Playlist::on_file(listed, Path::new("/f/x.png"));
+        assert_eq!(p.images, list(&["/f/x.png"]));
         assert_eq!(p.index, 0);
     }
 
@@ -321,7 +320,7 @@ mod tests {
 
     #[test]
     fn navigation_stops_at_the_ends() {
-        let mut p = Playlist { images: list(&["a", "b", "c"]), index: 0, wrap: false };
+        let mut p = Playlist { images: list(&["a", "b", "c"]), index: 0 };
         assert!(!p.can_go_left() && p.can_go_right());
         assert_eq!(p.target(-1), None);
         assert_eq!(p.target(1), Some(1));
@@ -330,20 +329,11 @@ mod tests {
         assert_eq!(p.target(1), None);
         assert_eq!(p.target(-1), Some(1));
         assert_eq!(p.position(), Some((3, 3)));
-        let one = Playlist { images: list(&["a"]), index: 0, wrap: false };
+        let one = Playlist { images: list(&["a"]), index: 0 };
         assert!(!one.can_navigate() && !one.can_go_left() && !one.can_go_right());
         assert_eq!(one.target(1), None);
         assert_eq!(one.position(), None);
         assert_eq!(Playlist::default().target(1), None);
-    }
-
-    #[test]
-    fn navigation_wraps_with_support_wrap() {
-        let p = Playlist { images: list(&["a", "b", "c"]), index: 0, wrap: true };
-        assert!(p.can_go_left());
-        assert_eq!(p.target(-1), Some(2));
-        let p = Playlist { index: 2, ..p };
-        assert_eq!(p.target(1), Some(0));
     }
 
     #[test]
@@ -430,7 +420,7 @@ mod tests {
 
     #[test]
     fn wheel_goes_through_the_images() {
-        let p = Playlist { images: list(&["a", "b", "c"]), index: 1, wrap: false };
+        let p = Playlist { images: list(&["a", "b", "c"]), index: 1 };
         assert_eq!(wheel_navigation(1.0, &p), Some(-1));
         assert_eq!(wheel_navigation(-1.0, &p), Some(1));
         assert_eq!(wheel_navigation(0.0, &p), None);

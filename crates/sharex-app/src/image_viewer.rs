@@ -229,7 +229,8 @@ impl ImageViewer {
         // `OnDeactivated`.
         let activation = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             if !window.is_window_active() && this.close_on_deactivate {
-                this.close(window, cx);
+                // Not back to the owner: the user went to another window, which keeps the focus.
+                this.close_without_owner(window, cx);
             }
         });
         let mut viewer = Self {
@@ -279,6 +280,8 @@ impl ImageViewer {
             multiple: false,
             prompt: Some(tr(h::ImageViewerWindow_Open_image).into()),
         });
+        let viewport = window.viewport_size();
+        self.screen = (f32::from(viewport.width), f32::from(viewport.height), window.scale_factor());
         let (w, h, scale) = self.screen;
         cx.spawn_in(window, async move |this, cx| {
             let path = receiver.await.ok().and_then(|r| r.ok()).flatten().and_then(|paths| paths.into_iter().next());
@@ -334,6 +337,8 @@ impl ImageViewer {
         let viewport = window.viewport_size();
         self.screen = (f32::from(viewport.width), f32::from(viewport.height), window.scale_factor());
         self.load_current(cx);
+        // The side buttons follow the index, also when the image fails to load.
+        cx.notify();
     }
 
     /// Loads the current image off the UI thread, one at a time: while one loads, moving on only changes which image
@@ -462,6 +467,14 @@ impl ImageViewer {
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_window(true, window, cx);
+    }
+
+    fn close_without_owner(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_window(false, window, cx);
+    }
+
+    fn close_window(&mut self, activate_owner: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing {
             return;
         }
@@ -472,7 +485,7 @@ impl ImageViewer {
         sharex_editor::surface::drop_images(window, images);
         window.remove_window();
         // `Closed`: the window that opened the viewer is activated again.
-        if let Some(owner) = self.owner {
+        if let Some(owner) = self.owner.filter(|_| activate_owner) {
             cx.defer(move |cx| {
                 let _ = owner.update(cx, |_, window, _| window.activate_window());
             });

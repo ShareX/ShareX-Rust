@@ -444,7 +444,7 @@ impl UploadDialog {
     fn clipboard_card(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let files_scroll = sharex_ui::focus::keyed_scroll("clipboard-files", window, cx);
         match &self.clipboard {
-            ClipboardContent::Image(image, render) => card(p)
+            ClipboardContent::Image(_, render) => card(p)
                 .flex_1()
                 .min_h_0()
                 .child(
@@ -455,13 +455,15 @@ impl UploadDialog {
                         .overflow_hidden()
                         // `OnImagePreviewPressed`: a left press shows the image in the image viewer.
                         .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, {
-                            let image = image.clone();
-                            move |_, _, cx| {
-                                cx.stop_propagation();
-                                crate::image_viewer::show_image(Arc::new(image.clone()), None, cx);
-                            }
-                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                if let ClipboardContent::Image(image, _) = &this.clipboard {
+                                    cx.stop_propagation();
+                                    crate::image_viewer::show_image(Arc::new(image.clone()), None, cx);
+                                }
+                            }),
+                        )
                         .child(checkered(p.checker_base, p.checker_alt))
                         .child(div().absolute().inset(px(10.0)).child(img(ImageSource::Render(render.clone())).size_full().object_fit(ObjectFit::Contain))),
                 )
