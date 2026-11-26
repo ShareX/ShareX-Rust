@@ -294,7 +294,7 @@ impl AboutWindow {
         });
         // `Margin="22,14,14,14"`.
         div().flex_1().min_w_0().h_full().pt(px(14.0)).pb(px(14.0)).pl(px(22.0)).pr(px(14.0)).child(
-            sharex_ui::focus::scroll_viewer(div(), &scroll)
+            sharex_ui::scroll_bar::reserve_for(sharex_ui::focus::scroll_viewer(div(), &scroll), &scroll, theme.always_expand_scroll_bars)
                 .id("about-sections")
                 .size_full()
                 .overflow_x_hidden()

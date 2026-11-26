@@ -438,10 +438,15 @@ impl ScrollBar {
 }
 
 /// Space for an always-expanded vertical bar ([`reserved_space`]) on the scroll viewer `handle` tracks.
-pub fn reserve<E: Styled, H: ScrollbarHandle>(mut element: E, handle: &H, cx: &App) -> E {
+pub fn reserve<E: Styled, H: ScrollbarHandle>(element: E, handle: &H, cx: &App) -> E {
+    reserve_for(element, handle, Theme::get(cx).always_expand_scroll_bars)
+}
+
+/// [`reserve`] with the setting given, where there is a [`Theme`] but no `App`.
+pub fn reserve_for<E: Styled, H: ScrollbarHandle>(mut element: E, handle: &H, always_expand: bool) -> E {
     let viewport = handle.viewport_bounds().size.height;
     let overflows = handle.content_size().height > viewport && viewport > px(0.0);
-    let extra = reserved_space(Theme::get(cx).always_expand_scroll_bars, overflows);
+    let extra = reserved_space(always_expand, overflows);
     if extra > 0.0 {
         let padding = &mut element.style().padding;
         let current = match padding.right {
