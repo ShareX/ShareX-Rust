@@ -307,7 +307,8 @@ pub fn list_keys<E: InteractiveElement>(
 /// or `TreeViewItem` focuses it. A press anywhere else in it (below the last item, between items, on its scroll bar)
 /// leaves the focus where it is: `ListBox` and `TreeView` aren't focusable themselves, and Avalonia focuses only a
 /// focusable element under the pointer (`FocusManager.OnPreviewPointerEventHandler`), so a text box keeps its caret.
-/// While nothing in the window has the focus, the list still takes it, so the keyboard has somewhere to go.
+/// While no control in the window has the focus (none is focused, or the focused one is no longer drawn), the list
+/// still takes it, so the keyboard has somewhere to go, as the window's root does ([`tab_navigation`]).
 ///
 /// [`list_keys`] calls it; a list that handles its own keys calls it instead of `track_focus`.
 pub fn list_area<E: InteractiveElement>(element: E, handle: &FocusHandle) -> E {
@@ -319,7 +320,7 @@ pub fn list_area<E: InteractiveElement>(element: E, handle: &FocusHandle) -> E {
         .track_focus(handle)
         .capture_any_mouse_down(|_, _, _| ITEM_PRESS.set(false))
         .on_any_mouse_down(|_, window, cx| {
-            if !press_focuses_list(ITEM_PRESS.take(), window.focused(cx).is_some()) {
+            if !press_focuses_list(ITEM_PRESS.take(), takes_part(window, cx)) {
                 window.prevent_default();
             }
         })
@@ -332,7 +333,7 @@ pub fn list_item<E: InteractiveElement>(element: E) -> E {
 }
 
 /// Whether a press inside a list gives it the focus: a press on an item does, a press elsewhere in it only while
-/// nothing in the window has the focus (`focused`: a control that is drawn has it).
+/// no control in a window with [`tab_navigation`] has the focus (`focused`: one that is drawn has it).
 fn press_focuses_list(on_item: bool, focused: bool) -> bool {
     on_item || !focused
 }
