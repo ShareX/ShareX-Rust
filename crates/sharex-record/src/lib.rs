@@ -158,7 +158,7 @@ impl RecordingOptions {
             capture.screen_record_fps.max(1) as u32
         };
         let duration = if capture.screen_record_fixed_duration && capture.screen_record_duration > 0.0 {
-            Duration::from_secs_f32(capture.screen_record_duration)
+            Duration::try_from_secs_f32(capture.screen_record_duration).unwrap_or(Duration::ZERO)
         } else {
             Duration::ZERO
         };
@@ -785,6 +785,19 @@ mod tests {
         gif_opts.validate().unwrap();
         assert_eq!(gif_opts.frames_per_second, 15);
         assert!(!gif_opts.has_audio());
+
+        // Out-of-range or non-finite duration falls back to Duration::ZERO instead of panicking.
+        let bad_dur = TaskSettingsCapture {
+            screen_record_fixed_duration: true,
+            screen_record_duration: f32::INFINITY,
+            ..TaskSettingsCapture::default()
+        };
+        let inf_opts = RecordingOptions::from_task_settings(
+            &bad_dur,
+            "clip.mp4",
+            RecordingTarget::Region(PixelRect::new(0, 0, 320, 240)),
+        );
+        assert_eq!(inf_opts.duration, Duration::ZERO);
     }
 
     #[test]
