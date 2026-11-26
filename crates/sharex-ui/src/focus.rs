@@ -209,6 +209,13 @@ pub(crate) fn adorner(s: gpui::StyleRefinement, primary: Rgba8, secondary: Rgba8
     s.rounded(px(0.0)).border_color(hsla(primary)).shadow(vec![ring(secondary, 3.0), ring(primary, 2.0)])
 }
 
+/// The focus adorner on an element whose keyboard focus GPUI doesn't track (a menu's highlighted item).
+pub(crate) fn adorn<E: Styled>(mut element: E, primary: Rgba8, secondary: Rgba8) -> E {
+    let style = std::mem::take(element.style());
+    *element.style() = adorner(style, primary, secondary);
+    element
+}
+
 /// `SystemControlFocusVisualPrimaryBrush` and `SystemControlFocusVisualSecondaryBrush`. Measured on the C# app in
 /// the dark theme (#FFFFFF, then #111111 over #2B2B2B, so black at 60%); the light theme's black and white at 60%
 /// are Fluent's light resources, not measured.
