@@ -7,6 +7,7 @@ mod history_window;
 mod image_grid;
 mod stats_window;
 mod menu;
+mod preview;
 mod widgets;
 
 pub use history_window::{open_history_window, open_image_history_window, HistoryView, WindowSettings};

@@ -26,7 +26,7 @@ pub mod tooltip;
 pub mod vector;
 mod sys;
 
-pub use sys::{application, file_thumbnail, set_min_size};
+pub use sys::{application, file_thumbnail, set_min_size, FILE_THUMBNAILS};
 
 pub use icon::{icon, Icon};
 
