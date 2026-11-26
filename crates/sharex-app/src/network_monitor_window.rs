@@ -408,6 +408,7 @@ impl NetworkMonitorWindow {
         let rows: Vec<(String, bool)> =
             self.monitor.events().iter().map(|e| (locale::date_time(&e.timestamp.naive_local()), e.connected)).collect();
         let selected = self.selected_event;
+        let event_count = rows.len();
         let entity = cx.entity().downgrade();
         let lp = p.clone();
         let list = uniform_list("nm-events", rows.len(), move |range, _, _| {
@@ -425,8 +426,8 @@ impl NetworkMonitorWindow {
                     };
                     let entity = entity.clone();
                     let hover = hsla(p.control_background_hover);
-                    div()
-                        .id(("nm-event", n))
+                    event_a11y(time, *connected, n, is_selected)
+                        .apply(div().id(("nm-event", n)))
                         .w_full()
                         .px(px(10.0))
                         .py(px(8.0))
@@ -498,7 +499,7 @@ impl NetworkMonitorWindow {
             .child(
                 // The `ListBox`'s Fluent background (`SystemControlBackgroundChromeMediumLowBrush`: #2B2B2B dark, #F2F2F2
                 // light), which is the palette's menu background in both themes.
-                div().flex_1().min_h_0().relative().bg(hsla(p.background_menu)).child(list).when(!has_events, |d| {
+                sharex_ui::a11y::list_box(div().id("nm-events-list"), event_count).flex_1().min_h_0().relative().bg(hsla(p.background_menu)).child(list).when(!has_events, |d| {
                     d.child(
                         div()
                             .absolute()
@@ -731,9 +732,26 @@ impl Render for NetworkMonitorWindow {
     }
 }
 
+/// What a connection event reports to screen readers: an option named after its time, with its status read after it.
+/// The C# items are named after their type (`NetworkMonitorEvent`), which tells nothing (DIFFERENCES.md). No event
+/// claims the focus: the list has no keyboard focus.
+fn event_a11y(time: &str, connected: bool, index: usize, selected: bool) -> sharex_ui::a11y::OptionA11y {
+    let status = tr(if connected { t::NetworkMonitorViewModel_Connected } else { t::NetworkMonitorViewModel_Disconnected });
+    sharex_ui::a11y::OptionA11y::new(time.to_string(), index, selected, false).description(status)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ping_opacity;
+    use super::{event_a11y, ping_opacity};
+
+    #[test]
+    fn an_event_is_named_after_its_time_with_its_status_after_it() {
+        let a11y = event_a11y("26/11/2026 12:47:00", true, 3, true);
+        assert_eq!(a11y.name.as_ref(), "26/11/2026 12:47:00");
+        assert!(a11y.description.is_some());
+        assert_ne!(a11y.description, event_a11y("26/11/2026 12:47:00", false, 3, true).description);
+        assert_eq!((a11y.index, a11y.selected, a11y.focused), (3, true, false));
+    }
 
     #[test]
     fn fades_the_dot_like_the_keyframes() {

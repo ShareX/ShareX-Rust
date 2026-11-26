@@ -12,6 +12,9 @@
 //! - The mouse wheel over a focused, closed combo selects the next item (down) or the previous one, stopping at the
 //!   ends; over an open one it does nothing (`ComboBox.OnPointerWheelChanged`).
 //!
+//! Screen readers see the closed part as a `ComboBox`, expanded while the list is open, whose value is the selected
+//! item, or the highlighted one while the list is open (`crate::a11y::combo_box`).
+//!
 //! A keyboard-focused combo is drawn with Fluent's focus highlight (the accent at 60% over the control's
 //! background), and the highlighted item with Fluent's focus rectangle once the keyboard has moved it. Neither shows
 //! after a click, as in Avalonia, where they belong to `:focus-visible`.
@@ -322,6 +325,9 @@ pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, 
         }
         focused
     });
+    // A `ComboBox` node; the drop-down list is drawn deferred, outside it, so the highlight is its value while open.
+    let value = crate::a11y::combo_value(&keys.items, keys.selected, state.read(cx).nav.highlight, keys.open);
+    let trigger = crate::a11y::combo_box(trigger, value, keys.open);
     if !keys.enabled {
         return trigger;
     }

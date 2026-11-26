@@ -303,8 +303,8 @@ impl ClipboardFormatsPage {
             rows = rows.child(
                 // `ListBoxItem` (padding 12,9,12,12) with the template's `Margin="4,2"`: the description, then the
                 // format as a hint, which wraps and keeps its line breaks.
-                div()
-                    .id(("clipboard-format", index))
+                format_a11y(format, index, is_selected)
+                    .apply(div().id(("clipboard-format", index)))
                     .pl(px(16.0))
                     .pr(px(16.0))
                     .pt(px(11.0))
@@ -340,8 +340,7 @@ impl ClipboardFormatsPage {
             .flex_col()
             .gap(px(5.0))
             .child(
-                div()
-                    .id("clipboard-formats-list")
+                sharex_ui::a11y::list_box(div().id("clipboard-formats-list"), Self::formats(cx).len())
                     .track_focus(&self.list_focus)
                     .on_key_down(cx.listener(Self::on_list_key))
                     .min_h(px(260.0))
@@ -518,9 +517,24 @@ impl Render for ClipboardFormatsPage {
     }
 }
 
+/// What a clipboard format reports to screen readers: an option named after its description, with the format read
+/// after it. The arrow keys move the selection, so the selected format is also the one with the keyboard. The C#
+/// items are named after their type (`ClipboardFormatItem`), which tells nothing (DIFFERENCES.md).
+fn format_a11y(format: &ClipboardFormat, index: usize, selected: bool) -> sharex_ui::a11y::OptionA11y {
+    sharex_ui::a11y::OptionA11y::new(format.description.clone(), index, selected, selected).description(format.format.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_format_is_named_after_its_description_and_selected_with_the_keyboard() {
+        let a11y = format_a11y(&ClipboardFormat::new("Markdown link", "[$filename]($url)"), 1, true);
+        assert_eq!((a11y.name.as_ref(), a11y.description.as_deref()), ("Markdown link", Some("[$filename]($url)")));
+        assert_eq!((a11y.index, a11y.selected, a11y.focused), (1, true, true));
+        assert!(!format_a11y(&ClipboardFormat::new("a", "$url"), 0, false).focused);
+    }
 
     fn formats(names: &[&str]) -> Vec<ClipboardFormat> {
         names.iter().map(|n| ClipboardFormat::new(*n, format!("$url {n}"))).collect()

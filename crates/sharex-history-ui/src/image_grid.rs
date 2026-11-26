@@ -425,8 +425,13 @@ impl HistoryView {
                 };
                 let hover_bg = hsla(p.control_background_hover);
                 let accent_border = hsla(p.accent_border);
-                let card = div()
-                    .id(("card", index))
+                let a11y = crate::history_window::item_a11y(&item, index, selected, self.cursor == Some(index));
+                let card = sharex_ui::a11y::on_focus_request(a11y.apply(div().id(("card", index))), {
+                    let view = cx.entity().downgrade();
+                    move |window, cx| {
+                        let _ = view.update(cx, |this, cx| this.focus_item(index, window, cx));
+                    }
+                })
                     .m(px(4.0))
                     .p(px(4.0))
                     .rounded(px(6.0))
@@ -514,8 +519,8 @@ impl HistoryView {
             .flex_col()
             .child(div().px(px(10.0)).child(self.toolbar(cx)))
             .child(
-                div()
-                    .id("image-grid")
+                // One list of cards for screen readers; the rows are layout only.
+                sharex_ui::a11y::list_box(div().id("image-grid"), loaded)
                     .flex_1()
                     .min_h_0()
                     .m(px(6.0))

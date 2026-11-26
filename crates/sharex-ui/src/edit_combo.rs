@@ -172,6 +172,8 @@ pub fn keyboard(frame: gpui::Stateful<gpui::Div>, state: &Entity<EditComboState>
             s.select_all(window, cx);
         });
     }
+    // A `ComboBox` node whose value is the text, as Avalonia's editable `ComboBox` reports it.
+    let frame = crate::a11y::combo_box(frame, Some(keys.input.read(cx).value()), keys.open);
     let keys = Rc::new(keys);
     let (on_key, on_wheel, on_next, on_prev) = (keys.clone(), keys.clone(), keys.clone(), keys.clone());
     let frame = frame
@@ -206,11 +208,12 @@ pub fn keyboard(frame: gpui::Stateful<gpui::Div>, state: &Entity<EditComboState>
 }
 
 /// The open list of an editable combo, holding the keyboard while it has it: the keys of a plain combo's open list,
-/// and typing to select by the first letters.
+/// and typing to select by the first letters. It is a node of its own for screen readers, so the highlighted item can
+/// claim its focus.
 pub fn list(state: &Entity<EditComboState>, keys: Rc<EditComboKeys>, list: gpui::AnyElement, cx: &App) -> impl IntoElement {
     let focus = state.read(cx).list_focus.clone();
     let (on_key, on_next, on_prev) = ((state.clone(), keys.clone()), keys.clone(), keys);
-    div()
+    crate::a11y::focus_container(div().id("edit-combo-list"))
         .track_focus(&focus)
         .key_context(combo::CONTEXT)
         .child(list)

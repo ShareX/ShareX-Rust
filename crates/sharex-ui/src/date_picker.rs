@@ -14,6 +14,10 @@
 //!
 //! Fluent's focus rectangle marks the focused picker, column or button only after the keyboard moved the focus there
 //! (`:focus-visible`).
+//!
+//! Screen readers see the open flyout as a node holding the focus, with a `ListBox` per column whose options are the
+//! values drawn, each knowing its place among all the column's values; the band's row is selected, and in the column
+//! with the keyboard it claims the focus, so stepping the column reads the new value.
 
 use crate::{combo, hsla, vector::{svg_hex, vector}};
 use gpui::{
@@ -447,7 +451,7 @@ fn flyout(state: &Entity<DatePickerState>, picker: &Rc<DatePicker>, widths: [f32
         if c > 0 {
             columns = columns.child(div().relative().w(px(1.0)).h_full().bg(spacer));
         }
-        columns = columns.child(column(state, picker, &f, c, field, widths[c], ring_on(Target::Column(c)), p));
+        columns = columns.child(column(state, picker, &f, c, field, widths[c], ring_on(Target::Column(c)), f.target == Target::Column(c), p));
     }
     let buttons = div()
         .flex()
@@ -457,8 +461,7 @@ fn flyout(state: &Entity<DatePickerState>, picker: &Rc<DatePicker>, widths: [f32
     let on_key = (state.clone(), picker.clone());
     let on_next = (state.clone(), picker.clone());
     let on_prev = (state.clone(), picker.clone());
-    let body = div()
-        .id("date-flyout")
+    let body = crate::a11y::focus_container(div().id("date-flyout"))
         .track_focus(&s.flyout_focus)
         .key_context(CONTEXT)
         .occlude()
@@ -539,13 +542,14 @@ fn apply(state: &Entity<DatePickerState>, picker: &DatePicker, action: FlyoutAct
     }
 }
 
-/// One column of the flyout: the rows around the draft's value, with the up and down buttons on hover.
+/// One column of the flyout: the rows around the draft's value, with the up and down buttons on hover. `keyboard`
+/// is whether the column has the keyboard.
 #[allow(clippy::too_many_arguments)]
-fn column(state: &Entity<DatePickerState>, picker: &Rc<DatePicker>, f: &Flyout, c: usize, field: Field, width: f32, ring: bool, p: &Palette) -> impl IntoElement {
+fn column(state: &Entity<DatePickerState>, picker: &Rc<DatePicker>, f: &Flyout, c: usize, field: Field, width: f32, ring: bool, keyboard: bool, p: &Palette) -> impl IntoElement {
     let (min, max) = range(field, f.draft);
     let value = f.draft.get(field);
     let group: SharedString = format!("date-column-{c}").into();
-    let mut col = div().id(("date-column", c)).group(group.clone()).relative().w(px(width)).h_full().overflow_hidden();
+    let mut col = crate::a11y::list_box(div().id(("date-column", c)), (max - min + 1) as usize).group(group.clone()).relative().w(px(width)).h_full().overflow_hidden();
     for row in -ROWS..=ROWS {
         let v = if field.wraps() { Some(min + (value - min + row).rem_euclid(max - min + 1)) } else { Some(value + row).filter(|v| (min..=max).contains(v)) };
         let Some(v) = v else { continue };
@@ -555,9 +559,9 @@ fn column(state: &Entity<DatePickerState>, picker: &Rc<DatePicker>, f: &Flyout, 
             Field::Year => format!("{v:04}").into(),
         };
         let on_click = (state.clone(), picker.clone());
+        let a11y = row_a11y(text.clone(), v, min, row, keyboard);
         col = col.child(
-            div()
-                .id(("date-row", (row + ROWS) as usize))
+            a11y.apply(div().id(("date-row", (row + ROWS) as usize)))
                 .absolute()
                 .left_0()
                 .right_0()
@@ -614,6 +618,12 @@ fn column(state: &Entity<DatePickerState>, picker: &Rc<DatePicker>, f: &Flyout, 
             });
             cx.stop_propagation();
         })
+}
+
+/// What a column's row of value `v` reports: its place among the column's values from `min`, selected on the band
+/// (`row` 0), where it also claims the focus while the column has the keyboard.
+fn row_a11y(text: SharedString, v: i32, min: i32, row: i32, keyboard: bool) -> crate::a11y::OptionA11y {
+    crate::a11y::OptionA11y::new(text, (v - min) as usize, row == 0, row == 0 && keyboard)
 }
 
 /// `FluentDateTimePickerUpButton` or `DownButton`: 22px at the column's top or bottom, shown while the pointer is
@@ -751,6 +761,17 @@ mod tests {
         let button = ((WIDTH - 2.0) / 2.0, BUTTONS_HEIGHT);
         assert_eq!(glyph_origin(button, (DISMISS_PATH.1, DISMISS_PATH.2)), (66.0, 14.0));
         assert_eq!(glyph_origin(button, (ACCEPT_PATH.1, ACCEPT_PATH.2)), (66.0, 14.0));
+    }
+
+    #[test]
+    fn the_band_row_is_selected_and_has_the_keyboard_in_the_focused_column() {
+        let band = row_a11y("26".into(), 26, 1, 0, true);
+        assert_eq!((band.name.as_ref(), band.index, band.selected, band.focused), ("26", 25, true, true));
+        // In a column without the keyboard the band's row is selected but claims nothing.
+        let other = row_a11y("November".into(), 11, 1, 0, false);
+        assert_eq!((other.index, other.selected, other.focused), (10, true, false));
+        let above = row_a11y("2025".into(), 2025, MIN_YEAR, -1, true);
+        assert_eq!((above.index, above.selected, above.focused), (2024, false, false));
     }
 
     #[test]
