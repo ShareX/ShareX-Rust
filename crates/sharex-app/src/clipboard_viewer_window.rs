@@ -111,18 +111,25 @@ pub fn capture(reader: &mut dyn ClipboardReader) -> Result<ClipboardSnapshot, St
         Ok(text) => snapshot.text = text,
         Err(e) => note(e),
     }
+    // Windows reports an unknown error, not "not available", for HTML when there is none: that is no failure.
     match reader.html() {
         Ok(html) => snapshot.html = html,
-        Err(e) => note(e),
+        Err(e) => log::debug!("No clipboard HTML: {e}"),
     }
     match reader.image() {
         Ok(image) => snapshot.image = image.map(Arc::new),
         Err(e) => note(e),
     }
-    if errors.len() == 4 {
+    // Files, text and image all failing means the clipboard itself cannot be read.
+    if errors.len() == 3 {
         return Err(errors.swap_remove(0));
     }
     Ok(snapshot)
+}
+
+/// The format to select after a read: the one wanted when the clipboard still has it, else the first.
+pub fn next_selection(formats: &[&'static str], wanted: Option<&str>) -> Option<&'static str> {
+    formats.iter().copied().find(|f| Some(*f) == wanted).or_else(|| formats.first().copied())
 }
 
 /// `FormatCountText`.
@@ -134,23 +141,9 @@ pub fn format_count_text(count: usize) -> String {
     }
 }
 
-/// `{0:N0}`: the digits in groups of three.
-pub fn group_digits(n: usize) -> String {
-    let digits = n.to_string();
-    let mut groups: Vec<&str> = Vec::new();
-    let mut end = digits.len();
-    while end > 3 {
-        groups.push(&digits[end - 3..end]);
-        end -= 3;
-    }
-    groups.push(&digits[..end]);
-    groups.reverse();
-    groups.join(",")
-}
-
 /// `PreviewDetails` of a text: .NET counts UTF-16 units.
 pub fn text_details(text: &str) -> String {
-    tr(t::ClipboardViewerViewModel_Text_details).replace("{0:N0}", &group_digits(text.encode_utf16().count()))
+    tr(t::ClipboardViewerViewModel_Text_details).replace("{0:N0}", &sharex_core::locale::number(text.encode_utf16().count() as i64))
 }
 
 /// `PreviewDetails` of an image.
@@ -183,6 +176,11 @@ fn read<T>(result: Result<T, arboard::Error>) -> ReadResult<T> {
     }
 }
 
+/// An image from the clipboard's pixels: an error when they do not fit the size.
+fn rgba_image(width: usize, height: usize, bytes: Vec<u8>) -> Result<RgbaImage, String> {
+    RgbaImage::from_raw(width as u32, height as u32, bytes).ok_or_else(|| "the image data does not match its size".to_string())
+}
+
 impl ClipboardReader for SystemClipboard {
     fn text(&mut self) -> ReadResult<String> {
         read(self.0.get_text())
@@ -193,12 +191,7 @@ impl ClipboardReader for SystemClipboard {
     }
 
     fn image(&mut self) -> ReadResult<RgbaImage> {
-        read(self.0.get_image())?
-            .map(|d| {
-                RgbaImage::from_raw(d.width as u32, d.height as u32, d.bytes.into_owned())
-                    .ok_or_else(|| "the image data does not match its size".to_string())
-            })
-            .transpose()
+        read(self.0.get_image())?.map(|d| rgba_image(d.width, d.height, d.bytes.into_owned())).transpose()
     }
 
     fn files(&mut self) -> ReadResult<Vec<PathBuf>> {
@@ -244,6 +237,12 @@ pub fn show(cx: &mut App) {
     }
 }
 
+/// One read for the worker, which does them one at a time in the order they were asked.
+struct Request {
+    clear_first: bool,
+    reply: async_channel::Sender<Result<ClipboardSnapshot, String>>,
+}
+
 /// The preview of the selected format as the window holds it.
 enum Shown {
     None,
@@ -260,14 +259,32 @@ pub struct ClipboardViewerWindow {
     empty_message: String,
     text: Entity<TextareaState>,
     list_scroll: gpui::ScrollHandle,
+    /// The format to select when the next read applies.
+    wanted: Option<&'static str>,
+    generation: u64,
+    requests: async_channel::Sender<Request>,
     _read: Option<Task<()>>,
+    _worker: Task<()>,
     focus: FocusHandle,
 }
 
 impl ClipboardViewerWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let text = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false)));
+        let (requests, queue) = async_channel::unbounded::<Request>();
+        let worker = cx.background_executor().spawn(async move {
+            while let Ok(request) = queue.recv().await {
+                if request.clear_first {
+                    clear_system();
+                }
+                let _ = request.reply.send(capture_system()).await;
+            }
+        });
         Self {
+            wanted: None,
+            generation: 0,
+            requests,
+            _worker: worker,
             snapshot: None,
             formats: Vec::new(),
             selected: None,
@@ -287,36 +304,42 @@ impl ClipboardViewerWindow {
     }
 
     fn reload(&mut self, clear_first: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let previous = self.selected;
+        // A format chosen while an earlier read is pending stays wanted until a read applies.
+        if let Some(selected) = self.selected {
+            self.wanted = Some(selected);
+        }
         self.select(None, window, cx);
-        let (sender, receiver) = async_channel::bounded::<Result<ClipboardSnapshot, String>>(1);
-        cx.background_executor()
-            .spawn(async move {
-                if clear_first {
-                    clear_system();
-                }
-                let _ = sender.send(capture_system()).await;
-            })
-            .detach();
+        self.generation += 1;
+        let generation = self.generation;
+        let (reply, receiver) = async_channel::bounded::<Result<ClipboardSnapshot, String>>(1);
+        let _ = self.requests.try_send(Request { clear_first, reply });
         self._read = Some(cx.spawn_in(window, async move |this, cx| {
             if let Ok(result) = receiver.recv().await {
-                let _ = this.update_in(cx, |this, window, cx| this.loaded(result, previous, window, cx));
+                // Only the newest request applies; the older ones were read in order before it.
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.generation == generation {
+                        this.loaded(result, window, cx);
+                    }
+                });
             }
         }));
     }
 
-    fn loaded(&mut self, result: Result<ClipboardSnapshot, String>, previous: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
+    fn loaded(&mut self, result: Result<ClipboardSnapshot, String>, window: &mut Window, cx: &mut Context<Self>) {
         match result {
             Ok(snapshot) => {
                 self.formats = snapshot.formats();
                 self.snapshot = Some(snapshot);
                 self.empty_message = tr(t::ClipboardViewerViewModel_Clipboard_empty).to_string();
-                let next = self.formats.iter().copied().find(|f| Some(*f) == previous).or_else(|| self.formats.first().copied());
+                // A format clicked while the read was pending wins over the one wanted before it.
+                let next = next_selection(&self.formats, self.selected.or(self.wanted));
+                self.wanted = None;
                 self.select(next, window, cx);
             }
             Err(e) => {
                 self.snapshot = None;
                 self.formats.clear();
+                self.wanted = None;
                 self.empty_message = message(t::ClipboardViewerViewModel_Unable_read_clipboard, &e);
                 self.select(None, window, cx);
             }
@@ -512,7 +535,7 @@ impl ClipboardViewerWindow {
                         .child(
                             Textarea::new(&self.text)
                                 .appearance(false)
-                                .aria_label(tr(t::ClipboardViewerWindow_Formats))
+                                .aria_label(tr(t::ClipboardViewerViewModel_Clipboard_content))
                                 .readonly(true)
                                 .with_size(gpui::component::Size::XSmall)
                                 .text_size(px(13.0))
@@ -690,19 +713,42 @@ mod tests {
         assert_eq!(format_count_text(0), "0 formats");
         assert_eq!(format_count_text(4), "4 formats");
         assert_eq!(text_details("12345"), "Text  |  5 characters");
-        assert_eq!(text_details(&"a".repeat(1234567)), "Text  |  1,234,567 characters");
+        assert_eq!(text_details(&"a".repeat(1234567)), format!("Text  |  {} characters", sharex_core::locale::number(1234567)));
         // A character outside the basic plane is two UTF-16 units, as in .NET.
         assert_eq!(text_details("\u{1F600}"), "Text  |  2 characters");
         assert_eq!(image_details(640, 480), "Image  |  640 × 480 px");
     }
 
     #[test]
-    fn digits_are_grouped_in_threes() {
-        assert_eq!(group_digits(0), "0");
-        assert_eq!(group_digits(999), "999");
-        assert_eq!(group_digits(1000), "1,000");
-        assert_eq!(group_digits(12345), "12,345");
-        assert_eq!(group_digits(100000), "100,000");
+    fn the_next_selection_keeps_the_wanted_format_else_the_first() {
+        let formats = [FORMAT_FILES, FORMAT_TEXT, FORMAT_IMAGE];
+        assert_eq!(next_selection(&formats, Some(FORMAT_TEXT)), Some(FORMAT_TEXT));
+        assert_eq!(next_selection(&formats, Some(FORMAT_HTML)), Some(FORMAT_FILES));
+        assert_eq!(next_selection(&formats, None), Some(FORMAT_FILES));
+        assert_eq!(next_selection(&[], Some(FORMAT_TEXT)), None);
+    }
+
+    #[test]
+    fn a_missing_format_reads_as_none_and_other_errors_fail() {
+        assert_eq!(read::<u8>(Ok(7)), Ok(Some(7)));
+        assert_eq!(read::<u8>(Err(arboard::Error::ContentNotAvailable)), Ok(None));
+        assert!(read::<u8>(Err(arboard::Error::Unknown { description: "x".into() })).is_err());
+    }
+
+    #[test]
+    fn image_pixels_must_fit_their_size() {
+        assert_eq!(rgba_image(2, 1, vec![0; 8]).unwrap().dimensions(), (2, 1));
+        assert!(rgba_image(2, 2, vec![0; 8]).is_err());
+    }
+
+    #[test]
+    fn a_missing_html_format_is_no_failure() {
+        // Windows fails the HTML read when there is none; the other formats still list.
+        let snapshot = capture(&mut Fake { text: Some("x".into()), fail: vec!["html"], ..Default::default() }).unwrap();
+        assert_eq!(snapshot.formats(), [FORMAT_TEXT]);
+        // Without files, text and image the clipboard is unreadable, whatever HTML says.
+        assert!(capture(&mut Fake { fail: vec!["files", "text", "image"], ..Default::default() }).is_err());
+        assert!(capture(&mut Fake { fail: vec!["html"], ..Default::default() }).unwrap().formats().is_empty());
     }
 
     #[test]
@@ -721,10 +767,17 @@ mod tests {
         assert_eq!(bgra.get_pixel(2, 0).0, [30, 20, 10, 255]);
     }
 
-    /// D049: the formats the viewer lists on Linux and macOS are the four arboard reads, not every native format.
+    /// D049: on every platform the viewer lists only the four formats arboard reads, in this order.
     #[test]
     fn the_viewer_lists_the_formats_arboard_reads() {
-        let snapshot = capture(&mut Fake { text: Some("x".into()), html: Some("y".into()), ..Default::default() }).unwrap();
-        assert_eq!(snapshot.formats(), [FORMAT_TEXT, FORMAT_HTML]);
+        let all = capture(&mut Fake {
+            text: Some("x".into()),
+            html: Some("y".into()),
+            image: Some(RgbaImage::new(1, 1)),
+            files: vec![PathBuf::from("/a")],
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(all.formats(), ["FileDrop", "UnicodeText", "HTML Format", "Bitmap"]);
     }
 }
