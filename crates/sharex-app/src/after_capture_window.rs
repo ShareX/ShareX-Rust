@@ -17,7 +17,7 @@
 //! (`ScreenRecordManager`), wait for screen recording.
 
 use crate::state::AppState;
-use gpui::component::input::{Input, InputState};
+use gpui::component::input::InputState;
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, Context, Corners, Entity, FocusHandle,
     FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
@@ -590,12 +590,13 @@ impl AfterCaptureWindow {
             .items_start()
             .gap(px(8.0))
             .cursor_pointer()
+            // Fluent's template centres the circle in the first 32px; the content is at the top, after `Padding="7,1"`.
             .child(div().pt(px(6.0)).child(ring))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .pt(px(6.0))
+                    .py(px(1.0))
                     .flex()
                     .flex_col()
                     .gap(px(1.0))
@@ -614,9 +615,10 @@ impl AfterCaptureWindow {
         div().line_height(px(LINE)).text_color(hsla(p.accent_text)).child(text)
     }
 
-    /// A `CheckBox.task-option`.
-    fn task_option(id: (&'static str, usize), label: &'static str, checked: bool, p: &Palette, on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
-        sharex_ui::form::check_box(id, label, checked, true, p, on_toggle).min_h(px(28.0)).my(px(0.0)).mx(px(2.0))
+    /// A `CheckBox.task-option`: `Margin="2,0"`; Fluent's template keeps it 32 high over the class's `MinHeight="28"`
+    /// (measured on the reference: one every 32px in its `ItemsControl`, which has no spacing).
+    fn task_option(id: (&'static str, usize), label: &'static str, checked: bool, enabled: bool, p: &Palette, on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
+        sharex_ui::form::check_box(id, label, checked, enabled, p, on_toggle).my(px(0.0)).mx(px(2.0))
     }
 
     fn destination_combo(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -674,44 +676,44 @@ impl AfterCaptureWindow {
             .child(goals);
         // `RequiredPanel`: shown while the goal needs a task; checked and disabled.
         if !required.is_empty() {
-            let mut panel = div().flex().flex_col().gap(px(2.0)).child(Self::section_title(tr(m::AfterCaptureWindow_RequiredHeading), p));
+            let mut items = div().flex().flex_col();
             for (index, step) in required.iter().enumerate() {
-                panel = panel.child(sharex_ui::form::check_box(("after-capture-required", index), step.description(), true, false, p, |_, _, _| {}).min_h(px(28.0)).my(px(0.0)).mx(px(2.0)));
+                items = items.child(Self::task_option(("after-capture-required", index), step.description(), true, false, p, |_, _, _| {}));
             }
-            content = content.child(panel);
+            content = content.child(div().flex().flex_col().gap(px(2.0)).child(Self::section_title(tr(m::AfterCaptureWindow_RequiredHeading), p)).child(items));
         }
         // `DestinationPanel`: for the Copy URL goal.
         if uploads {
             content = content.child(div().flex().flex_col().gap(px(4.0)).child(Self::section_title(tr(m::AfterCaptureWindow_Destinations), p)).child(self.destination_combo(p, window, cx)));
         }
-        let mut also = div().flex().flex_col().gap(px(2.0)).child(Self::section_title(tr(m::AfterCaptureWindow_AlsoHeading), p));
+        let mut also = div().flex().flex_col();
         for (index, (task, checked)) in self.capture_options.iter().copied().enumerate() {
             // `IsVisible="{Binding IsAvailable}"`: a hidden extra keeps its check.
             if !is_extra_available(task, self.goal, false) {
                 continue;
             }
             let entity = cx.entity().downgrade();
-            also = also.child(Self::task_option(("after-capture-task", index), after_capture_task_description(task), checked, p, move |on, _, cx| {
+            also = also.child(Self::task_option(("after-capture-task", index), after_capture_task_description(task), checked, true, p, move |on, _, cx| {
                 let _ = entity.update(cx, |this, cx| {
                     this.capture_options[index].1 = on;
                     cx.notify();
                 });
             }));
         }
-        content = content.child(also);
+        content = content.child(div().flex().flex_col().gap(px(2.0)).child(Self::section_title(tr(m::AfterCaptureWindow_AlsoHeading), p)).child(also));
         // `AfterUploadPanel`: for the Copy URL goal.
         if uploads {
-            let mut panel = div().flex().flex_col().gap(px(2.0)).child(Self::section_title(tr(m::AfterCaptureWindow_AfterUpload), p));
+            let mut panel = div().flex().flex_col();
             for (index, (task, checked)) in self.upload_options.iter().copied().enumerate() {
                 let entity = cx.entity().downgrade();
-                panel = panel.child(Self::task_option(("after-capture-upload-task", index), after_upload_task_description(task), checked, p, move |on, _, cx| {
+                panel = panel.child(Self::task_option(("after-capture-upload-task", index), after_upload_task_description(task), checked, true, p, move |on, _, cx| {
                     let _ = entity.update(cx, |this, cx| {
                         this.upload_options[index].1 = on;
                         cx.notify();
                     });
                 }));
             }
-            content = content.child(panel);
+            content = content.child(div().flex().flex_col().gap(px(2.0)).child(Self::section_title(tr(m::AfterCaptureWindow_AfterUpload), p)).child(panel));
         }
         // `ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"`.
         let scroller = sharex_ui::focus::scroll_viewer(div(), &self.scroll).id("after-capture-options").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(content);
@@ -723,7 +725,7 @@ impl AfterCaptureWindow {
     }
 
     fn file_name_box(&self, p: &Palette) -> impl IntoElement {
-        let input = sharex_ui::a11y::text_input(Input::new(&self.file_name).appearance(false).px_0(), tr(m::AfterCaptureWindow_FileName));
+        let input = sharex_ui::a11y::text_input(sharex_ui::form::frame_input(&self.file_name), tr(m::AfterCaptureWindow_FileName));
         div()
             .flex_none()
             .flex()
@@ -731,7 +733,7 @@ impl AfterCaptureWindow {
             .gap(px(4.0))
             .child(div().line_height(px(LINE)).child(tr(m::AfterCaptureWindow_FileName)))
             // `MinHeight="32" Padding="8,5"`.
-            .child(sharex_ui::fields::text_box(p).min_h(px(32.0)).px(px(8.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.text)).child(input))
+            .child(sharex_ui::form::text_box_frame(true, p).font_weight(FontWeight::NORMAL).child(input))
     }
 
     fn buttons(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -739,8 +741,8 @@ impl AfterCaptureWindow {
         let copy = IconButton::new("after-capture-copy", i::COPY).size(32.0).icon_size(15.0).tooltip(tr(m::AfterCaptureWindow_CopyImage)).on_click(move |_, window, cx| {
             let _ = entity.update(cx, |this, cx| this.on_copy(window, cx));
         });
-        // `Button.compact`: MinHeight 32, MinWidth 96, Padding 14,5.
-        let compact = |b: gpui::Stateful<gpui::Div>| b.min_h(px(32.0)).h(px(32.0)).min_w(px(96.0)).px(px(14.0)).py(px(5.0));
+        // `Button.compact`: MinWidth 96, Padding 14,5; ShareX's button style keeps it 40 high over `MinHeight="32"`.
+        let compact = |b: gpui::Stateful<gpui::Div>| b.min_w(px(96.0)).px(px(14.0)).py(px(5.0));
         div()
             .flex_none()
             .flex()
