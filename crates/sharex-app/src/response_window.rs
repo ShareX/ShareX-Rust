@@ -676,6 +676,10 @@ fn content_card(p: &Palette) -> gpui::Div {
         .rounded(px(6.0))
 }
 
+/// Cascadia Mono's line spacing relative to its size: (ascender 1900 + descender 480) / 2048. A `TextBox` spaces its
+/// lines by it without rounding (12px text: 13.95).
+pub(crate) const CASCADIA_MONO_LINE_HEIGHT: f32 = 2380.0 / 2048.0;
+
 /// A content card holding a `TextBox.response-text`: no border or background of its own, padding 11.
 fn editor_card(state: &Entity<TextareaState>, readonly: bool, p: &Palette) -> gpui::Div {
     content_card(p)
@@ -688,8 +692,7 @@ fn editor_card(state: &Entity<TextareaState>, readonly: bool, p: &Palette) -> gp
         .text_size(px(12.0))
         .font_weight(FontWeight::NORMAL)
         .child(focused_response_text(state.clone(), p))
-        // Cascadia Mono 12 lines are 14 apart in ShareX (measured on the reference: 12 lines take 168).
-        .child(Textarea::new(state).appearance(false).readonly(readonly).with_size(gpui::component::Size::XSmall).text_size(px(12.0)).line_height(px(14.0)).h_full())
+        .child(Textarea::new(state).appearance(false).readonly(readonly).with_size(gpui::component::Size::XSmall).text_size(px(12.0)).line_height(px(12.0 * CASCADIA_MONO_LINE_HEIGHT)).h_full())
 }
 
 /// The focused look of a `TextBox.response-text`, laid over the card inside its border and under the text. The class

@@ -1386,7 +1386,7 @@ impl CustomUploaderSettings {
                         .px(px(3.0))
                         .py(px(4.0))
                         .font_family("Cascadia Mono")
-                        .child(Textarea::new(result).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_Result)).readonly(true).with_size(gpui::component::Size::XSmall).text_size(px(14.0)).h_full()),
+                        .child(Textarea::new(result).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_Result)).readonly(true).with_size(gpui::component::Size::XSmall).text_size(px(14.0)).line_height(px(14.0 * crate::response_window::CASCADIA_MONO_LINE_HEIGHT)).h_full()),
                 )
                 .into_any_element(),
         };
