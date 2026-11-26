@@ -2,6 +2,7 @@
 //! singleton 820x600 window displaying Result URLs/errors, HTTP Response info (status, URL, headers, body),
 //! and editable Response text with JSON and XML pretty-formatting.
 
+use gpui::component::Sizable as _;
 use gpui::component::input::{Textarea, TextareaState};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight,
@@ -649,15 +650,11 @@ impl ResponseWindow {
             .flex_col()
             .gap(px(8.0))
             .child(content_card(p).p(px(8.0)).child(bar))
-            .when_some(self.format_error.clone(), |d, err| {
-                d.child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(hsla(p.task_cancel_border))
-                        .child(SharedString::from(err)),
-                )
-            })
+            // `FormatStatusText`'s row: hidden it is empty, but the grid's `RowSpacing` still puts 8 on each side of it,
+            // so the text card sits 8 lower than on the other two pages (measured on the reference: 226 against 218).
+            .child(div().when_some(self.format_error.clone(), |d, err| {
+                d.text_size(px(12.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(SharedString::from(err))
+            }))
             .child(editor_card(&self.response_text, false, p))
             .into_any_element()
     }
@@ -676,12 +673,15 @@ fn editor_card(state: &Entity<TextareaState>, readonly: bool, p: &Palette) -> gp
     content_card(p)
         .flex_1()
         .min_h_0()
-        .p(px(11.0))
+        // The extra-small textarea pads its text 4 left and right and 0 above and below, so 7 more makes the 11.
+        .px(px(7.0))
+        .py(px(11.0))
         .font_family("Cascadia Mono")
         .text_size(px(12.0))
         .font_weight(FontWeight::NORMAL)
         .child(focused_response_text(state.clone(), p))
-        .child(Textarea::new(state).appearance(false).readonly(readonly).h_full())
+        // Cascadia Mono 12 lines are 14 apart in ShareX (measured on the reference: 12 lines take 168).
+        .child(Textarea::new(state).appearance(false).readonly(readonly).with_size(gpui::component::Size::XSmall).text_size(px(12.0)).line_height(px(14.0)).h_full())
 }
 
 /// The focused look of a `TextBox.response-text`, laid over the card inside its border and under the text. The class
@@ -703,11 +703,11 @@ fn focused_response_text(state: Entity<TextareaState>, p: &Palette) -> impl Into
 }
 
 fn action_button(id: &'static str, icon_key: &'static str, label: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    // Named after its text.
+    // Named after its text. `Button.compact` (`MinHeight` 30, `Padding` 10,4): the global `Button` style's
+    // `Height="40"` still wins over the `MinHeight`, so it is 40 high.
     sharex_ui::a11y::name(button_frame(id, p, false, false), label)
-        .min_h(px(30.0))
+        .h(px(40.0))
         .px(px(10.0))
-        .py(px(4.0))
         .flex()
         .items_center()
         .gap(px(6.0))

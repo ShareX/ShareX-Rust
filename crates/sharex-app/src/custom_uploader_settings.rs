@@ -3,6 +3,7 @@
 //! with its Overview, Request, Body, Response and Test sections. Changes apply immediately.
 
 use crate::state::AppState;
+use gpui::component::Sizable as _;
 use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, Global, InteractiveElement,
@@ -14,7 +15,7 @@ use sharex_l10n::{main as m, tr, uploaders as u};
 use sharex_theme::Palette;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::{button_icon, text_button_frame, ButtonContent};
-use sharex_ui::fields::{by_value, combo, empty_state, input, text_box, text_box_for, watermark};
+use sharex_ui::fields::{by_value, combo, empty_state, input, text_box_for, watermark};
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
 use sharex_ui::form::{check_box, combo_list};
 use sharex_ui::scroll_bar::ScrollBarExt;
@@ -212,7 +213,7 @@ enum Map {
 }
 
 enum Modal {
-    SyntaxTest { response: Entity<TextareaState>, syntax: Entity<InputState>, result: String, _subs: Vec<Subscription> },
+    SyntaxTest { response: Entity<TextareaState>, syntax: Entity<InputState>, result: Entity<TextareaState>, _subs: Vec<Subscription> },
 }
 
 pub struct CustomUploaderSettings {
@@ -642,15 +643,17 @@ impl CustomUploaderSettings {
         let syntax_text = self.fields.as_ref().map(|f| f.url.read(cx).value().to_string()).unwrap_or_default();
         let response = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx)));
         let syntax = cx.new(|cx| InputState::new(window, cx).default_value(syntax_text));
+        // `IsReadOnly`, `AcceptsReturn`, `TextWrapping="Wrap"`.
+        let result = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(true)));
         let mut subs = Vec::new();
-        subs.push(cx.subscribe(&response, |this: &mut Self, _, _: &InputEvent, cx| this.update_syntax_test(cx)));
-        subs.push(cx.subscribe(&syntax, |this: &mut Self, _, _: &InputEvent, cx| this.update_syntax_test(cx)));
-        self.modal = Some(Modal::SyntaxTest { response, syntax, result: String::new(), _subs: subs });
-        self.update_syntax_test(cx);
+        subs.push(cx.subscribe_in(&response, window, |this: &mut Self, _, _: &InputEvent, window, cx| this.update_syntax_test(window, cx)));
+        subs.push(cx.subscribe_in(&syntax, window, |this: &mut Self, _, _: &InputEvent, window, cx| this.update_syntax_test(window, cx)));
+        self.modal = Some(Modal::SyntaxTest { response, syntax, result, _subs: subs });
+        self.update_syntax_test(window, cx);
     }
 
-    fn update_syntax_test(&mut self, cx: &mut Context<Self>) {
-        let Some(Modal::SyntaxTest { response, syntax, result, .. }) = &mut self.modal else { return };
+    fn update_syntax_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Modal::SyntaxTest { response, syntax, result, .. }) = &self.modal else { return };
         let text = response.read(cx).value().to_string();
         let expression = syntax.read(cx).value().to_string();
         let parser = Parser {
@@ -658,10 +661,15 @@ impl CustomUploaderSettings {
             url_encode: true,
             ..Default::default()
         };
-        *result = match parser.parse(&expression) {
+        let result = result.clone();
+        let text = match parser.parse(&expression) {
             Ok(r) => r,
             Err(e) => format!("{}\n{e}", tr(m::CustomUploaderSettingsWindow_Error)),
         };
+        // The boxes also report focus changes; only a new result replaces the text (and a selection in it).
+        if result.read(cx).value() != text.as_str() {
+            result.update(cx, |s, cx| s.set_value(text, window, cx));
+        }
         cx.notify();
     }
 
@@ -737,7 +745,7 @@ impl CustomUploaderSettings {
             SyntaxTarget::SyntaxTest => {
                 let Some(Modal::SyntaxTest { syntax, .. }) = &self.modal else { return };
                 replace_and_focus!(syntax);
-                self.update_syntax_test(cx);
+                self.update_syntax_test(window, cx);
             }
             _ => {
                 let Some(f) = &self.fields else { return };
@@ -1368,7 +1376,18 @@ impl CustomUploaderSettings {
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_URLSyntax), &p))
                 .child(self.syntax_dense(syntax, None, tr(m::CustomUploaderSettingsWindow_URLSyntax), SyntaxTarget::SyntaxTest, &p, cx))
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_Result), &p))
-                .child(text_box(&p).min_h(px(30.0)).px(px(7.0)).font_family("Cascadia Mono").child(result.clone()))
+                // `TextBox.dense` (padding 7,4), 90 high and read-only: it takes the focus, with the focused border,
+                // and its text can be selected and copied. The extra-small textarea pads its text 4 left and right and 0
+                // above and below, so 3 more makes the 7.
+                .child(
+                    text_box_for(&gpui::Focusable::focus_handle(result, cx), true, &p)
+                        .h(px(90.0))
+                        .items_start()
+                        .px(px(3.0))
+                        .py(px(4.0))
+                        .font_family("Cascadia Mono")
+                        .child(Textarea::new(result).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_Result)).readonly(true).with_size(gpui::component::Size::XSmall).h_full()),
+                )
                 .into_any_element(),
         };
         let panel = card(&p).w(px(720.0)).p(px(16.0)).child(content);
