@@ -455,7 +455,6 @@ impl HistoryView {
                     .when(header == HeaderPosition::Top, |d| d.child(name()))
                     .child(frame)
                     .when(header == HeaderPosition::Bottom, |d| d.child(name()))
-                    .when(ring && self.cursor == Some(index), |d| d.relative().child(sharex_ui::combo::focus_ring(&p)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -488,7 +487,9 @@ impl HistoryView {
                     );
                 line = line.child(card);
             }
-            out.push(line.into_any_element());
+            // `ThumbnailRows` is a `ListBox` of rows: Tab into it shows the adorner on the row with the keyboard's card.
+            let cursor_row = self.cursor.map(|c| c / columns);
+            out.push(line.when(ring && cursor_row == Some(row), |d| d.relative().child(sharex_ui::combo::focus_ring(&p))).into_any_element());
         }
         // GPUI lays out the first row alone to measure it before the rows in view, so this frame's items add up.
         if let Some(grid) = self.grid.as_mut() {
