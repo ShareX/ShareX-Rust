@@ -204,12 +204,12 @@ impl Page {
     }
 }
 
-/// A settings window's contents: rebuilt from `pages` on every render.
 /// Brings a settings text box into view when it takes the focus.
 fn reveal_input(state: &Entity<InputState>, cx: &App) -> impl IntoElement + use<> {
     crate::focus::reveal(&state.read(cx).focus_handle(cx))
 }
 
+/// A settings window's contents: rebuilt from `pages` on every render.
 pub struct SettingsView {
     pages: Rc<dyn Fn(&App) -> Vec<Page>>,
     selected: &'static str,

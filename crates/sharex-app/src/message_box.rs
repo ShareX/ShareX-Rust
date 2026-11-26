@@ -466,7 +466,6 @@ impl Render for MessageBoxView {
         let height = self.height.clone();
         let fit = self.fit.clone();
         let placement = if self.owner.is_some() { Placement::CenterOwner(self.owner_rect) } else { Placement::CenterScreen };
-        let focus = sharex_ui::focus::focus_colors(&p);
 
         // The message: `Margin="22,22,22,20"`, the 48px icon square (radius 8, `Background.Panel`, a 24px icon) in an
         // `Auto` column 16px before the text, which keeps the spacing when the icon is hidden. The 14px text is
@@ -489,10 +488,7 @@ impl Render for MessageBoxView {
                     text_block(14.0, lh)
                         .id("message-box-text")
                         .tab_index(0)
-                        .focus_visible(move |s| {
-                            let ring = |color: Rgba8, width: f32| gpui::BoxShadow { color: hsla(color), offset: gpui::point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(width), inset: true };
-                            s.shadow(vec![ring(focus.1, 3.0), ring(focus.0, 2.0)])
-                        })
+                        .child(sharex_ui::focus::adorner(&p))
                         .flex_1()
                         .min_w_0()
                         .self_center()

@@ -71,9 +71,18 @@ pub fn tab_navigation<E: InteractiveElement>(element: E) -> E {
 
 /// Marks an in-window modal's root (the scrim and what is on it): while one is open, Tab and Shift+Tab move the
 /// focus between its controls only, and the controls behind it are out of the tab order.
-pub fn modal_scope<E: InteractiveElement>(element: E) -> E {
+pub fn modal_scope<E: InteractiveElement + ParentElement>(element: E) -> E {
     // Never dispatched either: `advance` asks whether a control is inside an element that handles it.
-    element.on_action(|_: &InModal, _, _| {})
+    element.on_action(|_: &InModal, _, _| {}).child(Probe(ProbeKind::Modal))
+}
+
+/// Marks a popup drawn deferred at `priority` (`gpui::deferred(..).with_priority(priority)`) that has tab stops, so
+/// their focus adorners are painted over it. Call it on the popup's `div()` before adding its children (it adds the
+/// first one).
+pub fn layer(priority: usize, element: Div) -> Div {
+    element.child(Probe(ProbeKind::Layer(priority))).on_children_prepainted(|_, _, _| {
+        LAYERS.with(|l| l.borrow_mut().pop());
+    })
 }
 
 /// Moves the focus to the next tab stop, or the previous one when `back`, past the inputs marked with
@@ -244,7 +253,7 @@ pub fn tab_stop<E>(element: E, enabled: bool, p: &Palette) -> E
 where
     E: StatefulInteractiveElement + Styled + ParentElement,
 {
-    let element = element.tab_index(0);
+    let mut element = element.tab_index(0);
     if !enabled {
         return element
             .tab_stop(false)
@@ -259,8 +268,15 @@ where
                 }
             });
     }
+    // The adorner covers the control's edge, border included; an absolute child is placed inside the border.
+    let border = element.style().border_widths.clone();
+    let width = |w: Option<gpui::AbsoluteLength>| match w {
+        Some(gpui::AbsoluteLength::Pixels(w)) => w,
+        _ => px(0.0),
+    };
+    let outset = Edges { top: width(border.top), right: width(border.right), bottom: width(border.bottom), left: width(border.left) };
     element
-        .child(FocusMark { target: None, colors: Some(focus_colors(p)) })
+        .child(FocusMark { target: None, colors: Some(focus_colors(p)), outset })
         // Before GPUI's key-down listener, which runs in the bubble phase and skips a prevented key.
         .capture_key_down(|e: &KeyDownEvent, window, cx| {
             if is_activation_key(e) && !takes_part(window, cx) {
@@ -280,13 +296,19 @@ where
 /// The focus adorner for a control that tracks `handle` itself (a slider), while the keyboard focused it. Add it
 /// as a child of the control; it also brings the control into view when it takes the focus.
 pub fn adorner_for(handle: &FocusHandle, p: &Palette) -> impl IntoElement + use<> {
-    FocusMark { target: Some(handle.clone()), colors: Some(focus_colors(p)) }
+    FocusMark { target: Some(handle.clone()), colors: Some(focus_colors(p)), outset: Edges::default() }
+}
+
+/// The focus adorner for a focusable element without a border whose focus handle GPUI made (`tab_index`), such as
+/// a selectable text block. Add it as a child; it also brings the element into view when it takes the focus.
+pub fn adorner(p: &Palette) -> impl IntoElement + use<> {
+    FocusMark { target: None, colors: Some(focus_colors(p)), outset: Edges::default() }
 }
 
 /// Brings the control into view in its [`scroll_viewer`] when `handle` takes the focus, for a focusable control
 /// without the adorner (a text box, a combo box). Add it as a child of the control.
 pub fn reveal(handle: &FocusHandle) -> impl IntoElement + use<> {
-    FocusMark { target: Some(handle.clone()), colors: None }
+    FocusMark { target: Some(handle.clone()), colors: None, outset: Edges::default() }
 }
 
 /// A view's focus handle, focused: for a window's root, so that Tab has a window to start from (with nothing
@@ -304,7 +326,7 @@ pub fn initial_focus<T: 'static>(window: &mut Window, cx: &mut Context<T>) -> Fo
 /// (`ScrollContentPresenter.BringDescendantIntoView`). Call it on the scroll container's `div()` before adding its
 /// children (it adds the first one), then give it an id, `overflow_y_scroll` and `track_scroll(scroll)`.
 pub fn scroll_viewer(element: Div, scroll: &ScrollHandle) -> Div {
-    element.child(ViewerStart(scroll.clone())).on_children_prepainted(|_, _, _| {
+    element.child(Probe(ProbeKind::Viewer(scroll.clone()))).on_children_prepainted(|_, _, _| {
         VIEWERS.with(|v| v.borrow_mut().pop());
     })
 }
@@ -312,6 +334,10 @@ pub fn scroll_viewer(element: Div, scroll: &ScrollHandle) -> Div {
 thread_local! {
     /// The scroll viewers whose children are being prepainted, innermost last.
     static VIEWERS: RefCell<Vec<ScrollHandle>> = const { RefCell::new(Vec::new()) };
+    /// The priorities of the deferred popups ([`layer`]) whose children are being prepainted, innermost last.
+    static LAYERS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    /// Whether an in-window modal ([`modal_scope`]) was prepainted after the focused control's adorner.
+    static MODAL_DRAWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The scroll offset that brings `target` into `viewport` with the least movement; the top (left) edge wins when
@@ -334,10 +360,20 @@ fn reveal_offset(viewport: Bounds<Pixels>, target: Bounds<Pixels>, offset: Point
     }
 }
 
-/// Puts a scroll viewer on [`VIEWERS`] before its other children are prepainted.
-struct ViewerStart(ScrollHandle);
+/// What a [`Probe`] records when it is prepainted.
+enum ProbeKind {
+    /// A scroll viewer, put on [`VIEWERS`] before its other children are prepainted.
+    Viewer(ScrollHandle),
+    /// A deferred popup's priority, put on [`LAYERS`] likewise.
+    Layer(usize),
+    /// An in-window modal is drawn in this frame.
+    Modal,
+}
 
-impl IntoElement for ViewerStart {
+/// A zero-size first child that records where its parent is while the parent's children are prepainted.
+struct Probe(ProbeKind);
+
+impl IntoElement for Probe {
     type Element = Self;
 
     fn into_element(self) -> Self {
@@ -345,7 +381,7 @@ impl IntoElement for ViewerStart {
     }
 }
 
-impl Element for ViewerStart {
+impl Element for Probe {
     type RequestLayoutState = ();
     type PrepaintState = ();
 
@@ -363,7 +399,11 @@ impl Element for ViewerStart {
     }
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut Window, _: &mut App) {
-        VIEWERS.with(|v| v.borrow_mut().push(self.0.clone()));
+        match &self.0 {
+            ProbeKind::Viewer(scroll) => VIEWERS.with(|v| v.borrow_mut().push(scroll.clone())),
+            ProbeKind::Layer(priority) => LAYERS.with(|l| l.borrow_mut().push(*priority)),
+            ProbeKind::Modal => MODAL_DRAWN.set(true),
+        }
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), _: &mut Window, _: &mut App) {}
@@ -378,6 +418,8 @@ impl Element for ViewerStart {
 struct FocusMark {
     target: Option<FocusHandle>,
     colors: Option<(Rgba8, Rgba8)>,
+    /// The control's border, which the adorner covers too.
+    outset: Edges<Pixels>,
 }
 
 /// The control last brought into view in each window, so that a control comes into view once each time it takes
@@ -454,13 +496,27 @@ impl Element for FocusMark {
         if !focused || !by_keyboard {
             return;
         }
-        // Painted after the whole window (the adorner layer), but before its popups, and clipped as the control is.
-        let mut ring = gpui::canvas(|_, _, _| {}, move |b, _, window, _| paint_adorner(b, primary, secondary, window))
-            .w(bounds.size.width)
-            .h(bounds.size.height)
-            .into_any_element();
+        let o = self.outset;
+        let bounds = Bounds::new(bounds.origin - gpui::point(o.left, o.top), gpui::size(bounds.size.width + o.left + o.right, bounds.size.height + o.top + o.bottom));
+        // A modal over the control hides its adorner, as the overlay covers Avalonia's adorner layer. The modal is
+        // prepainted after the control (it is drawn over the window), and the adorner is painted after both.
+        let in_modal = window.focused(cx).is_some_and(|f| window.is_action_available_in(&InModal, &f));
+        if !in_modal {
+            MODAL_DRAWN.set(false);
+        }
+        // Painted after the whole window (the adorner layer), over the popup the control is in but under the
+        // popups above it, and clipped as the control is.
+        let mut ring = gpui::canvas(|_, _, _| {}, move |b, _, window, _| {
+            if in_modal || !MODAL_DRAWN.get() {
+                paint_adorner(b, primary, secondary, window);
+            }
+        })
+        .w(bounds.size.width)
+        .h(bounds.size.height)
+        .into_any_element();
         ring.layout_as_root(bounds.size.map(AvailableSpace::Definite), window, cx);
-        window.defer_draw(ring, bounds.origin, 0, Some(window.content_mask()));
+        let priority = LAYERS.with(|l| l.borrow().last().copied()).unwrap_or(0);
+        window.defer_draw(ring, bounds.origin, priority, Some(window.content_mask()));
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), _: &mut Window, _: &mut App) {}
@@ -497,7 +553,7 @@ fn is_activation_key(e: &KeyDownEvent) -> bool {
 /// The adorner as a style, for an element whose keyboard focus GPUI doesn't track (a menu's highlighted item): the
 /// element's square corners, its border in the primary brush, and two inset rings inside it. Nothing changes size,
 /// so the layout stays put.
-pub(crate) fn adorner(s: gpui::StyleRefinement, primary: Rgba8, secondary: Rgba8) -> gpui::StyleRefinement {
+pub(crate) fn adorner_style(s: gpui::StyleRefinement, primary: Rgba8, secondary: Rgba8) -> gpui::StyleRefinement {
     let ring = |color: Rgba8, width: f32| BoxShadow { color: hsla(color), offset: gpui::point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(width), inset: true };
     s.rounded(px(0.0)).border_color(hsla(primary)).shadow(vec![ring(secondary, 3.0), ring(primary, 2.0)])
 }
@@ -505,7 +561,7 @@ pub(crate) fn adorner(s: gpui::StyleRefinement, primary: Rgba8, secondary: Rgba8
 /// The focus adorner on an element whose keyboard focus GPUI doesn't track (a menu's highlighted item).
 pub(crate) fn adorn<E: Styled>(mut element: E, primary: Rgba8, secondary: Rgba8) -> E {
     let style = std::mem::take(element.style());
-    *element.style() = adorner(style, primary, secondary);
+    *element.style() = adorner_style(style, primary, secondary);
     element
 }
 
