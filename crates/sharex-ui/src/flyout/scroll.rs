@@ -105,7 +105,8 @@ pub(super) fn row_top(row_heights: impl IntoIterator<Item = f32>, index: usize) 
 /// A button's colours: `RepeatButtonBackgroundPointerOver` (the base colour at 10%) under the pointer,
 /// `RepeatButtonBackgroundPressed` (`SystemBaseMediumLowColor`, the base colour at 40%) pressed, and the chevron in
 /// `ScrollBarButtonArrowForeground` (`SystemBaseHighColor`) in every state. At rest the button is transparent.
-/// Measured on the dark C# menu: #404040 under the pointer and #808080 pressed over #2B2B2B.
+/// Measured on the C# menu: #404040 under the pointer and #808080 pressed over the dark #2B2B2B, #DADADA and #919191
+/// over the light #F2F2F2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Colors {
     pub hover: Rgba8,
@@ -115,9 +116,9 @@ pub(super) struct Colors {
 
 pub(super) fn colors(p: &Palette) -> Colors {
     if p.is_dark() {
-        Colors { hover: Rgba8::argb(0x1AFFFFFF), pressed: Rgba8::argb(0x66FFFFFF), chevron: Rgba8::rgb(0xFFFFFF) }
+        Colors { hover: Rgba8::argb(0x19FFFFFF), pressed: Rgba8::argb(0x66FFFFFF), chevron: Rgba8::rgb(0xFFFFFF) }
     } else {
-        Colors { hover: Rgba8::argb(0x1A000000), pressed: Rgba8::argb(0x66000000), chevron: Rgba8::rgb(0x000000) }
+        Colors { hover: Rgba8::argb(0x19000000), pressed: Rgba8::argb(0x66000000), chevron: Rgba8::rgb(0x000000) }
     }
 }
 
@@ -207,9 +208,9 @@ mod tests {
     #[test]
     fn the_buttons_are_the_base_colour_at_10_and_40_percent_with_the_chevron_in_it() {
         let dark = colors(&Palette::dark());
-        assert_eq!((dark.hover, dark.pressed, dark.chevron), (Rgba8::argb(0x1AFFFFFF), Rgba8::argb(0x66FFFFFF), Rgba8::rgb(0xFFFFFF)));
+        assert_eq!((dark.hover, dark.pressed, dark.chevron), (Rgba8::argb(0x19FFFFFF), Rgba8::argb(0x66FFFFFF), Rgba8::rgb(0xFFFFFF)));
         let light = colors(&Palette::light());
-        assert_eq!((light.hover, light.pressed, light.chevron), (Rgba8::argb(0x1A000000), Rgba8::argb(0x66000000), Rgba8::rgb(0x000000)));
+        assert_eq!((light.hover, light.pressed, light.chevron), (Rgba8::argb(0x19000000), Rgba8::argb(0x66000000), Rgba8::rgb(0x000000)));
     }
 
     #[test]
