@@ -1,6 +1,7 @@
 //! The main window (`MainWindow.axaml`): a 38px title bar with the theme, always on top and caption buttons, the
 //! navigation panel on the left, and the tasks (or the hotkey panel when there are none) on the right.
 
+mod drop;
 mod preview;
 mod selection;
 mod task_list;
@@ -74,6 +75,8 @@ pub struct MainWindow {
     focus: gpui::FocusHandle,
     /// The files being dragged over the window, from the first drag move until the drag ends.
     dragged_files: Option<ExternalPaths>,
+    /// What the window's own drop target has over the window (`drop`), until it leaves or drops.
+    dropping: Option<sharex_ui::drop_target::DropKind>,
     title_icon: Option<Arc<RenderImage>>,
     topmost: bool,
 }
@@ -212,12 +215,14 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 task_area_right_press: false,
                 focus: cx.focus_handle(),
                 dragged_files: None,
+                dropping: None,
                 title_icon: None,
                 topmost: false,
             }
         })
     })?;
     cx.global_mut::<MainWindowGlobal>().handle = Some(handle);
+    drop::register(handle, cx);
     crate::icon_pack_prompt::main_window_opened(cx);
     Ok(())
 }
@@ -583,10 +588,11 @@ impl MainWindow {
         )
     }
 
-    /// `Border.DropOverlay`: covers the navigation panel and the tasks while files are dragged over the window. It
-    /// takes no clicks (`IsHitTestVisible="False"`).
-    fn drop_overlay(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// `Border.DropOverlay`: covers the navigation panel and the tasks while files or text are dragged over the window.
+    /// It takes no clicks (`IsHitTestVisible="False"`).
+    fn drop_overlay(kind: sharex_ui::drop_target::DropKind, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
+        let (title, description) = drop::overlay_text(kind);
         div()
             .absolute()
             .inset_0()
@@ -614,7 +620,7 @@ impl MainWindow {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(p.text))
                             .text_center()
-                            .child(tr(m::MainWindow_ReleaseToUploadFiles)),
+                            .child(title),
                     )
                     // The reference lays this line out 2px taller than the theme's line height; matched by measurement.
                     .child(
@@ -622,7 +628,7 @@ impl MainWindow {
                             .line_height(px(19.0))
                             .text_color(hsla(p.text_secondary))
                             .text_center()
-                            .child(tr(m::MainWindow_FilesDroppedUploadDescription)),
+                            .child(description),
                     ),
             )
     }
@@ -751,7 +757,7 @@ impl Render for MainWindow {
         if self.dragged_files.is_some() && !cx.has_active_drag() {
             self.dragged_files = None;
         }
-        let dragging_files = self.dragged_files.is_some();
+        let drop_overlay = self.drop_overlay_kind();
         let entity = cx.entity();
         div()
             .id("main-window")
@@ -874,7 +880,7 @@ impl Render for MainWindow {
                     .relative()
                     .child(navigation)
                     .child(div().flex_1().min_w_0().relative().child(content))
-                    .when(dragging_files, |d| d.child(Self::drop_overlay(cx))),
+                    .when_some(drop_overlay, |d, kind| d.child(Self::drop_overlay(kind, cx))),
             )
             .when(self.flyout.is_some(), |d| {
                 d.child(dismiss_layer(move |_, cx| {
