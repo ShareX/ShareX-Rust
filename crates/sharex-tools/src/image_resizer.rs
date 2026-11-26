@@ -640,6 +640,18 @@ pub(crate) fn load_image(file_path: &Path) -> Option<RgbaImage> {
     Some(image.to_rgba8())
 }
 
+/// [`encode`] into memory, for a preview.
+pub(crate) fn encode_to_vec(
+    image: &RgbaImage,
+    format: ImageResizeOutputFormat,
+    jpeg_quality: u8,
+    background_color: Rgba<u8>,
+) -> Result<Vec<u8>> {
+    let mut bytes = Cursor::new(Vec::new());
+    encode(image, &mut bytes, format, jpeg_quality, background_color)?;
+    Ok(bytes.into_inner())
+}
+
 /// The encode half of `ImageResizerService.Save`: PNG as it is, JPEG flattened onto the background colour.
 fn encode<W: Write>(
     image: &RgbaImage,
