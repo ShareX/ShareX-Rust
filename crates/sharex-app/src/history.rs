@@ -32,7 +32,7 @@ fn services(cx: &App) -> HistoryServices {
             crate::pin_to_screen::pin_file(path, &task, cx);
         })),
         // `ImageViewerWindowIntegration.ShowImage(filePaths, selectedIndex, owner)`.
-        show_images: Some(Rc::new(|paths, index, cx| crate::image_viewer::show_files(paths, index, cx))),
+        show_images: Some(Rc::new(crate::image_viewer::show_files)),
         download_image: Some(Arc::new(move |url, cancel| download_preview_image(proxy.clone(), url, cancel))),
         ..Default::default()
     }

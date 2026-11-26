@@ -65,7 +65,7 @@ pub fn show_picker(cx: &mut App) {
     cx.spawn(async move |cx| {
         let path = receiver.await.ok().and_then(|r| r.ok()).flatten().and_then(|paths| paths.into_iter().next());
         if let Some(path) = path {
-            let _ = cx.update(|cx| open(Start::File(path), cx));
+            cx.update(|cx| open(Start::File(path), cx));
         }
     })
     .detach();
@@ -167,7 +167,7 @@ fn open(start: Start, cx: &mut App) {
     let loading = cx.background_executor().spawn(async move { load_start(start, area, scale) });
     cx.spawn(async move |cx| {
         let opening = loading.await;
-        let _ = cx.update(|cx| open_window(opening, screen, owner, cx));
+        cx.update(|cx| open_window(opening, screen, owner, cx));
     })
     .detach();
 }
@@ -217,6 +217,10 @@ pub struct ImageViewer {
     version: u64,
     /// Counts the images asked for, so only the last one asked for shows.
     request: u64,
+    /// Whether an image is loading.
+    loading: bool,
+    /// The window's size in DIPs and its scale factor, for loading the next image.
+    screen: (f32, f32, f32),
     /// `_closeOnDeactivate`: whether leaving the window closes it, which it does once an image has loaded.
     close_on_deactivate: bool,
     /// The button that pressed on the image area, which its release acts on (`InitialPressMouseButton`).
@@ -250,6 +254,11 @@ impl ImageViewer {
             zoom: Zoom::default(),
             version: 0,
             request: 0,
+            loading: false,
+            screen: {
+                let v = window.viewport_size();
+                (f32::from(v.width), f32::from(v.height), window.scale_factor())
+            },
             close_on_deactivate: false,
             pressed: None,
             owner,
@@ -292,25 +301,44 @@ impl ImageViewer {
     fn navigate(&mut self, offset: isize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.playlist.target(offset) else { return };
         self.playlist.index = index;
-        let Some(path) = self.playlist.current().map(Path::to_path_buf) else { return };
-        self.name = Some(path.to_string_lossy().into_owned());
         self.request += 1;
-        let request = self.request;
         let viewport = window.viewport_size();
-        let area = (f32::from(viewport.width), f32::from(viewport.height));
-        let scale = window.scale_factor();
-        let load = cx.background_executor().spawn(async move { load_file(&path, area, scale) });
+        self.screen = (f32::from(viewport.width), f32::from(viewport.height), window.scale_factor());
+        self.load_current(cx);
+    }
+
+    /// Loads the current image off the UI thread, one at a time: while one loads, moving on only changes which image
+    /// is current, and the newest is loaded once that one is done, so holding an arrow key over large images doesn't
+    /// decode them all at once.
+    fn load_current(&mut self, cx: &mut Context<Self>) {
+        if self.loading || self.closing {
+            return;
+        }
+        let Some(path) = self.playlist.current().map(Path::to_path_buf) else { return };
+        self.loading = true;
+        let request = self.request;
+        let (w, h, scale) = self.screen;
+        let load = cx.background_executor().spawn({
+            let path = path.clone();
+            async move { load_file(&path, (w, h), scale) }
+        });
         cx.spawn(async move |this, cx| {
             let result = load.await;
             let _ = this.update(cx, |this, cx| {
+                this.loading = false;
                 if this.request != request || this.closing {
                     if let Ok(d) = result {
                         this.stale.push(d.texture);
                     }
+                    this.load_current(cx);
                     return;
                 }
                 match result {
-                    Ok(decoded) => this.replace_image(decoded, cx),
+                    Ok(decoded) => {
+                        // `CurrentImageFilePath`.
+                        this.name = Some(path.to_string_lossy().into_owned());
+                        this.replace_image(decoded, cx);
+                    }
                     Err(e) => log::warn!("image viewer: {e:#}"),
                 }
             });
@@ -379,7 +407,8 @@ impl ImageViewer {
         let scale = window.scale_factor();
         let Some(drawn) = self.drawn((f32::from(viewport.width), f32::from(viewport.height)), scale) else { return };
         let target = texture_size(image.dimensions(), (f32::from(drawn.size.width) * scale, f32::from(drawn.size.height) * scale));
-        if self.texture.as_ref().is_some_and(|(_, s)| *s == target) || self.resampling == Some(target) {
+        // One resample at a time: zooming several notches resamples again once the running one is done.
+        if self.texture.as_ref().is_some_and(|(_, s)| *s == target) || self.resampling.is_some() {
             return;
         }
         self.resampling = Some(target);
@@ -388,7 +417,7 @@ impl ImageViewer {
         cx.spawn(async move |this, cx| {
             let texture = task.await;
             let _ = this.update(cx, |this, cx| {
-                if this.version != version || this.resampling != Some(target) {
+                if this.version != version {
                     this.stale.push(texture);
                     return;
                 }
@@ -396,6 +425,7 @@ impl ImageViewer {
                 if let Some((old, _)) = this.texture.replace((texture, target)) {
                     this.stale.push(old);
                 }
+                // The next frame resamples again if the zoom moved on meanwhile.
                 cx.notify();
             });
         })
@@ -511,7 +541,8 @@ impl Render for ImageViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_texture(window, cx);
         sharex_editor::surface::drop_images(window, self.stale.drain(..));
-        let p = Theme::get(cx).palette.clone();
+        let theme = Theme::get(cx);
+        let (p, font_family, line_height) = (theme.palette.clone(), theme.font_family, theme.line_height);
         let image = self.frame.clone().or_else(|| self.texture.as_ref().map(|(t, _)| t.clone()));
         let viewport = window.viewport_size();
         let drawn = self.drawn((f32::from(viewport.width), f32::from(viewport.height)), window.scale_factor());
@@ -543,6 +574,11 @@ impl Render for ImageViewer {
                     .border_1()
                     .border_color(hsla(p.border))
                     .rounded(px(4.0))
+                    // The `TextBlock` style: 13px `ShareX.FontFamily.Default` in `Text.Secondary`, on a line Avalonia
+                    // rounds up to whole pixels; this one sets `FontWeight="Normal"`.
+                    .font_family(font_family)
+                    .text_size(px(13.0))
+                    .line_height(px((13.0 * line_height).ceil()))
                     .text_color(hsla(p.text_secondary))
                     .font_weight(gpui::FontWeight::NORMAL)
                     .child(self.status.clone())
@@ -551,7 +587,7 @@ impl Render for ImageViewer {
             )
         });
         let (left, right) = (self.playlist.can_go_left(), self.playlist.can_go_right());
-        sharex_ui::content_text(div())
+        div()
             .id("image-viewer")
             .size_full()
             .relative()
