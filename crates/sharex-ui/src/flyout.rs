@@ -2,7 +2,7 @@
 //! main window navigation, the tray menu and the task menus.
 //!
 //! Layout of an item (Fluent `MenuItem` template, measured against the reference): a 16px toggle column (only
-//! when an item of the menu has a check mark) and a 16px icon column (only when an item has an icon), each followed by
+//! when an item of the menu has a check mark or radio dot) and a 16px icon column (only when an item has an icon), each followed by
 //! `MenuIconPresenterMargin` (12px); the header; the input gesture 24px after it; the 8px submenu chevron 12px after
 //! that. Items are 28px tall with padding 7,2 and separators have margins 6,2 (`ShareX.Density.Menu.*`); the menu has
 //! a 1px border, radius 6, padding 6,2 (`ShareX.Density.Menu.Padding`) and a 4px scroller margin above and below.
@@ -46,6 +46,35 @@ impl Toggle {
     fn checked(self) -> bool {
         matches!(self, Toggle::CheckBox(true) | Toggle::Radio(true))
     }
+
+    /// What the toggle column shows: ShareX's accent check icon for a checked check box (`MenuItem:checked:toggle`),
+    /// Fluent's dot for a checked radio item (`MenuItem:checked:radio`, which ShareX doesn't restyle), nothing when
+    /// unchecked.
+    fn mark(self) -> Mark {
+        match self {
+            Toggle::CheckBox(true) => Mark::Check,
+            Toggle::Radio(true) => Mark::Dot,
+            _ => Mark::None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    None,
+    Check,
+    Dot,
+}
+
+/// The radio dot's size: an 8px `Ellipse` with margin 4 in the 16px toggle column, so it sits in the column's middle.
+const RADIO_DOT: f32 = 8.0;
+
+/// The radio dot's fill, `$parent[MenuItem].Foreground`, and its fill under the pointer. `:selected` (the keyboard
+/// highlight) and `:disabled` only change the header's foreground, so the dot keeps the item's text color then. The
+/// compact item keeps that color under the pointer too; the full (`ContextMenu MenuItem`) item takes the accent
+/// foreground there, and a disabled item gets no pointer state.
+fn dot_colors(p: &Palette, full: bool, enabled: bool) -> (Rgba8, Option<Rgba8>) {
+    (p.text, (full && enabled).then_some(p.accent_foreground))
 }
 
 /// An icon: an icon key, or a decoded bitmap (window icons).
@@ -685,7 +714,19 @@ impl Render for FlyoutMenu {
                         // Focus from Tab shows the focus adorner over the item.
                         .when(is_adorned, |d| crate::focus::adorn(d, focus_primary, focus_secondary))
                         .when((!full && !self.trim_toggle) || any_toggles, |d| {
-                            d.child(div().w(px(16.0)).mr(px(icon_gap)).flex().justify_center().children(checked.then(|| icon(sharex_icons::app::CHECK, 16.0, accent))))
+                            let mark: Option<AnyElement> = match item.toggle.mark() {
+                                Mark::None => None,
+                                Mark::Check => Some(icon(sharex_icons::app::CHECK, 16.0, accent).into_any_element()),
+                                Mark::Dot => {
+                                    let (fill, hover_fill) = dot_colors(&p, full, item.enabled);
+                                    let dot = div().size(px(RADIO_DOT)).rounded_full().bg(hsla(fill));
+                                    Some(match hover_fill {
+                                        Some(h) => dot.group_hover(group_name.clone(), move |s| s.bg(hsla(h))).into_any_element(),
+                                        None => dot.into_any_element(),
+                                    })
+                                }
+                            };
+                            d.child(div().w(px(16.0)).mr(px(icon_gap)).flex().justify_center().children(mark))
                         })
                         .when(any_icons, |d| d.child(div().w(px(16.0)).mr(px(icon_gap)).flex().justify_center().child(icon_el)))
                         .child(label)
@@ -912,4 +953,28 @@ pub fn measure(entries: &[FlyoutEntry], full: bool, trim_toggle: bool, cx: &App)
     let width = 2.0 + menu_padding.0 + padding + toggle + icon + content + 24.0 + chevron + 2.0;
     let height = 2.0 + menu_padding.1 + 8.0 + entries.iter().map(|e| entry_height(e, full, d)).sum::<f32>();
     gpui::size(px(width.ceil()), px(height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_checked_radio_item_draws_a_dot_and_a_check_box_item_a_check() {
+        assert_eq!(Toggle::Radio(true).mark(), Mark::Dot);
+        assert_eq!(Toggle::CheckBox(true).mark(), Mark::Check);
+        assert_eq!(Toggle::Radio(false).mark(), Mark::None);
+        assert_eq!(Toggle::CheckBox(false).mark(), Mark::None);
+        assert_eq!(Toggle::None.mark(), Mark::None);
+    }
+
+    #[test]
+    fn the_dot_keeps_the_item_text_color_except_under_the_pointer_in_the_full_style() {
+        for p in [Palette::dark(), Palette::light()] {
+            assert_eq!(dot_colors(&p, false, true), (p.text, None));
+            assert_eq!(dot_colors(&p, false, false), (p.text, None));
+            assert_eq!(dot_colors(&p, true, true), (p.text, Some(p.accent_foreground)));
+            assert_eq!(dot_colors(&p, true, false), (p.text, None));
+        }
+    }
 }
