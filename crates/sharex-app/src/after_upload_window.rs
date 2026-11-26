@@ -242,9 +242,9 @@ pub fn initial_preview(task: &TaskItem, exists: &dyn Fn(&Path) -> bool) -> Initi
     }
 }
 
-/// `OnOpened`: an image task with no preview yet downloads its URL.
-pub fn downloads_preview(task: &TaskItem, has_preview: bool) -> bool {
-    !has_preview && task.data_kind == DataKind::Image && task.url.as_deref().is_some_and(|u| !u.is_empty())
+/// `OnOpened`: an image task with a URL downloads it when it has no preview yet.
+pub fn downloads_preview(task: &TaskItem) -> bool {
+    task.data_kind == DataKind::Image && task.url.as_deref().is_some_and(|u| !u.is_empty())
 }
 
 /// `AfterUploadWindowIntegration.Show`: opens a new After upload window for a finished upload, without taking the
@@ -335,7 +335,7 @@ impl AfterUploadWindow {
         let captured = self.task.image.clone();
         let url = self.task.url.clone().unwrap_or_default();
         // `OnOpened` downloads the URL when there is still no preview, also after a file that failed to load.
-        let download = downloads_preview(&self.task, false);
+        let download = downloads_preview(&self.task);
         if initial == InitialPreview::None && !download {
             return;
         }
@@ -935,13 +935,12 @@ mod tests {
         let mut t = task("https://h/x.png");
         assert_eq!(initial_preview(&t, &|_| true), InitialPreview::File(PathBuf::from("/shots/2026/shot.png")));
         assert_eq!(initial_preview(&t, &|_| false), InitialPreview::None);
-        assert!(downloads_preview(&t, false));
+        assert!(downloads_preview(&t));
         t.image = Some(Arc::new(image::RgbaImage::new(2, 2)));
         assert_eq!(initial_preview(&t, &|_| false), InitialPreview::Captured);
-        assert!(!downloads_preview(&t, true));
         t.data_kind = DataKind::File;
         assert_eq!(initial_preview(&t, &|_| true), InitialPreview::None);
-        assert!(!downloads_preview(&t, false));
+        assert!(!downloads_preview(&t));
     }
 
     #[test]
