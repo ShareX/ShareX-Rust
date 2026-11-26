@@ -465,9 +465,9 @@ impl Element for EditComboFrame {
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), hitboxes: &mut (Hitbox, Hitbox), window: &mut Window, _: &mut App) {
         let (combo, part) = hitboxes.clone();
         // Under the pointer whatever the last input was: Avalonia keeps `:pointerover` while the text box is typed
-        // into, where `Hitbox::is_hovered` turns false after a key until the pointer moves. This is the same hit test
-        // without that check, so an overlay that occludes the combo (the open list's dismiss layer) still hides it,
-        // as the C# combo shows no hover while its list is open.
+        // into, where `Hitbox::is_hovered` turns false after a key until the pointer moves. This hit test skips that
+        // check; it also sees through a `BlockMouseExceptScroll` cover, but stops at a `BlockMouse` one, so the open
+        // list's dismiss layer (`occlude`) still hides the hover, as the C# combo shows none while its list is open.
         let over = |hitbox: &Hitbox, window: &Window| hitbox.should_handle_scroll(window);
         let hovered = (over(&combo, window), over(&part, window));
         let (combo_hit, part_hit) = (combo.clone(), part.clone());
