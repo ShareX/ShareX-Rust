@@ -25,7 +25,10 @@ fn without_glow_gradient(mut effect: PresetEffect) -> PresetEffect {
 #[test]
 fn presets_save_back_as_the_csharp_app_saved_them() {
     let saved = serde_json::to_string_pretty(&presets()).unwrap();
-    assert_eq!(saved, DEFAULTS.trim_end());
+    // A Windows checkout may have turned the fixture's line ends into CRLF.
+    assert_eq!(saved, DEFAULTS.replace("
+", "
+").trim_end());
 }
 
 #[test]
