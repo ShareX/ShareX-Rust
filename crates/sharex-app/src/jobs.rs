@@ -230,7 +230,11 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
     .detach();
 }
 
-fn run_capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
+fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
+    // `CaptureBase.Capture`: "Only apply effects to region capture" leaves the effects out of every other capture.
+    if task.image().image_effect_only_region_capture && !matches!(kind, CaptureKind::Region | CaptureKind::LastRegion) {
+        task.after_capture_job.set(sharex_core::AfterCaptureTasks::AddImageEffects, false);
+    }
     let mut screenshot = match sharex_capture::capture_all() {
         Ok(s) => s,
         Err(e) => {

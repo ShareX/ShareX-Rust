@@ -80,6 +80,17 @@ fn run_after_quick_task_menu(image: image::RgbaImage, metadata: TaskMetadata, ta
 /// `file_name` is the name typed in the After capture window, without its extension.
 fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSettings, file_name: Option<String>, cx: &mut App) {
     let jobs = task.after_capture_job;
+    if jobs.contains(AfterCaptureTasks::AddImageEffects) {
+        // `DoAfterCaptureJobs`: the effects before Annotate image. No image (`ApplyImageEffects` returned null) stops
+        // the task.
+        let mut rest = task.clone();
+        rest.after_capture_job.set(AfterCaptureTasks::AddImageEffects, false);
+        crate::image_effects_window::apply_after_capture(image, &task, cx, move |image, cx| match image {
+            Some(image) => run_image_task(image, metadata, rest, file_name, cx),
+            None => log::error!("applying image effects resulted in an empty image"),
+        });
+        return;
+    }
     if jobs.contains(AfterCaptureTasks::AnnotateImage) {
         // `TaskHelpers.AnnotateImage`: the editor opens in task mode and the task continues with the result.
         let options = task.image_editor_options();
@@ -103,7 +114,6 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
     }
     let skipped = [
         AfterCaptureTasks::BeautifyImage,
-        AfterCaptureTasks::AddImageEffects,
         AfterCaptureTasks::OpenInPhotoEditor,
         AfterCaptureTasks::PinToScreen,
         AfterCaptureTasks::SendImageToPrinter,
