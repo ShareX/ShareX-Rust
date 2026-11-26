@@ -528,6 +528,23 @@ pub(super) fn file_delete_confirmation() -> MessageBox {
     .check_box(tr(m::FileDeleteConfirmation_DontRemindAgain))
 }
 
+/// The tasks `DeleteSelectedFiles` removes. The reference removes every selected task, whether or not its file could be
+/// recycled. On Linux and macOS a task whose file stayed is kept, so the file is not left with no task to show it (D046).
+pub(super) fn ids_to_remove(ids: &[u64], failed: &[u64], remove_failed: bool) -> Vec<u64> {
+    ids.iter().copied().filter(|id| remove_failed || !failed.contains(id)).collect()
+}
+
+/// The error box listing the files the trash would not take.
+pub(super) fn delete_failed_message(files: &[PathBuf]) -> MessageBox {
+    let list: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
+    MessageBox::new(
+        format!("These files could not be moved to the trash and were not deleted:\n{}", list.join("\n")),
+        "ShareX",
+        Buttons::Ok,
+    )
+    .icon(crate::message_box::Icon::Error)
+}
+
 /// `UploadInfoParser.Parse` for a task in the main window: tasks keep no upload time, so `$uploadtime` stays as it is,
 /// as for a task without one in the reference.
 pub(super) fn upload_info(parser: &mut NameParser, format: &str, task: &TaskItem) -> String {
@@ -895,16 +912,29 @@ impl MainWindow {
     /// with it ticked turns `ShowFileDeleteConfirmation` off and saves the settings.
     fn delete_files(&mut self, tasks: &[TaskItem], window: &mut Window, cx: &mut Context<Self>) {
         let ids: Vec<u64> = tasks.iter().map(|t| t.id).collect();
-        let files: Vec<PathBuf> = tasks.iter().filter_map(|t| t.file_path.clone()).collect();
+        let files: Vec<(u64, PathBuf)> = tasks.iter().filter_map(|t| t.file_path.clone().map(|f| (t.id, f))).collect();
         let delete = move |cx: &mut App| {
             // `FileHelpers.DeleteFile(path, sendToRecycleBin: true)`: only a file that is there.
-            for f in files.iter().filter(|f| f.is_file()) {
+            let mut failed: Vec<(u64, PathBuf)> = Vec::new();
+            for (id, f) in &files {
+                if !f.is_file() {
+                    continue;
+                }
                 match crate::sys::recycle::send_to_recycle_bin(f) {
                     Ok(()) => log::info!("File sent to the trash: {}", f.display()),
-                    Err(e) => log::warn!("{} was not deleted: {e}", f.display()),
+                    Err(e) => {
+                        log::warn!("{} was not deleted: {e}", f.display());
+                        failed.push((*id, f.clone()));
+                    }
                 }
             }
-            remove_tasks(&ids, cx);
+            let failed_ids: Vec<u64> = failed.iter().map(|(id, _)| *id).collect();
+            remove_tasks(&ids_to_remove(&ids, &failed_ids, cfg!(windows)), cx);
+            // Windows shows the shell's own dialog, so the reference needs no second box there.
+            if !cfg!(windows) && !failed.is_empty() {
+                let paths: Vec<PathBuf> = failed.into_iter().map(|(_, f)| f).collect();
+                crate::message_box::show(delete_failed_message(&paths), None, |_, _, _| {}, cx);
+            }
         };
         if !AppState::get(cx).config.show_file_delete_confirmation {
             delete(cx);
@@ -958,6 +988,20 @@ fn flyout_entries(nodes: Vec<Node>, run: &Runner) -> Vec<FlyoutEntry> {
 mod tests {
     use super::*;
     use sharex_core::TaskStatus;
+
+    #[test]
+    fn a_task_whose_file_could_not_be_moved_stays() {
+        assert_eq!(ids_to_remove(&[1, 2, 3], &[2], false), vec![1, 3]);
+        assert_eq!(ids_to_remove(&[1, 2, 3], &[2], true), vec![1, 2, 3]);
+        assert_eq!(ids_to_remove(&[1, 2], &[], false), vec![1, 2]);
+    }
+
+    #[test]
+    fn the_error_box_lists_every_file() {
+        let mb = delete_failed_message(&[PathBuf::from("/a/b.png"), PathBuf::from("/c.png")]);
+        assert!(mb.text.contains("/a/b.png") && mb.text.contains("/c.png"));
+        assert_eq!(mb.buttons, Buttons::Ok);
+    }
 
     fn task(id: u64) -> TaskItem {
         TaskItem {
