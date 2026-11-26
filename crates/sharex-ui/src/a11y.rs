@@ -155,13 +155,9 @@ pub fn combo_value(items: &[SharedString], selected: Option<usize>, highlight: O
 }
 
 /// Makes `element`, the closed part of a combo box, a `ComboBox` node that is expanded while its list is open and
-/// reports `value` (see [`combo_value`]).
+/// reports `value` (see [`combo_value`]), an empty one when nothing is selected, as Avalonia's does.
 pub fn combo_box<E: StatefulInteractiveElement>(element: E, value: Option<SharedString>, expanded: bool) -> E {
-    let element = element.role(Role::ComboBox).aria_expanded(expanded);
-    match value {
-        Some(value) => element.aria_value(value),
-        None => element,
-    }
+    element.role(Role::ComboBox).aria_expanded(expanded).aria_value(value.unwrap_or_default())
 }
 
 #[cfg(test)]
