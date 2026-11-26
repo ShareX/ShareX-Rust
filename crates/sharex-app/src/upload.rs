@@ -137,8 +137,9 @@ pub enum Payload {
     ShortenUrl(String),
     /// A URL to share (`TaskJob.ShareURL`).
     ShareUrl(String),
-    /// A file to download into `path` and then upload (`TaskJob.DownloadUpload`).
-    Download { url: String, path: std::path::PathBuf, kind: DataKind },
+    /// A file to download into `path` (`DownloadFromURL`), then upload when `upload` is set (`TaskJob.DownloadUpload`);
+    /// without it the task ends with the saved file (`TaskJob.Download`).
+    Download { url: String, path: std::path::PathBuf, kind: DataKind, upload: bool },
 }
 
 /// Uploads the data of a task and finishes it (`DoUploadJob`). `job` is the task's `TaskJob`, and `file_path`
@@ -151,6 +152,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
     };
     let shorten_only = matches!(payload, Payload::ShortenUrl(_));
     let share_only = matches!(payload, Payload::ShareUrl(_));
+    let download_only = matches!(payload, Payload::Download { upload: false, .. });
     // The file to delete after the upload, captured now with its fingerprint: the one the data came from, never
     // a path a Save with dialog writes into the task later, and only removed at the end if the file is still
     // this unchanged one.
@@ -165,7 +167,10 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
     let upload_settings = task.upload();
     let raw_file_name = state.tasks.iter().find(|t| t.id == item_id).map(|t| t.file_name.clone()).unwrap_or_default();
     let file_name = if upload_settings.file_upload_replace_problematic_characters { replace_reserved(&raw_file_name) } else { raw_file_name };
-    let (host, route_tags) = if shorten_only {
+    let (host, route_tags) = if download_only {
+        // `TaskInfo.UploaderHost` is empty for a task that uploads nothing.
+        (String::new(), Vec::new())
+    } else if shorten_only {
         (sharex_uploaders::shortener_name(&destinations), Vec::new())
     } else if share_only {
         (sharex_uploaders::sharing_service_name(&sharing_service), Vec::new())
@@ -242,36 +247,44 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
             }
             Payload::ShortenUrl(url) => sharex_uploaders::UploadResult { url, ..Default::default() },
             Payload::ShareUrl(url) => sharex_uploaders::UploadResult { url, is_url_expected: false, ..Default::default() },
-            Payload::Download { url, path, kind } => {
+            Payload::Download { url, path, kind, upload } => {
                 let download_job = Job { progress: None, ..job.clone() };
-                let downloaded = sharex_uploaders::http::download_file(&download_job, &url, &path).and_then(|_| Ok(std::fs::read(&path)?));
+                // The file is read back to upload it, or to show a downloaded image as the task's thumbnail.
+                let read_back = upload || kind == DataKind::Image;
+                let downloaded = sharex_uploaders::http::download_file(&download_job, &url, &path)
+                    .and_then(|_| Ok(if read_back { std::fs::read(&path)? } else { Vec::new() }));
                 match downloaded {
                     Ok(data) => {
-                        uploading_set.store(true, std::sync::atomic::Ordering::Relaxed);
+                        if upload {
+                            uploading_set.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
                         if kind == DataKind::Image {
                             downloaded_image = image::load_from_memory(&data).ok().map(|i| Arc::new(i.to_rgba8()));
                         }
-                        let r = sharex_uploaders::upload_routed_for_task_with_secrets(
-                            &job,
-                            &config,
-                            &destinations,
-                            &routes,
-                            Some(secrets.as_ref()),
-                            &task_route_overrides,
-                            &upload_settings.uploader_filters,
-                            None,
-                            kind,
-                            Arc::from(data),
-                            &file_name,
-                            &interaction,
-                        );
-                        routed = r.resolution;
-                        r.result
+                        if upload {
+                            let r = sharex_uploaders::upload_routed_for_task_with_secrets(
+                                &job,
+                                &config,
+                                &destinations,
+                                &routes,
+                                Some(secrets.as_ref()),
+                                &task_route_overrides,
+                                &upload_settings.uploader_filters,
+                                None,
+                                kind,
+                                Arc::from(data),
+                                &file_name,
+                                &interaction,
+                            );
+                            routed = r.resolution;
+                            r.result
+                        } else {
+                            // `DownloadFromURL(upload: false)`: the task ends with the saved file, and no URL is
+                            // expected (`IsURLExpected = false`).
+                            UploadResult { is_url_expected: false, ..Default::default() }
+                        }
                     }
-                    Err(e) => {
-                        let message = sharex_l10n::tr(sharex_l10n::main::UploadManager_DownloadAndUploadFile_Download_failed).replace("{0}", &e.to_string());
-                        UploadResult { errors: if job.is_cancelled() { Vec::new() } else { vec![message] }, ..Default::default() }
-                    }
+                    Err(e) => download_failed(&e.to_string(), job.is_cancelled()),
                 }
             }
         };
@@ -390,6 +403,20 @@ fn upload_succeeded(cancelled: bool, result: &UploadResult, url: &str) -> bool {
     !cancelled && !result.is_error() && (!url.is_empty() || !result.is_url_expected)
 }
 
+/// The result of a download that failed (`UploadManager_DownloadAndUploadFile_Download_failed`), for both download
+/// jobs: the task fails with the error, which Show errors, the main window and the error notification show. The
+/// reference shows it in a message box and stops the task instead (DIFFERENCES.md). A stopped download has no error.
+fn download_failed(error: &str, cancelled: bool) -> UploadResult {
+    let message = sharex_l10n::tr(sharex_l10n::main::UploadManager_DownloadAndUploadFile_Download_failed).replace("{0}", error);
+    UploadResult { errors: if cancelled { Vec::new() } else { vec![message] }, ..Default::default() }
+}
+
+/// Whether a task of `job` uploads (`TaskInfo.IsUploadJob` for the jobs that reach `upload::start`). A download-only
+/// task (`TaskJob.Download`) runs no after upload jobs (`IsURLExpected` is false) and opens no After upload window.
+fn uploads(job: TaskJob) -> bool {
+    job != TaskJob::Download
+}
+
 /// What happened to the file an upload could delete once it finished: the decision `finish` makes, carried out
 /// and returned so tests can see it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -505,7 +532,7 @@ fn finish(
         crate::main_window::refresh(cx);
         return;
     }
-    if succeeded {
+    if succeeded && uploads(job) {
         if after.contains(AfterUploadTasks::CopyURLToClipboard) {
             let text = if advanced.clipboard_content_format.is_empty() { url.clone() } else { parse_upload_info(&advanced.clipboard_content_format, &item, &result, elapsed) };
             if !text.is_empty() {
@@ -532,7 +559,7 @@ fn finish(
         crate::notification::show_task_error(&general, &error, cx);
     } else if job != TaskJob::ShareURL {
         // `TaskManager.Task_TaskCompleted` opens the After upload window right after the toast, when it shows one.
-        if notify_upload_done(&item, &result, elapsed, &advanced, &general, cx) && after.contains(AfterUploadTasks::ShowAfterUploadWindow) {
+        if notify_upload_done(&item, &result, elapsed, &advanced, &general, cx) && after.contains(AfterUploadTasks::ShowAfterUploadWindow) && uploads(job) {
             crate::after_upload_window::show(item.clone(), Some(elapsed), advanced.auto_close_after_upload_form, cx);
         }
     }
@@ -683,6 +710,32 @@ mod tests {
         assert!(!deletes_file_after_upload(TaskJob::FileUpload, &task));
         assert!(!deletes_file_after_upload(TaskJob::TextUpload, &task));
         assert!(!deletes_file_after_upload(TaskJob::ShortenURL, &task));
+        // A downloaded file is not the capture's own file either.
+        assert!(!deletes_file_after_upload(TaskJob::Download, &task));
+        assert!(!deletes_file_after_upload(TaskJob::DownloadUpload, &task));
+    }
+
+    #[test]
+    fn a_failed_download_fails_the_task_with_its_error() {
+        let result = download_failed("Response status code does not indicate success: 404 (Not Found).", false);
+        assert!(result.is_error());
+        assert!(result.errors[0].contains("404 (Not Found)"), "{:?}", result.errors);
+        assert!(!upload_succeeded(false, &result, result.best_url()));
+        // A download the user stopped is not an error.
+        assert!(!download_failed("cancelled", true).is_error());
+    }
+
+    #[test]
+    fn a_download_only_task_succeeds_without_a_url_and_runs_no_after_upload_jobs() {
+        // `DownloadFromURL(upload: false)` ends with `IsURLExpected = false`, so the task completes without a URL.
+        let result = UploadResult { is_url_expected: false, ..Default::default() };
+        assert!(upload_succeeded(false, &result, result.best_url()));
+        assert!(!upload_succeeded(true, &result, result.best_url()));
+        // `DoAfterUploadJobs` and the After upload window are for tasks that upload.
+        assert!(!uploads(TaskJob::Download));
+        for job in [TaskJob::Job, TaskJob::FileUpload, TaskJob::DataUpload, TaskJob::TextUpload, TaskJob::DownloadUpload, TaskJob::ShortenURL, TaskJob::ShareURL] {
+            assert!(uploads(job), "{job:?}");
+        }
     }
 
     #[test]
