@@ -549,9 +549,9 @@ pub struct TaskResult {
 }
 
 /// The notification of a task that completed: the result and the image, with the task's click actions.
-pub fn show_task_completed(general: &TaskSettingsGeneral, result: TaskResult, cx: &mut App) {
+pub fn show_task_completed(general: &TaskSettingsGeneral, result: TaskResult, cx: &mut App) -> bool {
     if !general.show_toast_notification_after_task_completed || (result.text.is_empty() && result.image.is_none()) {
-        return;
+        return false;
     }
     let mut config = NotificationConfig::from_general(general).with_click_actions(general);
     config.title = sharex_title(tr(m::TaskManager_task_UploadCompleted_ShareX___Task_completed));
@@ -560,6 +560,7 @@ pub fn show_task_completed(general: &TaskSettingsGeneral, result: TaskResult, cx
     config.file_path = result.file_path;
     config.image = result.image;
     show(config, cx);
+    true
 }
 
 /// The notification of a task that failed: its first error, for five seconds.

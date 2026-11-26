@@ -73,6 +73,9 @@ pub struct MainWindow {
     task_area_right_press: bool,
     /// The keyboard focus of the task area (`ThumbnailPanel`).
     focus: gpui::FocusHandle,
+    /// The window's own focus, while nothing in it has the focus: GPUI only gives keys to the focused element and
+    /// its parents, and the reference window gets its keys (`OnWindowKeyDown`) wherever the focus is.
+    window_focus: gpui::FocusHandle,
     /// The files being dragged over the window, from the first drag move until the drag ends.
     dragged_files: Option<ExternalPaths>,
     /// What the window's own drop target has over the window (`drop`), until it leaves or drops.
@@ -182,22 +185,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
     };
     let handle = cx.open_window(options, |window, cx| {
         window.set_window_title(&crate::progress_ui::shown_title(cx));
-        window.on_window_should_close(cx, |window, cx| {
-            // With the tray icon the window hides (`FirstTimeMinimizeToTray`); without it ShareX exits.
-            if crate::tray::is_active(cx) {
-                crate::platform::set_window_visible(window, false);
-                let state = AppState::get_mut(cx);
-                if state.config.first_time_minimize_to_tray {
-                    state.config.first_time_minimize_to_tray = false;
-                    state.save();
-                    cx.defer(|cx| crate::notification::show_tip(tr(m::ShareXIsMinimizedToTheSystemTray), "ShareX", Some(8000), cx));
-                }
-                false
-            } else {
-                crate::exit(cx);
-                true
-            }
-        });
+        window.on_window_should_close(cx, closing);
         let task_list = task_list::TaskListView::new(&AppState::get(cx).config.task_list_view_column_widths);
         // The system's light or dark preference, on every system; it changes while the window is hidden too.
         cx.new(|cx| {
@@ -214,6 +202,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 task_menu: Default::default(),
                 task_area_right_press: false,
                 focus: cx.focus_handle(),
+                window_focus: cx.focus_handle(),
                 dragged_files: None,
                 dropping: None,
                 title_icon: None,
@@ -225,6 +214,31 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
     drop::register(handle, cx);
     crate::icon_pack_prompt::main_window_opened(cx);
     Ok(())
+}
+
+/// `OnClosing`: with the tray icon the window hides (`FirstTimeMinimizeToTray`); without it ShareX exits. Returns
+/// whether the window goes.
+fn closing(window: &mut Window, cx: &mut App) -> bool {
+    if crate::tray::is_active(cx) {
+        crate::platform::set_window_visible(window, false);
+        let state = AppState::get_mut(cx);
+        if state.config.first_time_minimize_to_tray {
+            state.config.first_time_minimize_to_tray = false;
+            state.save();
+            cx.defer(|cx| crate::notification::show_tip(tr(m::ShareXIsMinimizedToTheSystemTray), "ShareX", Some(8000), cx));
+        }
+        false
+    } else {
+        crate::exit(cx);
+        true
+    }
+}
+
+/// `Close()`: the caption's close button and Escape, as the system's close does it ([`closing`]).
+fn close(window: &mut Window, cx: &mut App) {
+    if closing(window, cx) {
+        window.remove_window();
+    }
 }
 
 /// Whether the main window is open (it may be hidden in the tray).
@@ -445,7 +459,7 @@ impl MainWindow {
                                 .child(icon(i::CAPTION_CLOSE, 16.0, p.text))
                                 .child(div().absolute().inset_0().invisible().group_hover("close", |s| s.visible()).child(icon(i::CAPTION_CLOSE, 16.0, sharex_theme::Rgba8::WHITE))),
                         )
-                        .on_click(|_, window, _| window.remove_window()),
+                        .on_click(|_, window, cx| close(window, cx)),
                 )
             })
     }
@@ -658,10 +672,10 @@ fn clear_tasks(cx: &mut App) {
 
 impl MainWindow {
     /// Arrow keys, Home and End with the keyboard focus in the task area (`OnThumbnailPanelKeyDown`).
-    fn task_area_key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn task_area_key_down(&mut self, e: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
-        // Cmd on macOS, as Ctrl elsewhere. An open menu takes the keys.
-        if k.modifiers.control || k.modifiers.alt || k.modifiers.platform || self.task_area_menu.is_some() {
+        // Cmd on macOS, as Ctrl elsewhere. An open menu takes the keys, and a dialog over the window all of them.
+        if k.modifiers.control || k.modifiers.alt || k.modifiers.platform || self.task_area_menu.is_some() || crate::message_box::blocks(window.window_handle(), cx) {
             return;
         }
         let Some(key) = selection::NavKey::from_key(&k.key) else { return };
@@ -689,7 +703,7 @@ impl MainWindow {
             .size_full()
             .relative()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| this.task_area_key_down(e, cx)))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.task_area_key_down(e, window, cx)))
             // `OnMainContentPointerPressed`: a press beside the tasks clears the selection.
             .on_mouse_down(
                 MouseButton::Left,
@@ -760,8 +774,12 @@ impl Render for MainWindow {
         }
         let drop_overlay = self.drop_overlay_kind();
         let entity = cx.entity();
+        if window.focused(cx).is_none() {
+            window.focus(&self.window_focus, cx);
+        }
         div()
             .id("main-window")
+            .track_focus(&self.window_focus)
             .on_key_down(cx.listener(|v, e: &KeyDownEvent, window, cx| v.window_key_down(e, window, cx)))
             .size_full()
             .relative()
@@ -907,6 +925,8 @@ impl Render for MainWindow {
                         .child(text),
                 )
             }))
+            // A message box over the window, where the system does not disable it: the window takes no clicks.
+            .children(crate::message_box::owner_blocker(window.window_handle(), cx))
     }
 }
 

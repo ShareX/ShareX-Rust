@@ -28,6 +28,21 @@ pub fn check_box(
     p: &Palette,
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
+    let label: SharedString = label.into();
+    // The label names the check box.
+    crate::a11y::name(check_box_with(id, label.clone(), checked, enabled, p, on_toggle), label)
+}
+
+/// [`check_box`] with any element as its label (an `AccessText` whose access key is underlined while Alt is held).
+/// It is a `CheckBox` for screen readers with its checked state; name it after its text ([`crate::a11y::name`]).
+pub fn check_box_with(
+    id: impl Into<ElementId>,
+    label: impl IntoElement,
+    checked: bool,
+    enabled: bool,
+    p: &Palette,
+    on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
     let hover = hsla(p.control_background_hover);
     let mut boxed = div().size(px(20.0)).flex_none().rounded(px(4.0)).border_1().flex().items_center().justify_center();
     boxed = if checked && enabled {
@@ -43,9 +58,8 @@ pub fn check_box(
     } else {
         boxed.bg(hsla(if enabled { p.control_background } else { p.control_background_disabled })).border_color(hsla(p.border))
     };
-    let label: SharedString = label.into();
-    // The label is the `CheckBox`'s string content, drawn by its `ContentPresenter` in Inter. It names the check box.
-    content_text(crate::a11y::check_box(div().id(id), label.clone(), checked))
+    // The label is the `CheckBox`'s string content, drawn by its `ContentPresenter` in Inter.
+    content_text(crate::a11y::check_box(div().id(id), "", checked))
         .group("check")
         .min_h(px(32.0))
         .my(px(1.0))
