@@ -158,7 +158,6 @@ pub(crate) fn nav_button(id: impl Into<gpui::ElementId>, label: &'static str, ic
                 .child(label),
         )
         .when(is_menu, |d| d.child(div().ml(px(5.0)).opacity(0.7).child(icon(i::CHEVRON_RIGHT, 14.0, p.accent_icon))))
-        .map(|d| sharex_ui::focus::tab_stop(d, true, p))
 }
 
 /// The navigation separator (`Separator`, margin 5,2).
@@ -485,7 +484,8 @@ impl MainWindow {
                 panel = panel.child(nav_separator(cx));
             }
             let is_menu = matches!(section.action, NavAction::Menu(_) | NavAction::Grid(_));
-            let mut button = nav_button(("nav", index), section.label, section.icon, is_menu, cx);
+            let p = Theme::get(cx).palette.clone();
+            let mut button = sharex_ui::focus::tab_stop(nav_button(("nav", index), section.label, section.icon, is_menu, cx), true, &p);
             match section.action {
                 NavAction::Command(run) => {
                     button = button.on_click(cx.listener(move |v, _, _, cx| {

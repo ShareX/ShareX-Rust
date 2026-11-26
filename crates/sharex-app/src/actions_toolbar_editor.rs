@@ -307,7 +307,8 @@ impl Render for ActionsToolbarEditor {
             });
         };
         let rows = div().id("action-list").track_scroll(&scroll);
-        let mut rows = sharex_ui::focus::list_keys(rows, &focus, list.len(), selected, sharex_ui::focus::ListKind::Vertical, pick)
+        let current = sharex_ui::focus::keyboard_item(selected, list.len());
+        let mut rows = sharex_ui::focus::list_keys(rows, &focus, list.len(), current, sharex_ui::focus::ListKind::Vertical, pick)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -352,7 +353,7 @@ impl Render for ActionsToolbarEditor {
                         .when(is_selected, |d| d.bg(hover))
                         .hover(move |s| s.bg(hover))
                         .child(content)
-                        .when(ring && is_selected, |d| d.relative().child(sharex_ui::combo::focus_ring(&p)))
+                        .when(ring && current == Some(index), |d| d.relative().child(sharex_ui::combo::focus_ring(&p)))
                         .on_click(cx.listener(move |v, _, window, cx| {
                             sharex_ui::focus::list_clicked(&focus, index, v.selected, window, cx);
                             v.selected = Some(index);

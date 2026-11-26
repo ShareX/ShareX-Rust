@@ -488,7 +488,7 @@ impl HistoryView {
                 line = line.child(card);
             }
             // `ThumbnailRows` is a `ListBox` of rows: Tab into it shows the adorner on the row with the keyboard's card.
-            let cursor_row = self.cursor.map(|c| c / columns);
+            let cursor_row = sharex_ui::focus::keyboard_item(self.cursor, loaded).map(|c| c / columns);
             out.push(line.when(ring && cursor_row == Some(row), |d| d.relative().child(sharex_ui::combo::focus_ring(&p))).into_any_element());
         }
         // GPUI lays out the first row alone to measure it before the rows in view, so this frame's items add up.

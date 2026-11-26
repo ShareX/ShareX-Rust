@@ -345,7 +345,8 @@ impl StartScreen {
         // `Reload` calls `RefreshStartWithWindows`.
         crate::startup::refresh(cx);
         Self {
-            focus: cx.focus_handle(),
+            // Before Get started in the tab order, so the first Tab from the window lands on it.
+            focus: cx.focus_handle().tab_index(-1),
             lists,
             on_closed,
             logo: None,

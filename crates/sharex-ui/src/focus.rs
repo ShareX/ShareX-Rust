@@ -263,7 +263,8 @@ pub fn list_keys<E: InteractiveElement>(
     select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> E {
     element.track_focus(handle).on_key_down(move |e: &KeyDownEvent, window, cx| {
-        if e.keystroke.modifiers.modified() {
+        // A window that took the key first (a hotkey being captured) keeps it.
+        if e.keystroke.modifiers.modified() || window.default_prevented() {
             return;
         }
         let Some(next) = list_step(e.keystroke.key.as_str(), kind == ListKind::Horizontal, count, active) else { return };
