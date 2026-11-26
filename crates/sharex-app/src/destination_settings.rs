@@ -1705,7 +1705,8 @@ impl DestinationSettingsWindow {
                 })
             };
             let keys = combo_keys(OpenCombo::RouteRow(ft_key.clone()), row_open, row_labels.clone(), cur_idx, !compat.is_empty(), row_select.clone(), cx);
-            let trigger = combo(("route-inst-combo", idx), cur_label, "Missing instance", !compat.is_empty(), &p).h(px(30.0)).when(!compat.is_empty(), |d| {
+            // Named after the file type in front of it (D034).
+            let trigger = sharex_ui::a11y::name(combo(("route-inst-combo", idx), cur_label, "Missing instance", !compat.is_empty(), &p), ft_name.clone()).h(px(30.0)).when(!compat.is_empty(), |d| {
                 d.on_click(cx.listener(move |this, _, _, cx| {
                     let target = OpenCombo::RouteRow(key_toggle.clone());
                     this.open_combo = if this.open_combo.as_ref() == Some(&target) { None } else { Some(target) };
