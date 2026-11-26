@@ -428,7 +428,9 @@ impl MonitorTestWindow {
             let select = select.clone();
             move |i, w, cx| select(i, w, cx)
         });
-        let trigger = fields::combo(combo.id(), text, "", true, p).on_click(cx.listener(move |this, _, _, cx| this.toggle_combo(combo, cx)));
+        // Named after the label in front of it (D034).
+        let name = tr(if combo == Combo::Pattern { s::MonitorTestWindow_Pattern } else { s::MonitorTestWindow_Direction });
+        let trigger = sharex_ui::a11y::name(fields::combo(combo.id(), text, "", true, p), name).on_click(cx.listener(move |this, _, _, cx| this.toggle_combo(combo, cx)));
         let mut el = div().relative().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
         if open {
             let list = combo_list((combo.id(), 1usize), items, selected, 180.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
@@ -442,7 +444,8 @@ impl MonitorTestWindow {
     fn color_button(&self, target: ColorTarget, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let color = self.color(target);
         let mut el = div().relative().w_full().child(
-            sharex_ui::controls::button_frame(target.id(), p, false, false)
+            // Named after the color it shows, the button's text.
+            sharex_ui::a11y::name(sharex_ui::controls::button_frame(target.id(), p, false, false), mt::hex(color))
                 .w_full()
                 .h(px(40.0))
                 .px(px(10.0))
@@ -477,6 +480,7 @@ impl MonitorTestWindow {
         // `SliderTrackFill` (`SystemControlForegroundBaseMediumLowBrush`, #7C7C7C over the dark panel).
         let track = if p.is_dark() { Rgba8::argb(0x66FFFFFF) } else { Rgba8::argb(0x66000000) };
         let slider = Slider::new(row.id, row.value as f32, row.min as f32, row.max as f32)
+            .name(row.label)
             .step(0.0)
             .width(slider_width)
             .height(50.0)
@@ -586,7 +590,7 @@ impl MonitorTestWindow {
             let active = self.test.mode == mode;
             let fg = if active { p.accent_foreground } else { p.text };
             let index = Mode::ALL.iter().position(|m| *m == mode).unwrap_or(0);
-            sharex_ui::controls::button_frame(id, p, active, false)
+            sharex_ui::a11y::name(sharex_ui::controls::button_frame(id, p, active, false), label)
                 .w(px(MODE_BUTTON_WIDTHS[index]))
                 .flex_none()
                 .h(px(40.0))
@@ -600,7 +604,7 @@ impl MonitorTestWindow {
                 .child(div().font_weight(FontWeight::NORMAL).child(label))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
         };
-        let close = sharex_ui::controls::button_frame("monitor-close", p, false, false)
+        let close = sharex_ui::a11y::name(sharex_ui::controls::button_frame("monitor-close", p, false, false), tr(s::MonitorTestWindow_Close))
             .h(px(40.0))
             .px(px(10.0))
             .flex()

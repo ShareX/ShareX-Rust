@@ -231,11 +231,11 @@ impl DebugLogWindow {
                     .flex()
                     .justify_end()
                     .gap(px(8.0))
-                    .child(sharex_ui::dialog::button("cancel-upload", p).child(tr(m::DebugLogWindow_Cancel)).on_click(cx.listener(|this, _, _, cx| {
+                    .child(sharex_ui::a11y::name(sharex_ui::dialog::button("cancel-upload", p), tr(m::DebugLogWindow_Cancel)).child(tr(m::DebugLogWindow_Cancel)).on_click(cx.listener(|this, _, _, cx| {
                         this.confirm_upload = false;
                         cx.notify();
                     })))
-                    .child(sharex_ui::dialog::button("confirm-upload", p).child(tr(m::DebugLogWindow_Upload)).on_click(cx.listener(|this, _, _, cx| this.upload(cx)))),
+                    .child(sharex_ui::a11y::name(sharex_ui::dialog::button("confirm-upload", p), tr(m::DebugLogWindow_Upload)).child(tr(m::DebugLogWindow_Upload)).on_click(cx.listener(|this, _, _, cx| this.upload(cx)))),
             );
         sharex_ui::dialog::modal(panel, p, |_, _| {}).into_any_element()
     }
@@ -251,7 +251,7 @@ impl Drop for DebugLogWindow {
 /// font size.
 pub(crate) fn compact_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     let fg = if enabled { p.text } else { disabled_foreground(p) };
-    button_frame(id, p, false, !enabled)
+    sharex_ui::a11y::name(button_frame(id, p, false, !enabled), label)
         .h(px(34.0))
         .px(px(10.0))
         .py(px(4.0))
@@ -365,8 +365,8 @@ impl Render for DebugLogWindow {
                             .child(div().font_weight(FontWeight::NORMAL).child(tr(m::DebugLogWindow_StartupPath)))
                             .child(
                                 // `HyperlinkButton`, padding 0: Fluent's 14px normal text, underlined.
-                                div()
-                                    .id("startup-path")
+                                // A `Button` named after the folder for screen readers (`HyperlinkButton` is a `Button`).
+                                sharex_ui::a11y::button(div().id("startup-path"), display_folder(&startup_path))
                                     .min_w_0()
                                     .truncate()
                                     .cursor_pointer()
