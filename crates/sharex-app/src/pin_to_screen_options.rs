@@ -65,6 +65,19 @@ impl Field {
         }
     }
 
+    /// The label in front of the box, which names it for screen readers (D034); both preview size boxes share theirs.
+    fn label(self) -> &'static str {
+        tr(match self {
+            Field::InitialScale => t::PinToScreenOptionsWindow_Initial_scale,
+            Field::ScaleStep => t::PinToScreenOptionsWindow_Scale_step,
+            Field::InitialOpacity => t::PinToScreenOptionsWindow_Initial_opacity,
+            Field::OpacityStep => t::PinToScreenOptionsWindow_Opacity_step,
+            Field::PlacementOffset => t::PinToScreenOptionsWindow_Screen_edge_offset,
+            Field::BorderSize => t::PinToScreenOptionsWindow_Border_size,
+            Field::MinimizeWidth | Field::MinimizeHeight => t::PinToScreenOptionsWindow_Preview_size,
+        })
+    }
+
     /// `ShowButtonSpinner="False"` on the preview size.
     fn spinner(self) -> bool {
         !matches!(self, Field::MinimizeWidth | Field::MinimizeHeight)
@@ -285,7 +298,7 @@ impl OptionsWindow {
             .pl(px(8.0))
             .flex()
             .items_center()
-            .child(div().flex_1().min_w_0().when(field.spinner(), |d| d.mr(px(6.0))).child(Input::new(&state).appearance(false).px_0().disabled(!enabled)))
+            .child(div().flex_1().min_w_0().when(field.spinner(), |d| d.mr(px(6.0))).child(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0(), field.label()).disabled(!enabled)))
             .when(field.spinner(), |d| {
                 d.child(div().h_full().flex().child(spin("up", i::CHEVRON_UP, 1, false)).child(spin("down", i::CHEVRON_DOWN, -1, true)))
             })
@@ -300,7 +313,8 @@ impl OptionsWindow {
             ColorTarget::Border => ("pin-border-color", self.options.border_color.0, tr(t::PinToScreenOptionsWindow_Border_color)),
             ColorTarget::Background => ("pin-background-color", self.options.background_color.0, tr(t::PinToScreenOptionsWindow_Background_color)),
         };
-        let button = sharex_ui::controls::button_frame(id, p, false, !enabled)
+        // Named after its tooltip.
+        let button = sharex_ui::a11y::name(sharex_ui::controls::button_frame(id, p, false, !enabled), tip)
             .w(px(40.0))
             .h(px(40.0))
             .flex()
@@ -355,7 +369,7 @@ impl OptionsWindow {
             let select = select.clone();
             move |i, w, cx| select(i, w, cx)
         });
-        let trigger = fields::combo("pin-placement", names.get(selected).cloned(), "", true, p).w_full().on_click(cx.listener(|this, e, _, cx| {
+        let trigger = sharex_ui::a11y::name(fields::combo("pin-placement", names.get(selected).cloned(), "", true, p), tr(t::PinToScreenOptionsWindow_Default_position)).w_full().on_click(cx.listener(|this, e, _, cx| {
             if sharex_ui::dismiss::just_closed("pin-placement", e) {
                 return;
             }
@@ -398,8 +412,8 @@ fn row(label: &'static str, control: impl IntoElement, p: &Palette) -> gpui::Div
 
 /// A `*,Auto` row (MinHeight 30) of normal text and a `ToggleSwitch` without its On and Off text.
 fn switch_row(id: &'static str, label: &'static str, on: bool, p: &Palette, on_toggle: impl Fn(&mut OptionsWindow, &mut Context<OptionsWindow>) + 'static, cx: &mut Context<OptionsWindow>) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
+    // A toggle switch named after the text beside it (D034).
+    sharex_ui::a11y::switch(div().id(id), label, on)
         .min_h(px(30.0))
         .flex()
         .items_center()
@@ -501,8 +515,8 @@ impl Render for OptionsWindow {
                                     .font_weight(FontWeight::NORMAL)
                                     .child(tr(t::PinToScreenOptionsWindow_Mouse_wheel_changes_scale_Ctrl_mouse_wheel_changes_opacity)),
                             )
-                            .child(dialog::button("pin-options-save", &p).child(tr(t::PinToScreenOptionsWindow_Save)).on_click(cx.listener(|this, _, window, cx| this.save(window, cx))))
-                            .child(dialog::button("pin-options-cancel", &p).child(tr(t::PinToScreenOptionsWindow_Cancel)).on_click(|_, window, _| window.remove_window())),
+                            .child(sharex_ui::a11y::name(dialog::button("pin-options-save", &p), tr(t::PinToScreenOptionsWindow_Save)).child(tr(t::PinToScreenOptionsWindow_Save)).on_click(cx.listener(|this, _, window, cx| this.save(window, cx))))
+                            .child(sharex_ui::a11y::name(dialog::button("pin-options-cancel", &p), tr(t::PinToScreenOptionsWindow_Cancel)).child(tr(t::PinToScreenOptionsWindow_Cancel)).on_click(|_, window, _| window.remove_window())),
                     ),
             )
     }
