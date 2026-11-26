@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sharex_core::settings::{ApplicationConfig, HotkeysConfig, TaskRouteOverride, TaskSettings};
 use std::collections::BTreeSet;
+use std::path::Path;
 
 /// Premade file type categories (ShareX#8868 §2, R008 §3.2). Non-overlapping; `OtherFiles` always sorts last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -409,6 +410,14 @@ pub(crate) fn apply_instance_settings(base: &UploadersConfig, instance: &Destina
         }
         return (cfg, None);
     }
+    if instance.uploader.eq_ignore_ascii_case("FTP") {
+        // The instance's own account and nothing else: never the legacy list (its accounts hold their own passwords).
+        cfg.ftp_account_list = crate::remote::instance_account(&instance.settings).into_iter().collect();
+        cfg.ftp_selected_image = 0;
+        cfg.ftp_selected_text = 0;
+        cfg.ftp_selected_file = 0;
+        return (cfg, None);
+    }
     if instance.uploader.eq_ignore_ascii_case("SharedFolder") {
         if let Ok(acct) = serde_json::from_value::<LocalhostAccount>(instance.settings.clone()) {
             let idx = cfg.localhost_account_list.len() as i32;
@@ -494,6 +503,12 @@ pub fn validate_instance_settings(uploader: &str, settings: &Value) -> Result<()
         check::<PushbulletSettings>(settings)
     } else if is("SharedFolder") {
         check::<LocalhostAccount>(settings)
+    } else if is("FTP") {
+        // Exactly one account in `FTPAccountList`, and it must be a valid account object.
+        match settings.get("FTPAccountList") {
+            Some(Value::Array(a)) if a.len() == 1 && serde_json::from_value::<crate::ftp::FtpAccount>(a[0].clone()).is_ok() => Ok(()),
+            _ => Err("Invalid value for: FTPAccountList (it must hold exactly one account).".to_string()),
+        }
     } else {
         check::<UploadersConfig>(settings)
     }
@@ -707,6 +722,8 @@ fn snapshot_legacy(uploader: &str, config: &UploadersConfig) -> Value {
         "Sul" => serde_json::json!({
             "SulAPIKey": config.sul_api_key,
         }),
+        // The account a new FTP instance starts from: the one chosen for files, else a new account.
+        "FTP" => crate::remote::instance_settings(&crate::remote::selected_account(config).cloned().unwrap_or_default()),
         "Lithiio" => serde_json::to_value(&config.lithiio_settings).unwrap_or(Value::Object(Map::new())),
         "Plik" => serde_json::to_value(&config.plik_settings).unwrap_or(Value::Object(Map::new())),
         "Pushbullet" => serde_json::to_value(&config.pushbullet_settings).unwrap_or(Value::Object(Map::new())),
@@ -782,20 +799,268 @@ pub struct MigrationResult {
 /// (`TaskHelpers.FindDataType`), not from a list tied to a version. Run-time routing of a premade type follows the
 /// 22.4.0 lists, so every extension the saved lists send somewhere else gets a custom file type, with its own route to
 /// that destination (and a `tar.<ext>` entry in the Other files type, as ShareX keeps `tar.<ext>` whole). A saved list
-/// that is missing counts as the premade list; an explicit empty list stays empty, as in C#. A table that already exists is not touched.
+/// that is missing counts as the premade list; an explicit empty list stays empty, as in C#. This function only builds the
+/// result and changes nothing; [`install_migrated_table`] and [`apply_hotkey_overrides`] write it, and the former refuses
+/// a table that already holds instances or routes.
 ///
 /// Guarantees:
 /// - Existing configurations route every image, text, and file upload identically to before.
 /// - No `Videos` route is created, so videos continue going to `Other files`.
 /// - List indexes (`Custom*Selected`, `LocalhostSelected*`) are turned into stable instance UUIDs once.
 /// - Out-of-bounds indexes or unknown destinations fall back to `Other files` and are explicitly listed in `report.unmapped`.
-///   That list ("Needs attention") also holds hotkey override notes (shortener, sharing service, FTP, screenshots folder) that are not destination routes.
+///   That list ("Needs attention") also holds hotkey override notes (shortener, sharing service, screenshots folder) that are not destination routes.
 pub fn migrate_from_legacy(
     app: &ApplicationConfig,
     hotkeys: &HotkeysConfig,
     uploaders: &UploadersConfig,
 ) -> MigrationResult {
     migrate_from_legacy_with_secrets(app, hotkeys, uploaders, None)
+}
+
+/// Fails when `table` already holds instances or routes. Check it before running a migration that moves credentials
+/// into the secret store, so a refused apply leaves no orphaned secrets.
+pub fn check_table_is_unmigrated(table: &FileTypeRouteTable) -> Result<(), String> {
+    if !table.instances.is_empty() || !table.routes.is_empty() {
+        return Err("Destinations or routes already exist, so the migration was not applied. Remove them first to migrate again.".into());
+    }
+    Ok(())
+}
+
+/// Installs a migration's instances and routes into `table`. Instances and routes carry fresh ids on every run, so a
+/// table that already holds any would end up with duplicates or lose what the user added: it is refused and left as it
+/// was. The table's direct extension overrides and its custom file types are kept (a migrated type of the same id or
+/// name wins).
+pub fn install_migrated_table(table: &mut FileTypeRouteTable, migrated: &MigrationResult) -> Result<(), String> {
+    check_table_is_unmigrated(table)?;
+    let existing_overrides = std::mem::take(&mut table.file_type_overrides);
+    let existing_custom_types = std::mem::take(&mut table.custom_file_types);
+    *table = migrated.table.clone();
+    table.file_type_overrides = existing_overrides;
+    for ct in existing_custom_types {
+        if !table.custom_file_types.iter().any(|c| c.id == ct.id || c.name.eq_ignore_ascii_case(&ct.name)) {
+            table.custom_file_types.push(ct);
+        }
+    }
+    Ok(())
+}
+
+/// Writes a migration's per-hotkey route overrides into the matching hotkeys (`hotkey_route_overrides` holds indexes
+/// into `HotkeysConfig.hotkeys`, the same ones the report names). Only `route_overrides` of those hotkeys change: an
+/// override for a file type the hotkey already has replaces it, any other entry stays, and applying twice gives the same
+/// result. Returns how many hotkeys were changed.
+pub fn apply_hotkey_overrides(hotkeys: &mut HotkeysConfig, migrated: &MigrationResult) -> usize {
+    let mut changed = 0;
+    for (idx, overrides) in &migrated.hotkey_route_overrides {
+        let Some(hk) = hotkeys.hotkeys.get_mut(*idx) else { continue };
+        let before = hk.task_settings.route_overrides.clone();
+        for o in overrides {
+            let list = &mut hk.task_settings.route_overrides;
+            match list.iter_mut().find(|e| e.file_type.eq_ignore_ascii_case(&o.file_type)) {
+                Some(existing) => *existing = o.clone(),
+                None => list.push(o.clone()),
+            }
+        }
+        if hk.task_settings.route_overrides != before {
+            changed += 1;
+        }
+    }
+    changed
+}
+
+impl MigrationResult {
+    /// The secret-store keys this migration stored (one per instance whose credentials were sealed). A failed apply
+    /// deletes them again.
+    pub fn secret_refs(&self) -> Vec<String> {
+        self.table.instances.iter().filter_map(|i| i.secret_ref.clone()).collect()
+    }
+}
+
+/// Reads `HotkeysConfig.json` for a write: a missing file gives `HotkeysConfig::default()` (the default hotkeys, which
+/// carry no overrides, so nothing is written back), but a file that exists and cannot be read or parsed is an error, so
+/// defaults are never written over it.
+pub fn read_hotkeys_strict(path: &Path) -> Result<HotkeysConfig, String> {
+    if !path.exists() {
+        return Ok(HotkeysConfig::default());
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("could not parse {}: {e}", path.display()))
+}
+
+/// Saved like every settings save does: re-serialised (2-space pretty JSON, no BOM), the previous file copied to Backup.
+/// Only `route_overrides` of the hotkeys differ from what was read.
+fn save_hotkeys(path: &Path, backup: Option<&Path>, hotkeys: &HotkeysConfig) -> Result<(), String> {
+    sharex_core::settings::save(hotkeys, path, backup).map_err(|e| format!("could not save {}: {e:#}", path.display()))
+}
+
+/// Applies a migration: the table into `store` and the hotkeys' route overrides into `hotkeys` (and
+/// `HotkeysConfig.json` at `hotkeys_path`). Only `route_overrides` of hotkeys change, and the file is written only when
+/// one did. The hotkeys file is written first, inside the table update, so a failure at either step puts the table, the
+/// hotkeys file and the secrets the migration stored back as they were. `hotkeys` is updated only on success.
+/// Refused in sandbox mode (nothing is written there). `hotkeys` is the caller's copy: the GUI's may be stale if
+/// another process saved the file meanwhile, the CLI re-reads it. Returns how many hotkeys changed.
+pub fn apply_migration(
+    store: &crate::routes::RouteStore,
+    sandbox: bool,
+    hotkeys_path: &Path,
+    backup: Option<&Path>,
+    hotkeys: &mut HotkeysConfig,
+    migrated: &MigrationResult,
+    secrets: &dyn SecretStore,
+) -> Result<usize, String> {
+    let refs = migrated.secret_refs();
+    let delete_secrets = || {
+        for key in &refs {
+            let _ = secrets.delete(key);
+        }
+    };
+    if sandbox {
+        // The migration may already have stored credentials: take them out again.
+        delete_secrets();
+        return Err("Sandbox mode does not save settings, so the migration was not applied.".into());
+    }
+    let mut updated = hotkeys.clone();
+    let changed = apply_hotkey_overrides(&mut updated, migrated);
+    let write_hotkeys = changed > 0;
+    // The file as it is now, byte for byte (None: it does not exist), for a rollback that is not a re-serialisation.
+    let original_bytes = if write_hotkeys { std::fs::read(hotkeys_path).ok() } else { None };
+    let restore_failure = std::cell::RefCell::new(None::<String>);
+    let result = store.update_or_undo(
+        |table| {
+            install_migrated_table(table, migrated)?;
+            if write_hotkeys {
+                save_hotkeys(hotkeys_path, backup, &updated)?;
+            }
+            Ok(())
+        },
+        || {
+            delete_secrets();
+            if write_hotkeys && let Err(e) = restore_file(hotkeys_path, original_bytes.as_deref()) {
+                *restore_failure.borrow_mut() = Some(e);
+            }
+        },
+    );
+    if let Err(e) = result {
+        // The undo does not run when the store cannot even be locked: delete the secrets again (idempotent).
+        delete_secrets();
+        return Err(match restore_failure.into_inner() {
+            Some(r) => format!("{e}. The hotkeys file could not be put back as it was: {r}"),
+            None => e,
+        });
+    }
+    *hotkeys = updated;
+    Ok(changed)
+}
+
+/// Puts a file back as the bytes it had (a temp file, then a rename), or removes it when it did not exist. The Backup
+/// copy made by the first save is left alone, so the original survives.
+fn restore_file(path: &Path, bytes: Option<&[u8]>) -> Result<(), String> {
+    match bytes {
+        Some(b) => {
+            let temp = path.with_extension("json.restore");
+            std::fs::write(&temp, b).map_err(|e| e.to_string())?;
+            std::fs::rename(&temp, path).map_err(|e| e.to_string())
+        }
+        None => match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        },
+    }
+}
+
+/// What [`repair_hotkey_overrides`] did.
+#[derive(Clone, Debug, Default)]
+pub struct RepairOutcome {
+    pub changed: usize,
+    /// Overrides that could not be placed on an existing instance or custom file type, one line each.
+    pub unmatched: Vec<String>,
+    /// Overrides the hotkey already had, left as they were.
+    pub kept: Vec<String>,
+}
+
+/// For a table migrated before the hotkeys' overrides were written: runs the overrides of `migrated` (made without a
+/// secret store, like the preview) against the `existing` instances, matching each by uploader and name (custom file
+/// types by name), and writes only `route_overrides` of the hotkeys. Nothing else is touched; an override that finds
+/// no instance is reported in `unmatched`.
+pub fn repair_hotkey_overrides(hotkeys: &mut HotkeysConfig, migrated: &MigrationResult, existing: &FileTypeRouteTable) -> RepairOutcome {
+    let mut out = RepairOutcome::default();
+    let mut mapped = MigrationResult { table: FileTypeRouteTable::default(), hotkey_route_overrides: Vec::new(), report: MigrationReport::default() };
+    for (idx, overrides) in &migrated.hotkey_route_overrides {
+        let mut list = Vec::new();
+        for o in overrides {
+            let inst = o.instance_id.as_deref().and_then(|id| migrated.table.instances.iter().find(|i| i.id == id));
+            let target = inst.and_then(|m| unique_existing_match(m, &existing.instances));
+            let key = match o.file_type.strip_prefix("Custom:") {
+                Some(id) => migrated
+                    .table
+                    .custom_file_types
+                    .iter()
+                    .find(|c| c.id == id)
+                    .and_then(|c| existing.custom_file_types.iter().find(|e| e.name.eq_ignore_ascii_case(&c.name)))
+                    .map(|e| FileTypeRef::Custom(e.id.clone()).to_key()),
+                None => Some(o.file_type.clone()),
+            };
+            let has_own = |key: &str| hotkeys.hotkeys.get(*idx).is_some_and(|h| h.task_settings.route_overrides.iter().any(|e| e.file_type.eq_ignore_ascii_case(key)));
+            match (target, key) {
+                (Some(_), Some(key)) if has_own(&key) => out.kept.push(format!("Hotkey #{idx}: {key} already has its own destination; kept.")),
+                (Some(t), Some(key)) => list.push(TaskRouteOverride { file_type: key, instance_id: Some(t.id.clone()) }),
+                _ => out.unmatched.push(format!(
+                    "Hotkey #{idx}: {} -> {} has no matching destination in the table.",
+                    o.file_type,
+                    inst.map(|i| i.name.as_str()).unwrap_or("?")
+                )),
+            }
+        }
+        if !list.is_empty() {
+            mapped.hotkey_route_overrides.push((*idx, list));
+        }
+    }
+    out.changed = apply_hotkey_overrides(hotkeys, &mapped);
+    out
+}
+
+/// The one existing instance that is the migrated `m`: same uploader and name, and (for uploaders whose accounts are
+/// positional list entries) the same non-secret identifying settings. None when no instance or more than one matches.
+fn unique_existing_match<'a>(m: &DestinationInstance, existing: &'a [DestinationInstance]) -> Option<&'a DestinationInstance> {
+    let identity_keys: &[&str] = match m.uploader.as_str() {
+        "CustomUploader" => &["RequestURL", "RequestUrl", "DestinationType"],
+        "SharedFolder" => &["LocalhostRoot", "SubFolderPath", "HttpHomePath", "Port"],
+        "FTP" => &["Protocol", "Host", "Port", "Username", "SubFolderPath"],
+        _ => &[],
+    };
+    // An FTP instance keeps its account nested in `FTPAccountList[0]`.
+    let identity = |v: &Value| match m.uploader.as_str() {
+        "FTP" => crate::remote::instance_account(v).and_then(|a| serde_json::to_value(a).ok()).unwrap_or(Value::Null),
+        _ => v.clone(),
+    };
+    let field = |v: &Value, key: &str| identity(v).as_object().and_then(|o| o.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.clone()));
+    let mut found = existing.iter().filter(|e| {
+        e.uploader == m.uploader
+            && e.name.eq_ignore_ascii_case(&m.name)
+            && identity_keys.iter().all(|k| field(&e.settings, k) == field(&m.settings, k))
+    });
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
+}
+
+/// [`repair_hotkey_overrides`] on `HotkeysConfig.json`, written only when a hotkey changed. Refused in sandbox mode.
+pub fn repair_hotkeys_file(
+    sandbox: bool,
+    hotkeys_path: &Path,
+    backup: Option<&Path>,
+    hotkeys: &mut HotkeysConfig,
+    migrated: &MigrationResult,
+    existing: &FileTypeRouteTable,
+) -> Result<RepairOutcome, String> {
+    if sandbox {
+        return Err("Sandbox mode does not save settings, so nothing was repaired.".into());
+    }
+    let mut updated = hotkeys.clone();
+    let out = repair_hotkey_overrides(&mut updated, migrated, existing);
+    if out.changed > 0 {
+        save_hotkeys(hotkeys_path, backup, &updated)?;
+        *hotkeys = updated;
+    }
+    Ok(out)
 }
 
 /// [`migrate_from_legacy`], moving every credential into `secrets` (R008 §3.9). The instances never hold a credential
@@ -915,6 +1180,40 @@ pub fn migrate_from_legacy_with_secrets(
         localhost_ids.push(id);
     }
 
+    // 2b. One instance per FTP, FTPS or SFTP account (`FTPAccountList`, which stays untouched in `UploadersConfig.json`).
+    // The instance's settings hold that one account as a `FTPAccountList` of one (merged over the legacy settings, so
+    // the other accounts never show through). Its password and key passphrase go to the secret store sealed per list
+    // element with an identity fingerprint (`instance_secrets`), like the legacy list.
+    let mut ftp_ids: Vec<String> = Vec::with_capacity(uploaders.ftp_account_list.len());
+    for (idx, acct) in uploaders.ftp_account_list.iter().enumerate() {
+        let base_name = Some(acct.name().trim()).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| format!("FTP account {}", idx + 1));
+        let name = unique_instance_name(&table.instances, &base_name);
+        let settings = crate::remote::instance_settings(acct);
+        let mut inst = DestinationInstance {
+            id: crypto::uuid_v4(),
+            name: name.clone(),
+            uploader: "FTP".into(),
+            settings,
+            // Legacy FTP takes any file.
+            accepts: PremadeFileType::ALL.to_vec(),
+            secret_ref: None,
+        };
+        match secrets {
+            Some(store) => {
+                if let Err(e) = crate::instance_secrets::seal_instance(store, &mut inst, None) {
+                    // Never leave a credential in the instance when it could not be stored.
+                    crate::instance_secrets::strip_secrets(&mut inst.settings);
+                    report.unmapped.push(format!("Credentials of '{name}' could not be stored securely: {e}"));
+                }
+            }
+            None => crate::instance_secrets::strip_secrets(&mut inst.settings),
+        }
+        let id = inst.id.clone();
+        table.instances.push(inst);
+        report.created_instances.push(format!("{name} [FTP] ({id})"));
+        ftp_ids.push(id);
+    }
+
     // 3. Always seed the default built-in instances that have non-empty configs so they appear in Instances.
     for uploader_id in [
         "Imgur",
@@ -1007,6 +1306,7 @@ pub fn migrate_from_legacy_with_secrets(
                                dest_name: &str,
                                custom_idx: i32,
                                localhost_idx: i32,
+                               ftp_idx: i32,
                                context: &str,
                                fallback_other_id: Option<&str>|
      -> String {
@@ -1035,6 +1335,18 @@ pub fn migrate_from_legacy_with_secrets(
                 ));
                 fallback_other_id.map(str::to_string).unwrap_or_else(|| ensure_builtin(table, report, "Dropbox"))
             }
+            "FTP" => {
+                if let Ok(idx) = usize::try_from(ftp_idx)
+                    && let Some(id) = ftp_ids.get(idx)
+                {
+                    return id.clone();
+                }
+                report.unmapped.push(format!(
+                    "{context}: FTP account index {ftp_idx} is out of range ({} configured); routed to Other files.",
+                    ftp_ids.len()
+                ));
+                fallback_other_id.map(str::to_string).unwrap_or_else(|| ensure_builtin(table, report, "Dropbox"))
+            }
             other => {
                 if let Some(svc) = UploaderService::from_identifier(other) {
                     ensure_builtin(table, report, svc.identifier())
@@ -1054,6 +1366,7 @@ pub fn migrate_from_legacy_with_secrets(
         &def.file_destination,
         uploaders.custom_file_uploader_selected,
         uploaders.localhost_selected_files,
+        uploaders.ftp_selected_file,
         "Default Other files",
         None,
     );
@@ -1064,6 +1377,7 @@ pub fn migrate_from_legacy_with_secrets(
         img_dest,
         uploaders.custom_image_uploader_selected,
         uploaders.localhost_selected_images,
+        uploaders.ftp_selected_image,
         "Default Images",
         Some(&other_id),
     );
@@ -1074,6 +1388,7 @@ pub fn migrate_from_legacy_with_secrets(
         txt_dest,
         uploaders.custom_text_uploader_selected,
         uploaders.localhost_selected_text,
+        uploaders.ftp_selected_text,
         "Default Text",
         Some(&other_id),
     );
@@ -1207,22 +1522,26 @@ pub fn migrate_from_legacy_with_secrets(
                 "Hotkey #{hk_idx}: its own image and text extension lists are not migrated; it uses the default lists."
             ));
         }
-        if ts.override_ftp {
-            // WorkerTask.cs:363-364: OverrideFTP gates FTPIndex.
-            report.unmapped.push(format!(
-                "Hotkey #{hk_idx}: FTP account override (account index {}) is not migrated; it keeps using the default.",
-                ts.ftp_index
-            ));
-        }
         if ts.override_screenshots_folder && !ts.screenshots_folder.is_empty() {
             // TaskHelpers.cs:664: the folder applies only with OverrideScreenshotsFolder and a non-empty path.
             report.unmapped.push(format!(
                 "Hotkey #{hk_idx}: screenshots folder override is not a destination route; it stays in the hotkey's task settings."
             ));
         }
-        if ts.use_default_destinations && !ts.override_custom_uploader {
+        if ts.use_default_destinations && !ts.override_custom_uploader && !ts.override_ftp {
             continue;
         }
+        // `FTPFileUploaderService.CreateUploader`: OverrideFTP takes the account at FTPIndex for every kind of data,
+        // account 0 when the index is out of range (`BetweenOrDefault`).
+        let ftp_idx = |selected: i32| {
+            if !ts.override_ftp {
+                selected
+            } else if (0..ftp_ids.len() as i32).contains(&ts.ftp_index) {
+                ts.ftp_index
+            } else {
+                0
+            }
+        };
         let mut overrides = Vec::new();
         let eff = ts.resolved(def);
         let custom_idx_img = if ts.override_custom_uploader { ts.custom_uploader_index } else { uploaders.custom_image_uploader_selected };
@@ -1230,7 +1549,7 @@ pub fn migrate_from_legacy_with_secrets(
         let custom_idx_file = if ts.override_custom_uploader { ts.custom_uploader_index } else { uploaders.custom_file_uploader_selected };
 
         let hk_img_dest = if eff.image_destination == "FileUploader" { &eff.image_file_destination } else { &eff.image_destination };
-        let hk_img_id = resolve_legacy_dest(&mut table, &mut report, hk_img_dest, custom_idx_img, uploaders.localhost_selected_images, &format!("Hotkey #{hk_idx} Images"), Some(&other_id));
+        let hk_img_id = resolve_legacy_dest(&mut table, &mut report, hk_img_dest, custom_idx_img, uploaders.localhost_selected_images, ftp_idx(uploaders.ftp_selected_image), &format!("Hotkey #{hk_idx} Images"), Some(&other_id));
         if hk_img_id != images_id {
             overrides.push(TaskRouteOverride {
                 file_type: FileTypeRef::Premade(PremadeFileType::Images).to_key(),
@@ -1239,7 +1558,7 @@ pub fn migrate_from_legacy_with_secrets(
         }
 
         let hk_txt_dest = if eff.text_destination == "FileUploader" { &eff.text_file_destination } else { &eff.text_destination };
-        let hk_txt_id = resolve_legacy_dest(&mut table, &mut report, hk_txt_dest, custom_idx_txt, uploaders.localhost_selected_text, &format!("Hotkey #{hk_idx} Text"), Some(&other_id));
+        let hk_txt_id = resolve_legacy_dest(&mut table, &mut report, hk_txt_dest, custom_idx_txt, uploaders.localhost_selected_text, ftp_idx(uploaders.ftp_selected_text), &format!("Hotkey #{hk_idx} Text"), Some(&other_id));
         if hk_txt_id != text_id {
             overrides.push(TaskRouteOverride {
                 file_type: FileTypeRef::Premade(PremadeFileType::Text).to_key(),
@@ -1247,7 +1566,7 @@ pub fn migrate_from_legacy_with_secrets(
             });
         }
 
-        let hk_file_id = resolve_legacy_dest(&mut table, &mut report, &eff.file_destination, custom_idx_file, uploaders.localhost_selected_files, &format!("Hotkey #{hk_idx} Other files"), Some(&other_id));
+        let hk_file_id = resolve_legacy_dest(&mut table, &mut report, &eff.file_destination, custom_idx_file, uploaders.localhost_selected_files, ftp_idx(uploaders.ftp_selected_file), &format!("Hotkey #{hk_idx} Other files"), Some(&other_id));
         if hk_file_id != other_id {
             overrides.push(TaskRouteOverride {
                 file_type: FileTypeRef::Premade(PremadeFileType::OtherFiles).to_key(),
@@ -1364,7 +1683,7 @@ mod validate_tests {
     fn default_settings_of_every_uploader_validate() {
         let config = UploadersConfig::default();
         let mut ids: Vec<&str> = crate::UploaderService::all().into_iter().map(|s| s.identifier()).collect();
-        ids.extend(["AmazonS3", "Lambda", "Pomf", "Pastebin", "PrivateBin", "ImageShack", "Flickr", "ImgFish", "Lithiio", "Plik", "Pushbullet", "SharedFolder", "CustomUploader"]);
+        ids.extend(["AmazonS3", "Lambda", "Pomf", "Pastebin", "PrivateBin", "ImageShack", "Flickr", "ImgFish", "Lithiio", "Plik", "Pushbullet", "SharedFolder", "FTP", "CustomUploader"]);
         for id in ids {
             let settings = snapshot_settings_from_config(id, &config);
             assert!(validate_instance_settings(id, &settings).is_ok(), "{id}: {:?}", validate_instance_settings(id, &settings));

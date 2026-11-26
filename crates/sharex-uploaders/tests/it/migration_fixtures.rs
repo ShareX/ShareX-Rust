@@ -4,7 +4,7 @@
 use serde_json::Value;
 use sharex_core::settings::{ApplicationConfig, HotkeysConfig};
 use sharex_uploaders::UploadersConfig;
-use sharex_uploaders::instances::{has_inline_secrets, migrate_from_legacy_with_secrets, MigrationResult};
+use sharex_uploaders::instances::{apply_hotkey_overrides, install_migrated_table, has_inline_secrets, migrate_from_legacy_with_secrets, MigrationResult};
 use sharex_uploaders::oauth::legacy_file_guard;
 use sharex_uploaders::oauth::secrets::MemorySecretStore;
 
@@ -97,6 +97,8 @@ fn migration_report_lists_the_expected_instances_and_routes() {
             "My text host [CustomUploader]",
             "My image host [CustomUploader]",
             "NAS share [SharedFolder]",
+            "Web server [FTP]",
+            "FTP account 2 [FTP]",
             "Imgur [Imgur]",
             "Dropbox [Dropbox]",
             "Amazon S3 [AmazonS3]",
@@ -118,11 +120,10 @@ fn migration_report_lists_the_expected_instances_and_routes() {
     assert_eq!(report.unmapped, [
             "Hotkey #7: URL shortener override (YOURLS) is not a destination route; it stays in the hotkey's task settings.",
             "Hotkey #7: URL sharing service override (Reddit) is not a destination route; it stays in the hotkey's task settings.",
-            "Hotkey #7: FTP account override (account index 0) is not migrated; it keeps using the default.",
             "Hotkey #7: screenshots folder override is not a destination route; it stays in the hotkey's task settings.",
         ]);
     let summary = report.format_summary();
-    assert!(summary.starts_with("Instances created (7):\n"), "{summary}");
+    assert!(summary.starts_with("Instances created (9):\n"), "{summary}");
     assert!(summary.contains("Routes created (3):\n  - Images -> Dropbox\n"), "{summary}");
     assert!(summary.contains("Hotkey route overrides (6):\n"), "{summary}");
     assert!(summary.contains("Hotkey #7: URL shortener override (YOURLS) is not a destination route"), "{summary}");
@@ -276,13 +277,12 @@ fn migration_maps_only_the_three_file_type_destinations_of_a_hotkey() {
         migrated.report.unmapped,
         ["Hotkey #7: URL shortener override (YOURLS) is not a destination route; it stays in the hotkey's task settings.",
          "Hotkey #7: URL sharing service override (Reddit) is not a destination route; it stays in the hotkey's task settings.",
-         "Hotkey #7: FTP account override (account index 0) is not migrated; it keeps using the default.",
          "Hotkey #7: screenshots folder override is not a destination route; it stays in the hotkey's task settings."]
     );
 }
 
 #[test]
-fn a_hotkey_with_only_an_ftp_or_folder_override_is_reported_but_gets_no_route_override() {
+fn a_hotkey_with_an_ftp_override_that_no_destination_uses_or_a_folder_override_gets_no_route_override() {
     let (mut app, mut hotkeys, uploaders, _) = load(UPLOADERS[1].1);
     app.default_task_settings.url_shortener_destination = "BITLY".into();
     app.default_task_settings.url_sharing_service_destination = "Email".into();
@@ -303,8 +303,7 @@ fn a_hotkey_with_only_an_ftp_or_folder_override_is_reported_but_gets_no_route_ov
     assert!(migrated.hotkey_route_overrides.is_empty());
     assert_eq!(
         migrated.report.unmapped,
-        ["Hotkey #0: FTP account override (account index 2) is not migrated; it keeps using the default.",
-         "Hotkey #0: screenshots folder override is not a destination route; it stays in the hotkey's task settings."]
+        ["Hotkey #0: screenshots folder override is not a destination route; it stays in the hotkey's task settings."]
     );
     // An enabled folder override with an empty path does nothing in ShareX (TaskHelpers.GetScreenshotsFolder).
     {
@@ -386,4 +385,309 @@ fn the_fixtures_saved_extension_lists_equal_the_premade_lists_so_no_extension_ty
     let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
     assert!(migrated.table.custom_file_types.is_empty(), "{:?}", migrated.table.custom_file_types);
     assert_eq!(migrated.report.created_routes.len(), 3);
+}
+
+/// A hand-written ShareX 18 `HotkeysConfig` with one hotkey that overrides its shortener, sharing service, FTP
+/// account and screenshots folder, with `UseDefaultDestinations` as given.
+fn single_override_hotkey(use_default_destinations: bool) -> HotkeysConfig {
+    serde_json::from_value(serde_json::json!({
+        "Hotkeys": [{
+            "HotkeyInfo": { "Hotkey": "None" },
+            "TaskSettings": {
+                "Job": "PrintScreen",
+                "UseDefaultDestinations": use_default_destinations,
+                "URLShortenerDestination": "YOURLS",
+                "URLSharingServiceDestination": "Reddit",
+                "OverrideFTP": true,
+                "FTPIndex": 1,
+                "OverrideScreenshotsFolder": true,
+                "ScreenshotsFolder": "D:\\Shots"
+            }
+        }]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn the_hotkey_overrides_without_a_route_are_reported_and_none_dropped_from_the_settings() {
+    let (mut app, _, uploaders, _) = load(UPLOADERS[1].1);
+    app.default_task_settings.url_shortener_destination = "BITLY".into();
+    app.default_task_settings.url_sharing_service_destination = "Email".into();
+    let hotkeys = single_override_hotkey(false);
+    let before = serde_json::to_value(&hotkeys).unwrap();
+    let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
+    assert_eq!(migrated.report.unmapped.iter().filter(|l| l.starts_with("Hotkey #0:")).count(), 3);
+    for needle in ["URL shortener override (YOURLS)", "URL sharing service override (Reddit)", "screenshots folder override"] {
+        assert!(migrated.report.unmapped.iter().any(|l| l.starts_with("Hotkey #0:") && l.contains(needle)), "{needle}");
+    }
+    // SC-01: the values stay in the hotkey's task settings, untouched.
+    assert_eq!(serde_json::to_value(&hotkeys).unwrap(), before);
+    let ts = &hotkeys.hotkeys[0].task_settings;
+    assert_eq!(
+        (ts.url_shortener_destination.as_str(), ts.url_sharing_service_destination.as_str(), ts.ftp_index, ts.screenshots_folder.as_str()),
+        ("YOURLS", "Reddit", 1, "D:\\Shots")
+    );
+    // With the destinations left at the defaults, the shortener and sharing service do not apply (C# GetSafeTaskSettings),
+    // so only the folder override is listed (the FTP override is a route override when a destination is FTP).
+    let migrated = migrate_from_legacy_with_secrets(&app, &single_override_hotkey(true), &uploaders, Some(&MemorySecretStore::new()));
+    let notes = &migrated.report.unmapped;
+    assert!(notes.iter().any(|l| l.contains("screenshots folder override")), "{notes:?}");
+    assert!(!notes.iter().any(|l| l.contains("FTP account override")), "{notes:?}");
+    assert!(!notes.iter().any(|l| l.contains("shortener") || l.contains("sharing service")), "{notes:?}");
+}
+
+#[test]
+fn migration_is_deterministic_apart_from_generated_ids() {
+    let (app, hotkeys, uploaders, original) = load(UPLOADERS[1].1);
+    let run = || migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
+    let (a, b) = (run(), run());
+    let ids = |m: &MigrationResult| m.report.created_instances.iter().map(|l| without_id(l)).collect::<Vec<_>>();
+    assert_eq!(ids(&a), ids(&b));
+    // No instance twice under the same name within one run.
+    let mut names: Vec<&str> = a.table.instances.iter().map(|i| i.name.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), a.table.instances.len());
+    assert_eq!(a.table.routes.len(), b.table.routes.len());
+    assert_eq!(a.table.custom_file_types.len(), b.table.custom_file_types.len());
+    assert_eq!(override_lines(&a), override_lines(&b));
+    assert_eq!(a.report.unmapped, b.report.unmapped);
+    assert_eq!(a.report.created_routes, b.report.created_routes);
+    assert_eq!(a.report.hotkey_overrides, b.report.hotkey_overrides);
+    // The legacy settings the migration read are unchanged.
+    assert_same("UploadersConfig.json", &original, &legacy_json(&uploaders));
+}
+
+fn imgur_hotkey(use_default_destinations: bool) -> HotkeysConfig {
+    serde_json::from_value(serde_json::json!({
+        "Hotkeys": [
+            { "HotkeyInfo": { "Hotkey": "None" }, "TaskSettings": { "Job": "PrintScreen", "UseDefaultDestinations": use_default_destinations, "ImageDestination": "Imgur" } },
+            { "HotkeyInfo": { "Hotkey": "None" }, "TaskSettings": { "Job": "FullScreen" } }
+        ]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn applying_a_migration_makes_the_hotkey_upload_to_its_own_destination() {
+    use sharex_uploaders::{DataKind, Destinations, RouteOutcome, resolve_upload_route_for_task};
+    let (app, _, uploaders, _) = load(UPLOADERS[1].1);
+    let mut hotkeys = imgur_hotkey(false);
+    let before_second = serde_json::to_value(&hotkeys.hotkeys[1]).unwrap();
+    let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
+    let mut table = sharex_uploaders::FileTypeRouteTable::default();
+    install_migrated_table(&mut table, &migrated).unwrap();
+    assert_eq!(apply_hotkey_overrides(&mut hotkeys, &migrated), 1);
+    // Only the first hotkey's route_overrides changed.
+    assert_eq!(serde_json::to_value(&hotkeys.hotkeys[1]).unwrap(), before_second);
+    let imgur = table.instances.iter().find(|i| i.uploader == "Imgur").unwrap();
+    let resolve = |ts: &sharex_core::settings::TaskSettings| {
+        let r = resolve_upload_route_for_task(&uploaders, &Destinations { image: "Imgur".into(), image_file: "Dropbox".into(), text: "Pastebin".into(), text_file: "Dropbox".into(), file: "Dropbox".into(), url_shortener: "BITLY".into() }, &table, &ts.route_overrides, &[], None, DataKind::Image, "shot.png");
+        match r {
+            RouteOutcome::Resolved(r) => r.instance_id,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(resolve(&hotkeys.hotkeys[0].task_settings), Some(imgur.id.clone()));
+    assert_ne!(resolve(&hotkeys.hotkeys[1].task_settings), Some(imgur.id.clone()));
+    // Applying again changes nothing and adds no duplicate.
+    let once = serde_json::to_value(&hotkeys).unwrap();
+    assert_eq!(apply_hotkey_overrides(&mut hotkeys, &migrated), 0);
+    assert_eq!(serde_json::to_value(&hotkeys).unwrap(), once);
+}
+
+#[test]
+fn a_second_apply_is_refused_and_keeps_what_the_user_added() {
+    use sharex_uploaders::{DestinationRoute, FileTypeRef};
+    let (app, hotkeys, uploaders, _) = load(UPLOADERS[1].1);
+    let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
+    let mut table = sharex_uploaders::FileTypeRouteTable::default();
+    install_migrated_table(&mut table, &migrated).unwrap();
+    let first = table.instances.len();
+    table.routes.push(DestinationRoute { file_type: FileTypeRef::Custom("user-type".into()), instance_id: table.instances[0].id.clone() });
+    let again = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
+    let snapshot = serde_json::to_value(&table).unwrap();
+    assert!(install_migrated_table(&mut table, &again).is_err());
+    assert_eq!(serde_json::to_value(&table).unwrap(), snapshot);
+    assert_eq!(table.instances.len(), first);
+}
+
+// --- the glue: apply and repair against real files in a temp dir ---
+
+use sharex_uploaders::RouteStore;
+use sharex_uploaders::instances::{apply_migration, read_hotkeys_strict, repair_hotkeys_file};
+
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("sharex-migration-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn write_hotkeys(path: &std::path::Path, hotkeys: &HotkeysConfig) {
+    std::fs::write(path, serde_json::to_string_pretty(hotkeys).unwrap()).unwrap();
+}
+
+fn secrets_stored(store: &MemorySecretStore, migrated: &MigrationResult) -> usize {
+    use sharex_uploaders::oauth::secrets::SecretStore;
+    migrated.secret_refs().iter().filter(|k| store.get(k).unwrap().is_some()).count()
+}
+
+#[test]
+fn apply_writes_table_and_only_changed_hotkeys_and_refuses_in_sandbox() {
+    let (app, _, uploaders, _) = load(UPLOADERS[1].1);
+    let dir = temp_dir("apply");
+    let (hk_path, table_path) = (dir.join("HotkeysConfig.json"), dir.join("FileTypeRoutes.json"));
+    let mut hotkeys = imgur_hotkey(false);
+    write_hotkeys(&hk_path, &hotkeys);
+    let secrets = MemorySecretStore::new();
+    let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&secrets));
+    // Sandbox: refused, nothing written, and the caller removes the secrets it stored.
+    let sandbox_store = RouteStore::load(&table_path, true);
+    assert!(secrets_stored(&secrets, &migrated) > 0);
+    assert!(apply_migration(&sandbox_store, true, &hk_path, None, &mut hotkeys, &migrated, &secrets).is_err());
+    assert_eq!(secrets_stored(&secrets, &migrated), 0, "a refused sandbox apply must not leave credentials behind");
+    let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&secrets));
+    assert!(!table_path.exists());
+    assert!(hotkeys.hotkeys[0].task_settings.route_overrides.is_empty());
+    // Real apply.
+    let store = RouteStore::load(&table_path, false);
+    assert_eq!(apply_migration(&store, false, &hk_path, None, &mut hotkeys, &migrated, &secrets).unwrap(), 1);
+    assert!(table_path.exists());
+    let on_disk = read_hotkeys_strict(&hk_path).unwrap();
+    assert!(on_disk.hotkeys[0].task_settings.route_overrides.iter().any(|o| o.file_type == "Premade:Images"));
+    assert!(on_disk.hotkeys[1].task_settings.route_overrides.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hotkeys_file_is_not_written_when_no_hotkey_changes() {
+    let (app, _, uploaders, _) = load(UPLOADERS[1].1);
+    let dir = temp_dir("nochange");
+    let (hk_path, table_path) = (dir.join("HotkeysConfig.json"), dir.join("FileTypeRoutes.json"));
+    let mut hotkeys = imgur_hotkey(true); // default destinations: no overrides
+    write_hotkeys(&hk_path, &hotkeys);
+    let before = std::fs::read(&hk_path).unwrap();
+    let mtime = std::fs::metadata(&hk_path).unwrap().modified().unwrap();
+    let secrets = MemorySecretStore::new();
+    let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&secrets));
+    let store = RouteStore::load(&table_path, false);
+    assert_eq!(apply_migration(&store, false, &hk_path, None, &mut hotkeys, &migrated, &secrets).unwrap(), 0);
+    assert_eq!(std::fs::read(&hk_path).unwrap(), before);
+    assert_eq!(std::fs::metadata(&hk_path).unwrap().modified().unwrap(), mtime);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_failed_table_write_undoes_hotkeys_table_and_secrets() {
+    let (app, _, uploaders, _) = load(UPLOADERS[1].1);
+    let dir = temp_dir("rollback");
+    let (hk_path, table_path) = (dir.join("HotkeysConfig.json"), dir.join("FileTypeRoutes.json"));
+    let mut hotkeys = imgur_hotkey(false);
+    write_hotkeys(&hk_path, &hotkeys);
+    // The original with a BOM and its own formatting: a rollback must give back these exact bytes.
+    let mut before = b"\xEF\xBB\xBF".to_vec();
+    before.extend(std::fs::read(&hk_path).unwrap());
+    before.extend(b"\n\n");
+    std::fs::write(&hk_path, &before).unwrap();
+    let backup = dir.join("Backup");
+    // A directory where the table file belongs makes the table write fail after the hotkeys were saved.
+    std::fs::create_dir_all(&table_path).unwrap();
+    let secrets = MemorySecretStore::new();
+    let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&secrets));
+    assert!(!migrated.secret_refs().is_empty() && secrets_stored(&secrets, &migrated) > 0);
+    let store = RouteStore::load(&table_path, false);
+    let err = apply_migration(&store, false, &hk_path, Some(&backup), &mut hotkeys, &migrated, &secrets).unwrap_err();
+    assert!(!err.contains("could not be put back"), "{err}");
+    assert_eq!(std::fs::read(&hk_path).unwrap(), before);
+    // The backup the first save made is the original file, not a re-serialised or migrated one.
+    assert_eq!(std::fs::read(backup.join("HotkeysConfig.json")).unwrap(), before);
+    assert_eq!(secrets_stored(&secrets, &migrated), 0);
+    assert!(store.snapshot().instances.is_empty());
+    assert!(hotkeys.hotkeys[0].task_settings.route_overrides.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_unreadable_hotkeys_file_aborts_instead_of_being_replaced() {
+    let dir = temp_dir("unreadable");
+    let path = dir.join("HotkeysConfig.json");
+    std::fs::write(&path, "{ not json").unwrap();
+    assert!(read_hotkeys_strict(&path).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn repair_maps_overrides_onto_an_existing_migrated_table() {
+    let (app, _, uploaders, _) = load(UPLOADERS[1].1);
+    let dir = temp_dir("repair");
+    let hk_path = dir.join("HotkeysConfig.json");
+    let mut hotkeys = imgur_hotkey(false);
+    write_hotkeys(&hk_path, &hotkeys);
+    // A table migrated by the old build: instances and routes, no hotkey overrides.
+    let first = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
+    let mut table = sharex_uploaders::FileTypeRouteTable::default();
+    install_migrated_table(&mut table, &first).unwrap();
+    // The repair runs without a secret store and a different set of generated ids.
+    let preview = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, None);
+    let out = repair_hotkeys_file(false, &hk_path, None, &mut hotkeys, &preview, &table).unwrap();
+    assert_eq!((out.changed, out.unmatched.len()), (1, 0), "{:?}", out.unmatched);
+    let imgur = table.instances.iter().find(|i| i.uploader == "Imgur").unwrap();
+    let saved = read_hotkeys_strict(&hk_path).unwrap();
+    assert_eq!(saved.hotkeys[0].task_settings.route_overrides.iter().find(|o| o.file_type == "Premade:Images").unwrap().instance_id.as_deref(), Some(imgur.id.as_str()));
+    // Again: nothing changes. In sandbox: refused. Against an empty table: reported, not written.
+    assert_eq!(repair_hotkeys_file(false, &hk_path, None, &mut hotkeys, &preview, &table).unwrap().changed, 0);
+    assert!(repair_hotkeys_file(true, &hk_path, None, &mut hotkeys, &preview, &table).is_err());
+    let mut other = imgur_hotkey(false);
+    let none = repair_hotkeys_file(false, &hk_path, None, &mut other, &preview, &sharex_uploaders::FileTypeRouteTable::default()).unwrap();
+    assert!(none.changed == 0 && !none.unmatched.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn repair_refuses_ambiguous_swapped_or_edited_matches_and_keeps_existing_overrides() {
+    let (app, hotkeys, uploaders, _) = load(UPLOADERS[1].1);
+    let first = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
+    let mut table = sharex_uploaders::FileTypeRouteTable::default();
+    install_migrated_table(&mut table, &first).unwrap();
+    let preview = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, None);
+    let run = |table: &sharex_uploaders::FileTypeRouteTable| {
+        let mut h = hotkeys.clone();
+        sharex_uploaders::instances::repair_hotkey_overrides(&mut h, &preview, table)
+    };
+    let base = run(&table);
+    assert!(base.changed > 0 && base.unmatched.is_empty(), "{:?}", base.unmatched);
+
+    // Duplicate names: two Imgur instances of the same name are ambiguous.
+    let mut dup = table.clone();
+    let imgur = dup.instances.iter().find(|i| i.uploader == "Imgur").unwrap().clone();
+    dup.instances.push(imgur);
+    assert!(run(&dup).unmatched.iter().any(|l| l.contains("Imgur")));
+
+    // Edited legacy config: the custom uploader's URL changed, so it is not the same account.
+    let custom = |t: &sharex_uploaders::FileTypeRouteTable| t.instances.iter().position(|i| i.name == "My image host").unwrap();
+    assert!(table.instances[custom(&table)].settings.get("RequestURL").is_some(), "{:?}", table.instances[custom(&table)].settings);
+    let mut edited = table.clone();
+    let i = custom(&edited);
+    edited.instances[i].settings.as_object_mut().unwrap().insert("RequestURL".into(), Value::String("https://elsewhere.example/up".into()));
+    assert!(run(&edited).unmatched.len() > base.unmatched.len());
+
+    // Swapped names between two instances of one uploader whose settings differ.
+    let mut swapped = table.clone();
+    let customs: Vec<usize> = swapped.instances.iter().enumerate().filter(|(_, i)| i.uploader == "CustomUploader").map(|(n, _)| n).collect();
+    if customs.len() >= 2 {
+        let (a, b) = (swapped.instances[customs[0]].name.clone(), swapped.instances[customs[1]].name.clone());
+        swapped.instances[customs[0]].name = b;
+        swapped.instances[customs[1]].name = a;
+        assert!(run(&swapped).changed <= base.changed);
+    }
+
+    // An override the hotkey already has is kept, not replaced.
+    let mut h = hotkeys.clone();
+    let idx = preview.hotkey_route_overrides[0].0;
+    h.hotkeys[idx].task_settings.route_overrides = vec![sharex_core::settings::TaskRouteOverride { file_type: preview.hotkey_route_overrides[0].1[0].file_type.clone(), instance_id: Some("mine".into()) }];
+    let out = sharex_uploaders::instances::repair_hotkey_overrides(&mut h, &preview, &table);
+    assert!(!out.kept.is_empty());
+    assert_eq!(h.hotkeys[idx].task_settings.route_overrides[0].instance_id.as_deref(), Some("mine"));
 }

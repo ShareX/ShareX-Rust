@@ -95,6 +95,20 @@ impl Default for EditorConfig {
     }
 }
 
+/// The panels' transitions (`Border.editor-sidebar`, `Border.floating-panel`).
+pub(crate) struct PanelTransitions {
+    pub(crate) background: crate::transition::Transition,
+    pub(crate) effect_panel: crate::transition::Transition,
+    pub(crate) browser: crate::transition::Transition,
+}
+
+impl Default for PanelTransitions {
+    fn default() -> Self {
+        use crate::transition::{Transition, FLOATING_PANEL, SIDEBAR_MOVE};
+        Self { background: Transition::new(SIDEBAR_MOVE), effect_panel: Transition::new(SIDEBAR_MOVE), browser: Transition::new(FLOATING_PANEL) }
+    }
+}
+
 pub struct EditorView {
     pub editor: Editor,
     toolbar_layout: ToolbarLayout,
@@ -139,6 +153,8 @@ pub struct EditorView {
     pub(crate) background: crate::background_panel::BackgroundState,
     /// The effect browser and the effect panel.
     pub(crate) effects: crate::effects_panel::EffectsState,
+    /// The open and close transitions of the Background panel, the effect panel and the effect browser.
+    pub(crate) anim: PanelTransitions,
     /// The frame layout from the last layout, while the Background panel is open.
     bg_layout: Option<sharex_render::background::Layout>,
     /// The edit count when the image was opened or last saved, for the exit confirmation.
@@ -250,6 +266,7 @@ impl EditorView {
             room: (0.0, 0.0),
             background: Default::default(),
             effects: Default::default(),
+            anim: PanelTransitions::default(),
             bg_layout: None,
             saved_edits: 0,
             close_confirmed: false,
@@ -293,9 +310,10 @@ impl EditorView {
     fn layout(&mut self, window: &Window) -> Placement {
         let viewport = window.viewport_size();
         // The Background panel takes the left side.
-        let left = if self.background.open { crate::background_panel::PANEL_WIDTH } else { 0.0 };
+        // Their width moves with their open and close transitions.
+        let left = crate::background_panel::PANEL_WIDTH * self.anim.background.value(crate::transition::SIDEBAR_MOVE);
         // The effect panel takes the right side.
-        let right = if self.effect_panel_open() { crate::effects_panel::SIDEBAR_WIDTH } else { 0.0 };
+        let right = crate::effects_panel::SIDEBAR_WIDTH * self.anim.effect_panel.value(crate::transition::SIDEBAR_MOVE);
         let host = Bounds::new(
             point(px(CANVAS_MARGIN + left), px(CANVAS_MARGIN)),
             size(viewport.width - px(2.0 * CANVAS_MARGIN + left + right), viewport.height - px(2.0 * CANVAS_MARGIN)),
@@ -305,7 +323,13 @@ impl EditorView {
         let (cw, ch) = self.content_size();
         let (hw, hh) = (f32::from(host.size.width), f32::from(host.size.height));
         let scale = window.scale_factor();
-        let snap = |v: f32| (v * scale).round() / scale;
+        // Avalonia's layout rounding (`Math.Round`) takes a half to the even pixel.
+        let snap = |v: f32| {
+            let d = v * scale;
+            let r = d.round();
+            let r = if (d - d.trunc()).abs() == 0.5 && r % 2.0 != 0.0 { r - d.signum() } else { r };
+            r / scale
+        };
         let place = |content: f32, available: f32, scroll: &mut f32| -> f32 {
             if content <= available {
                 *scroll = 0.0;
@@ -1711,6 +1735,10 @@ impl ToolbarHost for EditorView {
         self.apply(changes, window, cx);
     }
 
+    fn favorite_effects_menu(&self, cx: &mut Context<Self>) -> Vec<MenuEntry> {
+        crate::effects_panel::favorite_effects_menu(&cx.entity(), &self.editor.options.favorite_effects)
+    }
+
     fn file_menu(&self, cx: &mut Context<Self>) -> Vec<MenuEntry> {
         let view = cx.entity();
         let v1 = view.clone();
@@ -1779,6 +1807,12 @@ impl Render for EditorView {
         let p = theme.palette.clone();
         crate::text_box::sync_text_box(self, window, cx);
         toolbar::sync_color_picker(self, cx);
+        self.anim.background.sync(self.background.open);
+        self.anim.effect_panel.sync(self.effect_panel_open());
+        self.anim.browser.sync(self.effects.browser_open);
+        if self.anim.background.animating() || self.anim.effect_panel.animating() || self.anim.browser.animating() {
+            window.request_animation_frame();
+        }
         let pl = self.layout(window);
         self.ensure_tiles();
         self.ensure_layer(pl, window);

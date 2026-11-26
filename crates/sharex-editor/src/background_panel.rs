@@ -255,15 +255,22 @@ impl EditorView {
     }
 
     /// The panel on the left of the canvas.
+    /// The Background panel, opening and closing with its transition.
     pub(crate) fn background_panel(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.background.open {
+        if !self.anim.background.visible() {
             return None;
         }
+        let panel = self.background_panel_content(p, window, cx)?;
+        Some(crate::transition::sidebar(&self.anim.background, false, PANEL_WIDTH, panel))
+    }
+
+    fn background_panel_content(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let _ = window;
         let o = self.editor.options.clone();
         let can_smart = self.can_smart_pad();
         let capsule = |text: String| {
-            div().px(px(6.0)).py(px(3.0)).rounded(px(4.0)).bg(hsla(p.accent_start)).text_color(hsla(p.accent_foreground)).child(text)
+            // `Border.capsule`: the accent gradient.
+            div().px(px(6.0)).py(px(3.0)).rounded(px(4.0)).bg(sharex_ui::accent_gradient(p)).text_color(hsla(p.accent_foreground)).child(text)
         };
         let slider = |id: &'static str, label: sharex_l10n::Key, value: f64, max: f32, set: fn(&mut sharex_annotate::EditorOptions, f64), cx: &mut Context<Self>| {
             let entity = cx.entity();
@@ -271,7 +278,7 @@ impl EditorView {
                 .flex()
                 .flex_col()
                 .child(div().flex().items_center().child(div().flex_1().child(tr(label))).child(capsule(format!("{:.0} px", value))))
-                .child(sharex_ui::slider::Slider::new(id, value as f32, 0.0, max).step(1.0).width(250.0).height(52.0).track(p.control_background_disabled).on_change(move |v, _, cx| {
+                .child(sharex_ui::slider::Slider::new(id, value as f32, 0.0, max).step(1.0).width(250.0).height(52.0).track_height(2.0).track(sharex_ui::slider::fluent_track(p)).on_change(move |v, _, cx| {
                     entity.update(cx, |this, cx| {
                         set(&mut this.editor.options, v.round() as f64);
                         this.background_changed(cx);
@@ -499,7 +506,8 @@ impl EditorView {
                 .bottom_0()
                 .w(px(PANEL_WIDTH))
                 .bg(hsla(p.background_panel))
-                .border_r_1()
+                // `.left.open`: the border shows only while it is open.
+                .when(self.anim.background.is_open(), |d| d.border_r_1())
                 .border_color(hsla(p.border))
                 .overflow_y_scroll()
                 .child(

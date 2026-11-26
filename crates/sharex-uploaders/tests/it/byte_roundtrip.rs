@@ -343,3 +343,31 @@ fn byte_roundtrip_hosted_sxcu() {
     // newline, against the output's end.
     assert_first_difference("Hosted.sxcu", &fixture_bytes(SXCU), &actual, 16, "", END);
 }
+
+/// The text of the `"FTPAccountList": [...]` entry, as written.
+fn ftp_account_list_text(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let start = text.find("  \"FTPAccountList\": [").expect("the file has FTPAccountList");
+    let end = text[start..].find("\n  ],\n").expect("the list ends") + start + "\n  ],\n".len();
+    text[start..end].to_string()
+}
+
+#[test]
+fn ftp_accounts_are_written_byte_for_byte_as_the_fixture_holds_them() {
+    // The fixture's list has a populated FTPS account (all fields, the get-only FTPAddress and Preview* keys between
+    // HttpHomePathNoExtension and FTPSEncryption) and an SFTP one with null Name, Host and SubFolderPath and a key this
+    // port does not know. The list as a string, not as values: key order, nulls, escapes and indentation.
+    let text = UPLOADERS_ACCOUNTS.trim_start_matches('\u{feff}');
+    let mut config: UploadersConfig = serde_json::from_str(text).unwrap();
+    assert_eq!(config.ftp_account_list.len(), 2);
+    let actual = uploaders_save_bytes("uploaders-ftp-accounts", &mut config);
+    assert_eq!(ftp_account_list_text(&actual), ftp_account_list_text(&fixture_bytes(UPLOADERS_ACCOUNTS)));
+}
+
+#[test]
+fn a_null_in_an_ftp_account_never_fails_the_whole_config() {
+    let text = r#"{ "FTPAccountList": [ { "Port": null, "IsActive": null, "HttpHomePathNoExtension": null, "Protocol": null } ] }"#;
+    let config: UploadersConfig = serde_json::from_str(text).unwrap();
+    let a = &config.ftp_account_list[0];
+    assert_eq!((a.port, a.is_active, a.http_home_path_auto_add_sub_folder_path), (21, false, true));
+}

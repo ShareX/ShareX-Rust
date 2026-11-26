@@ -81,4 +81,28 @@
   <data name="StartScreen_RunAtLogin" xml:space="preserve">
     <value>Run ShareX when you log in</value>
   </data>
+  <data name="SettingsTransfer_SecretsNotIncluded" xml:space="preserve">
+    <value>Credentials that destinations keep in this computer's secret store are not part of a backup.</value>
+  </data>
+  <data name="SettingsTransfer_NeedsCredentials" xml:space="preserve">
+    <value>These destinations need their credentials or a new sign-in on this computer: {0}</value>
+  </data>
+  <data name="SettingsTransfer_HistoryNotImported" xml:space="preserve">
+    <value>The upload history in the backup was not imported.</value>
+  </data>
+  <data name="SettingsTransfer_SettingsBackedUpTo" xml:space="preserve">
+    <value>The previous settings were copied to {0}</value>
+  </data>
+  <data name="SettingsTransfer_ResetKeepsDestinations" xml:space="preserve">
+    <value>Destinations and the credentials stored for them are kept.</value>
+  </data>
+  <data name="SettingsTransfer_ResetDefaultAccount" xml:space="preserve">
+    <value>These destinations used the default account, which was reset: {0}</value>
+  </data>
+  <data name="ApplicationSettingsWindow_System" xml:space="preserve">
+    <value>System</value>
+  </data>
+  <data name="ApplicationSettingsWindow_StartupDisabledInSystemSettings" xml:space="preserve">
+    <value>Startup has been disabled in the system settings</value>
+  </data>
 </root>

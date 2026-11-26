@@ -17,7 +17,8 @@ use crate::instances::DestinationInstance;
 use crate::oauth::listener::{OAuthListenerError, authorize_in_browser};
 use crate::oauth::oauth2::{self, OAuth2ClientConfig};
 use crate::oauth::secrets::SecretStore;
-use crate::oauth::{OAuth2Info, OAuth2Token};
+use crate::oauth::pasted::normalize_pasted_code;
+use crate::oauth::{OAuth2ChallengeMethod, OAuth2Info, OAuth2Token};
 use crate::{box_storage, dropbox, gcs, gist, google_drive, imgur, onedrive, youtube};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -63,15 +64,21 @@ pub fn oauth2_client_config_for(uploader: &str) -> Option<OAuth2ClientConfig> {
         extra_auth_params: Vec::new(),
         extra_token_params: Vec::new(),
     };
+    let with_pkce = |mut c: OAuth2ClientConfig| {
+        c.pkce = Some(OAuth2ChallengeMethod::Sha256);
+        c
+    };
     Some(match uploader {
-        "Dropbox" => plain(dropbox::AUTHORIZE_URL, format!("{}/oauth2/token", dropbox::API_BASE), ""),
+        // Dropbox and Box support PKCE (RFC 7636); it is sent on both mechanisms.
+        "Dropbox" => with_pkce(plain(dropbox::AUTHORIZE_URL, format!("{}/oauth2/token", dropbox::API_BASE), "")),
         "Imgur" => plain(
             &format!("{}/oauth2/authorize", imgur::IMGUR_API_BASE),
             format!("{}/oauth2/token", imgur::IMGUR_API_BASE),
             "",
         ),
-        "Gist" => plain(gist::AUTHORIZE_URL, gist::ACCESS_TOKEN_URL.into(), "gist"),
-        "Box" => plain(box_storage::AUTHORIZE_URL, box_storage::TOKEN_URL.into(), ""),
+        // GitHub's standard OAuth endpoints, which support PKCE.
+        "Gist" => with_pkce(plain(gist::AUTHORIZE_URL, gist::ACCESS_TOKEN_URL.into(), "gist")),
+        "Box" => with_pkce(plain(box_storage::AUTHORIZE_URL, box_storage::TOKEN_URL.into(), "")),
         "OneDrive" => onedrive::oauth2_config(),
         "GoogleDrive" => google_drive::oauth2_config(),
         "YouTube" => youtube::oauth2_config(),
@@ -161,21 +168,153 @@ pub fn authorize_instance(
         Err(OAuthListenerError::Cancelled) => return Err("Sign-in was cancelled.".into()),
         Err(OAuthListenerError::Timeout) => return Err("Sign-in timed out waiting for the browser.".into()),
         Err(OAuthListenerError::AuthorizationFailed(m)) => {
-            let detail = errors.first().cloned().unwrap_or(m);
+            let detail = if errors.is_empty() { crate::oauth::listener::sanitize_provider_text(&m) } else { oauth_error_detail(&errors) };
             return Err(format!("Sign-in failed: {detail}"));
         }
         Err(e) => return Err(format!("Sign-in failed: {e}")),
     }
+    finish_signed_in(job, &mut errors, info, account_key, config)
+}
+
+/// A short, safe reason for a failed token request. `errors` holds the full HTTP report (request address, headers
+/// and body), which must not reach the status line, so only the OAuth `"error"` value is taken from it.
+fn oauth_error_detail(errors: &[String]) -> String {
+    let text = errors.join("\n");
+    let code = text
+        .split_once("\"error\"")
+        .map(|(_, rest)| rest.trim_start().trim_start_matches(':').trim_start())
+        .and_then(|rest| rest.strip_prefix('"'))
+        .map(|rest| rest.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ' ')).take(60).collect::<String>())
+        .filter(|c| !c.is_empty());
+    match code {
+        Some(c) => format!("the provider answered \"{c}\""),
+        None => "the provider did not accept the code".into(),
+    }
+}
+
+/// Checks the token and looks up who signed in, for both mechanisms.
+fn finish_signed_in(
+    job: &Job,
+    errors: &mut Vec<String>,
+    info: OAuth2Info,
+    account_key: &'static str,
+    config: &OAuth2ClientConfig,
+) -> Result<SignedIn, String> {
     if !info.is_authorized() {
         return Err("Sign-in failed: the provider returned no access token.".into());
     }
     let mut who = String::new();
     if let Some(endpoint) = config.user_info_endpoint.as_deref()
-        && let Some(user) = oauth2::fetch_user_info(job, &mut errors, &info, endpoint)
+        && let Some(user) = oauth2::fetch_user_info(job, errors, &info, endpoint)
     {
         who = user.name;
     }
     Ok(SignedIn { account_key, info, who })
+}
+
+/// How an instance signs in. See [`default_sign_in_method`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignInMethod {
+    /// RFC 8252 loopback redirect: the app listens on `127.0.0.1` and the browser returns the code to it.
+    Loopback,
+    /// The provider shows a code (or PIN) after approval and the user pastes it into the app.
+    PastedCode,
+}
+
+/// The mechanism ShareX's own client app of `uploader` can use, because it decides which redirect URIs are
+/// registered with the provider and we cannot register new ones. Google accepts any loopback port for a desktop
+/// client. Dropbox, Box, OneDrive and Gist were registered with `https://getsharex.com/callback/` (or none, so the
+/// provider shows the code) and Imgur uses a PIN: all five stay on a pasted code.
+pub fn default_sign_in_method(uploader: &str) -> SignInMethod {
+    match uploader {
+        "Dropbox" | "Box" | "OneDrive" | "Gist" | "Imgur" => SignInMethod::PastedCode,
+        _ => SignInMethod::Loopback,
+    }
+}
+
+/// The settings key, under the account object, that picks the mechanism (`"Sign_In_Method": "Loopback"` or
+/// `"PastedCode"`). It applies to every instance that has it, also one using ShareX's shared client app (then a
+/// provider that rejects the redirect gives a plain error); without it the provider's default is used.
+pub const SIGN_IN_METHOD_KEY: &str = "Sign_In_Method";
+
+/// The mechanism of `instance`: its `Sign_In_Method` setting if it has one, else [`default_sign_in_method`].
+/// Imgur is always a PIN (its sign-in has no redirect).
+pub fn sign_in_method_for(instance: &DestinationInstance) -> SignInMethod {
+    let default = default_sign_in_method(&instance.uploader);
+    if instance.uploader == "Imgur" {
+        return default;
+    }
+    let chosen = account_key_for(&instance.uploader)
+        .and_then(|k| instance.settings.get(k))
+        .and_then(|o| o.get(SIGN_IN_METHOD_KEY))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
+    match chosen.as_deref() {
+        Some("loopback") => SignInMethod::Loopback,
+        Some("pastedcode" | "pasted_code" | "pasted") => SignInMethod::PastedCode,
+        _ => default,
+    }
+}
+
+/// The redirect URI sent with a pasted-code sign-in: the page that shows the code. `None` sends none (Dropbox and
+/// Box then use the one registered with the app, as ShareX 18 does); Imgur uses a PIN, not a redirect.
+pub fn pasted_redirect_uri(uploader: &str) -> Option<&'static str> {
+    match uploader {
+        "OneDrive" => Some(onedrive::CALLBACK_URL),
+        "Gist" => Some(gist::SHAREX_CALLBACK_URL),
+        _ => None,
+    }
+}
+
+/// A pasted-code sign-in that has opened the browser and waits for the code. Holds the PKCE verifier and the
+/// client secret: it has no `Debug` on purpose.
+#[derive(Clone)]
+pub struct PendingCode {
+    uploader: String,
+    account_key: &'static str,
+    info: OAuth2Info,
+    config: OAuth2ClientConfig,
+    redirect_uri: Option<String>,
+    /// The address to open in the browser.
+    pub url: String,
+}
+
+/// Builds the authorization address of a pasted-code sign-in (PKCE where configured, no loopback, no `state`:
+/// the user carries the code by hand, so there is no redirect to forge). Opens nothing and stores nothing.
+pub fn begin_pasted_code(uploader: &str, client: (String, String), config: &OAuth2ClientConfig) -> Result<PendingCode, String> {
+    let account_key = account_key_for(uploader).ok_or_else(|| format!("{uploader} does not sign in with OAuth 2.0."))?;
+    let mut info = OAuth2Info::new(client.0, client.1);
+    let redirect_uri = pasted_redirect_uri(uploader).map(str::to_string);
+    let url = if uploader == "Imgur" {
+        imgur::authorization_url(&info.client_id)
+    } else {
+        oauth2::build_authorization_url(&mut info, config, redirect_uri.as_deref(), None)
+    };
+    Ok(PendingCode { uploader: uploader.to_string(), account_key, info, config: config.clone(), redirect_uri, url })
+}
+
+/// Exchanges the pasted `code` (or PIN, or the whole redirect address) for tokens. Touches no store. On an error the
+/// pending sign-in is unchanged, so the user can paste again.
+pub fn complete_pasted_code(job: &Job, pending: &PendingCode, code: &str) -> Result<SignedIn, String> {
+    complete_pasted_code_at(job, pending, code, None)
+}
+
+/// [`complete_pasted_code`] with the Imgur API base overridden, for tests (the other providers take their endpoint
+/// from the config).
+pub fn complete_pasted_code_at(job: &Job, pending: &PendingCode, code: &str, imgur_api_base: Option<&str>) -> Result<SignedIn, String> {
+    let code = normalize_pasted_code(code)?;
+    let mut info = pending.info.clone();
+    let mut errors = Vec::new();
+    let ok = if pending.uploader == "Imgur" {
+        imgur::exchange_pin_at(job, &mut errors, &mut info, &code, imgur_api_base.unwrap_or(imgur::IMGUR_API_BASE))
+    } else {
+        oauth2::exchange_code(job, &mut errors, &mut info, &pending.config, &code, pending.redirect_uri.as_deref())
+    };
+    if !ok {
+        let detail = oauth_error_detail(&errors);
+        return Err(format!("Sign-in failed: {detail}"));
+    }
+    finish_signed_in(job, &mut errors, info, pending.account_key, &pending.config)
 }
 
 fn account_extra(key: &str, info: &OAuth2Info) -> BTreeMap<String, String> {
@@ -195,7 +334,14 @@ fn set_account_object(settings: &mut Value, key: &str, client_id: &str) {
         *settings = json!({});
     }
     if let Value::Object(map) = settings {
-        map.insert(key.to_string(), json!({ "Client_ID": client_id }));
+        // The chosen sign-in mechanism is a setting, not a credential: it survives a sign-in.
+        let method = map.get(key).and_then(|o| o.get(SIGN_IN_METHOD_KEY)).cloned();
+        let mut account = serde_json::Map::new();
+        account.insert("Client_ID".into(), json!(client_id));
+        if let Some(m) = method {
+            account.insert(SIGN_IN_METHOD_KEY.into(), m);
+        }
+        map.insert(key.to_string(), Value::Object(account));
     }
 }
 

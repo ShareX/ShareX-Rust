@@ -1,0 +1,236 @@
+//! The Export and import card of the Settings page (`ApplicationSettingsWindow`'s `ExportAndImport` section): which
+//! parts to export, and the Export, Import and Reset settings buttons. The files and the settings they hold are
+//! `crate::settings_transfer`.
+
+use crate::settings_transfer as transfer;
+use crate::state::AppState;
+use gpui::{div, App, IntoElement, Window};
+use sharex_core::settings::transfer::ARCHIVE_EXTENSION;
+use sharex_l10n::{helpers as h, main as m, tr};
+use sharex_ui::settings::{Card, Row};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+/// `ExportSettings` and `ExportHistory`: both on, as in the view model.
+struct ExportOptions {
+    settings: bool,
+    history: bool,
+}
+
+impl Default for ExportOptions {
+    fn default() -> Self {
+        Self { settings: true, history: true }
+    }
+}
+
+impl gpui::Global for ExportOptions {}
+
+/// `StatusMessage`: the result of the last action, shown under the buttons.
+#[derive(Default)]
+struct Status(String);
+
+impl gpui::Global for Status {}
+
+fn options(cx: &App) -> (bool, bool) {
+    cx.try_global::<ExportOptions>().map_or((true, true), |o| (o.settings, o.history))
+}
+
+fn set_status(text: String, cx: &mut App) {
+    cx.default_global::<Status>().0 = text;
+    cx.refresh_windows();
+}
+
+/// The Export and import card.
+pub fn card() -> Card {
+    Card::new(
+        tr(m::ApplicationSettingsWindow_ExportAndImport),
+        vec![
+            Row::Hint(tr(m::ApplicationSettingsWindow_DoNotShareAnExportedBackupItCanContainPrivateInformationSuchAsAccountDetailsAndUploadHistory).into()),
+            Row::Hint(tr(m::SettingsTransfer_SecretsNotIncluded).into()),
+            Row::check(
+                tr(m::ApplicationSettingsWindow_Settings),
+                |cx| options(cx).0,
+                |v, cx| cx.default_global::<ExportOptions>().settings = v,
+            ),
+            Row::check(
+                tr(m::ApplicationSettingsWindow_History),
+                |cx| options(cx).1,
+                |v, cx| cx.default_global::<ExportOptions>().history = v,
+            ),
+            Row::Buttons(vec![
+                (tr(m::ApplicationSettingsWindow_Export).into(), Rc::new(|_, cx| export(cx))),
+                (tr(m::ApplicationSettingsWindow_Import).into(), Rc::new(|_, cx| import(cx))),
+                (tr(m::ApplicationSettingsWindow_ResetSettings).into(), Rc::new(reset)),
+            ]),
+            Row::Custom(Rc::new(|_window: &mut Window, cx: &mut App| {
+                let p = sharex_ui::Theme::get(cx).palette.clone();
+                let text = cx.try_global::<Status>().map(|s| s.0.clone()).unwrap_or_default();
+                if text.is_empty() {
+                    return div().into_any_element();
+                }
+                sharex_ui::form::hint(text, &p).into_any_element()
+            })),
+        ],
+    )
+}
+
+/// An error box over the active window, as `MessageBox.Show(..., MessageBoxIcon.Error)`.
+fn show_error(body: String, cx: &mut App) {
+    let Some(handle) = cx.active_window() else { return };
+    let _ = handle.update(cx, |_, window, cx| {
+        let answer = window.prompt(gpui::PromptLevel::Critical, tr(m::SettingManager_ErrorTitle), Some(&body), &[tr(h::MyMessageBox_MyMessageBox_OK)], cx);
+        // Dropping the answer would close the box at once.
+        cx.spawn(async move |_| {
+            let _ = answer.await;
+        })
+        .detach();
+    });
+}
+
+fn start_directory() -> PathBuf {
+    dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default()
+}
+
+/// `ShareX-<version>-<machine>-backup.sxb`.
+fn suggested_name() -> String {
+    let machine = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default();
+    let machine: String = machine.to_lowercase().chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
+    let machine = if machine.is_empty() { String::new() } else { format!("{machine}-") };
+    format!("ShareX-{}-{machine}backup.{ARCHIVE_EXTENSION}", sharex_core::settings::SHAREX_VERSION)
+}
+
+/// `OnExportClick` and `ExportAsync`: saves the settings first (`SettingManager.SaveAllSettings`), asks where to
+/// put the backup, and writes it off the UI thread.
+fn export(cx: &mut App) {
+    let (settings, history) = options(cx);
+    if !settings && !history {
+        return;
+    }
+    AppState::get_mut(cx).save();
+    let entries = if settings {
+        match transfer::export_entries(AppState::get(cx)) {
+            Ok(entries) => entries,
+            Err(e) => {
+                log::error!("export failed: {e}");
+                set_status(tr(m::ApplicationSettingsWindow_BackupExportFailed).to_string(), cx);
+                return show_error(tr(m::SettingManager_ExportBackupError).replace("{0}", &e.to_string()), cx);
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    let history_db = history.then(|| AppState::get(cx).paths.history_file());
+    let receiver = cx.prompt_for_new_path(&start_directory(), Some(&suggested_name()));
+    cx.spawn(async move |cx| {
+        let path = match receiver.await {
+            Ok(Ok(Some(path))) => path,
+            Ok(Err(e)) => {
+                log::warn!("the export save dialog failed: {e:#}");
+                return;
+            }
+            _ => return,
+        };
+        cx.update(|cx| set_status(tr(m::ApplicationSettingsWindow_ExportingBackup).to_string(), cx));
+        let target = path.clone();
+        // The history is copied and the archive compressed here, not on the UI thread.
+        let result = cx.background_executor().spawn(async move { transfer::export_archive(&target, entries, history_db.as_deref()) }).await;
+        cx.update(|cx| match result {
+            Ok(()) => set_status(tr(m::ApplicationSettingsWindow_BackupExportedTo).replace("{0}", &path.to_string_lossy()), cx),
+            Err(e) => {
+                log::error!("export failed: {e}");
+                set_status(tr(m::ApplicationSettingsWindow_BackupExportFailed).to_string(), cx);
+                show_error(tr(m::SettingManager_ExportBackupError).replace("{0}", &e.to_string()), cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// `OnImportClick` and `ImportAsync`: picks a backup, reads and checks all of it off the UI thread, and only then
+/// replaces the settings.
+fn import(cx: &mut App) {
+    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+    cx.spawn(async move |cx| {
+        let Some(path) = receiver.await.ok().and_then(|r| r.ok()).flatten().and_then(|paths| paths.into_iter().next()) else { return };
+        if !path.is_file() {
+            return;
+        }
+        cx.update(|cx| set_status(tr(m::ApplicationSettingsWindow_ImportingBackup).to_string(), cx));
+        let source = path.clone();
+        let prepared = cx.background_executor().spawn(async move { transfer::prepare_import(&source) }).await;
+        cx.update(|cx| {
+            let secrets = AppState::get(cx).secrets.clone();
+            let result = prepared.and_then(|prepared| transfer::apply_import(AppState::get_mut(cx), prepared, secrets.as_ref()));
+            match result {
+                Ok(outcome) => {
+                    reload(cx);
+                    set_status(done_message(tr(m::ApplicationSettingsWindow_BackupImportedFrom).replace("{0}", &path.to_string_lossy()), &outcome), cx);
+                }
+                Err(e) => {
+                    log::warn!("import of {} failed: {e}", path.display());
+                    set_status(tr(m::ApplicationSettingsWindow_BackupImportFailed).to_string(), cx);
+                    show_error(tr(m::SettingManager_ImportBackupError).replace("{0}", &e.to_string()), cx);
+                }
+            }
+        });
+    })
+    .detach();
+}
+
+/// `ResetAsync`: asks first (`MessageBoxButtons.YesNo`), then resets.
+fn reset(window: &mut Window, cx: &mut App) {
+    let answer = window.prompt(
+        gpui::PromptLevel::Warning,
+        &format!("ShareX - {}", tr(m::Confirmation)),
+        Some(&format!("{}\n{}", tr(m::ApplicationSettingsForm_btnResetSettings_Click_WouldYouLikeToResetShareXSettings), tr(m::SettingsTransfer_ResetKeepsDestinations))),
+        &[tr(h::MyMessageBox_MyMessageBox_Yes), tr(h::MyMessageBox_MyMessageBox_No)],
+        cx,
+    );
+    cx.spawn(async move |cx| {
+        if let Ok(0) = answer.await {
+            cx.update(|cx| match transfer::reset(AppState::get_mut(cx)) {
+                Ok(outcome) => {
+                    reload(cx);
+                    let first = format!("{} {}", tr(m::ApplicationSettingsWindow_SettingsReset), tr(m::SettingsTransfer_ResetKeepsDestinations));
+                    set_status(done_message(first, &outcome), cx);
+                }
+                Err(e) => {
+                    log::error!("reset failed: {e}");
+                    set_status(e.to_string(), cx);
+                    show_error(e.to_string(), cx);
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+/// The status after an import or reset: what was done, where the old files went, and what is left to do.
+fn done_message(first: String, outcome: &transfer::Outcome) -> String {
+    let mut lines = vec![first];
+    if let Some(folder) = &outcome.backup {
+        lines.push(tr(m::SettingsTransfer_SettingsBackedUpTo).replace("{0}", &folder.to_string_lossy()));
+    }
+    if outcome.history_skipped {
+        lines.push(tr(m::SettingsTransfer_HistoryNotImported).to_string());
+    }
+    if !outcome.default_account_instances.is_empty() {
+        lines.push(tr(m::SettingsTransfer_ResetDefaultAccount).replace("{0}", &outcome.default_account_instances.join(", ")));
+    }
+    if !outcome.needs_credentials.is_empty() {
+        lines.push(tr(m::SettingsTransfer_NeedsCredentials).replace("{0}", &outcome.needs_credentials.join(", ")));
+    }
+    lines.join("\n")
+}
+
+/// What `LanguageHelper.ChangeLanguage`, `Reload` and `UpdateApplicationAsync` do after the settings were replaced:
+/// the language, the theme, the hotkeys and the main window follow the new settings, and the personal folder box
+/// shows what `PersonalPath.cfg` says.
+fn reload(cx: &mut App) {
+    crate::apply_language(cx);
+    crate::apply_theme(cx);
+    crate::hotkeys::register_all(cx);
+    crate::main_window::refresh(cx);
+    super::set_personal_path_text(sharex_core::paths::read_personal_path_config(&sharex_core::paths::personal_path_config_file()), cx);
+    cx.refresh_windows();
+}

@@ -91,7 +91,7 @@ pub fn upload_with_endpoint(
 
     let parsed_upload_path = NameParser::parse_with(NameParserType::FilePath, &config.b2_upload_path);
     let destination_path = url::combine(&parsed_upload_path, file_name);
-    let meta_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone() };
+    let meta_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None };
 
     // Step 1: authorize account / application key.
     let auth = match authorize(&meta_job, authorize_url, &config.b2_application_key_id, &config.b2_application_key) {

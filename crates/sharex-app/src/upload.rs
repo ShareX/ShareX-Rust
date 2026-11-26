@@ -40,7 +40,7 @@ pub fn destinations(task: &TaskSettings) -> Destinations {
     }
 }
 
-/// The uploader settings for a task: a task can override the custom uploader to use (`OverrideCustomUploader`).
+/// The uploader settings for a task: a task can override the custom uploader (`OverrideCustomUploader`) and the FTP account (`OverrideFTP`) to use.
 fn config_for(task: &TaskSettings, config: &UploadersConfig) -> UploadersConfig {
     let mut config = config.clone();
     if task.override_custom_uploader && !config.custom_uploaders_list.is_empty() {
@@ -50,6 +50,13 @@ fn config_for(task: &TaskSettings, config: &UploadersConfig) -> UploadersConfig 
         config.custom_file_uploader_selected = index;
         config.custom_url_shortener_selected = index;
         config.custom_url_sharing_service_selected = index;
+    }
+    if task.override_ftp && !config.ftp_account_list.is_empty() {
+        // `FTPFileUploaderService.CreateUploader`: `BetweenOrDefault(0, Count - 1)` takes account 0 for an index out of range.
+        let index = if (0..config.ftp_account_list.len() as i32).contains(&task.ftp_index) { task.ftp_index } else { 0 };
+        config.ftp_selected_image = index;
+        config.ftp_selected_text = index;
+        config.ftp_selected_file = index;
     }
     config
 }
@@ -85,7 +92,13 @@ impl CapturedFile {
 /// `$filenamenoext`, `$filepath`, `$folderpath`, `$foldername`, `$thumbnailfilename`, `$thumbnailfilenamenoext`
 /// and `$uploadtime`, after the name parser.
 pub fn parse_upload_info(pattern: &str, item: &TaskItem, result: &UploadResult, upload_ms: u128) -> String {
-    let mut out = sharex_core::name_parser::NameParser::parse_with(sharex_core::name_parser::NameParserType::Text, pattern);
+    let text = sharex_core::name_parser::NameParser::parse_with(sharex_core::name_parser::NameParserType::Text, pattern);
+    replace_upload_info(text, item, result, Some(upload_ms))
+}
+
+/// The `$` variables of `UploadInfoParser.Parse` in `out`, which has already been through a name parser. `$uploadtime`
+/// is replaced only when there is an upload time (`Info.UploadDuration`).
+pub fn replace_upload_info(mut out: String, item: &TaskItem, result: &UploadResult, upload_ms: Option<u128>) -> String {
     let file_path = item.file_path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let mut best = result.best_url().to_string();
     if best.is_empty() {
@@ -108,9 +121,11 @@ pub fn parse_upload_info(pattern: &str, item: &TaskItem, result: &UploadResult, 
         ("$foldername", name(&folder)),
         ("$thumbnailfilenamenoext", stem(&thumb)),
         ("$thumbnailfilename", name(&thumb)),
-        ("$uploadtime", upload_ms.to_string()),
     ] {
         out = out.replace(k, &v);
+    }
+    if let Some(ms) = upload_ms {
+        out = out.replace("$uploadtime", &ms.to_string());
     }
     out
 }
@@ -173,7 +188,8 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
     };
     let proxy = job_proxy(&state.config);
     let progress: Arc<Mutex<Option<Progress>>> = Arc::new(Mutex::new(None));
-    let cancel = Arc::new(AtomicBool::new(false));
+    // A download task has its stop flag from the moment it is listed (`upload_jobs::begin_download_row`).
+    let cancel = state.tasks.iter().find(|t| t.id == item_id).and_then(|t| t.upload_cancel.clone()).unwrap_or_default();
     let job = Job {
         progress: Some({
             let p = progress.clone();
@@ -181,6 +197,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
         }),
         cancel: cancel.clone(),
         proxy,
+        known_hosts: state.paths.sftp_known_hosts_file(),
     };
     // `DownloadFromURL` runs while the task is `Preparing`, without progress; it is working once the upload starts
     // (`DoUploadJob`).
@@ -535,8 +552,14 @@ fn notify_upload_done(
 /// `TaskManager.StopAllTasks`: stops the running uploads. A preparing or working task is stopping until its upload
 /// returns (`WorkerTask.Stop`), so it no longer counts in the upload percentage.
 pub fn stop_all(cx: &mut App) {
+    let ids: Vec<u64> = AppState::get(cx).tasks.iter().map(|t| t.id).collect();
+    stop(&ids, cx);
+}
+
+/// `WorkerTask.Stop` for the tasks `ids`: their uploads are told to stop.
+pub fn stop(ids: &[u64], cx: &mut App) {
     let mut stopping = false;
-    for t in &mut AppState::get_mut(cx).tasks {
+    for t in AppState::get_mut(cx).tasks.iter_mut().filter(|t| ids.contains(&t.id)) {
         if let Some(c) = &t.upload_cancel {
             c.store(true, std::sync::atomic::Ordering::Relaxed);
             if matches!(t.status, TaskStatus::Preparing | TaskStatus::Working) {
@@ -553,6 +576,25 @@ pub fn stop_all(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the legacy selection (`FTPSelected*`) that an unmigrated built-in FTP destination reads; which instance a
+    /// migrated hotkey uploads to is decided by its route overrides (see the migration tests), not here.
+    #[test]
+    fn config_for_applies_a_task_ftp_override_to_the_legacy_selection() {
+        let config = UploadersConfig { ftp_account_list: vec![Default::default(), Default::default(), Default::default()], ftp_selected_image: 2, ..Default::default() };
+        let mut task = TaskSettings::default();
+        // Not overriding: the legacy choices stay.
+        assert_eq!(config_for(&task, &config).ftp_selected_image, 2);
+        task.override_ftp = true;
+        task.ftp_index = 1;
+        let c = config_for(&task, &config);
+        assert_eq!((c.ftp_selected_image, c.ftp_selected_text, c.ftp_selected_file), (1, 1, 1));
+        task.ftp_index = 7;
+        let c = config_for(&task, &config);
+        assert_eq!((c.ftp_selected_image, c.ftp_selected_text, c.ftp_selected_file), (0, 0, 0));
+        // No accounts: nothing to select.
+        assert_eq!(config_for(&task, &UploadersConfig::default()).ftp_selected_image, 0);
+    }
 
     #[test]
     fn final_route_prefers_the_destination_that_received_the_file() {
