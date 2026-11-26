@@ -365,7 +365,7 @@ impl Render for DebugLogWindow {
                             .child(div().font_weight(FontWeight::NORMAL).child(tr(m::DebugLogWindow_StartupPath)))
                             .child(
                                 // `HyperlinkButton`, padding 0: Fluent's 14px normal text, underlined.
-                                // A `Button` named after the folder for screen readers, as Avalonia's peer reports it.
+                                // A `Button` named after the folder for screen readers (`HyperlinkButton` is a `Button`).
                                 sharex_ui::a11y::button(div().id("startup-path"), display_folder(&startup_path))
                                     .min_w_0()
                                     .truncate()
