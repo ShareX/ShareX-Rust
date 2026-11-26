@@ -658,7 +658,7 @@ impl StartScreen {
                             .when(room < ACCENT_POPUP_HEIGHT, |d| d.max_h(px(room)).overflow_y_scroll())
                             .track_scroll(&accent_scroll)
                             .child(view.clone())
-                            .vertical_scroll_bar(&accent_scroll, cx),
+                            .vertical_scroll_bar_inside_border(&accent_scroll, 1.0, cx),
                     ),
                 )
                 .with_priority(3),
@@ -946,7 +946,7 @@ impl StartScreen {
                     .on_click(move |_, w, cx| f(index, w, cx)),
             );
         }
-        list.vertical_scroll_bar(&keys.scroll, _cx)
+        list.vertical_scroll_bar_inside_border(&keys.scroll, 1.0, _cx)
             .w_full()
             .font_family(Theme::get(_cx).font_family)
             .text_size(px(13.0))

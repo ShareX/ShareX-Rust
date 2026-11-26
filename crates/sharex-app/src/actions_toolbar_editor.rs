@@ -363,7 +363,7 @@ impl Render for ActionsToolbarEditor {
                 ),
             );
         }
-        let list_box = rows.vertical_scroll_bar(&scroll, cx);
+        let list_box = rows.vertical_scroll_bar_inside_border(&scroll, 1.0, cx);
 
         let footer = div().flex().justify_end().child(
             sharex_ui::a11y::name(button_frame("close", &p, false, false), tr(m::ActionsToolbarEditorWindow_Close))

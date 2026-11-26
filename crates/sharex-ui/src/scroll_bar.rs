@@ -16,7 +16,7 @@ use crate::Theme;
 use gpui::component::scroll::ScrollbarHandle;
 use gpui::{
     fill, point, px, size, App, Bounds, Context, CursorStyle, DefiniteLength, Element, ElementId, Entity, GlobalElementId,
-    Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, Pixels, Point, Style, Styled, Task, Window,
 };
 use std::rc::Rc;
@@ -422,12 +422,20 @@ pub struct ScrollBar {
     handle: Rc<dyn ScrollbarHandle>,
     vertical: bool,
     horizontal: bool,
+    /// The viewer's border, which GPUI clips its children inside of.
+    border: f32,
 }
 
 impl ScrollBar {
     #[track_caller]
     fn new<H: ScrollbarHandle + Clone>(handle: &H, vertical: bool, horizontal: bool) -> Self {
-        Self { id: ElementId::CodeLocation(*std::panic::Location::caller()), handle: Rc::new(handle.clone()), vertical, horizontal }
+        Self { id: ElementId::CodeLocation(*std::panic::Location::caller()), handle: Rc::new(handle.clone()), vertical, horizontal, border: 0.0 }
+    }
+
+    /// Puts the bar inside a viewer's border `width` wide, as the template puts the `ScrollViewer` inside the `Border`.
+    pub fn inside_border(mut self, width: f32) -> Self {
+        self.border = width;
+        self
     }
 
     /// Overrides the element id, which defaults to the caller's location.
@@ -442,11 +450,21 @@ pub fn reserve<E: Styled, H: ScrollbarHandle>(element: E, handle: &H, cx: &App) 
     reserve_for(element, handle, Theme::get(cx).always_expand_scroll_bars)
 }
 
-/// [`reserve`] with the setting given, where there is a [`Theme`] but no `App`.
-pub fn reserve_for<E: Styled, H: ScrollbarHandle>(mut element: E, handle: &H, always_expand: bool) -> E {
+/// The width [`reserve`] keeps for the bar of the viewer `handle` tracks, for layouts that size their content from the
+/// viewer's width (a grid of cards).
+pub fn reserved_width<H: ScrollbarHandle>(handle: &H, cx: &App) -> f32 {
+    reserved_width_for(handle, Theme::get(cx).always_expand_scroll_bars)
+}
+
+fn reserved_width_for<H: ScrollbarHandle>(handle: &H, always_expand: bool) -> f32 {
     let viewport = handle.viewport_bounds().size.height;
     let overflows = handle.content_size().height > viewport && viewport > px(0.0);
-    let extra = reserved_space(always_expand, overflows);
+    reserved_space(always_expand, overflows)
+}
+
+/// [`reserve`] with the setting given, where there is a [`Theme`] but no `App`.
+pub fn reserve_for<E: Styled, H: ScrollbarHandle>(mut element: E, handle: &H, always_expand: bool) -> E {
+    let extra = reserved_width_for(handle, always_expand);
     if extra > 0.0 {
         let padding = &mut element.style().padding;
         let current = match padding.right {
@@ -466,6 +484,13 @@ pub trait ScrollBarExt: ParentElement + Styled + Sized {
     #[track_caller]
     fn vertical_scroll_bar<H: ScrollbarHandle + Clone>(self, handle: &H, cx: &App) -> Self {
         let bar = vertical(handle);
+        reserve(self, handle, cx).child(bar)
+    }
+
+    /// [`Self::vertical_scroll_bar`] for a viewer with a border `width` wide ([`ScrollBar::inside_border`]).
+    #[track_caller]
+    fn vertical_scroll_bar_inside_border<H: ScrollbarHandle + Clone>(self, handle: &H, width: f32, cx: &App) -> Self {
+        let bar = vertical(handle).inside_border(width);
         reserve(self, handle, cx).child(bar)
     }
 }
@@ -519,8 +544,11 @@ impl Element for ScrollBar {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        // A zero-size absolute child: it takes no room in the viewer's content and adds nothing to its extent.
-        let style = Style { position: gpui::Position::Absolute, ..Style::default() };
+        // A zero-size absolute child at the top left: it takes no room in the viewer's content and adds nothing to its
+        // extent (left at its static place, it would sit below the last child's bottom margin).
+        let mut style = Style { position: gpui::Position::Absolute, ..Style::default() };
+        style.inset.top = px(0.0).into();
+        style.inset.left = px(0.0).into();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -528,8 +556,11 @@ impl Element for ScrollBar {
         let state = window.use_state(cx, |_, _| BarState::new());
         // The viewer's own prepaint, which runs before its children's and before a later sibling's, has just set
         // these for this frame.
+        let b = px(self.border);
         let viewport = self.handle.viewport_bounds();
+        let viewport = Bounds::new(viewport.origin + point(b, b), size((viewport.size.width - b * 2.0).max(px(0.0)), (viewport.size.height - b * 2.0).max(px(0.0))));
         let content = self.handle.content_size();
+        let content = size(content.width - b * 2.0, content.height - b * 2.0);
         let [v_bounds, h_bounds, corner] = layout(viewport, content, self.vertical, self.horizontal);
         let always = Theme::get(cx).always_expand_scroll_bars;
         let now = Instant::now();
@@ -553,9 +584,15 @@ impl Element for ScrollBar {
                 }
                 a.frame = geometry.and(bounds);
                 if geometry.is_none() {
-                    a.drag = None;
+                    // No bar: forget the pointer and the press, so a bar that comes back starts collapsed.
+                    if a.drag.take().is_some() {
+                        self.handle.end_drag();
+                    }
                     a.press = None;
                     a.repeat = None;
+                    a.hovered = false;
+                    a.hover_part = None;
+                    a.expansion = Expansion::new(now);
                 }
                 animating |= !always && a.expansion.animating(now);
                 if always { 1.0 } else { a.expansion.progress(now) }
@@ -610,7 +647,7 @@ fn paint_bar(bar: &BarFrame, state: &Entity<BarState>, colors: &Colors, always: 
     };
     // The part under the pointer as drawn now: the thumb grows under a pointer that stays still, and Avalonia
     // re-evaluates `:pointerover` then.
-    let hover_part = bar.hitbox.is_hovered(window).then(|| {
+    let hover_part = (window.is_window_hovered() && bar.hitbox.is_hovered(window)).then(|| {
         let (along, across) = o.along_across(origin, window.mouse_position());
         g.part_at(along, across, t)
     });
@@ -732,6 +769,24 @@ fn listen(bar: &BarFrame, state: &Entity<BarState>, handle: Rc<dyn ScrollbarHand
                 }
                 a.hover_part = part;
                 if changed {
+                    cx.notify();
+                }
+            });
+        }
+    });
+
+    // Leaving the window from the bar sends no move off it, and the hit test keeps the last position.
+    window.on_mouse_event({
+        let state = state.clone();
+        move |_: &MouseExitEvent, _, _, cx| {
+            state.update(cx, |s, cx| {
+                let a = &mut s.axes[i];
+                if a.hovered {
+                    a.hovered = false;
+                    a.hover_part = None;
+                    if !always {
+                        a.expansion.pointer_exited(a.drag.is_some(), Instant::now());
+                    }
                     cx.notify();
                 }
             });

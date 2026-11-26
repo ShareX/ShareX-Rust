@@ -552,7 +552,7 @@ impl MainWindow {
         let scale = window.scale_factor();
         // Until the view has been measured, the window less the navigation panel's minimum width.
         let width = self.thumbnails.width.unwrap_or_else(|| f32::from(window.viewport_size().width) - sharex_ui::Theme::get(cx).density.nav_min_width - 3.0);
-        self.thumbnails.columns = columns(width - 2.0 * LIST_MARGIN, tw, scale);
+        self.thumbnails.columns = columns(width - 2.0 * LIST_MARGIN - sharex_ui::scroll_bar::reserved_width(&self.thumbnails.scroll, cx), tw, scale);
         let count = AppState::get(cx).tasks.len();
         let rows = count.div_ceil(self.thumbnails.columns);
         let entity = cx.entity();

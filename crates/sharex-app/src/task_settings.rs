@@ -879,7 +879,7 @@ impl Pages {
                 );
             }
 
-            list.vertical_scroll_bar(&scroll, cx).into_any_element()
+            list.vertical_scroll_bar_inside_border(&scroll, 1.0, cx).into_any_element()
         }));
 
         let editor_combo_get = editor.clone();

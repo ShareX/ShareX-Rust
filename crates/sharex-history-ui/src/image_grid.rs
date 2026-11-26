@@ -510,7 +510,7 @@ impl HistoryView {
         let settings = self.image_settings();
         let tw = settings.thumbnail_size.width.max(32) as f32;
         // The grid is inside the window's 6px margin; a card is the thumbnail plus its chrome.
-        let width = f32::from(window.viewport_size().width) - 12.0;
+        let width = f32::from(window.viewport_size().width) - 12.0 - sharex_ui::scroll_bar::reserved_width(&self.scroll, cx);
         let columns = ((width / (tw + CARD_CHROME)).floor() as usize).max(1);
         let loaded = match self.grid.as_mut() {
             Some(g) => {

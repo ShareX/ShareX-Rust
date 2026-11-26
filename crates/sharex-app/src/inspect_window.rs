@@ -380,7 +380,7 @@ impl InspectWindow {
                     })),
             );
         }
-        rows.vertical_scroll_bar(&keys.scroll, cx)
+        rows.vertical_scroll_bar_inside_border(&keys.scroll, 1.0, cx)
             .occlude()
             .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
                 // Only a left press can reach the combo's click, which must then leave the list closed.
