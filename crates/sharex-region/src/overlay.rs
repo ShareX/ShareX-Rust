@@ -139,9 +139,8 @@ pub fn overlay_window_options(style: OverlayStyle, bounds: Bounds<Pixels>, displ
 }
 
 /// Image pixels per logical pixel of an overlay window that shows `image_width` pixels of the capture across its
-/// width. Usually the window's scale factor; on Wayland with a fractional scale the capture backend returns images
-/// in logical size, so the window's scale factor would shrink the frozen screen. Falls back to the scale factor
-/// before the window has a size.
+/// width. Matches the window's scale factor for physical-pixel captures and also handles backends that return a
+/// different capture resolution. Falls back to the scale factor before the window has a size.
 pub fn image_scale(window: &Window, image_width: u32) -> f32 {
     let width = f32::from(window.viewport_size().width);
     if width > 0.0 && image_width > 0 { image_width as f32 / width } else { window.scale_factor() }
