@@ -174,7 +174,7 @@ pub fn create_shortcut(shortcut: &Path, target: &Path, arguments: &str) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::integration::{file_type_entry, is_registered, set_registered, shell_menu_entry, AppLocation, FileType, ShellMenu};
+    use crate::integration::{browser_entry, file_type_entry, is_registered, Browser, set_registered, shell_menu_entry, AppLocation, FileType, ShellMenu};
 
     /// A throwaway key under `HKEY_CURRENT_USER\Software`, deleted when dropped.
     struct Throwaway(CurrentUserRegistry);
@@ -224,6 +224,8 @@ mod tests {
             shell_menu_entry(ShellMenu::PhotoEditor, &app, "Edit with ShareX Photo editor"),
             file_type_entry(FileType::CustomUploader, &app),
             file_type_entry(FileType::ImageEffect, &app),
+            browser_entry(Browser::Chrome, Path::new(r"C:\Program Files\ShareX\host-manifest-chrome.json")),
+            browser_entry(Browser::Firefox, Path::new(r"C:\Program Files\ShareX\host-manifest-firefox.json")),
         ] {
             set_registered(&mut t.0, &entry, true).unwrap();
             assert!(is_registered(&t.0, &entry));

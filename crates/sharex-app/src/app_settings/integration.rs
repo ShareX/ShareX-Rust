@@ -1,11 +1,12 @@
 //! The Application settings window's Integration page (`integration` in `ApplicationSettingsWindow.axaml`): start with
 //! the system (AS-02, on every system), the Windows card's Explorer context menu and Send To options
-//! (`WindowsIntegrationVisible`), and on Linux the file manager entries (#399, D007).
+//! (`WindowsIntegrationVisible`), the Chrome extension and Firefox addon cards after it (also `WindowsIntegrationVisible`,
+//! AS-04), and on Linux the file manager entries (#399, D007).
 //!
 //! The states are read once when the window opens (`RefreshIntegrations`) and kept here; a click sets the state and
 //! then writes the entries, and the box keeps the new state even if writing failed, as in the C# app.
 
-use crate::integration::{self, ShellMenu};
+use crate::integration::{self, Browser, ShellMenu};
 use gpui::App;
 use sharex_icons::app as i;
 use sharex_l10n::{helpers as h, main as m, tr};
@@ -18,6 +19,8 @@ struct States {
     image_editor: bool,
     photo_editor: bool,
     send_to: bool,
+    chrome: bool,
+    firefox: bool,
     #[cfg_attr(windows, allow(dead_code))]
     fm_upload: bool,
     #[cfg_attr(windows, allow(dead_code))]
@@ -46,6 +49,8 @@ pub(super) fn refresh(cx: &mut App) {
         image_editor: integration::shell_menu_enabled(ShellMenu::ImageEditor),
         photo_editor: integration::shell_menu_enabled(ShellMenu::PhotoEditor),
         send_to: integration::send_to_enabled(),
+        chrome: integration::browser_enabled(Browser::Chrome),
+        firefox: integration::browser_enabled(Browser::Firefox),
         ..States::default()
     });
 }
@@ -91,6 +96,45 @@ pub(super) fn windows_rows() -> Vec<Row> {
             }
         }),
     ]
+}
+
+/// The Chrome extension or Firefox addon card: "Enable ... support" registers the native messaging host, and the
+/// install button, enabled while the box is ticked, opens the extension's store page. As in the C# app a failure is
+/// only logged and the box keeps its new state.
+fn browser_card(browser: Browser, get: fn(&States) -> bool, set: fn(&mut States, bool)) -> Card {
+    let (title, check, install, id) = match browser {
+        Browser::Chrome => (
+            m::ApplicationSettingsWindow_ChromeExtension,
+            m::ApplicationSettingsWindow_EnableChromeExtensionSupport,
+            m::ApplicationSettingsWindow_InstallShareXChromeExtension,
+            "integration-install-chrome-extension",
+        ),
+        Browser::Firefox => (
+            m::ApplicationSettingsWindow_FirefoxAddon,
+            m::ApplicationSettingsWindow_EnableFirefoxAddonSupport,
+            m::ApplicationSettingsWindow_InstallShareXFirefoxAddon,
+            "integration-install-firefox-addon",
+        ),
+    };
+    let install = gpui::SharedString::from(tr(install));
+    Card::new(
+        tr(title),
+        vec![
+            Row::check(tr(check), move |cx| get(&state(cx)), move |on, cx| {
+                set(cx.default_global::<States>(), on);
+                integration::set_browser(browser, on);
+            }),
+            // `Button.compact` with `IsEnabled` bound to the box (`Row::Buttons` has no enabled state).
+            Row::Custom(std::rc::Rc::new(move |_window, cx| {
+                use gpui::{px, IntoElement, ParentElement, Styled};
+                let theme = sharex_ui::Theme::get(cx);
+                let (p, d) = (theme.palette.clone(), theme.density.clone());
+                let t = d.settings_button_padding;
+                let button = sharex_ui::form::compact_button(id, install.clone(), get(&state(cx)), &p, move |_, _| sharex_core::shell::open_url(browser.store_url()));
+                gpui::div().flex().child(button.h(px(d.settings_control_min_height)).pl(px(t.left)).pt(px(t.top)).pr(px(t.right)).pb(px(t.bottom))).into_any_element()
+            })),
+        ],
+    )
 }
 
 /// The Linux card: the file manager entries. Errors (a foreign file in the way, a read-only folder) show in an error box.
@@ -140,8 +184,11 @@ pub(super) fn page(cx: &App) -> Page {
     if crate::sys::shell::AVAILABLE {
         first.extend(windows_rows());
     }
-    #[allow(unused_mut)]
     let mut cards = vec![Card::new(crate::startup::section_title(), first)];
+    if crate::sys::shell::AVAILABLE {
+        cards.push(browser_card(Browser::Chrome, |s| s.chrome, |s, v| s.chrome = v));
+        cards.push(browser_card(Browser::Firefox, |s| s.firefox, |s, v| s.firefox = v));
+    }
     #[cfg(not(windows))]
     if crate::sys::shell::FILE_MANAGER_AVAILABLE {
         cards.push(Card::new("File managers", linux_rows()));

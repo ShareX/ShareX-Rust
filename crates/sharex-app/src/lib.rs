@@ -426,35 +426,40 @@ fn check_cli_workflow(cmd: &CliCommand, cx: &mut App) -> bool {
     true
 }
 
-fn dispatch_native_messaging_input(input: NativeMessagingInput, task: TaskSettings, cx: &mut App) {
+/// What a browser extension message starts (`TaskHelpers.HandleNativeMessagingInput`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NativeMessagingJob {
+    /// A `data:` image is uploaded as an image; any other URL is downloaded (processed as an image with
+    /// `ProcessImagesDuringExtensionUpload`) and uploaded.
+    UploadImage(String),
+    /// `UploadManager.DownloadAndUploadFile`.
+    DownloadAndUpload(String),
+    /// `UploadManager.UploadText`.
+    UploadText(String),
+    /// `UploadManager.ShortenURL`.
+    ShortenUrl(String),
+}
+
+fn native_messaging_job(input: NativeMessagingInput) -> Option<NativeMessagingJob> {
+    let url = Some(input.url).filter(|u| !u.is_empty());
+    let text = Some(input.text).filter(|t| !t.is_empty());
     match input.action {
-        NativeMessagingAction::UploadImage => {
-            if !input.url.is_empty() {
-                upload_jobs::upload_data_url_or_download_image(input.url, task, cx);
-            }
-        }
-        NativeMessagingAction::UploadVideo | NativeMessagingAction::UploadAudio => {
-            if !input.url.is_empty() {
-                upload_jobs::download_and_upload_url(input.url, task, cx);
-            }
-        }
-        NativeMessagingAction::UploadText => {
-            if !input.text.is_empty() {
-                upload_jobs::upload_text(input.text, task, false, cx);
-            }
-        }
-        NativeMessagingAction::ShortenURL => {
-            if !input.url.is_empty() {
-                upload_jobs::shorten_url(input.url, task, cx);
-            }
-        }
-        NativeMessagingAction::None => {
-            if !input.url.is_empty() {
-                upload_jobs::download_and_upload_url(input.url, task, cx);
-            } else if !input.text.is_empty() {
-                upload_jobs::upload_text(input.text, task, false, cx);
-            }
-        }
+        NativeMessagingAction::UploadImage => url.map(NativeMessagingJob::UploadImage),
+        NativeMessagingAction::UploadVideo | NativeMessagingAction::UploadAudio => url.map(NativeMessagingJob::DownloadAndUpload),
+        NativeMessagingAction::UploadText => text.map(NativeMessagingJob::UploadText),
+        NativeMessagingAction::ShortenURL => url.map(NativeMessagingJob::ShortenUrl),
+        // Older extensions send no action: a URL, else the text.
+        NativeMessagingAction::None => url.map(NativeMessagingJob::DownloadAndUpload).or(text.map(NativeMessagingJob::UploadText)),
+    }
+}
+
+fn dispatch_native_messaging_input(input: NativeMessagingInput, task: TaskSettings, cx: &mut App) {
+    match native_messaging_job(input) {
+        Some(NativeMessagingJob::UploadImage(url)) => upload_jobs::upload_data_url_or_download_image(url, task, cx),
+        Some(NativeMessagingJob::DownloadAndUpload(url)) => upload_jobs::download_and_upload_url(url, task, cx),
+        Some(NativeMessagingJob::UploadText(text)) => upload_jobs::upload_text(text, task, false, cx),
+        Some(NativeMessagingJob::ShortenUrl(url)) => upload_jobs::shorten_url(url, task, cx),
+        None => {}
     }
 }
 
@@ -506,7 +511,8 @@ fn use_command_line_args(options: &StartOptions, cx: &mut App) {
                 || check_cli_hotkey(cmd, cx)
                 || check_cli_workflow(cmd, cx);
             if !handled && cmd.check_command("NativeMessagingInput") {
-                let task = explicit_task.clone().unwrap_or_else(|| AppState::get(cx).default_task_settings());
+                // `CheckNativeMessagingInput` passes no task settings, so `-task` does not apply: always the defaults.
+                let task = AppState::get(cx).default_task_settings();
                 check_native_messaging_input(cmd, task, cx);
             }
             continue;
@@ -975,6 +981,27 @@ mod tests {
         assert_eq!(state.config.default_task_settings.image_destination, "CustomImageUploader");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_extension_message_starts_the_csharp_job() {
+        use NativeMessagingJob as J;
+        let job = |json: &str| native_messaging_job(NativeMessagingInput::from_json(json).unwrap());
+        assert_eq!(job(r#"{"Action":1,"URL":"data:image/png;base64,AAAA"}"#), Some(J::UploadImage("data:image/png;base64,AAAA".into())));
+        assert_eq!(job(r#"{"Action":2,"URL":"https://example.com/v.mp4"}"#), Some(J::DownloadAndUpload("https://example.com/v.mp4".into())));
+        assert_eq!(job(r#"{"Action":3,"URL":"https://example.com/a.mp3"}"#), Some(J::DownloadAndUpload("https://example.com/a.mp3".into())));
+        assert_eq!(job(r#"{"Action":4,"Text":"hello","URL":"https://example.com"}"#), Some(J::UploadText("hello".into())));
+        assert_eq!(job(r#"{"Action":5,"URL":"https://example.com/long"}"#), Some(J::ShortenUrl("https://example.com/long".into())));
+        // No action (older extensions): the URL first, else the text.
+        assert_eq!(job(r#"{"URL":"https://example.com/p.png","Text":"t"}"#), Some(J::DownloadAndUpload("https://example.com/p.png".into())));
+        assert_eq!(job(r#"{"Text":"only text"}"#), Some(J::UploadText("only text".into())));
+        // An action without the field it needs starts nothing.
+        assert_eq!(job(r#"{"Action":1,"Text":"t"}"#), None);
+        assert_eq!(job(r#"{"Action":4,"URL":"https://example.com"}"#), None);
+        assert_eq!(job(r#"{"Action":5}"#), None);
+        assert_eq!(job("{}"), None);
+        // The host's file starts with a byte order mark.
+        assert_eq!(job("\u{feff}{\"Action\":4,\"Text\":\"x\"}"), Some(J::UploadText("x".into())));
     }
 
     #[test]
