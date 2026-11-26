@@ -90,10 +90,10 @@ pub fn list_item<E: StatefulInteractiveElement>(
 }
 
 /// The role of a list with a selection: UI Automation's `List` with the Selection pattern.
-pub const LIST_BOX_ROLE: Role = Role::ListBox;
+const LIST_BOX_ROLE: Role = Role::ListBox;
 /// The role of an item of a [`list_box`]: UI Automation's `ListItem`, with the SelectionItem pattern once it has a
 /// selected state.
-pub const OPTION_ROLE: Role = Role::ListBoxOption;
+const OPTION_ROLE: Role = Role::ListBoxOption;
 
 /// Makes `element` the `ListBox` node of a list of `count` items. The element can also be the one that holds the
 /// keyboard focus, so its items can claim it.
@@ -172,14 +172,6 @@ mod tests {
         assert_eq!(OptionA11y::new("a", 0, false, false).description("Ctrl+Shift+4").description.as_deref(), Some("Ctrl+Shift+4"));
         // An empty description is no description.
         assert_eq!(OptionA11y::new("a", 0, false, false).description("").description, None);
-    }
-
-    #[test]
-    fn lists_with_a_selection_use_the_roles_with_selection_patterns() {
-        // AccessKit gives the Selection pattern to a `ListBox` and the SelectionItem pattern to an item with a
-        // selected state; a plain `List` has no Selection pattern.
-        assert_eq!(LIST_BOX_ROLE, Role::ListBox);
-        assert_eq!(OPTION_ROLE, Role::ListBoxOption);
     }
 
     #[test]

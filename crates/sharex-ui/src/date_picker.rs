@@ -561,7 +561,9 @@ fn column(state: &Entity<DatePickerState>, picker: &Rc<DatePicker>, f: &Flyout, 
         let on_click = (state.clone(), picker.clone());
         let a11y = row_a11y(text.clone(), v, min, row, keyboard);
         col = col.child(
-            a11y.apply(div().id(("date-row", (row + ROWS) as usize)))
+            // Keyed by value, so a step moves the focus and the selection to another node, which screen readers
+            // announce; a column's drawn values are all different (at least 12 values, or no wrapping, for 9 rows).
+            a11y.apply(div().id(("date-row", v as usize)))
                 .absolute()
                 .left_0()
                 .right_0()
