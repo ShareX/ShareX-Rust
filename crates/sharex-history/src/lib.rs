@@ -13,6 +13,16 @@ pub mod stats;
 
 pub use filter::{HistoryFilter, Wildcard};
 
+/// Copies the history database at `db` to a new file `out` through SQLite itself (`VACUUM INTO`), so the copy is one
+/// consistent database even while ShareX has the history open and writes to it, which a plain file copy of a live
+/// database is not. `out` must not exist.
+pub fn snapshot(db: &Path, out: &Path) -> Result<()> {
+    let connection = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    connection.busy_timeout(std::time::Duration::from_millis(5000))?;
+    connection.execute("VACUUM INTO ?1", [out.to_string_lossy().as_ref()])?;
+    Ok(())
+}
+
 /// One history entry (`HistoryItem`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HistoryItem {
@@ -198,6 +208,25 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_snapshot_of_an_open_database_is_a_readable_copy() {
+        let dir = std::env::temp_dir().join(format!("sharex-history-snapshot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = History::open(&dir.join("History.db")).unwrap();
+        let mut item = HistoryItem { file_name: "a.png".into(), kind: "Image".into(), date_time: Some(now()), ..Default::default() };
+        h.append(std::slice::from_mut(&mut item)).unwrap();
+        snapshot(&dir.join("History.db"), &dir.join("copy.db")).unwrap();
+        // The copy has the entry and stands on its own.
+        let copy = History::open(&dir.join("copy.db")).unwrap().load().unwrap();
+        assert_eq!(copy.len(), 1);
+        assert_eq!(copy[0].file_name, "a.png");
+        // An existing target is refused rather than merged into.
+        assert!(snapshot(&dir.join("History.db"), &dir.join("copy.db")).is_err());
+        drop(h);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn round_trip() {

@@ -18,6 +18,7 @@ pub const SECRET_KEYS: &[&str] = &[
     "UserAPIKey",
     "APIKey",
     "Password",
+    "Passphrase",
     "PastePassword",
     "UserKey",
     "Auth_token",
@@ -209,20 +210,88 @@ fn walk(value: &mut Value, prefix: &str, custom_map: bool, blank: bool, out: &mu
             }
         } else if v.is_object() {
             walk(v, &path, is_custom_map(&k), blank, out);
+        } else if let Value::Array(items) = v {
+            // A list of accounts (`FTPAccountList`): each object is addressed by its index (`FTPAccountList.0.Password`).
+            for (i, item) in items.iter_mut().enumerate() {
+                walk(item, &format!("{path}.{i}"), false, blank, out);
+            }
         }
     }
+}
+
+/// The suffix of the store entry that holds the fingerprint of a list element (`FTPAccountList.0#id`).
+const ID_SUFFIX: &str = "#id";
+
+/// Who a list element is, for the fingerprint kept beside its secrets: an FTP account by `Protocol`, `Host`, `Port` and
+/// `Username`; any other element by all of its scalar settings that are not credentials.
+fn element_fingerprint(element: &Value) -> String {
+    let Value::Object(map) = element else { return String::new() };
+    let ftp_like = map.contains_key("Protocol") && map.contains_key("Host");
+    let mut parts: Vec<String> = map
+        .iter()
+        .filter(|(k, v)| {
+            !SECRET_KEYS.contains(&k.as_str())
+                && !v.is_object()
+                && !v.is_array()
+                && (!ftp_like || ["Protocol", "Host", "Port", "Username"].contains(&k.as_str()))
+        })
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    parts.sort();
+    crate::crypto::sha256_hex(parts.join("\n").as_bytes())
+}
+
+/// The path of the list element a secret path (`FTPAccountList.1.Password`) belongs to, when its settings hold a list.
+fn element_of(settings: &Value, path: &str) -> Option<String> {
+    let mut cur = settings;
+    let mut done = Vec::new();
+    for part in path.split('.') {
+        done.push(part);
+        cur = match cur {
+            Value::Array(items) => {
+                let item = items.get(part.parse::<usize>().ok()?)?;
+                return item.is_object().then(|| done.join("."));
+            }
+            Value::Object(map) => map.get(part)?,
+            _ => return None,
+        };
+    }
+    None
+}
+
+fn element_at<'a>(settings: &'a Value, element: &str) -> Option<&'a Value> {
+    element.split('.').try_fold(settings, |cur, part| match cur {
+        Value::Array(items) => items.get(part.parse::<usize>().ok()?),
+        Value::Object(map) => map.get(part),
+        _ => None,
+    })
 }
 
 fn set_path(settings: &mut Value, path: &str, value: String) {
     let mut cur = settings;
     let mut parts = path.split('.').peekable();
     while let Some(part) = parts.next() {
+        let last = parts.peek().is_none();
+        if let Value::Array(items) = cur {
+            // An index into a list of accounts; a list that is shorter than the path is left alone.
+            let Some(item) = part.parse::<usize>().ok().and_then(|i| items.get_mut(i)) else { return };
+            if last {
+                *item = Value::String(value);
+                return;
+            }
+            cur = item;
+            continue;
+        }
         if !cur.is_object() {
             return;
         }
         let map = cur.as_object_mut().unwrap();
-        if parts.peek().is_none() {
+        if last {
             map.insert(part.to_string(), Value::String(value));
+            return;
+        }
+        // Settings that lack the list a stored `List.0.Password` belongs to are left alone: no `{ "0": ... }` is made.
+        if !map.contains_key(part) && parts.peek().is_some_and(|next| next.parse::<usize>().is_ok()) {
             return;
         }
         cur = map.entry(part.to_string()).or_insert_with(|| Value::Object(Default::default()));
@@ -350,6 +419,29 @@ fn seal_walk(
             *v = Value::String(shown.to_string());
         } else if v.is_object() {
             seal_walk(v, &path, is_custom_map(&k), all, seen);
+        } else if let Value::Array(items) = v {
+            // A list of accounts. A secret is addressed by the element's index, and an index can come to hold another
+            // account (one before it was deleted, the list was reordered), so each element's secrets are stored with a
+            // fingerprint of who the element is. A marker whose fingerprint no longer matches is cleared and the stored
+            // secret dropped: a password never moves to another account.
+            for (i, item) in items.iter_mut().enumerate() {
+                let element = format!("{path}.{i}");
+                let id_key = format!("{element}{ID_SUFFIX}");
+                let fp = element_fingerprint(item);
+                if all.get(&id_key) != Some(&fp) {
+                    let owned = format!("{element}.");
+                    all.retain(|k, _| !k.starts_with(&owned));
+                    all.remove(&id_key);
+                }
+                seal_walk(item, &element, false, all, seen);
+                let owned = format!("{element}.");
+                if all.keys().any(|k| k.starts_with(&owned)) {
+                    all.insert(id_key.clone(), fp);
+                    seen.insert(id_key);
+                } else {
+                    all.remove(&id_key);
+                }
+            }
         }
     }
 }
@@ -445,9 +537,20 @@ pub fn try_apply_instance_to_config_with_secrets(
     };
     let mut inst = instance.clone();
     let mut oauth_secrets = BTreeMap::new();
+    let all = secrets.clone();
     for (path, value) in secrets {
+        if path.ends_with(ID_SUFFIX) {
+            continue;
+        }
         if is_oauth_path(&path) {
             oauth_secrets.insert(path, value);
+        } else if let Some(element) = element_of(&inst.settings, &path) {
+            // A secret of a list element is restored only to the element it was stored for. A store entry without a
+            // fingerprint (written before they existed) matches nothing: the secret is not used.
+            let fp = element_at(&inst.settings, &element).map(element_fingerprint);
+            if fp.is_some() && all.get(&format!("{element}{ID_SUFFIX}")) == fp.as_ref() {
+                set_path(&mut inst.settings, &path, value);
+            }
         } else {
             set_path(&mut inst.settings, &path, value);
         }
@@ -546,7 +649,7 @@ pub fn has_inline_secrets(settings: &Value) -> bool {
 /// uploader replaces its whole settings struct, so nothing of the legacy account can show through.
 const WHOLE_SETTINGS_UPLOADERS: &[&str] = &[
     "CustomUploader", "AmazonS3", "Lambda", "Pomf", "Pastebin", "PrivateBin", "ImageShack", "Flickr", "ImgFish",
-    "Lithiio", "Plik", "Pushbullet", "SharedFolder",
+    "Lithiio", "Plik", "Pushbullet", "SharedFolder", "FTP",
 ];
 
 fn uses_flat_merge(uploader: &str) -> bool {

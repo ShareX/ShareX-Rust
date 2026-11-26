@@ -12,6 +12,8 @@ pub mod custom;
 pub mod dropbox;
 pub mod email;
 pub mod file_hosts;
+pub mod ftp;
+pub mod ftp_client;
 pub mod gcs;
 pub mod gist;
 pub mod google_drive;
@@ -26,9 +28,11 @@ pub mod mega;
 pub mod oauth;
 pub mod onedrive;
 pub mod result;
+pub mod remote;
 pub mod routes;
 pub mod s3;
 pub mod services;
+pub mod sftp;
 pub mod shorteners;
 pub mod sys;
 pub mod text_hosts;
@@ -173,6 +177,13 @@ fn not_available(name: &str) -> UploadResult {
 
 /// Uploads with a file uploader (`FileDestination`).
 pub fn upload_file_to(job: &Job, config: &UploadersConfig, destination: &str, data: Arc<[u8]>, file_name: &str, interaction: &Arc<dyn Interaction>) -> UploadResult {
+    upload_file_to_kind(job, config, destination, DataKind::File, data, file_name, interaction)
+}
+
+/// [`upload_file_to`] for data of `kind`: FTP picks its account by the data type (`FTPSelectedImage`, `FTPSelectedText`,
+/// `FTPSelectedFile`).
+pub fn upload_file_to_kind(job: &Job, config: &UploadersConfig, destination: &str, kind: DataKind, data: Arc<[u8]>, file_name: &str, interaction: &Arc<dyn Interaction>) -> UploadResult {
+    let config = &*remote::config_for_kind(config, kind);
     match destination {
         "AmazonS3" => s3::upload(job, config, data, file_name),
         "Lambda" => s3::lambda_upload(job, config, data, file_name),
@@ -184,6 +195,7 @@ pub fn upload_file_to(job: &Job, config: &UploadersConfig, destination: &str, da
         "Box" => box_storage::upload(job, config, data, file_name),
         "YouTube" => youtube::upload(job, config, data, file_name),
         "GoogleCloudStorage" => gcs::upload(job, config, data, file_name),
+        "FTP" => remote::upload_selected(job, config, &data, file_name),
         "OwnCloud" => services::owncloud(job, config, data, file_name),
         "Seafile" => services::seafile(job, config, data, file_name),
         "Immich" => services::immich(job, config, data, file_name),
@@ -285,7 +297,7 @@ pub fn upload_with_filters(
     interaction: &Arc<dyn Interaction>,
 ) -> UploadResult {
     let (mut result, host) = if let Some(service) = match_filter(filters, file_name) {
-        (upload_to_service(job, config, service, data, file_name, interaction), service.service_name().to_string())
+        (upload_to_service(job, &remote::config_for_kind(config, kind), service, data, file_name, interaction), service.service_name().to_string())
     } else {
         let res = match kind {
             DataKind::Image => match destinations.image.as_str() {
@@ -298,18 +310,18 @@ pub fn upload_with_filters(
                 "CustomImageUploader" => {
                     services::custom(job, config, CustomUploaderDestinationType::ImageUploader, config.custom_image_uploader_selected, Some(data), file_name, "", interaction)
                 }
-                "FileUploader" => upload_file_to(job, config, &destinations.image_file, data, file_name, interaction),
+                "FileUploader" => upload_file_to_kind(job, config, &destinations.image_file, kind, data, file_name, interaction),
                 other => not_available(IMAGE_DESTINATIONS.describe(other)),
             },
             DataKind::Text => {
                 if destinations.text == "FileUploader" {
-                    upload_file_to(job, config, &destinations.text_file, data, file_name, interaction)
+                    upload_file_to_kind(job, config, &destinations.text_file, kind, data, file_name, interaction)
                 } else {
                     let text = String::from_utf8_lossy(&data).into_owned();
                     upload_text_to(job, config, &destinations.text, data, &text, file_name, interaction)
                 }
             }
-            DataKind::File => upload_file_to(job, config, &destinations.file, data, file_name, interaction),
+            DataKind::File => upload_file_to_kind(job, config, &destinations.file, kind, data, file_name, interaction),
         };
         (res, host_name(destinations, kind))
     };

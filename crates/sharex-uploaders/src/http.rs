@@ -41,11 +41,14 @@ pub struct Job {
     pub cancel: Arc<AtomicBool>,
     /// The proxy the job's requests go through (`ProxyInfo`), decided per request.
     pub proxy: Option<ProxySettings>,
+    /// The known hosts file SFTP trusts host keys through (`<settings folder>/SftpKnownHosts`), set by the app. None
+    /// refuses SFTP, as a key that cannot be remembered is never accepted.
+    pub known_hosts: Option<std::path::PathBuf>,
 }
 
 impl Default for Job {
     fn default() -> Self {
-        Self { progress: None, cancel: Arc::new(AtomicBool::new(false)), proxy: None }
+        Self { progress: None, cancel: Arc::new(AtomicBool::new(false)), proxy: None, known_hosts: None }
     }
 }
 
@@ -82,6 +85,9 @@ pub enum Body {
     Bytes(Vec<u8>, Option<String>),
     /// A file or data streamed with progress.
     Stream { data: Arc<[u8]>, content_type: Option<String> },
+    /// One range of a larger upload (`SendRequestFileRangeAsync`): `data` is the bytes from `position` of a file
+    /// `total` bytes long, and its progress runs on from `position` against `total`, not from 0 to 100% per range.
+    StreamRange { data: Arc<[u8]>, content_type: Option<String>, position: u64, total: u64 },
     Multipart(Multipart),
     /// A `multipart/related` body with a JSON metadata part followed by a file part.
     MultipartRelated {
@@ -167,7 +173,7 @@ pub fn mime_type(file_name: &str) -> String {
 /// over more than 250 ms. An upload that ends within its first 250 ms has no speed. The time to every update is passed
 /// in, so the sampling is tested without a clock.
 #[derive(Clone, Debug)]
-struct ProgressManager {
+pub(crate) struct ProgressManager {
     position: u64,
     length: u64,
     speed: f64,
@@ -186,9 +192,14 @@ impl ProgressManager {
     const SAMPLE_TIME: Duration = Duration::from_millis(250);
     const AVERAGED_SAMPLES: usize = 10;
 
-    fn new(length: u64, now: Instant) -> Self {
+    pub(crate) fn new(length: u64, now: Instant) -> Self {
+        Self::starting_at(length, 0, now)
+    }
+
+    /// `new ProgressManager(length, position)`: an upload that starts at `position`.
+    pub(crate) fn starting_at(length: u64, position: u64, now: Instant) -> Self {
         Self {
-            position: 0,
+            position,
             length,
             speed: 0.0,
             started: now,
@@ -201,7 +212,7 @@ impl ProgressManager {
 
     /// `UpdateProgress`: whether to report the progress, which is when the upload reaches its length and when a sample
     /// ends (`ElapsedMilliseconds > smoothTime`, in whole milliseconds).
-    fn update(&mut self, bytes: u64, now: Instant) -> bool {
+    pub(crate) fn update(&mut self, bytes: u64, now: Instant) -> bool {
         self.position += bytes;
         self.sample_bytes += bytes;
         if self.position >= self.length {
@@ -223,7 +234,20 @@ impl ProgressManager {
         false
     }
 
-    fn progress(&self, now: Instant) -> Progress {
+    /// `if (AllowReportProgress && progress.UpdateProgress(bytes)) OnProgressChanged(progress)`.
+    pub(crate) fn report(&mut self, job: &Job, bytes: u64) {
+        self.report_at(job, bytes, Instant::now());
+    }
+
+    fn report_at(&mut self, job: &Job, bytes: u64, now: Instant) {
+        if self.update(bytes, now)
+            && let Some(f) = &job.progress
+        {
+            f(self.progress(now));
+        }
+    }
+
+    pub(crate) fn progress(&self, now: Instant) -> Progress {
         Progress { position: self.position, length: self.length, speed: self.speed, elapsed: self.stopped.unwrap_or(now - self.started) }
     }
 }
@@ -245,6 +269,12 @@ struct ProgressReader<R> {
 impl<R> ProgressReader<R> {
     fn new(inner: R, job: &Job, counted: (u64, u64)) -> Self {
         Self { inner, job: job.clone(), counted, position: 0, pending: 0, progress: ProgressManager::new(counted.1 - counted.0, Instant::now()) }
+    }
+
+    /// A range of a larger upload: the progress starts at `position` of `total`.
+    fn starting_at(mut self, position: u64, total: u64) -> Self {
+        self.progress = ProgressManager::starting_at(total, position, Instant::now());
+        self
     }
 }
 
@@ -830,6 +860,14 @@ fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)],
             request = request.set("Content-Length", &len.to_string());
             request.send(make(Box::new(Cursor::new(data)), len, (0, len)))
         }
+        Body::StreamRange { data, content_type, position, total } => {
+            if let Some(ct) = content_type {
+                request = request.set("Content-Type", &ct);
+            }
+            let len = data.len() as u64;
+            request = request.set("Content-Length", &len.to_string());
+            request.send(make(Box::new(Cursor::new(data)), len, (0, len)).starting_at(position, total))
+        }
         Body::Multipart(form) => {
             let (head, tail) = form.parts();
             let data: Arc<[u8]> = form.file.as_ref().map(|(_, _, d)| d.clone()).unwrap_or_else(|| Arc::from(Vec::new()));
@@ -881,9 +919,12 @@ fn download_request(job: &Job, method: &str, url: &str) -> ureq::Request {
     agent(proxy_url.as_deref(), true).request(method, url)
 }
 
+const HEAD_TIMEOUT: Duration = Duration::from_secs(100);
+
 /// `WebHelpers.GetFileNameFromWebServerAsync`: the `filename="..."` of a HEAD response's `Content-Disposition`.
 pub fn file_name_from_server(job: &Job, url: &str) -> Option<String> {
-    let response = match download_request(job, "HEAD", url).call() {
+    // `HttpClientFactory.Create` keeps `HttpClient`'s 100 second timeout.
+    let response = match download_request(job, "HEAD", url).timeout(HEAD_TIMEOUT).call() {
         Ok(r) => r,
         Err(ureq::Error::Status(_, r)) => r,
         Err(_) => return None,
@@ -1086,6 +1127,57 @@ mod tests {
         assert_eq!(p.speed, 10_000.0);
         assert_eq!(p.remaining(), Some(Duration::ZERO));
         assert_eq!(p.elapsed, ms(2000));
+    }
+
+    #[test]
+    fn progress_manager_starting_at_a_range_offset_runs_against_the_full_length() {
+        // OneDrive: `new ProgressManager(fileLength, rangeStart)` per range, so a middle range never reads 100%.
+        let t0 = Instant::now();
+        let mut m = ProgressManager::starting_at(10_000, 4000, t0);
+        assert_eq!(m.progress(t0).percentage(), 40.0);
+        assert!(m.update(2000, t0 + ms(300)));
+        let p = m.progress(t0 + ms(300));
+        assert_eq!((p.position, p.length), (6000, 10_000));
+        assert_eq!(p.speed, 2000.0 / 0.3);
+        // The last range ends at the full length and reports.
+        let mut last = ProgressManager::starting_at(10_000, 8000, t0);
+        assert!(last.update(2000, t0 + ms(10)));
+        assert_eq!(last.progress(t0 + ms(10)).percentage(), 100.0);
+    }
+
+    #[test]
+    fn progress_manager_report_keeps_one_average_across_chunks() {
+        // Mega: one manager for all chunks; a report only when a sample ends or the file is complete.
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<(u64, f64)>::new()));
+        let sink = seen.clone();
+        let job = Job { progress: Some(Arc::new(move |p: Progress| sink.lock().unwrap().push((p.position, p.speed)))), ..Default::default() };
+        let t0 = Instant::now();
+        let mut m = ProgressManager::new(300, t0);
+        m.report_at(&job, 100, t0 + ms(10));
+        m.report_at(&job, 100, t0 + ms(20));
+        // Fast chunks within one sample report nothing.
+        assert!(seen.lock().unwrap().is_empty());
+        m.report_at(&job, 100, t0 + ms(30));
+        assert_eq!(*seen.lock().unwrap(), vec![(300, 0.0)]);
+        // A second manager: a chunk after the sample time reports, with the average from all the bytes so far.
+        seen.lock().unwrap().clear();
+        let mut m = ProgressManager::new(1000, t0);
+        m.report_at(&job, 100, t0 + ms(100));
+        m.report_at(&job, 100, t0 + ms(300));
+        assert_eq!(*seen.lock().unwrap(), vec![(200, 200.0 / 0.3)]);
+    }
+
+    #[test]
+    fn progress_reader_range_starts_at_its_offset() {
+        let reports = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = reports.clone();
+        let job = Job { progress: Some(Arc::new(move |p: Progress| seen.lock().unwrap().push((p.position, p.length)))), ..Default::default() };
+        // The last 4 bytes of a 10-byte file.
+        let mut reader = ProgressReader::new(Cursor::new(b"DATA".to_vec()).take(4), &job, (0, 4)).starting_at(6, 10);
+        let mut buf = [0u8; 8];
+        assert_eq!(reader.read(&mut buf).unwrap(), 4);
+        assert_eq!(reader.read(&mut buf).unwrap(), 0);
+        assert_eq!(*reports.lock().unwrap(), vec![(10, 10)]);
     }
 
     #[test]

@@ -10,6 +10,7 @@
 
 use crate::view::EditorView;
 use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, AnyElement, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
@@ -25,6 +26,9 @@ use std::sync::Arc;
 
 /// The effect panel's width: 250 plus a 16px margin on both sides (`editor-sidebar.open`).
 pub(crate) const SIDEBAR_WIDTH: f32 = 282.0;
+/// A parameter label's line box above its list, color, number or text box: the panel's 13px TextBlock is 18px tall on
+/// ShareX (measured), a pixel more than GPUI's line.
+const LABEL_HEIGHT: f32 = 18.0;
 /// Entries kept in Recent (`MaxRecentEffects`).
 const MAX_RECENT: usize = 10;
 
@@ -63,8 +67,27 @@ fn effect_name(def: &EffectDefinition) -> &'static str {
     sharex_l10n::tr_name(s::CATALOG, &format!("EffectBrowserPanel_Effect_{}", def.id)).unwrap_or(def.name)
 }
 
+/// The favorite effects menu: the favorites by browser label, ignoring case, each with its icon; choosing one runs
+/// it as choosing it in the browser does.
+pub(crate) fn favorite_effects_menu(view: &Entity<EditorView>, favorites: &[String]) -> Vec<sharex_ui::menu::MenuEntry> {
+    let mut defs: Vec<&'static EffectDefinition> = favorites.iter().filter_map(|id| sharex_imaging::effects::find(id)).collect();
+    defs.sort_by_key(|d| browser_label(d).to_lowercase());
+    defs.dedup_by_key(|d| d.id);
+    defs.into_iter()
+        .map(|def| {
+            let view = view.clone();
+            sharex_ui::menu::MenuEntry::item(Some(def.icon), browser_label(def), None, move |window, cx| {
+                view.update(cx, |v, cx| {
+                    v.popup = None;
+                    v.choose_effect(def, window, cx);
+                })
+            })
+        })
+        .collect()
+}
+
 /// The browser label: the name, with "..." when it opens the effect panel.
-fn browser_label(def: &EffectDefinition) -> String {
+pub(crate) fn browser_label(def: &EffectDefinition) -> String {
     let name = effect_name(def);
     if def.opens_panel() { format!("{name}...") } else { name.to_string() }
 }
@@ -214,15 +237,15 @@ impl EditorView {
 
     pub(crate) fn close_effect_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.effects.browser_open {
+            // The search box stays until the next opening, so the closing browser keeps its list.
             self.effects.browser_open = false;
-            self.effects.search = None;
             window.focus(&self.focus, cx);
             cx.notify();
         }
     }
 
     /// An effect was chosen in the browser: applied at once, or opened in the effect panel.
-    fn choose_effect(&mut self, def: &'static EffectDefinition, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn choose_effect(&mut self, def: &'static EffectDefinition, window: &mut Window, cx: &mut Context<Self>) {
         push_recent(&mut self.editor.options.recent_effects, def.id);
         self.close_effect_browser(window, cx);
         if def.immediate {
@@ -238,7 +261,7 @@ impl EditorView {
         let mut inputs = Vec::with_capacity(def.params.len());
         for (i, p) in def.params.iter().enumerate() {
             let text = match (&p.kind, values.get(i)) {
-                (ParamKind::Number { .. }, Value::Number(v)) => Some(format_value(*v)),
+                (ParamKind::Number { .. }, Value::Number(v)) => Some(p.display(*v)),
                 (ParamKind::Text { .. } | ParamKind::FilePath { .. }, Value::Text(t)) => Some(t.clone()),
                 _ => None,
             };
@@ -295,7 +318,7 @@ impl EditorView {
         if sync_input
             && let (Some(Some((state, _))), Value::Number(v)) = (session.inputs.get(index), session.values.get(index))
         {
-            let text = format_value(*v);
+            let text = session.def.params[index].display(*v);
             state.update(cx, |s, cx| s.set_value(text, window, cx));
         }
         self.preview_effect(window, cx);
@@ -520,9 +543,12 @@ impl EditorView {
 
     /// The effect browser over the editor, with a scrim that closes it when clicked.
     pub(crate) fn effect_browser(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.effects.browser_open {
+        let open = self.effects.browser_open;
+        if !open && !self.anim.browser.visible() {
             return None;
         }
+        let shown = self.anim.browser.value(crate::transition::FLOATING_PANEL);
+        let scrim = self.anim.browser.value(crate::transition::SIDEBAR_FADE);
         let (search, query) = match &self.effects.search {
             Some((state, _)) => (Some(state.clone()), state.read(cx).value().to_string()),
             None => (None, String::new()),
@@ -537,7 +563,8 @@ impl EditorView {
         let mut list = div().id("effect-list").flex_1().overflow_y_scroll().child(div().h(px(8.0)));
         for (gi, g) in groups.into_iter().enumerate() {
             let mut header = div().flex().items_center().gap(px(6.0)).mt(px(8.0)).mb(px(8.0)).ml(px(8.0)).child(
-                div().text_size(px(18.0)).text_color(hsla(p.text_secondary)).font_weight(gpui::FontWeight::NORMAL).child(g.title.clone()),
+                // `category-header`: 18px in the secondary text color, semibold as every TextBlock of the app.
+                div().text_size(px(18.0)).text_color(hsla(p.text_secondary)).font_weight(gpui::FontWeight::SEMIBOLD).child(g.title.clone()),
             );
             if let Some(hint) = g.hint {
                 let hint: SharedString = hint.into();
@@ -562,8 +589,9 @@ impl EditorView {
                     div()
                         .id(SharedString::from(format!("effect-{gi}-{ei}")))
                         .m(px(4.0))
+                        // `effect-item`: 10,8 padding around a 24px row (the icon presenter's height): 40px tall.
+                        .h(px(40.0))
                         .px(px(10.0))
-                        .py(px(8.0))
                         .rounded(px(4.0))
                         .bg(hsla(p.control_background))
                         .hover(move |s| s.bg(hover))
@@ -591,12 +619,14 @@ impl EditorView {
                         ),
                 );
             }
-            list = list.child(div().mx(px(16.0)).mb(px(8.0)).child(header).child(items));
+            // 8px more than the category's own margin between groups, as measured on ShareX (52px from a group's last row to
+            // the next header's text).
+            list = list.child(div().mx(px(16.0)).mb(px(16.0)).child(header).child(items));
         }
         list = list.child(div().h(px(8.0)));
 
         let search_box = search.map(|state| {
-            sharex_ui::form::text_box_frame(true, p).h(px(40.0)).mx(px(16.0)).mt(px(16.0)).child(Input::new(&state).appearance(false).px_0())
+            sharex_ui::form::text_box_frame(true, p).h(px(40.0)).flex_none().mx(px(16.0)).mt(px(16.0)).child(Input::new(&state).appearance(false).px_0())
         });
 
         let panel = div()
@@ -610,39 +640,55 @@ impl EditorView {
             .border_1()
             .border_color(hsla(p.border))
             .rounded(px(8.0))
+            // `floating-panel`: the shadow, the fade and the 24px rise follow the transition.
             .shadow(vec![gpui::BoxShadow {
-                color: hsla(Rgba8::argb(0x66000000)),
-                offset: gpui::point(px(0.0), px(22.0)),
-                blur_radius: px(40.0),
-                spread_radius: px(-22.0),
+                color: hsla(Rgba8::argb(0x66000000)).opacity(shown),
+                offset: gpui::point(px(0.0), px(22.0 * shown)),
+                blur_radius: px(40.0 * shown),
+                spread_radius: px(-22.0 * shown),
                 inset: false,
             }])
+            .opacity(shown)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(search_box)
             .child(list);
 
+        // Closing, it no longer takes the pointer (`IsHitTestVisible`).
+        let overlay = div().id("effect-browser-overlay").absolute().inset_0().flex().justify_center();
+        let overlay = if open {
+            overlay.occlude().on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_effect_browser(window, cx)))
+        } else {
+            overlay
+        };
         Some(
-            div()
-                .id("effect-browser-overlay")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(hsla(p.overlay_soft))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_effect_browser(window, cx)))
-                .flex()
-                .justify_center()
-                .child(div().mt(px(125.0)).child(panel))
+            overlay
+                .child(div().absolute().inset_0().bg(hsla(p.overlay_soft)).opacity(scrim))
+                .child(div().mt(px(125.0 - crate::transition::FLOATING_RISE * (1.0 - shown))).child(panel))
                 .into_any_element(),
         )
     }
 
     /// The effect panel on the right (`SchemaDrivenEffectDialog` in the right sidebar).
+    /// The effect panel, opening and closing with its transition. Closing, it is empty: the C# editor clears its
+    /// content (`EffectsPanelContent = null`) as the sidebar closes.
     pub(crate) fn effect_panel(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.anim.effect_panel.visible() {
+            return None;
+        }
+        let panel = match self.effect_panel_content(p, window, cx) {
+            Some(panel) => panel,
+            None => div().absolute().left_0().top_0().bottom_0().w(px(SIDEBAR_WIDTH)).bg(hsla(p.background_panel)).into_any_element(),
+        };
+        Some(crate::transition::sidebar(&self.anim.effect_panel, true, SIDEBAR_WIDTH, panel))
+    }
+
+    fn effect_panel_content(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let session = self.effects.session.as_ref()?;
         let def = session.def;
         let entity = cx.entity();
         let capsule = |text: String| {
-            div().px(px(6.0)).py(px(3.0)).rounded(px(4.0)).bg(hsla(p.accent_start)).text_color(hsla(p.accent_foreground)).child(text)
+            // `Border.capsule`: the accent gradient, 6,3 padding, 24px tall.
+            div().h(px(24.0)).flex().items_center().px(px(6.0)).rounded(px(4.0)).bg(sharex_ui::accent_gradient(p)).text_color(hsla(p.accent_foreground)).child(text)
         };
         let mut rows = div().flex().flex_col();
         for (i, param) in def.params.iter().enumerate() {
@@ -656,13 +702,16 @@ impl EditorView {
                         .flex_col()
                         .gap(px(4.0))
                         .mb(px(10.0))
-                        .child(div().flex().items_center().child(div().flex_1().child(label)).child(capsule(format_value(v))))
+                        .child(div().flex().items_start().child(div().flex_1().child(label)).child(capsule(format_value(v))))
                         .child(
                             sharex_ui::slider::Slider::new(("effect-slider", i), v as f32, min as f32, max as f32)
                                 .step(if snap { tick as f32 } else { 0.0 })
                                 .width(250.0)
-                                .height(32.0)
-                                .track(p.control_background_disabled)
+                                // A Fluent slider: 15px above and below its 20px thumb row (measured on ShareX: 52px).
+                                // Measured on ShareX: 50px, which with the 24px capsule row gives its 88px rows.
+                                .height(50.0)
+                                .track_height(2.0)
+                                .track(sharex_ui::slider::fluent_track(p))
                                 .on_change(move |v, window, cx| {
                                     entity.update(cx, |this, cx| this.set_effect_value(i, Value::Number(v as f64), false, window, cx));
                                 }),
@@ -721,20 +770,17 @@ impl EditorView {
                         let list = sharex_ui::form::combo_list(("effect-choice-list", i), labels, selected, 250.0, nav.read(cx).list(), p, move |c, w, cx| select(c, w, cx));
                         combo = combo.child(div().absolute().top(px(42.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)));
                     }
-                    div().flex().flex_col().gap(px(4.0)).mb(px(10.0)).child(div().child(label)).child(combo).into_any_element()
+                    div().flex().flex_col().gap(px(4.0)).mb(px(10.0)).child(div().h(px(LABEL_HEIGHT)).child(label)).child(combo).into_any_element()
                 }
                 (ParamKind::Color { .. }, Value::Color([r, g, b, a])) => {
                     let c = Rgba8 { r, g, b, a };
-                    let mut swatch = div().relative().child(
-                        div()
-                            .id(("effect-color", i))
-                            .h(px(32.0))
-                            .rounded(px(4.0))
-                            .border_1()
-                            .border_color(hsla(p.border))
-                            .overflow_hidden()
-                            .cursor_pointer()
-                            .child(sharex_ui::controls::color_swatch(c, 250.0, 4.0, false, p).h(px(32.0)).w_full())
+                    let open = session.picker.as_ref().is_some_and(|(pi, ..)| *pi == i);
+                    // `ColorPickerDropdown`: the toolbar's 24px swatch and chevron in a 40px dropdown button.
+                    // Sized to its content (62px on ShareX), not stretched across the panel.
+                    let mut swatch = div().relative().flex().child(
+                        sharex_ui::controls::DropdownButton::new(("effect-color", i), div().mr(px(6.0)).child(sharex_ui::controls::color_swatch(c, 24.0, 4.0, false, p)))
+                            .min_width(62.0)
+                            .open(open)
                             .on_click(cx.listener(move |this, e, window, cx| {
                                 // The press that closed the popup does not open it again.
                                 if !sharex_ui::dismiss::just_closed("EffectColor", e) {
@@ -746,7 +792,7 @@ impl EditorView {
                         let entity = entity.clone();
                         swatch = swatch.child(
                             gpui::deferred(
-                                div().absolute().top(px(36.0)).left_0().child(
+                                div().absolute().top(px(44.0)).left_0().child(
                                     div()
                                         .id("effect-color-popup")
                                         .occlude()
@@ -767,7 +813,7 @@ impl EditorView {
                             .with_priority(2),
                         );
                     }
-                    div().flex().flex_col().gap(px(4.0)).mb(px(10.0)).child(div().child(label)).child(swatch).into_any_element()
+                    div().flex().flex_col().gap(px(4.0)).mb(px(10.0)).child(div().h(px(LABEL_HEIGHT)).child(label)).child(swatch).into_any_element()
                 }
                 (ParamKind::Number { increment, .. }, Value::Number(v)) => {
                     let input = session.inputs.get(i).and_then(|x| x.as_ref()).map(|(s, _)| s.clone());
@@ -786,16 +832,19 @@ impl EditorView {
                             .child(sharex_ui::icon(icon, 16.0, p.text))
                             .on_click(cx.listener(move |this, _, window, cx| this.set_effect_value(i, Value::Number(v + delta), true, window, cx)))
                     };
+                    // `NumericUpDown`: 40px tall, the value centered in regular weight.
                     let field = sharex_ui::form::text_box_frame(true, p)
-                        .h(px(32.0))
+                        .h(px(40.0))
                         .pr(px(0.0))
-                        .children(input.map(|state| div().flex_1().child(Input::new(&state).appearance(false).px_0())))
+                        .font_weight(gpui::FontWeight::NORMAL)
+                        .children(input.map(|state| div().flex_1().child(Input::new(&state).appearance(false).px_0().text_center())))
                         .child(div().h_full().flex().child(step(increment, "effect-up", sharex_icons::app::CHEVRON_UP)).child(step(-increment, "effect-down", sharex_icons::app::CHEVRON_DOWN)));
-                    div().flex().flex_col().gap(px(4.0)).mb(px(10.0)).child(div().child(label)).child(field).into_any_element()
+                    div().flex().flex_col().gap(px(4.0)).mb(px(10.0)).child(div().h(px(LABEL_HEIGHT)).child(label)).child(field).into_any_element()
                 }
                 (ParamKind::Text { .. } | ParamKind::FilePath { .. }, Value::Text(_)) => {
                     let input = session.inputs.get(i).and_then(|x| x.as_ref()).map(|(s, _)| s.clone());
-                    let field = sharex_ui::form::text_box_frame(true, p).flex_1().children(input.map(|state| Input::new(&state).appearance(false).px_0()));
+                    // `TextBox`: at least 40px tall.
+                    let field = sharex_ui::form::text_box_frame(true, p).h(px(40.0)).flex_1().children(input.map(|state| Input::new(&state).appearance(false).px_0()));
                     let mut line = div().flex().items_center().child(field);
                     if matches!(param.kind, ParamKind::FilePath { .. }) {
                         line = line.child(
@@ -806,7 +855,7 @@ impl EditorView {
                             .ml(px(8.0)),
                         );
                     }
-                    div().flex().flex_col().gap(px(4.0)).mb(px(10.0)).child(div().child(label)).child(line).into_any_element()
+                    div().flex().flex_col().gap(px(4.0)).mb(px(10.0)).child(div().h(px(LABEL_HEIGHT)).child(label)).child(line).into_any_element()
                 }
                 _ => div().into_any_element(),
             };
@@ -826,6 +875,8 @@ impl EditorView {
             .child(
                 sharex_ui::dialog::primary_button("effect-apply", p)
                     .flex_1()
+                    // `Button.active` keeps the button's border brush around the accent.
+                    .border_color(hsla(p.border))
                     .child(tr(s::SchemaDrivenEffectDialog_Apply))
                     .on_click(cx.listener(|this, _, window, cx| this.apply_effect(window, cx))),
             );
@@ -835,12 +886,13 @@ impl EditorView {
                 .id("effect-panel")
                 .occlude()
                 .absolute()
-                .right_0()
+                .left_0()
                 .top_0()
                 .bottom_0()
                 .w(px(SIDEBAR_WIDTH))
                 .bg(hsla(p.background_panel))
-                .border_l_1()
+                // `.right.open`: the border shows only while it is open.
+                .when(self.anim.effect_panel.is_open(), |d| d.border_l_1())
                 .border_color(hsla(p.border))
                 .overflow_y_scroll()
                 .child(
@@ -857,8 +909,11 @@ impl EditorView {
                                 .items_center()
                                 .gap(px(8.0))
                                 .mb(px(8.0))
-                                .child(sharex_ui::icon(def.icon, 16.0, p.text))
-                                .child(div().child(effect_name(def))),
+                                .pb(px(16.0))
+                                // As the Background panel's title: the right sidebar's first TextBlock is 20px, normal
+                                // weight, in the accent text color, with the icon at the content's 13px.
+                                .child(div().mt(px(2.0)).child(sharex_ui::icon(def.icon, 13.0, p.text)))
+                                .child(div().text_size(px(20.0)).font_weight(gpui::FontWeight::NORMAL).text_color(hsla(p.accent_text)).child(effect_name(def))),
                         )
                         .child(rows)
                         .child(buttons),
@@ -888,7 +943,7 @@ mod tests {
         assert_eq!(g[0].effects[0].id, "twirl");
         assert!(g.iter().all(|g| !g.effects.is_empty()), "empty groups are hidden");
         let manipulations = g.iter().find(|g| !g.pinned).unwrap();
-        assert_eq!(manipulations.effects.len(), 32);
+        assert_eq!(manipulations.effects.len(), 33, "the C# Manipulations group, Remove background included");
     }
 
     #[test]

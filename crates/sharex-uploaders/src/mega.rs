@@ -5,7 +5,7 @@
 
 use crate::config::{MegaFolderInfo, UploadersConfig};
 use crate::crypto;
-use crate::http::{self, Body, Job, Method, Progress};
+use crate::http::{self, Body, Job, Method};
 use crate::result::UploadResult;
 use crate::url;
 use serde_json::{Value, json};
@@ -92,8 +92,9 @@ pub fn upload_at(
     let mut cipher = MegaFileCipher::new();
     let mut completion_handle: Option<String> = None;
     let mut upload_position: usize = 0;
-    let started = Instant::now();
-    let chunk_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone() };
+    // One `ProgressManager(fileSize)` across the chunks, reporting only when it says so.
+    let mut progress = http::ProgressManager::new(file_size, Instant::now());
+    let chunk_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None };
 
     for chunk_size in chunk_sizes(data.len()) {
         if job.is_cancelled() {
@@ -146,18 +147,8 @@ pub fn upload_at(
         }
 
         upload_position += chunk_size;
-        if let Some(progress_fn) = &job.progress
-            && file_size > 0
-        {
-            let elapsed = started.elapsed();
-            let secs = elapsed.as_secs_f64();
-            let speed = if secs > 0.0 { upload_position as f64 / secs } else { 0.0 };
-            progress_fn(Progress {
-                position: upload_position as u64,
-                length: file_size,
-                speed,
-                elapsed,
-            });
+        if file_size > 0 {
+            progress.report(job, chunk_size as u64);
         }
     }
 
@@ -744,7 +735,7 @@ impl MegaClient {
         }
 
         let payload = Value::Array(vec![request.clone()]).to_string().into_bytes();
-        let meta_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone() };
+        let meta_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None };
         let mut hashcash: Option<String> = None;
 
         for attempt in 0..2 {

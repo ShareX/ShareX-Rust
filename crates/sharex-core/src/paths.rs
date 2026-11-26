@@ -828,6 +828,12 @@ impl AppPaths {
         })
     }
 
+    /// Where SFTP remembers the host keys it trusted (`SftpKnownHosts`, trust on first use, D021). None in sandbox
+    /// mode, which writes nothing: an SFTP upload is then refused rather than trusting a key it cannot remember.
+    pub fn sftp_known_hosts_file(&self) -> Option<PathBuf> {
+        (!self.sandbox).then(|| self.personal_folder.join("SftpKnownHosts"))
+    }
+
     pub fn history_file(&self) -> PathBuf {
         self.personal_folder.join("History.db")
     }
@@ -897,6 +903,14 @@ impl AppPaths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_known_hosts_file_is_in_the_personal_folder_and_none_in_the_sandbox() {
+        let mut paths = AppPaths { personal_folder: PathBuf::from("/p"), portable: false, sandbox: false };
+        assert_eq!(paths.sftp_known_hosts_file(), Some(PathBuf::from("/p/SftpKnownHosts")));
+        paths.sandbox = true;
+        assert_eq!(paths.sftp_known_hosts_file(), None);
+    }
 
     /// The fake folder table for the scanner tests: three names matched with `eq_ignore_ascii_case`,
     /// the way the real resolver matches [`SPECIAL_FOLDER_NAMES`]. Every expected value below is a

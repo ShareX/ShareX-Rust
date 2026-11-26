@@ -8,4 +8,5 @@ license.workspace = true
 [dependencies]
 image.workspace = true
 tiny-skia.workspace = true
+sharex-render.workspace = true
 anyhow.workspace = true
