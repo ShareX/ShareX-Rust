@@ -51,12 +51,14 @@ impl Buttons {
     /// `last`. Nothing shows when the items fit. The up button shows once the menu is scrolled at all; the down button
     /// until the menu is scrolled to the end of the viewport the last layout had, so it stays put when the up button
     /// appears and takes room, and once hidden it stays hidden at the end (the menu is then that much taller).
-    pub fn new(scrolled: f32, extent: f32, area: f32, last: Buttons) -> Buttons {
+    /// `laid_out_max` is that end as the last layout measured it, once there was one: GPUI rounds each length to device
+    /// pixels, so at a fractional scale the sum of the lengths is off by up to a pixel or two.
+    pub fn new(scrolled: f32, extent: f32, area: f32, last: Buttons, laid_out_max: Option<f32>) -> Buttons {
         if extent <= area + EPSILON {
             return Buttons::default();
         }
-        let viewport = area - last.height();
-        Buttons { up: scrolled > EPSILON, down: scrolled < extent - viewport - EPSILON }
+        let max = laid_out_max.unwrap_or_else(|| extent - (area - last.height()));
+        Buttons { up: scrolled > EPSILON, down: scrolled < max - EPSILON }
     }
 
     /// The height the shown buttons take from the items.
@@ -157,29 +159,37 @@ mod tests {
 
     #[test]
     fn no_buttons_when_the_items_fit() {
-        assert_eq!(Buttons::new(0.0, 300.0, 300.0, NONE), NONE);
-        assert_eq!(Buttons::new(0.0, 120.0, 300.0, DOWN), NONE);
+        assert_eq!(Buttons::new(0.0, 300.0, 300.0, NONE, None), NONE);
+        assert_eq!(Buttons::new(0.0, 120.0, 300.0, DOWN, Some(0.0)), NONE);
     }
 
     #[test]
     fn the_down_button_shows_at_the_top_and_the_up_button_once_scrolled() {
         // The C# File uploader submenu: 1128px of items in a 714px scroll viewer (720px less the border and padding).
-        assert_eq!(Buttons::new(0.0, 1128.0, 714.0, NONE), DOWN);
-        assert_eq!(Buttons::new(0.0, 1128.0, 714.0, DOWN), DOWN);
-        assert_eq!(Buttons::new(16.0, 1128.0, 714.0, DOWN), BOTH);
-        assert_eq!(Buttons::new(16.0, 1128.0, 714.0, BOTH), BOTH);
+        assert_eq!(Buttons::new(0.0, 1128.0, 714.0, NONE, None), DOWN);
+        assert_eq!(Buttons::new(0.0, 1128.0, 714.0, DOWN, None), DOWN);
+        assert_eq!(Buttons::new(16.0, 1128.0, 714.0, DOWN, None), BOTH);
+        assert_eq!(Buttons::new(16.0, 1128.0, 714.0, BOTH, None), BOTH);
     }
 
     #[test]
     fn the_down_button_goes_at_the_end_and_stays_gone_there() {
         let (extent, area) = (1128.0, 714.0);
         // With both buttons the viewport is 676px, so the end is 452px down.
-        assert_eq!(Buttons::new(451.0, extent, area, BOTH), BOTH);
-        assert_eq!(Buttons::new(452.0, extent, area, BOTH), UP);
+        assert_eq!(Buttons::new(451.0, extent, area, BOTH, None), BOTH);
+        assert_eq!(Buttons::new(452.0, extent, area, BOTH, None), UP);
         // Without it the viewport grows to 695px and the menu is clamped to 433px down: still at the end.
-        assert_eq!(Buttons::new(433.0, extent, area, UP), UP);
+        assert_eq!(Buttons::new(433.0, extent, area, UP, None), UP);
         // A line up from there brings it back.
-        assert_eq!(Buttons::new(417.0, extent, area, UP), BOTH);
+        assert_eq!(Buttons::new(417.0, extent, area, UP, None), BOTH);
+    }
+
+    #[test]
+    fn the_end_is_where_the_last_layout_put_it() {
+        // At 125% the rounded layout ends 451.2px down, short of the 452px the lengths add up to: the down button
+        // goes there, where a line can't scroll any further.
+        assert_eq!(Buttons::new(451.2, 1128.0, 714.0, BOTH, Some(451.2)), UP);
+        assert_eq!(Buttons::new(435.2, 1128.0, 714.0, BOTH, Some(451.2)), BOTH);
     }
 
     #[test]

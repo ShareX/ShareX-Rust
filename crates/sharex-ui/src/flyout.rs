@@ -614,7 +614,8 @@ impl FlyoutMenu {
 
     /// The pointer entered or left row `index` of level `depth`.
     fn pointer(&mut self, depth: usize, index: usize, entered: bool, cx: &mut Context<Self>) {
-        if self.shared.borrow().hold_focus.is_some() {
+        // A held scroll button keeps the pointer (`RepeatButton` captures it), so the rows don't see it meanwhile.
+        if self.shared.borrow().hold_focus.is_some() || self.press.is_some() {
             return;
         }
         let root = self.shared.borrow().root.clone();
@@ -800,7 +801,8 @@ impl Render for FlyoutMenu {
                 self.scroll.set_offset(gpui::point(px(0.0), px(-scroll::row_top(heights.iter().copied(), index))));
             }
         }
-        let buttons = scroll::Buttons::new(self.scrolled(), extent, area, self.buttons);
+        let laid_out_max = (self.scroll.bounds().size.height > px(0.0)).then(|| f32::from(self.scroll.max_offset().y));
+        let buttons = scroll::Buttons::new(self.scrolled(), extent, area, self.buttons, laid_out_max);
         self.buttons = buttons;
         // A held button that goes (the end is reached) stops repeating, and its release is no click.
         if self.press.as_ref().is_some_and(|(dir, _)| !buttons.shows(*dir)) {
