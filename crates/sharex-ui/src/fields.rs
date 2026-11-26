@@ -5,7 +5,7 @@ use gpui::{
     ParentElement, SharedString, Styled, Window,
 };
 use sharex_theme::{Palette, Rgba8};
-use crate::controls::{button_frame, button_text, disabled_foreground, text_button_frame, ButtonContent};
+use crate::controls::{button_frame, button_icon, button_text, disabled_foreground, text_button_frame, ButtonContent};
 use crate::{content_text, hsla, icon};
 
 /// `ShareX.Brush.Checkered`: 30px tiles of 15px squares from the element's top-left corner.
@@ -32,11 +32,10 @@ pub fn checkered(base: Rgba8, alt: Rgba8) -> impl IntoElement {
     .inset_0()
 }
 
-/// A toolbar `Button` with an icon and a `TextBlock` (spacing 8), 40px tall; `active` draws the accent fill. Disabled,
-/// the icon takes `ButtonForegroundDisabled` and the `TextBlock` keeps its colour ([`ButtonContent::TextBlock`]).
+/// A toolbar `Button` with an icon and a `TextBlock` (spacing 8), 40px tall; `active` draws the accent fill. The icon
+/// follows the button's state ([`button_icon`]) and the `TextBlock` keeps its colour ([`ButtonContent::TextBlock`]).
 pub fn toolbar_button(id: impl Into<ElementId>, icon_key: &'static str, label: impl Into<SharedString>, active: bool, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    let fg = if !enabled { disabled_foreground(p) } else if active { p.accent_foreground } else { p.text };
-    let text = if active && enabled { fg } else { button_text(ButtonContent::TextBlock, enabled, p).rest };
+    let text = if active && enabled { p.accent_foreground } else { button_text(ButtonContent::TextBlock, enabled, p).rest };
     let label: SharedString = label.into();
     crate::a11y::name(button_frame(id, p, active, !enabled), label.clone())
         .h(px(40.0))
@@ -46,7 +45,7 @@ pub fn toolbar_button(id: impl Into<ElementId>, icon_key: &'static str, label: i
         .gap(px(7.0))
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(text))
-        .child(icon(icon_key, 14.0, fg))
+        .child(button_icon(icon_key, 14.0, active && enabled, enabled, p))
         .child(label)
 }
 

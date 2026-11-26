@@ -1,7 +1,10 @@
 //! `IconPresenter`: draws a ShareX icon at the pixel size it is shown at, in a given color.
 
 use crate::Theme;
-use gpui::{canvas, div, px, App, Corners, IntoElement, ParentElement, RenderImage, RenderOnce, Styled, Window};
+use gpui::{
+    canvas, div, px, App, Corners, ElementId, InteractiveElement, IntoElement, ParentElement, RenderImage, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window,
+};
 use sharex_icons::IconPack;
 use sharex_theme::Rgba8;
 use std::collections::HashMap;
@@ -42,15 +45,25 @@ pub struct Icon {
     color: Rgba8,
     opacity: f32,
     pack: Option<IconPack>,
+    /// The colour while the button around it is hovered or pressed ([`Icon::hover_color`]).
+    hover: Option<Rgba8>,
 }
 
 pub fn icon(key: &'static str, size: f32, color: Rgba8) -> Icon {
-    Icon { key, size, color, opacity: 1.0, pack: None }
+    Icon { key, size, color, opacity: 1.0, pack: None, hover: None }
 }
 
 impl Icon {
     pub fn opacity(mut self, opacity: f32) -> Self {
         self.opacity = opacity;
+        self
+    }
+
+    /// Draws the icon in `color` while the ShareX button around it is hovered or pressed: the nearest element in
+    /// [`crate::controls::BUTTON_GROUP`], which every button frame of [`crate::controls`] is. An `IconPresenter` with no
+    /// `Foreground` of its own inherits it from the button's content presenter, which Fluent recolours by state (#514).
+    pub fn hover_color(mut self, color: Rgba8) -> Self {
+        self.hover = Some(color);
         self
     }
 
@@ -65,30 +78,59 @@ impl RenderOnce for Icon {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = Theme::get(cx);
         let dark = theme.palette.is_dark();
-        let Icon { key, size, color, opacity, pack } = self;
+        let Icon { key, size, color, opacity, pack, hover } = self;
         let pack = pack.unwrap_or(theme.icon_pack);
-        let color = color.with_alpha((color.a as f32 * opacity).round() as u8);
-        div().size(px(size)).flex_none().child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| {
-                    // Rasterized at the exact device position: the whole-pixel origin plus the sub-pixel offset
-                    // baked into the bitmap, so nothing is resampled.
-                    let scale = window.scale_factor();
-                    let size_px = f32::from(bounds.size.width) * scale;
-                    let (x, y) = (f32::from(bounds.origin.x) * scale, f32::from(bounds.origin.y) * scale);
-                    let (fx, fy) = (x.floor(), y.floor());
-                    if let Some(image) = render_image(key, color, size_px, x - fx, y - fy, pack, dark) {
-                        let s = image.size(0);
-                        let snapped = gpui::Bounds::new(
-                            gpui::point(px(fx / scale), px(fy / scale)),
-                            gpui::size(px(s.width.0 as f32 / scale), px(s.height.0 as f32 / scale)),
-                        );
-                        let _ = window.paint_image(snapped, snapped, Corners::default(), image, 0, false);
-                    }
-                },
-            )
-            .size_full(),
-        )
+        let faded = |c: Rgba8| c.with_alpha((c.a as f32 * opacity).round() as u8);
+        let base = div().size(px(size)).flex_none();
+        match hover.filter(|&h| h != color) {
+            None => base.child(raster(key, faded(color), pack, dark)),
+            // Both colours are laid out on top of each other and the button group's state picks the one painted:
+            // GPUI takes styles, not paint closures, from a group's hover and active state.
+            Some(hover) => {
+                let group = crate::controls::BUTTON_GROUP;
+                let layer = |id: &'static str| div().id(id).absolute().inset_0();
+                base.relative().child(
+                    div()
+                        .id(ElementId::Name(SharedString::from(format!("icon-{key}"))))
+                        .size_full()
+                        .child(
+                            layer("rest")
+                                .group_hover(group, |s| s.invisible())
+                                .group_active(group, |s| s.invisible())
+                                .child(raster(key, faded(color), pack, dark)),
+                        )
+                        .child(
+                            layer("hover")
+                                .invisible()
+                                .group_hover(group, |s| s.visible())
+                                .group_active(group, |s| s.visible())
+                                .child(raster(key, faded(hover), pack, dark)),
+                        ),
+                )
+            }
+        }
     }
+}
+
+/// The icon rasterized in `color` at the exact device position: the whole-pixel origin plus the sub-pixel offset baked
+/// into the bitmap, so nothing is resampled.
+fn raster(key: &'static str, color: Rgba8, pack: IconPack, dark: bool) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let scale = window.scale_factor();
+            let size_px = f32::from(bounds.size.width) * scale;
+            let (x, y) = (f32::from(bounds.origin.x) * scale, f32::from(bounds.origin.y) * scale);
+            let (fx, fy) = (x.floor(), y.floor());
+            if let Some(image) = render_image(key, color, size_px, x - fx, y - fy, pack, dark) {
+                let s = image.size(0);
+                let snapped = gpui::Bounds::new(
+                    gpui::point(px(fx / scale), px(fy / scale)),
+                    gpui::size(px(s.width.0 as f32 / scale), px(s.height.0 as f32 / scale)),
+                );
+                let _ = window.paint_image(snapped, snapped, Corners::default(), image, 0, false);
+            }
+        },
+    )
+    .size_full()
 }

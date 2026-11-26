@@ -562,7 +562,7 @@ impl SettingsView {
                     .gap(px(7.0))
                     .child(icon(get_icon(cx), 16.0, if enabled { p.accent_icon } else { fg }))
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().font_weight(FontWeight::NORMAL).text_color(hsla(value_fg)).child(shown))
-                    .child(icon(sharex_icons::app::CHEVRON_DOWN, 14.0, fg))
+                    .child(crate::controls::button_icon(sharex_icons::app::CHEVRON_DOWN, 14.0, false, enabled, &p))
                     .when(enabled, |d| {
                         d.on_click(cx.listener(move |v, _, _, cx| {
                             if v.open_menu.as_ref().is_some_and(|(open, _)| *open == k) {
