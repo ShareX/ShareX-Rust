@@ -777,7 +777,7 @@ impl CustomUploaderSettings {
         // A `ListBox`: one tab stop, the arrow keys move the selection.
         let focus = sharex_ui::focus::list_focus("uploader-list", window, cx);
         let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
-        let active = filtered.iter().position(|(i, _, _)| self.selected == Some(*i));
+        let active = sharex_ui::focus::keyboard_item(filtered.iter().position(|(i, _, _)| self.selected == Some(*i)), filtered.len());
         let rows: Vec<usize> = filtered.iter().map(|(i, _, _)| *i).collect();
         let scroll = sharex_ui::focus::keyed_scroll("uploader-list", window, cx);
         let view = cx.entity().downgrade();
@@ -795,7 +795,7 @@ impl CustomUploaderSettings {
             let hover = hsla(p.control_background_hover);
             let fg = if selected { p.accent_foreground } else { p.text };
             list = list.child(
-                sharex_ui::a11y::OptionA11y::new(title.clone(), n, selected, focus.is_focused(window) && selected)
+                sharex_ui::a11y::OptionA11y::new(title.clone(), n, selected, focus.is_focused(window) && active == Some(n))
                     .apply(div().id(("uploader", index)))
                     .relative()
                     .rounded(px(4.0))
@@ -816,7 +816,7 @@ impl CustomUploaderSettings {
                             .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(hsla(fg)).child(title.clone()))
                             .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).text_color(hsla(if selected { p.accent_foreground } else { p.text_secondary })).child(host.clone())),
                     )
-                    .when(ring && selected, |d| d.child(sharex_ui::combo::focus_ring(&p)))
+                    .when(ring && active == Some(n), |d| d.child(sharex_ui::combo::focus_ring(&p)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         sharex_ui::focus::list_clicked(&focus, n, active, window, cx);
                         this.select(Some(index), window, cx);

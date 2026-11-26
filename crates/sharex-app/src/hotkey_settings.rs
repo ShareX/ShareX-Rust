@@ -358,7 +358,7 @@ impl Render for HotkeySettingsWindow {
         let scroll = sharex_ui::focus::keyed_scroll("hotkey-rows", window, cx);
         let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
         let has_focus = focus.is_focused(window);
-        let current = self.selected;
+        let current = sharex_ui::focus::keyboard_item(self.selected, hotkeys.len());
         let view = cx.entity().downgrade();
         let to = scroll.clone();
         let select = move |n: usize, _: &mut Window, cx: &mut gpui::App| {
@@ -409,7 +409,7 @@ impl Render for HotkeySettingsWindow {
                 }
             }
             let mut a11y = row_a11y(sharex_core::text::hotkey_type_description(job), &hotkey_text, index, selected);
-            a11y.focused = has_focus && selected;
+            a11y.focused = has_focus && current == Some(index);
             rows = rows.child(
                 a11y.apply(div().id(("row", index)))
                     .relative()
@@ -469,7 +469,7 @@ impl Render for HotkeySettingsWindow {
                             .tooltip(move |w, cx| sharex_ui::tooltip::Tooltip::view(SharedString::from(status_text), w, cx))
                             .child(icon(status_icon, 19.0, status_color)),
                     )
-                    .when(ring && selected, |d| d.child(sharex_ui::combo::focus_ring(&p))),
+                    .when(ring && current == Some(index), |d| d.child(sharex_ui::combo::focus_ring(&p))),
             );
         }
         let empty = hotkeys.is_empty();

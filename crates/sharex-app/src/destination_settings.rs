@@ -1888,7 +1888,7 @@ impl DestinationSettingsWindow {
         let scroll = sharex_ui::focus::keyed_scroll("instances-list", window, cx);
         let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
         let ids: Vec<String> = table.instances.iter().map(|i| i.id.clone()).collect();
-        let current = ids.iter().position(|id| self.selected_instance_id.as_deref() == Some(id.as_str()));
+        let current = sharex_ui::focus::keyboard_item(ids.iter().position(|id| self.selected_instance_id.as_deref() == Some(id.as_str())), ids.len());
         let view = cx.entity().downgrade();
         let to = scroll.clone();
         let count = ids.len();
@@ -1906,7 +1906,7 @@ impl DestinationSettingsWindow {
             let sub_fg = if selected { p.accent_foreground } else { p.text_secondary };
             let id_click = inst.id.clone();
             inst_list = inst_list.child(
-                sharex_ui::a11y::OptionA11y::new(inst.name.clone(), idx, selected, focus.is_focused(window) && selected)
+                sharex_ui::a11y::OptionA11y::new(inst.name.clone(), idx, selected, focus.is_focused(window) && current == Some(idx))
                     .apply(div().id(("inst-item", idx)))
                     .relative()
                     .rounded(px(4.0))
@@ -1919,7 +1919,7 @@ impl DestinationSettingsWindow {
                     .when(!selected, |d| d.hover(move |s| s.bg(hover)))
                     .child(div().text_color(hsla(fg)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(inst.name.clone()))
                     .child(div().text_size(px(11.0)).font_weight(FontWeight::NORMAL).text_color(hsla(sub_fg)).child(inst.uploader.clone()))
-                    .when(ring && selected, |d| d.child(sharex_ui::combo::focus_ring(&p)))
+                    .when(ring && current == Some(idx), |d| d.child(sharex_ui::combo::focus_ring(&p)))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         sharex_ui::focus::list_clicked(&focus, idx, current, w, cx);
                         this.select_instance(Some(id_click.clone()), w, cx);

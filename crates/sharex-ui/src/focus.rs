@@ -295,6 +295,12 @@ pub fn list_step(key: &str, horizontal: bool, count: usize, active: Option<usize
     }
 }
 
+/// The item the keyboard is on in a list whose selection is `selected`: Tab into a list with nothing selected focuses
+/// its first item (`TabOnceActiveElement` falls back to the first container), without selecting it.
+pub fn keyboard_item(selected: Option<usize>, count: usize) -> Option<usize> {
+    selected.or((count > 0).then_some(0))
+}
+
 /// A click on item `index` of a list with `handle` ([`list_focus`]), whose keyboard item is `active`: the list takes
 /// the focus, and another item takes it without the focus adorner (`NavigationMethod.Pointer`).
 pub fn list_clicked(handle: &FocusHandle, index: usize, active: Option<usize>, window: &mut Window, cx: &mut App) {
@@ -763,6 +769,11 @@ mod tests {
         assert_eq!(list_step("right", false, 3, Some(0)), None);
         assert_eq!(list_step("down", false, 0, None), None);
         assert_eq!(list_step("space", false, 3, Some(0)), None);
+        // With nothing selected the keyboard is on the first item, so Down goes to the second.
+        assert_eq!(keyboard_item(None, 3), Some(0));
+        assert_eq!(keyboard_item(Some(2), 3), Some(2));
+        assert_eq!(keyboard_item(None, 0), None);
+        assert_eq!(list_step("down", false, 3, keyboard_item(None, 3)), Some(1));
     }
 
     #[test]

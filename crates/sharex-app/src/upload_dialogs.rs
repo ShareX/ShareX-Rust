@@ -1271,7 +1271,7 @@ impl PromptDialog {
                 let focus = sharex_ui::focus::list_focus("instance-picker-options", window, cx);
                 let scroll = sharex_ui::focus::keyed_scroll("instance-picker-options", window, cx);
                 let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
-                let current = picker.selected;
+                let current = sharex_ui::focus::keyboard_item(picker.selected, picker.instances.len());
                 let (view, to) = (cx.entity().downgrade(), scroll.clone());
                 let pick = move |idx: usize, _: &mut Window, cx: &mut gpui::App| {
                     to.scroll_to_item(idx);
@@ -1289,7 +1289,7 @@ impl PromptDialog {
                     let focus = focus.clone();
                     let sub_fg = if is_selected { p.accent_foreground } else { p.text_secondary };
                     list = list.child(
-                        sharex_ui::a11y::OptionA11y::new(instance.name.clone(), idx, is_selected, focus.is_focused(window) && is_selected)
+                        sharex_ui::a11y::OptionA11y::new(instance.name.clone(), idx, is_selected, focus.is_focused(window) && current == Some(idx))
                             .apply(content_text(div()).id(("instance-picker-option", idx)))
                             .px(px(10.0))
                             .py(px(8.0))
@@ -1318,7 +1318,7 @@ impl PromptDialog {
                                             .child(instance.uploader.clone()),
                                     ),
                             )
-                            .when(ring && is_selected, |d| d.child(sharex_ui::combo::focus_ring(p)))
+                            .when(ring && current == Some(idx), |d| d.child(sharex_ui::combo::focus_ring(p)))
                             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                                 sharex_ui::focus::list_clicked(&focus, idx, current, window, cx);
                                 if let PromptBody::PickInstance(picker) = &mut this.body {
