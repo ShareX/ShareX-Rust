@@ -79,6 +79,8 @@ fn assert_same(name: &str, original: &Value, written: &Value) {
 // (an empty list): the clipboard formats page (PR #372) added it to the Rust port, and the legacy
 // writer (legacy/ShareX/ApplicationConfig.cs) writes it on every save. `QuickTaskPresets` (the C# default presets)
 // was added when the Quick task menu (#23) made it a typed field; the legacy writer writes it on every save too.
+// `ImageEffectPresets`, `CaptureSettings.FFmpegOptions`, the `CaptureSettings.ScreenRecord*` options, and
+// `ScreenRecordRegion` were added as those fields became typed on the Rust structs, matching the C# writer.
 #[test]
 fn application_config_fixture_round_trips_with_unknown_fields() {
     let original = value(APPLICATION_CONFIG);

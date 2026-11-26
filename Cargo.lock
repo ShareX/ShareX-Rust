@@ -8169,6 +8169,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharex-record"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "image",
+ "log",
+ "sharex-core",
+ "sharex-session",
+ "uuid",
+]
+
+[[package]]
 name = "sharex-region"
 version = "0.1.0"
 dependencies = [

@@ -1,7 +1,7 @@
 //! `ApplicationConfig.json`.
 
 use super::task::TaskSettings;
-use crate::drawing::{DColor, DPoint, DSize};
+use crate::drawing::{DColor, DPoint, DRect, DSize};
 use crate::enums::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -116,6 +116,9 @@ pub struct ApplicationConfig {
     #[serde(deserialize_with = "super::task::null_as_default")]
     pub quick_task_presets: Vec<QuickTaskInfo>,
 
+    /// Last recorded region (`ApplicationConfig.ScreenRecordRegion`), used by `ScreenRecordStartMethod::LastRegion`.
+    pub screen_record_region: DRect,
+
     /// `SettingsBase.ApplicationVersion`: empty on the first run.
     pub application_version: String,
 
@@ -216,6 +219,7 @@ impl Default for ApplicationConfig {
             actions_toolbar_lock_position: false,
             actions_toolbar_stay_top_most: true,
             quick_task_presets: QuickTaskInfo::default_presets(),
+            screen_record_region: DRect::default(),
             application_version: String::new(),
             other: Map::new(),
         }

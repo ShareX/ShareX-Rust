@@ -14,6 +14,10 @@
         "XShm",
         "XGetImage"
       ],
+      "Record": [
+        "XShm",
+        "FfmpegCli"
+      ],
       "Overlay": [
         "OverrideRedirect",
         "NetWmFullscreen"

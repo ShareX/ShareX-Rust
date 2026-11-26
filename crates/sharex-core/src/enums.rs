@@ -285,6 +285,145 @@ named_enum! {
     pub enum SKJpegEncoderDownsample { Downsample420, Downsample422, Downsample444 }
 }
 
+named_enum! {
+    /// `ScreenRecordOutput` (ShareX.ScreenCaptureLib).
+    pub enum ScreenRecordOutput { FFmpeg, GIF }
+}
+
+named_enum! {
+    /// `CameraOverlayPosition` (ShareX.ScreenRecordingLib).
+    pub enum CameraOverlayPosition { TopLeft, TopRight, BottomLeft, BottomRight }
+}
+
+named_enum! {
+    /// `CameraOverlayShape` (ShareX.ScreenRecordingLib).
+    pub enum CameraOverlayShape { Rectangle, Circle }
+}
+
+named_enum! {
+    /// `CameraCaptureResolution` (ShareX.ScreenRecordingLib).
+    pub enum CameraCaptureResolution { Size640x480, Size1280x720, Size1920x1080 }
+}
+
+impl CameraCaptureResolution {
+    pub fn dimensions(self) -> (u32, u32) {
+        match self {
+            Self::Size640x480 => (640, 480),
+            Self::Size1280x720 => (1280, 720),
+            Self::Size1920x1080 => (1920, 1080),
+        }
+    }
+}
+
+named_enum! {
+    /// `FFmpegVideoCodec` (ShareX.ScreenCaptureLib).
+    #[allow(non_camel_case_types)]
+    pub enum FFmpegVideoCodec {
+        libx264,
+        libx265,
+        libvpx,
+        libvpx_vp9,
+        libxvid,
+        h264_nvenc,
+        hevc_nvenc,
+        h264_amf,
+        hevc_amf,
+        h264_qsv,
+        hevc_qsv,
+        gif,
+        libwebp,
+        apng,
+    }
+}
+
+named_enum! {
+    /// `FFmpegAudioCodec` (ShareX.ScreenCaptureLib).
+    #[allow(non_camel_case_types)]
+    pub enum FFmpegAudioCodec { libvoaacenc, libopus, libvorbis, libmp3lame }
+}
+
+named_enum! {
+    /// `FFmpegPreset` (ShareX.ScreenCaptureLib).
+    #[allow(non_camel_case_types)]
+    pub enum FFmpegPreset {
+        ultrafast,
+        superfast,
+        veryfast,
+        faster,
+        fast,
+        medium,
+        slow,
+        slower,
+        veryslow,
+        placebo,
+    }
+}
+
+named_enum! {
+    /// `FFmpegTune` (ShareX.ScreenCaptureLib).
+    #[allow(non_camel_case_types)]
+    pub enum FFmpegTune { film, animation, grain, stillimage, psnr, ssim, fastdecode, zerolatency }
+}
+
+named_enum! {
+    /// `FFmpegNVENCPreset` (ShareX.ScreenCaptureLib).
+    #[allow(non_camel_case_types)]
+    pub enum FFmpegNVENCPreset { p1, p2, p3, p4, p5, p6, p7 }
+}
+
+named_enum! {
+    /// `FFmpegNVENCTune` (ShareX.ScreenCaptureLib).
+    #[allow(non_camel_case_types)]
+    pub enum FFmpegNVENCTune { hq, ll, ull, lossless }
+}
+
+named_enum! {
+    /// `FFmpegAMFUsage` (ShareX.ScreenCaptureLib).
+    #[allow(non_camel_case_types)]
+    pub enum FFmpegAMFUsage {
+        transcoding,
+        ultralowlatency,
+        lowlatency,
+        webcam,
+        high_quality,
+        lowlatency_high_quality,
+    }
+}
+
+named_enum! {
+    /// `FFmpegAMFQuality` (ShareX.ScreenCaptureLib).
+    #[allow(non_camel_case_types)]
+    pub enum FFmpegAMFQuality { speed, balanced, quality }
+}
+
+named_enum! {
+    /// `FFmpegQSVPreset` (ShareX.ScreenCaptureLib).
+    #[allow(non_camel_case_types)]
+    pub enum FFmpegQSVPreset { veryfast, faster, fast, medium, slow, slower, veryslow }
+}
+
+named_enum! {
+    /// `FFmpegPaletteGenStatsMode` (ShareX.ScreenCaptureLib).
+    #[allow(non_camel_case_types)]
+    pub enum FFmpegPaletteGenStatsMode { full, diff, single }
+}
+
+named_enum! {
+    /// `FFmpegPaletteUseDither` (ShareX.ScreenCaptureLib).
+    #[allow(non_camel_case_types)]
+    pub enum FFmpegPaletteUseDither {
+        none,
+        bayer,
+        heckbert,
+        floyd_steinberg,
+        sierra2,
+        sierra2_4a,
+        sierra3,
+        burkes,
+        atkinson,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

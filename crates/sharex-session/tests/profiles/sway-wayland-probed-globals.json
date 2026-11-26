@@ -21,6 +21,11 @@
         "WlrScreencopy",
         "PortalScreenshot"
       ],
+      "Record": [
+        "PortalScreenCast",
+        "WlrScreencopy",
+        "FfmpegCli"
+      ],
       "Overlay": [
         "LayerShell",
         "XdgFullscreen",
