@@ -162,7 +162,9 @@ fn load_thumbnail(path: &std::path::Path, width: u32, height: u32) -> anyhow::Re
 fn load_shell_thumbnail(path: &std::path::Path, width: u32, height: u32) -> Option<(Arc<RenderImage>, u32, u32)> {
     let thumbnail = sharex_ui::file_thumbnail(path, width, height)?;
     let (w, h) = preview_size(thumbnail.width(), thumbnail.height(), width, height);
-    let thumbnail = if (w, h) == thumbnail.dimensions() { thumbnail } else { image::imageops::thumbnail(&thumbnail, w, h) };
+    // The shell fits the width only (a 4:3 picture comes back 250 x 188 for 250 x 150) and gives a file type's icon
+    // square, so most thumbnails are shrunk here, with `CreatePreview`'s Mitchell cubic.
+    let thumbnail = if (w, h) == thumbnail.dimensions() { thumbnail } else { crate::preview::resize_mitchell(&thumbnail, w, h) };
     Some(to_render_image(thumbnail))
 }
 
@@ -600,19 +602,29 @@ mod tests {
         assert!(load_in_order(SHELL_THEN_DECODE, || None::<&str>, || anyhow::bail!("not an image")).is_err());
     }
 
-    /// Times the two ways a thumbnail loads, on the file in `SHAREX_THUMBNAIL_FILE` at 200 x 150 (`cargo test -p
+    /// Times the two ways a thumbnail loads, on each file in `SHAREX_THUMBNAIL_FILE` (separated by `;`) at the
+    /// default 250 x 150, and prints the size the shell returned before it is fitted (`cargo test -p
     /// sharex-history-ui -- --ignored --nocapture thumbnail_load_timing`).
     #[test]
     #[ignore]
     fn thumbnail_load_timing() {
-        let path = std::path::PathBuf::from(std::env::var("SHAREX_THUMBNAIL_FILE").expect("SHAREX_THUMBNAIL_FILE"));
-        for run in 0..3 {
-            let start = std::time::Instant::now();
-            let shell = load_shell_thumbnail(&path, 200, 150).map(|(_, w, h)| (w, h));
-            let shell_time = start.elapsed();
-            let start = std::time::Instant::now();
-            let decoded = load_thumbnail(&path, 200, 150).ok().map(|(_, w, h)| (w, h));
-            println!("run {run}: shell {shell:?} in {shell_time:?}, decoded {decoded:?} in {:?}", start.elapsed());
+        let files = std::env::var("SHAREX_THUMBNAIL_FILE").expect("SHAREX_THUMBNAIL_FILE");
+        for path in files.split(';').map(std::path::PathBuf::from) {
+            for run in 0..3 {
+                let start = std::time::Instant::now();
+                let raw = sharex_ui::file_thumbnail(&path, 250, 150).map(|i| i.dimensions());
+                let raw_time = start.elapsed();
+                let start = std::time::Instant::now();
+                let shell = load_shell_thumbnail(&path, 250, 150).map(|(_, w, h)| (w, h));
+                let shell_time = start.elapsed();
+                let start = std::time::Instant::now();
+                let decoded = load_thumbnail(&path, 250, 150).ok().map(|(_, w, h)| (w, h));
+                println!(
+                    "{} run {run}: shell raw {raw:?} in {raw_time:?}, fitted {shell:?} in {shell_time:?}, decoded {decoded:?} in {:?}",
+                    path.file_name().unwrap_or_default().to_string_lossy(),
+                    start.elapsed()
+                );
+            }
         }
     }
 
