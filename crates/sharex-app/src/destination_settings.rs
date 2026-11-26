@@ -1137,18 +1137,18 @@ impl DestinationSettingsWindow {
             .child(badge(state, signed_in && !running_here && !waiting_code, p))
             .child(div().flex_1())
             .child(
-                compact_btn("sign-in-inst", !signed_in, !busy, p)
+                sharex_ui::a11y::name(compact_btn("sign-in-inst", !signed_in, !busy, p), if signed_in { "Sign in again" } else { "Sign in" })
                     .child(if signed_in { "Sign in again" } else { "Sign in" })
                     .when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.start_sign_in(w, cx)))),
             )
             .when(running_here && !waiting_code, |d| {
-                d.child(compact_btn("cancel-sign-in", false, true, p).child("Cancel").on_click(cx.listener(|this, _, _, cx| this.cancel_sign_in(cx))))
+                d.child(sharex_ui::a11y::name(compact_btn("cancel-sign-in", false, true, p), "Cancel").child("Cancel").on_click(cx.listener(|this, _, _, cx| this.cancel_sign_in(cx))))
             })
             .when(waiting_code && !running_here, |d| {
-                d.child(compact_btn("cancel-paste-code", false, true, p).child("Cancel").on_click(cx.listener(|this, _, _, cx| this.cancel_pasted_code(cx))))
+                d.child(sharex_ui::a11y::name(compact_btn("cancel-paste-code", false, true, p), "Cancel").child("Cancel").on_click(cx.listener(|this, _, _, cx| this.cancel_pasted_code(cx))))
             })
             .child(
-                compact_btn("sign-out-inst", false, signed_in && !busy, p)
+                sharex_ui::a11y::name(compact_btn("sign-out-inst", false, signed_in && !busy, p), "Sign out")
                     .child("Sign out")
                     .when(signed_in && !busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.sign_out_selected(w, cx)))),
             );
@@ -1159,9 +1159,9 @@ impl DestinationSettingsWindow {
                 .items_center()
                 .gap(px(8.0))
                 .child(field_label("Code:", p))
-                .child(div().flex_1().child(dense_input(&self.code_input, "Paste the code the provider shows", p, cx)))
+                .child(div().flex_1().child(dense_input(&self.code_input, "Paste the code the provider shows", "Code", p, cx)))
                 .child(
-                    compact_btn("submit-code", true, !busy, p)
+                    sharex_ui::a11y::name(compact_btn("submit-code", true, !busy, p), "Submit code")
                         .child("Submit code")
                         .when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.submit_code(w, cx)))),
                 )
@@ -1276,12 +1276,14 @@ fn field_label(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
     div().text_size(px(12.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text.into())
 }
 
-fn dense_input(state: &Entity<InputState>, mark: &'static str, p: &Palette, cx: &App) -> gpui::Div {
+/// A text box with its watermark, named `name` for screen readers: the label in front of it, or its watermark where
+/// it has none (D034).
+fn dense_input(state: &Entity<InputState>, mark: &'static str, name: &'static str, p: &Palette, cx: &App) -> gpui::Div {
     text_box(p)
         .min_h(px(32.0))
         .h(px(32.0))
         .px(px(8.0))
-        .child(div().flex_1().relative().child(input(state)).children(watermark(state, mark, 0.0, cx)))
+        .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(input(state), name)).children(watermark(state, mark, 0.0, cx)))
 }
 
 fn compact_btn(id: impl Into<gpui::ElementId>, primary: bool, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
@@ -1353,7 +1355,8 @@ impl DestinationSettingsWindow {
             })
         };
         let keys = combo_keys(OpenCombo::ExtTarget, combo_open, labels.clone(), selected_idx, !options.is_empty(), select.clone(), cx);
-        let trigger = combo("ext-target-combo", selected_label, "Select target uploader", !options.is_empty(), &p).h(px(32.0)).when(!options.is_empty(), |d| {
+        // Named after its placeholder: it has no label (D034).
+        let trigger = sharex_ui::a11y::name(combo("ext-target-combo", selected_label, "Select target uploader", !options.is_empty(), &p), "Select target uploader").h(px(32.0)).when(!options.is_empty(), |d| {
             d.on_click(cx.listener(|this, _, _, cx| {
                 this.open_combo = if this.open_combo == Some(OpenCombo::ExtTarget) { None } else { Some(OpenCombo::ExtTarget) };
                 cx.notify();
@@ -1378,16 +1381,16 @@ impl DestinationSettingsWindow {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(div().flex_1().child(dense_input(&self.ext_input, "e.g. md, png, mp4, tar.gz", &p, cx)))
+                    .child(div().flex_1().child(dense_input(&self.ext_input, "e.g. md, png, mp4, tar.gz", "e.g. md, png, mp4, tar.gz", &p, cx)))
                     .child(target_combo)
                     .child(
-                        compact_btn("save-ext-route", true, true, &p)
+                        sharex_ui::a11y::name(compact_btn("save-ext-route", true, true, &p), "Save route")
                             .child(icon(i::PLUS, 14.0, p.accent_foreground))
                             .child("Save route")
                             .on_click(cx.listener(|this, _, w, cx| this.save_extension_route(w, cx))),
                     )
                     .child(
-                        compact_btn("clear-ext-route", false, true, &p)
+                        sharex_ui::a11y::name(compact_btn("clear-ext-route", false, true, &p), "Clear")
                             .child("Clear")
                             .on_click(cx.listener(|this, _, w, cx| {
                                 this.ext_input.update(cx, |s, cx| s.set_value(String::new(), w, cx));
@@ -1444,7 +1447,7 @@ impl DestinationSettingsWindow {
                     )
                     .when(!ok, |d| d.child(icon(i::WARNING, 15.0, p.text_secondary)))
                     .child(
-                        compact_btn(("edit-ext", idx), false, true, &p)
+                        sharex_ui::a11y::name(compact_btn(("edit-ext", idx), false, true, &p), "Edit")
                             .h(px(28.0))
                             .child(icon(i::EDIT, 13.0, p.text))
                             .child("Edit")
@@ -1487,7 +1490,8 @@ impl DestinationSettingsWindow {
                                     .h(px(30.0))
                                     .pl(px(28.0))
                                     .child(div().absolute().left(px(8.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 14.0, p.text_secondary)))
-                                    .child(div().flex_1().relative().child(input(&self.ext_search)).children(watermark(&self.ext_search, "Filter extensions or targets...", 0.0, cx))),
+                                    // Named after its watermark: it has no label (D034).
+                                    .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(input(&self.ext_search), "Filter extensions or targets...")).children(watermark(&self.ext_search, "Filter extensions or targets...", 0.0, cx))),
                             ),
                     ),
             )
@@ -1517,7 +1521,7 @@ impl DestinationSettingsWindow {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(div().w(px(260.0)).child(dense_input(&self.test_file_input, "Filename, e.g. clip.mp4", &p, cx)))
+                    .child(div().w(px(260.0)).child(dense_input(&self.test_file_input, "Filename, e.g. clip.mp4", "Filename, e.g. clip.mp4", &p, cx)))
                     .child(
                         div()
                             .flex_1()
@@ -1771,7 +1775,7 @@ impl DestinationSettingsWindow {
                     .child(ft_combo)
                     .child(inst_combo)
                     .child(
-                        compact_btn("add-dest-route", true, can_add, &p)
+                        sharex_ui::a11y::name(compact_btn("add-dest-route", true, can_add, &p), "Add route")
                             .child(icon(i::PLUS, 14.0, if can_add { p.accent_foreground } else { disabled_foreground(&p) }))
                             .child("Add route")
                             .when(can_add, |d| d.on_click(cx.listener(|this, _, _, cx| this.add_file_type_route(cx)))),
@@ -1833,10 +1837,10 @@ impl DestinationSettingsWindow {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(div().w(px(180.0)).child(dense_input(&self.custom_name_input, "Name (e.g. PNG)", &p, cx)))
-                    .child(div().flex_1().child(dense_input(&self.custom_exts_input, "Extensions (e.g. jpg, jpeg or tar.gz)", &p, cx)))
+                    .child(div().w(px(180.0)).child(dense_input(&self.custom_name_input, "Name (e.g. PNG)", "Name (e.g. PNG)", &p, cx)))
+                    .child(div().flex_1().child(dense_input(&self.custom_exts_input, "Extensions (e.g. jpg, jpeg or tar.gz)", "Extensions (e.g. jpg, jpeg or tar.gz)", &p, cx)))
                     .child(
-                        compact_btn("add-custom-ft", true, true, &p)
+                        sharex_ui::a11y::name(compact_btn("add-custom-ft", true, true, &p), "Add custom type")
                             .child(icon(i::PLUS, 14.0, p.accent_foreground))
                             .child("Add custom type")
                             .on_click(cx.listener(|this, _, w, cx| this.add_custom_file_type(w, cx))),
@@ -1869,7 +1873,8 @@ impl DestinationSettingsWindow {
             })
         };
         let keys = combo_keys(OpenCombo::NewInstanceUploader, kind_open, kind_labels.clone(), kind_idx, true, kind_select.clone(), cx);
-        let trigger = combo("new-inst-uploader", kinds.get(kind_idx).map(|k| SharedString::from(k.label.clone())), "Uploader", true, &p).h(px(32.0)).on_click(cx.listener(|this, _, _, cx| {
+        // Named after its placeholder: it has no label (D034).
+        let trigger = sharex_ui::a11y::name(combo("new-inst-uploader", kinds.get(kind_idx).map(|k| SharedString::from(k.label.clone())), "Uploader", true, &p), "Uploader").h(px(32.0)).on_click(cx.listener(|this, _, _, cx| {
             this.open_combo = if this.open_combo == Some(OpenCombo::NewInstanceUploader) { None } else { Some(OpenCombo::NewInstanceUploader) };
             cx.notify();
         }));
@@ -1932,10 +1937,10 @@ impl DestinationSettingsWindow {
             .flex_none()
             .gap(px(8.0))
             .child(card_title("Destination instances", &p))
-            .child(dense_input(&self.new_inst_name_input, "Name (e.g. S3 Media)", &p, cx))
+            .child(dense_input(&self.new_inst_name_input, "Name (e.g. S3 Media)", "Name (e.g. S3 Media)", &p, cx))
             .child(kind_combo)
             .child(
-                compact_btn("add-inst", true, true, &p)
+                sharex_ui::a11y::name(compact_btn("add-inst", true, true, &p), "Add instance")
                     .w_full()
                     .child(icon(i::PLUS, 14.0, p.accent_foreground))
                     .child("Add instance")
@@ -1957,7 +1962,7 @@ impl DestinationSettingsWindow {
                     let supported = max_accepts.contains(&pm);
                     let active = inst.accepts.contains(&pm);
                     accepts_row = accepts_row.child(
-                        compact_btn(("accept-chip", pm as usize), active, supported, &p)
+                        sharex_ui::a11y::name(compact_btn(("accept-chip", pm as usize), active, supported, &p), pm.display_name())
                             .h(px(28.0))
                             .px(px(8.0))
                             .child(pm.display_name())
@@ -2009,12 +2014,16 @@ impl DestinationSettingsWindow {
                     })
                 };
                 let keys = combo_keys(OpenCombo::RemoveReplacement, rep_open, rep_labels.clone(), rep_idx, !replacements.is_empty(), rep_select.clone(), cx);
-                let trigger = combo(
-                    "rep-inst-combo",
-                    replacements.get(rep_idx).map(|r| SharedString::from(r.name.clone())),
-                    "No compatible replacement",
-                    !replacements.is_empty(),
-                    &p,
+                // Named after the label in front of it (D034).
+                let trigger = sharex_ui::a11y::name(
+                    combo(
+                        "rep-inst-combo",
+                        replacements.get(rep_idx).map(|r| SharedString::from(r.name.clone())),
+                        "No compatible replacement",
+                        !replacements.is_empty(),
+                        &p,
+                    ),
+                    "Replace routes with",
                 )
                 .h(px(30.0))
                 .when(!replacements.is_empty(), |d| {
@@ -2054,7 +2063,8 @@ impl DestinationSettingsWindow {
                                         .flex_1()
                                         .h_full()
                                         .relative()
-                                        .child(Textarea::new(&self.settings_json_input).appearance(false))
+                                        // Named after the label above it (D034).
+                                        .child(Textarea::new(&self.settings_json_input).appearance(false).aria_label("Per-instance uploader settings JSON (independent from other instances and UploadersConfig.json)"))
                                         .children(textarea_watermark(&self.settings_json_input, "{ }", 0.0, 0.0, cx)),
                                 ),
                         )
@@ -2169,7 +2179,7 @@ impl DestinationSettingsWindow {
                             .gap(px(8.0))
                             .child(div().flex_1().child(card_title(format!("{}  [{}]", inst.name, inst.uploader), &p)))
                             .child(
-                                compact_btn("dup-inst", false, true, &p)
+                                sharex_ui::a11y::name(compact_btn("dup-inst", false, true, &p), "Duplicate")
                                     .child(icon(i::COPY, 14.0, p.text))
                                     .child("Duplicate")
                                     .on_click(cx.listener(|this, _, w, cx| this.duplicate_selected_instance(w, cx))),
@@ -2181,9 +2191,9 @@ impl DestinationSettingsWindow {
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .child(div().flex_1().child(dense_input(&self.rename_input, "Instance name", &p, cx)))
+                            .child(div().flex_1().child(dense_input(&self.rename_input, "Instance name", "Instance name", &p, cx)))
                             .child(
-                                compact_btn("rename-inst", false, true, &p)
+                                sharex_ui::a11y::name(compact_btn("rename-inst", false, true, &p), "Rename")
                                     .child("Rename")
                                     .on_click(cx.listener(|this, _, _, cx| this.rename_selected_instance(cx))),
                             ),
@@ -2198,7 +2208,7 @@ impl DestinationSettingsWindow {
                             .items_center()
                             .gap(px(8.0))
                             .child(
-                                compact_btn("save-inst-json", true, true, &p)
+                                sharex_ui::a11y::name(compact_btn("save-inst-json", true, true, &p), "Apply settings")
                                     .child(icon(i::SAVE, 14.0, p.accent_foreground))
                                     .child("Apply settings")
                                     .on_click(cx.listener(|this, _, w, cx| {
@@ -2210,14 +2220,14 @@ impl DestinationSettingsWindow {
                                     })),
                             )
                             .child(
-                                compact_btn("toggle-inst-json", false, true, &p)
+                                sharex_ui::a11y::name(compact_btn("toggle-inst-json", false, true, &p), if self.json_view { "Edit as form" } else { "Edit as JSON" })
                                     .child(if self.json_view { "Edit as form" } else { "Edit as JSON" })
                                     .on_click(cx.listener(|this, _, w, cx| this.toggle_json_view(w, cx))),
                             )
                             .child(div().flex_1())
                             .when(!referencing.is_empty(), |d| d.child(field_label("Replace routes with:", &p)).child(rep_combo))
                             .child(
-                                compact_btn("remove-inst", false, can_remove, &p)
+                                sharex_ui::a11y::name(compact_btn("remove-inst", false, can_remove, &p), "Remove")
                                     .child(icon(i::TRASH, 14.0, if can_remove { p.text } else { disabled_foreground(&p) }))
                                     .child("Remove")
                                     .when(can_remove, |d| d.on_click(cx.listener(|this, _, w, cx| this.remove_selected_instance(w, cx)))),
@@ -2243,13 +2253,13 @@ impl DestinationSettingsWindow {
                     .gap(px(8.0))
                     .child(div().flex_1().child(card_title("Migrate from legacy ShareX settings", &p)))
                     .child(
-                        compact_btn("preview-mig", false, true, &p)
+                        sharex_ui::a11y::name(compact_btn("preview-mig", false, true, &p), "Preview migration")
                             .child(icon(i::EYE, 14.0, p.text))
                             .child("Preview migration")
                             .on_click(cx.listener(|this, _, _, cx| this.preview_legacy_migration(cx))),
                     )
                     .child(
-                        compact_btn("apply-mig", true, true, &p)
+                        sharex_ui::a11y::name(compact_btn("apply-mig", true, true, &p), "Apply to FileTypeRoutes.json")
                             .child(icon(i::DOWNLOAD, 14.0, p.accent_foreground))
                             .child("Apply to FileTypeRoutes.json")
                             .on_click(cx.listener(|this, _, w, cx| this.apply_legacy_migration(w, cx))),
@@ -2405,7 +2415,7 @@ impl Render for DestinationSettingsWindow {
                             .child(field_label("Configure file extension routes, file type routing, and named destination instances.", &p)),
                     )
                     .child(
-                        compact_btn("open-custom-uploaders", false, true, &p)
+                        sharex_ui::a11y::name(compact_btn("open-custom-uploaders", false, true, &p), "Custom uploaders...")
                             .child(icon(i::CUSTOM_UPLOADER_SETTINGS, 14.0, p.text))
                             .child("Custom uploaders...")
                             .on_click(|_, _, cx| crate::custom_uploader_settings::open(cx)),
