@@ -1,0 +1,91 @@
+//! Windows that size to their content (`SizeToContent="Height"`, `CanResize="False"`): the start screen, the icon pack
+//! question and the message box measure their content after layout and fit the window to it.
+
+use crate::native::{set_window_rect, window_rect};
+use gpui::{div, px, size, App, IntoElement, Pixels, Styled, Window};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// Where a window that sizes to its content goes the first time it knows its height.
+#[derive(Clone, Copy)]
+pub enum Placement {
+    /// `CenterScreen`: centred on the work area of its display, and no taller than it (`FitToWorkingArea`): on a
+    /// short screen the window is capped to the work area and its content scrolls.
+    CenterScreen,
+    /// `CenterOwner`: centred over this window rectangle (desktop pixels).
+    CenterOwner(Option<(i32, i32, i32, i32)>),
+}
+
+/// The height of a window that sizes to its content (`SizeToContent="Height"`, `CanResize="False"`).
+#[derive(Default)]
+pub struct Fit {
+    placed: bool,
+    max_height: Option<f32>,
+}
+
+impl Fit {
+    /// Whether the window still needs `fit_window` for content of `height`: the first placement, or a height
+    /// (capped to the work area once placed) that differs from the window's.
+    pub fn needs(&self, height: f32, window: &Window) -> bool {
+        let target = self.max_height.map_or(height, |max| height.min(max));
+        !self.placed || (f32::from(window.viewport_size().height) - target).abs() > 0.5
+    }
+}
+
+/// Resizes the window to `height` (its content's natural height). The first time, it also places the window as
+/// `placement` says; on Windows by moving it, elsewhere only its size follows.
+pub fn fit_window(fit: &RefCell<Fit>, height: f32, placement: Placement, window: &mut Window, cx: &mut App) {
+    let viewport = window.viewport_size();
+    let mut fit = fit.borrow_mut();
+    if !fit.placed {
+        fit.placed = true;
+        let scale = window.scale_factor();
+        let work = window.display(cx).map(|d| d.visible_bounds());
+        let outer = window_rect(window);
+        if let (Placement::CenterScreen, Some(work)) = (placement, work) {
+            let frame = outer.map(|(_, _, _, h)| h as f32 / scale - f32::from(viewport.height)).unwrap_or(0.0);
+            let available = f32::from(work.size.height) - frame;
+            if height > available {
+                fit.max_height = Some(available);
+            }
+        }
+        let height = fit.max_height.map_or(height, |max| height.min(max));
+        if let Some((x, y, w, h)) = outer {
+            let new_h = h + ((height - f32::from(viewport.height)) * scale).round() as i32;
+            // The work area in desktop pixels: GPUI gives it in the display's logical pixels.
+            let work_px = work.map(|b| {
+                let px = |v: Pixels| (f32::from(v) * scale).round() as i32;
+                (px(b.origin.x), px(b.origin.y), px(b.size.width), px(b.size.height))
+            });
+            let (cx_, cy_) = match placement {
+                Placement::CenterOwner(Some((ox, oy, ow, oh))) => (ox + ow / 2, oy + oh / 2),
+                Placement::CenterScreen => work_px.map_or((x + w / 2, y + h / 2), |(wx, wy, ww, wh)| (wx + ww / 2, wy + wh / 2)),
+                Placement::CenterOwner(None) => (x + w / 2, y + h / 2),
+            };
+            let (mut nx, mut ny) = (cx_ - w / 2, cy_ - new_h / 2);
+            // Kept on the work area of the display the window opened on, unless the owner is on another one.
+            let on_display = |(wx, wy, ww, wh): (i32, i32, i32, i32)| (wx..wx + ww).contains(&cx_) && (wy..wy + wh).contains(&cy_);
+            if let Some((wx, wy, ww, wh)) = work_px.filter(|w| on_display(*w)) {
+                nx = nx.min(wx + ww - w).max(wx);
+                ny = ny.min(wy + wh - new_h).max(wy);
+            }
+            set_window_rect(window, (nx, ny, w, new_h), cx);
+            return;
+        }
+    }
+    let height = fit.max_height.map_or(height, |max| height.min(max));
+    if (f32::from(viewport.height) - height).abs() > 0.5 {
+        window.resize(size(viewport.width, px(height)));
+    }
+}
+
+/// Measures the element it is put in (absolutely, over it) into `cell`.
+pub fn measure(cell: Rc<Cell<f32>>) -> impl IntoElement {
+    gpui::canvas(move |bounds, _, _| cell.set(f32::from(bounds.size.height)), |_, _, _, _| {}).absolute().inset_0()
+}
+
+/// A `TextBlock` of `size` px: Avalonia rounds each line's height up to whole pixels (`lh` is the font's line
+/// spacing, `Theme::line_height`), with the text at the top of it.
+pub fn text_block(size: f32, lh: f32) -> gpui::Div {
+    div().text_size(px(size)).line_height(px((size * lh).ceil()))
+}
