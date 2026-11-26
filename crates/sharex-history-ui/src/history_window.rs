@@ -1129,7 +1129,7 @@ impl HistoryView {
                             .pl(px(11.0))
                             .pr(px(30.0))
                             .capture_key_down(cx.listener(Self::search_key))
-                            .child(div().flex_1().relative().child(crate::widgets::input(&self.search)).children(watermark(&self.search, tr(s::HistoryWindows_Search_file_names_and_tags), 1.0, cx))),
+                            .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(crate::widgets::input(&self.search), tr(s::HistoryWindows_Search_file_names_and_tags))).children(watermark(&self.search, tr(s::HistoryWindows_Search_file_names_and_tags), 1.0, cx))),
                     )
                     .child(div().absolute().right(px(12.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 14.0, p.text_secondary)))
                     .when(self.popup == Some(Popup::Search), |d| d.child(self.search_popup(cx))),
@@ -1389,11 +1389,11 @@ impl HistoryView {
                 select: Rc::new(select),
             }
         };
-        let host_frame = text_box(&p)
-            .id("host-box")
+        // The combo is named after the check box in front of it.
+        let host_frame = sharex_ui::a11y::name(text_box(&p).id("host-box"), tr(s::HistoryWindows_Host))
             .w(px(96.0))
             .pr_0()
-            .child(div().flex_1().relative().child(crate::widgets::input(&a.host)).children(watermark(&a.host, tr(s::HistoryWindows_All_hosts), 0.0, cx)))
+            .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(crate::widgets::input(&a.host), tr(s::HistoryWindows_Host))).children(watermark(&a.host, tr(s::HistoryWindows_All_hosts), 0.0, cx)))
             .child(
                 div()
                     .id("host-drop")
@@ -1456,8 +1456,8 @@ impl HistoryView {
                             .on_click(cx.listener(|this, _, window, cx| this.reset_filters(window, cx))),
                     ),
             )
-            .child(text_box(&p).child(div().flex_1().relative().child(crate::widgets::input(&a.filename)).children(watermark(&a.filename, tr(s::HistoryWindows_File_name), 0.0, cx))))
-            .child(text_box(&p).child(div().flex_1().relative().child(crate::widgets::input(&a.url)).children(watermark(&a.url, tr(s::HistoryWindows_URL), 0.0, cx))))
+            .child(text_box(&p).child(div().flex_1().relative().child(sharex_ui::a11y::text_input(crate::widgets::input(&a.filename), tr(s::HistoryWindows_File_name))).children(watermark(&a.filename, tr(s::HistoryWindows_File_name), 0.0, cx))))
+            .child(text_box(&p).child(div().flex_1().relative().child(sharex_ui::a11y::text_input(crate::widgets::input(&a.url), tr(s::HistoryWindows_URL))).children(watermark(&a.url, tr(s::HistoryWindows_URL), 0.0, cx))))
             .child(
                 div()
                     .flex()
@@ -1468,7 +1468,7 @@ impl HistoryView {
                         div()
                             .relative()
                             .child(combo::keyboard(
-                                combo("type-combo", a.kind.clone().map(SharedString::from), tr(s::HistoryWindows_All_types), true, &p).on_click(cx.listener(|this, _, _, cx| {
+                                sharex_ui::a11y::name(combo("type-combo", a.kind.clone().map(SharedString::from), tr(s::HistoryWindows_All_types), true, &p), tr(s::HistoryWindows_Type)).on_click(cx.listener(|this, _, _, cx| {
                                     this.popup = if this.popup == Some(Popup::Type) { None } else { Some(Popup::Type) };
                                     cx.notify();
                                 })),

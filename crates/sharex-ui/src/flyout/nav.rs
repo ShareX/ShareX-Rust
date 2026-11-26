@@ -169,6 +169,16 @@ impl Nav {
         *self != before
     }
 
+    /// A screen reader collapsed the submenu item `index` of level `depth`: its submenu closes, if it is open.
+    /// Returns whether anything changed.
+    pub(crate) fn collapse_submenu(&mut self, depth: usize, index: usize) -> bool {
+        if self.levels.get(depth).is_none_or(|l| l.open != Some(index)) {
+            return false;
+        }
+        self.close_from(depth);
+        true
+    }
+
     fn select(&mut self, depth: usize, index: usize) {
         let level = &mut self.levels[depth];
         level.selected = Some(index);
@@ -509,6 +519,20 @@ mod tests {
     }
 
     use Key::*;
+
+    #[test]
+    fn a_screen_reader_expands_and_collapses_a_submenu() {
+        let mut nav = Nav::default();
+        // Expand is a press: the submenu opens with nothing highlighted in it.
+        assert!(nav.press_submenu(0, 2, &capture));
+        assert_eq!(nav.open(0), Some(2));
+        // Collapsing another row, or one that is not open, changes nothing.
+        assert!(!nav.collapse_submenu(0, 1));
+        assert!(!nav.collapse_submenu(1, 0));
+        assert!(nav.collapse_submenu(0, 2));
+        assert_eq!(nav.open(0), None);
+        assert!(!nav.collapse_submenu(0, 2));
+    }
 
     #[test]
     fn a_menu_opens_with_nothing_highlighted() {

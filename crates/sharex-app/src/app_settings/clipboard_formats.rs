@@ -295,6 +295,7 @@ impl ClipboardFormatsPage {
     fn list(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Theme::get(cx).palette.clone();
         let selected = self.selection(cx);
+        let list_focused = self.list_focus.is_focused(window);
         let hover = hsla(p.control_background_hover);
         let mut rows = div().flex().flex_col();
         for (index, format) in Self::formats(cx).iter().enumerate() {
@@ -303,7 +304,7 @@ impl ClipboardFormatsPage {
             rows = rows.child(
                 // `ListBoxItem` (padding 12,9,12,12) with the template's `Margin="4,2"`: the description, then the
                 // format as a hint, which wraps and keeps its line breaks.
-                format_a11y(format, index, is_selected)
+                format_a11y(format, index, is_selected, list_focused)
                     .apply(div().id(("clipboard-format", index)))
                     .pl(px(16.0))
                     .pr(px(16.0))
@@ -383,7 +384,7 @@ impl ClipboardFormatsPage {
         let format_box = {
             let view = cx.entity().downgrade();
             let input = editor.format.downgrade();
-            Textarea::new(&editor.format).appearance(false).with_size(gpui::component::Size::Size(px(16.0))).size_full().context_menu(move |menu, window, cx| {
+            Textarea::new(&editor.format).appearance(false).aria_label(tr(m::ApplicationSettingsWindow_Format)).with_size(gpui::component::Size::Size(px(16.0))).size_full().context_menu(move |menu, window, cx| {
                 let (position, handle, input) = (window.mouse_position(), window.window_handle(), input.clone());
                 let _ = view.update(cx, |this, cx| this.open_variable_menu(position, handle, input, cx));
                 menu
@@ -438,7 +439,7 @@ impl ClipboardFormatsPage {
                                     .gap(px(3.0))
                                     .child(label(tr(m::ApplicationSettingsWindow_Description)))
                                     // `TextBox.form-control`: padding 8,4, so the text starts 8px in.
-                                    .child(text_box_frame(true, &p).min_w(px(300.0)).child(Input::new(&editor.description).appearance(false).px_0())),
+                                    .child(text_box_frame(true, &p).min_w(px(300.0)).child(sharex_ui::a11y::text_input(Input::new(&editor.description).appearance(false).px_0(), tr(m::ApplicationSettingsWindow_Description)))),
                             )
                             .child(
                                 div()
@@ -469,8 +470,7 @@ impl ClipboardFormatsPage {
         let viewport = window.viewport_size();
         let menu = editor.menu.clone();
         let close_menu = cx.entity().downgrade();
-        let scrim = div()
-            .id("clipboard-format-editor-overlay")
+        let scrim = sharex_ui::focus::modal_scope(sharex_ui::focus::layer(3, div()).id("clipboard-format-editor-overlay"))
             .w(viewport.width)
             .h(viewport.height)
             .occlude()
@@ -518,10 +518,11 @@ impl Render for ClipboardFormatsPage {
 }
 
 /// What a clipboard format reports to screen readers: an option named after its description, with the format read
-/// after it. The arrow keys move the selection, so the selected format is also the one with the keyboard. The C#
+/// after it. The arrow keys move the selection, so the selected format is also the one with the keyboard, while the
+/// list has it (the settings window around it is a focus node too, which would take the claim otherwise). The C#
 /// items are named after their type (`ClipboardFormatItem`), which tells nothing (DIFFERENCES.md).
-fn format_a11y(format: &ClipboardFormat, index: usize, selected: bool) -> sharex_ui::a11y::OptionA11y {
-    sharex_ui::a11y::OptionA11y::new(format.description.clone(), index, selected, selected).description(format.format.clone())
+fn format_a11y(format: &ClipboardFormat, index: usize, selected: bool, list_focused: bool) -> sharex_ui::a11y::OptionA11y {
+    sharex_ui::a11y::OptionA11y::new(format.description.clone(), index, selected, selected && list_focused).description(format.format.clone())
 }
 
 #[cfg(test)]
@@ -530,10 +531,13 @@ mod tests {
 
     #[test]
     fn a_format_is_named_after_its_description_and_selected_with_the_keyboard() {
-        let a11y = format_a11y(&ClipboardFormat::new("Markdown link", "[$filename]($url)"), 1, true);
+        let a11y = format_a11y(&ClipboardFormat::new("Markdown link", "[$filename]($url)"), 1, true, true);
         assert_eq!((a11y.name.as_ref(), a11y.description.as_deref()), ("Markdown link", Some("[$filename]($url)")));
         assert_eq!((a11y.index, a11y.selected, a11y.focused), (1, true, true));
-        assert!(!format_a11y(&ClipboardFormat::new("a", "$url"), 0, false).focused);
+        assert!(!format_a11y(&ClipboardFormat::new("a", "$url"), 0, false, true).focused);
+        // With the keyboard elsewhere in the window, the selected format doesn't claim the focus.
+        let unfocused = format_a11y(&ClipboardFormat::new("a", "$url"), 0, true, false);
+        assert!(unfocused.selected && !unfocused.focused);
     }
 
     fn formats(names: &[&str]) -> Vec<ClipboardFormat> {

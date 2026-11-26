@@ -6,6 +6,9 @@
 //! Like Avalonia's `Slider` it takes keyboard focus (Tab, or a click) and answers the keys it handles in
 //! `Slider.OnKeyDown`: the arrow keys move by `SmallChange`, Page Up and Page Down by `LargeChange`, Home and End go
 //! to the ends. See [`key_value`].
+//!
+//! Screen readers see a `Slider` with its value and range (UIA's RangeValue, as Avalonia's peer), named with
+//! [`Slider::name`]; a screen reader's Increment and Decrement move it as the arrow keys do.
 
 use crate::{hsla, Theme};
 use gpui::{
@@ -42,12 +45,14 @@ pub struct Slider {
     track_height: f32,
     /// Takes the width of its column (`*`) instead of `width`.
     fill: bool,
+    /// The name screen readers read out (the label beside it).
+    name: Option<gpui::SharedString>,
     on_change: Option<OnChange>,
 }
 
 impl Slider {
     pub fn new(id: impl Into<ElementId>, value: f32, min: f32, max: f32) -> Self {
-        Self { id: id.into(), value, min, max, step: 1.0, small_change: 1.0, large_change: 10.0, width: 120.0, height: 32.0, track: None, track_height: TRACK, fill: false, on_change: None }
+        Self { id: id.into(), value, min, max, step: 1.0, small_change: 1.0, large_change: 10.0, width: 120.0, height: 32.0, track: None, track_height: TRACK, fill: false, name: None, on_change: None }
     }
 
     /// The values snap to multiples of `step` (`TickFrequency` with `IsSnapToTickEnabled`); 0 does not snap.
@@ -98,6 +103,12 @@ impl Slider {
 
     pub fn on_change(mut self, f: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Rc::new(f));
+        self
+    }
+
+    /// The name screen readers read out (`AutomationProperties.Name`, or the label beside the slider).
+    pub fn name(mut self, name: impl Into<gpui::SharedString>) -> Self {
+        self.name = Some(name.into());
         self
     }
 }
@@ -194,7 +205,6 @@ impl RenderOnce for Slider {
         let p = Theme::get(cx).palette.clone();
         let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| DragState { dragging: false, focus: cx.focus_handle().tab_stop(true) });
         let focus = state.read(cx).focus.clone();
-        let (primary, secondary) = crate::focus::focus_colors(&p);
         let (small, large) = (self.small_change, self.large_change);
         let (value, min, max, step) = (self.value, self.min, self.max, self.step);
         let accent = p.accent_border;
@@ -204,6 +214,14 @@ impl RenderOnce for Slider {
         let track_height = self.track_height;
         let (fill, width) = (self.fill, self.width);
         let key_change = on_change.clone();
+        let step_change = on_change.clone();
+        let a11y = crate::a11y::RangeA11y::new(self.name.clone().unwrap_or_default(), value as f64, min as f64, max as f64, small as f64);
+        let on_step: Rc<dyn Fn(bool, &mut Window, &mut App)> = Rc::new(move |up, window, cx| {
+            let key = if up { "right" } else { "left" };
+            if let (Some(v), Some(f)) = (key_value(key, false, value, Range { min, max, step, small, large }), &step_change) {
+                f(v, window, cx);
+            }
+        });
         let canvas = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds: Bounds<Pixels>, hitbox, window, cx| {
@@ -265,10 +283,8 @@ impl RenderOnce for Slider {
             },
         )
         .size_full();
-        div()
-            .id(self.id.clone())
+        a11y.apply(div().id(self.id.clone()), gpui::Role::Slider, on_step)
             .track_focus(&focus)
-            .focus_visible(move |s| crate::focus::adorner(s, primary, secondary))
             .on_key_down(move |e: &KeyDownEvent, window, cx| {
                 let key = e.keystroke.key.as_str();
                 if e.keystroke.modifiers.modified() || !handles_key(key) {
@@ -282,6 +298,7 @@ impl RenderOnce for Slider {
             .map(|d| if fill { d.flex_1().min_w_0() } else { d.w(px(width)) })
             .h(px(self.height))
             .child(canvas)
+            .child(crate::focus::adorner_for(&focus, &p))
     }
 }
 

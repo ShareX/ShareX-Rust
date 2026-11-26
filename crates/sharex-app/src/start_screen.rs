@@ -413,7 +413,7 @@ impl StartScreen {
     }
 
     /// `ListBox` keys: the arrow keys move the selection, Home and End go to the ends.
-    fn list_key(&mut self, list: Choices, e: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn list_key(&mut self, list: Choices, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let n = Self::count(list);
         let current = self.selected(list, cx);
         let next = match e.keystroke.key.as_str() {
@@ -427,6 +427,8 @@ impl StartScreen {
             cx.stop_propagation();
             if Some(i) != current {
                 self.select(list, i, cx);
+                // `ListBox` moves the focus to the next item with the arrow keys (`NavigationMethod.Directional`).
+                sharex_ui::focus::moved_by_keyboard(window, cx);
             }
         }
     }
@@ -498,9 +500,9 @@ impl StartScreen {
     #[allow(clippy::too_many_arguments)]
     fn choices(&self, list: Choices, id: &'static str, items: Vec<AnyElement>, enabled: bool, p: &Palette, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let focus = self.list_focus(list);
-        let focused = focus.is_focused(window) && window.last_input_was_keyboard();
+        let focused = sharex_ui::focus::keyboard_focused(&focus, window, cx);
         let selected = self.selected(list, cx);
-        let mut el = div().id(id).flex().when(enabled, |d| d.track_focus(&focus).on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| this.list_key(list, e, cx))));
+        let mut el = div().id(id).flex().when(enabled, |d| d.track_focus(&focus).on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| this.list_key(list, e, window, cx))));
         for (index, item) in items.into_iter().enumerate() {
             let ring = focused && selected == Some(index);
             el = el.child(
@@ -510,6 +512,10 @@ impl StartScreen {
                     .when(matches!(list, Choices::Theme | Choices::IconPack | Choices::Spacing), |d| d.flex_1().min_w_0())
                     .when(enabled, |d| {
                         d.cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            // Another item takes the focus from the pointer, without the focus rectangle.
+                            if this.selected(list, cx) != Some(index) {
+                                sharex_ui::focus::moved_by_pointer(window, cx);
+                            }
                             window.focus(&this.list_focus(list), cx);
                             this.select(list, index, cx);
                         }))
@@ -595,6 +601,7 @@ impl StartScreen {
 
         let picker_open = self.picker.is_some();
         let dropdown = sharex_ui::controls::DropdownButton::new("start-accent-color", div().mr(px(6.0)).child(sharex_ui::controls::color_swatch(color, 24.0, 4.0, false, p)))
+            .name(remove_trailing_colon(tr(m::ApplicationSettingsWindow_AccentColorLabel)).to_string())
             .min_width(64.0)
             .open(picker_open)
             .on_click(cx.listener(|this, e: &ClickEvent, window, cx| this.toggle_picker(e, window, cx)));
@@ -971,8 +978,8 @@ impl StartScreen {
         // The Fluent `ToggleSwitch` keeps 12px after the switch even without its On and Off text (measured).
         let option = crate::startup::get(cx);
         let checked = option.checked;
-        let startup = div()
-            .id("start-with-system")
+        // A toggle switch named after the title beside it.
+        let startup = sharex_ui::a11y::switch(div().id("start-with-system"), option.text.clone(), checked)
             .flex_none()
             .mr(px(12.0))
             .child(form::switch_pill(checked, p))
@@ -1143,7 +1150,7 @@ fn check_box(label: &'static str, checked: bool, lh: f32, p: &Palette) -> gpui::
 /// A `Button.primary` with its own corner radius, min height, padding and SemiBold text (the start screen's Get
 /// started and the icon pack prompt's Continue).
 pub(crate) fn primary_button(id: &'static str, label: &'static str, radius: f32, min_height: f32, pad_x: f32, pad_y: f32, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    sharex_ui::dialog::primary_button(id, p)
+    sharex_ui::a11y::name(sharex_ui::dialog::primary_button(id, p), label)
         .flex_none()
         .rounded(px(radius))
         .min_h(px(min_height))

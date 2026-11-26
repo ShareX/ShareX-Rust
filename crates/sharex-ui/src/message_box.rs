@@ -493,7 +493,6 @@ impl Render for MessageBoxView {
         let height = self.height.clone();
         let fit = self.fit.clone();
         let placement = if self.owner.is_some() { Placement::CenterOwner(self.owner_rect) } else { Placement::CenterScreen };
-        let focus = crate::focus::focus_colors(&p);
 
         // The message: `Margin="22,22,22,20"`, the 48px icon square (radius 8, `Background.Panel`, a 24px icon) in an
         // `Auto` column 16px before the text, which keeps the spacing when the icon is hidden. The 14px text is
@@ -513,13 +512,13 @@ impl Render for MessageBoxView {
                 .child(
                     // A `SelectableTextBlock` is a tab stop (after the buttons, before the check box) with Fluent's
                     // focus adorner over its bounds; Enter there still presses the default button.
+                    // A `Text` node for screen readers, as the C# `MessageText` is, so its focus has a node.
                     text_block(14.0, lh)
                         .id("message-box-text")
+                        .role(gpui::Role::Label)
+                        .aria_value(self.mb.text.clone())
                         .tab_index(0)
-                        .focus_visible(move |s| {
-                            let ring = |color: Rgba8, width: f32| gpui::BoxShadow { color: hsla(color), offset: gpui::point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(width), inset: true };
-                            s.shadow(vec![ring(focus.1, 3.0), ring(focus.0, 2.0)])
-                        })
+                        .child(crate::focus::adorner(&p))
                         .flex_1()
                         .min_w_0()
                         .self_center()
@@ -534,16 +533,16 @@ impl Render for MessageBoxView {
         let entity = cx.entity().downgrade();
         let check = self.mb.check_box_text().map(|text| {
             let entity = entity.clone();
-            crate::form::check_box_with("message-box-check", self.access_text(text), self.checked, true, &p, move |_, _, cx| {
+            let check = crate::form::check_box_with("message-box-check", self.access_text(text), self.checked, true, &p, move |_, _, cx| {
                 let _ = entity.update(cx, |v, cx| v.toggle(cx));
-            })
-            .ml(px(8.0))
+            });
+            crate::a11y::name(check, text.to_string()).ml(px(8.0))
         });
         let default = self.mb.default_index();
         let buttons = self.mb.buttons.definitions().iter().enumerate().map(|(index, (result, label))| {
             let result = *result;
             let active = index == default;
-            crate::controls::button_frame(("message-box-button", index), &p, active, false)
+            crate::a11y::name(crate::controls::button_frame(("message-box-button", index), &p, active, false), tr(*label))
                 .track_focus(&self.buttons[index])
                 .min_w(px(88.0))
                 .h(px(36.0))

@@ -135,8 +135,8 @@ pub(crate) fn nav_button(id: impl Into<gpui::ElementId>, label: &'static str, ic
     let theme = Theme::get(cx);
     let (p, d) = (&theme.palette, &theme.density);
     let hover = hsla(p.control_background_hover);
-    div()
-        .id(id)
+    // A `Button` named after its label, as the C# navigation buttons are, also for the entries that open a menu.
+    sharex_ui::a11y::button(div().id(id), label)
         .relative()
         .h(px(d.nav_button_height))
         .pl(px(d.nav_button_padding.left))
@@ -383,8 +383,9 @@ impl MainWindow {
         let p = Theme::get(cx).palette.clone();
         let maximized = window.is_maximized();
         let is_dark = p.is_dark();
-        let caption = |id: &'static str, area: Option<WindowControlArea>| {
-            let mut b = div().id(id).w(px(46.0)).h(px(TITLE_BAR_HEIGHT)).flex().items_center().justify_center();
+        // Each is a `Button` named as the C# app names it (`AutomationProperties.Name`).
+        let caption = |id: &'static str, name: &'static str, area: Option<WindowControlArea>| {
+            let mut b = sharex_ui::a11y::button(div().id(id), name).w(px(46.0)).h(px(TITLE_BAR_HEIGHT)).flex().items_center().justify_center();
             if let Some(a) = area {
                 b = b.window_control_area(a);
             }
@@ -418,13 +419,13 @@ impl MainWindow {
                     .child(div().mt(px(-1.0)).text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(crate::progress_ui::shown_title(cx))),
             )
             .child(
-                caption("theme-toggle", None)
+                caption("theme-toggle", tr(if is_dark { m::ApplicationSettingsWindow_Dark } else { m::ApplicationSettingsWindow_Light }), None)
                     .hover(move |s| s.bg(hover))
                     .child(icon(if is_dark { i::CAPTION_MOON } else { i::CAPTION_SUN }, 16.0, p.text))
                     .on_click(cx.listener(|_, _, _, cx| crate::theme::toggle(cx))),
             )
             .child(
-                caption("topmost", None)
+                caption("topmost", tr(m::MainWindow_AlwaysOnTop), None)
                     .hover(move |s| s.bg(hover))
                     .child(icon(if self.topmost { i::CAPTION_UNPIN } else { i::CAPTION_PIN }, 16.0, p.text))
                     .on_click(cx.listener(|v, _, window, cx| {
@@ -435,19 +436,19 @@ impl MainWindow {
             )
             .when(show_caption_buttons, |d| {
                 d.child(
-                    caption("minimize", Some(WindowControlArea::Min))
+                    caption("minimize", tr(m::MainWindow_Minimize), Some(WindowControlArea::Min))
                         .hover(move |s| s.bg(hover))
                         .child(icon(i::CAPTION_MINIMIZE, 16.0, p.text))
                         .on_click(|_, window, _| window.minimize_window()),
                 )
                 .child(
-                    caption("maximize", Some(WindowControlArea::Max))
+                    caption("maximize", tr(m::MainWindow_MaximizeOrRestore), Some(WindowControlArea::Max))
                         .hover(move |s| s.bg(hover))
                         .child(icon(if maximized { i::CAPTION_RESTORE } else { i::CAPTION_MAXIMIZE }, 16.0, p.text))
                         .on_click(|_, window, _| window.zoom_window()),
                 )
                 .child(
-                    caption("close", Some(WindowControlArea::Close))
+                    caption("close", tr(m::ActionsToolbarWindow_Close), Some(WindowControlArea::Close))
                         .when(!maximized, |d| d.rounded_tr(px(7.0)))
                         .group("close")
                         .hover(|s| s.bg(hsla(sharex_theme::Rgba8::rgb(0xC42B1C))))

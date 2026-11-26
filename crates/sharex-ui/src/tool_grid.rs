@@ -180,8 +180,12 @@ impl Render for ToolGrid {
             let mut grid = div().flex().flex_wrap().w(px(column * COLUMNS as f32));
             for (n, entry) in category.entries.into_iter().enumerate() {
                 let fg = p.text;
-                let mut cell = div()
-                    .id(SharedString::from(format!("tool-{index}-{n}")))
+                // A `Button` named after the tool; while editing, a `ToggleButton` (a Button with Toggle) that is on
+                // while the tool is shown.
+                let a11y = crate::a11y::ControlA11y::button(entry.label.clone());
+                let a11y = if editing { a11y.toggled(entry.visible) } else { a11y };
+                let mut cell = a11y
+                    .apply(div().id(SharedString::from(format!("tool-{index}-{n}"))))
                     .w(px(column))
                     .h(px(d.tool_grid_button_height))
                     .map(|c| crate::flyout::thickness_padding(c, d.tool_grid_button_padding))
@@ -232,8 +236,12 @@ impl Render for ToolGrid {
         }
 
         // `Button.tool-grid-edit-button`: 22px tall at the top right (margin 2,0), a 14px accent icon and the text.
-        let edit = div()
-            .id("tool-grid-edit")
+        let edit_label = if editing {
+            sharex_l10n::tr(sharex_l10n::main::MainMenuBuilder_FinishEditingTools)
+        } else {
+            sharex_l10n::tr(sharex_l10n::main::MainMenuBuilder_EditTools)
+        };
+        let edit = crate::a11y::button(div().id("tool-grid-edit"), edit_label)
             .absolute()
             .top_0()
             .right(px(2.0))
@@ -245,11 +253,7 @@ impl Render for ToolGrid {
             .gap(px(6.0))
             .hover(move |s| s.bg(hover))
             .child(icon(if editing { sharex_icons::app::CHECK } else { sharex_icons::app::EDIT }, 14.0, p.accent_icon))
-            .child(div().text_color(hsla(p.text)).child(if editing {
-                sharex_l10n::tr(sharex_l10n::main::MainMenuBuilder_FinishEditingTools)
-            } else {
-                sharex_l10n::tr(sharex_l10n::main::MainMenuBuilder_EditTools)
-            }))
+            .child(div().text_color(hsla(p.text)).child(edit_label))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.editing = !this.editing;
                 cx.notify();
