@@ -12,6 +12,7 @@ pub mod dismiss;
 pub mod dialog;
 pub mod drop_target;
 pub mod edit_combo;
+pub mod escape;
 pub mod fields;
 pub mod file_drag;
 pub mod flyout;

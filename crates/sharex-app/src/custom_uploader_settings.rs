@@ -212,6 +212,12 @@ pub struct CustomUploaderSettings {
 struct OpenWindow(Option<WindowHandle<CustomUploaderSettings>>);
 impl Global for OpenWindow {}
 
+/// Closing the window, by its caption's close button or Escape: the uploaders are saved.
+fn closing(_: &mut Window, cx: &mut App) -> bool {
+    AppState::get_mut(cx).save();
+    true
+}
+
 /// Opens the window, or activates it when it is open (`CustomUploaderSettingsIntegration.Show`).
 pub fn open(cx: &mut App) {
     cx.default_global::<OpenWindow>();
@@ -231,10 +237,7 @@ pub fn open(cx: &mut App) {
     };
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
-        window.on_window_should_close(cx, |_, cx| {
-            AppState::get_mut(cx).save();
-            true
-        });
+        window.on_window_should_close(cx, closing);
         cx.new(|cx| {
             let search = cx.new(|cx| InputState::new(window, cx));
             let sub = cx.subscribe(&search, |_: &mut CustomUploaderSettings, _, e: &InputEvent, cx| {
@@ -1431,6 +1434,27 @@ impl Render for CustomUploaderSettings {
             .id("custom-uploader-settings")
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
+            // `OnWindowKeyDown`: Escape closes an open list, then the syntax test, then the window.
+            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                use sharex_ui::escape::{self, Escape};
+                let popup_open = this.open_combo.is_some() || this.open_syntax_menu.is_some();
+                match escape::route(&e.keystroke.key, escape::blocked(window, cx), popup_open, this.modal.is_some()) {
+                    Escape::ClosePopup => {
+                        this.open_combo = None;
+                        this.open_syntax_menu = None;
+                        cx.notify();
+                    }
+                    // `CloseSyntaxTest`, as the dialog's close button.
+                    Escape::CloseModal => {
+                        this.modal = None;
+                        this.open_syntax_menu = None;
+                        cx.notify();
+                    }
+                    Escape::CloseWindow => escape::close_window(window, cx, closing),
+                    Escape::Ignore => return,
+                }
+                cx.stop_propagation();
+            }))
             .size_full()
             .relative()
             .font_family(theme.font_family)

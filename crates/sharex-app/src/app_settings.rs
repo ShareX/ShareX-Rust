@@ -702,7 +702,8 @@ pub fn open(cx: &mut App) {
                         crate::startup::refresh(cx);
                     }
                 }));
-                window.on_window_should_close(cx, move |window, cx| {
+                // The caption's close button and Escape.
+                view.on_close(window, cx, move |window, cx| {
                     AppState::get_mut(cx).save();
                     crate::hotkeys::register_all(cx);
                     // `PersonalPathManager.WriteConfig` shows a message box and the window still closes.
