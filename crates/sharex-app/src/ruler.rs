@@ -503,9 +503,8 @@ fn try_open(cx: &mut App) -> anyhow::Result<()> {
         if let Some((x, y)) = pointer {
             ruler.pointer_moved(Point::new(x, y));
         }
-        let used = monitors_for(style, &monitors);
-        let geometry = Geometry::new(ruler.screen().bounds(), &used);
-        RulerOverlay { ruler, monitors: used, geometry, slots: HashMap::new(), focus: cx.focus_handle(), status: None, status_generation: 0, closing: false, close_watch: None, layer: style == OverlayStyle::LayerShell }
+        let geometry = Geometry::new(ruler.screen().bounds(), &monitors);
+        RulerOverlay { ruler, monitors: monitors.clone(), geometry, slots: HashMap::new(), focus: cx.focus_handle(), status: None, status_generation: 0, closing: false, close_watch: None, layer: style == OverlayStyle::LayerShell }
     });
     let displays = cx.displays();
     let display_rects: Vec<(f32, f32, f32, f32)> = displays
@@ -545,8 +544,6 @@ fn try_open(cx: &mut App) -> anyhow::Result<()> {
                 log::warn!("ruler: layer-shell overlay unavailable ({e}); falling back to normal windows");
                 style = OverlayStyle::Windowed;
                 state.update(cx, |st, _| {
-                    st.monitors = monitors_for(style, &monitors);
-                    st.geometry = Geometry::new(st.ruler.screen().bounds(), &st.monitors);
                     st.layer = false;
                 });
                 open(style, cx)
@@ -582,25 +579,10 @@ fn try_open(cx: &mut App) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The monitors as the overlay measures them. A Wayland layer surface covers the output's logical size and the capture
-/// backend reports pixels in that same size, so there one window point is one pixel: `logical` is the pixel rectangle,
-/// not the capture's `logical` (which divides by the scale a second time). Elsewhere the monitors are as captured.
-fn monitors_for(style: OverlayStyle, monitors: &[MonitorInfo]) -> Vec<MonitorInfo> {
-    monitors
-        .iter()
-        .map(|m| {
-            if style == OverlayStyle::LayerShell {
-                MonitorInfo { scale_factor: 1.0, logical: (m.bounds.x as f32, m.bounds.y as f32, m.bounds.width as f32, m.bounds.height as f32), ..m.clone() }
-            } else {
-                m.clone()
-            }
-        })
-        .collect()
-}
-
-/// The size a layer surface asks for: the monitor's pixel rectangle, which on Wayland is its logical size (never 0x0).
+/// The size a layer surface asks for: the monitor's logical rectangle (never 0x0).
 fn layer_bounds(m: &MonitorInfo) -> Bounds<Pixels> {
-    Bounds::new(point(px(m.bounds.x as f32), px(m.bounds.y as f32)), size(px(m.bounds.width as f32), px(m.bounds.height as f32)))
+    let (x, y, w, h) = m.logical;
+    Bounds::new(point(px(x), px(y)), size(px(w.max(1.0)), px(h.max(1.0))))
 }
 
 #[cfg(test)]
@@ -634,15 +616,13 @@ mod tests {
     }
 
     #[test]
-    fn layer_surface_monitors_are_one_point_per_pixel() {
-        let m = MonitorInfo { name: String::new(), primary: true, bounds: sharex_capture::PixelRect { x: 10, y: 20, width: 1536, height: 864 }, scale_factor: 1.25, logical: (10.0, 20.0, 1228.8, 691.2) };
-        let used = monitors_for(OverlayStyle::LayerShell, std::slice::from_ref(&m));
-        assert_eq!(pixels_per_point(&used[0]), 1.0);
-        assert_eq!(used[0].logical, (10.0, 20.0, 1536.0, 864.0));
-        // Other styles keep the capture's own scale.
-        assert_eq!(pixels_per_point(&monitors_for(OverlayStyle::Windowed, std::slice::from_ref(&m))[0]), pixels_per_point(&m));
-        // The requested surface is never 0x0.
+    fn layer_bounds_use_logical_size_and_never_empty() {
+        let m = MonitorInfo { name: String::new(), primary: true, bounds: sharex_capture::PixelRect { x: 0, y: 0, width: 3840, height: 2160 }, scale_factor: 1.25, logical: (0.0, 0.0, 3072.0, 1728.0) };
+        assert_eq!(pixels_per_point(&m), 1.25);
         let b = layer_bounds(&m);
-        assert_eq!((f32::from(b.size.width), f32::from(b.size.height)), (1536.0, 864.0));
+        assert_eq!((f32::from(b.size.width), f32::from(b.size.height)), (3072.0, 1728.0));
+        let empty = MonitorInfo { logical: (0.0, 0.0, 0.0, 0.0), ..m };
+        let b = layer_bounds(&empty);
+        assert_eq!((f32::from(b.size.width), f32::from(b.size.height)), (1.0, 1.0));
     }
 }

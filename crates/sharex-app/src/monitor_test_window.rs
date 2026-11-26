@@ -80,9 +80,11 @@ pub fn show(cx: &mut App) {
         (None, None) => Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(720.0))),
     };
     let style = overlay_style(std::env::consts::OS, session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref()));
-    // A layer surface covers the output's logical size, which on Wayland is the capture's pixel size; the window never
-    // asks for 0x0. Without a monitor the display's own bounds stand in.
-    let layer_bounds = monitor.map_or(bounds, |m| Bounds::new(point(px(m.bounds.x as f32), px(m.bounds.y as f32)), size(px(m.bounds.width as f32), px(m.bounds.height as f32))));
+    // A layer surface covers the output's logical size (never 0x0). Without a monitor the display's own bounds stand in.
+    let layer_bounds = monitor.map_or(bounds, |m| {
+        let (x, y, w, h) = m.logical;
+        Bounds::new(point(px(x), px(y)), size(px(w.max(1.0)), px(h.max(1.0))))
+    });
     let title = SharedString::from(tr(s::MonitorTestWindow_ShareX_Monitor_Test));
     let display_id = display.map(|d| d.id());
     // `WindowDecorations="None"`, `ShowInTaskbar="False"`, `CanResize="False"`, `Topmost="True"`, sized to the monitor.
