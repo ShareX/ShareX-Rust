@@ -1,0 +1,704 @@
+//! The Clipboard viewer (`ShareX.Tools/Tools/ClipboardViewer`): the formats on the clipboard in a list, the text or
+//! image of the selected one beside it, Refresh and Clear. A new window each time (`ToolsIntegration`); it reads the
+//! clipboard when it opens.
+//!
+//! The listing and the previews are plain functions over a [`ClipboardSnapshot`], tested with fake clipboard data.
+//! The system clipboard is read through arboard, which gives text, HTML, an image and a file list, so those are the
+//! formats listed (D049).
+
+use gpui::component::input::{Textarea, TextareaState};
+use gpui::component::Sizable as _;
+use gpui::{
+    div, img, prelude::FluentBuilder, px, size, App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, FontWeight,
+    ImageSource, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, Render, RenderImage, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Task, Window,
+};
+use image::RgbaImage;
+use sharex_icons::app as i;
+use sharex_l10n::{tools as t, tr};
+use sharex_theme::{Palette, Rgba8};
+use sharex_ui::scroll_bar::ScrollBarExt;
+use sharex_ui::{hsla, icon, Theme};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// The text on the clipboard (`ClipboardDataFormats.UnicodeText`).
+pub const FORMAT_TEXT: &str = "UnicodeText";
+/// Copied files (`ClipboardDataFormats.FileDrop`).
+pub const FORMAT_FILES: &str = "FileDrop";
+/// An image (`ClipboardDataFormats.Bitmap`).
+pub const FORMAT_IMAGE: &str = "Bitmap";
+/// HTML (`ClipboardDataFormats.Html`).
+pub const FORMAT_HTML: &str = "HTML Format";
+
+/// What is on the clipboard, as the formats the viewer can read.
+#[derive(Clone, Default)]
+pub struct ClipboardSnapshot {
+    pub text: Option<String>,
+    pub html: Option<String>,
+    pub image: Option<Arc<RgbaImage>>,
+    pub files: Vec<PathBuf>,
+}
+
+/// What a format shows (`ClipboardViewerPreview`).
+#[derive(Clone)]
+pub enum Preview {
+    Text(String),
+    Image(Arc<RgbaImage>),
+}
+
+impl ClipboardSnapshot {
+    /// `ClipboardViewerData.Formats`: the formats present, in the order the viewer lists them.
+    pub fn formats(&self) -> Vec<&'static str> {
+        let mut formats = Vec::new();
+        if !self.files.is_empty() {
+            formats.push(FORMAT_FILES);
+        }
+        if self.text.is_some() {
+            formats.push(FORMAT_TEXT);
+        }
+        if self.html.is_some() {
+            formats.push(FORMAT_HTML);
+        }
+        if self.image.is_some() {
+            formats.push(FORMAT_IMAGE);
+        }
+        formats
+    }
+
+    /// `ClipboardViewerData.GetPreview`: files one path to a line, an image as itself, anything else as text. A format
+    /// that is not there previews as empty text.
+    pub fn preview(&self, format: &str) -> Preview {
+        let text = match format {
+            FORMAT_FILES if !self.files.is_empty() => self.files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>().join("\n"),
+            FORMAT_TEXT => self.text.clone().unwrap_or_default(),
+            FORMAT_HTML => self.html.clone().unwrap_or_default(),
+            FORMAT_IMAGE => match &self.image {
+                Some(image) => return Preview::Image(image.clone()),
+                None => String::new(),
+            },
+            _ => String::new(),
+        };
+        Preview::Text(text)
+    }
+}
+
+/// One read of the clipboard: `Ok(None)` when the format is not there, `Err` when the system refused.
+pub type ReadResult<T> = Result<Option<T>, String>;
+
+/// The clipboard as the viewer reads it, so a test can give it fake data.
+pub trait ClipboardReader {
+    fn text(&mut self) -> ReadResult<String>;
+    fn html(&mut self) -> ReadResult<String>;
+    fn image(&mut self) -> ReadResult<RgbaImage>;
+    fn files(&mut self) -> ReadResult<Vec<PathBuf>>;
+}
+
+/// `ClipboardViewerData.Capture`: every format that reads. One that fails is left out (`AvaloniaClipboard.Capture`
+/// logs it and goes on); when none of them reads, the clipboard cannot be used and the reason is returned.
+pub fn capture(reader: &mut dyn ClipboardReader) -> Result<ClipboardSnapshot, String> {
+    let mut snapshot = ClipboardSnapshot::default();
+    let mut errors = Vec::new();
+    let mut note = |e: String| {
+        log::warn!("Unable to read a clipboard format: {e}");
+        errors.push(e);
+    };
+    match reader.files() {
+        Ok(files) => snapshot.files = files.unwrap_or_default(),
+        Err(e) => note(e),
+    }
+    match reader.text() {
+        Ok(text) => snapshot.text = text,
+        Err(e) => note(e),
+    }
+    match reader.html() {
+        Ok(html) => snapshot.html = html,
+        Err(e) => note(e),
+    }
+    match reader.image() {
+        Ok(image) => snapshot.image = image.map(Arc::new),
+        Err(e) => note(e),
+    }
+    if errors.len() == 4 {
+        return Err(errors.swap_remove(0));
+    }
+    Ok(snapshot)
+}
+
+/// `FormatCountText`.
+pub fn format_count_text(count: usize) -> String {
+    if count == 1 {
+        tr(t::ClipboardViewerViewModel_One_format).to_string()
+    } else {
+        tr(t::ClipboardViewerViewModel_Format_count).replace("{0}", &count.to_string())
+    }
+}
+
+/// `{0:N0}`: the digits in groups of three.
+pub fn group_digits(n: usize) -> String {
+    let digits = n.to_string();
+    let mut groups: Vec<&str> = Vec::new();
+    let mut end = digits.len();
+    while end > 3 {
+        groups.push(&digits[end - 3..end]);
+        end -= 3;
+    }
+    groups.push(&digits[..end]);
+    groups.reverse();
+    groups.join(",")
+}
+
+/// `PreviewDetails` of a text: .NET counts UTF-16 units.
+pub fn text_details(text: &str) -> String {
+    tr(t::ClipboardViewerViewModel_Text_details).replace("{0:N0}", &group_digits(text.encode_utf16().count()))
+}
+
+/// `PreviewDetails` of an image.
+pub fn image_details(width: u32, height: u32) -> String {
+    tr(t::ClipboardViewerViewModel_Image_details).replace("{0}", &width.to_string()).replace("{1}", &height.to_string())
+}
+
+/// A message of the resx: its `\n` is a line break.
+fn message(key: sharex_l10n::Key, argument: &str) -> String {
+    tr(key).replace("\\n", "\n").replace("{0}", argument)
+}
+
+/// The viewer's reader of the system clipboard.
+struct SystemClipboard(arboard::Clipboard);
+
+fn read<T>(result: Result<T, arboard::Error>) -> ReadResult<T> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(arboard::Error::ContentNotAvailable) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+impl ClipboardReader for SystemClipboard {
+    fn text(&mut self) -> ReadResult<String> {
+        read(self.0.get_text())
+    }
+
+    fn html(&mut self) -> ReadResult<String> {
+        read(self.0.get().html())
+    }
+
+    fn image(&mut self) -> ReadResult<RgbaImage> {
+        Ok(read(self.0.get_image())?.and_then(|d| RgbaImage::from_raw(d.width as u32, d.height as u32, d.bytes.into_owned())))
+    }
+
+    fn files(&mut self) -> ReadResult<Vec<PathBuf>> {
+        Ok(read(self.0.get().file_list())?.filter(|f| !f.is_empty()))
+    }
+}
+
+/// Reads the system clipboard.
+fn capture_system() -> Result<ClipboardSnapshot, String> {
+    let clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+    capture(&mut SystemClipboard(clipboard))
+}
+
+/// `ClipboardHelpers.Clear`.
+fn clear_system() {
+    match arboard::Clipboard::new().and_then(|mut c| c.clear()) {
+        Ok(()) => {}
+        Err(e) => log::warn!("clearing the clipboard failed: {e}"),
+    }
+}
+
+/// Opens a Clipboard viewer.
+pub fn show(cx: &mut App) {
+    // 900x580, MinWidth 720, MinHeight 460, CenterScreen.
+    let bounds = Bounds::centered(None, size(px(900.0), px(580.0)), cx);
+    let title = SharedString::from(tr(t::ClipboardViewerWindow_ShareX_Clipboard_Viewer));
+    let options = gpui::WindowOptions {
+        window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+        titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
+        window_min_size: Some(size(px(720.0), px(460.0))),
+        is_resizable: true,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let opened = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title);
+        let view = cx.new(|cx| ClipboardViewerWindow::new(window, cx));
+        view.update(cx, |v, cx| v.refresh(window, cx));
+        view
+    });
+    if let Err(e) = opened {
+        log::error!("opening the clipboard viewer failed: {e:#}");
+    }
+}
+
+/// The preview of the selected format as the window holds it.
+enum Shown {
+    None,
+    Text,
+    Image { image: Arc<RgbaImage>, render: Arc<RenderImage> },
+}
+
+pub struct ClipboardViewerWindow {
+    snapshot: Option<ClipboardSnapshot>,
+    formats: Vec<&'static str>,
+    selected: Option<&'static str>,
+    shown: Shown,
+    details: String,
+    empty_message: String,
+    text: Entity<TextareaState>,
+    list_scroll: gpui::ScrollHandle,
+    _read: Option<Task<()>>,
+    focus: FocusHandle,
+}
+
+impl ClipboardViewerWindow {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let text = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false)));
+        Self {
+            snapshot: None,
+            formats: Vec::new(),
+            selected: None,
+            shown: Shown::None,
+            details: tr(t::ClipboardViewerViewModel_Select_format).to_string(),
+            empty_message: tr(t::ClipboardViewerViewModel_Clipboard_empty).to_string(),
+            text,
+            list_scroll: gpui::ScrollHandle::new(),
+            _read: None,
+            focus: sharex_ui::focus::initial_focus(window, cx),
+        }
+    }
+
+    /// `Refresh`: reads the clipboard again (off the UI thread) and keeps the selected format when it is still there.
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = self.selected;
+        self.select(None, window, cx);
+        let (sender, receiver) = async_channel::bounded::<Result<ClipboardSnapshot, String>>(1);
+        cx.background_executor()
+            .spawn(async move {
+                let _ = sender.send(capture_system()).await;
+            })
+            .detach();
+        self._read = Some(cx.spawn_in(window, async move |this, cx| {
+            if let Ok(result) = receiver.recv().await {
+                let _ = this.update_in(cx, |this, window, cx| this.loaded(result, previous, window, cx));
+            }
+        }));
+    }
+
+    fn loaded(&mut self, result: Result<ClipboardSnapshot, String>, previous: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
+        match result {
+            Ok(snapshot) => {
+                self.formats = snapshot.formats();
+                self.snapshot = Some(snapshot);
+                self.empty_message = tr(t::ClipboardViewerViewModel_Clipboard_empty).to_string();
+                let next = self.formats.iter().copied().find(|f| Some(*f) == previous).or_else(|| self.formats.first().copied());
+                self.select(next, window, cx);
+            }
+            Err(e) => {
+                self.snapshot = None;
+                self.formats.clear();
+                self.empty_message = message(t::ClipboardViewerViewModel_Unable_read_clipboard, &e);
+                self.select(None, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// `OnSelectedFormatChanged`.
+    fn select(&mut self, format: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = format;
+        self.shown = Shown::None;
+        self.details = tr(t::ClipboardViewerViewModel_Select_format).to_string();
+        self.text.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        if let (Some(format), Some(snapshot)) = (format, &self.snapshot) {
+            self.empty_message = tr(t::ClipboardViewerViewModel_No_previewable_content).to_string();
+            match snapshot.preview(format) {
+                Preview::Image(image) => {
+                    let mut bgra = (*image).clone();
+                    for px in bgra.pixels_mut() {
+                        px.0.swap(0, 2);
+                    }
+                    self.details = image_details(image.width(), image.height());
+                    let render = Arc::new(RenderImage::new([image::Frame::new(bgra)]));
+                    self.shown = Shown::Image { image, render };
+                }
+                Preview::Text(text) => {
+                    self.details = text_details(&text);
+                    if !text.is_empty() {
+                        self.shown = Shown::Text;
+                    }
+                    self.text.update(cx, |s, cx| s.set_value(text, window, cx));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// `ClearClipboard`.
+    fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        clear_system();
+        self.refresh(window, cx);
+    }
+
+    /// `TextBlock.section-heading`.
+    fn heading(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
+        div().text_size(px(15.0)).text_color(hsla(p.text)).child(text.into())
+    }
+
+    /// `Border.tool-panel`.
+    fn tool_panel(p: &Palette) -> gpui::Div {
+        div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+    }
+
+    /// The empty state of a panel: an icon over a line of text.
+    fn notice(key: &'static str, icon_size: f32, text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(if icon_size > 40.0 { 10.0 } else { 8.0 }))
+            .child(icon(key, icon_size, p.text_secondary))
+            .child(div().max_w(px(360.0)).text_center().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text.into()))
+    }
+
+    fn formats_panel(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let selected = self.selected.and_then(|s| self.formats.iter().position(|f| *f == s));
+        let count = self.formats.len();
+        let focus = sharex_ui::focus::list_focus("clipboard-formats", window, cx);
+        let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
+        let (view, to) = (cx.entity().downgrade(), self.list_scroll.clone());
+        let pick = move |n: usize, window: &mut Window, cx: &mut App| {
+            to.scroll_to_item(n);
+            let _ = view.update(cx, |v, cx| {
+                let format = v.formats.get(n).copied();
+                v.select(format, window, cx);
+            });
+        };
+        let current = sharex_ui::focus::keyboard_item(selected, count);
+        let list_focused = focus.is_focused(window);
+        let hover = hsla(p.control_background_hover);
+        let rows = sharex_ui::a11y::list_box(div().id("clipboard-formats"), count).track_scroll(&self.list_scroll);
+        let mut rows = sharex_ui::focus::list_keys(rows, &focus, count, current, sharex_ui::focus::ListKind::Vertical, pick)
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col();
+        for (index, format) in self.formats.iter().copied().enumerate() {
+            let is_selected = selected == Some(index);
+            let focus = focus.clone();
+            let a11y = sharex_ui::a11y::OptionA11y::new(format, index, is_selected, is_selected && list_focused);
+            rows = rows.child(
+                // `ListBoxItem` with Padding 10,8 holding the text icon and the name 10 apart.
+                sharex_ui::focus::list_item(a11y.apply(div().id(("clipboard-format", index))))
+                    .map(|d| {
+                        let view = cx.entity().downgrade();
+                        sharex_ui::focus::select_on_press(d, &focus, index, selected, move |window, cx| {
+                            let _ = view.update(cx, |v, cx| v.select(Some(format), window, cx));
+                        })
+                    })
+                    .relative()
+                    .flex_none()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .when(is_selected, |d| d.bg(sharex_ui::accent_gradient(p)))
+                    .when(!is_selected, |d| d.hover(move |s| s.bg(hover)))
+                    .child(icon(i::FILE_TEXT, 16.0, if is_selected { p.accent_foreground } else { p.text_secondary }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(hsla(if is_selected { p.accent_foreground } else { p.text }))
+                            .child(format),
+                    )
+                    .when(ring && current == Some(index), |d| d.child(sharex_ui::combo::focus_ring(p))),
+            );
+        }
+        let list = div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            // Fluent's `ListBox` background, `SystemChromeMediumLowColor`.
+            .bg(hsla(if p.is_dark() { Rgba8::rgb(0x2B2B2B) } else { Rgba8::rgb(0xF2F2F2) }))
+            .child(rows.vertical_scroll_bar(&self.list_scroll, cx))
+            .when(count == 0, |d| d.child(Self::notice(i::CLIPBOARD_CLEAR, 40.0, tr(t::ClipboardViewerWindow_No_formats), p)));
+        Self::tool_panel(p)
+            .w(px(250.0))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(div().flex_1().child(Self::heading(tr(t::ClipboardViewerWindow_Formats), p)))
+                    .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(format_count_text(count))),
+            )
+            .child(list)
+    }
+
+    /// A `Button` of the preview header: an icon and its label 8 apart.
+    fn header_button(id: &'static str, key: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+        sharex_ui::a11y::name(sharex_ui::dialog::button_for(id, sharex_ui::controls::ButtonContent::TextBlock, enabled, p), label)
+            .gap(px(8.0))
+            .child(sharex_ui::controls::button_icon(key, 12.0, false, enabled, p))
+            .child(div().font_weight(FontWeight::NORMAL).child(label))
+    }
+
+    fn preview_panel(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let title = self.selected.map_or_else(|| tr(t::ClipboardViewerViewModel_Clipboard_content).to_string(), str::to_string);
+        let has_formats = !self.formats.is_empty();
+        let header = div()
+            .m(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(Self::heading(title, p).overflow_hidden().whitespace_nowrap().text_ellipsis())
+                    .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(self.details.clone())),
+            )
+            .child(Self::header_button("clipboard-refresh", i::REFRESH, tr(t::ClipboardViewerWindow_Refresh), true, p).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.refresh(window, cx))))
+            .child(
+                Self::header_button("clipboard-clear", i::TRASH, tr(t::ClipboardViewerWindow_Clear), has_formats, p)
+                    .when(has_formats, |d| d.on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.clear(window, cx)))),
+            );
+
+        let mut body = div().flex_1().min_h_0().relative();
+        match &self.shown {
+            Shown::Text => {
+                body = body.child(
+                    // `TextBox.preview-text`: read-only, Consolas, padding 12, no wrapping.
+                    div()
+                        .size_full()
+                        .px(px(8.0))
+                        .py(px(12.0))
+                        .bg(hsla(p.control_background))
+                        .font_family("Consolas")
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(hsla(p.text))
+                        .child(
+                            Textarea::new(&self.text)
+                                .appearance(false)
+                                .aria_label(tr(t::ClipboardViewerWindow_Formats))
+                                .readonly(true)
+                                .with_size(gpui::component::Size::XSmall)
+                                .text_size(px(13.0))
+                                .line_height(px(16.33))
+                                .h_full(),
+                        ),
+                );
+            }
+            Shown::Image { image, render } => {
+                // A click opens the image in the viewer (`OnImagePointerPressed`).
+                let (image, name) = (image.clone(), self.selected.map(str::to_string));
+                body = body.child(
+                    div()
+                        .id("clipboard-image")
+                        .size_full()
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            let (image, name) = (image.clone(), name.clone());
+                            cx.defer(move |cx| crate::image_viewer::show_image(image, name, cx));
+                        })
+                        .child(img(ImageSource::Render(render.clone())).size_full().object_fit(ObjectFit::Contain)),
+                );
+            }
+            Shown::None => {
+                body = body.child(Self::notice(i::CLIPBOARD_LIST, 48.0, self.empty_message.clone(), p));
+            }
+        }
+        div().flex_1().min_w_0().child(
+            Self::tool_panel(p).p_0().size_full().overflow_hidden().flex().flex_col().child(header).child(
+                // `Margin="12,0,12,12"`, a 1px border, radius 4.
+                div().flex_1().min_h_0().mx(px(12.0)).mb(px(12.0)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).overflow_hidden().flex().flex_col().child(body),
+            ),
+        )
+    }
+}
+
+impl Render for ClipboardViewerWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        div()
+            .id("clipboard-viewer")
+            .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
+            .size_full()
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .line_height(gpui::relative(theme.line_height))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(p.text_secondary))
+            .bg(hsla(p.background_main))
+            .child(div().size_full().p(px(16.0)).flex().gap(px(12.0)).child(self.formats_panel(&p, window, cx)).child(self.preview_panel(&p, cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A clipboard with fixed contents; `fail` makes the named formats fail like a refused read.
+    #[derive(Default)]
+    struct Fake {
+        text: Option<String>,
+        html: Option<String>,
+        image: Option<RgbaImage>,
+        files: Vec<PathBuf>,
+        fail: Vec<&'static str>,
+    }
+
+    impl Fake {
+        fn check(&self, name: &str) -> Result<(), String> {
+            if self.fail.contains(&name) {
+                Err(format!("{name} refused"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl ClipboardReader for Fake {
+        fn text(&mut self) -> ReadResult<String> {
+            self.check("text").map(|_| self.text.clone())
+        }
+        fn html(&mut self) -> ReadResult<String> {
+            self.check("html").map(|_| self.html.clone())
+        }
+        fn image(&mut self) -> ReadResult<RgbaImage> {
+            self.check("image").map(|_| self.image.clone())
+        }
+        fn files(&mut self) -> ReadResult<Vec<PathBuf>> {
+            self.check("files").map(|_| Some(self.files.clone()).filter(|f| !f.is_empty()))
+        }
+    }
+
+    fn text_of(preview: Preview) -> String {
+        match preview {
+            Preview::Text(t) => t,
+            Preview::Image(_) => panic!("expected text"),
+        }
+    }
+
+    #[test]
+    fn an_empty_clipboard_lists_no_formats() {
+        let snapshot = capture(&mut Fake::default()).unwrap();
+        assert!(snapshot.formats().is_empty());
+    }
+
+    #[test]
+    fn every_format_present_is_listed_in_order() {
+        let mut fake = Fake {
+            text: Some("hi".into()),
+            html: Some("<b>hi</b>".into()),
+            image: Some(RgbaImage::new(2, 1)),
+            files: vec![PathBuf::from("/a/b.txt")],
+            ..Default::default()
+        };
+        let snapshot = capture(&mut fake).unwrap();
+        assert_eq!(snapshot.formats(), [FORMAT_FILES, FORMAT_TEXT, FORMAT_HTML, FORMAT_IMAGE]);
+        fake.text = None;
+        fake.files.clear();
+        assert_eq!(capture(&mut fake).unwrap().formats(), [FORMAT_HTML, FORMAT_IMAGE]);
+    }
+
+    #[test]
+    fn text_html_and_files_preview_as_text() {
+        let snapshot = capture(&mut Fake {
+            text: Some("line 1\nline 2".into()),
+            html: Some("<p>x</p>".into()),
+            files: vec![PathBuf::from("/a/one.png"), PathBuf::from("/a/two.png")],
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(text_of(snapshot.preview(FORMAT_TEXT)), "line 1\nline 2");
+        assert_eq!(text_of(snapshot.preview(FORMAT_HTML)), "<p>x</p>");
+        assert_eq!(text_of(snapshot.preview(FORMAT_FILES)), "/a/one.png\n/a/two.png");
+    }
+
+    #[test]
+    fn an_image_previews_as_the_image() {
+        let mut image = RgbaImage::new(3, 2);
+        image.put_pixel(1, 1, image::Rgba([1, 2, 3, 4]));
+        let snapshot = capture(&mut Fake { image: Some(image), ..Default::default() }).unwrap();
+        match snapshot.preview(FORMAT_IMAGE) {
+            Preview::Image(i) => {
+                assert_eq!((i.width(), i.height()), (3, 2));
+                assert_eq!(i.get_pixel(1, 1).0, [1, 2, 3, 4]);
+            }
+            Preview::Text(_) => panic!("expected an image"),
+        }
+    }
+
+    #[test]
+    fn a_format_that_is_not_there_previews_as_empty_text() {
+        let snapshot = capture(&mut Fake { text: Some("x".into()), ..Default::default() }).unwrap();
+        assert_eq!(text_of(snapshot.preview(FORMAT_IMAGE)), "");
+        assert_eq!(text_of(snapshot.preview(FORMAT_FILES)), "");
+        assert_eq!(text_of(snapshot.preview("Nothing")), "");
+    }
+
+    #[test]
+    fn a_format_that_fails_to_read_is_left_out() {
+        let snapshot = capture(&mut Fake { text: Some("x".into()), image: Some(RgbaImage::new(1, 1)), fail: vec!["image"], ..Default::default() }).unwrap();
+        assert_eq!(snapshot.formats(), [FORMAT_TEXT]);
+    }
+
+    #[test]
+    fn a_clipboard_that_cannot_be_read_at_all_is_an_error() {
+        let result = capture(&mut Fake { fail: vec!["text", "html", "image", "files"], ..Default::default() });
+        assert_eq!(result.err().as_deref(), Some("files refused"));
+    }
+
+    #[test]
+    fn the_format_count_and_details_read_like_the_reference() {
+        assert_eq!(format_count_text(1), "1 format");
+        assert_eq!(format_count_text(0), "0 formats");
+        assert_eq!(format_count_text(4), "4 formats");
+        assert_eq!(text_details("12345"), "Text  |  5 characters");
+        assert_eq!(text_details(&"a".repeat(1234567)), "Text  |  1,234,567 characters");
+        // A character outside the basic plane is two UTF-16 units, as in .NET.
+        assert_eq!(text_details("\u{1F600}"), "Text  |  2 characters");
+        assert_eq!(image_details(640, 480), "Image  |  640 × 480 px");
+    }
+
+    #[test]
+    fn digits_are_grouped_in_threes() {
+        assert_eq!(group_digits(0), "0");
+        assert_eq!(group_digits(999), "999");
+        assert_eq!(group_digits(1000), "1,000");
+        assert_eq!(group_digits(12345), "12,345");
+        assert_eq!(group_digits(100000), "100,000");
+    }
+
+    #[test]
+    fn the_error_message_breaks_the_line() {
+        assert_eq!(message(t::ClipboardViewerViewModel_Unable_read_clipboard, "boom"), "Unable to read the clipboard\nboom");
+    }
+
+    /// D049: the formats the viewer lists on Linux and macOS are the four arboard reads, not every native format.
+    #[test]
+    fn the_viewer_lists_the_formats_arboard_reads() {
+        let snapshot = capture(&mut Fake { text: Some("x".into()), html: Some("y".into()), ..Default::default() }).unwrap();
+        assert_eq!(snapshot.formats(), [FORMAT_TEXT, FORMAT_HTML]);
+        assert_eq!([FORMAT_TEXT, FORMAT_FILES, FORMAT_IMAGE, FORMAT_HTML], ["UnicodeText", "FileDrop", "Bitmap", "HTML Format"]);
+    }
+}
