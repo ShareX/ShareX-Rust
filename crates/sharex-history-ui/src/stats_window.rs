@@ -541,7 +541,6 @@ impl StatsView {
             .and_then(|st| st.first_day.map(|f| tr(s::StatsWindow_CountingSince).replace("{0}", &date(f)).replace("{1}", &days(st.days_counted()))))
             .unwrap_or_default();
         let action = |id: &'static str, icon_key: &'static str, label: &'static str, disabled: bool| {
-            let fg = if disabled { sharex_ui::controls::disabled_foreground(&p) } else { p.text };
             sharex_ui::a11y::name(button_frame(id, &p, false, disabled), label)
                 .h(px(40.0))
                 .px(px(10.0))
@@ -550,7 +549,7 @@ impl StatsView {
                 .gap(px(8.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, !disabled, &p).rest))
-                .child(icon(icon_key, 14.0, fg))
+                .child(sharex_ui::controls::button_icon(icon_key, 14.0, false, !disabled, &p))
                 .child(label)
         };
         let share_disabled = !self.can_share();

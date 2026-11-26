@@ -19,7 +19,7 @@ use sharex_tools::monitor_test::{self as mt, GradientDirection, ImageKey, Mode, 
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::tooltip::Tooltip;
-use sharex_ui::{fields, form::combo_list, hsla, icon, slider::Slider, Theme};
+use sharex_ui::{fields, form::combo_list, hsla, slider::Slider, Theme};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -600,7 +600,7 @@ impl MonitorTestWindow {
                 .justify_center()
                 .gap(px(7.0))
                 .text_color(hsla(fg))
-                .child(icon(icon_key, 13.0, fg))
+                .child(sharex_ui::controls::button_icon(icon_key, 13.0, active, true, p))
                 .child(div().font_weight(FontWeight::NORMAL).child(label))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
         };
@@ -609,7 +609,7 @@ impl MonitorTestWindow {
             .px(px(10.0))
             .flex()
             .items_center()
-            .child(icon(i::CLOSE, 13.0, p.text))
+            .child(sharex_ui::controls::button_icon(i::CLOSE, 13.0, false, true, p))
             .tooltip(|window, cx| Tooltip::view(tr(s::MonitorTestWindow_Close).into(), window, cx))
             .on_click(cx.listener(|_, _, window, _| window.remove_window()));
         div()
