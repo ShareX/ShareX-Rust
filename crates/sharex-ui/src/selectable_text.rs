@@ -544,7 +544,10 @@ pub fn runs_click(plain_click: bool, selection: &Selection) -> bool {
     plain_click && selection.range().is_empty()
 }
 
-fn build(id: SharedString, text: SharedString, on_click: Option<Rc<dyn Fn(&mut Window, &mut App)>>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+/// What a link does on a plain click.
+type ClickAction = Rc<dyn Fn(&mut Window, &mut App)>;
+
+fn build(id: SharedString, text: SharedString, on_click: Option<ClickAction>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let state = window.use_keyed_state(SharedString::from(format!("{id}-selection")), cx, SelectableTextState::new);
     let focused = state.read(cx).focus.is_focused(window);
     state.update(cx, |s, _| {
