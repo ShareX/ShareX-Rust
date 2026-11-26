@@ -37,6 +37,8 @@ const WINDOW_SIZE: (f32, f32) = (940.0, 580.0);
 const MIN_SIZE: (f32, f32) = (760.0, 460.0);
 /// The `DispatcherTimer` of `AutoCloseAfterUploadForm`.
 const AUTO_CLOSE: Duration = Duration::from_secs(60);
+/// A 13px `TextBlock` line, which Avalonia rounds up from 17.3 to whole pixels.
+const LINE: f32 = 18.0;
 /// The largest image the preview downloads (the history window's limit).
 const MAX_PREVIEW_BYTES: usize = 64 * 1024 * 1024;
 
@@ -175,7 +177,8 @@ pub fn create_formats(info: &UploadInfo, custom: &[ClipboardFormat], parser: &mu
 }
 
 /// `new Uri(filePath).AbsoluteUri` for a local file: `file:///C:/a%20b.png`, `file://server/share/a.png` for a UNC
-/// path, `file:///home/a.png` on Linux and macOS. The characters a URI path can't hold are escaped as UTF-8.
+/// path, `file:///home/a.png` on Linux and macOS. Other characters are escaped as UTF-8, keeping the ones .NET keeps
+/// (checked with .NET 10: `c#1%2[3]{4}^5` becomes `c%231%252[3]%7B4%7D%5E5`).
 pub fn file_uri(path: &Path) -> String {
     let text = path.to_string_lossy();
     // Windows paths use `\`; elsewhere it is an ordinary file name character.
@@ -188,7 +191,7 @@ pub fn file_uri(path: &Path) -> String {
     };
     let mut out = String::from(prefix);
     for b in rest.bytes() {
-        let keep = b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/".contains(&b);
+        let keep = b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/[]".contains(&b);
         if keep {
             out.push(b as char);
         } else {
@@ -487,8 +490,9 @@ impl AfterUploadWindow {
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .child(div().text_size(px(19.0)).text_color(hsla(p.accent_text)).child(tr(m::AfterUploadWindow_UploadComplete)))
-                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(result_text(&self.task))),
+                    // Avalonia rounds each line up to whole pixels: 25.3 to 26 and 17.3 to 18.
+                    .child(div().text_size(px(19.0)).line_height(px(26.0)).text_color(hsla(p.accent_text)).child(tr(m::AfterUploadWindow_UploadComplete)))
+                    .child(div().line_height(px(LINE)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(result_text(&self.task))),
             )
     }
 
@@ -530,8 +534,8 @@ impl AfterUploadWindow {
                             .flex()
                             .flex_col()
                             .gap(px(1.0))
-                            .child(div().text_size(px(11.0)).opacity(0.8).child(item.group.clone()))
-                            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(item.description.clone())),
+                            .child(div().text_size(px(11.0)).line_height(px(15.0)).opacity(0.8).child(item.group.clone()))
+                            .child(div().line_height(px(LINE)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(item.description.clone())),
                     )
                     .child(
                         div()
@@ -576,22 +580,22 @@ impl AfterUploadWindow {
                     .items_center()
                     .gap(px(7.0))
                     .child(icon(i::LINK, 16.0, p.accent_icon))
-                    .child(tr(m::AfterUploadWindow_ClipboardFormats)),
+                    .child(div().line_height(px(LINE)).child(tr(m::AfterUploadWindow_ClipboardFormats))),
             )
-            .child(div().flex_1().min_h_0().child(rows))
+            // `ScrollViewer.VerticalScrollBarVisibility="Auto"`.
+            .child(div().flex_1().min_h_0().relative().child(rows).child(gpui::component::scroll::Scrollbar::vertical(&self.list_scroll)))
     }
 
     fn preview_panel(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let (base, alt) = (p.checker_base, p.checker_alt);
         let image = self.preview.as_ref().map(|preview| (preview.render.clone(), preview.source.width() as f32, preview.source.height() as f32));
         let drawn = self.image_bounds.clone();
         let has_image = image.is_some();
         let surface = canvas(
             |_, _, _| (),
             move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
-                paint_small_checker(bounds, base, alt, window);
                 drawn.set(None);
                 if let Some((render, w, h)) = &image {
+                    // `checkered-surface` loses to `panel-card`'s background in the reference, so none is drawn.
                     // `Image Margin="10" Stretch="Uniform"`: as large as fits, centred, scaled up too.
                     let inner = Bounds::new(bounds.origin + point(px(10.0), px(10.0)), size(bounds.size.width - px(20.0), bounds.size.height - px(20.0)));
                     let target = uniform(inner, *w, *h);
@@ -701,24 +705,6 @@ fn panel_card(p: &Palette) -> gpui::Div {
     div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0))
 }
 
-/// `ShareX.Brush.Checkered.Small`: 8px tiles of the base color with the alternate color in their top-left and
-/// bottom-right 4px squares, tiled from the surface's corner.
-fn paint_small_checker(bounds: Bounds<Pixels>, base: Rgba8, alt: Rgba8, window: &mut Window) {
-    const CELL: f32 = 4.0;
-    window.paint_quad(gpui::fill(bounds, hsla(base)));
-    let cols = (f32::from(bounds.size.width) / CELL).ceil() as i32;
-    let rows = (f32::from(bounds.size.height) / CELL).ceil() as i32;
-    let alt = hsla(alt);
-    for y in 0..rows {
-        for x in 0..cols {
-            if (x + y) % 2 == 0 {
-                let cell = Bounds::new(bounds.origin + point(px(x as f32 * CELL), px(y as f32 * CELL)), size(px(CELL), px(CELL))).intersect(&bounds);
-                window.paint_quad(gpui::fill(cell, alt));
-            }
-        }
-    }
-}
-
 /// `Stretch="Uniform"`: the largest rectangle with the image's aspect ratio inside `area`, centred.
 pub fn uniform(area: Bounds<Pixels>, width: f32, height: f32) -> Bounds<Pixels> {
     let (aw, ah) = (f32::from(area.size.width).max(0.0), f32::from(area.size.height).max(0.0));
@@ -735,6 +721,10 @@ impl Render for AfterUploadWindow {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let menu = self.menu.clone();
+        // Something in the window holds GPUI's focus, so Escape and Tab reach it once the window is activated.
+        if !self.focus.contains_focused(window, cx) && window.focused(cx).is_none() {
+            window.focus(&self.focus, cx);
+        }
         div()
             .id("after-upload")
             .track_focus(&self.focus)
@@ -918,9 +908,11 @@ mod tests {
     fn file_uris_escape_like_dotnet() {
         assert_eq!(file_uri(Path::new("/home/u/a b#1%.png")), "file:///home/u/a%20b%231%25.png");
         assert_eq!(file_uri(Path::new("/home/u/ä.png")), "file:///home/u/%C3%A4.png");
+        // What .NET 10's `Uri` gives for the same names.
+        assert_eq!(file_uri(Path::new("/c#1%2[3]{4}^5`6;7=8@9!0~&+,$'()ä€.png")), "file:///c%231%252[3]%7B4%7D%5E5%606;7=8@9!0~&+,$'()%C3%A4%E2%82%AC.png");
         if std::path::MAIN_SEPARATOR == '\\' {
             assert_eq!(file_uri(Path::new(r"C:\Shots\a b.png")), "file:///C:/Shots/a%20b.png");
-            assert_eq!(file_uri(Path::new(r"\\server\share\a.png")), "file://server/share/a.png");
+            assert_eq!(file_uri(Path::new(r"\\server\share\x y#.png")), "file://server/share/x%20y%23.png");
         }
     }
 
