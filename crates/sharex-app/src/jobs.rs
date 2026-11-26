@@ -82,6 +82,10 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::MonitorTest => crate::monitor_test_window::show(cx),
         HotkeyType::HashCheck => crate::hash_checker_window::show(file_path, cx),
         HotkeyType::Metadata => crate::metadata_window::show(file_path, cx),
+        HotkeyType::StripMetadata => match file_path {
+            Some(path) => strip_metadata(path, cx),
+            None => strip_metadata_dialog(cx),
+        },
         HotkeyType::FileUpload => match file_path {
             Some(path) => crate::upload_jobs::upload_file(path, task, cx),
             None => crate::upload_jobs::upload_file_dialog(task, cx),
@@ -626,6 +630,80 @@ fn screenshots_folder_to_open(sub: std::path::PathBuf, parent: std::path::PathBu
         sub
     } else {
         parent
+    }
+}
+
+/// `TaskHelpers.StripMetadata()`: asks for a file (`FileHelpers.BrowseFile`), then strips it; nothing happens when
+/// the dialog is cancelled.
+fn strip_metadata_dialog(cx: &mut App) {
+    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+    cx.spawn(async move |cx| {
+        if let Ok(Ok(Some(paths))) = receiver.await
+            && let Some(file) = paths.into_iter().next()
+        {
+            cx.update(|cx| strip_metadata(file, cx));
+        }
+    })
+    .detach();
+}
+
+/// `TaskHelpers.StripMetadata(filePath)`: strips the file's metadata off the UI thread and shows the error box
+/// (`Exception.ShowError`) when that fails. The ActionCompleted sound that follows a success waits on #41.
+fn strip_metadata(path: std::path::PathBuf, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let failure = cx.background_executor().spawn(async move { strip_failure(&path) }).await;
+        if let Some(failure) = failure {
+            cx.update(|cx| crate::message_box::show_over_active(failure, |_, _, _| {}, cx));
+        }
+    })
+    .detach();
+}
+
+/// Strips `path`; the error box to show when that fails, None when it worked.
+fn strip_failure(path: &std::path::Path) -> Option<crate::message_box::MessageBox> {
+    match sharex_tools::metadata::strip(path) {
+        Ok(()) => None,
+        Err(e) => {
+            log::warn!("failed to strip metadata of {}: {e}", path.display());
+            Some(crate::message_box::MessageBox::error(e.to_string()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod strip_metadata_tests {
+    use super::strip_failure;
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("sharex-strip-job-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn stripping_a_png_shows_no_error_box() {
+        let dir = temp_dir("png");
+        let file = dir.join("a.png");
+        image::RgbaImage::new(4, 4).save(&file).unwrap();
+        assert!(strip_failure(&file).is_none());
+        assert!(image::open(&file).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_strip_is_the_error_box_titled_sharex_error() {
+        let dir = temp_dir("fail");
+        let missing = strip_failure(&dir.join("gone.png")).expect("a missing file is an error");
+        assert_eq!(missing.text, "The selected file could not be found.");
+        assert_eq!(missing.caption, "ShareX - Error");
+        assert_eq!(missing.icon, sharex_ui::message_box::Icon::Error);
+
+        let text = dir.join("a.txt");
+        std::fs::write(&text, "hello").unwrap();
+        let unsupported = strip_failure(&text).expect("a text file cannot be stripped");
+        assert!(unsupported.text.contains("not supported"), "{}", unsupported.text);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
