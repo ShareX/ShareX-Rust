@@ -185,11 +185,10 @@ impl Command {
     pub(super) fn available(self) -> bool {
         !matches!(
             self,
-            // The error window (#440), downloading without uploading (#441), the photo and pixel editors (PE-02, PE-05), the video
-            // and GIF trimmers (TL-35, TL-32), the image beautifier (TL-09), image effects (TL-19), deleting from
-            // Amazon S3 (UP-18), analyze image (TL-23), the QR code (TL-20) and OCR (TL-24).
-            Command::ShowErrors
-                | Command::Download
+            // Downloading without uploading (#441), the photo and pixel editors (PE-02, PE-05), the video and GIF
+            // trimmers (TL-35, TL-32), the image beautifier (TL-09), image effects (TL-19), deleting from Amazon S3
+            // (UP-18), analyze image (TL-23), the QR code (TL-20) and OCR (TL-24).
+            Command::Download
                 | Command::PhotoEditor
                 | Command::PixelEditor
                 | Command::TrimVideo
@@ -795,8 +794,13 @@ impl MainWindow {
                 let task = AppState::get(cx).default_task_settings();
                 crate::upload_dialogs::clipboard_upload_main_window(task, cx);
             }),
-            Command::ShowErrors
-            | Command::Download
+            Command::ShowErrors => {
+                // `UploadInfoManager.ShowErrors`: the first selected task's errors.
+                if let Some(t) = tasks.first() {
+                    crate::error_window::show_task_errors(t, cx);
+                }
+            }
+            Command::Download
             | Command::PhotoEditor
             | Command::PixelEditor
             | Command::TrimVideo
@@ -1087,10 +1091,10 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_task_offers_its_errors_disabled() {
+    fn a_failed_task_offers_its_errors() {
         let s = Status { error: true, file_path_valid: true, file_exists: true, text_file: true, ..Default::default() };
         let nodes = task_menu(&input(&[s]));
-        assert_eq!(shape(&nodes), ["!ShowErrors", "Open>", "Copy>", "Upload", "DeleteItem", "DeleteFile", "-", "ClearTasks", "SwitchView"]);
+        assert_eq!(shape(&nodes), ["ShowErrors", "Open>", "Copy>", "Upload", "DeleteItem", "DeleteFile", "-", "ClearTasks", "SwitchView"]);
         // The separators of the empty URL and link groups go, as in the reference.
         assert_eq!(shape(&children(&nodes, Submenu::Copy)), ["Copy(File)", "Copy(Text)", "-", "Copy(FilePath)", "Copy(FileName)", "Copy(FileNameWithExtension)", "Copy(Folder)"]);
         assert_eq!(shape(&children(&nodes, Submenu::Open)), ["Open(File)", "Open(Folder)"]);
