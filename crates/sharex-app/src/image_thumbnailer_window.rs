@@ -483,8 +483,8 @@ impl ImageThumbnailerWindow {
         let hover = hsla(p.control_background_hover);
         let focused = self.list_focus.is_focused(window) && window.last_input_was_keyboard();
         let active = self.list.active_row();
-        let mut rows = div()
-            .id("thumbnail-images")
+        // A `ListBox` of the files for screen readers, each named after its path as the C# `ListBoxItem`s are.
+        let mut rows = sharex_ui::a11y::list_box(div().id("thumbnail-images"), self.list.images.len())
             .track_focus(&self.list_focus)
             .track_scroll(&self.list_scroll)
             .on_key_down(cx.listener(Self::on_list_key_down))
@@ -498,8 +498,8 @@ impl ImageThumbnailerWindow {
             let name = path.to_string_lossy().into_owned();
             rows = rows.child(
                 // `ListBoxItem` (padding 12,9,12,12) with the template's `Margin="4,3"`: the image icon and the path.
-                div()
-                    .id(("thumbnail-image", index))
+                sharex_ui::a11y::OptionA11y::new(name.clone(), index, selected, active == Some(index))
+                    .apply(div().id(("thumbnail-image", index)))
                     .relative()
                     .flex_none()
                     .pl(px(16.0))

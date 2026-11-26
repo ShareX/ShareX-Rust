@@ -252,6 +252,13 @@ impl Focusable for HotkeySettingsWindow {
     }
 }
 
+/// What a hotkey row reports to screen readers: an option named after its task, with its hotkey read after it. The
+/// C# rows are named after their type (`HotkeySettingsItem`), which tells nothing (DIFFERENCES.md). No row claims the
+/// focus: the arrow keys do not move through the list.
+fn row_a11y(task: &str, hotkey: &str, index: usize, selected: bool) -> sharex_ui::a11y::OptionA11y {
+    sharex_ui::a11y::OptionA11y::new(task.to_string(), index, selected, false).description(hotkey.to_string())
+}
+
 impl Render for HotkeySettingsWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
@@ -382,9 +389,9 @@ impl Render for HotkeySettingsWindow {
                     task_cell = task_cell.child(div().absolute().top(px(36.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
                 }
             }
+            let a11y = row_a11y(sharex_core::text::hotkey_type_description(job), &hotkey_text, index, selected);
             rows = rows.child(
-                div()
-                    .id(("row", index))
+                a11y.apply(div().id(("row", index)))
                     .px(px(4.0))
                     .py(px(3.0))
                     .rounded(px(4.0))
@@ -460,7 +467,7 @@ impl Render for HotkeySettingsWindow {
                     .child(div().flex_1().child(tr(m::HotkeySettingsWindow_Task).to_uppercase()))
                     .child(div().w(px(216.0)).child(tr(m::HotkeySettingsWindow_Hotkey).to_uppercase())),
             )
-            .child(div().id("hotkey-rows").flex_1().overflow_y_scroll().child(rows))
+            .child(sharex_ui::a11y::list_box(div().id("hotkey-rows"), hotkeys.len()).flex_1().overflow_y_scroll().child(rows))
             .when(empty, |d| {
                 d.child(
                     div()
@@ -669,5 +676,17 @@ mod win_keys {
     /// The pressed key that is not a modifier or a mouse button.
     pub fn pressed_key() -> Option<i32> {
         (0x08..0xFF).find(|vk| !matches!(vk, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5) && down(*vk))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::row_a11y;
+
+    #[test]
+    fn a_row_is_named_after_its_task_with_its_hotkey_after_it() {
+        let a11y = row_a11y("Capture region", "Ctrl + Print Screen", 2, true);
+        assert_eq!((a11y.name.as_ref(), a11y.description.as_deref()), ("Capture region", Some("Ctrl + Print Screen")));
+        assert_eq!((a11y.index, a11y.selected, a11y.focused), (2, true, false));
     }
 }

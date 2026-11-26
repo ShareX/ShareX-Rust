@@ -1078,6 +1078,15 @@ fn cell_text(item: &HistoryItem, column: HistoryColumn) -> String {
     }
 }
 
+/// What a history item reports to screen readers, in the list and in the Image history grid: an option named after
+/// its file, or its URL when it has no file name, with the URL read after a file name. The C# app's items are named
+/// after their type (`ShareX.HistoryLib.HistoryItem`), which tells nothing (DIFFERENCES.md).
+pub(crate) fn item_a11y(item: &HistoryItem, index: usize, selected: bool, focused: bool) -> sharex_ui::a11y::OptionA11y {
+    let file_name = item.file_name.trim();
+    let (name, description) = if file_name.is_empty() { (item.url.as_str(), "") } else { (file_name, item.url.as_str()) };
+    sharex_ui::a11y::OptionA11y::new(name.to_string(), index, selected, focused).description(description.to_string())
+}
+
 fn secondary(column: HistoryColumn) -> bool {
     matches!(column, HistoryColumn::FilePath | HistoryColumn::URL | HistoryColumn::ShortenedURL)
 }
@@ -1245,9 +1254,15 @@ impl HistoryView {
                         )
                     });
                 }
+                let a11y = item_a11y(item, row, selected, self.cursor == Some(row));
+                let row_element = sharex_ui::a11y::on_focus_request(a11y.apply(div().id(("history-row", row))), {
+                    let view = cx.entity().downgrade();
+                    move |window, cx| {
+                        let _ = view.update(cx, |this, cx| this.focus_item(row, window, cx));
+                    }
+                });
                 Some(
-                    div()
-                        .id(("history-row", row))
+                    row_element
                         .h(px(ROW_HEIGHT))
                         .px(px(10.0))
                         .when(selected, |d| d.bg(accent_gradient(&p)))
@@ -1283,6 +1298,16 @@ impl HistoryView {
             .collect()
     }
 
+    /// Moves the keyboard to the item at `index` without changing the selection, for a screen reader's request to
+    /// focus it (Avalonia focuses a `ListBoxItem` from code without selecting it).
+    pub(crate) fn focus_item(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index < self.filtered.len() {
+            self.cursor = Some(index);
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
     fn list_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         // The columns panel is inside the list's 1px border and the rows' 10px margins.
@@ -1305,8 +1330,7 @@ impl HistoryView {
             .rounded(px(4.0))
             .child(self.header(width, cx))
             .child(
-                div()
-                    .id("history-list-area")
+                sharex_ui::a11y::list_box(div().id("history-list-area"), count)
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -1624,8 +1648,8 @@ impl Render for HistoryView {
         let menu = self.menu.as_ref().map(|(pos, m)| (*pos, m.clone()));
         let modal = self.modal.is_some().then(|| self.render_modal(window, cx));
         let body = if self.grid.is_some() { self.image_layout(window, cx).into_any_element() } else { self.list_layout(list_width, window, cx).into_any_element() };
-        div()
-            .id("history-window")
+        // The list and the grid keep the keyboard focus here, so it is a node their items can claim it from.
+        sharex_ui::a11y::focus_container(div().id("history-window"))
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .key_context("HistoryWindow")
@@ -1730,7 +1754,7 @@ impl HistoryView {
 
 #[cfg(test)]
 mod tests {
-    use super::{load_preview_bytes, preview_source, PreviewSource};
+    use super::{item_a11y, load_preview_bytes, preview_source, PreviewSource};
     use sharex_history::HistoryItem;
     use std::io::Cursor;
 
@@ -1841,5 +1865,21 @@ mod tests {
         preview.cancel = Some(cancel2.clone());
         drop(preview);
         assert!(cancel2.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn an_item_is_named_after_its_file_with_the_url_read_after_it() {
+        let item = HistoryItem { file_name: "shot.png".into(), url: "https://example.com/shot.png".into(), ..Default::default() };
+        let a11y = item_a11y(&item, 4, true, false);
+        assert_eq!(a11y.name.as_ref(), "shot.png");
+        assert_eq!(a11y.description.as_deref(), Some("https://example.com/shot.png"));
+        assert_eq!((a11y.index, a11y.selected, a11y.focused), (4, true, false));
+        // A URL upload has no file name, so the URL names it.
+        let link = HistoryItem { url: "https://example.com/page".into(), ..Default::default() };
+        let a11y = item_a11y(&link, 0, false, true);
+        assert_eq!((a11y.name.as_ref(), a11y.description.as_deref(), a11y.focused), ("https://example.com/page", None, true));
+        // A file that was never uploaded has no URL to read.
+        let local = HistoryItem { file_name: "notes.txt".into(), ..Default::default() };
+        assert_eq!(item_a11y(&local, 1, false, false).description, None);
     }
 }
