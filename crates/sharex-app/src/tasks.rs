@@ -51,8 +51,24 @@ fn image_format(f: ImageFormat) -> image::ImageFormat {
 pub use sharex_core::clipboard::{copy_file, copy_image, copy_text};
 pub use sharex_core::shell::{open_path, show_in_explorer};
 
-/// Runs the after capture tasks for a captured image (`WorkerTask.DoAfterCaptureJobs` and `DoFileJobs`).
+/// Runs a captured image's task (`UploadManager.RunImageTask`): the After capture window first when its task is on,
+/// which may change this capture's tasks and file name or drop the capture.
 pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+    if task.after_capture_job.contains(AfterCaptureTasks::ShowAfterCaptureWindow) {
+        let image = Arc::new(image);
+        let shown = image.clone();
+        crate::after_capture_window::show(shown, metadata.clone(), task, move |task, name, cx| {
+            let image = Arc::try_unwrap(image).unwrap_or_else(|image| (*image).clone());
+            run_image_task(image, metadata, task, Some(name), cx);
+        }, cx);
+        return;
+    }
+    run_image_task(image, metadata, task, None, cx);
+}
+
+/// Runs the after capture tasks for a captured image (`WorkerTask.DoAfterCaptureJobs` and `DoFileJobs`).
+/// `file_name` is the name typed in the After capture window, without its extension.
+fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSettings, file_name: Option<String>, cx: &mut App) {
     let jobs = task.after_capture_job;
     if jobs.contains(AfterCaptureTasks::AnnotateImage) {
         // `TaskHelpers.AnnotateImage`: the editor opens in task mode and the task continues with the result.
@@ -67,7 +83,7 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
         };
         let result = sharex_editor::open_editor_task(image, options, config, cx, move |edited, cx| {
             if let Some(edited) = edited {
-                run_capture_task(edited, metadata, rest, cx);
+                run_image_task(edited, metadata, rest, file_name, cx);
             }
         });
         if let Err(e) = result {
@@ -77,7 +93,6 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
     }
     let skipped = [
         AfterCaptureTasks::ShowQuickTaskMenu,
-        AfterCaptureTasks::ShowAfterCaptureWindow,
         AfterCaptureTasks::BeautifyImage,
         AfterCaptureTasks::AddImageEffects,
         AfterCaptureTasks::OpenInPhotoEditor,
@@ -146,7 +161,10 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
     }
     let state = AppState::get_mut(cx);
     let extension = encoded.as_ref().map(|e| e.extension()).unwrap_or("png");
-    item.file_name = task_helpers::get_file_name(&mut state.config, &task, Some(extension), &metadata);
+    item.file_name = match file_name.filter(|n| !n.is_empty()) {
+        Some(name) => crate::after_capture_window::file_name_with_extension(&name, extension),
+        None => task_helpers::get_file_name(&mut state.config, &task, Some(extension), &metadata),
+    };
 
     if let Some(encoded) = &encoded {
         if jobs.contains(AfterCaptureTasks::SaveImageToFile) {
