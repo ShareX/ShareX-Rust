@@ -434,9 +434,9 @@ impl AfterUploadWindow {
             ("end", _) => last,
             _ => return,
         };
-        // `ListBox` moves the focus to the next item with the arrow keys (`NavigationMethod.Directional`).
+        // `ListBox` moves the focus to the next item with the arrow keys, without the focus adorner (`Focus()`).
         if self.selected != Some(target) {
-            sharex_ui::focus::moved_by_keyboard(window, cx);
+            sharex_ui::focus::moved_without_adorner(window, cx);
         }
         self.select(target, cx);
         cx.stop_propagation();
@@ -558,7 +558,7 @@ impl AfterUploadWindow {
                     .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                         // Another item takes the focus from the pointer, without the focus rectangle.
                         if this.selected != Some(index) {
-                            sharex_ui::focus::moved_by_pointer(window, cx);
+                            sharex_ui::focus::moved_without_adorner(window, cx);
                         }
                         window.focus(&this.list_focus, cx);
                         this.select(index, cx);

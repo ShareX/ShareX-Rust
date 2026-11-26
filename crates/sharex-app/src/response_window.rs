@@ -492,8 +492,19 @@ impl ResponseWindow {
             )
     }
 
-    fn tabs(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
-        let mut bar = div()
+    /// The section headers: a `ListBox` (`SectionList`), so one tab stop whose Left and Right keys switch sections.
+    fn tabs(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let focus = sharex_ui::focus::list_focus("response-tabs", window, cx);
+        let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
+        let active = Some(self.section.index());
+        let view = cx.entity().downgrade();
+        let select = move |i: usize, _: &mut Window, cx: &mut gpui::App| {
+            let _ = view.update(cx, |this, cx| {
+                this.section = Section::ALL[i];
+                cx.notify();
+            });
+        };
+        let mut bar = sharex_ui::focus::list_keys(sharex_ui::a11y::list_box(div().id("response-tabs"), Section::ALL.len()), &focus, Section::ALL.len(), active, sharex_ui::focus::ListKind::Horizontal, select)
             .bg(hsla(p.background_toolbar))
             .rounded(px(6.0))
             .p(px(4.0))
@@ -504,9 +515,11 @@ impl ResponseWindow {
             let selected = self.section == sec;
             let fg = if selected { p.accent_foreground } else { p.text };
             let hover = hsla(p.control_background_hover);
+            let focus = focus.clone();
             bar = bar.child(
-                div()
-                    .id(SharedString::from(format!("response-tab-{}", sec.index())))
+                sharex_ui::a11y::OptionA11y::new(sec.label(), sec.index(), selected, focus.is_focused(window) && selected)
+                    .apply(div().id(SharedString::from(format!("response-tab-{}", sec.index()))))
+                    .relative()
                     .px(px(11.0))
                     .py(px(6.0))
                     .rounded(px(4.0))
@@ -519,7 +532,9 @@ impl ResponseWindow {
                     .when(!selected, |d| d.hover(move |s| s.bg(hover)))
                     .child(icon(sec.icon(), 15.0, fg))
                     .child(SharedString::from(sec.label()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .when(ring && selected, |d| d.child(sharex_ui::combo::focus_ring(p)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        sharex_ui::focus::list_clicked(&focus, sec.index(), active, window, cx);
                         this.section = sec;
                         cx.notify();
                     })),
@@ -679,11 +694,11 @@ fn action_button(id: &'static str, icon_key: &'static str, label: &'static str, 
 }
 
 impl Render for ResponseWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let header = self.header(&p);
-        let tabs = self.tabs(&p, cx);
+        let tabs = self.tabs(&p, window, cx);
         let body = match self.section {
             Section::Result => self.result_panel(&p),
             Section::ResponseInfo => self.response_info_panel(&p),

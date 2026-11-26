@@ -891,7 +891,9 @@ impl Render for ActionsToolbarWindow {
                             .on_hover(cx.listener(move |this, hovered: &bool, window, cx| this.on_hover(index, *hovered, tip.clone(), x, BUTTON, window, cx)))
                             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.dismiss_tooltip(cx)))
                             .on_click(move |_, _, cx| run(job, cx))
-                    }),
+                    })
+                    // Each action is a `Button.toolbar-action`: a tab stop that Enter and Space run.
+                    .map(|d| sharex_ui::focus::tab_stop(d, !modal, &p)),
             );
         }
 
@@ -910,6 +912,7 @@ impl Render for ActionsToolbarWindow {
         div()
             .id("actions-toolbar")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             // `Window.Background` and the frame both use the toolbar brush.
             .bg(hsla(p.background_toolbar))

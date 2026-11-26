@@ -163,9 +163,8 @@ pub fn pin(image: RgbaImage, location: Option<(i32, i32)>, task: &TaskSettings, 
         if !top_most {
             crate::platform::set_topmost(window, false);
         }
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        cx.new(|_| PinnedImage { focus: Some(focus), scaling: window.scale_factor(), ..view })
+        // The root takes the focus back when a focused toolbar button goes with the toolbar, so the keys still work.
+        cx.new(|cx| PinnedImage { focus: Some(sharex_ui::focus::initial_focus(window, cx)), scaling: window.scale_factor(), ..view })
     });
     match opened {
         Ok(handle) => {
@@ -466,7 +465,9 @@ impl PinnedImage {
 /// `Button.picker-button`: transparent, radius 4, `Control.Background.Disabled` on hover; height 32.
 fn picker_button(id: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
     let hover = hsla(p.control_background_disabled);
-    div().id(id).h(px(32.0)).rounded(px(4.0)).flex().items_center().justify_center().cursor_pointer().hover(move |s| s.bg(hover))
+    let button = div().id(id).h(px(32.0)).rounded(px(4.0)).flex().items_center().justify_center().cursor_pointer().hover(move |s| s.bg(hover));
+    // A tab stop while the toolbar shows, as the C# toolbar's buttons are.
+    sharex_ui::focus::tab_stop(button, true, p)
 }
 
 /// A 34x32 `picker-button` with a 13px icon (it takes the button's font size) and a tooltip.
@@ -500,6 +501,7 @@ impl Render for PinnedImage {
             // The whole window drags it, like `BeginMoveDrag` on `Surface`.
             .window_control_area(WindowControlArea::Drag)
             .when_some(self.focus.as_ref(), |d, f| d.track_focus(f))
+            .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
             .opacity(opacity)
@@ -746,6 +748,7 @@ impl Render for StartupWindow {
         div()
             .id("pin-to-screen-startup")
             .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
             .on_key_up(cx.listener(|_, e: &gpui::KeyUpEvent, window, cx| {
                 if e.keystroke.key == "escape" {
                     window.remove_window();

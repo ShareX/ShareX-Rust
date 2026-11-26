@@ -764,7 +764,7 @@ fn compact(id: impl Into<gpui::ElementId>, primary: bool, enabled: bool, p: &Pal
 }
 
 impl CustomUploaderSettings {
-    fn library(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn library(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         let filtered = self.filtered(cx);
         let total = uploaders(cx).len();
@@ -774,15 +774,30 @@ impl CustomUploaderSettings {
             tr(m::CustomUploaderSettingsWindow_FilteredUploaderCount).replace("{0}", &filtered.len().to_string()).replace("{1}", &total.to_string())
         };
         let has_selection = self.selected.is_some();
-        let mut list = div().id("uploader-list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.0));
-        for (index, title, host) in &filtered {
+        // A `ListBox`: one tab stop, the arrow keys move the selection.
+        let focus = sharex_ui::focus::list_focus("uploader-list", window, cx);
+        let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
+        let active = sharex_ui::focus::keyboard_item(filtered.iter().position(|(i, _, _)| self.selected == Some(*i)), filtered.len());
+        let rows: Vec<usize> = filtered.iter().map(|(i, _, _)| *i).collect();
+        let scroll = sharex_ui::focus::keyed_scroll("uploader-list", window, cx);
+        let view = cx.entity().downgrade();
+        let to = scroll.clone();
+        let select = move |n: usize, window: &mut Window, cx: &mut gpui::App| {
+            to.scroll_to_item(n);
+            let _ = view.update(cx, |this, cx| this.select(Some(rows[n]), window, cx));
+        };
+        let list = sharex_ui::a11y::list_box(div().id("uploader-list"), filtered.len()).track_scroll(&scroll);
+        let mut list = sharex_ui::focus::list_keys(list, &focus, filtered.len(), active, sharex_ui::focus::ListKind::Vertical, select).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.0));
+        for (n, (index, title, host)) in filtered.iter().enumerate() {
             let index = *index;
             let selected = self.selected == Some(index);
+            let focus = focus.clone();
             let hover = hsla(p.control_background_hover);
             let fg = if selected { p.accent_foreground } else { p.text };
             list = list.child(
-                div()
-                    .id(("uploader", index))
+                sharex_ui::a11y::OptionA11y::new(title.clone(), n, selected, focus.is_focused(window) && active == Some(n))
+                    .apply(div().id(("uploader", index)))
+                    .relative()
                     .rounded(px(4.0))
                     .px(px(7.0))
                     .py(px(6.0))
@@ -801,7 +816,11 @@ impl CustomUploaderSettings {
                             .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(hsla(fg)).child(title.clone()))
                             .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).text_color(hsla(if selected { p.accent_foreground } else { p.text_secondary })).child(host.clone())),
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| this.select(Some(index), window, cx))),
+                    .when(ring && active == Some(n), |d| d.child(sharex_ui::combo::focus_ring(&p)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        sharex_ui::focus::list_clicked(&focus, n, active, window, cx);
+                        this.select(Some(index), window, cx);
+                    })),
             );
         }
         let empty_text = if total == 0 { tr(m::CustomUploaderSettingsWindow_CreateOrImport) } else { tr(m::CustomUploaderSettingsWindow_NoSearchMatches) };
@@ -1214,7 +1233,8 @@ impl CustomUploaderSettings {
                 grid.into_any_element()
             }
         };
-        div().id("section").flex_1().min_h_0().overflow_y_scroll().pr(px(4.0)).flex().flex_col().gap(px(10.0)).child(title).child(body).into_any_element()
+        let scroll = sharex_ui::focus::keyed_scroll("section", window, cx);
+        sharex_ui::focus::scroll_viewer(div(), &scroll).id("section").flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).pr(px(4.0)).flex().flex_col().gap(px(10.0)).child(title).child(body).into_any_element()
     }
 
     /// Beautify or minify the JSON or XML request data.
@@ -1315,18 +1335,34 @@ impl Render for CustomUploaderSettings {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let item = self.selected.and_then(|i| uploaders(cx).get(i).cloned());
-        let library = self.library(cx);
+        let library = self.library(window, cx);
         let mut editor = div().flex_1().min_w_0().h_full().pt(px(12.0)).px(px(16.0)).pb(px(10.0)).flex().flex_col().gap(px(10.0));
         match &item {
             Some(item) => {
-                let mut tabs = div().flex().gap(px(3.0));
+                // A `ListBox` of section headers: one tab stop whose Left and Right keys switch sections.
+                let focus = sharex_ui::focus::list_focus("uploader-sections", window, cx);
+                let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
+                let active = Some(self.section);
+                let view = cx.entity().downgrade();
+                let select = move |n: usize, _: &mut Window, cx: &mut gpui::App| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.section = n;
+                        this.open_combo = None;
+                        this.open_syntax_menu = None;
+                        cx.notify();
+                    });
+                };
+                let tabs = sharex_ui::a11y::list_box(div().id("uploader-sections"), SECTIONS.len());
+                let mut tabs = sharex_ui::focus::list_keys(tabs, &focus, SECTIONS.len(), active, sharex_ui::focus::ListKind::Horizontal, select).flex().gap(px(3.0));
                 for (n, (_, icon_key)) in SECTIONS.iter().enumerate() {
                     let selected = self.section == n;
+                    let focus = focus.clone();
                     let fg = if selected { p.accent_foreground } else { p.text };
                     let hover = hsla(p.control_background_hover);
                     tabs = tabs.child(
-                        div()
-                            .id(("tab", n))
+                        sharex_ui::a11y::OptionA11y::new(section_title(n), n, selected, focus.is_focused(window) && selected)
+                            .apply(div().id(("tab", n)))
+                            .relative()
                             .px(px(11.0))
                             .py(px(6.0))
                             .rounded(px(4.0))
@@ -1338,7 +1374,9 @@ impl Render for CustomUploaderSettings {
                             .when(!selected, |d| d.hover(move |s| s.bg(hover)))
                             .child(icon(icon_key, 15.0, fg))
                             .child(section_title(n))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .when(ring && selected, |d| d.child(sharex_ui::combo::focus_ring(&p)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                sharex_ui::focus::list_clicked(&focus, n, active, window, cx);
                                 this.section = n;
                                 this.open_combo = None;
                                 this.open_syntax_menu = None;

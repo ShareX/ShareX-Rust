@@ -721,11 +721,25 @@ impl Render for SettingsView {
         // Sidebar: `Border` padding 8 on `Background.Toolbar`; the search box, `NavSpacing` (10px), then the pages.
         // Items are `NavItemMinHeight` (32) tall with `NavItemMargin` (2,3) around their contents.
         let item = d.settings_nav_item_margin;
-        let mut nav = div().flex().flex_col();
+        // The `TreeView` is one tab stop; Up, Down, Home and End move the selection, which shows its page.
+        let focus = crate::focus::list_focus("settings-nav", window, cx);
+        let scroll = crate::focus::keyed_scroll("settings-nav", window, cx);
+        let ring = crate::focus::keyboard_focused(&focus, window, cx);
+        let current = visible.iter().position(|pg| pg.id == self.selected);
+        let ids: Vec<&'static str> = visible.iter().map(|pg| pg.id).collect();
+        let view = cx.entity().downgrade();
+        let to = scroll.clone();
+        let select = move |n: usize, _: &mut Window, cx: &mut App| {
+            to.scroll_to_item(n);
+            let _ = view.update(cx, |v, cx| v.select(ids[n], cx));
+        };
+        let nav = div().id("settings-nav").role(gpui::Role::Tree).track_scroll(&scroll);
+        let mut nav = crate::focus::list_keys(nav, &focus, visible.len(), current, crate::focus::ListKind::Tree, select).flex_1().overflow_y_scroll().flex().flex_col();
         let hover = hsla(p.control_background_hover);
         for (n, page) in visible.iter().enumerate() {
             let selected = page.id == self.selected;
             let id = page.id;
+            let focus = focus.clone();
             // `TreeViewItem`: children are indented 16px; parents show an expanded chevron.
             let indent = 37.0 + 16.0 * page.level as f32;
             let is_parent = page.level == 0 && visible.get(n + 1).is_some_and(|next| next.level > 0);
@@ -736,7 +750,8 @@ impl Render for SettingsView {
                 .id(SharedString::from(format!("nav-{id}")))
                 .role(gpui::Role::TreeItem)
                 .aria_label(page.title.clone())
-                .aria_selected(selected);
+                .aria_selected(selected)
+                .when(focus.is_focused(window) && selected, |d| d.aria_active_descendant());
             nav = nav.child(
                 tree_item
                     .min_h(px(d.settings_nav_item_min_height))
@@ -759,7 +774,11 @@ impl Render for SettingsView {
                     .when(is_parent, |d| d.child(div().absolute().left(px(if selected { 9.0 } else { 10.0 })).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::CHEVRON_DOWN, 16.0, fg))))
                     .child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
-                    .on_click(cx.listener(move |v, _, _, cx| v.select(id, cx))),
+                    .when(ring && selected, |d| d.child(crate::combo::focus_ring(&p)))
+                    .on_click(cx.listener(move |v, _, window, cx| {
+                        crate::focus::list_clicked(&focus, n, current, window, cx);
+                        v.select(id, cx);
+                    })),
             );
         }
         let sidebar = div()
@@ -791,7 +810,7 @@ impl Render for SettingsView {
                             .children(crate::fields::watermark(&self.search, sharex_l10n::tr(sharex_l10n::avalonia::SettingsNavigation_Search_settings), 9.0, cx)),
                     ),
             )
-            .child(div().id("settings-nav").role(gpui::Role::Tree).flex_1().overflow_y_scroll().child(nav));
+            .child(nav);
 
         // The page: `PageMargin` (28,24,28,32); the title (`PageTitleFontSize` 24px SemiBold accent, `PageTitleIconSize`
         // 22px icon, spacing 9) then `PageTitleMargin` (14px).

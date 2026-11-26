@@ -1126,7 +1126,8 @@ impl Render for StatsView {
             }
         }
         let tooltip = self.hover.as_ref().map(|(_, pos, text)| (*pos, sharex_ui::tooltip::Tooltip::view(SharedString::from(text.clone()), window, cx)));
-        div()
+        let scroll = sharex_ui::focus::keyed_scroll("stats-window", window, cx);
+        sharex_ui::focus::scroll_viewer(div(), &scroll)
             .id("stats-window")
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
@@ -1138,6 +1139,7 @@ impl Render for StatsView {
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
             .overflow_y_scroll()
+            .track_scroll(&scroll)
             .child(page)
             .when_some(tooltip, |d, (pos, view)| d.child(gpui::deferred(gpui::anchored().position(pos + point(px(12.0), px(18.0))).child(view)).with_priority(4)))
             .when(self.span_open, |d| {

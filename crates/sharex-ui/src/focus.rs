@@ -13,8 +13,8 @@
 //!   own keys) Enter and Space stay the window's, as before.
 //! - The focus adorner (Fluent's: a square 2px `SystemControlFocusVisualPrimaryBrush` border over the control's edge
 //!   with a 1px `SystemControlFocusVisualSecondaryBrush` border inside it, `SystemControlFocusVisualMargin` 0) shows
-//!   on a control the keyboard moved the focus to: Tab, Shift+Tab or the arrow keys in a list
-//!   ([`moved_by_keyboard`]). That is Avalonia's `:focus-visible`, which `InputElement` sets when the focus arrives
+//!   on a control the keyboard moved the focus to: Tab, Shift+Tab or the arrow keys in a tree
+//!   ([`moved_by_keyboard`]); a `ListBox`'s arrow keys focus the next item without it. That is Avalonia's `:focus-visible`, which `InputElement` sets when the focus arrives
 //!   with `NavigationMethod.Tab` or `Directional` and clears when the focus leaves. A click, focus from code and
 //!   focus restored to a window never show it, and later key presses and mouse moves don't change it.
 //! - The adorner sits in Avalonia's adorner layer, above the control's content, so it is painted after everything
@@ -185,19 +185,20 @@ struct KeyboardFocus(Option<(AnyWindowHandle, WeakFocusHandle)>);
 
 impl Global for KeyboardFocus {}
 
-/// The keyboard moved the focus to the focused control (Tab, or an arrow key in a list or a group): it shows the
-/// focus adorner until the focus moves again. A list that keeps one focus handle and moves its selection with the
-/// arrow keys calls it for each move, as Avalonia focuses the next `ListBoxItem` with `NavigationMethod.Directional`.
+/// The keyboard moved the focus to the focused control (Tab, or an arrow key in a tree or the main window's tasks):
+/// it shows the focus adorner until the focus moves again. A control that keeps one focus handle and moves inside it
+/// with the arrow keys calls it for each move where Avalonia focuses with `NavigationMethod.Directional`.
 pub fn moved_by_keyboard(window: &mut Window, cx: &mut App) {
     let mark = window.focused(cx).map(|f| (window.window_handle(), f.downgrade()));
     cx.default_global::<KeyboardFocus>().0 = mark;
     window.refresh();
 }
 
-/// A click moved the focus inside a control that keeps one focus handle (another item of a list): the adorner
-/// goes, as the clicked `ListBoxItem` takes the focus with `NavigationMethod.Pointer`. Other focus changes clear it
-/// on their own.
-pub fn moved_by_pointer(window: &mut Window, cx: &mut App) {
+/// The focus moved inside a control that keeps one focus handle, but not by keyboard navigation, so the adorner goes:
+/// a click on another item of a list (`NavigationMethod.Pointer`), or a `ListBox`'s arrow keys, which focus the next
+/// `ListBoxItem` with `NavigationMethod.Unspecified` (`SelectingItemsControl.MoveSelection` calls `Focus()`). Other
+/// focus changes clear it on their own.
+pub fn moved_without_adorner(window: &mut Window, cx: &mut App) {
     let here = window.window_handle();
     let state = cx.default_global::<KeyboardFocus>();
     if state.0.as_ref().is_some_and(|(w, _)| *w == here) {
@@ -209,7 +210,105 @@ pub fn moved_by_pointer(window: &mut Window, cx: &mut App) {
 /// Whether `handle` is focused and got the focus from the keyboard, so its control shows the focus adorner. For a
 /// control that draws its own adorner (a list's focused item, a combo's highlight).
 pub fn keyboard_focused(handle: &FocusHandle, window: &Window, cx: &mut App) -> bool {
+    let adorned = &mut cx.default_global::<SelfAdorned>().0;
+    adorned.retain(|h| h.upgrade().is_some());
+    if !adorned.iter().any(|h| h == handle) {
+        adorned.push(handle.downgrade());
+    }
     marked(window, cx).is_some_and(|f| f == *handle)
+}
+
+/// The controls that draw their own focus adorner ([`keyboard_focused`]): a list, a combo, the task area. While one
+/// of them has the focus, the tab stops inside it (a list row's buttons) show none.
+#[derive(Default)]
+struct SelfAdorned(Vec<WeakFocusHandle>);
+
+impl Global for SelfAdorned {}
+
+/// The focus handle of a list that is one tab stop, kept across frames under `id` (unique in its view). Avalonia's
+/// `ListBox`, `TreeView` and a `ListBox` of tab headers are `KeyboardNavigation.TabNavigation="Once"`: Tab enters
+/// the list on its selected item and leaves it on the next Tab; the arrow keys move between the items.
+pub fn list_focus(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> FocusHandle {
+    window.use_keyed_state(id, cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone()
+}
+
+/// The scroll position of a list that is one tab stop, kept across frames under `id`: track it on the list and
+/// scroll to the item the keyboard moves to (`ScrollHandle::scroll_to_item`), as `ListBox` brings its focused item
+/// into view.
+pub fn keyed_scroll(id: &str, window: &mut Window, cx: &mut App) -> ScrollHandle {
+    window.use_keyed_state(gpui::SharedString::from(format!("{id}-scroll")), cx, |_, _| ScrollHandle::new()).read(cx).clone()
+}
+
+/// The kind of list [`list_keys`] makes: which arrow keys it takes, and whether they keep the focus adorner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListKind {
+    /// A `ListBox`: Up and Down. The arrow keys move the focus without the adorner.
+    Vertical,
+    /// A `ListBox` of tab headers in a horizontal panel: Left and Right, without the adorner.
+    Horizontal,
+    /// A `TreeView`: Up and Down, and the item they move to shows the adorner (`NavigationMethod.Directional`).
+    Tree,
+}
+
+/// Makes `element` a list that is one tab stop with `handle` ([`list_focus`]): the arrow keys of its `kind`, Home and
+/// End move to another of its `count` items, from `active`, stopping at the ends, and call `select` with it. Draw the
+/// focus adorner on the item at `active` while [`keyboard_focused`] is true for `handle`: after Tab, and in a tree
+/// after the arrow keys too.
+pub fn list_keys<E: InteractiveElement>(
+    element: E,
+    handle: &FocusHandle,
+    count: usize,
+    active: Option<usize>,
+    kind: ListKind,
+    select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> E {
+    element.track_focus(handle).on_key_down(move |e: &KeyDownEvent, window, cx| {
+        // A window that took the key first (a hotkey being captured) keeps it.
+        if e.keystroke.modifiers.modified() || window.default_prevented() {
+            return;
+        }
+        let Some(next) = list_step(e.keystroke.key.as_str(), kind == ListKind::Horizontal, count, active) else { return };
+        cx.stop_propagation();
+        if Some(next) != active {
+            select(next, window, cx);
+            if kind == ListKind::Tree {
+                moved_by_keyboard(window, cx);
+            } else {
+                moved_without_adorner(window, cx);
+            }
+        }
+    })
+}
+
+/// Where a key moves the keyboard in a list of `count` items from `active` (`SelectingItemsControl` with
+/// `WrapSelection` off): one item along the list's direction, or to either end. `None` for a key the list leaves
+/// alone; with nothing active, any of them goes to the first item.
+pub fn list_step(key: &str, horizontal: bool, count: usize, active: Option<usize>) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    let (back, on) = if horizontal { ("left", "right") } else { ("up", "down") };
+    match (key, active) {
+        ("home", _) => Some(0),
+        ("end", _) => Some(last),
+        (k, None) if k == back || k == on => Some(0),
+        (k, Some(i)) if k == back => Some(i.saturating_sub(1).min(last)),
+        (k, Some(i)) if k == on => Some((i + 1).min(last)),
+        _ => None,
+    }
+}
+
+/// The item the keyboard is on in a list whose selection is `selected`: Tab into a list with nothing selected focuses
+/// its first item (`TabOnceActiveElement` falls back to the first container), without selecting it.
+pub fn keyboard_item(selected: Option<usize>, count: usize) -> Option<usize> {
+    selected.or((count > 0).then_some(0))
+}
+
+/// A click on item `index` of a list with `handle` ([`list_focus`]), whose keyboard item is `active`: the list takes
+/// the focus, and another item takes it without the focus adorner (`NavigationMethod.Pointer`).
+pub fn list_clicked(handle: &FocusHandle, index: usize, active: Option<usize>, window: &mut Window, cx: &mut App) {
+    if active != Some(index) {
+        moved_without_adorner(window, cx);
+    }
+    window.focus(handle, cx);
 }
 
 /// The focused handle if the keyboard moved the focus to it. Drops the mark once the focus has moved some other
@@ -413,8 +512,8 @@ impl Element for Probe {
 /// keyboard focused it, and brings the control into view when it takes the focus.
 ///
 /// Without a `target` it stands for its parent, a control whose focus handle GPUI made: it registers a handle of
-/// its own on its node, and its parent is focused when the focused tab stop contains that node. A tab stop inside
-/// another one (none in ShareX) would show the adorner along with it.
+/// its own on its node, and its parent is focused when the focused tab stop contains that node. Inside a control
+/// that draws its own adorner ([`SelfAdorned`], a list whose rows hold buttons) it shows nothing.
 struct FocusMark {
     target: Option<FocusHandle>,
     colors: Option<(Rgba8, Rgba8)>,
@@ -483,7 +582,8 @@ impl Element for FocusMark {
                     (own.clone(), own)
                 });
                 window.set_focus_handle(&own, cx);
-                let focused = own.within_focused(window, cx) && window.focused(cx).is_some_and(|f| f.tab_stop);
+                let focused = own.within_focused(window, cx)
+                    && window.focused(cx).is_some_and(|f| f.tab_stop && !cx.try_global::<SelfAdorned>().is_some_and(|a| a.0.iter().any(|h| *h == f)));
                 (own, focused)
             }
         };
@@ -650,6 +750,31 @@ mod tests {
         assert_eq!(land_in(&[1, 2, 3], Some(3), false, &[], &[3]), Some(3));
         // A modal without stops that can take the focus doesn't hold Tab.
         assert_eq!(land_in(&[1, 2, 3], Some(1), false, &[3], &[3]), Some(2));
+    }
+
+    #[test]
+    fn the_arrow_keys_move_along_a_list_without_wrapping() {
+        assert_eq!(list_step("down", false, 4, Some(1)), Some(2));
+        assert_eq!(list_step("up", false, 4, Some(1)), Some(0));
+        assert_eq!(list_step("down", false, 4, Some(3)), Some(3));
+        assert_eq!(list_step("up", false, 4, Some(0)), Some(0));
+        assert_eq!(list_step("home", false, 4, Some(2)), Some(0));
+        assert_eq!(list_step("end", false, 4, Some(0)), Some(3));
+        // Nothing selected yet: the first item.
+        assert_eq!(list_step("down", false, 4, None), Some(0));
+        assert_eq!(list_step("up", false, 4, None), Some(0));
+        // A strip of tab headers goes with Left and Right; a list leaves those to the window.
+        assert_eq!(list_step("right", true, 3, Some(0)), Some(1));
+        assert_eq!(list_step("left", true, 3, Some(1)), Some(0));
+        assert_eq!(list_step("down", true, 3, Some(0)), None);
+        assert_eq!(list_step("right", false, 3, Some(0)), None);
+        assert_eq!(list_step("down", false, 0, None), None);
+        assert_eq!(list_step("space", false, 3, Some(0)), None);
+        // With nothing selected the keyboard is on the first item, so Down goes to the second.
+        assert_eq!(keyboard_item(None, 3), Some(0));
+        assert_eq!(keyboard_item(Some(2), 3), Some(2));
+        assert_eq!(keyboard_item(None, 0), None);
+        assert_eq!(list_step("down", false, 3, keyboard_item(None, 3)), Some(1));
     }
 
     #[test]

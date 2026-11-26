@@ -807,7 +807,7 @@ impl DirectoryIndexerWindow {
             .min_h_0()
             .relative()
             .child(
-                div()
+                sharex_ui::focus::scroll_viewer(div(), &self.options_scroll)
                     .id("indexer-options")
                     .size_full()
                     .overflow_y_scroll()
