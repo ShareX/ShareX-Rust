@@ -631,6 +631,7 @@ impl Render for DisplayDiagnosticsWindow {
             .map(sharex_ui::focus::tab_navigation)
             .capture_key_down(cx.listener(Self::on_key_down))
             .size_full()
+            .relative()
             .font_family(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
@@ -703,6 +704,8 @@ impl Render for DisplayDiagnosticsWindow {
                             ),
                     ),
             )
+            // A message box over the window, where the system does not disable it: the window takes no clicks.
+            .children(crate::message_box::owner_blocker(window.window_handle(), cx))
     }
 }
 

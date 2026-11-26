@@ -1412,6 +1412,8 @@ impl Render for CustomUploaderSettings {
                 }))
             })
             .children(modal)
+            // A message box over the window, where the system does not disable it: the window takes no clicks.
+            .children(crate::message_box::owner_blocker(window.window_handle(), cx))
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
                 let files: Vec<PathBuf> = paths.paths().iter().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("sxcu"))).cloned().collect();
                 this.import_paths(files, window, cx);

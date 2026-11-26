@@ -1716,6 +1716,8 @@ impl Render for HistoryView {
                 .child(gpui::deferred(gpui::anchored().position(pos).child(menu)).with_priority(3))
             })
             .children(modal)
+            // A message box over the window, where the system does not disable it: the window takes no clicks.
+            .children(sharex_ui::message_box::owner_blocker(window.window_handle(), cx))
     }
 }
 

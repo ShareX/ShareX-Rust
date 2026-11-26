@@ -265,21 +265,24 @@ pub fn show_over_active(mb: MessageBox, on_closed: impl FnOnce(DialogResult, boo
     show_over(owner, mb, on_closed, cx);
 }
 
-/// [`show`] over the window `owner`, or without an owner when there is none or it has closed.
+/// [`show`] over the window `owner`, or without an owner when there is none or it has closed. It opens after the
+/// current update, so that a caller inside the owner's own update (a button's click) still gets it as the owner.
 pub fn show_over(owner: Option<AnyWindowHandle>, mb: MessageBox, on_closed: impl FnOnce(DialogResult, bool, &mut App) + 'static, cx: &mut App) {
-    let pending = Rc::new(RefCell::new(Some((mb, Box::new(on_closed) as OnClosed))));
-    if let Some(owner) = owner {
-        let for_owner = pending.clone();
-        let _ = owner.update(cx, |_, window, cx| {
-            if let Some((mb, on_closed)) = for_owner.borrow_mut().take() {
-                show(mb, Some(window), on_closed, cx);
-            }
-        });
-    }
-    let left = pending.borrow_mut().take();
-    if let Some((mb, on_closed)) = left {
-        show(mb, None, on_closed, cx);
-    }
+    cx.defer(move |cx| {
+        let pending = Rc::new(RefCell::new(Some((mb, Box::new(on_closed) as OnClosed))));
+        if let Some(owner) = owner {
+            let for_owner = pending.clone();
+            let _ = owner.update(cx, |_, window, cx| {
+                if let Some((mb, on_closed)) = for_owner.borrow_mut().take() {
+                    show(mb, Some(window), on_closed, cx);
+                }
+            });
+        }
+        let left = pending.borrow_mut().take();
+        if let Some((mb, on_closed)) = left {
+            show(mb, None, on_closed, cx);
+        }
+    });
 }
 
 /// `MessageBox.Show`: opens the box over `owner` as its modal dialog, or centred on the screen and on top of
@@ -311,21 +314,23 @@ pub fn show(mb: MessageBox, owner: Option<&mut Window>, on_closed: impl FnOnce(D
     let for_window = pending.clone();
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&caption);
-        // `ShowInTaskbar="False"` (checked on Windows).
-        native::hide_from_taskbar(native::native_handle(window));
+        // The owner first, then `ShowInTaskbar="False"` (checked on Windows), which the taskbar reads while the window is
+        // hidden. Without an owner Windows lists a window on the taskbar, so a hidden one owns it (Avalonia's
+        // `OffscreenParentWindow`).
         match owner_info {
             Some((_, Some(platform), _)) => native::set_owner(window, platform),
             Some(_) => {}
-            // `WindowStartupLocation.CenterScreen` and `Topmost`, so nothing hides it (startup waits on it). Without
-            // an owner Windows lists a window on the taskbar, so a hidden one owns it (Avalonia's
-            // `OffscreenParentWindow`).
             None => {
                 if let Some(hidden) = native::hidden_owner() {
                     native::set_owner(window, hidden);
                 }
-                native::set_topmost(window, true);
-                window.activate_window();
             }
+        }
+        native::hide_from_taskbar(native::native_handle(window));
+        // `WindowStartupLocation.CenterScreen` and `Topmost`, so nothing hides it (startup waits on it).
+        if owner_info.is_none() {
+            native::set_topmost(window, true);
+            window.activate_window();
         }
         let on_closed = for_window.borrow_mut().take();
         let view = cx.new(|cx| MessageBoxView::new(mb, owner_info.map(|(h, _, r)| (h, r)), on_closed, cx));
