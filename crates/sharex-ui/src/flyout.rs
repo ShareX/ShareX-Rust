@@ -288,6 +288,8 @@ pub struct FlyoutMenu {
     passive: bool,
     /// Separators without the `compact-menu-separator` class: 1px with no margin.
     plain_separators: bool,
+    /// A `MenuFlyout` rather than a `ContextMenu` ([`FlyoutMenu::menu_flyout`]).
+    menu_flyout: bool,
     /// Where the menu was in the window in the last frame.
     bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The level: 0 for the menu itself, one more for each submenu.
@@ -426,6 +428,7 @@ impl FlyoutMenu {
             drawn: false,
             passive: false,
             plain_separators: false,
+            menu_flyout: false,
             bounds: Default::default(),
         }
     }
@@ -479,6 +482,16 @@ impl FlyoutMenu {
         Self { full: true, ..Self::new(id, source, on_close) }
     }
 
+    /// A `MenuFlyout` (a control's `ContextFlyout`): the [`FlyoutMenu::context`] items in Fluent's
+    /// `MenuFlyoutPresenter`, which ShareX's styles give 6,2 item margins and 6,4 separator margins
+    /// (`MenuFlyoutPresenter MenuItem`, `MenuFlyoutPresenter Separator`). The presenter keeps Fluent's look: radius 8
+    /// (`OverlayCornerRadius`), the `SystemControlTransientBorderBrush` border, no padding past the 4px scroller margin
+    /// (the template pads with `FlyoutBorderThemePadding`, not the `MenuFlyoutPresenterThemePadding` ShareX sets) and
+    /// no shadow. Measured on the C# scroll bar menu: 34px items 7px in from the border, 1px separators 6px in.
+    pub fn menu_flyout(id: impl Into<SharedString>, source: impl Fn(&App) -> Vec<FlyoutEntry> + 'static, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        Self { menu_flyout: true, ..Self::context(id, source, on_close) }
+    }
+
     /// The view of the submenu of row `index`.
     fn make_child(&self, index: usize, source: SubmenuSource, cx: &mut Context<Self>) -> OpenSubmenu {
         let on_close = self.on_close.clone();
@@ -501,6 +514,7 @@ impl FlyoutMenu {
                     drawn: false,
                     passive: false,
                     plain_separators: self.plain_separators,
+                    menu_flyout: self.menu_flyout,
                     bounds: Default::default(),
                     depth,
                     shared: self.shared.clone(),
@@ -737,9 +751,13 @@ impl FlyoutMenu {
         self.scroll.set_offset(gpui::point(offset.x, y.min(px(0.0)).max(-max)));
     }
 
+    fn style(&self) -> Style {
+        Style { full: self.full, plain_separators: self.plain_separators, menu_flyout: self.menu_flyout }
+    }
+
     /// This menu's size, measured with the theme's font.
     pub fn size(&self, cx: &App) -> gpui::Size<Pixels> {
-        measure_menu(&(self.source)(cx), self.full, self.trim_toggle, self.plain_separators, cx)
+        measure_menu(&(self.source)(cx), self.style(), self.trim_toggle, cx)
     }
 
     /// Whether the submenu of row `index` opens to the left: when it does not fit right of this menu (or this menu
@@ -791,9 +809,11 @@ impl Render for FlyoutMenu {
 
         // The scroll buttons: the items with the 4px scroller margins, and the room the menu has for them within its
         // maximum height (below), less its border and padding.
-        let heights: Vec<f32> = entries.iter().map(|e| entry_height(e, full, self.plain_separators, &d)).collect();
+        let style = self.style();
+        let presenter = style.padding(&d);
+        let heights: Vec<f32> = entries.iter().map(|e| entry_height(e, style, &d)).collect();
         let extent = 8.0 + heights.iter().sum::<f32>();
-        let area = f32::from(window.viewport_size().height) - 8.0 - 2.0 - d.menu_padding.top - d.menu_padding.bottom;
+        let area = f32::from(window.viewport_size().height) - 8.0 - 2.0 - presenter.top - presenter.bottom;
         if !self.drawn {
             self.drawn = true;
             // A submenu opened from the keyboard has its first row focused before it is laid out (see `row_top`).
@@ -812,6 +832,12 @@ impl Render for FlyoutMenu {
         let mut list = div().flex().flex_col().py(px(4.0));
         for (index, entry) in entries.into_iter().enumerate() {
             let row: AnyElement = match entry {
+                FlyoutEntry::Separator if self.menu_flyout => div()
+                    .mx(px(FLYOUT_SEPARATOR_MARGIN.0))
+                    .my(px(FLYOUT_SEPARATOR_MARGIN.1))
+                    .h(px(1.0))
+                    .bg(hsla(p.separator))
+                    .into_any_element(),
                 FlyoutEntry::Separator if full => div().mb(px(1.0)).h(px(1.0)).bg(hsla(p.separator)).into_any_element(),
                 FlyoutEntry::Separator if self.plain_separators => div().h(px(1.0)).bg(hsla(p.separator)).into_any_element(),
                 FlyoutEntry::Separator => div()
@@ -961,7 +987,11 @@ impl Render for FlyoutMenu {
                         });
                     }
                     let bounds_store = self.row_bounds.clone();
-                    let mut wrapper = div().relative().child(row).child(
+                    let mut wrapper = div()
+                        .relative()
+                        .when(self.menu_flyout, |d| d.mx(px(FLYOUT_ITEM_MARGIN.0)).my(px(FLYOUT_ITEM_MARGIN.1)))
+                        .child(row)
+                        .child(
                         gpui::canvas(
                             move |bounds, _, _| {
                                 let mut rows = bounds_store.borrow_mut();
@@ -1018,16 +1048,18 @@ impl Render for FlyoutMenu {
             .line_height(gpui::relative(theme.line_height))
             .bg(hsla(p.background_menu))
             .border_1()
-            .border_color(hsla(p.border))
-            .rounded(px(6.0))
-            .map(|m| thickness_padding(m, d.menu_padding))
-            .shadow(vec![gpui::BoxShadow {
-                color: hsla(sharex_theme::Rgba8::argb(0x40000000)),
-                offset: gpui::point(px(0.0), px(8.0)),
-                blur_radius: px(16.0),
-                spread_radius: px(0.0),
-                inset: false,
-            }])
+            .border_color(hsla(if self.menu_flyout { crate::date_picker::flyout_border(&p) } else { p.border }))
+            .rounded(px(if self.menu_flyout { 8.0 } else { 6.0 }))
+            .map(|m| thickness_padding(m, presenter))
+            .when(!self.menu_flyout, |m| {
+                m.shadow(vec![gpui::BoxShadow {
+                    color: hsla(sharex_theme::Rgba8::argb(0x40000000)),
+                    offset: gpui::point(px(0.0), px(8.0)),
+                    blur_radius: px(16.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                }])
+            })
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(self.depth == 0 && self.shared.borrow().hold_focus.is_some(), |d| {
                 d.on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| this.pointer_moved(e.position, cx)))
@@ -1140,14 +1172,40 @@ pub(crate) fn thickness_padding<E: Styled>(e: E, t: sharex_theme::Thickness) -> 
     e.pl(px(t.left)).pt(px(t.top)).pr(px(t.right)).pb(px(t.bottom))
 }
 
+/// What the sizes of a menu's rows and presenter depend on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Style {
+    full: bool,
+    plain_separators: bool,
+    menu_flyout: bool,
+}
+
+impl Style {
+    /// The presenter's padding inside its border: none in a `MenuFlyout`, whose items carry the margins.
+    fn padding(self, d: &sharex_theme::Density) -> sharex_theme::Thickness {
+        if self.menu_flyout { sharex_theme::Thickness::all(0.0) } else { d.menu_padding }
+    }
+
+    /// The space beside the rows: a `MenuFlyout`'s 6px item margins, otherwise the presenter's padding.
+    fn side_space(self, d: &sharex_theme::Density) -> f32 {
+        if self.menu_flyout { 2.0 * FLYOUT_ITEM_MARGIN.0 } else { d.menu_padding.left + d.menu_padding.right }
+    }
+}
+
+/// The `MenuFlyoutPresenter MenuItem` and `MenuFlyoutPresenter Separator` margins of ShareX's styles: across, along.
+const FLYOUT_ITEM_MARGIN: (f32, f32) = (6.0, 2.0);
+const FLYOUT_SEPARATOR_MARGIN: (f32, f32) = (6.0, 4.0);
+
 /// The height of a menu row: items, or separators.
-fn entry_height(entry: &FlyoutEntry, full: bool, plain_separators: bool, d: &sharex_theme::Density) -> f32 {
-    match (entry, full) {
-        (FlyoutEntry::Separator, true) => 2.0,
-        (FlyoutEntry::Separator, false) if plain_separators => 1.0,
-        (FlyoutEntry::Separator, false) => d.menu_separator_margin.top + 1.0 + d.menu_separator_margin.bottom,
-        (_, true) => 34.0,
-        (_, false) => d.menu_item_height,
+fn entry_height(entry: &FlyoutEntry, style: Style, d: &sharex_theme::Density) -> f32 {
+    match entry {
+        FlyoutEntry::Separator if style.menu_flyout => 2.0 * FLYOUT_SEPARATOR_MARGIN.1 + 1.0,
+        FlyoutEntry::Separator if style.full => 2.0,
+        FlyoutEntry::Separator if style.plain_separators => 1.0,
+        FlyoutEntry::Separator => d.menu_separator_margin.top + 1.0 + d.menu_separator_margin.bottom,
+        _ if style.menu_flyout => 34.0 + 2.0 * FLYOUT_ITEM_MARGIN.1,
+        _ if style.full => 34.0,
+        _ => d.menu_item_height,
     }
 }
 
@@ -1170,10 +1228,11 @@ fn gesture_column_width(entries: &[FlyoutEntry], full: bool, cx: &App) -> f32 {
 
 /// The size a menu takes, measured with the theme's font: the widest item and the height of all rows.
 pub fn measure(entries: &[FlyoutEntry], full: bool, trim_toggle: bool, cx: &App) -> gpui::Size<gpui::Pixels> {
-    measure_menu(entries, full, trim_toggle, false, cx)
+    measure_menu(entries, Style { full, ..Style::default() }, trim_toggle, cx)
 }
 
-fn measure_menu(entries: &[FlyoutEntry], full: bool, trim_toggle: bool, plain_separators: bool, cx: &App) -> gpui::Size<gpui::Pixels> {
+fn measure_menu(entries: &[FlyoutEntry], style: Style, trim_toggle: bool, cx: &App) -> gpui::Size<gpui::Pixels> {
+    let full = style.full;
     let theme = Theme::get(cx);
     let d = &theme.density;
     let text = cx.text_system();
@@ -1209,9 +1268,9 @@ fn measure_menu(entries: &[FlyoutEntry], full: bool, trim_toggle: bool, plain_se
     let toggle = if (!full && !trim_toggle) || any_toggles { column } else { 0.0 };
     let icon = if has_icons(entries) { column } else { 0.0 };
     let chevron = if any_children { 12.0 + 8.0 } else { 0.0 };
-    let menu_padding = (d.menu_padding.left + d.menu_padding.right, d.menu_padding.top + d.menu_padding.bottom);
-    let width = 2.0 + menu_padding.0 + padding + toggle + icon + content + 24.0 + chevron + 2.0;
-    let height = 2.0 + menu_padding.1 + 8.0 + entries.iter().map(|e| entry_height(e, full, plain_separators, d)).sum::<f32>();
+    let presenter = style.padding(d);
+    let width = 2.0 + style.side_space(d) + padding + toggle + icon + content + 24.0 + chevron + 2.0;
+    let height = 2.0 + presenter.top + presenter.bottom + 8.0 + entries.iter().map(|e| entry_height(e, style, d)).sum::<f32>();
     gpui::size(px(width.ceil()), px(height))
 }
 
@@ -1260,9 +1319,24 @@ mod tests {
     #[test]
     fn plain_separators_are_one_pixel_without_margins() {
         let d = sharex_theme::Density::default();
-        assert_eq!(entry_height(&FlyoutEntry::Separator, false, true, &d), 1.0);
-        assert_eq!(entry_height(&FlyoutEntry::Separator, false, false, &d), d.menu_separator_margin.top + 1.0 + d.menu_separator_margin.bottom);
-        assert_eq!(entry_height(&FlyoutEntry::Separator, true, true, &d), 2.0);
+        let plain = Style { plain_separators: true, ..Style::default() };
+        assert_eq!(entry_height(&FlyoutEntry::Separator, plain, &d), 1.0);
+        assert_eq!(entry_height(&FlyoutEntry::Separator, Style::default(), &d), d.menu_separator_margin.top + 1.0 + d.menu_separator_margin.bottom);
+        assert_eq!(entry_height(&FlyoutEntry::Separator, Style { full: true, ..plain }, &d), 2.0);
+    }
+
+    #[test]
+    fn a_menu_flyout_spaces_its_rows_as_the_csharp_scroll_bar_menu() {
+        // Measured on the C# scroll bar menu: 34px items 2px from the next row, 1px separators 4px from the items, and
+        // the first item 7px in from the edge (the 1px border and the 6px margin, no padding).
+        let d = sharex_theme::Density::default();
+        let style = Style { full: true, plain_separators: false, menu_flyout: true };
+        assert_eq!(entry_height(&FlyoutEntry::item("Top", "", |_| {}), style, &d), 38.0);
+        assert_eq!(entry_height(&FlyoutEntry::Separator, style, &d), 9.0);
+        assert_eq!(style.padding(&d), sharex_theme::Thickness::all(0.0));
+        assert_eq!(style.side_space(&d), 12.0);
+        // Seven items and three separators make the 303px menu: the 1px border and the 4px scroller margin at each end.
+        assert_eq!(2.0 + 8.0 + 7.0 * 38.0 + 3.0 * 9.0, 303.0);
     }
 
     #[test]

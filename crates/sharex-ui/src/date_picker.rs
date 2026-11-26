@@ -445,7 +445,7 @@ fn band_color(p: &Palette) -> Rgba8 {
 }
 
 /// `SystemControlTransientBorderBrush`: black at 36% in the dark theme and 14% in the light one.
-fn flyout_border(p: &Palette) -> Rgba8 {
+pub(crate) fn flyout_border(p: &Palette) -> Rgba8 {
     Rgba8 { r: 0, g: 0, b: 0, a: if p.is_dark() { 0x5C } else { 0x24 } }
 }
 
