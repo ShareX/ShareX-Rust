@@ -11,14 +11,19 @@
 //! The thumb drags, the track pages by the viewport, the arrow buttons step 16px, and a held track or button repeats
 //! like a `RepeatButton` (after 300ms, every 100ms) while the pointer stays on it. GPUI Kit's scroll bar can't widen
 //! when the pointer is on the bar rather than the thumb, nor draw the arrow buttons, so this draws its own.
+//!
+//! A right click anywhere on the bar, collapsed or expanded, opens its `ContextFlyout` at the pointer when the button
+//! is released ([`MENU`]).
 
+use crate::flyout::{FlyoutEntry, FlyoutMenu};
 use crate::Theme;
 use gpui::component::scroll::ScrollbarHandle;
 use gpui::{
-    fill, point, px, size, App, Bounds, Context, CursorStyle, DefiniteLength, Element, ElementId, Entity, GlobalElementId,
-    Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Style, Styled, Task, Window,
+    fill, point, px, size, AnyElement, App, AppContext as _, AvailableSpace, Bounds, Context, CursorStyle, DefiniteLength, Element, ElementId,
+    Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Style, Styled, Task, WeakEntity, Window,
 };
+use sharex_l10n::{avalonia as a, tr};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -129,6 +134,85 @@ impl Geometry {
             Part::Thumb => 0.0,
         };
         (offset + delta).clamp(0.0, self.range())
+    }
+
+    /// The offset after the menu's `command`, the menu having been opened `along` from the bar's start; none when it
+    /// leaves the offset alone.
+    pub fn command(&self, command: Command, along: f32) -> Option<f32> {
+        let part = match command {
+            Command::ScrollHere => return self.scroll_here(along),
+            Command::Home => return Some(0.0),
+            Command::End => return Some(self.range()),
+            Command::PageBack => Part::PageBack,
+            Command::PageForward => Part::PageForward,
+            Command::LineBack => Part::LineBack,
+            Command::LineForward => Part::LineForward,
+        };
+        Some(self.step(part, self.offset))
+    }
+
+    /// `ScrollBar.ScrollHere`: the point's share of the range, as its distance from the bar's start over the track's
+    /// length. Avalonia measures the point from the bar's start, arrow button included, but divides by the track
+    /// between the buttons, so the content goes a button's share further than the point would put the thumb (checked
+    /// in the C# app: 141px down a 462px bar scrolls to 141/430 of the range). Nothing when the thumb fills the track;
+    /// a hidden thumb counts as none.
+    fn scroll_here(&self, along: f32) -> Option<f32> {
+        let track = self.len - 2.0 * SIZE;
+        let thumb = self.thumb.map_or(0.0, |(_, len)| len);
+        (track > thumb).then(|| (self.range() * along / track).clamp(0.0, self.range()))
+    }
+}
+
+/// An entry of the bar's context menu: the `ScrollBar` method its `MenuItem` binds as its command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// `ScrollHere`: to the point that was right-clicked.
+    ScrollHere,
+    /// `ScrollToHome` (Top, Left Edge) and `ScrollToEnd` (Bottom, Right Edge).
+    Home,
+    End,
+    /// `PageUp`/`PageLeft` and `PageDown`/`PageRight`: a viewport.
+    PageBack,
+    PageForward,
+    /// `LineUp`/`LineLeft` and `LineDown`/`LineRight` (Scroll Up, Scroll Left...): [`SMALL_CHANGE`].
+    LineBack,
+    LineForward,
+}
+
+/// The rows of `VerticalScrollBarContextFlyout` and `HorizontalScrollBarContextFlyout`, `None` for a separator. The
+/// commands are plain methods, so no entry is ever disabled, not even Page Up at the top.
+pub const MENU: [Option<Command>; 10] = [
+    Some(Command::ScrollHere),
+    None,
+    Some(Command::Home),
+    Some(Command::End),
+    None,
+    Some(Command::PageBack),
+    Some(Command::PageForward),
+    None,
+    Some(Command::LineBack),
+    Some(Command::LineForward),
+];
+
+impl Command {
+    /// The header: Avalonia's `StringScrollBar*` text for this bar's orientation.
+    pub fn label(self, orientation: Orientation) -> sharex_l10n::Key {
+        let vertical = orientation == Orientation::Vertical;
+        match self {
+            Command::ScrollHere => a::StringScrollBarScrollHere,
+            Command::Home if vertical => a::StringScrollBarTop,
+            Command::Home => a::StringScrollBarLeftEdge,
+            Command::End if vertical => a::StringScrollBarBottom,
+            Command::End => a::StringScrollBarRightEdge,
+            Command::PageBack if vertical => a::StringScrollBarPageUp,
+            Command::PageBack => a::StringScrollBarPageLeft,
+            Command::PageForward if vertical => a::StringScrollBarPageDown,
+            Command::PageForward => a::StringScrollBarPageRight,
+            Command::LineBack if vertical => a::StringScrollBarScrollUp,
+            Command::LineBack => a::StringScrollBarScrollLeft,
+            Command::LineForward if vertical => a::StringScrollBarScrollDown,
+            Command::LineForward => a::StringScrollBarScrollRight,
+        }
     }
 }
 
@@ -374,7 +458,10 @@ struct AxisState {
     hover_part: Option<Part>,
     drag: Option<Drag>,
     press: Option<Press>,
-    /// The bar as last drawn, for the repeat timer.
+    /// The right button went down on the bar: its release opens the menu (`Control.OnPointerReleased` raises
+    /// `ContextRequested` on the control the press began on).
+    right_press: bool,
+    /// The bar as last drawn, for the repeat timer and the menu.
     frame: Option<Bounds<Pixels>>,
     /// Wakes the view when a pending expand or collapse is due.
     timer: Option<(Instant, Task<()>)>,
@@ -383,7 +470,17 @@ struct AxisState {
 
 impl AxisState {
     fn new(now: Instant) -> Self {
-        Self { expansion: Expansion::new(now), hovered: false, hover_part: None, drag: None, press: None, frame: None, timer: None, repeat: None }
+        Self {
+            expansion: Expansion::new(now),
+            hovered: false,
+            hover_part: None,
+            drag: None,
+            press: None,
+            right_press: false,
+            frame: None,
+            timer: None,
+            repeat: None,
+        }
     }
 }
 
@@ -393,14 +490,20 @@ struct BarState {
     presses: u64,
     /// Whether a frame reserved space for an always-expanded bar, to redraw once the overflow changes.
     reserved: bool,
+    /// The open context menu and where it opened.
+    menu: Option<(Point<Pixels>, Entity<FlyoutMenu>)>,
 }
 
 impl BarState {
     fn new() -> Self {
         let now = Instant::now();
-        Self { axes: [AxisState::new(now), AxisState::new(now)], presses: 0, reserved: false }
+        Self { axes: [AxisState::new(now), AxisState::new(now)], presses: 0, reserved: false, menu: None }
     }
 }
+
+/// Paint order of the menu and the layer under it that closes it: above the popups and dialogs a scroll viewer can
+/// be in, as the C# menu is a window of its own.
+const MENU_PRIORITY: usize = 50;
 
 /// The vertical bar of the scroll viewer `handle` tracks. Add it as the scroll viewer's last child (or with
 /// [`ScrollBarExt::vertical_scroll_bar`]), or, for a `uniform_list`, as the next sibling in a `relative()` parent:
@@ -529,6 +632,7 @@ pub struct Prepaint {
     state: Entity<BarState>,
     bars: Vec<BarFrame>,
     corner: Option<(Bounds<Pixels>, f32)>,
+    menu: Option<AnyElement>,
 }
 
 impl Element for ScrollBar {
@@ -597,6 +701,7 @@ impl Element for ScrollBar {
                         self.handle.end_drag();
                     }
                     a.press = None;
+                    a.right_press = false;
                     a.repeat = None;
                     a.hovered = false;
                     a.hover_part = None;
@@ -624,7 +729,12 @@ impl Element for ScrollBar {
         }
         // `PART_ScrollBarsSeparator` shows while either bar is expanded (`ScrollViewer.IsExpanded`).
         let corner = corner.map(|b| (b, bars.iter().map(|bar| bar.expansion).fold(0.0, f32::max)));
-        Prepaint { state, bars, corner }
+        let menu = state.read(cx).menu.clone().map(|(position, menu)| {
+            let mut layer = menu_layer(position, menu, state.downgrade(), view, window);
+            layer.prepaint_as_root(point(px(0.0), px(0.0)), size(AvailableSpace::MinContent, AvailableSpace::MinContent), window, cx);
+            layer
+        });
+        Prepaint { state, bars, corner, menu }
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), p: &mut Prepaint, window: &mut Window, cx: &mut App) {
@@ -643,6 +753,84 @@ impl Element for ScrollBar {
             paint_bar(bar, &p.state, &colors, always, window, cx);
             listen(bar, &p.state, self.handle.clone(), always, view, window);
         }
+        if let Some(menu) = &mut p.menu {
+            menu.paint(window, cx);
+        }
+    }
+}
+
+/// The open menu at `position`, over a window-wide layer that closes it on a press of either button outside it (a
+/// popup's light dismiss).
+fn menu_layer(position: Point<Pixels>, menu: Entity<FlyoutMenu>, state: WeakEntity<BarState>, view: gpui::EntityId, window: &Window) -> AnyElement {
+    let viewport = window.viewport_size();
+    let close = move |_: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+        cx.stop_propagation();
+        close_menu(&state, view, cx);
+    };
+    gpui::div()
+        .child(
+            gpui::deferred(
+                gpui::anchored().position(point(px(0.0), px(0.0))).child(
+                    gpui::div()
+                        .id("scroll-bar-menu-dismiss")
+                        .w(viewport.width)
+                        .h(viewport.height)
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, close.clone())
+                        .on_mouse_down(MouseButton::Right, close),
+                ),
+            )
+            .with_priority(MENU_PRIORITY - 1),
+        )
+        // `PlacementMode.Pointer`: the top left at the pointer, flipped to the other side where it doesn't fit.
+        .child(gpui::deferred(gpui::anchored().position(position).child(menu)).with_priority(MENU_PRIORITY))
+        .into_any_element()
+}
+
+fn close_menu(state: &WeakEntity<BarState>, view: gpui::EntityId, cx: &mut App) {
+    let _ = state.update(cx, |s, _| s.menu = None);
+    cx.notify(view);
+}
+
+/// Opens bar `i`'s menu at `position` in the window, `along` from the bar's start. The first entry has the focus, as
+/// the flyout focuses its first item when it opens (`FlyoutShowMode.Standard`); it shows the keyboard highlight.
+///
+/// The menu takes the keyboard focus here rather than when it is first drawn: it is drawn from the bar's prepaint,
+/// after elements earlier in that frame have reported the focus to screen readers.
+#[allow(clippy::too_many_arguments)]
+fn open_menu(state: &Entity<BarState>, i: usize, o: Orientation, handle: Rc<dyn ScrollbarHandle>, position: Point<Pixels>, along: f32, view: gpui::EntityId, window: &mut Window, cx: &mut App) {
+    let weak = state.downgrade();
+    let entries: Vec<FlyoutEntry> = MENU
+        .iter()
+        .map(|row| match *row {
+            None => FlyoutEntry::Separator,
+            Some(command) => {
+                let (weak, handle) = (weak.clone(), handle.clone());
+                FlyoutEntry::item(tr(command.label(o)), "", move |cx| run_command(&weak, i, o, &*handle, command, along, view, cx))
+            }
+        })
+        .collect();
+    let close = weak.clone();
+    let menu = cx.new(|_| FlyoutMenu::menu_flyout("scroll-bar-menu", move |_| entries.clone(), move |_, cx| close_menu(&close, view, cx)).focused(0));
+    menu.update(cx, |menu, cx| menu.take_focus(window, cx));
+    state.update(cx, |s, _| s.menu = Some((position, menu)));
+    cx.notify(view);
+}
+
+/// Runs a menu entry on bar `i` as it is now.
+#[allow(clippy::too_many_arguments)]
+fn run_command(state: &WeakEntity<BarState>, i: usize, o: Orientation, handle: &dyn ScrollbarHandle, command: Command, along: f32, view: gpui::EntityId, cx: &mut App) {
+    let Some(bounds) = state.upgrade().and_then(|s| s.read(cx).axes[i].frame) else { return };
+    let viewport = handle.viewport_bounds().size;
+    let content = handle.content_size();
+    let (len, viewport, extent) = match o {
+        Orientation::Vertical => (bounds.size.height, viewport.height, content.height),
+        Orientation::Horizontal => (bounds.size.width, viewport.width, content.width),
+    };
+    let Some(g) = Geometry::new(f32::from(len), f32::from(viewport), f32::from(extent), o.offset(handle)) else { return };
+    if let Some(offset) = g.command(command, along) {
+        o.set_offset(handle, offset);
+        cx.notify(view);
     }
 }
 
@@ -715,6 +903,10 @@ fn listen(bar: &BarFrame, state: &Entity<BarState>, handle: Rc<dyn ScrollbarHand
             }
             // The bar takes the press, as the content under it isn't hit while the pointer is over the bar.
             cx.stop_propagation();
+            if e.button == MouseButton::Right {
+                state.update(cx, |s, _| s.axes[i].right_press = true);
+                return;
+            }
             if e.button != MouseButton::Left {
                 return;
             }
@@ -804,7 +996,16 @@ fn listen(bar: &BarFrame, state: &Entity<BarState>, handle: Rc<dyn ScrollbarHand
     window.on_mouse_event({
         let hitbox = bar.hitbox.clone();
         let state = state.clone();
-        move |e: &MouseUpEvent, _, window, cx| {
+        move |e: &MouseUpEvent, phase, window, cx| {
+            // The release of a right press that began on the bar, wherever it is: the menu opens at the pointer, and
+            // Scroll Here goes to that point.
+            if e.button == MouseButton::Right && phase.bubble() && state.read(cx).axes[i].right_press {
+                state.update(cx, |s, _| s.axes[i].right_press = false);
+                cx.stop_propagation();
+                let along = o.along_across(origin, e.position).0;
+                open_menu(&state, i, o, handle.clone(), e.position, along, view, window, cx);
+                return;
+            }
             if e.button != MouseButton::Left {
                 return;
             }
@@ -1142,6 +1343,66 @@ mod tests {
         // A viewer without a horizontal bar never shows one.
         assert_eq!(layout(viewport, both, true, false), [Some(b(294.0, 20.0, 16.0, 200.0)), None, None]);
         assert_eq!(layout(viewport, size(px(300.0), px(200.0)), true, true), [None, None, None]);
+    }
+
+    #[test]
+    fn the_menu_lists_the_fluent_entries_in_order_with_their_separators() {
+        let labels = |o: Orientation| MENU.map(|row| row.map(|c| sharex_l10n::tr(c.label(o))).unwrap_or("-")).join(", ");
+        assert_eq!(labels(Orientation::Vertical), "Scroll Here, -, Top, Bottom, -, Page Up, Page Down, -, Scroll Up, Scroll Down");
+        assert_eq!(labels(Orientation::Horizontal), "Scroll Here, -, Left Edge, Right Edge, -, Page Left, Page Right, -, Scroll Left, Scroll Right");
+    }
+
+    #[test]
+    fn menu_entries_scroll_to_the_ends_by_a_page_or_by_a_line_and_never_past_the_range() {
+        // The C# Inspect window: a 462px bar over 788.4px of content, a range of 326.4.
+        let g = Geometry::new(462.0, 462.0, 788.4, 100.0).unwrap();
+        let range = 788.4 - 462.0;
+        assert_eq!(g.command(Command::Home, 0.0), Some(0.0));
+        assert_eq!(g.command(Command::End, 0.0), Some(range));
+        assert_eq!(g.command(Command::PageBack, 0.0), Some(0.0));
+        assert_eq!(g.command(Command::PageForward, 0.0), Some(range));
+        assert_eq!(g.command(Command::LineBack, 0.0), Some(84.0));
+        assert_eq!(g.command(Command::LineForward, 0.0), Some(116.0));
+        // Nothing is disabled at the ends: the entries just stay there.
+        let top = Geometry::new(462.0, 462.0, 788.4, 0.0).unwrap();
+        assert_eq!(top.command(Command::PageBack, 0.0), Some(0.0));
+        assert_eq!(top.command(Command::LineBack, 0.0), Some(0.0));
+        let bottom = Geometry::new(462.0, 462.0, 788.4, range).unwrap();
+        assert_eq!(bottom.command(Command::LineForward, 0.0), Some(range));
+    }
+
+    #[test]
+    fn scroll_here_divides_the_point_on_the_whole_bar_by_the_track_between_the_buttons() {
+        // In the C# app, a right click 141px down the Inspect window's 462px bar, with a 239px thumb (831px of
+        // content), scrolled to 141/430 of the range: the thumb went to 79px down the bar, where the point measured
+        // from the track would have put it at 71px.
+        let g = Geometry::new(462.0, 462.0, 831.2, 0.0).unwrap();
+        assert!((g.thumb.unwrap().1 - 239.0).abs() < 0.5);
+        let range = 831.2 - 462.0;
+        let offset = g.command(Command::ScrollHere, 141.0).unwrap();
+        assert!((offset - range * 141.0 / 430.0).abs() < 0.001, "{offset}");
+        let thumb = Geometry::new(462.0, 462.0, 831.2, offset).unwrap().thumb.unwrap().0;
+        assert!((thumb - 79.0).abs() < 1.0, "{thumb}");
+        // On the top button it still scrolls a little; past the track's length it stops at the end.
+        assert_eq!(g.command(Command::ScrollHere, 5.0), Some(range * 5.0 / 430.0));
+        assert_eq!(g.command(Command::ScrollHere, 455.0), Some(range));
+        // A release above or before the bar (the press began on it) clamps too.
+        assert_eq!(g.command(Command::ScrollHere, -20.0), Some(0.0));
+    }
+
+    #[test]
+    fn scroll_here_does_nothing_when_the_thumb_fills_the_track() {
+        // A 60px bar has a 28px track, which a 27.1px thumb leaves room in.
+        let fits = Geometry::new(60.0, 30.0, 31.0, 0.0).unwrap();
+        assert!(fits.command(Command::ScrollHere, 30.0).is_some());
+        // A 48px bar has a 16px track, which the shortest thumb fills.
+        let fills = Geometry::new(48.0, 48.0, 400.0, 0.0).unwrap();
+        assert_eq!(fills.thumb, Some((16.0, 16.0)));
+        assert_eq!(fills.command(Command::ScrollHere, 30.0), None);
+        // A bar too short for any thumb still scrolls (the hidden thumb counts as none).
+        let tiny = Geometry::new(40.0, 40.0, 400.0, 0.0).unwrap();
+        assert_eq!(tiny.thumb, None);
+        assert_eq!(tiny.command(Command::ScrollHere, 4.0), Some(180.0));
     }
 
     #[test]

@@ -42,3 +42,16 @@ pub fn show_popup_at(_native_handle: isize, _rect: Option<super::DesktopRect>, _
     false
 }
 
+/// Choosing the display for a window's desktop rect is only needed on Windows (#416); elsewhere the caller keeps the
+/// bounds it had. A move cannot abort ShareX there: macOS reports a display change after the current update (GPUI's
+/// `report_display_change`), X11 reports none, and on Wayland the compositor places windows, which it reports from
+/// GPUI's event loop rather than from inside a call ShareX makes.
+pub fn window_placement(_rect: super::DesktopRect, _cx: &gpui::App) -> Option<(gpui::Bounds<gpui::Pixels>, Option<gpui::DisplayId>)> {
+    None
+}
+
+/// The lines GPUI scrolls for one wheel notch: 3 on Linux X11 and Wayland (GPUI's `SCROLL_LINES`); on macOS GPUI
+/// passes the system's line delta on, about 1 a notch.
+pub fn wheel_lines_per_notch() -> f32 {
+    if cfg!(target_os = "macos") { 1.0 } else { 3.0 }
+}

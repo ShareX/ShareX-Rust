@@ -145,7 +145,8 @@ impl DebugLogWindow {
     }
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if e.keystroke.key != "escape" {
+        // A scroll bar's open menu closes on Escape itself.
+        if e.keystroke.key != "escape" || sharex_ui::flyout::has_focus(window) {
             return;
         }
         if self.confirm_upload {

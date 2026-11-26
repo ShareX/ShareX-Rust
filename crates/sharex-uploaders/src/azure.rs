@@ -173,7 +173,7 @@ fn upload_inner(
     );
 
     if let Some(resp) = response {
-        result.response = resp.text.clone();
+        result.set_response(&resp);
         if resp.is_success() {
             result.is_success = true;
             result.url = result_url;

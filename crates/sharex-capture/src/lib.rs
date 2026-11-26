@@ -1,7 +1,7 @@
 //! Screen capture: monitors, the virtual screen and top-level windows.
 //!
 //! Captures use xcap (Windows: DXGI/GDI, macOS: CoreGraphics, Linux: X11 or the XDG desktop portal on Wayland).
-//! The virtual screen is composed in capture pixels, the physical pixels on Windows and X11; on macOS monitor
+//! The virtual screen is composed in capture pixels, the physical pixels on Windows and Linux; on macOS monitor
 //! positions are in points and are scaled by the largest monitor scale.
 
 use anyhow::{Context, Result};
@@ -114,14 +114,48 @@ impl Screenshot {
     }
 }
 
-/// Multiplier from xcap monitor coordinates to capture pixels.
-fn coordinate_scale(monitor_scale: f32, max_scale: f32) -> f32 {
-    if cfg!(target_os = "macos") {
-        let _ = monitor_scale;
-        max_scale
-    } else {
-        1.0
+/// Converts xcap monitor coordinates `(x, y, width, height)` and `scale` into `(bounds, logical)`:
+/// - Windows: xcap returns physical pixels; `logical` divides by `scale`.
+/// - macOS: xcap returns logical points; `bounds` scales by `max_scale` so every monitor shares one pixel grid.
+/// - Linux: xcap divides XRandR physical pixels by `scale` in `Monitor::{x,y,width,height}` while `capture_image`
+///   captures the undivided physical pixels, so `bounds` multiplies back by `scale` and `logical` keeps xcap's
+///   logical coordinates instead of dividing by `scale` a second time.
+fn monitor_geometry(os: &str, raw: (i32, i32, u32, u32), scale: f32, max_scale: f32) -> (PixelRect, (f32, f32, f32, f32)) {
+    let (x, y, w, h) = raw;
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let max_scale = if max_scale.is_finite() && max_scale > 0.0 { max_scale } else { 1.0 };
+    match os {
+        "macos" => {
+            let bounds = PixelRect {
+                x: (x as f32 * max_scale).round() as i32,
+                y: (y as f32 * max_scale).round() as i32,
+                width: (w as f32 * max_scale).round() as u32,
+                height: (h as f32 * max_scale).round() as u32,
+            };
+            (bounds, (x as f32, y as f32, w as f32, h as f32))
+        }
+        "linux" => {
+            let bounds = PixelRect {
+                x: (x as f32 * scale).round() as i32,
+                y: (y as f32 * scale).round() as i32,
+                width: (w as f32 * scale).round() as u32,
+                height: (h as f32 * scale).round() as u32,
+            };
+            (bounds, (x as f32, y as f32, w as f32, h as f32))
+        }
+        _ => {
+            let bounds = PixelRect { x, y, width: w, height: h };
+            (bounds, (x as f32 / scale, y as f32 / scale, w as f32 / scale, h as f32 / scale))
+        }
     }
+}
+
+/// Whether [`capture_all`] should keep a monitor's captured image dimensions instead of resizing it to `bounds`.
+/// On Linux xcap truncates `physical / scale` to integers in `Monitor::{width,height}`, so multiplying back by
+/// `scale` can miss the real capture size by a pixel or two at fractional scales (e.g. `2560 / 1.5 = 1706 -> 2559`).
+/// Adopting the captured dimensions avoids a Triangle resize that blurs the whole screenshot.
+fn should_adopt_captured_size(os: &str, captured: (u32, u32)) -> bool {
+    os == "linux" && captured.0 > 0 && captured.1 > 0
 }
 
 /// Lists the monitors.
@@ -131,19 +165,8 @@ pub fn monitors() -> Result<Vec<MonitorInfo>> {
     let mut out = Vec::new();
     for m in list {
         let scale = m.scale_factor().unwrap_or(1.0);
-        let (x, y, w, h) = (m.x()?, m.y()?, m.width()?, m.height()?);
-        let k = coordinate_scale(scale, max_scale);
-        let bounds = PixelRect {
-            x: (x as f32 * k).round() as i32,
-            y: (y as f32 * k).round() as i32,
-            width: (w as f32 * k).round() as u32,
-            height: (h as f32 * k).round() as u32,
-        };
-        let logical = if cfg!(target_os = "macos") {
-            (x as f32, y as f32, w as f32, h as f32)
-        } else {
-            (x as f32 / scale, y as f32 / scale, w as f32 / scale, h as f32 / scale)
-        };
+        let raw = (m.x()?, m.y()?, m.width()?, m.height()?);
+        let (bounds, logical) = monitor_geometry(std::env::consts::OS, raw, scale, max_scale);
         out.push(MonitorInfo { name: m.name().unwrap_or_default(), primary: m.is_primary().unwrap_or(false), bounds, scale_factor: scale, logical });
     }
     Ok(out)
@@ -200,10 +223,14 @@ fn xcap_windows() -> Vec<WindowInfo> {
 pub fn capture_all() -> Result<Screenshot> {
     let windows = windows();
     let list = xcap::Monitor::all().context("listing monitors")?;
-    let infos = monitors()?;
+    let mut infos = monitors()?;
     let mut captures = Vec::new();
-    for (m, info) in list.iter().zip(infos.iter()) {
+    for (m, info) in list.iter().zip(infos.iter_mut()) {
         let image = m.capture_image().with_context(|| format!("capturing {}", info.name))?;
+        if should_adopt_captured_size(std::env::consts::OS, image.dimensions()) {
+            info.bounds.width = image.width();
+            info.bounds.height = image.height();
+        }
         captures.push((info.clone(), image));
     }
     let bounds = infos.iter().map(|m| m.bounds).reduce(|a, b| a.union(&b)).context("no monitors")?;
@@ -231,6 +258,42 @@ mod tests {
         assert_eq!(a.union(&b), PixelRect { x: 0, y: 0, width: 150, height: 75 });
         assert!(a.contains(99, 49));
         assert!(!a.contains(100, 0));
+    }
+
+    #[test]
+    fn monitor_geometry_recovers_physical_pixels_on_linux() {
+        // 3840x2160 at 1.25x: xcap returns 3072x1728 logical while capture_image returns 3840x2160 physical.
+        let (bounds, logical) = monitor_geometry("linux", (0, 0, 3072, 1728), 1.25, 1.25);
+        assert_eq!(bounds, PixelRect { x: 0, y: 0, width: 3840, height: 2160 });
+        assert_eq!(logical, (0.0, 0.0, 3072.0, 1728.0));
+
+        // Second monitor to the right: xcap divides both origin and size by scale.
+        let (bounds, logical) = monitor_geometry("linux", (3072, 0, 1536, 864), 1.25, 1.25);
+        assert_eq!(bounds, PixelRect { x: 3840, y: 0, width: 1920, height: 1080 });
+        assert_eq!(logical, (3072.0, 0.0, 1536.0, 864.0));
+
+        // Windows: xcap already reports physical pixels; logical divides by scale.
+        let (bounds, logical) = monitor_geometry("windows", (0, 0, 3840, 2160), 1.25, 1.25);
+        assert_eq!(bounds, PixelRect { x: 0, y: 0, width: 3840, height: 2160 });
+        assert_eq!(logical, (0.0, 0.0, 3072.0, 1728.0));
+
+        // macOS: xcap reports logical points; bounds scale by max_scale across monitors.
+        let (bounds, logical) = monitor_geometry("macos", (1512, 0, 1920, 1080), 1.0, 2.0);
+        assert_eq!(bounds, PixelRect { x: 3024, y: 0, width: 3840, height: 2160 });
+        assert_eq!(logical, (1512.0, 0.0, 1920.0, 1080.0));
+
+        // Degenerate zero/non-finite scale falls back safely to 1.0 instead of dividing by zero.
+        let (bounds, logical) = monitor_geometry("linux", (0, 0, 1920, 1080), 0.0, 0.0);
+        assert_eq!(bounds, PixelRect { x: 0, y: 0, width: 1920, height: 1080 });
+        assert_eq!(logical, (0.0, 0.0, 1920.0, 1080.0));
+    }
+
+    #[test]
+    fn linux_adopts_captured_dimensions_to_avoid_fractional_truncation_resize() {
+        assert!(should_adopt_captured_size("linux", (2560, 1440)));
+        assert!(!should_adopt_captured_size("linux", (0, 1440)));
+        assert!(!should_adopt_captured_size("windows", (2560, 1440)));
+        assert!(!should_adopt_captured_size("macos", (2560, 1440)));
     }
 }
 

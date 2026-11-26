@@ -2065,12 +2065,11 @@ fn start_with(
             let (x, y, w, h) = monitor.logical;
             Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
         });
-        // Layer surfaces: the output's logical size. On Wayland the capture backend already reports monitors in
-        // logical (xdg-output) coordinates, and capture pixels equal them on Linux, so `bounds` is the logical rect;
-        // `logical` divides by the scale a second time, and the wl_output bounds GPUI reports use the integer scale.
+        // Layer surfaces: the output's logical size (`monitor.logical`, never 0x0). GPUI's `wl_output` bounds use
+        // the integer scale, so under a fractional scale `monitor.logical` is the real logical rect.
         let layer_bounds = {
-            let b = monitor.bounds;
-            Bounds::new(point(px(b.x as f32), px(b.y as f32)), size(px(b.width as f32), px(b.height as f32)))
+            let (x, y, w, h) = monitor.logical;
+            Bounds::new(point(px(x), px(y)), size(px(w.max(1.0)), px(h.max(1.0))))
         };
         let display_id = display.map(|d| d.id());
         let focus = index == cursor_monitor;

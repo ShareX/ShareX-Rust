@@ -25,6 +25,7 @@ pub mod icon;
 pub mod menu;
 pub mod message_box;
 pub mod scroll_bar;
+pub mod selectable_text;
 pub mod tooltip;
 pub mod vector;
 mod sys;

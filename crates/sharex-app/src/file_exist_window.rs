@@ -272,9 +272,8 @@ impl FileExistWindow {
     }
 
     /// The `New file name` box (`MinHeight="32"`, padding 8,5). Focused, its border is 2px without moving the text.
-    fn name_box(&self, p: &Palette, window: &Window, cx: &App) -> gpui::Div {
+    fn name_box(&self, p: &Palette, cx: &App) -> gpui::Div {
         let hover = hsla(p.control_background_hover);
-        let focused = self.name.read(cx).focus_handle(cx).is_focused(window);
         // The input is taller than the 32px box would be with Fluent's own text box; the box keeps 32.
         content_text(div())
             .relative()
@@ -288,8 +287,8 @@ impl FileExistWindow {
             .bg(hsla(p.control_background))
             .hover(move |s| s.bg(hover))
             .font_weight(FontWeight::NORMAL)
+            .child(sharex_ui::form::focused_text_box(&self.name.focus_handle(cx), true, p))
             .child(div().flex_1().child(sharex_ui::a11y::text_input(sharex_ui::fields::input(&self.name), tr(m::FileExistWindow_NewFileName))))
-            .when(focused, |d| d.child(div().absolute().inset_0().rounded(px(3.0)).border_1().border_color(hsla(p.border))))
     }
 
     /// A `Button.action-button` (height 52, padding 11,6): a 17px icon 10px before the title and, below it, the file
@@ -348,7 +347,7 @@ fn file_name(path: &Path) -> String {
 }
 
 impl Render for FileExistWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let lh = theme.line_height;
@@ -401,7 +400,7 @@ impl Render for FileExistWindow {
                     .flex_col()
                     .gap(px(4.0))
                     .child(line(13.0, lh).child(tr(m::FileExistWindow_NewFileName)))
-                    .child(self.name_box(&p, window, cx)),
+                    .child(self.name_box(&p, cx)),
             )
             .child(self.action("file-exist-new-name", i::EDIT, Some(p.accent_icon), tr(m::FileExistWindow_UseNewName), Some((new_name.clone(), new_name)), can_rename, Answer::NewName(text), &p, lh, cx))
             .child(self.action("file-exist-overwrite", i::FILE, Some(p.accent_icon), tr(m::FileExistWindow_Overwrite), Some((file_name(&self.info.path), path)), true, Answer::Overwrite, &p, lh, cx))

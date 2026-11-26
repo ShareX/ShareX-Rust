@@ -446,7 +446,7 @@ impl MetadataWindow {
     }
 
     /// The metadata panel: the heading with the count and the search box, then the groups or the empty state.
-    fn metadata_panel(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn metadata_panel(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let groups = &self.state.groups;
         let search_enabled = self.state.can_copy();
         sharex_ui::focus::skip_input(&self.search_input, !search_enabled, cx);
@@ -474,6 +474,7 @@ impl MetadataWindow {
                     .flex_none()
                     .relative()
                     .when(!search_enabled, |d| d.bg(hsla(p.control_background_disabled)))
+                    .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(&self.search_input, cx), search_enabled, p))
                     .child(div().flex_1().min_w_0().mr(px(26.0)).child(sharex_ui::a11y::text_input(fields::input(&self.search_input), tr(s::MetadataWindow_Search_metadata)).disabled(!search_enabled)))
                     .children(fields::watermark(&self.search_input, tr(s::MetadataWindow_Search_metadata), 8.0, cx))
                     .child(div().absolute().right(px(7.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 14.0, p.text_secondary))),
@@ -494,7 +495,7 @@ impl MetadataWindow {
         } else {
             let mut list = div().mr(px(10.0)).flex().flex_col().gap(px(7.0));
             for (gi, g) in groups.iter().enumerate() {
-                list = list.child(group_card(gi, g, p));
+                list = list.child(group_card(gi, g, p, window, cx));
             }
             div()
                 .size_full()
@@ -554,7 +555,7 @@ impl MetadataWindow {
 }
 
 /// A group's card: the name and its tag count on the control background, then a row per entry.
-fn group_card(index: usize, group: &MetadataGroup, p: &Palette) -> impl IntoElement {
+fn group_card(index: usize, group: &MetadataGroup, p: &Palette, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let entries = &group.entries;
     let header = div()
         .bg(hsla(p.control_background))
@@ -567,27 +568,27 @@ fn group_card(index: usize, group: &MetadataGroup, p: &Palette) -> impl IntoElem
         .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(format!("{} tags", entries.len())));
     let mut card = div().flex().flex_col().border_1().border_color(hsla(p.border)).rounded(px(4.0)).overflow_hidden().child(header);
     for (ei, e) in entries.iter().enumerate() {
-        card = card.child(entry_row(index, ei, e, p));
+        card = card.child(entry_row(index, ei, e, p, window, cx));
     }
     card
 }
 
-/// An entry: the tag in a 190px column, then the value; a value with a link is drawn as one and opens it on click.
-fn entry_row(group: usize, index: usize, e: &MetadataEntry, p: &Palette) -> impl IntoElement {
-    let value = div().flex_1().min_w_0().font_weight(FontWeight::NORMAL).child(e.value.value.clone());
+/// An entry: the tag in a 190px column, then the value, a `SelectableTextBlock` that can be selected and copied. A
+/// value with a link is drawn as one and opens it on a plain click (D041: the C# window's `OnUrlPointerPressed` never
+/// runs, as the `SelectableTextBlock` handles the press first).
+fn entry_row(group: usize, index: usize, e: &MetadataEntry, p: &Palette, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let id = format!("meta-value-{group}-{index}");
     let value = match &e.url {
         Some(url) => {
             let url = url.clone();
-            value
-                .id(SharedString::from(format!("meta-url-{group}-{index}")))
+            sharex_ui::selectable_text::selectable_link(id, e.value.value.clone(), move |_, _| sharex_core::shell::open_url(&url), window, cx)
                 .text_color(hsla(p.accent_text))
                 .underline()
                 .cursor_pointer()
-                .on_click(move |_, _, _| sharex_core::shell::open_url(&url))
-                .into_any_element()
         }
-        None => value.text_color(hsla(p.text)).into_any_element(),
+        None => sharex_ui::selectable_text::selectable_text(id, e.value.value.clone(), window, cx).text_color(hsla(p.text)),
     };
+    let value = value.flex_1().min_w_0().font_weight(FontWeight::NORMAL);
     div()
         .min_h(px(32.0))
         .mx(px(10.0))
@@ -664,7 +665,7 @@ impl Render for MetadataWindow {
                     this.open_file(&file, window, cx);
                 }
             }))
-            .child(div().size_full().p(px(16.0)).flex().flex_col().gap(px(12.0)).child(self.file_panel(&p, cx)).child(self.metadata_panel(&p, cx)))
+            .child(div().size_full().p(px(16.0)).flex().flex_col().gap(px(12.0)).child(self.file_panel(&p, cx)).child(self.metadata_panel(&p, window, cx)))
             .when(self.state.confirming_strip, |d| d.child(self.confirm_overlay(&p, cx)))
     }
 }

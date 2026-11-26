@@ -23,9 +23,9 @@
 //! Differences, all in bytes rather than decoded results: legacy filters on premultiplied colour
 //! and unpremultiplies on every `SKBitmap.GetPixel`, with Skia's own rounding; this port filters
 //! the same way and rounds with its own arithmetic, so a partially transparent pixel can differ in
-//! its last bit (opaque pixels are exact). The indexed PNG's zlib stream is stored (uncompressed)
-//! deflate blocks, where legacy compresses with .NET's `ZLibStream` at `Optimal`: the same indices
-//! decode out of both, the bytes are larger here. The 32-bit 256 PNG goes through the `image`
+//! its last bit (opaque pixels are exact). The indexed PNG's zlib stream is compressed with `flate2`
+//! at its default level 6, the level .NET's `ZLibStream` uses for `Optimal`: the same indices
+//! decode out of both, and the sizes are close, but the deflate bytes are not .NET's. The 32-bit 256 PNG goes through the `image`
 //! crate's encoder, which is likewise not byte-for-byte Skia's.
 //!
 //! `load_image` mirrors `SKBitmap.Decode`, which the view model's `LoadImage` calls: no EXIF
@@ -33,11 +33,13 @@
 //! same wrong way round here that it keeps in legacy.
 
 use std::fs;
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use crc32fast::Hasher as Crc32;
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
 use image::codecs::png::PngEncoder;
 use image::{ImageReader, Rgba, RgbaImage};
 
@@ -368,8 +370,8 @@ fn encode_png(bitmap: &RgbaImage, bit_depth: IconBitDepth) -> Result<Vec<u8>> {
 
 /// `EncodeIndexedPng`: an 8-bit indexed PNG written chunk by chunk, exactly the chunks legacy
 /// writes: `IHDR`, a 256-colour `PLTE` of the cube, `tRNS` making index 0 transparent, `IDAT` and
-/// `IEND`. Only the `IDAT` zlib stream differs from legacy's: stored blocks here, .NET's `Optimal`
-/// there; the same indices decode out of both.
+/// `IEND`. Only the `IDAT` zlib stream's bytes differ from legacy's: `flate2` at level 6 here, .NET's
+/// `Optimal` (also level 6) there; the same indices decode out of both.
 fn encode_indexed_png(bitmap: &RgbaImage) -> Vec<u8> {
     let (width, height) = bitmap.dimensions();
     let mut png = Vec::new();
@@ -403,7 +405,7 @@ fn encode_indexed_png(bitmap: &RgbaImage) -> Vec<u8> {
             indices.push(palette_index(bitmap.get_pixel(x, y)));
         }
     }
-    write_chunk(&mut png, b"IDAT", &zlib_stored(&indices));
+    write_chunk(&mut png, b"IDAT", &zlib_compress(&indices));
     write_chunk(&mut png, b"IEND", &[]);
     png
 }
@@ -421,44 +423,12 @@ fn write_chunk(png: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
     png.extend_from_slice(&crc.finalize().to_be_bytes());
 }
 
-/// A zlib stream of stored (uncompressed) deflate blocks around `data`, ending with its Adler-32.
-/// Valid to every PNG decoder, and the one part of the indexed PNG legacy writes differently: .NET
-/// compresses the same bytes.
-fn zlib_stored(data: &[u8]) -> Vec<u8> {
-    let mut stream = Vec::with_capacity(data.len() + 16);
-    stream.push(0x78); // CM = 8, a 32K window
-    stream.push(0x01); // no dictionary; 0x7801 % 31 == 0
-
-    if data.is_empty() {
-        stream.push(0x01); // one final empty block
-        stream.extend_from_slice(&0u16.to_le_bytes());
-        stream.extend_from_slice(&u16::MAX.to_le_bytes());
-    } else {
-        let mut offset = 0;
-        while offset < data.len() {
-            let end = (offset + 65_535).min(data.len());
-            let block = &data[offset..end];
-            stream.push(u8::from(end == data.len())); // BFINAL, and BTYPE 00: stored
-            stream.extend_from_slice(&(block.len() as u16).to_le_bytes());
-            stream.extend_from_slice(&(!(block.len() as u16)).to_le_bytes());
-            stream.extend_from_slice(block);
-            offset = end;
-        }
-    }
-
-    stream.extend_from_slice(&adler32(data).to_be_bytes());
-    stream
-}
-
-/// The zlib stream's checksum: `s1` starts at 1 and takes every byte, `s2` takes every `s1`.
-fn adler32(data: &[u8]) -> u32 {
-    let mut s1: u32 = 1;
-    let mut s2: u32 = 0;
-    for byte in data {
-        s1 = (s1 + u32::from(*byte)) % 65_521;
-        s2 = (s2 + s1) % 65_521;
-    }
-    (s2 << 16) | s1
+/// The `IDAT` zlib stream: `ZLibStream` at `CompressionLevel.Optimal`, which .NET maps to zlib's
+/// level 6, `flate2`'s default.
+fn zlib_compress(data: &[u8]) -> Vec<u8> {
+    let mut encoder = ZlibEncoder::new(Vec::with_capacity(data.len() / 4 + 64), Compression::default());
+    encoder.write_all(data).expect("writing to a Vec cannot fail");
+    encoder.finish().expect("writing to a Vec cannot fail")
 }
 
 /// `GetPaletteIndex`: the cube index of a straight-colour pixel: the transparent 0 below 128
@@ -977,11 +947,16 @@ mod tests {
 
     #[test]
     fn every_entry_decodes_back_at_its_own_size() {
-        // One entry per icon, every size: each decodes back at its own square edge.
-        for &size in SUPPORTED_SIZES {
-            let icon = convert(&solid(16, 16, RED), &[size], DEFAULT_BIT_DEPTH).unwrap();
-            let decoded = image::load_from_memory(&icon).unwrap();
-            assert_eq!(decoded.dimensions(), (size, size), "size {size}");
+        // One entry per icon, every size and both depths: each decodes back at its own square
+        // edge, the 8-bit BMP entries below 256 as well as the PNG at 256.
+        for depth in [IconBitDepth::TrueColor32, IconBitDepth::Palette8] {
+            for &size in SUPPORTED_SIZES {
+                let icon = convert(&solid(16, 16, RED), &[size], depth).unwrap();
+                let decoded = image::load_from_memory(&icon).unwrap().to_rgba8();
+                assert_eq!(decoded.dimensions(), (size, size), "size {size}, {depth:?}");
+                // Red is exact in both depths: every pixel comes back opaque red.
+                assert!(decoded.pixels().all(|pixel| pixel == &RED), "size {size}, {depth:?}");
+            }
         }
 
         // The palette depths: the 256 indexed PNG decodes, and so does the whole icon, whose best
@@ -1050,11 +1025,27 @@ mod tests {
         assert_eq!(png[trns_at + 8], 0); // index 0 transparent
         assert_eq!(png[trns_at + 9], 255); // everything else opaque
 
-        // The stored-block zlib stream decodes to the same solid blue the true-colour one does.
+        // The compressed zlib stream decodes to the same solid blue the true-colour one does.
         let decoded = image::load_from_memory(png).unwrap().to_rgba8();
         assert_eq!(decoded.dimensions(), (256, 256));
         // Blue's cube colour (0, 0, 255) is exact: the icon comes back solid opaque blue.
         assert!(decoded.pixels().all(|pixel| pixel == &BLUE));
+    }
+
+    #[test]
+    fn the_8_bit_256_png_is_compressed() {
+        // 256 rows of 257 bytes are 65,792 bytes of indices; stored blocks were larger than that.
+        // Compressed, a solid colour is a few hundred bytes (#158).
+        let icon = convert(&solid(32, 32, BLUE), &[256], IconBitDepth::Palette8).unwrap();
+        let entries = directory(&icon);
+        let png = entry_bytes(&icon, &entries[0]);
+        assert!(png.len() < 2_000, "{} bytes", png.len());
+
+        // The default sizes: the 8-bit icon is now smaller than the 32-bit one, as legacy's is.
+        let source = RgbaImage::from_fn(300, 200, |x, y| Rgba([(x % 256) as u8, (y % 256) as u8, ((x + y) % 256) as u8, 255]));
+        let true_colour = convert(&source, SUPPORTED_SIZES, IconBitDepth::TrueColor32).unwrap();
+        let palette = convert(&source, SUPPORTED_SIZES, IconBitDepth::Palette8).unwrap();
+        assert!(palette.len() < true_colour.len());
     }
 
     #[test]

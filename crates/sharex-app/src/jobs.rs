@@ -54,10 +54,17 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::Ruler => crate::ruler::open(cx),
         HotkeyType::ImageResizer => crate::image_resizer_window::show(Vec::new(), cx),
         HotkeyType::ImageSplitter => crate::image_splitter_window::show(cx),
+        HotkeyType::ImageCombiner => crate::image_combiner_window::show(Vec::new(), task, cx),
         HotkeyType::ImageConverter => crate::image_converter_window::show(Vec::new(), cx),
         HotkeyType::IconConverter => crate::icon_converter_window::show(cx),
         HotkeyType::ImageThumbnailer => crate::image_thumbnailer_window::show(cx),
         HotkeyType::ImageWatermark => crate::image_watermark_window::show(cx),
+        // `OpenImageViewer(filePath)` for a file that exists, else the file picker.
+        HotkeyType::ImageViewer => match file_path {
+            Some(path) if path.is_file() => crate::image_viewer::show_file(&path, cx),
+            Some(_) => {}
+            None => crate::image_viewer::show_picker(cx),
+        },
         HotkeyType::PinToScreen => match file_path {
             Some(ref path) => crate::pin_to_screen::pin_file(path, &task, cx),
             None => crate::pin_to_screen::show_startup(task, cx),

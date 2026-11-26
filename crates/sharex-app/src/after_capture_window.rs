@@ -12,9 +12,10 @@
 //! (`DesktopServices.PlaceOnCursorScreen`), on top of other windows (`Topmost="True"`), activated, with the file name
 //! selected.
 //!
-//! Not ported: clicking the preview opens the image viewer (`ImageViewerWindowIntegration.ShowImage`), which is TL-28;
-//! until then the click does nothing. Recordings, which open the window with their saved file and no image
-//! (`ScreenRecordManager`), wait for screen recording.
+//! A left press on the preview shows the image in the image viewer (`ImageViewerWindowIntegration.ShowImage`).
+//!
+//! Not ported: recordings, which open the window with their saved file and no image (`ScreenRecordManager`), wait for
+//! screen recording.
 
 use crate::state::AppState;
 use gpui::component::input::InputState;
@@ -722,7 +723,8 @@ impl AfterCaptureWindow {
             .child(div().size_full().relative().child(scroller))
     }
 
-    fn file_name_box(&self, p: &Palette) -> impl IntoElement {
+    fn file_name_box(&self, p: &Palette, cx: &App) -> impl IntoElement {
+        let focus = gpui::Focusable::focus_handle(&self.file_name, cx);
         let input = sharex_ui::a11y::text_input(sharex_ui::form::frame_input(&self.file_name), tr(m::AfterCaptureWindow_FileName));
         div()
             .flex_none()
@@ -731,7 +733,7 @@ impl AfterCaptureWindow {
             .gap(px(4.0))
             .child(div().line_height(px(LINE)).child(tr(m::AfterCaptureWindow_FileName)))
             // `MinHeight="32" Padding="8,5"`.
-            .child(sharex_ui::form::text_box_frame(true, p).font_weight(FontWeight::NORMAL).child(input))
+            .child(sharex_ui::form::text_box_frame_for(&focus, true, p).font_weight(FontWeight::NORMAL).child(input))
     }
 
     fn buttons(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -801,6 +803,14 @@ impl AfterCaptureWindow {
                     .text_size(px(12.0))
                     .text_color(hsla(Rgba8::rgb(0xFFFFFF)))
                     .child(format!("{} × {}", self.preview.source.width(), self.preview.source.height())),
+            )
+            // `OnPreviewPointerPressed`: a left press shows the image in the image viewer.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    crate::image_viewer::show_image(this.preview.source.clone(), None, cx);
+                    cx.stop_propagation();
+                }),
             )
             .on_mouse_down(
                 MouseButton::Right,
@@ -889,7 +899,7 @@ impl Render for AfterCaptureWindow {
                             .flex_col()
                             .gap(px(10.0))
                             .child(self.options_card(&p, window, cx))
-                            .child(self.file_name_box(&p))
+                            .child(self.file_name_box(&p, cx))
                             .child(self.buttons(&p, cx)),
                     )
                     .child(self.preview_panel(&p, cx)),

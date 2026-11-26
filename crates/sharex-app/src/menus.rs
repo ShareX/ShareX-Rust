@@ -356,6 +356,8 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     image_thumbnailer.action = Rc::new(job(HotkeyType::ImageThumbnailer));
     let mut image_watermark = t!(MainMenuBuilder_ImageWatermark, i::STAMP);
     image_watermark.action = Rc::new(job(HotkeyType::ImageWatermark));
+    let mut image_viewer = t!(MainMenuBuilder_ImageViewer, i::EYE);
+    image_viewer.action = Rc::new(job(HotkeyType::ImageViewer));
     let mut classic_ruler = t!(MainMenuBuilder_ClassicRuler, i::RULER);
     classic_ruler.action = Rc::new(job(HotkeyType::ClassicRuler));
     let mut inspect_window = t!(MainMenuBuilder_InspectWindow, i::INSPECT_WINDOW);
@@ -386,7 +388,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 t!(MainMenuBuilder_BackgroundRemover, i::BACKGROUND_REMOVER),
                 ToolEntry { action: Rc::new(job(HotkeyType::IconConverter)), ..t!(MainMenuBuilder_IconConverter, i::ICON_CONVERTER) },
                 t!(MainMenuBuilder_ImageBeautifier, i::IMAGE_BEAUTIFIER),
-                t!(MainMenuBuilder_ImageCombiner, i::COMBINE),
+                ToolEntry { action: Rc::new(job(HotkeyType::ImageCombiner)), ..t!(MainMenuBuilder_ImageCombiner, i::COMBINE) },
                 t!(MainMenuBuilder_ImageComparer, i::IMAGE_COMPARER),
                 image_converter,
                 image_editor,
@@ -396,7 +398,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 image_thumbnailer,
                 new_badge(t!(MainMenuBuilder_PhotoEditor, i::LAYERS)),
                 new_badge(t!(MainMenuBuilder_PixelEditor, i::PIXEL_EDITOR)),
-                t!(MainMenuBuilder_ImageViewer, i::EYE),
+                image_viewer,
                 image_watermark,
             ],
         ),

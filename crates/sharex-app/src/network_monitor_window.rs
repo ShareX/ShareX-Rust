@@ -204,8 +204,9 @@ impl NetworkMonitorWindow {
         }
     }
 
-    fn on_key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if e.keystroke.key == "escape" && self.open_combo.take().is_some() {
+    fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A scroll bar's open menu (on the open list's bar) closes on Escape itself.
+        if e.keystroke.key == "escape" && !sharex_ui::flyout::has_focus(window) && self.open_combo.take().is_some() {
             cx.notify();
             cx.stop_propagation();
         }

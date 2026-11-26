@@ -362,7 +362,7 @@ fn upload_single(
     match http::request(job, &mut result.errors, Method::Put, &url, &headers, body) {
         Some(r) => {
             let ok = r.is_success();
-            result.response = r.text.clone();
+            result.set_response(&r);
             result.response_info = Some(r);
             ok
         }
@@ -492,7 +492,7 @@ fn upload_multipart(
         ) && r.is_success()
             && !is_s3_error_xml(&r.text)
         {
-            result.response = r.text.clone();
+            result.set_response(&r);
             result.response_info = Some(r);
             return true;
         }
@@ -655,10 +655,12 @@ pub fn lambda_upload_to(job: &Job, settings: &LambdaSettings, data: Arc<[u8]>, f
         result.errors.push(tr(s::Lambda_Upload_failed_check_API_key).into());
         return result;
     };
-    result.response = r.text.clone();
+    result.set_response(&r);
     result.is_success = r.is_success();
+    // The body is read on a failed status too, for the errors Lambda lists.
+    let parsed = serde_json::from_str::<serde_json::Value>(&r.text);
     result.response_info = Some(r);
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&result.response) {
+    if let Ok(v) = parsed {
         if result.is_success {
             if let Some(path) = v.get("url").and_then(serde_json::Value::as_str) {
                 result.url = format!("{base_url}{path}");

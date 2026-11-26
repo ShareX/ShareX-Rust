@@ -142,9 +142,14 @@ pub fn pin(image: RgbaImage, location: Option<(i32, i32)>, task: &TaskSettings, 
         (None, Some(area)) => placement_position(view.options.placement, view.options.placement_offset, area, (w, h)),
         (None, None) => (0, 0),
     };
-    let bounds = Bounds::new(point(px(x as f32 / scaling), px(y as f32 / scaling)), size(px(w as f32 / scaling), px(h as f32 / scaling)));
+    // On Windows the window opens on the monitor that holds most of the image: moving it there from another monitor
+    // inside `open_window` would abort ShareX (#416).
+    let (bounds, display_id) = crate::sys::window_placement((x, y, w, h), cx).unwrap_or_else(|| {
+        (Bounds::new(point(px(x as f32 / scaling), px(y as f32 / scaling)), size(px(w as f32 / scaling), px(h as f32 / scaling))), None)
+    });
     let options = gpui::WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id,
         titlebar: None,
         window_decorations: Some(WindowDecorations::Client),
         is_resizable: false,
@@ -159,7 +164,7 @@ pub fn pin(image: RgbaImage, location: Option<(i32, i32)>, task: &TaskSettings, 
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         // A plain popup at exactly these desktop pixels, without Windows 11's frame.
-        crate::platform::make_menu_popup(window, true, Some((x, y, w, h)));
+        crate::platform::make_menu_popup(window, true, Some((x, y, w, h)), cx);
         if !top_most {
             crate::platform::set_topmost(window, false);
         }

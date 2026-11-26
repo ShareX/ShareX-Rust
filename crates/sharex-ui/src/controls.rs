@@ -218,6 +218,41 @@ pub fn button_text(content: ButtonContent, enabled: bool, p: &sharex_theme::Pale
     }
 }
 
+/// The backgrounds of an enabled button while the pointer is over it and while it is pressed, drawn over its rest fill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StateFill {
+    pub hover: Rgba8,
+    pub pressed: Rgba8,
+}
+
+/// The hover and pressed backgrounds of an enabled button holding `content`. ShareX's `Button:pointerover` sets
+/// `Control.Background.Hover` and `Button:pressed` puts `Control.Background` back; `Button.primary` sets
+/// `SystemAccentColorLight1` while hovered and `SystemAccentColorDark1` while pressed, both solid, which the theme
+/// derives from the accent as the reference does ([`sharex_theme::AccentPalette::fill_light`] and `fill_dark`), so a
+/// custom or system accent gets its own shades. Measured on the reference with the default accent (#522): the rest
+/// gradient runs from 9,170,255 to 8,153,230, hovered is 34,178,255 and pressed 8,153,230, in both themes.
+pub fn button_fill(content: ButtonContent, p: &sharex_theme::Palette) -> StateFill {
+    match content {
+        ButtonContent::Primary => StateFill { hover: p.accent_light1, pressed: p.accent_dark1 },
+        ButtonContent::Text | ButtonContent::TextBlock => StateFill { hover: p.control_background_hover, pressed: p.control_background },
+    }
+}
+
+/// The colour of an icon in a `ListBoxItem` whose template gives it no `Foreground` (the section tabs of the Custom
+/// uploader settings and the Response window, `ListBox.section-navigation`). It takes the item's own foreground:
+/// Fluent leaves that at the window's `SystemControlForegroundBaseHighBrush` at rest and sets
+/// `SystemControlHighlightAltBaseHighBrush` while hovered or pressed, both `SystemBaseHighColor`
+/// ([`sharex_theme::Palette::text_strong`]), and ShareX sets `Accent.Foreground` on a selected item with the accent
+/// fill. The item's `TextBlock` takes ShareX's `Text` from the global `TextBlock` style instead, so the icon is
+/// brighter than the text beside it. Measured on the reference (#523): 255 beside 216 text (dark), 0 beside 78 (light).
+pub fn list_item_icon_color(selected: bool, p: &sharex_theme::Palette) -> Rgba8 {
+    if selected {
+        p.accent_foreground
+    } else {
+        p.text_strong
+    }
+}
+
 /// The frame of a standard ShareX button: background, 1px border, radius 4 and the hover/active/disabled states.
 /// Pressing it puts the background back to `Control.Background` (ShareX's `Button:pressed`).
 pub fn button_frame(id: impl Into<ElementId>, p: &sharex_theme::Palette, active: bool, disabled: bool) -> gpui::Stateful<gpui::Div> {
@@ -246,21 +281,20 @@ pub fn button_frame_with(id: impl Into<ElementId>, p: &sharex_theme::Palette, ac
     crate::focus::tab_stop(base, !disabled, p)
 }
 
-/// [`button_frame`] for a button holding `content`, with its text in the colour of each state ([`button_text`]): the
-/// hover and pressed styles set the background and the text together, because GPUI takes one hover style per element.
-/// A primary button has the accent fill while enabled. Put the text in it as a child; an icon beside a `TextBlock`
-/// takes `button_text(..).rest`.
+/// [`button_frame`] for a button holding `content`, with its text in the colour of each state ([`button_text`]) and
+/// its background in the colour of each state ([`button_fill`]): the hover and pressed styles set the background and
+/// the text together, because GPUI takes one hover style per element. A primary button has the accent fill while
+/// enabled. Put the text in it as a child; an icon beside a `TextBlock` takes `button_text(..).rest`.
 pub fn text_button_frame(id: impl Into<ElementId>, content: ButtonContent, enabled: bool, p: &sharex_theme::Palette) -> gpui::Stateful<gpui::Div> {
     let primary = content == ButtonContent::Primary;
     let text = button_text(content, enabled, p);
-    let (hover, pressed) = (hsla(p.control_background_hover), hsla(p.control_background));
+    let fill = button_fill(content, p);
+    let (hover, pressed) = (hsla(fill.hover), hsla(fill.pressed));
     let (rest_text, hover_text) = (hsla(text.rest), hsla(text.hover));
     button_frame_with(id, p, primary && enabled, !enabled, false)
         .text_color(rest_text)
         .when(primary, |d| d.border_color(hsla(p.accent_border)))
-        .when(enabled && !primary, move |d| {
-            d.hover(move |s| s.bg(hover).text_color(hover_text)).active(move |s| s.bg(pressed).text_color(hover_text))
-        })
+        .when(enabled, move |d| d.hover(move |s| s.bg(hover).text_color(hover_text)).active(move |s| s.bg(pressed).text_color(hover_text)))
 }
 
 /// A dropdown button: content on the left and a 10px chevron on the right (the picker dropdowns).
@@ -459,6 +493,50 @@ mod tests {
         for p in [Palette::dark(), Palette::light()] {
             assert_eq!(button_text(ButtonContent::Primary, true, &p), StateText::same(p.accent_foreground));
             assert_eq!(button_text(ButtonContent::Primary, false, &p), StateText::same(p.accent_foreground));
+        }
+    }
+
+    #[test]
+    fn a_primary_button_lightens_when_hovered_and_darkens_when_pressed() {
+        // Measured on the reference with the default accent (#522): the "New" button in the Custom uploader settings is
+        // 34,178,255 hovered and 8,153,230 pressed, solid, in both themes.
+        for p in [Palette::dark(), Palette::light()] {
+            assert_eq!(button_fill(ButtonContent::Primary, &p), StateFill { hover: Rgba8::rgb(0x22B2FF), pressed: Rgba8::rgb(0x0899E6) });
+        }
+    }
+
+    #[test]
+    fn a_primary_buttons_hover_and_pressed_fills_follow_the_accent() {
+        // `SystemAccentColorLight1` and `Dark1` are derived from the accent, so another accent gets its own shades:
+        // 10% toward white and toward black for one whose fill needs no nudge.
+        let p = Palette::dark().with_accent(Rgba8::rgb(0x0078D4));
+        let fill = button_fill(ButtonContent::Primary, &p);
+        assert_eq!(fill, StateFill { hover: p.accent_light1, pressed: p.accent_dark1 });
+        assert_eq!(fill.pressed, Rgba8::rgb(0x006CBF));
+        assert!(sharex_theme::accent::contrast_ratio(p.accent_foreground, fill.hover) >= sharex_theme::accent::TEXT_CONTRAST);
+        assert_ne!(fill.hover, button_fill(ButtonContent::Primary, &Palette::dark()).hover);
+    }
+
+    #[test]
+    fn other_buttons_take_the_control_hover_background_and_go_back_to_rest_when_pressed() {
+        for p in [Palette::dark(), Palette::light()] {
+            let fill = StateFill { hover: p.control_background_hover, pressed: p.control_background };
+            assert_eq!(button_fill(ButtonContent::Text, &p), fill);
+            assert_eq!(button_fill(ButtonContent::TextBlock, &p), fill);
+        }
+    }
+
+    #[test]
+    fn an_icon_in_a_list_item_takes_the_items_foreground_not_the_text_colour() {
+        // Measured on the reference (#523): the section tab icons in the Custom uploader settings are 255 (dark) and
+        // 0 (light) at rest and hovered, while the tab text beside them is 216 / 78.
+        let dark = Palette::dark();
+        assert_eq!(list_item_icon_color(false, &dark), Rgba8::WHITE);
+        assert_ne!(list_item_icon_color(false, &dark), dark.text);
+        let light = Palette::light();
+        assert_eq!(list_item_icon_color(false, &light), Rgba8::BLACK);
+        for p in [dark, light] {
+            assert_eq!(list_item_icon_color(true, &p), p.accent_foreground);
         }
     }
 }

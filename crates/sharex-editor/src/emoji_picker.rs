@@ -243,7 +243,7 @@ impl Render for EmojiPicker {
                 group_combo.child(div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)));
         }
 
-        let search = sharex_ui::form::text_box_frame(true, &p).flex_1().child(Input::new(&self.search).appearance(false).px_0());
+        let search = sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(&self.search, cx), true, &p).flex_1().child(Input::new(&self.search).appearance(false).px_0());
 
         let empty = self.results.is_empty();
         let ce = entity.clone();

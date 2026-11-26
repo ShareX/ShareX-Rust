@@ -168,6 +168,8 @@ pub(super) enum Command {
     BingVisualSearch,
     QrCode,
     Ocr,
+    /// `UploadInfoManager.CombineImages(orientation)`: combines the selected images with this orientation.
+    CombineImages(sharex_core::settings::ImageCombinerOrientation),
     ShowResponse,
     ClearTasks,
     SwitchView,
@@ -206,13 +208,13 @@ pub(super) enum Submenu {
     RunAction,
     ShortenUrl,
     ShareUrl,
-    /// Combine images horizontally or vertically (TL-10): not in the Rust app yet.
+    /// Combine images horizontally or vertically (`BuildCombineImagesMenu`).
     CombineImages,
 }
 
 impl Submenu {
     fn available(self) -> bool {
-        !matches!(self, Submenu::RunAction | Submenu::CombineImages)
+        !matches!(self, Submenu::RunAction)
     }
 }
 
@@ -335,7 +337,7 @@ pub(super) fn task_menu(input: &MenuInput) -> Vec<Node> {
     add(idle && s.url, item(Command::BingVisualSearch, tr(m::MainWindow_SearchWithBingVisualSearch), i::INSPECT_WINDOW));
     add(idle && s.url, item(Command::QrCode, tr(m::MainWindow_ShowQRCode), i::QR_CODE));
     add(idle && s.image_file, item(Command::Ocr, tr(m::MainWindow_OCRImage), i::TEXT_RECOGNITION));
-    add(idle && all.iter().filter(|x| x.image_file).count() > 1, menu(Submenu::CombineImages, tr(m::MainWindow_CombineImagesDialog), i::COMBINE, Vec::new()));
+    add(idle && all.iter().filter(|x| x.image_file).count() > 1, menu(Submenu::CombineImages, tr(m::MainWindow_CombineImagesDialog), i::COMBINE, combine_images_menu()));
     add(idle && s.response, item(Command::ShowResponse, tr(m::MainWindow_ShowResponse), i::FILE_TEXT));
     v.push(Node::Separator);
     v.extend(view_entries(input.list_view, input.task_count));
@@ -415,6 +417,15 @@ fn copy_menu(s: Status, all: &[Status], formats: &[String]) -> Vec<Node> {
 /// `BuildUrlShortenerMenu`: every `UrlShortenerType`.
 fn shortener_menu() -> Vec<Node> {
     URL_SHORTENERS.names().map(|n| item(Command::Shorten(n), URL_SHORTENERS.describe(n), i::SHORT_LINK)).collect()
+}
+
+/// `BuildCombineImagesMenu`: Horizontally and Vertically.
+fn combine_images_menu() -> Vec<Node> {
+    use sharex_core::settings::ImageCombinerOrientation as O;
+    vec![
+        item(Command::CombineImages(O::Horizontal), tr(m::MainWindow_Horizontally), i::COLUMNS),
+        item(Command::CombineImages(O::Vertical), tr(m::MainWindow_Vertically), i::ROWS),
+    ]
 }
 
 /// `BuildUrlSharingMenu`: every `URLSharingServices`.
@@ -728,6 +739,13 @@ impl MainWindow {
                 let files: Vec<PathBuf> = tasks.iter().zip(&statuses).filter(|(_, s)| s.image_file).map(|(t, _)| file(t)).collect();
                 if !files.is_empty() {
                     crate::image_resizer_window::show(files, cx);
+                }
+            }
+            Command::CombineImages(orientation) => {
+                let files: Vec<PathBuf> = tasks.iter().zip(&statuses).filter(|(_, s)| s.image_file).map(|(t, _)| file(t)).collect();
+                if files.len() > 1 {
+                    let task = AppState::get(cx).default_task_settings();
+                    crate::image_combiner_window::combine_files(files, orientation, task, cx);
                 }
             }
             Command::PinToScreen => {
@@ -1084,8 +1102,9 @@ mod tests {
         let nodes = task_menu(&input(&[url, image, image]));
         assert_eq!(
             shape(&nodes),
-            ["Open>", "Copy>", "Download", "!PhotoEditor", "!PixelEditor", "ResizeImage", "DeleteItem", "ShortenUrl>", "ShareUrl>", "GoogleLens", "BingVisualSearch", "!QrCode", "!CombineImages>", "-", "ClearTasks", "SwitchView"]
+            ["Open>", "Copy>", "Download", "!PhotoEditor", "!PixelEditor", "ResizeImage", "DeleteItem", "ShortenUrl>", "ShareUrl>", "GoogleLens", "BingVisualSearch", "!QrCode", "CombineImages>", "-", "ClearTasks", "SwitchView"]
         );
+        assert_eq!(shape(&children(&nodes, Submenu::CombineImages)), ["CombineImages(Horizontal)", "CombineImages(Vertical)"]);
         let copy = children(&nodes, Submenu::Copy);
         assert!(shape(&copy).contains(&"Copy(HtmlLinkedImage)".to_string()));
         assert!(!shape(&copy).contains(&"Copy(File)".to_string()));
