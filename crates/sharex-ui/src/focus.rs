@@ -64,8 +64,12 @@ pub fn init(cx: &mut App) {
 
 /// Puts Tab and Shift+Tab on a window: add it to the window's root element.
 ///
-/// It also keeps a press that reaches the root from moving the focus there ([`press_keeps_focus`]): GPUI focuses
-/// the root on a press on empty space or a scroll bar, while Avalonia focuses only a focusable control.
+/// It also keeps a press that reaches the root past every control from moving the focus there. Avalonia focuses the
+/// nearest focusable, enabled and visible element under the pointer and nothing else
+/// (`FocusManager.OnPreviewPointerEventHandler`), so a press on empty space, a label or a scroll bar keeps the focus:
+/// a text box keeps its caret and selectable text its selection. GPUI would focus the root. The root still takes
+/// the focus when no control in the window has it (none is focused, or the focused one is gone), because GPUI sends
+/// keys to no element of a window without focus, and Tab must work from there.
 pub fn tab_navigation<E: InteractiveElement>(element: E) -> E {
     element
         // Never dispatched: it marks the window for `takes_part`. A combo handles `FocusNextControl` on its own
@@ -75,23 +79,13 @@ pub fn tab_navigation<E: InteractiveElement>(element: E) -> E {
         .on_action(|_: &FocusPreviousControl, window, cx| advance(true, window, cx))
         // Bubble listeners run in reverse order: this runs after the controls under the pointer (one of which may
         // have taken the focus) and before the root's own focus listener, which GPUI registers before it and skips
-        // once the default is prevented.
+        // once the default is prevented. With no focus, or a focused control that is no longer drawn, the action
+        // isn't available (GPUI looks it up from the window's top node), so the root takes the focus.
         .on_any_mouse_down(|_, window, cx| {
-            let focused = window.focused(cx);
-            if press_keeps_focus(focused.as_ref(), |f| window.is_action_available_in(&WindowTabNavigation, f)) {
+            if takes_part(window, cx) {
                 window.prevent_default();
             }
         })
-}
-
-/// Whether a press that reached the window's root past every focusable control leaves the focus where it is.
-/// Avalonia focuses the nearest focusable, enabled and visible element under the pointer and nothing else
-/// (`FocusManager.OnPreviewPointerEventHandler`), so a press on empty space, a label or a scroll bar keeps the
-/// focus: a text box keeps its caret and selectable text its selection. The root still takes the focus when no
-/// control in the window has it (`focused` is none, or `in_window` is false for it because its control is gone),
-/// because GPUI sends keys to no element of a window without focus, and Tab must work from there.
-fn press_keeps_focus<S>(focused: Option<&S>, in_window: impl Fn(&S) -> bool) -> bool {
-    focused.is_some_and(in_window)
 }
 
 /// Marks an in-window modal's root (the scrim and what is on it): while one is open, Tab and Shift+Tab move the
@@ -800,19 +794,6 @@ mod tests {
         assert_eq!(keyboard_item(Some(2), 3), Some(2));
         assert_eq!(keyboard_item(None, 0), None);
         assert_eq!(list_step("down", false, 3, keyboard_item(None, 3)), Some(1));
-    }
-
-    #[test]
-    fn a_press_past_the_controls_keeps_the_focus_unless_nothing_has_it() {
-        // Controls 1 and 2 are drawn in the window; 3 was focused and then removed.
-        let drawn = |c: &u32| [1, 2].contains(c);
-        // A text box (or selectable text) with the focus keeps it: no caret or selection is lost.
-        assert!(press_keeps_focus(Some(&1), drawn));
-        // The root itself keeps it too.
-        assert!(press_keeps_focus(Some(&2), drawn));
-        // A fresh window, or one whose focused control went away: the root takes the focus, so Tab works.
-        assert!(!press_keeps_focus(None, drawn));
-        assert!(!press_keeps_focus(Some(&3), drawn));
     }
 
     #[test]
