@@ -590,7 +590,7 @@ pub fn pin_from_screen_until(task: TaskSettings, done: Option<crate::jobs::JobDo
 }
 
 /// `ClipboardHelpers.TryGetImage`.
-fn clipboard_image() -> Option<RgbaImage> {
+pub(crate) fn clipboard_image() -> Option<RgbaImage> {
     let img = arboard::Clipboard::new().ok()?.get_image().ok()?;
     RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned())
 }

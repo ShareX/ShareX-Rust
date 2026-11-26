@@ -59,6 +59,8 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::IconConverter => crate::icon_converter_window::show(cx),
         HotkeyType::ImageThumbnailer => crate::image_thumbnailer_window::show(cx),
         HotkeyType::ImageWatermark => crate::image_watermark_window::show(cx),
+        // `OpenImageEffects(filePath)`, or the file dialog first.
+        HotkeyType::ImageEffects => crate::image_effects_window::show_tool(file_path.clone(), Some(task.clone()), cx),
         // `OpenImageViewer(filePath)` for a file that exists, else the file picker.
         HotkeyType::ImageViewer => match file_path {
             Some(path) if path.is_file() => crate::image_viewer::show_file(&path, cx),
@@ -228,7 +230,11 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
     .detach();
 }
 
-fn run_capture(kind: CaptureKind, task: TaskSettings, cx: &mut App) {
+fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
+    // `CaptureBase.Capture`: "Only apply effects to region capture" leaves the effects out of every other capture.
+    if task.image().image_effect_only_region_capture && !matches!(kind, CaptureKind::Region | CaptureKind::LastRegion) {
+        task.after_capture_job.set(sharex_core::AfterCaptureTasks::AddImageEffects, false);
+    }
     let mut screenshot = match sharex_capture::capture_all() {
         Ok(s) => s,
         Err(e) => {

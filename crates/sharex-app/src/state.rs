@@ -27,6 +27,8 @@ impl Global for AppState {}
 impl AppState {
     pub fn load(paths: AppPaths) -> Self {
         let backup = paths.backup_folder();
+        // `HelpersOptions.ShareXSpecialFolders`: `%ShareXImageEffects%` in image effect paths.
+        sharex_core::paths::set_sharex_special_folders(vec![("ShareXImageEffects".into(), paths.image_effects_folder())]);
         let config: ApplicationConfig = settings::load(&paths.application_config_file(), Some(&backup));
         let hotkeys_path = paths.hotkeys_config_file(config.custom_hotkeys_config_path.as_deref().unwrap_or(""));
         let hotkeys: HotkeysConfig = settings::load(&hotkeys_path, Some(&backup));

@@ -798,6 +798,17 @@ fn safe_local_folder_path(path: &str) -> Option<PathBuf> {
     safe_local_path(path, true)
 }
 
+/// `ImageEffectPathHelpers.IsPathInFolder`: whether `path` is `folder` or inside it, both made safe local paths first
+/// and compared ignoring case.
+pub(crate) fn is_path_in_folder(path: &str, folder: &str) -> bool {
+    let (Some(full), Some(folder)) = (safe_local_path(path, false), safe_local_path(folder, true)) else {
+        return false;
+    };
+    let trim = |p: &FsPath| p.to_string_lossy().trim_end_matches(['/', '\\']).to_lowercase();
+    let (full, folder) = (trim(&full), trim(&folder));
+    full == folder || full.starts_with(&format!("{folder}{}", std::path::MAIN_SEPARATOR))
+}
+
 /// `ImageEffectPathHelpers.TryGetSafeLocalPath`: the path with its folder variables expanded, a `file:` URI made a
 /// local path, relative to the app's folder when it is not rooted, made full; `None` for any other URI, a network
 /// (UNC) or device path, or a path through a link (a reparse point in C#).
@@ -805,7 +816,7 @@ fn safe_local_path(path: &str, is_folder: bool) -> Option<PathBuf> {
     if path.trim().is_empty() {
         return None;
     }
-    let mut path = sharex_core::paths::expand_folder_variables(path);
+    let mut path = sharex_core::paths::expand_folder_variables_with_sharex(path);
     if let Some(local) = uri_local_path(&path)? {
         path = local;
     }

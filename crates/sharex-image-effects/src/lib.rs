@@ -13,6 +13,7 @@ mod adjustments;
 mod drawings;
 mod filters;
 mod manipulations;
+pub mod package;
 
 use image::RgbaImage;
 use sharex_core::image_effects::{EffectGroup, ImageEffectPreset, PresetEffect};

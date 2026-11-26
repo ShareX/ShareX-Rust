@@ -183,14 +183,13 @@ impl Command {
         !matches!(
             self,
             // The photo and pixel editors (PE-02, PE-05), the video and GIF trimmers (TL-35, TL-32), the image
-            // beautifier (TL-09), image effects (TL-19), deleting from Amazon S3 (UP-18), analyze image (TL-23), the QR
-            // code (TL-20) and OCR (TL-24).
+            // beautifier (TL-09), deleting from Amazon S3 (UP-18), analyze image (TL-23), the QR code (TL-20) and
+            // OCR (TL-24).
             Command::PhotoEditor
                 | Command::PixelEditor
                 | Command::TrimVideo
                 | Command::TrimGif
                 | Command::BeautifyImage
-                | Command::ImageEffects
                 | Command::DeleteRemotely
                 | Command::AnalyzeImage
                 | Command::QrCode
@@ -765,6 +764,11 @@ impl MainWindow {
                     crate::image_combiner_window::combine_files(files, orientation, task, cx);
                 }
             }
+            Command::ImageEffects => {
+                if let Some((t, _)) = first.filter(|(_, s)| s.image_file) {
+                    crate::image_effects_window::show_tool(Some(file(t)), None, cx);
+                }
+            }
             Command::PinToScreen => {
                 if let Some((t, _)) = first.filter(|(_, s)| s.image_file) {
                     let task = AppState::get(cx).default_task_settings();
@@ -817,7 +821,6 @@ impl MainWindow {
             | Command::TrimVideo
             | Command::TrimGif
             | Command::BeautifyImage
-            | Command::ImageEffects
             | Command::DeleteRemotely
             | Command::AnalyzeImage
             | Command::QrCode
@@ -1097,7 +1100,7 @@ mod tests {
         assert_eq!(
             shape(&nodes),
             [
-                "Open>", "Copy>", "Upload", "Download", "EditImage", "!PhotoEditor", "!PixelEditor", "ResizeImage", "!BeautifyImage", "!ImageEffects", "PinToScreen", "DeleteItem",
+                "Open>", "Copy>", "Upload", "Download", "EditImage", "!PhotoEditor", "!PixelEditor", "ResizeImage", "!BeautifyImage", "ImageEffects", "PinToScreen", "DeleteItem",
                 "DeleteFile", "ShortenUrl>", "ShareUrl>", "!AnalyzeImage", "GoogleLens", "BingVisualSearch", "!QrCode", "!Ocr", "ShowResponse", "-", "ClearTasks", "SwitchView",
             ]
         );

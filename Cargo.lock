@@ -8021,6 +8021,7 @@ dependencies = [
  "sharex-history",
  "sharex-history-ui",
  "sharex-icons",
+ "sharex-image-effects",
  "sharex-imaging",
  "sharex-l10n",
  "sharex-region",
@@ -8138,6 +8139,7 @@ dependencies = [
  "sharex-imaging",
  "sharex-render",
  "tiny-skia",
+ "zip",
 ]
 
 [[package]]

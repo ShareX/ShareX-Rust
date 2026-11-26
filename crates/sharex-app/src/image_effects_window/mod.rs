@@ -1,0 +1,822 @@
+//! The Image effects window (`ShareX.ImageEffectsLib/Presentation/ImageEffectsWindow`, `ImageEffectsViewModel` and
+//! `ImageEffectOptionsPanel`): the presets and their effects on the left, the selected effect's options in the
+//! middle and a live preview of the selected preset on the right.
+//!
+//! The window edits the presets of the default task settings (`TaskSettingsImage.ImageEffectPresets`) in place, as the
+//! C# window edits the list it is handed: every change is stored at once, and the settings are saved when it closes.
+//! The effects themselves are `sharex_image_effects`; the presets model is `sharex_core::image_effects`.
+
+pub mod model;
+mod options;
+mod packager;
+mod render;
+mod sample;
+
+use crate::state::AppState;
+use gpui::component::input::{InputEvent, InputState};
+use gpui::{
+    px, size, App, AppContext, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable, KeyDownEvent, RenderImage, ScrollHandle,
+    SharedString, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions,
+};
+use image::RgbaImage;
+use model::{preset_display_name, EffectsModel};
+use sharex_core::image_effects::{self as fx, ImageEffectPreset};
+use sharex_core::settings::TaskSettings;
+use sharex_l10n::{image_effects as s, tr};
+use sharex_ui::flyout::{FlyoutEntry, FlyoutMenu};
+use sharex_ui::Theme;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// `ImageEffectsWindowMode`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// The presets alone (Task settings' Image effects configuration), on the sample image.
+    Presets,
+    /// Tools > Image effects: an image to try the presets on, saved or uploaded from the window.
+    Tool,
+    /// Before a capture's effects are applied (`ShowImageEffectsWindowAfterCapture`): Continue or Cancel.
+    Editor,
+}
+
+/// `Links.ImageEffects`.
+const IMAGE_EFFECTS_PAGE: &str = "https://getsharex.com/image-effects";
+
+/// Where the presets the window edits are kept (`ImageSettingsReference`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// The default task settings' image settings, stored as they change and saved when the window closes.
+    Default,
+    /// A workflow's own image settings: the changes are for this capture only (see DIFFERENCES.md).
+    Unsaved,
+}
+
+/// The presets of the default task settings.
+fn stored_presets(cx: &App) -> (Vec<ImageEffectPreset>, i32) {
+    let image = AppState::get(cx).config.default_task_settings.image();
+    (image.image_effect_presets, image.selected_image_effect_preset)
+}
+
+/// `TaskHelpers.ApplyImageEffects`: with "Show image effects window after capture" the window first (Editor mode),
+/// whose selected preset is then used whether it closed with Continue or Cancel, as in the C# app; then a random
+/// preset (`UseRandomImageEffect`) or the selected one, applied off the UI thread. `done` gets the image, unchanged
+/// without a preset, or `None` when the preset gives no image.
+pub fn apply_after_capture(image: RgbaImage, task: &sharex_core::settings::TaskSettings, cx: &mut App, done: impl FnOnce(Option<RgbaImage>, &mut App) + 'static) {
+    let settings = task.image();
+    let target = target_of(task);
+    let presets = settings.image_effect_presets.clone();
+    let random = settings.use_random_image_effect;
+    if settings.show_image_effects_window_after_capture {
+        let shown = image.clone();
+        let on_closed: OnClosed = Box::new(move |presets: Vec<ImageEffectPreset>, selected: usize, cx: &mut App| {
+            apply_preset_index(image, &presets, selected as i32, random, cx, done);
+        });
+        open_with(Mode::Editor, Some(shown), String::new(), (presets, settings.selected_image_effect_preset), target, None, Some(on_closed), cx);
+        return;
+    }
+    apply_preset_index(image, &presets, settings.selected_image_effect_preset, random, cx, done);
+}
+
+/// The preset to apply: a random one (`RandomFast.Pick`), or the one at `selected` when there is one.
+pub fn pick_preset(presets: &[ImageEffectPreset], selected: i32, random: bool) -> Option<&ImageEffectPreset> {
+    if random {
+        if presets.is_empty() {
+            return None;
+        }
+        let len = i32::try_from(presets.len()).unwrap_or(i32::MAX);
+        return presets.get(sharex_imaging::effects::skia::DotNetRandom::shared().next_max(len) as usize);
+    }
+    usize::try_from(selected).ok().and_then(|i| presets.get(i))
+}
+
+fn apply_preset_index(image: RgbaImage, presets: &[ImageEffectPreset], selected: i32, random: bool, cx: &mut App, done: impl FnOnce(Option<RgbaImage>, &mut App) + 'static) {
+    let Some(preset) = pick_preset(presets, selected, random).cloned() else {
+        done(Some(image), cx);
+        return;
+    };
+    let work = cx.background_executor().spawn(async move { sharex_image_effects::apply_preset(&preset, &image) });
+    cx.spawn(async move |cx| {
+        let result = work.await;
+        let _ = cx.update(|cx| done(result, cx));
+    })
+    .detach();
+}
+
+/// Counts the changes to the default task settings' presets, so every open window shows the same list: the C#
+/// windows all edit one `List<ImageEffectPreset>`, where each window here keeps a copy and reloads it when another
+/// window (or the After capture tasks menu) changed the stored one.
+static PRESETS_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn presets_generation() -> u64 {
+    PRESETS_GENERATION.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Marks the stored presets as changed, for the open windows to reload them.
+pub fn presets_changed() -> u64 {
+    PRESETS_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+}
+
+fn store_presets(presets: &[ImageEffectPreset], selected: usize, cx: &mut App) -> u64 {
+    let task = &mut AppState::get_mut(cx).config.default_task_settings;
+    let image = task.image_settings.get_or_insert_with(Default::default);
+    image.image_effect_presets = presets.to_vec();
+    image.selected_image_effect_preset = selected as i32;
+    presets_changed()
+}
+
+/// Where a workflow's presets are kept: the default task settings' unless it has image settings of its own.
+fn target_of(task: &TaskSettings) -> Target {
+    if task.use_default_image_settings || task.image_settings.is_none() { Target::Default } else { Target::Unsaved }
+}
+
+/// `TaskHelpers.OpenImageEffects`: the image at `path`, or one picked in a file dialog, in the window in Tool mode,
+/// with the presets of `task` (the default task settings without one), which Upload image also uses. Nothing opens
+/// when no image is picked or it can't be read.
+pub fn show_tool(path: Option<PathBuf>, task: Option<TaskSettings>, cx: &mut App) {
+    match path {
+        Some(path) => open_file(&path, task, cx),
+        None => {
+            let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+            cx.spawn(async move |cx| {
+                if let Ok(Ok(Some(paths))) = receiver.await
+                    && let Some(path) = paths.into_iter().next()
+                {
+                    let _ = cx.update(|cx| open_file(&path, task, cx));
+                }
+            })
+            .detach();
+        }
+    }
+}
+
+fn open_file(path: &Path, task: Option<TaskSettings>, cx: &mut App) {
+    let img = match image::open(path) {
+        Ok(img) => img.into_rgba8(),
+        Err(e) => {
+            log::warn!("failed to open {} for image effects: {e}", path.display());
+            return;
+        }
+    };
+    let file_path = path.to_string_lossy().into_owned();
+    match task {
+        Some(task) if target_of(&task) == Target::Unsaved => {
+            let image = task.image();
+            open_with(Mode::Tool, Some(img), file_path, (image.image_effect_presets, image.selected_image_effect_preset), Target::Unsaved, Some(task), None, cx)
+        }
+        task => {
+            let presets = stored_presets(cx);
+            open_with(Mode::Tool, Some(img), file_path, presets, Target::Default, task, None, cx)
+        }
+    }
+}
+
+/// `TaskHelpers.OpenImageEffectsSingleton`: the presets on the sample image.
+pub fn show_presets(cx: &mut App) {
+    open(Mode::Presets, None, String::new(), cx);
+}
+
+fn open(mode: Mode, source: Option<RgbaImage>, file_path: String, cx: &mut App) {
+    let presets = stored_presets(cx);
+    open_with(mode, source, file_path, presets, Target::Default, None, None, cx);
+}
+
+/// What runs when an Editor mode window closes: the presets as edited and the selected one.
+type OnClosed = Box<dyn FnOnce(Vec<ImageEffectPreset>, usize, &mut App)>;
+
+#[allow(clippy::too_many_arguments)]
+fn open_with(
+    mode: Mode,
+    source: Option<RgbaImage>,
+    file_path: String,
+    presets: (Vec<ImageEffectPreset>, i32),
+    target: Target,
+    task: Option<TaskSettings>,
+    on_closed: Option<OnClosed>,
+    cx: &mut App,
+) {
+    // Width 1180, Height 760, MinWidth 1040, MinHeight 620, CenterScreen.
+    let bounds = Bounds::centered(None, size(px(1180.0), px(760.0)), cx);
+    let title = SharedString::from(tr(s::ImageEffectsWindow_Title));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
+        window_min_size: Some(size(px(1040.0), px(620.0))),
+        is_resizable: true,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    // Kept here too, so a window that fails to open still hands the presets back and the capture goes on.
+    let pending = std::rc::Rc::new(std::cell::RefCell::new(on_closed));
+    let fallback = (presets.0.clone(), presets.1.max(0) as usize);
+    let handed = pending.clone();
+    let opened = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title);
+        let on_closed = handed.borrow_mut().take();
+        cx.new(|cx| ImageEffectsWindow::new(mode, source, file_path, presets, target, task, on_closed, window, cx))
+    });
+    if let Err(e) = opened {
+        log::error!("opening the Image effects window failed: {e:#}");
+        if let Some(on_closed) = pending.borrow_mut().take() {
+            on_closed(fallback.0, fallback.1, cx);
+        }
+    }
+}
+
+/// The preview: the image the selected preset made.
+struct Preview {
+    image: Arc<RenderImage>,
+    rgba: Arc<RgbaImage>,
+    width: u32,
+    height: u32,
+}
+
+/// A combo box of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ComboId {
+    Preset,
+    /// An enum property's, by its row in the options panel.
+    Enum(usize),
+    /// The gradient editor's direction.
+    GradientMode,
+}
+
+impl ComboId {
+    fn id(self) -> SharedString {
+        match self {
+            ComboId::Preset => "effects-preset".into(),
+            ComboId::Enum(row) => format!("effects-enum-{row}").into(),
+            ComboId::GradientMode => "effects-gradient-mode".into(),
+        }
+    }
+}
+
+pub struct ImageEffectsWindow {
+    mode: Mode,
+    model: EffectsModel,
+    source: Arc<RgbaImage>,
+    file_path: String,
+    preset_name: Entity<InputState>,
+    effect_name: Entity<InputState>,
+    /// The editors of the selected effect's properties.
+    editors: Vec<options::Editor>,
+    /// While the window writes into its own text boxes, so their change events don't write back.
+    syncing: bool,
+    /// `ValidationText`: why the last typed value was refused.
+    validation: String,
+    open_combo: Option<ComboId>,
+    picker: Option<options::OpenPicker>,
+    gradient: Option<options::GradientEdit>,
+    add_menu: Option<Entity<FlyoutMenu>>,
+    preview: Option<Preview>,
+    preview_version: u64,
+    preview_task: Option<Task<()>>,
+    busy: bool,
+    /// `ErrorMessage`: why the preview failed, or Package preset's "Enter a preset name".
+    error: String,
+    focus: FocusHandle,
+    list_focus: FocusHandle,
+    list_scroll: ScrollHandle,
+    /// Editor mode: whether Continue closed the window.
+    accepted: bool,
+    target: Target,
+    /// The workflow Upload image runs with (the default task settings without one).
+    task: Option<TaskSettings>,
+    /// The [`presets_generation`] this window's presets were last stored or loaded at.
+    seen_generation: u64,
+    on_closed: Option<OnClosed>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ImageEffectsWindow {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        mode: Mode,
+        source: Option<RgbaImage>,
+        file_path: String,
+        (presets, selected): (Vec<ImageEffectPreset>, i32),
+        target: Target,
+        task: Option<TaskSettings>,
+        on_closed: Option<OnClosed>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let model = EffectsModel::new(presets, selected);
+        let source = Arc::new(source.unwrap_or_else(|| sample::sample_image(&Theme::get(cx).palette)));
+        let preset_name = cx.new(|cx| InputState::new(window, cx).placeholder(tr(s::ImageEffectsWindow_Preset_name)));
+        let effect_name = cx.new(|cx| InputState::new(window, cx).placeholder(tr(s::ImageEffectsWindow_Custom_effect_name)));
+        let subscriptions = vec![
+            // `PresetName`.
+            cx.subscribe_in(&preset_name, window, |this: &mut Self, state, e: &InputEvent, _, cx| {
+                if matches!(e, InputEvent::Change) && !this.syncing {
+                    let name = state.read(cx).value().to_string();
+                    this.model.preset_mut().name = name;
+                    this.store(cx);
+                    cx.notify();
+                }
+            }),
+            // `EffectName`: the list shows it instead of the effect's own name.
+            cx.subscribe_in(&effect_name, window, |this: &mut Self, state, e: &InputEvent, _, cx| {
+                if matches!(e, InputEvent::Change) && !this.syncing {
+                    let name = state.read(cx).value().to_string();
+                    if let Some(effect) = this.model.effect_mut() {
+                        effect.set_custom_name(&name);
+                        this.store(cx);
+                        cx.notify();
+                    }
+                }
+            }),
+            // Saved when the window closes, as ShareX saves its settings; an Editor mode window then hands its
+            // presets back (`ImageEffectsDialogResult`).
+            cx.on_release(|this: &mut Self, cx| {
+                if this.target == Target::Default {
+                    AppState::get_mut(cx).save();
+                }
+                if let Some(on_closed) = this.on_closed.take() {
+                    let presets = std::mem::take(&mut this.model.presets);
+                    on_closed(presets, this.model.selected_preset_index(), cx);
+                }
+            }),
+        ];
+        let mut this = Self {
+            mode,
+            model,
+            source,
+            file_path,
+            preset_name,
+            effect_name,
+            editors: Vec::new(),
+            syncing: false,
+            validation: String::new(),
+            open_combo: None,
+            picker: None,
+            gradient: None,
+            add_menu: None,
+            preview: None,
+            preview_version: 0,
+            preview_task: None,
+            busy: false,
+            error: String::new(),
+            focus: cx.focus_handle(),
+            list_focus: cx.focus_handle().tab_stop(true),
+            list_scroll: ScrollHandle::new(),
+            accepted: false,
+            target,
+            task,
+            seen_generation: presets_generation(),
+            on_closed,
+            _subscriptions: subscriptions,
+        };
+        this.preset_changed(window, cx);
+        // `InitializeAsync`: the first preview at once.
+        this.refresh_preview(Duration::ZERO, window, cx);
+        this
+    }
+
+    /// Writes the presets back to the task settings.
+    fn store(&mut self, cx: &mut App) {
+        if self.target == Target::Default {
+            self.seen_generation = store_presets(&self.model.presets, self.model.selected_preset_index(), cx);
+        }
+    }
+
+    /// Takes the stored presets again when another window or the After capture tasks menu changed them.
+    pub(super) fn reload_if_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.target != Target::Default || self.seen_generation == presets_generation() {
+            return;
+        }
+        self.seen_generation = presets_generation();
+        let (presets, selected) = stored_presets(cx);
+        let effect = self.model.selected_effect_index();
+        self.model = EffectsModel::new(presets, selected);
+        self.model.select_effect(effect.or(self.model.selected_effect_index()));
+        let name = self.model.preset().name.clone();
+        self.set_input(&self.preset_name.clone(), name, window, cx);
+        self.effect_changed(window, cx);
+        self.queue_preview(window, cx);
+    }
+
+    fn set_input(&mut self, state: &Entity<InputState>, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if state.read(cx).value() != text.as_str() {
+            self.syncing = true;
+            state.update(cx, |s, cx| s.set_value(text, window, cx));
+            self.syncing = false;
+        }
+    }
+
+    /// `OnSelectedPresetChanged`: its name in the box, its effects in the list, and a new preview.
+    fn preset_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.model.preset().name.clone();
+        self.set_input(&self.preset_name.clone(), name, window, cx);
+        self.effect_changed(window, cx);
+        self.store(cx);
+        self.queue_preview(window, cx);
+    }
+
+    /// `OnSelectedEffectChanged`: its custom name in the box and its options in the middle panel.
+    fn effect_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.model.effect().map(|e| e.custom_name().to_string()).unwrap_or_default();
+        self.set_input(&self.effect_name.clone(), name, window, cx);
+        self.picker = None;
+        self.gradient = None;
+        self.open_combo = None;
+        self.validation.clear();
+        self.rebuild_editors(window, cx);
+        cx.notify();
+    }
+
+    /// An effect's options changed (`EffectOptionsChanged`): stored, and a new preview.
+    fn options_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.store(cx);
+        self.queue_preview(window, cx);
+        cx.notify();
+    }
+
+    /// The presets or effects changed (a button of the two panels): stored, and a new preview.
+    fn list_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.error.clear();
+        self.effect_changed(window, cx);
+        self.options_changed(window, cx);
+    }
+
+    /// `QueuePreview`: 100ms after the last change.
+    fn queue_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_preview(Duration::from_millis(100), window, cx);
+    }
+
+    fn set_preview(&mut self, preview: Option<Preview>, window: &mut Window) {
+        if let Some(old) = std::mem::replace(&mut self.preview, preview) {
+            let _ = window.drop_image(old.image);
+        }
+    }
+
+    /// `UpdatePreviewAsync`: the selected preset on a copy of the image, off the UI thread; the title shows the
+    /// result's size and how long it took. A newer refresh replaces this one.
+    fn refresh_preview(&mut self, delay: Duration, window: &mut Window, cx: &mut Context<Self>) {
+        self.preview_version += 1;
+        let version = self.preview_version;
+        let preset = self.model.preset().clone();
+        let source = self.source.clone();
+        self.busy = true;
+        self.preview_task = Some(cx.spawn_in(window, async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let started = Instant::now();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let out = sharex_image_effects::apply_preset(&preset, &source)?;
+                    let (w, h) = out.dimensions();
+                    let image = sharex_editor::surface::render_image(&out, 0, 0, w, h);
+                    Some(Preview { image, rgba: Arc::new(out), width: w, height: h })
+                })
+                .await;
+            let elapsed = started.elapsed().as_millis();
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.preview_version != version {
+                    return;
+                }
+                this.busy = false;
+                match result {
+                    Some(preview) => {
+                        let title = tr(s::ImageEffectsWindow_Title_with_preview)
+                            .replace("{0}", tr(s::ImageEffectsWindow_Title))
+                            .replace("{1}", &preview.width.to_string())
+                            .replace("{2}", &preview.height.to_string())
+                            .replace("{3}", &elapsed.to_string());
+                        window.set_window_title(&title);
+                        this.error.clear();
+                        this.set_preview(Some(preview), window);
+                    }
+                    // `ApplyEffects` returned null, or an effect failed: the old preview stays, with why.
+                    None => this.error = "Applying the effects failed.".into(),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn rebuild_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editors = options::build(self.model.effect(), window, cx);
+    }
+
+    fn with_effect(&mut self, f: impl FnOnce(&mut fx::PresetEffect), window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(effect) = self.model.effect_mut() {
+            f(effect);
+            self.validation.clear();
+            self.options_changed(window, cx);
+        }
+    }
+
+    // The Presets panel's buttons.
+
+    fn command(&mut self, f: impl FnOnce(&mut EffectsModel), window: &mut Window, cx: &mut Context<Self>) {
+        f(&mut self.model);
+        self.list_changed(window, cx);
+    }
+
+    fn select_preset(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_combo = None;
+        if index != self.model.selected_preset_index() {
+            self.model.select_preset(index);
+            self.error.clear();
+            self.preset_changed(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn preset_command(&mut self, f: impl FnOnce(&mut EffectsModel), window: &mut Window, cx: &mut Context<Self>) {
+        f(&mut self.model);
+        self.error.clear();
+        self.preset_changed(window, cx);
+    }
+
+    fn select_effect(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.selected_effect_index() != Some(index) {
+            self.model.select_effect(Some(index));
+            self.effect_changed(window, cx);
+        }
+    }
+
+    /// `OnClearEffectsClick`: asks first (`ImageEffectsConfirmationWindow`).
+    fn ask_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        let handle = window.window_handle();
+        let mb = sharex_ui::message_box::MessageBox::new(
+            tr(s::ImageEffectsWindow_Clear_confirmation),
+            tr(s::ImageEffectsConfirmationWindow_Title),
+            sharex_ui::message_box::Buttons::YesNo,
+        );
+        sharex_ui::message_box::show(
+            mb,
+            Some(window),
+            move |result, _, cx| {
+                if result == sharex_ui::message_box::DialogResult::Yes {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| this.command(EffectsModel::clear_effects, window, cx));
+                    });
+                }
+            },
+            cx,
+        );
+    }
+
+    /// The Add effect menu (`OnAddEffectClick`): the effect groups, each a submenu of its effects.
+    fn open_add_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        let handle = window.window_handle();
+        let close = view.clone();
+        let menu = cx.new(|_| {
+            FlyoutMenu::context(
+                "effects-add-menu",
+                move |_| {
+                    fx::EffectGroup::ALL
+                        .into_iter()
+                        .map(|group| {
+                            let view = view.clone();
+                            let name = sharex_l10n::tr_name(s::CATALOG, &format!("ImageEffectCategory_{}", group.key())).unwrap_or(group.key());
+                            FlyoutEntry::parent(name, "", move |_| {
+                                fx::EFFECTS
+                                    .iter()
+                                    .filter(|d| d.group == group)
+                                    .map(|def| {
+                                        let view = view.clone();
+                                        FlyoutEntry::item(fx::effect_name(def), "", move |cx| {
+                                            let _ = handle.update(cx, |_, window, cx| {
+                                                let _ = view.update(cx, |this, cx| {
+                                                    this.add_menu = None;
+                                                    this.command(|m| m.add_effect(def), window, cx);
+                                                });
+                                            });
+                                        })
+                                    })
+                                    .collect()
+                            })
+                        })
+                        .collect()
+                },
+                move |_, cx| {
+                    let _ = close.update(cx, |this, cx| {
+                        this.add_menu = None;
+                        cx.notify();
+                    });
+                },
+            )
+        });
+        self.add_menu = Some(menu);
+        cx.notify();
+    }
+
+    // The bottom buttons.
+
+    /// `LoadFileCommand`: another image from a file dialog.
+    fn load_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update_in(cx, |this, window, cx| this.load_image_file(&path, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// `LoadImageFile`: an image file that can't be read leaves the image as it is.
+    fn load_image_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if let Ok(img) = image::open(path) {
+            self.replace_source(img.into_rgba8(), path.to_string_lossy().into_owned(), window, cx);
+        }
+    }
+
+    fn replace_source(&mut self, image: RgbaImage, file_path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.source = Arc::new(image);
+        self.file_path = file_path;
+        self.queue_preview(window, cx);
+        cx.notify();
+    }
+
+    /// `LoadClipboardCommand`.
+    fn load_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(image) = crate::pin_to_screen::clipboard_image() {
+            self.replace_source(image, String::new(), window, cx);
+        }
+    }
+
+    /// The selected preset applied to the image (`ApplySelectedPresetAsync`), off the UI thread.
+    fn apply_selected(&self, cx: &mut Context<Self>) -> Task<Option<RgbaImage>> {
+        let preset = self.model.preset().clone();
+        let source = self.source.clone();
+        cx.background_executor().spawn(async move { sharex_image_effects::apply_preset(&preset, &source) })
+    }
+
+    /// `SaveCommand`: the result saved where the save dialog says, as the extension there says.
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let start = Path::new(&self.file_path).parent().map(Path::to_path_buf).unwrap_or_else(|| AppState::get(cx).screenshots_folder());
+        let name = Path::new(&self.file_path).file_name().map(|n| n.to_string_lossy().into_owned());
+        let receiver = cx.prompt_for_new_path(&start, name.as_deref());
+        let result = self.apply_selected(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(mut path))) = receiver.await else { return };
+            let Some(image) = result.await else { return };
+            // A name without an image extension is saved as PNG.
+            if image::ImageFormat::from_path(&path).is_err() {
+                let name = format!("{}.png", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                path.set_file_name(name);
+            }
+            let target = path.clone();
+            let saved = cx.background_executor().spawn(async move { image.save(&target) }).await;
+            let _ = this.update(cx, |this, cx| {
+                match saved {
+                    Ok(()) => this.file_path = path.to_string_lossy().into_owned(),
+                    Err(e) => this.error = e.to_string(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `UploadCommand`: the result through the workflow's image task (`UploadManager.RunImageTask`).
+    fn upload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let result = self.apply_selected(cx);
+        let task = self.task.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            if let Some(image) = result.await {
+                let _ = cx.update(|_, cx| {
+                    let task = task.unwrap_or_else(|| AppState::get(cx).default_task_settings());
+                    crate::tasks::run_capture_task(image, Default::default(), task, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// `PackagePresetCommand`: the preset needs a name first.
+    fn package(&mut self, cx: &mut Context<Self>) {
+        if self.model.preset().name.trim().is_empty() {
+            self.error = tr(s::ImageEffectsWindow_Enter_preset_name).to_string();
+            cx.notify();
+            return;
+        }
+        self.error.clear();
+        let folder = AppState::get(cx).paths.image_effects_folder();
+        packager::show(&self.model.preset().clone(), folder, cx);
+        cx.notify();
+    }
+
+    fn close(&mut self, accepted: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.accepted = accepted;
+        let _ = cx;
+        window.remove_window();
+    }
+
+    /// `OnPreviewPointerPressed`: the preview in the image viewer.
+    fn open_preview(&self, cx: &mut Context<Self>) {
+        if let Some(preview) = &self.preview {
+            let name = if self.file_path.trim().is_empty() {
+                tr(s::ImageEffectsWindow_Preview_name).to_string()
+            } else {
+                Path::new(&self.file_path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            };
+            crate::image_viewer::show_image(preview.rgba.clone(), Some(name), cx);
+        }
+    }
+
+    /// `OnWindowKeyDown`: Delete removes the selected effect, F5 refreshes the preview, Escape closes.
+    fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.keystroke.modifiers.modified() {
+            return;
+        }
+        match e.keystroke.key.as_str() {
+            "delete" if self.model.effect().is_some() && !self.typing(window, cx) => self.command(EffectsModel::remove_effect, window, cx),
+            "f5" => self.refresh_preview(Duration::ZERO, window, cx),
+            "escape" if self.open_combo.is_none() && self.picker.is_none() && self.gradient.is_none() && self.add_menu.is_none() => {
+                self.close(false, window, cx)
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// Whether a text box has the keyboard focus, so Delete edits its text.
+    fn typing(&self, window: &Window, cx: &App) -> bool {
+        let inputs = [&self.preset_name, &self.effect_name].into_iter().chain(self.editors.iter().flat_map(|e| e.inputs.iter()));
+        inputs.into_iter().any(|s| s.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// `OnDrop`: a `.sxie` package adds its preset; in Tool mode an image file replaces the image.
+    fn on_drop(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        for path in paths.paths() {
+            if self.mode == Mode::Tool && sharex_core::files::is_image_file(path) {
+                self.load_image_file(path, window, cx);
+                break;
+            }
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sxie")) {
+                self.import_package(path, window, cx);
+            }
+        }
+    }
+
+    /// `ImageEffectPackager.ExtractPackage` then `ImportPreset`.
+    pub(crate) fn import_package(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = AppState::get(cx).paths.image_effects_folder();
+        match sharex_image_effects::package::extract(path, &folder) {
+            Ok(None) => {}
+            Ok(Some(json)) => self.import_preset(&json, window, cx),
+            Err(e) => log::warn!("failed to extract {}: {e:#}", path.display()),
+        }
+    }
+
+    /// `ImportPreset`: the preset of a package's JSON, its image paths kept only inside the image effects folder.
+    pub(crate) fn import_preset(&mut self, json: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = AppState::get(cx).paths.image_effects_folder();
+        match serde_json::from_str::<ImageEffectPreset>(json) {
+            Ok(mut preset) => {
+                sharex_image_effects::package::sanitize_imported(&mut preset, &folder);
+                if self.model.import_preset(preset) {
+                    self.preset_changed(window, cx);
+                }
+            }
+            Err(e) => {
+                self.error = e.to_string();
+                cx.notify();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(name: &str) -> ImageEffectPreset {
+        ImageEffectPreset { name: name.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn the_selected_preset_is_applied_when_it_exists() {
+        let presets = vec![named("a"), named("b")];
+        assert_eq!(pick_preset(&presets, 1, false).map(|p| p.name.as_str()), Some("b"));
+        // `IsValidIndex`: out of range or negative applies nothing.
+        assert!(pick_preset(&presets, 2, false).is_none());
+        assert!(pick_preset(&presets, -1, false).is_none());
+        assert!(pick_preset(&[], 0, false).is_none());
+    }
+
+    #[test]
+    fn a_random_preset_is_one_of_them() {
+        let presets = vec![named("a"), named("b"), named("c")];
+        for _ in 0..20 {
+            let picked = pick_preset(&presets, 99, true).map(|p| p.name.clone()).unwrap();
+            assert!(["a", "b", "c"].contains(&picked.as_str()));
+        }
+        assert!(pick_preset(&[], 0, true).is_none());
+    }
+
+    #[test]
+    fn the_help_link_is_the_image_effects_page() {
+        assert_eq!(IMAGE_EFFECTS_PAGE, "https://getsharex.com/image-effects");
+    }
+}

@@ -354,6 +354,8 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     image_converter.action = Rc::new(job(HotkeyType::ImageConverter));
     let mut image_thumbnailer = t!(MainMenuBuilder_ImageThumbnailer, i::IMAGE_THUMBNAILER);
     image_thumbnailer.action = Rc::new(job(HotkeyType::ImageThumbnailer));
+    let mut image_effects = t!(MainMenuBuilder_ImageEffects, i::MAGIC_WAND);
+    image_effects.action = Rc::new(job(HotkeyType::ImageEffects));
     let mut image_watermark = t!(MainMenuBuilder_ImageWatermark, i::STAMP);
     image_watermark.action = Rc::new(job(HotkeyType::ImageWatermark));
     let mut image_viewer = t!(MainMenuBuilder_ImageViewer, i::EYE);
@@ -392,7 +394,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 t!(MainMenuBuilder_ImageComparer, i::IMAGE_COMPARER),
                 image_converter,
                 image_editor,
-                t!(MainMenuBuilder_ImageEffects, i::MAGIC_WAND),
+                image_effects,
                 image_resizer,
                 image_splitter,
                 image_thumbnailer,
@@ -500,13 +502,40 @@ fn after_capture_menu(cx: &App) -> Vec<FlyoutEntry> {
         .filter(|(f, _)| uploads || !(*f == AfterCaptureTasks::ShowBeforeUploadWindow || *f == AfterCaptureTasks::UploadImageToHost))
         .map(|(flag, _)| {
             let flag = *flag;
-            FlyoutEntry::item(sharex_core::text::after_capture_task_description(flag), after_capture_icon(flag), move |cx| {
+            let entry = FlyoutEntry::item(sharex_core::text::after_capture_task_description(flag), after_capture_icon(flag), move |cx| {
                 AppState::get_mut(cx).config.default_task_settings.after_capture_job.toggle(flag);
             })
             .toggle(Toggle::CheckBox(value.contains(flag)))
-            .bold_when_checked()
+            .bold_when_checked();
+            // `createChildren: BuildImageEffectPresetMenu`.
+            if flag == AfterCaptureTasks::AddImageEffects { entry.with_children(image_effect_preset_menu) } else { entry }
         })
         .collect()
+}
+
+/// `BuildImageEffectPresetMenu`: the default task settings' presets, the selected one checked; "No image effect
+/// presets" when there are none.
+fn image_effect_preset_menu(cx: &App) -> Vec<FlyoutEntry> {
+    let image = AppState::get(cx).config.default_task_settings.image();
+    let selected = image.selected_image_effect_preset;
+    let items: Vec<FlyoutEntry> = image
+        .image_effect_presets
+        .iter()
+        .enumerate()
+        .map(|(index, preset)| {
+            FlyoutEntry::item(preset.display_name().to_string(), "", move |cx| {
+                let task = &mut AppState::get_mut(cx).config.default_task_settings;
+                task.image_settings.get_or_insert_with(Default::default).selected_image_effect_preset = index as i32;
+                crate::image_effects_window::presets_changed();
+            })
+            .toggle(Toggle::Radio(index as i32 == selected))
+            .bold_when_checked()
+        })
+        .collect();
+    if items.is_empty() {
+        return vec![FlyoutEntry::disabled(tr(m::MainMenuBuilder_NoImageEffectPresets), "")];
+    }
+    items
 }
 
 fn after_upload_icon(t: AfterUploadTasks) -> &'static str {
