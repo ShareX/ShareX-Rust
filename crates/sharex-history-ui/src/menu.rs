@@ -96,6 +96,124 @@ fn has_linked_image(i: &HistoryItem) -> bool {
     has_image_url(i) && !i.thumbnail_url.trim().is_empty()
 }
 
+/// The context menu's last group, the entries that hand the item's file to another feature
+/// (`HistoryContextMenuHelpers.UpdateVisibility`, `HistoryWindowServices`), in the menu's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Handoff {
+    ShowImagePreview,
+    UploadFile,
+    EditImage,
+    EditImageInPhotoEditor,
+    TrimVideo,
+    TrimAnimatedGif,
+    PinToScreen,
+    AnalyzeImage,
+}
+
+impl Handoff {
+    pub(crate) const ALL: [Handoff; 8] = [
+        Handoff::ShowImagePreview,
+        Handoff::UploadFile,
+        Handoff::EditImage,
+        Handoff::EditImageInPhotoEditor,
+        Handoff::TrimVideo,
+        Handoff::TrimAnimatedGif,
+        Handoff::PinToScreen,
+        Handoff::AnalyzeImage,
+    ];
+
+    fn label(self) -> &'static str {
+        tr(match self {
+            Handoff::ShowImagePreview => s::HistoryWindows_Show_image_preview,
+            Handoff::UploadFile => s::HistoryWindows_Upload_file,
+            Handoff::EditImage => s::HistoryWindows_Edit_image,
+            Handoff::EditImageInPhotoEditor => s::HistoryWindows_EditImageInPhotoEditor,
+            Handoff::TrimVideo => s::HistoryWindows_TrimVideo,
+            Handoff::TrimAnimatedGif => s::HistoryWindows_TrimAnimatedGif,
+            Handoff::PinToScreen => s::HistoryWindows_Pin_to_screen,
+            Handoff::AnalyzeImage => s::HistoryWindows_Analyze_image,
+        })
+    }
+
+    pub(crate) fn icon(self) -> &'static str {
+        match self {
+            Handoff::ShowImagePreview => i::EYE,
+            Handoff::UploadFile => i::UPLOAD,
+            Handoff::EditImage => i::IMAGE_EDITOR,
+            Handoff::EditImageInPhotoEditor => i::LAYERS,
+            Handoff::TrimVideo | Handoff::TrimAnimatedGif => i::SCISSORS,
+            Handoff::PinToScreen => i::PIN,
+            Handoff::AnalyzeImage => i::INSPECT_WINDOW,
+        }
+    }
+
+    /// The gesture text the menu shows (`InputGesture`).
+    pub(crate) fn gesture(self) -> Option<&'static str> {
+        match self {
+            Handoff::UploadFile => Some("Ctrl+U"),
+            Handoff::EditImage => Some("Ctrl+E"),
+            Handoff::PinToScreen => Some("Ctrl+P"),
+            _ => None,
+        }
+    }
+
+    /// The entry a key pressed with Ctrl runs in both windows (`OnHistoryListKeyDown`, `OnWindowKeyDown`).
+    pub(crate) fn for_ctrl_key(key: &str) -> Option<Handoff> {
+        match key {
+            "u" => Some(Handoff::UploadFile),
+            "e" => Some(Handoff::EditImage),
+            "p" => Some(Handoff::PinToScreen),
+            _ => None,
+        }
+    }
+
+    /// Whether the application gave the window this action.
+    fn provided(self, svc: &crate::HistoryServices) -> bool {
+        match self {
+            Handoff::ShowImagePreview => svc.show_images.is_some(),
+            _ => self.action(svc).is_some(),
+        }
+    }
+
+    pub(crate) fn action(self, svc: &crate::HistoryServices) -> Option<crate::FileAction> {
+        match self {
+            Handoff::ShowImagePreview => None,
+            Handoff::UploadFile => svc.upload_file.clone(),
+            Handoff::EditImage => svc.edit_image.clone(),
+            Handoff::EditImageInPhotoEditor => svc.edit_image_in_photo_editor.clone(),
+            Handoff::TrimVideo => svc.trim_video.clone(),
+            Handoff::TrimAnimatedGif => svc.trim_animated_gif.clone(),
+            Handoff::PinToScreen => svc.pin_to_screen.clone(),
+            Handoff::AnalyzeImage => svc.analyze_image.clone(),
+        }
+    }
+
+    /// Whether the action takes this file: it exists, and is an image, a video or a GIF where the action needs one
+    /// (`InvokeFileService`, `OnTrimVideoClick`, `OnTrimAnimatedGifClick`).
+    pub(crate) fn accepts(self, path: &str) -> bool {
+        file_exists(path)
+            && match self {
+                Handoff::UploadFile => true,
+                Handoff::TrimVideo => is_video(path),
+                Handoff::TrimAnimatedGif => Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("gif")),
+                _ => is_image(path),
+            }
+    }
+}
+
+/// The hand-off entries the context menu shows for the selection: one item whose file the action takes, when the
+/// application gave the window that action. `single_path` is the file path of the only selected item, `None` for
+/// no selection or several. The Image history window has no "Show image preview": its first entry, "Open image",
+/// shows the image instead.
+pub(crate) fn handoffs(single_path: Option<&str>, image_history: bool, svc: &crate::HistoryServices) -> Vec<Handoff> {
+    let Some(path) = single_path else { return Vec::new() };
+    Handoff::ALL
+        .into_iter()
+        .filter(|h| !(image_history && *h == Handoff::ShowImagePreview))
+        .filter(|h| h.provided(svc) && h.accepts(path))
+        .collect()
+}
+
 fn stem(path: &str) -> String {
     Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
@@ -146,7 +264,6 @@ pub(crate) fn context_menu(view: &HistoryView, cx: &mut Context<HistoryView>) ->
     let has_linked = selected.iter().any(|i| has_linked_image(i));
     let favorite = selected.first().is_some_and(|i| i.favorite());
     let svc = view.services.clone();
-    let path = item.map(|i| i.file_path.clone()).unwrap_or_default();
 
     let weak = cx.entity().downgrade();
     // An item that runs `f` on the view.
@@ -247,25 +364,131 @@ pub(crate) fn context_menu(view: &HistoryView, cx: &mut Context<HistoryView>) ->
     entries.push(act(tr(s::HistoryWindows_Delete_from_history), i::CLEAR_LIST, Some("Delete"), |v, w, cx| v.confirm_delete(false, w, cx)));
     add(&mut entries, has_file, act(tr(s::HistoryWindows_Delete_file_and_history_item), i::FILE_DELETE, Some("Shift+Delete"), |v, w, cx| v.confirm_delete(true, w, cx)));
     entries.push(FlyoutEntry::Separator);
-    add(&mut entries, !images && image_file && svc.show_images.is_some(), act(tr(s::HistoryWindows_Show_image_preview), i::EYE, None, |v, _, cx| v.show_selected_image(cx)));
-    add(&mut entries, file && svc.upload_file.is_some(), act(tr(s::HistoryWindows_Upload_file), i::UPLOAD, Some("Ctrl+U"), |v, _, cx| v.run_file_service(v.services.upload_file.clone(), false, cx)));
-    add(&mut entries, image_file && svc.edit_image.is_some(), act(tr(s::HistoryWindows_Edit_image), i::IMAGE_EDITOR, Some("Ctrl+E"), |v, _, cx| v.run_file_service(v.services.edit_image.clone(), true, cx)));
-    add(
-        &mut entries,
-        image_file && svc.edit_image_in_photo_editor.is_some(),
-        act(tr(s::HistoryWindows_EditImageInPhotoEditor), i::LAYERS, None, |v, _, cx| v.run_file_service(v.services.edit_image_in_photo_editor.clone(), true, cx)),
-    );
-    add(
-        &mut entries,
-        file && is_video(&path) && svc.trim_video.is_some(),
-        act(tr(s::HistoryWindows_TrimVideo), i::SCISSORS, None, |v, _, cx| v.run_file_service(v.services.trim_video.clone(), false, cx)),
-    );
-    add(
-        &mut entries,
-        file && path.to_lowercase().ends_with(".gif") && svc.trim_animated_gif.is_some(),
-        act(tr(s::HistoryWindows_TrimAnimatedGif), i::SCISSORS, None, |v, _, cx| v.run_file_service(v.services.trim_animated_gif.clone(), false, cx)),
-    );
-    add(&mut entries, image_file && svc.pin_to_screen.is_some(), act(tr(s::HistoryWindows_Pin_to_screen), i::PIN, Some("Ctrl+P"), |v, _, cx| v.run_file_service(v.services.pin_to_screen.clone(), true, cx)));
-    add(&mut entries, image_file && svc.analyze_image.is_some(), act(tr(s::HistoryWindows_Analyze_image), i::INSPECT_WINDOW, None, |v, _, cx| v.run_file_service(v.services.analyze_image.clone(), true, cx)));
+    for handoff in handoffs(item.map(|i| i.file_path.as_str()), images, &svc) {
+        let w = weak.clone();
+        let e = FlyoutEntry::item(handoff.label(), handoff.icon(), move |cx| with_view(&w, cx, move |v, _, cx| v.run_handoff(handoff, cx)));
+        entries.push(match handoff.gesture() {
+            Some(g) => e.gesture(g),
+            None => e,
+        });
+    }
     tidy(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{handoffs, Handoff};
+    use crate::{FileAction, HistoryServices};
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    fn noop() -> Option<FileAction> {
+        Some(Rc::new(|_, _| {}))
+    }
+
+    /// Every action the C# app gives the windows (`TaskHelpers.OpenHistory`).
+    fn all_services() -> HistoryServices {
+        HistoryServices {
+            upload_file: noop(),
+            edit_image: noop(),
+            edit_image_in_photo_editor: noop(),
+            trim_video: noop(),
+            trim_animated_gif: noop(),
+            pin_to_screen: noop(),
+            analyze_image: noop(),
+            show_images: Some(Rc::new(|_, _, _| {})),
+            download_image: None,
+        }
+    }
+
+    /// A throwaway history folder: an image, an animated GIF, a video and a text file, and a path that is missing.
+    struct Files {
+        dir: PathBuf,
+    }
+
+    impl Files {
+        fn new(name: &str) -> Self {
+            let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+            let dir = std::env::temp_dir().join(format!("sharex-history-handoff-{name}-{}-{nonce}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in ["shot.png", "anim.GIF", "clip.mp4", "notes.txt"] {
+                std::fs::write(dir.join(f), b"x").unwrap();
+            }
+            Files { dir }
+        }
+
+        fn path(&self, name: &str) -> String {
+            self.dir.join(name).to_string_lossy().into_owned()
+        }
+    }
+
+    impl Drop for Files {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    use Handoff::*;
+
+    #[test]
+    fn history_window_shows_each_handoff_for_the_files_it_takes() {
+        let files = Files::new("history");
+        let svc = all_services();
+        let shown = |name: &str| handoffs(Some(&files.path(name)), false, &svc);
+        assert_eq!(shown("shot.png"), vec![ShowImagePreview, UploadFile, EditImage, EditImageInPhotoEditor, PinToScreen, AnalyzeImage]);
+        assert_eq!(shown("anim.GIF"), vec![ShowImagePreview, UploadFile, EditImage, EditImageInPhotoEditor, TrimAnimatedGif, PinToScreen, AnalyzeImage]);
+        assert_eq!(shown("clip.mp4"), vec![UploadFile, TrimVideo]);
+        assert_eq!(shown("notes.txt"), vec![UploadFile]);
+        assert_eq!(shown("missing.png"), Vec::<Handoff>::new());
+        // A URL-only entry has no file path.
+        assert_eq!(handoffs(Some(""), false, &svc), Vec::<Handoff>::new());
+        // No selection, or several items.
+        assert_eq!(handoffs(None, false, &svc), Vec::<Handoff>::new());
+    }
+
+    #[test]
+    fn image_history_window_opens_images_from_its_first_entry_instead_of_show_image_preview() {
+        let files = Files::new("image-history");
+        let svc = all_services();
+        assert_eq!(
+            handoffs(Some(&files.path("shot.png")), true, &svc),
+            vec![UploadFile, EditImage, EditImageInPhotoEditor, PinToScreen, AnalyzeImage]
+        );
+        assert_eq!(handoffs(Some(&files.path("clip.mp4")), true, &svc), vec![UploadFile, TrimVideo]);
+    }
+
+    #[test]
+    fn an_action_the_application_did_not_give_is_hidden() {
+        let files = Files::new("services");
+        let svc = HistoryServices { upload_file: noop(), edit_image: noop(), pin_to_screen: noop(), ..Default::default() };
+        assert_eq!(handoffs(Some(&files.path("shot.png")), false, &svc), vec![UploadFile, EditImage, PinToScreen]);
+        assert_eq!(handoffs(Some(&files.path("anim.GIF")), false, &svc), vec![UploadFile, EditImage, PinToScreen]);
+        assert_eq!(handoffs(Some(&files.path("clip.mp4")), false, &svc), vec![UploadFile]);
+        assert_eq!(handoffs(Some(&files.path("shot.png")), false, &HistoryServices::default()), Vec::<Handoff>::new());
+    }
+
+    #[test]
+    fn running_an_action_checks_the_file_again() {
+        let files = Files::new("accepts");
+        assert!(UploadFile.accepts(&files.path("notes.txt")));
+        assert!(!UploadFile.accepts(&files.path("missing.txt")));
+        assert!(!EditImage.accepts(&files.path("clip.mp4")));
+        assert!(PinToScreen.accepts(&files.path("anim.GIF")));
+        assert!(!TrimVideo.accepts(&files.path("shot.png")));
+        assert!(!TrimAnimatedGif.accepts(&files.path("shot.png")));
+        assert!(TrimAnimatedGif.accepts(&files.path("anim.GIF")));
+    }
+
+    #[test]
+    fn shortcuts_and_icons_match_the_reference_menu() {
+        let gestures: Vec<_> = Handoff::ALL.iter().map(|h| h.gesture()).collect();
+        assert_eq!(gestures, vec![None, Some("Ctrl+U"), Some("Ctrl+E"), None, None, None, Some("Ctrl+P"), None]);
+        assert_eq!(Handoff::for_ctrl_key("u"), Some(UploadFile));
+        assert_eq!(Handoff::for_ctrl_key("e"), Some(EditImage));
+        assert_eq!(Handoff::for_ctrl_key("p"), Some(PinToScreen));
+        assert_eq!(Handoff::for_ctrl_key("t"), None);
+        use sharex_icons::app as i;
+        let icons: Vec<_> = Handoff::ALL.iter().map(|h| h.icon()).collect();
+        assert_eq!(icons, vec![i::EYE, i::UPLOAD, i::IMAGE_EDITOR, i::LAYERS, i::SCISSORS, i::SCISSORS, i::PIN, i::INSPECT_WINDOW]);
+    }
 }
