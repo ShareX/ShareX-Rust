@@ -411,6 +411,16 @@ fn copy(state: &gpui::Entity<SelectableTextState>, cx: &mut App) {
     }
 }
 
+/// The context flyout's menu. `SelectableTextBlockContextFlyout` is a Fluent `MenuFlyout`, not a ShareX `ContextMenu`,
+/// so it has the presenter's frame (#537).
+fn context_flyout(
+    id: SharedString,
+    source: impl Fn(&App) -> Vec<FlyoutEntry> + 'static,
+    on_close: impl Fn(&mut Window, &mut App) + 'static,
+) -> FlyoutMenu {
+    FlyoutMenu::menu_flyout(id, source, on_close)
+}
+
 /// Opens the context flyout at `position` (`SelectableTextBlockContextFlyout`, its top-left at the pointer as the C#
 /// one opens): Copy with its gesture, enabled while something is selected. It takes the keyboard as the C# flyout does,
 /// with Copy highlighted when it is enabled, and gives the focus back when it closes.
@@ -421,7 +431,7 @@ fn open_menu(state: &Entity<SelectableTextState>, id: &SharedString, position: P
     };
     let (copy_state, close_state) = (state.downgrade(), state.downgrade());
     let menu = cx.new(|_| {
-        let menu = FlyoutMenu::context(
+        let menu = context_flyout(
             SharedString::from(format!("{id}-menu")),
             move |_| {
                 menu_items(can_copy)
@@ -735,6 +745,11 @@ fn build(id: SharedString, text: SharedString, on_click: Option<ClickAction>, wi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_copy_flyout_is_a_menu_flyout() {
+        assert!(context_flyout("text-menu".into(), |_| Vec::new(), |_, _| {}).is_menu_flyout());
+    }
 
     fn chars(s: &str) -> Vec<char> {
         s.chars().collect()

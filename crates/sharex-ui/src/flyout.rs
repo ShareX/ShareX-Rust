@@ -6,7 +6,8 @@
 //! `MenuIconPresenterMargin` (12px); the header; the input gesture 24px after it; the 8px submenu chevron 12px after
 //! that. Items are 28px tall with padding 7,2 and separators have margins 6,2 (`ShareX.Density.Menu.*`); the menu has
 //! a 1px border, radius 6, padding 6,2 (`ShareX.Density.Menu.Padding`) and a 4px scroller margin above and below.
-//! The sizes in parentheses are the default spacing; they follow the Menus spacing slider.
+//! The sizes in parentheses are the default spacing; they follow the Menus spacing slider. Submenus have Fluent's
+//! presenter frame instead ([`chrome`]).
 //!
 //! An open menu takes the keyboard focus and answers the keys as ShareX's menus do ([`nav`]); it keeps the other keys
 //! from the window under it, and gives the focus back when it closes. The item the keyboard highlights has Fluent's
@@ -28,7 +29,7 @@ use gpui::{
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, WeakEntity, WeakFocusHandle,
     Window,
 };
-use nav::{Key, Nav, Outcome, Row};
+use nav::{Key, Nav, Outcome, Press, Row};
 use sharex_theme::{Palette, Rgba8};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -405,6 +406,39 @@ struct Highlight {
     gesture: Rgba8,
 }
 
+/// A menu level's frame: its corner radius, its border colour, and whether it casts a shadow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Chrome {
+    pub(crate) radius: f32,
+    pub(crate) border: Rgba8,
+    pub(crate) shadow: bool,
+}
+
+/// `OverlayCornerRadius` in Fluent 12.1.6, the corner radius of `MenuFlyoutPresenter` and of a `MenuItem`'s popup.
+const PRESENTER_RADIUS: f32 = 5.0;
+
+/// The frame of a menu level. ShareX styles only the `ContextMenu` itself (radius 6, `ShareX.Brush.Border`). A
+/// `MenuFlyout` and every submenu, a `ContextMenu`'s too (the `MenuItem` template's `PART_Popup` border), keep
+/// Fluent's presenter frame: `OverlayCornerRadius`, the `MenuFlyoutPresenterBorderBrush` border ([`presenter_border`])
+/// and no shadow. Measured on screen on the C# selectable text and scroll bar flyouts and on the Capture menu's Window
+/// submenu (#537).
+pub(crate) fn chrome(menu_flyout: bool, depth: usize, p: &Palette) -> Chrome {
+    if menu_flyout || depth > 0 {
+        Chrome { radius: PRESENTER_RADIUS, border: presenter_border(p), shadow: false }
+    } else {
+        Chrome { radius: 6.0, border: p.border, shadow: true }
+    }
+}
+
+/// The presenter's border as it looks on screen. `MenuFlyoutPresenterBorderBrush` is
+/// `SystemControlTransientBorderBrush`, black at 36% (dark) or 14% (light), over an edge pixel that is half the menu's
+/// background and half the window under the popup. Measured over the C# Metadata window: #1A1A1A between the menu's
+/// #2B2B2B and the window's #242424 (dark), #D5D5D5 between #F2F2F2 and #FDFDFD (light). A GPUI menu is drawn over its
+/// own background, so it takes those colours.
+fn presenter_border(p: &Palette) -> Rgba8 {
+    if p.is_dark() { Rgba8::rgb(0x1A1A1A) } else { Rgba8::rgb(0xD5D5D5) }
+}
+
 fn highlight(p: &Palette) -> Highlight {
     if p.is_dark() {
         Highlight { background: Rgba8::argb(0x19FFFFFF), foreground: Rgba8::rgb(0xFFFFFF), gesture: Rgba8::argb(0x99FFFFFF) }
@@ -491,12 +525,19 @@ impl FlyoutMenu {
 
     /// A `MenuFlyout` (a control's `ContextFlyout`): the [`FlyoutMenu::context`] items in Fluent's
     /// `MenuFlyoutPresenter`, which ShareX's styles give 6,2 item margins and 6,4 separator margins
-    /// (`MenuFlyoutPresenter MenuItem`, `MenuFlyoutPresenter Separator`). The presenter keeps Fluent's look: radius 8
-    /// (`OverlayCornerRadius`), the `SystemControlTransientBorderBrush` border, no padding past the 4px scroller margin
-    /// (the template pads with `FlyoutBorderThemePadding`, not the `MenuFlyoutPresenterThemePadding` ShareX sets) and
-    /// no shadow. Measured on the C# scroll bar menu: 34px items 7px in from the border, 1px separators 6px in.
+    /// (`MenuFlyoutPresenter MenuItem`, `MenuFlyoutPresenter Separator`). The presenter keeps Fluent's frame
+    /// ([`chrome`]) and has no padding past the 4px scroller margin (the template pads with
+    /// `FlyoutBorderThemePadding`, not the `MenuFlyoutPresenterThemePadding` ShareX sets). Measured on the C# scroll bar
+    /// menu: 34px items 7px in from the border, 1px separators 6px in. Used for the flyouts that are a control's
+    /// `ContextFlyout` in C# rather than a ShareX `ContextMenu`: the scroll bar's and the selectable text's.
     pub fn menu_flyout(id: impl Into<SharedString>, source: impl Fn(&App) -> Vec<FlyoutEntry> + 'static, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         Self { menu_flyout: true, ..Self::context(id, source, on_close) }
+    }
+
+    /// Whether this is a `MenuFlyout` ([`FlyoutMenu::menu_flyout`]) rather than a `ContextMenu`.
+    #[cfg(test)]
+    pub(crate) fn is_menu_flyout(&self) -> bool {
+        self.menu_flyout
     }
 
     /// The view of the submenu of row `index`.
@@ -535,7 +576,7 @@ impl FlyoutMenu {
                 shared.levels[depth] = child.downgrade();
                 OpenSubmenu::Menu(child)
             }
-            SubmenuSource::Grid(grid) => OpenSubmenu::Grid(cx.new(|_| ToolGrid::new(grid, 6.0, on_close))),
+            SubmenuSource::Grid(grid) => OpenSubmenu::Grid(cx.new(|_| ToolGrid::new(grid, PRESENTER_RADIUS, on_close).in_submenu())),
         }
     }
 
@@ -582,15 +623,13 @@ impl FlyoutMenu {
         self.focus = Some(handle);
     }
 
-    /// A key pressed while the menu has the focus. Every key but the Alt ones (the system's, such as Alt+F4) stays
-    /// with the menu, as with the C# menu's popup.
+    /// A key pressed while the menu has the focus ([`nav::press`]): the Alt ones but Alt+Escape go on to the window,
+    /// every other key stays with the menu.
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
-        if k.modifiers.alt {
-            return;
-        }
+        let Press::Keep(key) = nav::press(&k.key, k.modifiers.alt, k.modifiers.shift) else { return };
         cx.stop_propagation();
-        if let Some(key) = Key::from_name(&k.key, k.modifiers.shift) {
+        if let Some(key) = key {
             self.press(key, window, cx);
         }
     }
@@ -810,6 +849,7 @@ impl Render for FlyoutMenu {
         };
         let open_row = self.open_child.as_ref().map(|(index, _)| *index);
         let lit = highlight(&p);
+        let chrome = chrome(self.menu_flyout, self.depth, &p);
         let (focus_primary, focus_secondary) = crate::focus::focus_colors(&p);
         let any_children = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.children.is_some()));
         let full = self.full;
@@ -1059,10 +1099,10 @@ impl Render for FlyoutMenu {
             .line_height(gpui::relative(theme.line_height))
             .bg(hsla(p.background_menu))
             .border_1()
-            .border_color(hsla(if self.menu_flyout { crate::date_picker::flyout_border(&p) } else { p.border }))
-            .rounded(px(if self.menu_flyout { 8.0 } else { 6.0 }))
+            .border_color(hsla(chrome.border))
+            .rounded(px(chrome.radius))
             .map(|m| thickness_padding(m, presenter))
-            .when(!self.menu_flyout, |m| {
+            .when(chrome.shadow, |m| {
                 m.shadow(vec![gpui::BoxShadow {
                     color: hsla(sharex_theme::Rgba8::argb(0x40000000)),
                     offset: gpui::point(px(0.0), px(8.0)),
@@ -1348,6 +1388,22 @@ mod tests {
         assert_eq!(style.side_space(&d), 12.0);
         // Seven items and three separators make the 303px menu: the 1px border and the 4px scroller margin at each end.
         assert_eq!(2.0 + 8.0 + 7.0 * 38.0 + 3.0 * 9.0, 303.0);
+    }
+
+    #[test]
+    fn menu_flyouts_and_submenus_have_the_fluent_presenter_frame() {
+        for p in [Palette::dark(), Palette::light()] {
+            // A `ContextMenu` itself: ShareX's style.
+            let context = chrome(false, 0, &p);
+            assert_eq!((context.radius, context.border), (6.0, p.border));
+            // A `MenuFlyout`, its submenus, and a `ContextMenu`'s submenus: `OverlayCornerRadius` 5, the transient
+            // border as measured on screen, no shadow.
+            for (menu_flyout, depth) in [(true, 0), (true, 1), (false, 1), (false, 2)] {
+                assert_eq!(chrome(menu_flyout, depth, &p), Chrome { radius: 5.0, border: presenter_border(&p), shadow: false });
+            }
+        }
+        assert_eq!(presenter_border(&Palette::dark()), Rgba8::rgb(0x1A1A1A));
+        assert_eq!(presenter_border(&Palette::light()), Rgba8::rgb(0xD5D5D5));
     }
 
     #[test]
