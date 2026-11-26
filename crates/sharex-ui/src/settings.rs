@@ -6,6 +6,7 @@
 
 use crate::color_picker::{ColorPicker, ColorPickerEvent};
 use crate::combo::{self, ComboKeys};
+use crate::escape::Escape;
 use crate::scroll_bar::ScrollBarExt;
 use crate::form::{check_box, combo_box, combo_list, compact_button, frame_input, hint, section_title, settings_text_box, settings_text_box_for, text_box_frame_for};
 use crate::{hsla, icon, Theme};
@@ -249,9 +250,45 @@ pub struct SettingsView {
     /// The page a search picked, and the search: it stays listed while the search is the same, as the C# window
     /// matches a search once, even if the hook changed the text that matched (`SettingsSearch.Apply`).
     search_pick: Option<(String, &'static str)>,
+    /// What closing the window runs first (set with [`SettingsView::on_close`]): the caption's close button and
+    /// Escape both go through it.
+    closing: Option<Closing>,
 }
 
+type Closing = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
+
 impl SettingsView {
+    /// Runs `closing` when the window is asked to close, by its caption's close button, the system or Escape; the
+    /// window closes only when it returns true (`on_window_should_close`).
+    pub fn on_close(&mut self, window: &mut Window, cx: &App, closing: impl Fn(&mut Window, &mut App) -> bool + 'static) {
+        let closing: Closing = Rc::new(closing);
+        self.closing = Some(closing.clone());
+        window.on_window_should_close(cx, move |window, cx| closing(window, cx));
+    }
+
+    /// `OnWindowKeyDown`: Escape closes the open combo box list or menu, then the window, whatever has the focus.
+    /// An open color picker doesn't take it: the C# window closes with its color popup open.
+    fn key_down(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let popup_open = self.open_combo.is_some() || self.open_menu.is_some();
+        // An editor over the page (a clipboard format) is a row's own view, which handles Escape itself.
+        match crate::escape::route(&e.keystroke.key, crate::escape::blocked(window, cx), popup_open, false) {
+            Escape::ClosePopup => {
+                // As a press outside it closes it (the dismiss layer).
+                (self.on_change)(cx);
+                self.open_combo = None;
+                self.open_menu = None;
+                cx.notify();
+            }
+            Escape::CloseWindow => {
+                self.close_color_picker(cx);
+                let closing = self.closing.clone();
+                crate::escape::close_window(window, cx, move |window, cx| closing.is_none_or(|closing| closing(window, cx)));
+            }
+            Escape::Ignore | Escape::CloseModal => return,
+        }
+        cx.stop_propagation();
+    }
+
     /// `on_change` runs after every change (to save, refresh menus, ...).
     pub fn new(pages: impl Fn(&App) -> Vec<Page> + 'static, on_change: impl Fn(&mut App) + 'static, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let pages: Rc<dyn Fn(&App) -> Vec<Page>> = Rc::new(pages);
@@ -281,6 +318,7 @@ impl SettingsView {
             section_title_top: 4.0,
             on_select: None,
             search_pick: None,
+            closing: None,
         }
     }
 
@@ -871,6 +909,9 @@ impl Render for SettingsView {
         crate::a11y::focus_container(div().id("settings"))
             .track_focus(&self.focus)
             .map(crate::focus::tab_navigation)
+            // A bubbling handler, as `OnWindowKeyDown`: an open combo box or menu, or an editor over the page, that
+            // has the focus takes Escape first.
+            .on_key_down(cx.listener(Self::key_down))
             .size_full()
             .relative()
             .flex()

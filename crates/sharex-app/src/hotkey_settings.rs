@@ -14,6 +14,7 @@ use sharex_icons::app as i;
 use sharex_l10n::{helpers as h, main as m, tr};
 use sharex_theme::Rgba8;
 use sharex_ui::controls::button_frame;
+use sharex_ui::escape::{self, Escape};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu, Toggle};
 use sharex_ui::{hsla, icon, Theme};
@@ -58,12 +59,7 @@ pub fn open(cx: &mut App) {
     };
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
-        window.on_window_should_close(cx, |_, cx| {
-            crate::hotkeys::register_all(cx);
-            AppState::get_mut(cx).save();
-            crate::main_window::refresh(cx);
-            true
-        });
+        window.on_window_should_close(cx, closing);
         let view = cx.new(|cx| HotkeySettingsWindow { selected: None, capturing: None, capture_ended: None, seen_while_capturing: None, task_menu: None, confirm_reset: false, focus: cx.focus_handle() });
         let focus = view.read(cx).focus.clone();
         window.focus(&focus, cx);
@@ -73,6 +69,14 @@ pub fn open(cx: &mut App) {
         Ok(handle) => cx.global_mut::<OpenWindow>().0 = Some(handle),
         Err(e) => log::error!("{e:#}"),
     }
+}
+
+/// Closing the window, by its caption's close button or Escape: the hotkeys are registered again and saved.
+fn closing(_: &mut Window, cx: &mut App) -> bool {
+    crate::hotkeys::register_all(cx);
+    AppState::get_mut(cx).save();
+    crate::main_window::refresh(cx);
+    true
 }
 
 /// `HotkeyType` category names (`EnumExtensions.HotkeyType_Category_*`).
@@ -215,8 +219,32 @@ impl HotkeySettingsWindow {
         }
     }
 
-    /// Without the Windows key reader, keys come from the window (letters, digits, F keys, navigation keys).
-    fn on_key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// `OnWindowKeyDown`: Escape closes the task menu, then the reset question, then the window. While a hotkey is
+    /// being captured Escape is the capture's (`OnHotkeyKeyDown` clears the hotkey), and so is a key that just
+    /// ended a capture (its default is prevented).
+    ///
+    /// Without the Windows key reader, the captured keys come from the window too (letters, digits, F keys,
+    /// navigation keys).
+    fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.capturing.is_none() && !window.default_prevented() {
+            match escape::route(&e.keystroke.key, escape::blocked(window, cx), self.task_menu.is_some(), self.confirm_reset) {
+                Escape::Ignore => {}
+                Escape::ClosePopup => {
+                    self.task_menu = None;
+                    cx.notify();
+                    return cx.stop_propagation();
+                }
+                Escape::CloseModal => {
+                    self.confirm_reset = false;
+                    cx.notify();
+                    return cx.stop_propagation();
+                }
+                Escape::CloseWindow => {
+                    escape::close_window(window, cx, closing);
+                    return cx.stop_propagation();
+                }
+            }
+        }
         if cfg!(windows) {
             return;
         }
@@ -661,6 +689,7 @@ impl Render for HotkeySettingsWindow {
 /// GPUI key names to Windows Forms key codes, for platforms without the Windows key reader.
 fn gpui_key_code(key: &str) -> Option<i32> {
     let code = match key {
+        "escape" => 27,
         "space" => 32,
         "backspace" => 8,
         "enter" => 13,
