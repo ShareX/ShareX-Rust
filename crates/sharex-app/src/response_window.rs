@@ -2,6 +2,7 @@
 //! singleton 820x600 window displaying Result URLs/errors, HTTP Response info (status, URL, headers, body),
 //! and editable Response text with JSON and XML pretty-formatting.
 
+use gpui::component::Sizable as _;
 use gpui::component::input::{Textarea, TextareaState};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight,
@@ -15,6 +16,7 @@ use sharex_ui::controls::button_frame;
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::http::ResponseInfo;
 use sharex_uploaders::UploadResult;
+use crate::migration_report::line_box;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
@@ -441,7 +443,7 @@ impl ResponseWindow {
         cx.notify();
     }
 
-    fn header(&self, p: &Palette) -> gpui::Div {
+    fn header(&self, p: &Palette, line_height: f32) -> gpui::Div {
         let summary = if self.result.is_error() {
             tr(u::ResponseWindow_The_upload_completed_with_an_error)
         } else {
@@ -476,16 +478,19 @@ impl ResponseWindow {
                     .flex_col()
                     .gap(px(3.0))
                     .child(
+                        // Avalonia rounds each line up to whole pixels: 24px text takes 32, 13px text 18.
                         div()
                             .text_size(px(24.0))
+                            .line_height(line_box(24.0, line_height))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(p.text))
                             .child(SharedString::from(tr(u::ResponseWindow_Upload_response))),
                     )
                     .child(
+                        // `TextBlock.page-description` keeps the global `TextBlock`'s SemiBold.
                         div()
                             .text_size(px(13.0))
-                            .font_weight(FontWeight::NORMAL)
+                            .line_height(line_box(13.0, line_height))
                             .text_color(hsla(p.text_secondary))
                             .child(SharedString::from(summary)),
                     ),
@@ -522,6 +527,8 @@ impl ResponseWindow {
                     .relative()
                     .px(px(11.0))
                     .py(px(6.0))
+                    // The label's line is rounded up to 18, so the item is 30 high.
+                    .line_height(line_box(13.0, Theme::get(cx).line_height))
                     .rounded(px(4.0))
                     .cursor_pointer()
                     .flex()
@@ -618,6 +625,7 @@ impl ResponseWindow {
     }
 
     fn response_text_panel(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let line_height = Theme::get(cx).line_height;
         let text_entity = self.response_text.clone();
         let bar = div()
             .flex()
@@ -649,15 +657,12 @@ impl ResponseWindow {
             .flex_col()
             .gap(px(8.0))
             .child(content_card(p).p(px(8.0)).child(bar))
-            .when_some(self.format_error.clone(), |d, err| {
-                d.child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(hsla(p.task_cancel_border))
-                        .child(SharedString::from(err)),
-                )
-            })
+            // `FormatStatusText`'s row: hidden it is empty, but the grid's `RowSpacing` still puts 8 on each side of it,
+            // so the text card sits 8 lower than on the other two pages (measured on the reference: 226 against 218).
+            // Shown, it is a plain `TextBlock`: 13px SemiBold on an 18px line, wrapped.
+            .child(div().when_some(self.format_error.clone(), |d, err| {
+                d.line_height(line_box(13.0, line_height)).text_color(hsla(p.task_cancel_border)).child(SharedString::from(err))
+            }))
             .child(editor_card(&self.response_text, false, p))
             .into_any_element()
     }
@@ -671,17 +676,23 @@ fn content_card(p: &Palette) -> gpui::Div {
         .rounded(px(6.0))
 }
 
+/// Cascadia Mono's line spacing relative to its size: (ascender 1900 + descender 480) / 2048. A `TextBox` spaces its
+/// lines by it without rounding (12px text: 13.95).
+pub(crate) const CASCADIA_MONO_LINE_HEIGHT: f32 = 2380.0 / 2048.0;
+
 /// A content card holding a `TextBox.response-text`: no border or background of its own, padding 11.
 fn editor_card(state: &Entity<TextareaState>, readonly: bool, p: &Palette) -> gpui::Div {
     content_card(p)
         .flex_1()
         .min_h_0()
-        .p(px(11.0))
+        // The extra-small textarea pads its text 4 left and right and 0 above and below, so 7 more makes the 11.
+        .px(px(7.0))
+        .py(px(11.0))
         .font_family("Cascadia Mono")
         .text_size(px(12.0))
         .font_weight(FontWeight::NORMAL)
         .child(focused_response_text(state.clone(), p))
-        .child(Textarea::new(state).appearance(false).readonly(readonly).h_full())
+        .child(Textarea::new(state).appearance(false).readonly(readonly).with_size(gpui::component::Size::XSmall).text_size(px(12.0)).line_height(px(12.0 * CASCADIA_MONO_LINE_HEIGHT)).h_full())
 }
 
 /// The focused look of a `TextBox.response-text`, laid over the card inside its border and under the text. The class
@@ -703,11 +714,11 @@ fn focused_response_text(state: Entity<TextareaState>, p: &Palette) -> impl Into
 }
 
 fn action_button(id: &'static str, icon_key: &'static str, label: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    // Named after its text.
+    // Named after its text. `Button.compact` (`MinHeight` 30, `Padding` 10,4): the global `Button` style's
+    // `Height="40"` still wins over the `MinHeight`, so it is 40 high.
     sharex_ui::a11y::name(button_frame(id, p, false, false), label)
-        .min_h(px(30.0))
+        .h(px(40.0))
         .px(px(10.0))
-        .py(px(4.0))
         .flex()
         .items_center()
         .gap(px(6.0))
@@ -722,7 +733,7 @@ impl Render for ResponseWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
-        let header = self.header(&p);
+        let header = self.header(&p, theme.line_height);
         let tabs = self.tabs(&p, window, cx);
         let body = match self.section {
             Section::Result => self.result_panel(&p),

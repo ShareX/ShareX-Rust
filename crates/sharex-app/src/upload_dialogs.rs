@@ -699,45 +699,108 @@ impl InputPromptState {
     }
 }
 
-/// Pure state for a `{select:a|b|c}` prompt (`ParserSelectWindow`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Pure state for a `{select:a|b|c}` prompt (`ParserSelectWindow`): a button per option, and a click on one
+/// chooses it.
+#[derive(Clone, Debug, PartialEq)]
 struct SelectPromptState {
     values: Vec<String>,
-    selected: usize,
+    /// Every button is as wide as the widest (`button.Width = maxButtonWidth`), measured when the window opens.
+    button_width: f32,
 }
 
 impl SelectPromptState {
-    /// Filters out empty options (matching `ParserSelectWindow`) and selects the first item.
+    /// Filters out empty options, as `ParserSelectWindow` does.
     fn new(values: &[String]) -> Self {
         let values: Vec<String> = values.iter().filter(|v| !v.is_empty()).cloned().collect();
-        Self { values, selected: 0 }
+        Self { values, button_width: 0.0 }
     }
 
     fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
 
-    fn selected_value(&self) -> Option<String> {
-        self.values.get(self.selected).cloned()
+    /// A click (or Enter or Space) on the button at `index` chooses its value (`Select(text)`).
+    fn choose(&self, index: usize) -> Option<String> {
+        self.values.get(index).cloned()
     }
 
-    fn select_index(&mut self, index: usize) {
-        if index < self.values.len() {
-            self.selected = index;
-        }
-    }
-
-    fn move_selection(&mut self, delta: isize) {
-        if self.values.is_empty() {
-            return;
-        }
-        let max = (self.values.len() - 1) as isize;
-        self.selected = (self.selected as isize + delta).clamp(0, max) as usize;
+    /// Closing the window without a click returns `SelectedText`, which starts as the first option.
+    fn closed_value(&self) -> Option<String> {
+        self.values.first().cloned()
     }
 
     fn fallback(values: &[String]) -> Option<String> {
         values.iter().find(|v| !v.is_empty()).cloned()
     }
+}
+
+/// `ParserSelectWindow.ItemsPerColumn`: the buttons fill columns of ten, left to right.
+const SELECT_ITEMS_PER_COLUMN: usize = 10;
+/// The global `Button` style's `Height="40"` wins over `Button.parser-option`'s `MinHeight="38"`.
+const SELECT_BUTTON_HEIGHT: f32 = 40.0;
+/// `Button.parser-option`: `Padding="12,7"`, `FontSize="16"`; the global `Button` style's border is 1.
+const SELECT_PADDING_X: f32 = 12.0;
+const SELECT_FONT_SIZE: f32 = 16.0;
+/// `ColumnsPanel`'s `Spacing="6"` between columns, each column's `Spacing = 6` between buttons, `Margin="8"`.
+const SELECT_SPACING: f32 = 6.0;
+const SELECT_MARGIN: f32 = 8.0;
+/// `MinWidth="200"`, `MinHeight="50"`.
+const SELECT_MIN_SIZE: (f32, f32) = (200.0, 50.0);
+
+/// The size of a `ParserSelectWindow` (`SizeToContent="WidthAndHeight"`) and of its buttons.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SelectLayout {
+    button_width: f32,
+    columns: usize,
+    rows: usize,
+    width: f32,
+    height: f32,
+}
+
+/// The layout for options whose text is `text_widths` wide: each button is its text plus padding and border,
+/// rounded up (`Math.Ceiling(button.DesiredSize.Width)`), and all take the widest.
+fn select_layout(text_widths: &[f32]) -> SelectLayout {
+    let count = text_widths.len();
+    let columns = count.div_ceil(SELECT_ITEMS_PER_COLUMN);
+    let rows = count.min(SELECT_ITEMS_PER_COLUMN);
+    let button_width = text_widths.iter().map(|w| (w + 2.0 * (SELECT_PADDING_X + 1.0)).ceil()).fold(0.0, f32::max);
+    let span = |n: usize, size: f32| if n == 0 { 0.0 } else { n as f32 * size + (n - 1) as f32 * SELECT_SPACING };
+    SelectLayout {
+        button_width,
+        columns,
+        rows,
+        width: (2.0 * SELECT_MARGIN + span(columns, button_width)).max(SELECT_MIN_SIZE.0),
+        height: (2.0 * SELECT_MARGIN + span(rows, SELECT_BUTTON_HEIGHT)).max(SELECT_MIN_SIZE.1),
+    }
+}
+
+/// The font of a button's string content, at the option size.
+fn select_font() -> gpui::Font {
+    gpui::Font { weight: FontWeight::NORMAL, ..gpui::font(sharex_ui::fonts::INTER) }
+}
+
+/// The options' text widths before the window exists, from the font's advances, to open it centred at about the
+/// right size; [`PromptDialog::new`] measures the shaped text and corrects the size.
+fn select_text_widths_estimate(values: &[String], cx: &App) -> Vec<f32> {
+    let text_system = cx.text_system();
+    let font_id = text_system.resolve_font(&select_font());
+    let measure = |line: &str| line.chars().map(|c| text_system.advance(font_id, px(SELECT_FONT_SIZE), c).map(|s| f32::from(s.width)).unwrap_or(0.0)).sum();
+    values.iter().map(|v| select_text_width(v, measure)).collect()
+}
+
+fn select_text_widths(values: &[String], window: &Window) -> Vec<f32> {
+    let measure = |line: &str| {
+        let text = SharedString::from(line.to_string());
+        let run = gpui::TextRun { len: text.len(), font: select_font(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        f32::from(window.text_system().shape_line(text, px(SELECT_FONT_SIZE), &[run], None).width)
+    };
+    values.iter().map(|v| select_text_width(v, measure)).collect()
+}
+
+/// An option's text is as wide as its widest line (a value taken from a response can hold line breaks), measured
+/// one line at a time.
+fn select_text_width(value: &str, measure: impl Fn(&str) -> f32) -> f32 {
+    value.split('\n').map(|line| measure(line.trim_end_matches('\r'))).fold(0.0, f32::max)
 }
 
 /// Pure state for the per-upload destination picker (R008 §3.3): the routed instance cannot take the upload, so
@@ -1001,7 +1064,9 @@ impl Drop for PromptDialog {
         if self.opened.load(Ordering::Acquire) {
             match &self.body {
                 // Closed without confirming: no value, and the picker never falls back to another instance.
-                PromptBody::InputBox { .. } | PromptBody::Select(_) | PromptBody::PickInstance(_) => self.reply.resolve_value(None),
+                PromptBody::InputBox { .. } | PromptBody::PickInstance(_) => self.reply.resolve_value(None),
+                // `ParserSelectWindowIntegration` returns `SelectedText` however the window closes.
+                PromptBody::Select(select) => self.reply.resolve_value(select.closed_value()),
                 PromptBody::OutputBox { .. } => self.reply.resolve_ack(),
                 PromptBody::Email { .. } => self.reply.resolve_email(None),
             }
@@ -1018,8 +1083,10 @@ fn open_prompt(req: PromptRequest, cx: &mut App) {
             (input_box_window_title(title), 520.0, 180.0, 384.0, 120.0, false, PromptReply::Value(Arc::new(Mutex::new(Some(reply.clone())))))
         }
         PromptRequest::Select { values, reply } => {
-            let h = (168.0 + values.len().min(8) as f32 * 38.0).clamp(240.0, 460.0);
-            (tr(u::ParserSelectWindow_ShareX_Select).to_string(), 440.0, h, 320.0, 220.0, true, PromptReply::Value(Arc::new(Mutex::new(Some(reply.clone())))))
+            // `SizeToContent="WidthAndHeight"`, `CanResize="False"`, `CenterScreen`.
+            let layout = select_layout(&select_text_widths_estimate(values, cx));
+            let (min_w, min_h) = SELECT_MIN_SIZE;
+            (tr(u::ParserSelectWindow_ShareX_Select).to_string(), layout.width, layout.height, min_w, min_h, false, PromptReply::Value(Arc::new(Mutex::new(Some(reply.clone())))))
         }
         PromptRequest::OutputBox { title, reply, .. } => {
             (output_box_window_title(title), 900.0, 650.0, 520.0, 360.0, true, PromptReply::Ack(Arc::new(Mutex::new(Some(reply.clone())))))
@@ -1045,8 +1112,13 @@ fn open_prompt(req: PromptRequest, cx: &mut App) {
     };
     let reply_for_view = reply_handle.clone_handle();
     let opened_for_view = opened.clone();
+    // `ParserSelectWindow` is `Topmost="True"`.
+    let topmost = matches!(req, PromptRequest::Select { .. });
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
+        if topmost {
+            crate::platform::set_topmost(window, true);
+        }
         cx.new(|cx| PromptDialog::new(req, reply_for_view, opened_for_view, window, cx))
     });
     match result {
@@ -1090,8 +1162,18 @@ impl PromptDialog {
                 PromptBody::InputBox { state, input }
             }
             PromptRequest::Select { values, .. } => {
+                // No button has the focus when it opens: the first Tab goes to the first one.
                 window.focus(&focus, cx);
-                PromptBody::Select(SelectPromptState::new(&values))
+                let mut state = SelectPromptState::new(&values);
+                // Measure the shaped text and fit the window to it, if the estimate it opened at was off.
+                let layout = select_layout(&select_text_widths(&state.values, window));
+                state.button_width = layout.button_width;
+                let size = gpui::size(px(layout.width), px(layout.height));
+                let viewport = window.viewport_size();
+                if (viewport.width - size.width).abs() > px(0.5) || (viewport.height - size.height).abs() > px(0.5) {
+                    window.on_next_frame(move |window, _| window.resize(size));
+                }
+                PromptBody::Select(state)
             }
             PromptRequest::PickInstance { prompt, .. } => {
                 window.focus(&focus, cx);
@@ -1138,10 +1220,8 @@ impl PromptDialog {
                 let value = input.read(cx).value().to_string();
                 self.reply.resolve_value(Some(value));
             }
-            PromptBody::Select(select) => {
-                let Some(value) = select.selected_value() else { return };
-                self.reply.resolve_value(Some(value));
-            }
+            // Only its buttons choose ([`Self::choose`]); it has no default button.
+            PromptBody::Select(_) => return,
             PromptBody::PickInstance(picker) => {
                 // Only a row the user selected can be confirmed; with no selection there is nothing to send.
                 let Some(id) = picker.confirm() else { return };
@@ -1167,9 +1247,19 @@ impl PromptDialog {
         close(window, cx);
     }
 
+    /// A click (or Enter or Space) on a `{select:}` option chooses it and closes the window.
+    fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let PromptBody::Select(select) = &self.body else { return };
+        let Some(value) = select.choose(index) else { return };
+        self.reply.resolve_value(Some(value));
+        close(window, cx);
+    }
+
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.body {
-            PromptBody::InputBox { .. } | PromptBody::Select(_) => self.reply.resolve_value(None),
+            PromptBody::InputBox { .. } => self.reply.resolve_value(None),
+            // Not reached (it has no Cancel and ignores Escape); as closing it.
+            PromptBody::Select(select) => self.reply.resolve_value(select.closed_value()),
             PromptBody::PickInstance(picker) => self.reply.resolve_value(picker.cancel()),
             PromptBody::OutputBox { .. } => self.reply.resolve_ack(),
             PromptBody::Email { .. } => self.reply.resolve_email(None),
@@ -1221,55 +1311,34 @@ impl PromptDialog {
                 )
                 .into_any_element(),
             PromptBody::Select(select) => {
-                // One tab stop: Up, Down, Home and End move the selection, Enter takes it.
-                let focus = sharex_ui::focus::list_focus("select-options", window, cx);
-                let scroll = sharex_ui::focus::keyed_scroll("select-options", window, cx);
-                let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
-                let current = Some(select.selected);
-                let (view, to) = (cx.entity().downgrade(), scroll.clone());
-                let pick = move |idx: usize, _: &mut Window, cx: &mut gpui::App| {
-                    to.scroll_to_item(idx);
-                    let _ = view.update(cx, |this, cx| {
-                        if let PromptBody::Select(s) = &mut this.body {
-                            s.select_index(idx);
-                            cx.notify();
-                        }
-                    });
-                };
-                let list = sharex_ui::a11y::list_box(div().id("select-options"), select.values.len()).track_scroll(&scroll);
-                let mut list = sharex_ui::focus::list_keys(list, &focus, select.values.len(), current, sharex_ui::focus::ListKind::Vertical, pick).size_full().p(px(6.0)).overflow_y_scroll().flex().flex_col().gap(px(2.0));
-                for (idx, value) in select.values.iter().enumerate() {
-                    let is_selected = idx == select.selected;
-                    let focus = focus.clone();
-                    list = list.child(
-                        sharex_ui::a11y::OptionA11y::new(value.clone(), idx, is_selected, focus.is_focused(window) && is_selected)
-                            .apply(content_text(div()).id(("select-option", idx))).map(sharex_ui::focus::list_item)
-                            .px(px(10.0))
-                            .py(px(8.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .font_weight(if is_selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                            .text_color(hsla(if is_selected { p.accent_foreground } else { p.text }))
-                            .when(is_selected, |d| d.bg(accent_gradient(p)))
-                            .when(!is_selected, |d| d.hover(move |s| s.bg(hover)))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(value.clone())
-                            .when(ring && is_selected, |d| d.child(sharex_ui::combo::focus_ring(p)))
-                            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
-                                sharex_ui::focus::list_clicked(&focus, idx, current, window, cx);
-                                if let PromptBody::Select(s) = &mut this.body {
-                                    s.select_index(idx);
-                                    cx.notify();
-                                    if e.click_count() >= 2 {
-                                        this.submit(window, cx);
-                                    }
-                                }
-                            })),
-                    );
+                // `ColumnsPanel`: columns of ten `Button.parser-option`s, each button a tab stop in column order.
+                let mut columns = div().p(px(SELECT_MARGIN)).flex().items_start().gap(px(SELECT_SPACING));
+                for (column, values) in select.values.chunks(SELECT_ITEMS_PER_COLUMN).enumerate() {
+                    let mut buttons = div().flex_none().flex().flex_col().gap(px(SELECT_SPACING));
+                    for (row, value) in values.iter().enumerate() {
+                        let idx = column * SELECT_ITEMS_PER_COLUMN + row;
+                        // A string `Content`, centred, named after its text.
+                        buttons = buttons.child(
+                            content_text(sharex_ui::a11y::name(text_button_frame(("select-option", idx), ButtonContent::Text, true, p), value.clone()))
+                                .w(px(select.button_width))
+                                .h(px(SELECT_BUTTON_HEIGHT))
+                                .px(px(SELECT_PADDING_X))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(SELECT_FONT_SIZE))
+                                // Avalonia rounds the `TextBlock`'s line up to whole pixels (16px Inter: 19.4 to 20).
+                                .line_height(px((SELECT_FONT_SIZE * sharex_ui::fonts::INTER_LINE_HEIGHT).ceil()))
+                                .font_weight(FontWeight::NORMAL)
+                                // Not clipped: the focus adorner covers the button's border.
+                                .whitespace_nowrap()
+                                .child(value.clone())
+                                .on_click(cx.listener(move |this, _, window, cx| this.choose(idx, window, cx))),
+                        );
+                    }
+                    columns = columns.child(buttons);
                 }
-                card(p).flex_1().min_h_0().child(list.vertical_scroll_bar(&scroll, cx)).into_any_element()
+                columns.into_any_element()
             }
             PromptBody::PickInstance(picker) => {
                 // The file, the route that matched and why its target cannot take the upload.
@@ -1463,13 +1532,8 @@ impl PromptDialog {
                     .child(content_text(dialog_button("cancel", tr(h::MyMessageBox_MyMessageBox_Cancel), 96.0, false, true, p)).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))))
                     .child(content_text(dialog_button("ok", tr(h::MyMessageBox_MyMessageBox_OK), 96.0, true, true, p)).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))));
             }
-            PromptBody::Select(select) => {
-                let enabled = select.selected_value().is_some();
-                row = row
-                    .child(div().flex_1())
-                    .child(content_text(dialog_button("cancel", tr(h::MyMessageBox_MyMessageBox_Cancel), 96.0, false, true, p)).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))))
-                    .child(content_text(dialog_button("ok", tr(h::MyMessageBox_MyMessageBox_OK), 96.0, true, enabled, p)).when(enabled, |b| b.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))));
-            }
+            // Not drawn: `ParserSelectWindow` has no button row.
+            PromptBody::Select(_) => {}
             PromptBody::PickInstance(picker) => {
                 // Nothing can be uploaded until a row is selected; confirming is always an explicit action.
                 let enabled = picker.selected_id().is_some();
@@ -1511,7 +1575,10 @@ impl Render for PromptDialog {
         let (p, font_family, line_height) = (theme.palette.clone(), theme.font_family, theme.line_height);
         let is_email = matches!(self.body, PromptBody::Email { .. });
         let fits_content = matches!(self.body, PromptBody::InputBox { .. });
-        let content = if is_email {
+        let content = if matches!(self.body, PromptBody::Select(_)) {
+            // `ParserSelectWindow` is only its buttons: no header and no Cancel or OK.
+            div().relative().size_full().child(self.body(&p, window, cx))
+        } else if is_email {
             // `EmailWindow.axaml` has no top banner header: just Margin="16", RowSpacing="12", card + button row.
             div()
                 .relative()
@@ -1545,23 +1612,17 @@ impl Render for PromptDialog {
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| match e.keystroke.key.as_str() {
+                // `ParserSelectWindow` has no Escape handling and no default button: a focused option takes Enter.
+                _ if matches!(this.body, PromptBody::Select(_)) => {}
                 "escape" => this.cancel(window, cx),
                 "enter" if !matches!(this.body, PromptBody::Email { .. }) || e.keystroke.modifiers.control => this.submit(window, cx),
                 "up" => {
-                    if let PromptBody::Select(select) = &mut this.body {
-                        select.move_selection(-1);
-                        cx.notify();
-                    }
                     if let PromptBody::PickInstance(picker) = &mut this.body {
                         picker.move_selection(-1);
                         cx.notify();
                     }
                 }
                 "down" => {
-                    if let PromptBody::Select(select) = &mut this.body {
-                        select.move_selection(1);
-                        cx.notify();
-                    }
                     if let PromptBody::PickInstance(picker) = &mut this.body {
                         picker.move_selection(1);
                         cx.notify();
@@ -1636,34 +1697,51 @@ mod tests {
     }
 
     #[test]
-    fn select_prompt_state_filters_empty_and_moves_selection() {
+    fn select_prompt_click_chooses_and_closing_returns_the_first_option() {
         let values = vec![String::new(), "a.example".into(), String::new(), "b.example".into(), "c.example".into()];
-        let mut state = SelectPromptState::new(&values);
+        let state = SelectPromptState::new(&values);
         assert_eq!(state.values, vec!["a.example", "b.example", "c.example"]);
-        assert_eq!(state.selected_value().as_deref(), Some("a.example"));
-
-        state.move_selection(-1);
-        assert_eq!(state.selected_value().as_deref(), Some("a.example"));
-
-        state.move_selection(1);
-        assert_eq!(state.selected_value().as_deref(), Some("b.example"));
-
-        state.move_selection(10);
-        assert_eq!(state.selected_value().as_deref(), Some("c.example"));
-
-        state.select_index(1);
-        assert_eq!(state.selected_value().as_deref(), Some("b.example"));
-
-        state.select_index(99);
-        assert_eq!(state.selected_value().as_deref(), Some("b.example"));
+        // A click on a button chooses that button's value.
+        assert_eq!(state.choose(1).as_deref(), Some("b.example"));
+        assert_eq!(state.choose(2).as_deref(), Some("c.example"));
+        assert_eq!(state.choose(99), None);
+        // Closing without a click returns `SelectedText`, the first option (measured on the reference: the X gave it).
+        assert_eq!(state.closed_value().as_deref(), Some("a.example"));
     }
 
     #[test]
     fn select_prompt_empty_values_resolve_to_none() {
         let empty = SelectPromptState::new(&[String::new(), String::new()]);
         assert!(empty.is_empty());
-        assert_eq!(empty.selected_value(), None);
+        assert_eq!(empty.closed_value(), None);
         assert_eq!(SelectPromptState::fallback(&[String::new()]), None);
+    }
+
+    #[test]
+    fn select_prompt_layout_matches_the_reference() {
+        // The sizes measured on the reference at 100% (client area, buttons from UI Automation). Two options, the
+        // widest text 42 wide: a 68px button, and the window at its 200 minimum width.
+        let two = select_layout(&[41.2, 33.0]);
+        assert_eq!((two.button_width, two.columns, two.rows, two.width, two.height), (68.0, 1, 2, 200.0, 102.0));
+        let five = select_layout(&[30.0, 30.0, 40.0, 33.0, 30.0]);
+        assert_eq!((five.button_width, five.columns, five.rows, five.width, five.height), (66.0, 1, 5, 200.0, 240.0));
+        // 23 options: columns of ten (10, 10, 3), 72 wide, 6 apart.
+        let many = select_layout(&[46.0; 23]);
+        assert_eq!((many.button_width, many.columns, many.rows, many.width, many.height), (72.0, 3, 10, 244.0, 470.0));
+        // A very long option widens every button and the window, which has no maximum.
+        let long = select_layout(&[38.0, 737.4, 8.0]);
+        assert_eq!((long.button_width, long.columns, long.rows, long.width, long.height), (764.0, 1, 3, 780.0, 148.0));
+        // Exactly ten fit one column; the eleventh starts the next.
+        assert_eq!(select_layout(&[10.0; 10]).columns, 1);
+        assert_eq!(select_layout(&[10.0; 11]).columns, 2);
+        assert_eq!(select_layout(&[10.0; 11]).rows, 10);
+        // An option with line breaks is measured line by line and takes its widest line.
+        let chars = |line: &str| line.chars().count() as f32;
+        assert_eq!(select_text_width("ab\r\nabcd\nabc", chars), 4.0);
+        assert_eq!(select_text_width("abc", chars), 3.0);
+        // One short option: the window keeps its 200x50 minimum width; 8 + 40 + 8 is above the minimum height.
+        let one = select_layout(&[8.0]);
+        assert_eq!((one.width, one.height), (200.0, 56.0));
     }
 
     #[test]
