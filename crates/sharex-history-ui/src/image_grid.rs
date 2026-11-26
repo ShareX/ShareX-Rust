@@ -356,8 +356,9 @@ impl HistoryView {
         let mut visible = HashSet::new();
         let mut out = Vec::new();
         for row in range {
-            // Each row is a `ListBoxItem` (`ThumbnailRows`), so a press anywhere on it, between cards too, focuses the list.
-            let mut line = sharex_ui::focus::list_item(div().flex());
+            // Each row is a `ListBoxItem` (`ThumbnailRows`) as wide as the list, so a press anywhere on it, between the
+            // cards or beside the last one, focuses the list.
+            let mut line = sharex_ui::focus::list_item(div().w_full().flex());
             for index in row * columns..((row + 1) * columns).min(loaded) {
                 let item = self.items[self.filtered[index]].clone();
                 visible.insert(item.id);
