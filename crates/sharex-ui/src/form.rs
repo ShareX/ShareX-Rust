@@ -344,11 +344,18 @@ impl Element for FocusedBorder {
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, _: &mut App) {
         let Some(look) = self.look.filter(|_| self.focus.is_focused(window)) else { return };
-        // An absolute child is laid out inside its parent's border: grow by the frame's 1px border to cover it.
-        let edge = px(TEXT_BOX_BORDER);
+        // An absolute child is laid out inside its parent's border: grow by the frame's border, as laid out, to cover it.
+        let edge = px(laid_out_border(TEXT_BOX_BORDER, window.scale_factor()));
         let bounds = Bounds::new(bounds.origin - gpui::point(edge, edge), gpui::size(bounds.size.width + edge * 2.0, bounds.size.height + edge * 2.0));
         window.paint_quad(gpui::quad(bounds, Corners::all(px(TEXT_BOX_RADIUS)), hsla(look.background), Edges::all(px(look.border_width)), hsla(look.border), BorderStyle::Solid));
     }
+}
+
+/// The width, in logical pixels, GPUI lays out a `logical` border at on a display with this `scale` factor: whole
+/// device pixels, ties toward zero, at least one (`round_stroke_to_device_pixel`). A 1px border is 1 device pixel
+/// at 150%, not 1.5.
+fn laid_out_border(logical: f32, scale: f32) -> f32 {
+    (logical * scale - 0.5).ceil().max(1.0) / scale
 }
 
 /// The border and corner radius of a [`text_box_frame`].
@@ -448,6 +455,15 @@ mod tests {
         let look = focused_text_box_look(true, true, &light).unwrap();
         assert_eq!((look.border_width, look.border, look.background), (2.0, light.border, light.control_background));
         assert_ne!(look.background, light.control_background_hover);
+    }
+
+    #[test]
+    fn the_focused_border_covers_the_frames_border_as_gpui_lays_it_out() {
+        // GPUI snaps a 1px border to whole device pixels, ties toward zero: 1 at 100%, 125% and 150%, 2 at 200%,
+        // 2 at 250%. The focused border grows by that much, so it covers the frame's edge and no more.
+        for (scale, device) in [(1.0, 1.0), (1.25, 1.0), (1.5, 1.0), (2.0, 2.0), (2.5, 2.0), (3.0, 3.0)] {
+            assert!((laid_out_border(1.0, scale) * scale - device).abs() < 1e-5, "{scale}");
+        }
     }
 
     #[test]

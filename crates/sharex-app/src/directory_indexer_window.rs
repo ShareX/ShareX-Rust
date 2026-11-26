@@ -818,7 +818,7 @@ impl DirectoryIndexerWindow {
             )
     }
 
-    fn output_panel(&self, p: &Palette) -> impl IntoElement {
+    fn output_panel(&self, p: &Palette, cx: &App) -> impl IntoElement {
         let has_source = has_source(&self.source);
         let mut body = div().flex_1().min_h_0().relative().mx(px(12.0)).mb(px(12.0));
         if self.preview_shows(&self.source) {
@@ -836,6 +836,7 @@ impl DirectoryIndexerWindow {
                     .text_size(px(13.0))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(hsla(p.text))
+                    .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(&self.output_view, cx), true, p))
                     .child(
                         Textarea::new(&self.output_view)
                             .appearance(false)
@@ -1026,7 +1027,7 @@ impl Render for DirectoryIndexerWindow {
             .flex_col()
             .gap(px(12.0))
             .child(folder_panel)
-            .child(div().flex_1().min_h_0().flex().gap(px(12.0)).child(self.options(&p, window, cx)).child(self.output_panel(&p)))
+            .child(div().flex_1().min_h_0().flex().gap(px(12.0)).child(self.options(&p, window, cx)).child(self.output_panel(&p, cx)))
             .child(actions)
             .when(self.output_open, |d| {
                 let e = cx.entity().downgrade();
