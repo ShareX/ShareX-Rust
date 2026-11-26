@@ -150,9 +150,10 @@ impl RenderOnce for IconButton {
     }
 }
 
-/// Fluent's `ButtonForegroundDisabled`, which disabled buttons draw their content in (under the 35% opacity).
+/// Fluent's `ButtonForegroundDisabled` ([`sharex_theme::Palette::text_disabled`]), which disabled buttons draw their
+/// content in (under the 35% opacity).
 pub fn disabled_foreground(p: &sharex_theme::Palette) -> Rgba8 {
-    if p.is_dark() { Rgba8::argb(0x5DFFFFFF) } else { Rgba8::argb(0x5C000000) }
+    p.text_disabled
 }
 
 /// The frame of a standard ShareX button: background, 1px border, radius 4 and the hover/active/disabled states.

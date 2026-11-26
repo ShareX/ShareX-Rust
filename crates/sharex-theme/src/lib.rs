@@ -104,6 +104,13 @@ pub struct Palette {
 
     pub text: Rgba8,
     pub text_secondary: Rgba8,
+    /// Fluent's `SystemBaseHighColor`, which ShareX doesn't override: the text of a ticked `CheckBox` and of a
+    /// hovered or pressed `CheckBox` or `Button` whose content is a string (`CheckBoxForegroundChecked`,
+    /// `ButtonForegroundPointerOver`, ...).
+    pub text_strong: Rgba8,
+    /// Fluent's `SystemBaseMediumLowColor`: the text of a disabled `CheckBox`, `RadioButton` or `Button`
+    /// (`CheckBoxForegroundUncheckedDisabled`, `ButtonForegroundDisabled`, ...).
+    pub text_disabled: Rgba8,
     pub status_success: Rgba8,
     pub status_error: Rgba8,
 
@@ -210,6 +217,8 @@ impl Palette {
 
             text: Rgba8::rgb(0xD8DADB),
             text_secondary: Rgba8::rgb(0xD8DADB),
+            text_strong: Rgba8::rgb(0xFFFFFF),
+            text_disabled: Rgba8::argb(0x66FFFFFF),
             status_success: Rgba8::rgb(0x79B58A),
             status_error: Rgba8::rgb(0xD07C7C),
 
@@ -257,6 +266,8 @@ impl Palette {
 
             text: Rgba8::rgb(0x4E4E4E),
             text_secondary: Rgba8::rgb(0x4E4E4E),
+            text_strong: Rgba8::rgb(0x000000),
+            text_disabled: Rgba8::argb(0x66000000),
             status_success: Rgba8::rgb(0x4F8A63),
             status_error: Rgba8::rgb(0xB85F66),
 

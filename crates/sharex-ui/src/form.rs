@@ -8,18 +8,43 @@ use gpui::{
 };
 use sharex_theme::{Palette, Rgba8, ThemeKind};
 
-/// A `CheckBox` (Fluent): a 20px box with radius 4 (`Control.Background` and a 1px border, the accent with a white
-/// check mark when checked) and an 8px gap to the label. `min_height` is 32 in settings (`CheckBox.setting`).
-/// `TextFillColorDisabled`: the Fluent `CheckBox` template paints a disabled check box's label in it, over the
-/// `ShareX.Brush.Text.Secondary` foreground ShareX's style sets. Avalonia draws the dark `#5DFFFFFF` as 124 on a
-/// settings card (measured), which white at 0x66 gives here; the light value is Fluent's, not measured.
-fn check_box_text_disabled(p: &Palette) -> Rgba8 {
-    match p.kind {
-        ThemeKind::Dark => Rgba8::argb(0x66FFFFFF),
-        ThemeKind::Light => Rgba8::argb(0x5C000000),
+/// The text colours of a control whose label Fluent's template recolours by state: at rest, and while the pointer is
+/// over it or pressing it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StateText {
+    rest: Rgba8,
+    hover: Rgba8,
+}
+
+/// The label of a `CheckBox`. ShareX's style sets `ShareX.Brush.Text`, which is all an unticked box at rest shows;
+/// Fluent's template sets the label's own colour in every other state, over ShareX's: `CheckBoxForegroundChecked`
+/// and the `PointerOver` and `Pressed` ones are [`Palette::text_strong`], the `Disabled` ones
+/// [`Palette::text_disabled`] (over the `ShareX.Brush.Text.Secondary` ShareX's style sets). A disabled check box
+/// takes no pointer.
+fn check_box_text(checked: bool, enabled: bool, p: &Palette) -> StateText {
+    match (enabled, checked) {
+        (false, _) => StateText { rest: p.text_disabled, hover: p.text_disabled },
+        (true, true) => StateText { rest: p.text_strong, hover: p.text_strong },
+        (true, false) => StateText { rest: p.text, hover: p.text_strong },
     }
 }
 
+/// The text of a `Button.compact`, whose content is a string. ShareX's `Button` style sets `ShareX.Brush.Text` and
+/// leaves the text colour of its states to Fluent's template: `ButtonForegroundPointerOver` and `Pressed`
+/// ([`Palette::text_strong`]), and `ButtonForegroundDisabled` ([`crate::controls::disabled_foreground`]) under the
+/// 35% opacity ShareX gives a disabled button.
+fn compact_button_text(enabled: bool, p: &Palette) -> StateText {
+    if enabled {
+        StateText { rest: p.text, hover: p.text_strong }
+    } else {
+        let text = crate::controls::disabled_foreground(p);
+        StateText { rest: text, hover: text }
+    }
+}
+
+/// A `CheckBox` (Fluent): a 20px box with radius 4 (`Control.Background` and a 1px border, the accent with a white
+/// check mark when checked) and an 8px gap to the label. `min_height` is 32 in settings (`CheckBox.setting`).
+/// The label's colour follows the state ([`check_box_text`]).
 pub fn check_box(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -44,6 +69,7 @@ pub fn check_box_with(
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     let hover = hsla(p.control_background_hover);
+    let text = check_box_text(checked, enabled, p);
     let mut boxed = div().size(px(20.0)).flex_none().rounded(px(4.0)).border_1().flex().items_center().justify_center();
     boxed = if checked && enabled {
         boxed.bg(accent_gradient(p)).border_color(hsla(p.accent_border)).child(icon(sharex_icons::app::CHECK, 14.0, p.accent_foreground))
@@ -68,7 +94,8 @@ pub fn check_box_with(
         .gap(px(8.0))
         // `CheckBox` asks for SemiBold, which the reference draws with Inter Regular's widths (`fonts::INTER`).
         .font_weight(FontWeight::NORMAL)
-        .text_color(hsla(if enabled { p.text } else { check_box_text_disabled(p) }))
+        .text_color(hsla(text.rest))
+        .when(enabled, |d| d.hover(move |s| s.text_color(hsla(text.hover))))
         .child(boxed.when(!checked && enabled, |b| b.group_hover("check", move |s| s.bg(hover))))
         .child(label)
         .when(enabled, |d| d.cursor_pointer().on_click(move |_, w, cx| on_toggle(!checked, w, cx)))
@@ -78,6 +105,7 @@ pub fn check_box_with(
 /// A `Button.compact` (settings): height 32, padding 10,4.
 pub fn compact_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, p: &Palette, on_click: impl Fn(&mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
     let label: SharedString = label.into();
+    let text = compact_button_text(enabled, p);
     content_text(crate::a11y::name(button_frame(id, p, false, !enabled), label.clone()))
         .h(px(32.0))
         .px(px(10.0))
@@ -85,7 +113,8 @@ pub fn compact_button(id: impl Into<ElementId>, label: impl Into<SharedString>, 
         .flex()
         .items_center()
         .justify_center()
-        .text_color(hsla(p.text))
+        .text_color(hsla(text.rest))
+        .when(enabled, |d| d.hover(move |s| s.text_color(hsla(text.hover))))
         .child(label)
         .when(enabled, |d| d.on_click(move |_, w, cx| on_click(w, cx)))
 }
@@ -268,4 +297,41 @@ pub fn toggle_switch(
         .cursor_pointer()
         .on_click(move |_, w, cx| on_toggle(!on, w, cx))
         .map(|d| crate::focus::tab_stop(d, true, p))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ticked_check_box_draws_its_label_in_fluents_checked_foreground() {
+        let p = Palette::dark();
+        // Measured on the reference's Integration page (#499): 216,218,219 unticked, white ticked.
+        assert_eq!(check_box_text(false, true, &p), StateText { rest: Rgba8::rgb(0xD8DADB), hover: Rgba8::WHITE });
+        assert_eq!(check_box_text(true, true, &p), StateText { rest: Rgba8::WHITE, hover: Rgba8::WHITE });
+        let light = Palette::light();
+        assert_eq!(check_box_text(false, true, &light), StateText { rest: Rgba8::rgb(0x4E4E4E), hover: Rgba8::BLACK });
+        assert_eq!(check_box_text(true, true, &light), StateText { rest: Rgba8::BLACK, hover: Rgba8::BLACK });
+    }
+
+    #[test]
+    fn a_disabled_check_box_keeps_fluents_disabled_foreground_ticked_or_not() {
+        for p in [Palette::dark(), Palette::light()] {
+            let disabled = StateText { rest: p.text_disabled, hover: p.text_disabled };
+            assert_eq!(check_box_text(false, false, &p), disabled);
+            assert_eq!(check_box_text(true, false, &p), disabled);
+        }
+        assert_eq!(Palette::dark().text_disabled, Rgba8::argb(0x66FFFFFF));
+        assert_eq!(Palette::light().text_disabled, Rgba8::argb(0x66000000));
+    }
+
+    #[test]
+    fn a_compact_button_draws_fluents_disabled_and_pointer_over_foregrounds() {
+        let p = Palette::dark();
+        assert_eq!(compact_button_text(true, &p), StateText { rest: p.text, hover: Rgba8::WHITE });
+        assert_eq!(compact_button_text(false, &p), StateText { rest: Rgba8::argb(0x66FFFFFF), hover: Rgba8::argb(0x66FFFFFF) });
+        let light = Palette::light();
+        assert_eq!(compact_button_text(true, &light), StateText { rest: light.text, hover: Rgba8::BLACK });
+        assert_eq!(compact_button_text(false, &light).rest, Rgba8::argb(0x66000000));
+    }
 }
