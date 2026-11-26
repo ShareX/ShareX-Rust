@@ -314,8 +314,15 @@ impl CustomUploaderSettings {
         self.open_combo = None;
         self.open_syntax_menu = None;
         // A right press selects without moving the focus, and in Avalonia the focused field stays (its binding moves to
-        // the new uploader): give the focus to the same field of the new one.
-        let focused = self.fields.as_ref().and_then(|f| f.slots(cx).into_iter().find(|(_, h)| h.is_focused(window)).map(|(slot, _)| slot));
+        // the new uploader): give the focus to the same field of the new one, if its body type shows that field.
+        let body = self.selected.map(|i| uploaders(cx)[i].body);
+        let shown = |(field, _, _): (usize, usize, bool)| match field {
+            2 => body == Some(CustomUploaderBody::MultipartFormData),
+            7 => matches!(body, Some(CustomUploaderBody::JSON | CustomUploaderBody::XML)),
+            10 => matches!(body, Some(CustomUploaderBody::MultipartFormData | CustomUploaderBody::FormURLEncoded)),
+            _ => true,
+        };
+        let focused = self.fields.as_ref().and_then(|f| f.slots(cx).into_iter().find(|(_, h)| h.is_focused(window)).map(|(slot, _)| slot)).filter(|slot| shown(*slot));
         self.fields = self.selected.map(|i| self.build_fields(uploaders(cx)[i].clone(), window, cx));
         if let Some(handle) = focused.and_then(|slot| self.fields.as_ref()?.slots(cx).into_iter().find(|(s, _)| *s == slot).map(|(_, h)| h)) {
             window.focus(&handle, cx);
