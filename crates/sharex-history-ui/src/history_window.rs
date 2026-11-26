@@ -1716,6 +1716,18 @@ impl Render for HistoryView {
                     let _ = e.update(cx, |v, cx| v.close_overlays(cx));
                 }))
             })
+            // The search suggestions' popup is light-dismiss: a press of any button outside it closes them and goes
+            // no further, and the search box keeps the keyboard.
+            .when(self.popup == Some(Popup::Search), |d| {
+                let e = cx.entity().downgrade();
+                d.child(
+                    gpui::deferred(div().id("search-dismiss").absolute().inset_0().occlude().on_any_mouse_down(move |_, _, cx| {
+                        let _ = e.update(cx, |v, cx| v.close_search(cx));
+                        cx.stop_propagation();
+                    }))
+                    .with_priority(2),
+                )
+            })
             .child(body)
             .when_some(menu, |d, (pos, menu)| {
                 d.child(dismiss_layer({

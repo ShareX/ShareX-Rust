@@ -8,7 +8,8 @@
 //!   typed text back) between the last and the first. Enter closes the list with the text as it is, Esc puts the
 //!   typed text back and closes it, F4 closes it.
 //!
-//! The list closes when the box loses the keyboard (`OnLostFocus`).
+//! The list closes when the box loses the keyboard (`OnLostFocus`), and on a press outside it, which goes no further
+//! (the Fluent template's popup is `IsLightDismissEnabled`).
 
 use crate::combo::{simple_upper, Mods};
 

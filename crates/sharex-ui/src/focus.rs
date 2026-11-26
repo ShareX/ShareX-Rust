@@ -24,6 +24,9 @@
 //!   brings it there (`BringIntoViewOnFocusChange`).
 //! - When the focused control is removed, the window's root takes the focus back ([`initial_focus`]), so Tab goes
 //!   on from the first control, as it does in Avalonia once `ClearFocusOnElementRemoved` has cleared the focus.
+//! - A press on empty space, a label or a scroll bar doesn't move the focus: Avalonia focuses only a focusable
+//!   control under the pointer, so a text box keeps its caret and selectable text its selection
+//!   ([`tab_navigation`]). The root takes the focus from a press only while no control has it.
 //!
 //! GPUI keeps the order: every focusable element registers in paint order, which is the layout order, and
 //! `Window::focus_next` wraps. A window takes part by putting [`tab_navigation`] on its root element; controls
@@ -60,6 +63,13 @@ pub fn init(cx: &mut App) {
 }
 
 /// Puts Tab and Shift+Tab on a window: add it to the window's root element.
+///
+/// It also keeps a press that reaches the root past every control from moving the focus there. Avalonia focuses the
+/// nearest focusable, enabled and visible element under the pointer and nothing else
+/// (`FocusManager.OnPreviewPointerEventHandler`), so a press on empty space, a label or a scroll bar keeps the focus:
+/// a text box keeps its caret and selectable text its selection. GPUI would focus the root. The root still takes
+/// the focus when no control in the window has it (none is focused, or the focused one is gone), because GPUI sends
+/// keys to no element of a window without focus, and Tab must work from there.
 pub fn tab_navigation<E: InteractiveElement>(element: E) -> E {
     element
         // Never dispatched: it marks the window for `takes_part`. A combo handles `FocusNextControl` on its own
@@ -67,6 +77,15 @@ pub fn tab_navigation<E: InteractiveElement>(element: E) -> E {
         .on_action(|_: &WindowTabNavigation, _, _| {})
         .on_action(|_: &FocusNextControl, window, cx| advance(false, window, cx))
         .on_action(|_: &FocusPreviousControl, window, cx| advance(true, window, cx))
+        // Bubble listeners run in reverse order: this runs after the controls under the pointer (one of which may
+        // have taken the focus) and before the root's own focus listener, which GPUI registers before it and skips
+        // once the default is prevented. With no focus, or a focused control that is no longer drawn, the action
+        // isn't available (GPUI looks it up from the window's top node), so the root takes the focus.
+        .on_any_mouse_down(|_, window, cx| {
+            if takes_part(window, cx) {
+                window.prevent_default();
+            }
+        })
 }
 
 /// Marks an in-window modal's root (the scrim and what is on it): while one is open, Tab and Shift+Tab move the
