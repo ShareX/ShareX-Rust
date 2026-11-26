@@ -12,7 +12,6 @@
 [rust-only]
 
 [known-sc01-gap]
-OAuth2Info.Proof # OAuth2Info has `#[serde(skip)] proof` (PKCE verifier kept only during a sign-in) and no `other` map: a Proof written by C# is dropped on save. Low impact (transient), listed so it is not forgotten
 
 [csharp-only]
 ApplicationConfig.AutoCaptureMinimizeToTray # Auto capture tool settings: the tool is not ported yet; kept through `other`
@@ -40,6 +39,7 @@ ApplicationConfig.URLEncodeIgnoreEmoji # Not modelled yet; kept through `other`
 ApplicationConfig.UseAlternativeClipboardCopyImage # Clipboard copy and get image options are Windows specific; kept through `other`
 ApplicationConfig.UseAlternativeClipboardGetImage # Clipboard copy and get image options are Windows specific; kept through `other`
 ApplicationThemeOptions.AccentColor # Older accent colour field superseded by AccentColorHex; kept through `other`
+OAuth2Info.Proof # PKCE verifier C# keeps in the file for the life of the account: a secret, so Rust keeps it in `legacy_proof` (sealed in the secret store) and writes it back only to the legacy UploadersConfig.json, never to Rust's own settings
 TaskSettingsCapture.FFmpegOptions # Capture tool options are not modelled yet; kept through `other`
 TaskSettingsCapture.OCROptions # Capture tool options are not modelled yet; kept through `other`
 TaskSettingsCapture.ScreenRecordAskConfirmationOnAbort # Screen recorder options are not modelled yet; kept through `other`
