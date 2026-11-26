@@ -57,6 +57,21 @@ pub mod recycle;
 #[path = "recycle_other.rs"]
 pub mod recycle;
 
+pub mod hotkeys_protocol;
+#[cfg(all(unix, not(target_os = "macos")))]
+#[path = "hotkeys_linux.rs"]
+mod hotkeys_imp;
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+#[path = "hotkeys_other.rs"]
+mod hotkeys_imp;
+
+/// Wayland global hotkeys: XDG `GlobalShortcuts` portal protocol helpers and platform worker (R002 §3.3, #15).
+pub mod hotkeys {
+    pub use super::hotkeys_imp::PortalHandle;
+    pub use super::hotkeys_protocol as protocol;
+    pub use super::hotkeys_protocol::{PortalEvent, PortalShortcut};
+}
+
 /// A rectangle in desktop pixels: x, y, width, height.
 pub type DesktopRect = (i32, i32, i32, i32);
 

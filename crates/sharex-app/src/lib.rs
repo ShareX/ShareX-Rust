@@ -643,6 +643,7 @@ fn handle_forwarded_args(args: Vec<String>, cx: &mut App) {
 
 /// Saves the settings and quits (`ApplicationLifecycle.ForceClose`).
 pub fn exit(cx: &mut App) {
+    hotkeys::shutdown(cx);
     AppState::get_mut(cx).save();
     cx.quit();
 }

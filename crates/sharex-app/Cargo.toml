@@ -52,9 +52,10 @@ tray-icon = { version = "0.21", default-features = false }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
-# The system accent color from the XDG desktop portal (`org.freedesktop.appearance` `accent-color`) and its
-# `SettingChanged` signal. GPUI already builds this version with these features.
-ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }
+# The system accent color (`org.freedesktop.appearance` `accent-color`) and Wayland global hotkeys
+# (`org.freedesktop.portal.GlobalShortcuts`) from the XDG desktop portal. GPUI already builds this version with
+# `async-io` and `settings`; `global_shortcuts` adds no extra crates.
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings", "global_shortcuts"] }
 # Runs the portal watch on its own thread (`block_on`) and reads the signal stream. Already in the build through
 # ksni and async-io.
 futures-lite = "2"
