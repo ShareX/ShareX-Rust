@@ -1,0 +1,15 @@
+[package]
+name = "sharex-record"
+description = "Screen recording engine: recorder trait, media clock, audio mixer, adaptive GIF encoder, FFmpeg runner, and platform backends."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Layer 1 crate (R003 §6 rule 2): no UI framework, no async runtime, no HTTP.
+[dependencies]
+sharex-core.workspace = true
+sharex-session.workspace = true
+image.workspace = true
+anyhow.workspace = true
+log.workspace = true
+uuid.workspace = true

@@ -34,43 +34,13 @@ ApplicationConfig.PNGStripColorSpaceInformation # Not modelled yet; kept through
 ApplicationConfig.PrintSettings # Print image feature is not ported yet; kept through `other`
 ApplicationConfig.ProxySettings # Not a typed field: the app reads it from `other` (job_proxy); kept through `other`
 ApplicationConfig.RotateImageByExifOrientationData # Not modelled yet; kept through `other`
-ApplicationConfig.ScreenRecordRegion # Screen record region memory is not modelled yet; kept through `other`
 ApplicationConfig.URLEncodeIgnoreEmoji # Not modelled yet; kept through `other`
 ApplicationConfig.UseAlternativeClipboardCopyImage # Clipboard copy and get image options are Windows specific; kept through `other`
 ApplicationConfig.UseAlternativeClipboardGetImage # Clipboard copy and get image options are Windows specific; kept through `other`
 ApplicationThemeOptions.AccentColor # Older accent colour field superseded by AccentColorHex; kept through `other`
 Canvas.Name # ImageEffect.Name: Json.NET leaves out the default empty name (DefaultValueHandling.Ignore), as Rust does; a saved name is kept
 OAuth2Info.Proof # PKCE verifier C# keeps in the file for the life of the account: a secret, so Rust keeps it in `legacy_proof` (sealed in the secret store) and writes it back only to the legacy UploadersConfig.json, never to Rust's own settings
-TaskSettingsCapture.FFmpegOptions # Capture tool options are not modelled yet; kept through `other`
 TaskSettingsCapture.OCROptions # Capture tool options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordAskConfirmationOnAbort # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordCamera # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordCameraDeviceId # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordCameraFPS # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordCameraMargin # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordCameraPosition # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordCameraResolution # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordCameraShape # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordCameraWidthPercent # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordDuration # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordFixedDuration # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordHDRToneMapping # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordMicrophone # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordMicrophoneDeviceId # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordMicrophoneGain # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordMouseHighlighter # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordRequireHardwareEncoder # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordShowBar # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordShowButtonLabels # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordShowTimer # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordStartDelay # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordStartDelayEnabled # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordSystemAudio # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordSystemAudioDeviceId # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordSystemAudioGain # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordTwoPassEncoding # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordUseNative # Screen recorder options are not modelled yet; kept through `other`
-TaskSettingsCapture.ScreenRecordVideoBitrate # Screen recorder options are not modelled yet; kept through `other`
 TaskSettingsCapture.ScrollingCaptureOptions # Capture tool options are not modelled yet; kept through `other`
 TaskSettingsTools.AIOptions # Tool options for tools that are not ported yet; kept through `other`
 TaskSettingsTools.BackgroundRemoverOptions # Tool options for tools that are not ported yet; kept through `other`

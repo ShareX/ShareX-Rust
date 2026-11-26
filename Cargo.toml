@@ -29,6 +29,7 @@ sharex-history = { path = "crates/sharex-history" }
 sharex-history-ui = { path = "crates/sharex-history-ui" }
 sharex-uploaders = { path = "crates/sharex-uploaders" }
 sharex-session = { path = "crates/sharex-session" }
+sharex-record = { path = "crates/sharex-record" }
 sharex-tools = { path = "crates/sharex-tools" }
 sharex-image-effects = { path = "crates/sharex-image-effects" }
 

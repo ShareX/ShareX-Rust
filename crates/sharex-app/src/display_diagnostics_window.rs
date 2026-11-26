@@ -298,9 +298,8 @@ fn gather(window: &Window, cx: &App) -> (dd::AppInfo, crate::sys::display::Input
         detect_windows: capture.region_capture_options.detect_windows,
         detect_controls: capture.region_capture_options.detect_controls,
         show_magnifier: capture.region_capture_options.show_magnifier,
-        // Not modelled yet; kept from the settings file, with ShareX's defaults.
-        screen_record_use_native: task.get_path("CaptureSettings.ScreenRecordUseNative").as_bool().unwrap_or(true),
-        ffmpeg_video_source: task.get_path("CaptureSettings.FFmpegOptions.VideoSource").as_str().unwrap_or("gdigrab").to_string(),
+        screen_record_use_native: capture.screen_record_use_native,
+        ffmpeg_video_source: capture.ffmpeg_options.video_source.clone(),
         toast_monitor: general.toast_window_monitor.name().to_string(),
         toast_monitor_device_name: general.toast_window_monitor_device_name.clone(),
     };
