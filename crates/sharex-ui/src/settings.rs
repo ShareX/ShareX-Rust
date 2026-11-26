@@ -816,10 +816,12 @@ impl Render for SettingsView {
                     .child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
                     .when(ring && selected, |d| d.child(crate::combo::focus_ring(&p)))
-                    .on_click(cx.listener(move |v, _, window, cx| {
-                        crate::focus::list_clicked(&focus, n, current, window, cx);
-                        v.select(id, cx);
-                    })),
+                    .map(|d| {
+                        let view = cx.entity().downgrade();
+                        crate::focus::select_on_press(d, &focus, n, current, move |_, cx| {
+                            let _ = view.update(cx, |v, cx| v.select(id, cx));
+                        })
+                    }),
             );
         }
         let sidebar = div()

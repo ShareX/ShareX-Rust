@@ -14,7 +14,7 @@ use sharex_l10n::{main as m, tr, uploaders as u};
 use sharex_theme::Palette;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::{button_icon, text_button_frame, ButtonContent};
-use sharex_ui::fields::{by_value, combo, empty_state, input, text_box, watermark};
+use sharex_ui::fields::{by_value, combo, empty_state, input, text_box, text_box_for, watermark};
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
 use sharex_ui::form::{check_box, combo_list};
 use sharex_ui::scroll_bar::ScrollBarExt;
@@ -176,6 +176,27 @@ struct Fields {
     _subs: Vec<Subscription>,
 }
 
+impl Fields {
+    /// Each field's focus handle, keyed by its place in the form: the field, and for a key/value row its row and
+    /// whether it is the value.
+    fn slots(&self, cx: &App) -> Vec<((usize, usize, bool), FocusHandle)> {
+        let one = |n: usize, handle: FocusHandle| ((n, 0, false), handle);
+        let mut slots: Vec<_> = [&self.name, &self.request_url, &self.file_form_name, &self.url, &self.thumbnail_url, &self.deletion_url, &self.error_message]
+            .into_iter()
+            .enumerate()
+            .map(|(n, state)| one(n, gpui::Focusable::focus_handle(state, cx)))
+            .collect();
+        slots.push(one(7, gpui::Focusable::focus_handle(&self.data, cx)));
+        for (n, rows) in [&self.parameters, &self.headers, &self.arguments].into_iter().enumerate() {
+            for (row, (k, v)) in rows.iter().enumerate() {
+                slots.push(((8 + n, row, false), gpui::Focusable::focus_handle(k, cx)));
+                slots.push(((8 + n, row, true), gpui::Focusable::focus_handle(v, cx)));
+            }
+        }
+        slots
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Combo {
     Method,
@@ -292,7 +313,20 @@ impl CustomUploaderSettings {
         self.selected = index.filter(|i| *i < uploaders(cx).len());
         self.open_combo = None;
         self.open_syntax_menu = None;
+        // A right press selects without moving the focus, and in Avalonia the focused field stays (its binding moves to
+        // the new uploader): give the focus to the same field of the new one, if its body type shows that field.
+        let body = self.selected.map(|i| uploaders(cx)[i].body);
+        let shown = |(field, _, _): (usize, usize, bool)| match field {
+            2 => body == Some(CustomUploaderBody::MultipartFormData),
+            7 => matches!(body, Some(CustomUploaderBody::JSON | CustomUploaderBody::XML)),
+            10 => matches!(body, Some(CustomUploaderBody::MultipartFormData | CustomUploaderBody::FormURLEncoded)),
+            _ => true,
+        };
+        let focused = self.fields.as_ref().and_then(|f| f.slots(cx).into_iter().find(|(_, h)| h.is_focused(window)).map(|(slot, _)| slot)).filter(|slot| shown(*slot));
         self.fields = self.selected.map(|i| self.build_fields(uploaders(cx)[i].clone(), window, cx));
+        if let Some(handle) = focused.and_then(|slot| self.fields.as_ref()?.slots(cx).into_iter().find(|(s, _)| *s == slot).map(|(_, h)| h)) {
+            window.focus(&handle, cx);
+        }
         cx.notify();
     }
 
@@ -746,7 +780,7 @@ fn field_label(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
 /// `TextBox.dense`: min height 30, padding 7,4, with its watermark. `name` names it for screen readers: the label
 /// drawn above it, or its watermark when it has none (D034).
 fn dense(state: &Entity<InputState>, mark: Option<&'static str>, name: &'static str, syntax: bool, p: &Palette, cx: &App) -> gpui::Div {
-    text_box(p)
+    text_box_for(&gpui::Focusable::focus_handle(state, cx), true, p)
         .min_h(px(30.0))
         .h(px(30.0))
         .px(px(7.0))
@@ -820,10 +854,16 @@ impl CustomUploaderSettings {
                             .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).text_color(hsla(if selected { p.accent_foreground } else { p.text_secondary })).child(host.clone())),
                     )
                     .when(ring && active == Some(n), |d| d.child(sharex_ui::combo::focus_ring(&p)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        sharex_ui::focus::list_clicked(&focus, n, active, window, cx);
-                        this.select(Some(index), window, cx);
-                    })),
+                    .map(|d| {
+                        let view = cx.entity().downgrade();
+                        sharex_ui::focus::select_on_press(d, &focus, n, active, move |window, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                if this.selected != Some(index) {
+                                    this.select(Some(index), window, cx);
+                                }
+                            });
+                        })
+                    }),
             );
         }
         let empty_text = if total == 0 { tr(m::CustomUploaderSettingsWindow_CreateOrImport) } else { tr(m::CustomUploaderSettingsWindow_NoSearchMatches) };
@@ -860,7 +900,7 @@ impl CustomUploaderSettings {
                     ),
             )
             .child(
-                text_box(&p)
+                text_box_for(&gpui::Focusable::focus_handle(&self.search, cx), true, &p)
                     .relative()
                     .min_h(px(30.0))
                     .h(px(30.0))
@@ -1156,7 +1196,7 @@ impl CustomUploaderSettings {
                                     .child(sharex_ui::a11y::name(compact("beautify", ButtonContent::Text, true, &p), tr(m::CustomUploaderSettingsWindow_Beautify)).child(tr(m::CustomUploaderSettingsWindow_Beautify)).on_click(cx.listener(|this, _, w, cx| this.format_data(true, w, cx))))
                                     .when(json, |d| d.child(sharex_ui::a11y::name(compact("minify", ButtonContent::Text, true, &p), tr(m::CustomUploaderSettingsWindow_Minify)).child(tr(m::CustomUploaderSettingsWindow_Minify)).on_click(cx.listener(|this, _, w, cx| this.format_data(false, w, cx))))),
                             )
-                            .child(text_box(&p).h(px(300.0)).items_start().py(px(4.0)).font_family("Cascadia Mono").child(Textarea::new(&data_state).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_RequestData)).h_full())),
+                            .child(text_box_for(&gpui::Focusable::focus_handle(&data_state, cx), true, &p).h(px(300.0)).items_start().py(px(4.0)).font_family("Cascadia Mono").child(Textarea::new(&data_state).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_RequestData)).h_full())),
                     );
                 } else {
                     col = col.child(card(&p).p(px(32.0)).items_center().gap(px(8.0)).child(icon(i::FILE_CODE, 28.0, p.text_secondary)).child(field_label(tr(m::CustomUploaderSettingsWindow_NoAdditionalBodyFields), &p)));
@@ -1324,7 +1364,7 @@ impl CustomUploaderSettings {
                 .gap(px(10.0))
                 .child(header(i::FLASK, tr(m::CustomUploaderSettingsWindow_TestURLSyntax)))
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_ResponseText), &p))
-                .child(text_box(&p).h(px(230.0)).items_start().py(px(4.0)).font_family("Cascadia Mono").child(Textarea::new(response).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_ResponseText)).h_full()))
+                .child(text_box_for(&gpui::Focusable::focus_handle(response, cx), true, &p).h(px(230.0)).items_start().py(px(4.0)).font_family("Cascadia Mono").child(Textarea::new(response).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_ResponseText)).h_full()))
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_URLSyntax), &p))
                 .child(self.syntax_dense(syntax, None, tr(m::CustomUploaderSettingsWindow_URLSyntax), SyntaxTarget::SyntaxTest, &p, cx))
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_Result), &p))
@@ -1381,13 +1421,17 @@ impl Render for CustomUploaderSettings {
                             .child(icon(icon_key, 15.0, sharex_ui::controls::list_item_icon_color(selected, &p)))
                             .child(section_title(n))
                             .when(ring && selected, |d| d.child(sharex_ui::combo::focus_ring(&p)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                sharex_ui::focus::list_clicked(&focus, n, active, window, cx);
-                                this.section = n;
-                                this.open_combo = None;
-                                this.open_syntax_menu = None;
-                                cx.notify();
-                            })),
+                            .map(|d| {
+                                let view = cx.entity().downgrade();
+                                sharex_ui::focus::select_on_press(d, &focus, n, active, move |_, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.section = n;
+                                        this.open_combo = None;
+                                        this.open_syntax_menu = None;
+                                        cx.notify();
+                                    });
+                                })
+                            }),
                     );
                 }
                 editor = editor
