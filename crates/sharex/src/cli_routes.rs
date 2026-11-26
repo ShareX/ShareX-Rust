@@ -50,7 +50,7 @@ pub fn try_run(args: &[String]) -> Option<i32> {
     let code = match cmd {
         "instance" => run_instance(rest, &uploaders, &routes_store, &secret_store),
         "route" => run_route(rest, &paths, &app_config, &uploaders, &routes_store, &secret_store),
-        "upload" => run_upload(rest, &app_config, &uploaders, &routes_store, &secret_store),
+        "upload" => run_upload(rest, &paths, &app_config, &uploaders, &routes_store, &secret_store),
         _ => unreachable!(),
     };
     Some(code)
@@ -410,7 +410,7 @@ fn run_route(
     }
 }
 
-fn run_upload(args: &[String], app_config: &ApplicationConfig, uploaders: &UploadersConfig, store: &RouteStore, secrets: &PlatformSecretStore) -> i32 {
+fn run_upload(args: &[String], paths: &AppPaths, app_config: &ApplicationConfig, uploaders: &UploadersConfig, store: &RouteStore, secrets: &PlatformSecretStore) -> i32 {
     let mut as_file = false;
     let mut explain = false;
     let mut uploader_arg: Option<String> = None;
@@ -469,7 +469,7 @@ fn run_upload(args: &[String], app_config: &ApplicationConfig, uploaders: &Uploa
     let filters = &app_config.default_task_settings.upload().uploader_filters;
     let task_overrides = &app_config.default_task_settings.route_overrides;
     let kind = data_kind_for(path, app_config, as_file);
-    let job = Job { proxy: sharex_app::upload::job_proxy(app_config), ..Job::default() };
+    let job = Job { proxy: sharex_app::upload::job_proxy(app_config), known_hosts: paths.sftp_known_hosts_file(), ..Job::default() };
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(NoInteraction);
 
     let result = routes::upload_with_routes_for_task_with_secrets(

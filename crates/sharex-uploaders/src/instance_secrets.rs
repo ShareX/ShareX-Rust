@@ -649,7 +649,7 @@ pub fn has_inline_secrets(settings: &Value) -> bool {
 /// uploader replaces its whole settings struct, so nothing of the legacy account can show through.
 const WHOLE_SETTINGS_UPLOADERS: &[&str] = &[
     "CustomUploader", "AmazonS3", "Lambda", "Pomf", "Pastebin", "PrivateBin", "ImageShack", "Flickr", "ImgFish",
-    "Lithiio", "Plik", "Pushbullet", "SharedFolder",
+    "Lithiio", "Plik", "Pushbullet", "SharedFolder", "FTP",
 ];
 
 fn uses_flat_merge(uploader: &str) -> bool {

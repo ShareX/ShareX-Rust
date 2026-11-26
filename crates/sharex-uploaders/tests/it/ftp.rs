@@ -555,7 +555,7 @@ fn passwords_and_passphrases_in_a_list_of_accounts_are_sealed_and_come_back_in_p
 
     // Sealed into a store: nothing inline, and the instance applied for an upload has the passwords back in place.
     let store = MemorySecretStore::new();
-    let mut inst = DestinationInstance { id: "i1".into(), name: "FTP".into(), uploader: "FTP".into(), settings, accepts: Vec::new(), secret_ref: None };
+    let mut inst = DestinationInstance { id: "i1".into(), name: "FTP".into(), uploader: "AccountListTest".into(), settings, accepts: Vec::new(), secret_ref: None };
     seal_instance(&store, &mut inst, None).unwrap();
     assert!(!inst.settings.to_string().contains("pw-one") && !inst.settings.to_string().contains("pw-two") && !inst.settings.to_string().contains("pp-one"));
     assert!(inst.secret_ref.is_some());
@@ -567,6 +567,8 @@ fn passwords_and_passphrases_in_a_list_of_accounts_are_sealed_and_come_back_in_p
     assert_eq!(list[1].password.as_deref(), Some("pw-two-2222"));
 }
 
+/// The list sealing is uploader independent: these use a flat-merge uploader that keeps the whole `FTPAccountList`
+/// (an `FTP` instance holds exactly one account and never the legacy list, see the `routing` tests).
 mod identity {
     use super::*;
     use sharex_uploaders::instance_secrets::{seal_instance, SEALED_MARKER};
@@ -574,7 +576,7 @@ mod identity {
     use sharex_uploaders::oauth::secrets::{MemorySecretStore, SecretStore};
 
     fn instance(settings: Value) -> DestinationInstance {
-        DestinationInstance { id: "i1".into(), name: "FTP".into(), uploader: "FTP".into(), settings, accepts: Vec::new(), secret_ref: None }
+        DestinationInstance { id: "i1".into(), name: "FTP".into(), uploader: "AccountListTest".into(), settings, accepts: Vec::new(), secret_ref: None }
     }
 
     fn accounts(a_host: &str) -> Value {
@@ -670,5 +672,250 @@ mod identity {
         seal_instance(&store, &mut inst, None).unwrap();
         let raw = store.get(inst.secret_ref.as_deref().unwrap()).unwrap().unwrap_or_default();
         assert!(!raw.contains("key-aaaa") && !raw.contains("key-bbbb"), "an element that is not the one stored is dropped: {raw}");
+    }
+}
+
+/// UP-17 part 2: FTP as a destination (account by data type, instances, migration, hotkey override).
+mod routing {
+    use super::*;
+    use sharex_core::settings::{ApplicationConfig, HotkeySettings, HotkeysConfig};
+    use sharex_uploaders::config::UploadersConfig;
+    use sharex_uploaders::instances::{migrate_from_legacy_with_secrets, DestinationInstance, FileTypeRef, PremadeFileType};
+    use sharex_uploaders::oauth::secrets::{MemorySecretStore, SecretStore};
+    use sharex_uploaders::remote::{instance_account, instance_settings};
+    use sharex_uploaders::routes::{upload_with_routes_for_task_with_secrets, FileTypeRouteTable};
+    use sharex_uploaders::{upload_with_filters, DataKind, Destinations, NoInteraction};
+
+    fn interaction() -> Arc<dyn sharex_uploaders::Interaction> {
+        Arc::new(NoInteraction)
+    }
+
+    fn dests(image: &str, file: &str) -> Destinations {
+        Destinations {
+            image: if image == "FTP" { "FileUploader".into() } else { image.into() },
+            image_file: image.into(),
+            text: "FileUploader".into(),
+            text_file: "FTP".into(),
+            file: file.into(),
+            url_shortener: "Isgd".into(),
+        }
+    }
+
+    fn named(name: &str, port: u16, home: &str) -> FtpAccount {
+        FtpAccount { name: Some(name.into()), http_home_path: Some(home.into()), ..account(port) }
+    }
+
+    #[test]
+    fn the_legacy_path_picks_the_account_by_the_data_type() {
+        let (images, files, texts) = (start(plain()), start(plain()), start(plain()));
+        let config = UploadersConfig {
+            ftp_account_list: vec![named("img", images.port, "i.example.com"), named("file", files.port, "f.example.com"), named("txt", texts.port, "t.example.com")],
+            ftp_selected_image: 0,
+            ftp_selected_file: 1,
+            ftp_selected_text: 2,
+            ..Default::default()
+        };
+        let d = dests("FTP", "FTP");
+        let data: Arc<[u8]> = Arc::from(b"hello".to_vec());
+        for (kind, name, home) in [(DataKind::Image, "a.png", "i.example.com"), (DataKind::File, "a.zip", "f.example.com"), (DataKind::Text, "a.txt", "t.example.com")] {
+            let r = upload_with_filters(&Job::default(), &config, &d, &[], kind, data.clone(), name, &interaction());
+            assert!(r.is_success, "{kind:?}: {:?}", r.errors);
+            assert!(r.url.contains(home), "{kind:?}: {}", r.url);
+        }
+        assert!(images.state.lock().unwrap().files.keys().any(|k| k.ends_with("a.png")));
+        assert!(files.state.lock().unwrap().files.keys().any(|k| k.ends_with("a.zip")));
+        assert!(texts.state.lock().unwrap().files.keys().any(|k| k.ends_with("a.txt")));
+        assert!(images.state.lock().unwrap().files.len() == 1 && files.state.lock().unwrap().files.len() == 1);
+    }
+
+    #[test]
+    fn a_missing_account_is_a_configuration_error_without_a_connection() {
+        let d = dests("FTP", "FTP");
+        let r = upload_with_filters(&Job::default(), &UploadersConfig::default(), &d, &[], DataKind::File, Arc::from(b"x".to_vec()), "a.bin", &interaction());
+        assert!(!r.is_success && !r.errors.is_empty());
+    }
+
+    #[test]
+    fn an_instance_uploads_with_its_own_account_and_its_sealed_password() {
+        let fake = start(plain());
+        let store = MemorySecretStore::new();
+        let mut inst = DestinationInstance {
+            id: "i-ftp".into(),
+            name: "My FTP".into(),
+            uploader: "FTP".into(),
+            settings: instance_settings(&account(fake.port)),
+            accepts: PremadeFileType::ALL.to_vec(),
+            secret_ref: None,
+        };
+        sharex_uploaders::instance_secrets::seal_instance(&store, &mut inst, None).unwrap();
+        assert!(!inst.settings.to_string().contains(PASSWORD), "the password must not stay in the instance");
+        let mut table = FileTypeRouteTable::default();
+        table.instances.push(inst);
+        table.routes.push(sharex_uploaders::instances::DestinationRoute { file_type: FileTypeRef::Premade(PremadeFileType::OtherFiles), instance_id: "i-ftp".into() });
+        // The legacy settings have another account; it must not show through.
+        let legacy = UploadersConfig { ftp_account_list: vec![named("other", 1, "x")], ftp_selected_file: 0, ..Default::default() };
+        let r = upload_with_routes_for_task_with_secrets(
+            &Job::default(), &legacy, &dests("Imgur", "Dropbox"), &table, Some(&store as &dyn SecretStore), &[], &[], None, DataKind::File, Arc::from(b"bytes".to_vec()), "a.zip", &interaction(),
+        );
+        assert!(r.is_success, "{:?}", r.errors);
+        assert_eq!(r.url, "http://files.example.com/shots/sub/a.zip");
+        assert_eq!(fake.state.lock().unwrap().files.get("shots/sub/a.zip"), Some(&b"bytes".to_vec()));
+    }
+
+    #[test]
+    fn sftp_through_a_job_without_a_known_hosts_file_is_refused() {
+        // Port 9 and no listener: the refusal must come before any connection is tried.
+        let a = FtpAccount { protocol: FtpProtocol::SFTP, port: 9, ..account(9) };
+        let config = UploadersConfig { ftp_account_list: vec![a], ..Default::default() };
+        let r = upload_with_filters(&Job::default(), &config, &dests("FTP", "FTP"), &[], DataKind::File, Arc::from(b"x".to_vec()), "a.bin", &interaction());
+        assert!(!r.is_success);
+        assert!(r.errors.iter().any(|e| e.contains("known hosts file is missing")), "{:?}", r.errors);
+        assert!(r.errors.iter().all(|e| !e.contains(PASSWORD)), "{:?}", r.errors);
+    }
+
+    fn legacy_two_accounts() -> (ApplicationConfig, UploadersConfig) {
+        let mut app = ApplicationConfig::default();
+        app.default_task_settings.file_destination = "FTP".into();
+        app.default_task_settings.image_destination = "FileUploader".into();
+        app.default_task_settings.image_file_destination = "FTP".into();
+        let mut a = FtpAccount { name: Some("Web".into()), host: Some("h1.example.com".into()), username: Some("u1".into()), password: Some("pw-web-1111".into()), ..Default::default() };
+        a.other.insert("Unknown".into(), json!(7));
+        let b = FtpAccount {
+            name: Some("Backups".into()),
+            protocol: FtpProtocol::SFTP,
+            host: Some("h2.example.com".into()),
+            port: 22,
+            username: Some("u2".into()),
+            passphrase: Some("pp-key-2222".into()),
+            keypath: Some("/k".into()),
+            ..Default::default()
+        };
+        let uploaders = UploadersConfig { ftp_account_list: vec![a, b], ftp_selected_image: 0, ftp_selected_text: 0, ftp_selected_file: 1, ..Default::default() };
+        (app, uploaders)
+    }
+
+    #[test]
+    fn migration_makes_one_instance_per_account_and_routes_by_the_selected_account() {
+        let (app, uploaders) = legacy_two_accounts();
+        let before = serde_json::to_value(&uploaders).unwrap();
+        let store = MemorySecretStore::new();
+        let m = migrate_from_legacy_with_secrets(&app, &HotkeysConfig::default(), &uploaders, Some(&store));
+        let names: Vec<&str> = m.table.instances.iter().filter(|i| i.uploader == "FTP").map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["Web", "Backups"]);
+        assert!(m.report.created_instances.iter().any(|l| l.starts_with("Web [FTP] (")));
+        for inst in m.table.instances.iter().filter(|i| i.uploader == "FTP") {
+            assert_eq!(inst.accepts.len(), PremadeFileType::ALL.len(), "legacy FTP takes any file");
+            let text = inst.settings.to_string();
+            assert!(!text.contains("pw-web-1111") && !text.contains("pp-key-2222"), "{text}");
+            assert!(inst.secret_ref.is_some());
+        }
+        // Routes: Images -> account 0 (FTPSelectedImage), Other files -> account 1 (FTPSelectedFile).
+        let target = |ft: PremadeFileType| {
+            let id = &m.table.routes.iter().find(|r| r.file_type == FileTypeRef::Premade(ft)).unwrap().instance_id;
+            m.table.instance_by_id(id).unwrap().name.clone()
+        };
+        assert_eq!(target(PremadeFileType::Images), "Web");
+        assert_eq!(target(PremadeFileType::OtherFiles), "Backups");
+        // The account, with its unknown field, is the instance's and the sealed secrets come back on apply.
+        let web = m.table.instances.iter().find(|i| i.name == "Web").unwrap();
+        let acct = instance_account(&web.settings).unwrap();
+        assert_eq!(acct.other.get("Unknown"), Some(&json!(7)));
+        let (cfg, _) = sharex_uploaders::instances::try_apply_instance_to_config_with_secrets(&uploaders, web, Some(&store)).unwrap();
+        assert_eq!(cfg.ftp_account_list.len(), 1);
+        assert_eq!(cfg.ftp_account_list[0].password.as_deref(), Some("pw-web-1111"));
+        let bk = m.table.instances.iter().find(|i| i.name == "Backups").unwrap();
+        let (cfg, _) = sharex_uploaders::instances::try_apply_instance_to_config_with_secrets(&uploaders, bk, Some(&store)).unwrap();
+        assert_eq!(cfg.ftp_account_list[0].passphrase.as_deref(), Some("pp-key-2222"));
+        assert!(cfg.ftp_account_list[0].password.as_deref().is_none_or(str::is_empty));
+        // SC-01: the legacy settings are untouched.
+        assert_eq!(serde_json::to_value(&uploaders).unwrap(), before);
+    }
+
+    #[test]
+    fn a_hotkey_ftp_override_takes_its_account_and_an_index_out_of_range_takes_the_first() {
+        let (app, uploaders) = legacy_two_accounts();
+        let mut hk = HotkeySettings::default();
+        hk.task_settings.use_default_destinations = true;
+        hk.task_settings.override_ftp = true;
+        hk.task_settings.ftp_index = 0;
+        let mut out_of_range = hk.clone();
+        out_of_range.task_settings.ftp_index = 9;
+        let mut same_as_default = hk.clone();
+        same_as_default.task_settings.ftp_index = 1;
+        let hotkeys = HotkeysConfig { hotkeys: vec![hk, out_of_range, same_as_default], ..Default::default() };
+        let m = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
+        let name = |id: &Option<String>| m.table.instance_by_id(id.as_deref().unwrap()).unwrap().name.clone();
+        let by_hotkey = |i: usize| m.hotkey_route_overrides.iter().find(|(h, _)| *h == i).map(|(_, o)| o.clone()).unwrap_or_default();
+        // Hotkey 0 and 1 (account 0 and the fallback to 0) send everything to "Web", including Other files.
+        for i in [0, 1] {
+            let o = by_hotkey(i);
+            let file = o.iter().find(|o| o.file_type == FileTypeRef::Premade(PremadeFileType::OtherFiles).to_key()).expect("other files override");
+            assert_eq!(name(&file.instance_id), "Web");
+        }
+        // Hotkey 2 asks for account 1, which already is the default for files: no override of Other files.
+        assert!(by_hotkey(2).iter().all(|o| o.file_type != FileTypeRef::Premade(PremadeFileType::OtherFiles).to_key()));
+        assert!(m.report.unmapped.iter().all(|l| !l.contains("FTP account override")), "{:?}", m.report.unmapped);
+    }
+
+    #[test]
+    fn an_ftp_destination_without_that_account_falls_back_and_says_so() {
+        let (app, mut uploaders) = legacy_two_accounts();
+        uploaders.ftp_selected_file = 5;
+        let m = migrate_from_legacy_with_secrets(&app, &HotkeysConfig::default(), &uploaders, Some(&MemorySecretStore::new()));
+        assert!(m.report.unmapped.iter().any(|l| l.contains("FTP account index 5 is out of range (2 configured)")), "{:?}", m.report.unmapped);
+    }
+
+    #[test]
+    fn an_instance_without_its_own_account_never_uses_the_legacy_accounts_or_their_passwords() {
+        use sharex_uploaders::instances::{apply_instance_to_config, validate_instance_settings};
+        let fake = start(plain());
+        let legacy = UploadersConfig { ftp_account_list: vec![named("legacy", fake.port, "l.example.com")], ftp_selected_file: 0, ..Default::default() };
+        for settings in [json!({}), json!({"ftpAccountList": [{"Name": "x"}]}), json!({"FTPAccountList": []}), json!({"FTPAccountList": "no"}), json!({"FTPSelectedFile": 0})] {
+            assert!(validate_instance_settings("FTP", &settings).is_err(), "{settings}");
+            let inst = DestinationInstance { id: "i".into(), name: "Broken".into(), uploader: "FTP".into(), settings, accepts: PremadeFileType::ALL.to_vec(), secret_ref: None };
+            let (cfg, _) = apply_instance_to_config(&legacy, &inst);
+            assert!(cfg.ftp_account_list.is_empty(), "the legacy account must not show through");
+            let mut table = FileTypeRouteTable::default();
+            table.instances.push(inst);
+            table.routes.push(sharex_uploaders::instances::DestinationRoute { file_type: FileTypeRef::Premade(PremadeFileType::OtherFiles), instance_id: "i".into() });
+            let r = upload_with_routes_for_task_with_secrets(
+                &Job::default(), &legacy, &dests("Imgur", "Dropbox"), &table, None, &[], &[], None, DataKind::File, Arc::from(b"x".to_vec()), "a.zip", &interaction(),
+            );
+            assert!(!r.is_success && !r.errors.is_empty());
+        }
+        let s = fake.state.lock().unwrap();
+        assert!(s.files.is_empty() && s.commands.is_empty(), "the legacy server must receive nothing: {:?}", s.commands);
+        drop(s);
+        // Two accounts are refused too, and one valid account passes.
+        let two = json!({"FTPAccountList": [{"Name": "a"}, {"Name": "b"}]});
+        assert!(validate_instance_settings("FTP", &two).is_err());
+        assert!(validate_instance_settings("FTP", &instance_settings(&account(1))).is_ok());
+    }
+
+    #[test]
+    fn repair_does_not_match_an_ftp_instance_whose_host_differs() {
+        use sharex_uploaders::instances::repair_hotkey_overrides;
+        let (app, uploaders) = legacy_two_accounts();
+        let mut hk = HotkeySettings::default();
+        hk.task_settings.use_default_destinations = true;
+        hk.task_settings.override_ftp = true;
+        hk.task_settings.ftp_index = 0;
+        let hotkeys = HotkeysConfig { hotkeys: vec![hk], ..Default::default() };
+        let first = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
+        let mut table = FileTypeRouteTable::default();
+        sharex_uploaders::instances::install_migrated_table(&mut table, &first).unwrap();
+        let preview = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, None);
+        let mut h = hotkeys.clone();
+        let ok = repair_hotkey_overrides(&mut h, &preview, &table);
+        assert!(ok.changed > 0 && ok.unmatched.is_empty(), "{:?}", ok.unmatched);
+        // The same name, another host: not the migrated account.
+        for inst in table.instances.iter_mut().filter(|i| i.name == "Web") {
+            let mut a = instance_account(&inst.settings).unwrap();
+            a.host = Some("other.example.com".into());
+            inst.settings = instance_settings(&a);
+        }
+        let mut h = hotkeys.clone();
+        let bad = repair_hotkey_overrides(&mut h, &preview, &table);
+        assert!(bad.changed == 0 && !bad.unmatched.is_empty(), "{:?}", bad.unmatched);
     }
 }
