@@ -8,7 +8,7 @@ pub mod hotkeys;
 pub mod task;
 pub mod transfer;
 
-pub use application::{ApplicationConfig, ClipboardFormat, ThemeOptions};
+pub use application::{ApplicationConfig, ClipboardFormat, QuickTaskInfo, ThemeOptions};
 pub use history::{HistoryColumnSettings, HistorySettings, ImageHistorySettings, WindowState};
 pub use hotkeys::{HotkeySettings, HotkeysConfig};
 pub use task::*;
@@ -128,7 +128,7 @@ mod tests {
     fn application_config_round_trips_unknown_fields() {
         let json = r#"{"DefaultTaskSettings":{"AfterCaptureJob":"SaveImageToFile","Job":"None","SomethingNew":{"A":1},
             "CaptureSettings":{"ShowCursor":false,"FFmpegOptions":{"VideoCodec":"libx264"}}},
-            "TaskViewMode":"ListView","QuickTaskPresets":[1,2],"ThumbnailSize":"100, 80"}"#;
+            "TaskViewMode":"ListView","SomethingNewAtTheTop":[1,2],"ThumbnailSize":"100, 80"}"#;
         let c: ApplicationConfig = serde_json::from_str(json).unwrap();
         assert_eq!(
             c.default_task_settings.after_capture_job,
@@ -138,7 +138,7 @@ mod tests {
         assert_eq!(c.task_view_mode, crate::TaskViewMode::ListView);
         assert_eq!(c.thumbnail_size.width, 100);
         let out = serde_json::to_value(&c).unwrap();
-        assert_eq!(out["QuickTaskPresets"], serde_json::json!([1, 2]));
+        assert_eq!(out["SomethingNewAtTheTop"], serde_json::json!([1, 2]));
         assert_eq!(out["DefaultTaskSettings"]["SomethingNew"]["A"], 1);
         assert_eq!(
             out["DefaultTaskSettings"]["CaptureSettings"]["FFmpegOptions"]["VideoCodec"],

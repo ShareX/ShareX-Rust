@@ -458,7 +458,7 @@ pub fn tools_source() -> ToolGridSource {
     }
 }
 /// `GetAfterCaptureTaskIcon`.
-fn after_capture_icon(t: AfterCaptureTasks) -> &'static str {
+pub(crate) fn after_capture_icon(t: AfterCaptureTasks) -> &'static str {
     let table: [(AfterCaptureTasks, &'static str); 23] = [
         (AfterCaptureTasks::ShowQuickTaskMenu, i::MENU),
         (AfterCaptureTasks::ShowAfterCaptureWindow, i::WINDOW),
