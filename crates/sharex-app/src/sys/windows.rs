@@ -205,3 +205,11 @@ pub fn place_popup(native_handle: isize, gpui_display: Option<u64>, rect: super:
         .detach();
 }
 
+/// The lines GPUI scrolls for one wheel notch: the system's setting (`SPI_GETWHEELSCROLLLINES`, which GPUI multiplies
+/// the notches by, "one screen at a time" included), 3 when it cannot be read.
+pub fn wheel_lines_per_notch() -> f32 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWHEELSCROLLLINES};
+    let mut lines: u32 = 0;
+    let ok = unsafe { SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &mut lines as *mut u32 as _, 0) } != 0;
+    if ok && lines > 0 { lines as f32 } else { 3.0 }
+}

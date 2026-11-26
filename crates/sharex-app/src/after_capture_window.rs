@@ -12,9 +12,10 @@
 //! (`DesktopServices.PlaceOnCursorScreen`), on top of other windows (`Topmost="True"`), activated, with the file name
 //! selected.
 //!
-//! Not ported: clicking the preview opens the image viewer (`ImageViewerWindowIntegration.ShowImage`), which is TL-28;
-//! until then the click does nothing. Recordings, which open the window with their saved file and no image
-//! (`ScreenRecordManager`), wait for screen recording.
+//! A left press on the preview shows the image in the image viewer (`ImageViewerWindowIntegration.ShowImage`).
+//!
+//! Not ported: recordings, which open the window with their saved file and no image (`ScreenRecordManager`), wait for
+//! screen recording.
 
 use crate::state::AppState;
 use gpui::component::input::InputState;
@@ -802,6 +803,14 @@ impl AfterCaptureWindow {
                     .text_size(px(12.0))
                     .text_color(hsla(Rgba8::rgb(0xFFFFFF)))
                     .child(format!("{} × {}", self.preview.source.width(), self.preview.source.height())),
+            )
+            // `OnPreviewPointerPressed`: a left press shows the image in the image viewer.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    crate::image_viewer::show_image(this.preview.source.clone(), None, cx);
+                    cx.stop_propagation();
+                }),
             )
             .on_mouse_down(
                 MouseButton::Right,

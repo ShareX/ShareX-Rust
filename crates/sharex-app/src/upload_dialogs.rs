@@ -6,7 +6,7 @@ use crate::state::AppState;
 use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui::{
     div, img, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, Global,
-    ImageSource, InteractiveElement, IntoElement, KeyDownEvent, ObjectFit, ParentElement, Render, RenderImage, SharedString,
+    ImageSource, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ObjectFit, ParentElement, Render, RenderImage, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, WindowHandle,
 };
 use sharex_core::settings::TaskSettings;
@@ -455,6 +455,17 @@ impl UploadDialog {
                         .inset_0()
                         .rounded(px(5.0))
                         .overflow_hidden()
+                        // `OnImagePreviewPressed`: a left press shows the image in the image viewer.
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                if let ClipboardContent::Image(image, _) = &this.clipboard {
+                                    cx.stop_propagation();
+                                    crate::image_viewer::show_image(Arc::new(image.clone()), None, cx);
+                                }
+                            }),
+                        )
                         .child(checkered(p.checker_base, p.checker_alt))
                         .child(div().absolute().inset(px(10.0)).child(img(ImageSource::Render(render.clone())).size_full().object_fit(ObjectFit::Contain))),
                 )

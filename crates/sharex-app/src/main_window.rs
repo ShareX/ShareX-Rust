@@ -6,7 +6,7 @@ mod preview;
 mod selection;
 mod task_list;
 mod task_menu;
-mod thumbnails;
+pub(crate) mod thumbnails;
 
 use crate::menus::{self, NavAction};
 use crate::state::AppState;

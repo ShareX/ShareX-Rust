@@ -6,9 +6,7 @@
 //! Each finished upload opens its own window (`AfterUploadWindowIntegration.Show`), centred on the screen, without
 //! taking the focus (`ShowActivated="False"`). With `AutoCloseAfterUploadForm` it closes itself after 60 seconds.
 //!
-//! Not ported: clicking the preview opens the image viewer (`ImageViewerWindowIntegration.ShowImage`), which is TL-28;
-//! until then it opens the image file in its application, as the main window's preview does, and does nothing for an
-//! image that only came from the URL.
+//! A left press on the preview shows its image in the image viewer (`ImageViewerWindowIntegration.ShowImage`).
 
 use crate::tasks::TaskItem;
 use gpui::{
@@ -627,9 +625,10 @@ impl AfterUploadWindow {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    // `OnPreviewPointerPressed`: the image viewer (TL-28) is not ported, so its file opens instead.
-                    if this.preview.is_some() && this.file_exists {
-                        this.open_file();
+                    // `OnPreviewPointerPressed`: the image in the image viewer, whether it came from the file, the
+                    // capture or the URL.
+                    if let Some(preview) = &this.preview {
+                        crate::image_viewer::show_image(preview.source.clone(), None, cx);
                         cx.stop_propagation();
                     }
                 }),
