@@ -4,9 +4,9 @@
 use crate::controls::{text_button_frame, ButtonContent, StateText};
 use crate::{accent_gradient, content_text, hsla, icon, Theme};
 use gpui::{
-    div, prelude::FluentBuilder, px, AnyElement, App, BorderStyle, Bounds, Corners, Edges, Element, ElementId, FocusHandle, FontWeight,
-    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement, Style, Styled, Window,
+    div, prelude::FluentBuilder, px, AnyElement, App, BorderStyle, Bounds, Corners, DispatchPhase, Edges, Element, ElementId, FocusHandle,
+    FontWeight, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseMoveEvent,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Style, Styled, Window,
 };
 use sharex_theme::{Palette, Rgba8, ThemeKind};
 
@@ -362,6 +362,131 @@ fn laid_out_border(logical: f32, scale: f32) -> f32 {
 const TEXT_BOX_BORDER: f32 = 1.0;
 const TEXT_BOX_RADIUS: f32 = 4.0;
 
+/// The width of an editable `ComboBox`'s drop-down column: Fluent's template is a `Grid` with
+/// `ColumnDefinitions="*,32"` over the whole combo, border included, with the text box in the first column.
+pub const EDIT_COMBO_DROP_WIDTH: f32 = 32.0;
+
+/// How an editable `ComboBox` looks: the combo's own frame (`Border#Background`) and what its text part
+/// (`PART_EditableTextBox`) paints over it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EditComboLook {
+    /// The combo's fill, under its 1px [`Palette::border`].
+    pub background: Rgba8,
+    /// The text part's fill, with no border, over the combo's fill and border; `None` when it paints nothing.
+    pub text_part: Option<Rgba8>,
+}
+
+/// The look of an enabled editable `ComboBox` (the Host filter, the only one ported, is never disabled, so there is
+/// no disabled look).
+///
+/// Fluent's template lays a `Grid` (`ColumnDefinitions="*,32"`) over the whole combo, border included, with the text
+/// box in the first column. That `TextBox` has no border (`BorderThickness` 0, `TextControlBorderThemeThicknessFocused`
+/// 0) and a transparent background at rest, pointer over and focused, but ShareX's `TextBox:pointerover` and
+/// `TextBox:focus` styles set `PART_BorderElement`'s background over that (`Control.Background.Hover`, then
+/// `Control.Background`, which comes later and wins when both apply). So in those states the text box fills its
+/// column, corners rounded by its own `CornerRadius` 4, over the combo's border on the top, bottom and left, while the
+/// combo's own `:pointerover` fill shows in the drop-down column. Measured on the reference's History Host filter
+/// (#533), dark / light: at rest the border (31 / 229) shows all round on 46 / 245; with the pointer over the text
+/// part it is covered by 58 / 235; focused (also with the pointer over the combo, and while the drop-down is open
+/// with the text box focused) by 46 / 245, with 58 / 235 in the drop-down column when the pointer is over the combo.
+/// The pointer over the drop-down column alone is the combo's own hover and covers nothing.
+pub fn edit_combo_look(focused: bool, over_text_part: bool, over_combo: bool, p: &Palette) -> EditComboLook {
+    let text_part = if focused {
+        Some(p.control_background)
+    } else if over_text_part {
+        Some(p.control_background_hover)
+    } else {
+        None
+    };
+    EditComboLook {
+        background: if over_combo || over_text_part { p.control_background_hover } else { p.control_background },
+        text_part,
+    }
+}
+
+/// Paints an editable `ComboBox` ([`edit_combo_look`]) whose text input has `focus`, for a frame laid out with a
+/// transparent 1px border ([`crate::fields::edit_combo_box`]): add it as the frame's first child, so it is drawn
+/// under the input and the drop-down column. GPUI draws a div's own border over its children, so the frame can't
+/// draw its border itself: the text part has to cover it.
+pub fn edit_combo_frame(focus: &FocusHandle, p: &Palette) -> impl IntoElement + use<> {
+    EditComboFrame { focus: focus.clone(), palette: p.clone() }
+}
+
+/// A child laid over its combo frame (absolute, inset 0). Focus changes redraw the window, and a pointer move that
+/// enters or leaves the combo or its text part redraws its view, as a `hover` style does.
+struct EditComboFrame {
+    focus: FocusHandle,
+    palette: Palette,
+}
+
+impl IntoElement for EditComboFrame {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+/// The combo's outer box and its text part's, for a frame whose inside (within its border) is `inner` and whose
+/// border is laid out at `border`: the text part is the outer box minus the drop-down column.
+fn edit_combo_bounds(inner: Bounds<Pixels>, border: Pixels) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    let outer = Bounds::new(inner.origin - gpui::point(border, border), gpui::size(inner.size.width + border * 2.0, inner.size.height + border * 2.0));
+    let part = Bounds::new(outer.origin, gpui::size((outer.size.width - px(EDIT_COMBO_DROP_WIDTH)).max(px(0.0)), outer.size.height));
+    (outer, part)
+}
+
+impl Element for EditComboFrame {
+    type RequestLayoutState = ();
+    /// The combo's hitbox and its text part's.
+    type PrepaintState = (Hitbox, Hitbox);
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        let style = Style { position: gpui::Position::Absolute, inset: Edges::all(gpui::Length::Definite(px(0.0).into())), ..Style::default() };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, _: &mut App) -> (Hitbox, Hitbox) {
+        // An absolute child is laid out inside its parent's border: grow by the frame's border, as laid out.
+        let edge = px(laid_out_border(TEXT_BOX_BORDER, window.scale_factor()));
+        let (outer, part) = edit_combo_bounds(bounds, edge);
+        // Plain hitboxes: the input and the drop-down column drawn over them don't hide them, as they are inside the
+        // combo (and the input inside the text box) in Avalonia.
+        (window.insert_hitbox(outer, HitboxBehavior::Normal), window.insert_hitbox(part, HitboxBehavior::Normal))
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), hitboxes: &mut (Hitbox, Hitbox), window: &mut Window, _: &mut App) {
+        let (combo, part) = hitboxes.clone();
+        // Under the pointer whatever the last input was: Avalonia keeps `:pointerover` while the text box is typed
+        // into, where `Hitbox::is_hovered` turns false after a key until the pointer moves. This hit test skips that
+        // check; it also sees through a `BlockMouseExceptScroll` cover, but stops at a `BlockMouse` one, so the open
+        // list's dismiss layer (`occlude`) still hides the hover, as the C# combo shows none while its list is open.
+        let over = |hitbox: &Hitbox, window: &Window| hitbox.should_handle_scroll(window);
+        let hovered = (over(&combo, window), over(&part, window));
+        let (combo_hit, part_hit) = (combo.clone(), part.clone());
+        let view = window.current_view();
+        window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture && (over(&combo_hit, window), over(&part_hit, window)) != hovered {
+                cx.notify(view);
+            }
+        });
+        let p = &self.palette;
+        let look = edit_combo_look(self.focus.is_focused(window), hovered.1, hovered.0, p);
+        let radius = Corners::all(px(TEXT_BOX_RADIUS));
+        window.paint_quad(gpui::quad(combo.bounds, radius, hsla(look.background), Edges::all(px(TEXT_BOX_BORDER)), hsla(p.border), BorderStyle::Solid));
+        if let Some(fill) = look.text_part {
+            window.paint_quad(gpui::quad(part.bounds, radius, hsla(fill), Edges::default(), gpui::transparent_black(), BorderStyle::Solid));
+        }
+    }
+}
+
 /// The text input inside a text box frame. The frame's padding places the text, so the input adds none of its own
 /// (`TextBox.form-control`: the text starts 1px border + 8px padding in, not GPUI's own 10px more). Name it after its
 /// label with [`crate::a11y::text_input`].
@@ -464,6 +589,39 @@ mod tests {
         for (scale, device) in [(1.0, 1.0), (1.25, 1.0), (1.5, 1.0), (2.0, 2.0), (2.5, 2.0), (3.0, 3.0)] {
             assert!((laid_out_border(1.0, scale) * scale - device).abs() < 1e-5, "{scale}");
         }
+    }
+
+    #[test]
+    fn an_editable_combos_text_part_covers_the_border_while_focused_or_under_the_pointer() {
+        // Measured on the reference's History Host filter (#533), dark: the left edge is 31 at rest, 58 with the
+        // pointer over the text part, 46 focused (pointer over it or not), and the drop-down column 46 at rest and
+        // 58 with the pointer over the combo; light: 229, 235, 245, and 245 / 235.
+        let dark = Palette::dark();
+        let (rest, hover) = (Rgba8::rgb(0x2E2E2E), Rgba8::rgb(0x3A3A3A));
+        let look = |focused, part, combo| edit_combo_look(focused, part, combo, &dark);
+        assert_eq!(look(false, false, false), EditComboLook { background: rest, text_part: None });
+        assert_eq!(look(false, false, true), EditComboLook { background: hover, text_part: None });
+        assert_eq!(look(false, true, true), EditComboLook { background: hover, text_part: Some(hover) });
+        assert_eq!(look(true, false, false), EditComboLook { background: rest, text_part: Some(rest) });
+        assert_eq!(look(true, true, true), EditComboLook { background: hover, text_part: Some(rest) });
+        assert_eq!(look(true, false, true), EditComboLook { background: hover, text_part: Some(rest) });
+        let light = Palette::light();
+        let (rest, hover) = (Rgba8::rgb(0xF5F5F7), Rgba8::rgb(0xEBEBEF));
+        assert_eq!(edit_combo_look(false, false, false, &light), EditComboLook { background: rest, text_part: None });
+        assert_eq!(edit_combo_look(false, true, true, &light), EditComboLook { background: hover, text_part: Some(hover) });
+        assert_eq!(edit_combo_look(true, true, true, &light), EditComboLook { background: hover, text_part: Some(rest) });
+    }
+
+    #[test]
+    fn an_editable_combos_text_part_spans_the_combo_but_the_drop_down_column() {
+        // The reference's Host combo is 99 x 40 with the text part over its first 67 columns, border included.
+        let inner = Bounds::new(gpui::point(px(11.0), px(21.0)), gpui::size(px(97.0), px(38.0)));
+        let (outer, part) = edit_combo_bounds(inner, px(1.0));
+        assert_eq!(outer, Bounds::new(gpui::point(px(10.0), px(20.0)), gpui::size(px(99.0), px(40.0))));
+        assert_eq!(part, Bounds::new(gpui::point(px(10.0), px(20.0)), gpui::size(px(67.0), px(40.0))));
+        // A combo narrower than the drop-down column has no text part.
+        let narrow = Bounds::new(gpui::point(px(0.0), px(0.0)), gpui::size(px(20.0), px(38.0)));
+        assert_eq!(edit_combo_bounds(narrow, px(1.0)).1.size.width, px(0.0));
     }
 
     #[test]
