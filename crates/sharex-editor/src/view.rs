@@ -1584,18 +1584,26 @@ impl EditorView {
             ));
         }
 
+        // The background and border are a layer under the buttons, not the row's own: GPUI paints a border over the
+        // children, and the round Continue button sticks out above the toolbar (Avalonia's `Border` draws under it).
         div()
             .id("bottom-toolbar")
             .occlude()
+            .relative()
             .flex()
             .flex_row()
             .gap(px(4.0))
-            .p(px(4.0))
-            .bg(hsla(p.background_toolbar))
-            .border_1()
-            .border_color(hsla(p.border))
-            .rounded_tl(px(4.0))
-            .rounded_tr(px(4.0))
+            .p(px(5.0))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(hsla(p.background_toolbar))
+                    .border_1()
+                    .border_color(hsla(p.border))
+                    .rounded_tl(px(4.0))
+                    .rounded_tr(px(4.0)),
+            )
             .child(zoom)
             .child(div().mx(px(4.0)).h(px(38.0)).child(v_separator(&p).h(px(38.0))))
             .children(self.shows_task_buttons().then(|| task_buttons(self.task.is_some(), cx)))
