@@ -13,7 +13,8 @@
 //!   it is open, as Avalonia does, and elsewhere the owner ignores input itself (see [`blocks`] and
 //!   [`owner_blocker`]). Without an owner it is centred on the screen and on top of everything. [`show_over_active`]
 //!   takes the active window as the owner, as `MessageBox.Show` without one does (`FindOwner`). On Windows no box has a
-//!   taskbar button (`ShowInTaskbar="False"`): one without an owner belongs to a hidden window, as in Avalonia.
+//!   taskbar button (`ShowInTaskbar="False"`) and one without an owner is on top: it belongs to a hidden window, as in
+//!   Avalonia. On Linux and macOS the box is a normal window with a taskbar button and not forced on top (D048).
 //! - The default button has the focus (without the focus adorner, as a focus set from code has none) and Enter presses
 //!   it; Escape and the window's close button answer the cancel result (`GetCancelResult`) and do nothing when the
 //!   buttons have none (Yes/No, Abort/Retry/Ignore). Alt plus the first letter or digit of a button or of the check
@@ -301,15 +302,7 @@ pub fn show(mb: MessageBox, owner: Option<&mut Window>, on_closed: impl FnOnce(D
     // `Width="480"`; the height follows the content once it is laid out.
     let bounds = Bounds::centered(display, gpui::size(px(480.0), px(160.0)), cx);
     let caption = SharedString::from(mb.caption.clone());
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        display_id: display,
-        titlebar: Some(TitlebarOptions { title: Some(caption.clone()), appears_transparent: false, traffic_light_position: None }),
-        // `CanResize="False"`: no resize border and no maximize button; the minimize button stays.
-        is_resizable: false,
-        app_id: Some("ShareX".into()),
-        ..Default::default()
-    };
+    let options = window_options(bounds, display, caption.clone());
     let owner_info = owner.as_ref().map(|o| (o.handle, o.platform, o.rect));
     let pending: Rc<RefCell<Option<OnClosed>>> = Rc::new(RefCell::new(Some(Box::new(on_closed))));
     let for_window = pending.clone();
@@ -365,6 +358,22 @@ pub fn show(mb: MessageBox, owner: Option<&mut Window>, on_closed: impl FnOnce(D
     let boxes = &mut cx.default_global::<OpenBoxes>().0;
     boxes.retain(|b| b.view.upgrade().is_some());
     boxes.push(entry);
+}
+
+/// The box's window. Always a normal window with a title bar, on every platform (D048): on Linux and macOS GPUI has no
+/// way to keep a window on top or off the taskbar without losing the title bar (`PopUp`) or needing a parent (`Dialog`,
+/// `Floating`), and Wayland has no always-on-top request. The taskbar button also stays the way back to a startup box
+/// when no other window is open; Windows gets both through [`native`].
+fn window_options(bounds: Bounds<gpui::Pixels>, display: Option<gpui::DisplayId>, caption: SharedString) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id: display,
+        titlebar: Some(TitlebarOptions { title: Some(caption), appears_transparent: false, traffic_light_position: None }),
+        // `CanResize="False"`: no resize border and no maximize button; the minimize button stays.
+        is_resizable: false,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    }
 }
 
 /// The window a box belongs to.
@@ -630,6 +639,16 @@ mod tests {
 
     fn yes_no() -> MessageBox {
         MessageBox::new("Do you really want to delete this file?", "ShareX - File delete confirmation", Buttons::YesNo).check_box("Don't remind me again")
+    }
+
+    #[test]
+    fn the_box_is_a_normal_window_with_a_title_bar_and_a_taskbar_button_off_windows() {
+        let bounds = Bounds::new(gpui::point(px(0.0), px(0.0)), gpui::size(px(480.0), px(160.0)));
+        let options = window_options(bounds, None, "ShareX - Error".into());
+        assert_eq!(options.kind, gpui::WindowKind::Normal);
+        assert!(options.titlebar.is_some() && !options.is_resizable);
+        // Only Windows takes it off the taskbar and keeps it on top (D048).
+        assert!(!native::hide_from_taskbar(0));
     }
 
     #[test]

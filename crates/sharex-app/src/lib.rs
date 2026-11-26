@@ -590,6 +590,25 @@ pub fn run_detected(options: StartOptions, startup: sharex_core::paths::Personal
     );
 }
 
+/// What a launch that handed its arguments to the running instance still does: nothing, unless the personal folder
+/// detection had errors to show (`PersonalPathManager.Initialize` shows them before the single instance check in C#).
+/// The hotkey path forwards on every key press, so a launch without errors must not start the UI.
+pub fn forwarded_launch_needs_window(startup: &sharex_core::paths::PersonalPathStartup) -> bool {
+    !startup.errors.is_empty()
+}
+
+/// A launch that forwarded to the running instance and has personal folder errors to show: the message boxes, one after
+/// the other, then the process quits. It reads the theme and language from the saved settings and starts nothing else
+/// (no folders created, no hotkeys, no tray), and writes nothing.
+pub fn show_forwarded_startup_errors(startup: sharex_core::paths::PersonalPathStartup, cx: &mut App) {
+    let paths = &startup.paths;
+    let config: sharex_core::settings::ApplicationConfig = sharex_core::settings::load(&paths.application_config_file(), Some(&paths.backup_folder()));
+    theme::init_for_message_box(&config.theme_options, cx);
+    sharex_l10n::set_language(&language_code(config.language));
+    cx.set_quit_mode(gpui::QuitMode::Explicit);
+    message_box::show_startup_errors(startup.errors, |cx| cx.quit(), cx);
+}
+
 /// The rest of `run`, after the start screen: recent colors, hotkeys, tray, the main window and the command line.
 fn start(options: StartOptions, silent: bool, cx: &mut App) {
     bind_recent_colors(cx);
