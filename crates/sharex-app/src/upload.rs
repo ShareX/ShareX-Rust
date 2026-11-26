@@ -476,7 +476,7 @@ fn finish(
         if result.is_error() {
             item.status = TaskStatus::Failed;
             item.error = Some(result.errors_text());
-            log::warn!("upload failed: {}", result.errors.first().cloned().unwrap_or_default());
+            log::warn!("upload failed: {}", if result.error_title.is_empty() { result.errors.first().map(String::as_str).unwrap_or_default() } else { &result.error_title });
         } else {
             item.status = TaskStatus::Completed;
         }
@@ -510,7 +510,8 @@ fn finish(
     };
     crate::tasks::add_to_history_with_tags(&item, kind, &host, &metadata, &route_tags, cx);
     if result.is_error() {
-        let error = result.errors.first().cloned().unwrap_or_default();
+        // The uploader's error title ("{0} error"), else the first error, as before the title was kept apart.
+        let error = if result.error_title.is_empty() { result.errors.first().cloned().unwrap_or_default() } else { result.error_title.clone() };
         crate::main_window::show_message(&error, cx);
         crate::notification::show_task_error(&general, &error, cx);
     } else if job != TaskJob::ShareURL {

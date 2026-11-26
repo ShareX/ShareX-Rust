@@ -1358,9 +1358,7 @@ pub fn upload_routed_for_task_with_secrets(
     if !result.errors.is_empty() {
         let host = target.display_name();
         let title = sharex_l10n::tr(sharex_l10n::main::WorkerTask_ErrorTitle).replace("{0}", &host);
-        if !title.is_empty() && !result.errors.iter().any(|e| e.starts_with(&title)) {
-            result.errors.insert(0, title);
-        }
+        result.error_title = title;
     }
     RoutedUpload { result, resolution: Some(final_res) }
 }

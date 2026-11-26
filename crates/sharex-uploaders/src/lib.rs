@@ -319,9 +319,7 @@ pub fn upload_with_filters(
     };
     if !result.errors.is_empty() {
         let title = sharex_l10n::tr(sharex_l10n::main::WorkerTask_ErrorTitle).replace("{0}", &host);
-        if !title.is_empty() && !result.errors.iter().any(|e| e.starts_with(&title)) {
-            result.errors.insert(0, title);
-        }
+        result.error_title = title;
     }
     result
 }
@@ -336,9 +334,7 @@ pub fn share_url(job: &Job, config: &UploadersConfig, service: &str, url: &str, 
     let mut result = services::share_url(job, config, service, url, interaction);
     if !result.errors.is_empty() {
         let title = sharex_l10n::tr(sharex_l10n::main::WorkerTask_ErrorTitle).replace("{0}", &sharing_service_name(service));
-        if !title.is_empty() && !result.errors.iter().any(|e| e.starts_with(&title)) {
-            result.errors.insert(0, title);
-        }
+        result.error_title = title;
     }
     result
 }
