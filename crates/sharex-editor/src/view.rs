@@ -45,6 +45,10 @@ pub struct EditorConfig {
     pub show_start_screen: bool,
     /// Downloads a URL for the start screen's "Load image from URL".
     pub fetch_url: Option<crate::start_screen::FetchUrl>,
+    /// Runs the after capture tasks on the edited image. An editor the app opens outside an after capture task shows
+    /// the task buttons with it (`ShowTaskButtons` without `UseContinueWorkflow`): "Run after capture tasks" closes the
+    /// editor and hands the image here (`UploadManager.RunImageTask`).
+    pub run_tasks: Option<ImageAction>,
 }
 
 /// Hands the edited image to the host (pin, print, upload).
@@ -85,13 +89,13 @@ pub type OptionsCallback = std::rc::Rc<dyn Fn(&EditorOptions, &mut App)>;
 
 impl std::fmt::Debug for EditorConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EditorConfig").field("show_file_menu", &self.show_file_menu).field("show_bottom_toolbar", &self.show_bottom_toolbar).field("services", &self.services).finish()
+        f.debug_struct("EditorConfig").field("show_file_menu", &self.show_file_menu).field("show_bottom_toolbar", &self.show_bottom_toolbar).field("services", &self.services).field("run_tasks", &self.run_tasks.is_some()).finish()
     }
 }
 
 impl Default for EditorConfig {
     fn default() -> Self {
-        Self { show_file_menu: true, show_bottom_toolbar: true, services: HostServices::default(), on_options: None, show_start_screen: false, fetch_url: None }
+        Self { show_file_menu: true, show_bottom_toolbar: true, services: HostServices::default(), on_options: None, show_start_screen: false, fetch_url: None, run_tasks: None }
     }
 }
 
@@ -861,12 +865,12 @@ impl EditorView {
                 self.step_zoom(false, None, cx);
                 Changes::NONE
             }
-            (false, false, "enter") if self.task.is_some() && self.editor.pending_crop.is_none() => {
-                self.finish_task(true, window, cx);
+            (false, false, "enter") if self.shows_task_buttons() && self.editor.pending_crop.is_none() && self.modal.is_none() && self.context_menu.is_none() => {
+                self.continue_task(window, cx);
                 Changes::NONE
             }
             (false, false, "escape") if self.task.is_some() && !self.editor.is_interacting() && self.editor.pending_crop.is_none() && self.editor.selected().is_none() && self.popup.is_none() && self.modal.is_none() && self.context_menu.is_none() => {
-                self.finish_task(false, window, cx);
+                self.request_close(window, cx);
                 Changes::NONE
             }
             (false, false, "enter") => {
@@ -1594,7 +1598,7 @@ impl EditorView {
             .rounded_tr(px(4.0))
             .child(zoom)
             .child(div().mx(px(4.0)).h(px(38.0)).child(v_separator(&p).h(px(38.0))))
-            .children(self.task.is_some().then(|| task_buttons(&p, cx)))
+            .children(self.shows_task_buttons().then(|| task_buttons(self.task.is_some(), cx)))
             .child(IconButton::new("copy", sharex_icons::app::CLIPBOARD).tooltip(tr(s::EditorView_CopyimagetoclipboardCtrlC)).on_click(cx.listener(|v, _, _, cx| v.copy_to_clipboard(cx))))
             .child(IconButton::new("save", sharex_icons::app::SAVE).tooltip(tr(s::EditorView_SaveimageCtrlS)).on_click(cx.listener(|v, _, window, cx| v.save(false, window, cx))))
             .child(IconButton::new("save-as", sharex_icons::app::SAVE_AS).tooltip(tr(s::EditorView_SaveimageasEllipsisCtrlShiftS)).on_click(cx.listener(|v, _, window, cx| v.save(true, window, cx))))
@@ -2039,12 +2043,34 @@ impl EditorView {
             cx.defer(move |cx| done(image, cx));
         }
     }
+
+    /// The Continue and Cancel buttons show for an after capture task and for an editor the app opened
+    /// (`ShowTaskButtons`); the standalone editor has none.
+    pub fn shows_task_buttons(&self) -> bool {
+        self.task.is_some() || self.config.run_tasks.is_some()
+    }
+
+    /// The green button or Enter (`ContinueCommand`): an after capture task continues with the edited image; an editor
+    /// the app opened closes and runs the after capture tasks on it. Neither asks to save first.
+    pub fn continue_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task.is_some() {
+            self.finish_task(true, window, cx);
+        } else if let Some(run) = self.config.run_tasks.clone() {
+            self.close_confirmed = true;
+            self.hand_back_options(cx);
+            let image = self.exported();
+            window.remove_window();
+            cx.defer(move |cx| run(image, cx));
+        }
+    }
 }
 
-/// The task mode buttons (`ShowTaskButtons`): Cancel (red, 55x40, radius 0,4,4,0, icon on its right part) under a
-/// round 56px green Continue button that overlaps its left end and sticks out 8px above and below.
-fn task_buttons(p: &sharex_theme::Palette, cx: &mut Context<EditorView>) -> impl IntoElement {
-    let _ = p;
+/// The task buttons (`ShowTaskButtons`): Cancel (red, 55x40, radius 0,4,4,0, icon on its right part) under a round
+/// 56px green Continue button that overlaps its left end and sticks out 8px above and below. Continue reads "Continue"
+/// for an after capture task (`UseContinueWorkflow`) and "Run after capture tasks" otherwise; Cancel closes the editor
+/// as its close button does (`RequestClose`, which asks first when there are unsaved changes).
+fn task_buttons(continue_workflow: bool, cx: &mut Context<EditorView>) -> impl IntoElement {
+    let continue_tip = if continue_workflow { s::MainViewModel_ContinueEnter } else { s::MainViewModel_RunAfterCaptureTasksEnter };
     let (cancel_bg, cancel_border) = (Rgba8::rgb(0xDC2626), Rgba8::rgb(0xEF4444));
     let (continue_bg, continue_border) = (Rgba8::rgb(0x10B981), Rgba8::rgb(0x13DD9A));
     let fg = Rgba8::WHITE;
@@ -2075,7 +2101,7 @@ fn task_buttons(p: &sharex_theme::Palette, cx: &mut Context<EditorView>) -> impl
                 .hover(move |s| s.bg(hsla(cancel_border)))
                 .tooltip(|window, cx| sharex_ui::tooltip::Tooltip::view(SharedString::from(tr(s::EditorView_CancelEsc)), window, cx))
                 .child(icon(sharex_icons::app::CLOSE, 20.0, fg))
-                .on_click(cx.listener(|v, _, window, cx| v.finish_task(false, window, cx))),
+                .on_click(cx.listener(|v, _, window, cx| v.request_close(window, cx))),
         )
         .child(
             div()
@@ -2092,9 +2118,9 @@ fn task_buttons(p: &sharex_theme::Palette, cx: &mut Context<EditorView>) -> impl
                 .border_1()
                 .border_color(hsla(continue_border))
                 .hover(move |s| s.bg(hsla(continue_border)))
-                .tooltip(|window, cx| sharex_ui::tooltip::Tooltip::view(SharedString::from(tr(s::MainViewModel_RunAfterCaptureTasksEnter)), window, cx))
+                .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(SharedString::from(tr(continue_tip)), window, cx))
                 .child(div().ml(px(4.0)).child(icon(sharex_icons::app::PLAY, 20.0, fg)))
-                .on_click(cx.listener(|v, _, window, cx| v.finish_task(true, window, cx))),
+                .on_click(cx.listener(|v, _, window, cx| v.continue_task(window, cx))),
         )
 }
 

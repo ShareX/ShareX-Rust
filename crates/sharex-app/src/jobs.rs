@@ -417,6 +417,7 @@ pub fn open_image_editor(cx: &mut App) {
         show_start_screen: true,
         fetch_url: Some(fetch),
         services: editor_services(&task),
+        run_tasks: Some(editor_run_tasks(task)),
         ..Default::default()
     };
     if let Err(e) = sharex_editor::open_editor_window(sharex_editor::blank_image(), None, options, config, cx) {
@@ -427,8 +428,14 @@ pub fn open_image_editor(cx: &mut App) {
 /// `TaskHelpers.AnnotateImageAsync` with the default task settings: opens an image that has no file in the editor.
 pub fn annotate_image(image: image::RgbaImage, cx: &mut App) {
     let task = AppState::get(cx).config.default_task_settings.clone();
-    let config = sharex_editor::EditorConfig { on_options: Some(editor_options_saver(None)), services: editor_services(&task), ..Default::default() };
-    if let Err(e) = sharex_editor::open_editor_window(image, None, task.image_editor_options(), config, cx) {
+    let options = task.image_editor_options();
+    let config = sharex_editor::EditorConfig {
+        on_options: Some(editor_options_saver(None)),
+        services: editor_services(&task),
+        run_tasks: Some(editor_run_tasks(task)),
+        ..Default::default()
+    };
+    if let Err(e) = sharex_editor::open_editor_window(image, None, options, config, cx) {
         log::error!("{e:#}");
     }
 }
@@ -442,8 +449,13 @@ pub fn annotate_image_from_file(path: &std::path::Path, cx: &mut App) {
 fn annotate_image_from_file_with_options(path: &std::path::Path, task: Option<TaskSettings>, options: sharex_annotate::EditorOptions, cx: &mut App) {
     match sharex_imaging::load_image(path) {
         Ok(image) => {
-            let services = editor_services(task.as_ref().unwrap_or(&AppState::get(cx).config.default_task_settings));
-            let config = sharex_editor::EditorConfig { on_options: Some(editor_options_saver(task)), services, ..Default::default() };
+            let run_with = task.clone().unwrap_or_else(|| AppState::get(cx).config.default_task_settings.clone());
+            let config = sharex_editor::EditorConfig {
+                on_options: Some(editor_options_saver(task)),
+                services: editor_services(&run_with),
+                run_tasks: Some(editor_run_tasks(run_with)),
+                ..Default::default()
+            };
             if let Err(e) = sharex_editor::open_editor_window(image, Some(path.to_path_buf()), options, config, cx) {
                 log::error!("{e:#}");
             }
@@ -555,6 +567,12 @@ pub fn editor_options_saver(task: Option<TaskSettings>) -> sharex_editor::Option
         }
         state.config.default_task_settings.set_image_editor_options(o);
     })
+}
+
+/// "Run after capture tasks" in an editor the app opened outside an after capture task (`AnnotateImageAsync`): the
+/// edited image runs the task's after capture tasks (`UploadManager.RunImageTask`).
+fn editor_run_tasks(task: TaskSettings) -> sharex_editor::ImageAction {
+    std::rc::Rc::new(move |image, cx| tasks::run_capture_task(image, TaskMetadata::default(), task.clone(), cx))
 }
 
 /// The services the app gives the image editor (`AnnotateImageModern`'s `ImageEditorCallbacks`): upload through the
