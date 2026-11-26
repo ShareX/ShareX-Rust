@@ -6,6 +6,7 @@
 //! All changes persist immediately to the sidecar `FileTypeRoutes.json` through [`sharex_uploaders::RouteStore`]
 //! under its cross-process lock, leaving legacy `UploadersConfig.json` strictly untouched.
 
+use crate::destination_ftp_view::{self as ftp_view, FtpCombo, FtpHooks, TestRequest, TestUi};
 use crate::destination_s3_view::{self as s3_view, S3Combo, S3Hooks};
 use crate::destination_settings_form_view::SettingsForm;
 use crate::state::AppState;
@@ -75,6 +76,9 @@ enum OpenCombo {
     RemoveReplacement,
     S3Endpoints,
     S3StorageClass,
+    FtpProtocol,
+    FtpBrowserProtocol,
+    FtpEncryption,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +131,14 @@ pub struct DestinationSettingsWindow {
     code_input: Entity<InputState>,
     /// Whether the selected instance has a stored account, read once per selection (not per render).
     account_cache: Option<(String, bool)>,
+    /// An FTP Test connection in progress (on its own thread): which run it is and the flag that cancels it.
+    ftp_test: Option<(u64, Arc<AtomicBool>)>,
+    /// Counts FTP tests started, so a result only lands for the test it belongs to.
+    ftp_test_nonce: u64,
+    /// The last FTP test's result line (whether it worked, and the line), for the selected instance.
+    ftp_test_result: Option<(bool, String)>,
+    /// The form's edit stamp when that result arrived: a different stamp means the form was edited since.
+    ftp_test_stamp: u64,
 
     _subs: Vec<Subscription>,
 }
@@ -136,6 +148,7 @@ impl Drop for DestinationSettingsWindow {
         if let Some((_, cancel)) = &self.sign_in {
             cancel.store(true, Ordering::Relaxed);
         }
+        self.cancel_ftp_test();
     }
 }
 
@@ -431,6 +444,10 @@ impl DestinationSettingsWindow {
             pending_expired: false,
             code_input,
             account_cache: None,
+            ftp_test: None,
+            ftp_test_nonce: 0,
+            ftp_test_result: None,
+            ftp_test_stamp: 0,
             _subs: subs,
         }
     }
@@ -443,6 +460,9 @@ impl DestinationSettingsWindow {
     fn select_instance(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.selected_instance_id = id.clone();
         self.account_cache = None;
+        // A test of another instance, or of the form as it was before this rebuild, never reports into the new one.
+        self.cancel_ftp_test();
+        self.ftp_test_result = None;
         self.replacement_inst_id = None;
         self.open_combo = None;
         let table = AppState::get(cx).routes.snapshot();
@@ -554,6 +574,69 @@ impl DestinationSettingsWindow {
         if let Some(id) = self.selected_instance_id.clone() {
             self.select_instance(Some(id), window, cx);
         }
+    }
+
+    /// Cancels a running FTP test and forgets it, so its result is ignored when it arrives.
+    fn cancel_ftp_test(&mut self) {
+        if let Some((_, cancel)) = self.ftp_test.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Test connection on the FTP page: connects with the account as edited now (unapplied edits included), on a
+    /// background thread. A typed password stays in memory and goes to the thread; a sealed one is read from the
+    /// secret store on that thread, only for the stored host, port, user name and protocol.
+    fn start_ftp_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ftp_test.is_some() {
+            return;
+        }
+        let Some(id) = self.selected_instance_id.clone() else { return };
+        let Some(form) = &self.form else { return };
+        let fail = |this: &mut Self, msg: String, cx: &mut Context<Self>| {
+            this.ftp_test_stamp = this.form.as_ref().map_or(0, |f| f.edit_stamp(cx));
+            this.ftp_test_result = Some((false, msg));
+            cx.notify();
+        };
+        let edited = match form.edited_settings(cx) {
+            Ok(v) => v,
+            Err(e) => return fail(self, e, cx),
+        };
+        let stamp = form.edit_stamp(cx);
+        let (stored, base, known_hosts, store) = {
+            let state = AppState::get(cx);
+            (
+                state.routes.snapshot().instance_by_id(&id).cloned(),
+                state.uploaders.clone(),
+                state.paths.sftp_known_hosts_file(),
+                state.secrets.clone(),
+            )
+        };
+        let Some(stored) = stored else { return };
+        let request = match TestRequest::new(&stored, edited, base, known_hosts) {
+            Ok(r) => r,
+            Err(e) => return fail(self, e, cx),
+        };
+        if let Err(e) = ftp_view::precheck(&request.account, &request.known_hosts) {
+            return fail(self, e, cx);
+        }
+        self.ftp_test_nonce += 1;
+        let nonce = self.ftp_test_nonce;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.ftp_test = Some((nonce, cancel.clone()));
+        self.ftp_test_result = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let (ok, line) = cx.background_executor().spawn(async move { ftp_view::run_test(request, store.as_ref(), cancel) }).await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if this.ftp_test.as_ref().is_some_and(|(n, _)| *n == nonce) {
+                    this.ftp_test = None;
+                    this.ftp_test_stamp = stamp;
+                    this.ftp_test_result = Some((ok, line));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     // ---- Tab 0 actions: Extension routes ----
@@ -800,12 +883,18 @@ impl DestinationSettingsWindow {
             // Seal a copy and replace the instance only when that worked, so a failing store never leaves a typed
             // credential in the table to be written inline by a later save.
             let mut candidate = inst.clone();
-            candidate.settings = parsed;
+            candidate.settings = parsed.clone();
             // Credentials typed in the editor go to the secret store; unchanged ones stay as they are.
             sharex_uploaders::instances::seal_instance(secrets.as_ref(), &mut candidate, None)
                 .map_err(|e| format!("The credentials of '{name}' could not be stored securely: {e}"))?;
+            let dropped = ftp_view::is_ftp(&candidate.uploader) && ftp_view::sealed_secret_dropped(&parsed, &candidate.settings);
             *inst = candidate;
-            Ok::<String, String>(format!("Saved settings for '{name}'."))
+            let mut msg = format!("Saved settings for '{name}'.");
+            if dropped {
+                msg.push(' ');
+                msg.push_str(tr(m::DestinationSettingsFtp_SecretCleared));
+            }
+            Ok::<String, String>(msg)
         });
         self.account_cache = None;
         match res {
@@ -1954,7 +2043,52 @@ impl DestinationSettingsWindow {
                         _ => None,
                     };
                     let s3_page = self.form.as_ref().is_some_and(|f| f.is_s3_page());
+                    let ftp_page = self.form.as_ref().is_some_and(|f| f.is_ftp_page());
+                    // A result describes the account as it was tested: any edit since makes it stale.
+                    if self.ftp_test_result.is_some() && self.form.as_ref().is_some_and(|f| f.edit_stamp(cx) != self.ftp_test_stamp) {
+                        self.ftp_test_result = None;
+                    }
+                    let ftp_open = match self.open_combo {
+                        Some(OpenCombo::FtpProtocol) => Some(FtpCombo::Protocol),
+                        Some(OpenCombo::FtpBrowserProtocol) => Some(FtpCombo::BrowserProtocol),
+                        Some(OpenCombo::FtpEncryption) => Some(FtpCombo::Encryption),
+                        _ => None,
+                    };
                     let body = match &self.form {
+                        Some(form) if ftp_page => ftp_view::render(
+                            form,
+                            &p,
+                            "inst-field",
+                            ftp_open,
+                            TestUi {
+                                running: self.ftp_test.is_some(),
+                                result: self.ftp_test_result.as_ref().map(|(ok, line)| (*ok, line.as_str())),
+                            },
+                            FtpHooks {
+                                on_check: |this: &mut Self, index, on, cx| {
+                                    if let Some(form) = this.form.as_mut() {
+                                        form.set_check(index, on);
+                                    }
+                                    cx.notify();
+                                },
+                                set_open: |this: &mut Self, which, open, cx| {
+                                    let combo = match which {
+                                        FtpCombo::Protocol => OpenCombo::FtpProtocol,
+                                        FtpCombo::BrowserProtocol => OpenCombo::FtpBrowserProtocol,
+                                        FtpCombo::Encryption => OpenCombo::FtpEncryption,
+                                    };
+                                    if open {
+                                        this.open_combo = Some(combo);
+                                    } else if this.open_combo.as_ref() == Some(&combo) {
+                                        this.open_combo = None;
+                                    }
+                                    cx.notify();
+                                },
+                                on_test: |this: &mut Self, w, cx| this.start_ftp_test(w, cx),
+                            },
+                            window,
+                            cx,
+                        ),
                         Some(form) if s3_page => s3_view::render(
                             form,
                             &p,
@@ -1993,8 +2127,8 @@ impl DestinationSettingsWindow {
                     };
                     // The rows scroll inside the card; the action bar below stays on screen.
                     let scroll = div().id("inst-settings-scroll").flex_1().min_h_0().overflow_y_scroll().child(body);
-                    if s3_page {
-                        // The S3 page brings its own title and cards.
+                    if s3_page || ftp_page {
+                        // These pages bring their own title and cards.
                         div().flex_1().min_h_0().flex().flex_col().child(scroll)
                     } else {
                         card(&p).flex_1().min_h_0().gap(px(8.0)).child(card_title("Settings", &p)).child(scroll)
