@@ -568,6 +568,7 @@ impl Element for ScrollBar {
         let mut bars = Vec::new();
         let mut wakes = Vec::new();
         let mut animating = false;
+        let left_window = crate::sys::pointer_left_window(window);
         for (orientation, bounds) in [(Orientation::Vertical, v_bounds), (Orientation::Horizontal, h_bounds)] {
             let i = orientation.index();
             let geometry = bounds.and_then(|b| {
@@ -579,6 +580,13 @@ impl Element for ScrollBar {
             });
             let expansion = state.update(cx, |s, _| {
                 let a = &mut s.axes[i];
+                if a.hovered && left_window {
+                    a.hovered = false;
+                    a.hover_part = None;
+                    if !always {
+                        a.expansion.pointer_exited(a.drag.is_some(), now);
+                    }
+                }
                 if let Some(at) = a.expansion.tick(now) {
                     wakes.push((i, at));
                 }
@@ -641,13 +649,13 @@ impl Element for ScrollBar {
 /// Paints the track, the arrow buttons and the thumb of `bar`.
 fn paint_bar(bar: &BarFrame, state: &Entity<BarState>, colors: &Colors, always: bool, window: &mut Window, cx: &App) {
     let (o, origin, g, t) = (bar.orientation, bar.bounds.origin, bar.geometry, bar.expansion);
-    let (expanded, press, dragging) = {
+    let (expanded, press, dragging, hovered) = {
         let a = &state.read(cx).axes[o.index()];
-        (always || a.expansion.is_expanded(), a.press, a.drag.is_some())
+        (always || a.expansion.is_expanded(), a.press, a.drag.is_some(), a.hovered)
     };
     // The part under the pointer as drawn now: the thumb grows under a pointer that stays still, and Avalonia
     // re-evaluates `:pointerover` then.
-    let hover_part = (window.is_window_hovered() && bar.hitbox.is_hovered(window)).then(|| {
+    let hover_part = (hovered && bar.hitbox.is_hovered(window)).then(|| {
         let (along, across) = o.along_across(origin, window.mouse_position());
         g.part_at(along, across, t)
     });
