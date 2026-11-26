@@ -46,3 +46,8 @@ pub fn show_popup_at(_native_handle: isize, _rect: Option<super::DesktopRect>, _
 pub fn set_window_enabled(_native_handle: isize, _enabled: bool) -> bool {
     false
 }
+
+/// Keeping a window off the taskbar is Windows only; elsewhere an owned dialog's place there is up to the desktop.
+pub fn hide_from_taskbar(_native_handle: isize) -> bool {
+    false
+}

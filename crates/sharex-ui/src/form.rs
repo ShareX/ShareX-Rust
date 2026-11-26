@@ -28,6 +28,18 @@ pub fn check_box(
     p: &Palette,
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
+    check_box_with(id, label.into(), checked, enabled, p, on_toggle)
+}
+
+/// [`check_box`] with any element as its label (an `AccessText` whose access key is underlined while Alt is held).
+pub fn check_box_with(
+    id: impl Into<ElementId>,
+    label: impl IntoElement,
+    checked: bool,
+    enabled: bool,
+    p: &Palette,
+    on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
     let hover = hsla(p.control_background_hover);
     let mut boxed = div().size(px(20.0)).flex_none().rounded(px(4.0)).border_1().flex().items_center().justify_center();
     boxed = if checked && enabled {
@@ -56,7 +68,7 @@ pub fn check_box(
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(if enabled { p.text } else { check_box_text_disabled(p) }))
         .child(boxed.when(!checked && enabled, |b| b.group_hover("check", move |s| s.bg(hover))))
-        .child(label.into())
+        .child(label)
         .when(enabled, |d| d.cursor_pointer().on_click(move |_, w, cx| on_toggle(!checked, w, cx)))
         .map(|d| crate::focus::tab_stop(d, enabled, p))
 }
