@@ -111,7 +111,7 @@ pub fn edit_combo_box(focus: &gpui::FocusHandle, p: &Palette) -> gpui::Div {
         .border_color(gpui::transparent_black())
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(p.text))
-        .child(crate::form::edit_combo_frame(focus))
+        .child(crate::form::edit_combo_frame(focus, p))
 }
 
 /// Goes over the input of a disabled [`text_box_with`] to take the pointer, as a disabled control does. GPUI Kit's

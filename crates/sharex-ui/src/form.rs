@@ -404,19 +404,19 @@ pub fn edit_combo_look(focused: bool, over_text_part: bool, over_combo: bool, p:
     }
 }
 
-
 /// Paints an editable `ComboBox` ([`edit_combo_look`]) whose text input has `focus`, for a frame laid out with a
 /// transparent 1px border ([`crate::fields::edit_combo_box`]): add it as the frame's first child, so it is drawn
 /// under the input and the drop-down column. GPUI draws a div's own border over its children, so the frame can't
 /// draw its border itself: the text part has to cover it.
-pub fn edit_combo_frame(focus: &FocusHandle) -> impl IntoElement + use<> {
-    EditComboFrame { focus: focus.clone() }
+pub fn edit_combo_frame(focus: &FocusHandle, p: &Palette) -> impl IntoElement + use<> {
+    EditComboFrame { focus: focus.clone(), palette: p.clone() }
 }
 
 /// A child laid over its combo frame (absolute, inset 0). Focus changes redraw the window, and a pointer move that
-/// enters or leaves the combo or its text part refreshes it, as a `hover` style does.
+/// enters or leaves the combo or its text part redraws its view, as a `hover` style does.
 struct EditComboFrame {
     focus: FocusHandle,
+    palette: Palette,
 }
 
 impl IntoElement for EditComboFrame {
@@ -462,17 +462,23 @@ impl Element for EditComboFrame {
         (window.insert_hitbox(outer, HitboxBehavior::Normal), window.insert_hitbox(part, HitboxBehavior::Normal))
     }
 
-    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), hitboxes: &mut (Hitbox, Hitbox), window: &mut Window, cx: &mut App) {
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), hitboxes: &mut (Hitbox, Hitbox), window: &mut Window, _: &mut App) {
         let (combo, part) = hitboxes.clone();
-        let hovered = (combo.is_hovered(window), part.is_hovered(window));
+        // Under the pointer whatever the last input was: Avalonia keeps `:pointerover` while the text box is typed
+        // into, where `Hitbox::is_hovered` turns false after a key until the pointer moves. This is the same hit test
+        // without that check, so an overlay that occludes the combo (the open list's dismiss layer) still hides it,
+        // as the C# combo shows no hover while its list is open.
+        let over = |hitbox: &Hitbox, window: &Window| hitbox.should_handle_scroll(window);
+        let hovered = (over(&combo, window), over(&part, window));
         let (combo_hit, part_hit) = (combo.clone(), part.clone());
-        window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, _| {
-            if phase == DispatchPhase::Capture && (combo_hit.is_hovered(window), part_hit.is_hovered(window)) != hovered {
-                window.refresh();
+        let view = window.current_view();
+        window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture && (over(&combo_hit, window), over(&part_hit, window)) != hovered {
+                cx.notify(view);
             }
         });
-        let p = palette(cx);
-        let look = edit_combo_look(self.focus.is_focused(window), hovered.1, hovered.0, &p);
+        let p = &self.palette;
+        let look = edit_combo_look(self.focus.is_focused(window), hovered.1, hovered.0, p);
         let radius = Corners::all(px(TEXT_BOX_RADIUS));
         window.paint_quad(gpui::quad(combo.bounds, radius, hsla(look.background), Edges::all(px(TEXT_BOX_BORDER)), hsla(p.border), BorderStyle::Solid));
         if let Some(fill) = look.text_part {
