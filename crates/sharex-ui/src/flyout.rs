@@ -527,6 +527,14 @@ impl FlyoutMenu {
         }
     }
 
+    /// A screen reader collapsed submenu item `index` of this level (UIA's ExpandCollapse): its submenu closes.
+    fn collapse_submenu(&mut self, index: usize, cx: &mut Context<Self>) {
+        let changed = self.shared.borrow_mut().nav.collapse_submenu(self.depth, index);
+        if changed {
+            notify_levels(&self.shared, cx);
+        }
+    }
+
     /// What a click on a plain item does: closes the menu (unless the item stays open) and runs the item.
     fn activate(&mut self, item: &FlyoutItem, window: &mut Window, cx: &mut Context<Self>) {
         // The entries are built again for the key, so one that changed since it was drawn can be disabled now.
@@ -737,6 +745,13 @@ impl Render for FlyoutMenu {
                         let stays_open = item.stays_open;
                         let on_close = self.on_close.clone();
                         let children = item.children.clone();
+                        if children.is_some() {
+                            // UIA's ExpandCollapse on a submenu item, as on the C# app's.
+                            let (open, close) = (entity.clone(), entity.clone());
+                            row = row
+                                .on_a11y_action(gpui::AccessibleAction::Expand, move |_, _, cx| open.update(cx, |this, cx| this.press_submenu(index, cx)))
+                                .on_a11y_action(gpui::AccessibleAction::Collapse, move |_, _, cx| close.update(cx, |this, cx| this.collapse_submenu(index, cx)));
+                        }
                         row = row.on_click(move |_, window, cx| {
                             if let Some(a) = &action {
                                 if !stays_open {
