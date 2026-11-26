@@ -299,6 +299,17 @@ pub struct DatePicker {
     pub on_accept: OnDate,
 }
 
+/// What screen readers read for the closed picker: Avalonia's `PART_FlyoutButton` is a `Button` named after its first
+/// part's text alone ("26"); this one is named after the whole date it shows, in its order.
+fn button_name(order: [Field; 3], date: Ymd, month_names: &[SharedString; 12]) -> String {
+    let part = |f: Field| match f {
+        Field::Day => date.day.to_string(),
+        Field::Month => month_names[date.month as usize - 1].to_string(),
+        Field::Year => format!("{:04}", date.year),
+    };
+    order.into_iter().map(part).collect::<Vec<_>>().join(" ")
+}
+
 /// The date picker `id`: the closed button, and the flyout over it while `picker.open`. The call site closes the
 /// flyout for a click outside it (with a dismiss layer), which changes nothing.
 pub fn date_picker(id: impl Into<ElementId>, picker: DatePicker, p: &Palette, window: &mut Window, cx: &mut App) -> gpui::AnyElement {
@@ -324,8 +335,7 @@ pub fn date_picker(id: impl Into<ElementId>, picker: DatePicker, p: &Palette, wi
     let hover_bg = hsla(p.control_background_hover);
     let hover_border = hsla(p.border);
     let spacer = hsla(spacer_color(p));
-    let mut button = div()
-        .id(id.clone())
+    let mut button = crate::a11y::button(div().id(id.clone()), button_name(picker.order, picker.date, &picker.month_names))
         .track_focus(&s.focus)
         .relative()
         .flex()
@@ -693,8 +703,7 @@ fn flyout_button(state: &Entity<DatePickerState>, picker: &Rc<DatePicker>, targe
     );
     let (left, top) = glyph_origin(((WIDTH - 2.0) / 2.0, BUTTONS_HEIGHT), (w, h));
     let on_click = (state.clone(), picker.clone());
-    div()
-        .id(if accept { "date-accept" } else { "date-dismiss" })
+    crate::a11y::button(div().id(if accept { "date-accept" } else { "date-dismiss" }), "")
         .relative()
         .flex_1()
         .h_full()
@@ -713,6 +722,13 @@ mod tests {
     use super::*;
 
     const DMY: [Field; 3] = [Field::Day, Field::Month, Field::Year];
+
+    #[test]
+    fn the_closed_picker_is_named_after_the_whole_date() {
+        let months: [SharedString; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"].map(SharedString::from);
+        assert_eq!(button_name(DMY, Ymd::new(2026, 11, 26), &months), "26 November 2026");
+        assert_eq!(button_name([Field::Month, Field::Day, Field::Year], Ymd::new(987, 2, 3), &months), "February 3 0987");
+    }
 
     #[test]
     fn the_parts_follow_the_short_date_pattern() {

@@ -4,6 +4,9 @@
 //! Built like the main window's cascading menus ([`crate::flyout`]): each panel takes the pointer and keeps presses
 //! from reaching what is under it (the editor canvas), an open submenu is a layer of its own anchored to its row, and a
 //! press outside the menu lands on a full-window layer under it that closes the menu.
+//!
+//! Screen readers see a `Menu` of `MenuItem`s named after their headers, a submenu's item expanded while it is open
+//! ([`crate::a11y::MenuItemA11y`]).
 
 use crate::{accent_gradient, hsla, icon, Theme};
 use gpui::{
@@ -126,8 +129,7 @@ impl RenderOnce for Menu {
             }
         };
 
-        let mut panel = div()
-            .id(self.id.clone())
+        let mut panel = crate::a11y::menu(div().id(self.id.clone()))
             .occlude()
             // Presses on the menu stay on the menu.
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -163,8 +165,8 @@ impl RenderOnce for Menu {
                     let dismiss = self.on_dismiss.clone();
                     let group = SharedString::from(format!("menu-item-{i}"));
                     let hover_icon = enabled.then(|| (group.clone(), p.accent_foreground));
-                    div()
-                        .id(i)
+                    crate::a11y::MenuItemA11y::new(label.clone(), None, None, gesture.clone(), false)
+                        .apply(div().id(i))
                         .group(group.clone())
                         .mx(px(item_mx))
                         .my(px(item_my))
@@ -202,8 +204,8 @@ impl RenderOnce for Menu {
                     let fg_hover = hsla(p.accent_foreground);
                     let group = SharedString::from(format!("menu-sub-{i}"));
                     let is_open = open_sub == Some(i);
-                    let row = div()
-                        .id(i)
+                    let row = crate::a11y::MenuItemA11y::new(label.clone(), None, Some(is_open), None, false)
+                        .apply(div().id(i))
                         .group(group.clone())
                         .mx(px(item_mx))
                         .my(px(item_my))
