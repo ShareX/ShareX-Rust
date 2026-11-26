@@ -97,6 +97,8 @@ fn migration_report_lists_the_expected_instances_and_routes() {
             "My text host [CustomUploader]",
             "My image host [CustomUploader]",
             "NAS share [SharedFolder]",
+            "Web server [FTP]",
+            "FTP account 2 [FTP]",
             "Imgur [Imgur]",
             "Dropbox [Dropbox]",
             "Amazon S3 [AmazonS3]",
@@ -118,11 +120,10 @@ fn migration_report_lists_the_expected_instances_and_routes() {
     assert_eq!(report.unmapped, [
             "Hotkey #7: URL shortener override (YOURLS) is not a destination route; it stays in the hotkey's task settings.",
             "Hotkey #7: URL sharing service override (Reddit) is not a destination route; it stays in the hotkey's task settings.",
-            "Hotkey #7: FTP account override (account index 0) is not used yet because FTP uploads are not available; it stays in the hotkey's task settings.",
             "Hotkey #7: screenshots folder override is not a destination route; it stays in the hotkey's task settings.",
         ]);
     let summary = report.format_summary();
-    assert!(summary.starts_with("Instances created (7):\n"), "{summary}");
+    assert!(summary.starts_with("Instances created (9):\n"), "{summary}");
     assert!(summary.contains("Routes created (3):\n  - Images -> Dropbox\n"), "{summary}");
     assert!(summary.contains("Hotkey route overrides (6):\n"), "{summary}");
     assert!(summary.contains("Hotkey #7: URL shortener override (YOURLS) is not a destination route"), "{summary}");
@@ -276,13 +277,12 @@ fn migration_maps_only_the_three_file_type_destinations_of_a_hotkey() {
         migrated.report.unmapped,
         ["Hotkey #7: URL shortener override (YOURLS) is not a destination route; it stays in the hotkey's task settings.",
          "Hotkey #7: URL sharing service override (Reddit) is not a destination route; it stays in the hotkey's task settings.",
-         "Hotkey #7: FTP account override (account index 0) is not used yet because FTP uploads are not available; it stays in the hotkey's task settings.",
          "Hotkey #7: screenshots folder override is not a destination route; it stays in the hotkey's task settings."]
     );
 }
 
 #[test]
-fn a_hotkey_with_only_an_ftp_or_folder_override_is_reported_but_gets_no_route_override() {
+fn a_hotkey_with_an_ftp_override_that_no_destination_uses_or_a_folder_override_gets_no_route_override() {
     let (mut app, mut hotkeys, uploaders, _) = load(UPLOADERS[1].1);
     app.default_task_settings.url_shortener_destination = "BITLY".into();
     app.default_task_settings.url_sharing_service_destination = "Email".into();
@@ -303,8 +303,7 @@ fn a_hotkey_with_only_an_ftp_or_folder_override_is_reported_but_gets_no_route_ov
     assert!(migrated.hotkey_route_overrides.is_empty());
     assert_eq!(
         migrated.report.unmapped,
-        ["Hotkey #0: FTP account override (account index 2) is not used yet because FTP uploads are not available; it stays in the hotkey's task settings.",
-         "Hotkey #0: screenshots folder override is not a destination route; it stays in the hotkey's task settings."]
+        ["Hotkey #0: screenshots folder override is not a destination route; it stays in the hotkey's task settings."]
     );
     // An enabled folder override with an empty path does nothing in ShareX (TaskHelpers.GetScreenshotsFolder).
     {
@@ -410,15 +409,15 @@ fn single_override_hotkey(use_default_destinations: bool) -> HotkeysConfig {
 }
 
 #[test]
-fn all_four_hotkey_overrides_are_reported_and_none_dropped_from_the_settings() {
+fn the_hotkey_overrides_without_a_route_are_reported_and_none_dropped_from_the_settings() {
     let (mut app, _, uploaders, _) = load(UPLOADERS[1].1);
     app.default_task_settings.url_shortener_destination = "BITLY".into();
     app.default_task_settings.url_sharing_service_destination = "Email".into();
     let hotkeys = single_override_hotkey(false);
     let before = serde_json::to_value(&hotkeys).unwrap();
     let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&MemorySecretStore::new()));
-    assert_eq!(migrated.report.unmapped.iter().filter(|l| l.starts_with("Hotkey #0:")).count(), 4);
-    for needle in ["URL shortener override (YOURLS)", "URL sharing service override (Reddit)", "FTP account override (account index 1)", "screenshots folder override"] {
+    assert_eq!(migrated.report.unmapped.iter().filter(|l| l.starts_with("Hotkey #0:")).count(), 3);
+    for needle in ["URL shortener override (YOURLS)", "URL sharing service override (Reddit)", "screenshots folder override"] {
         assert!(migrated.report.unmapped.iter().any(|l| l.starts_with("Hotkey #0:") && l.contains(needle)), "{needle}");
     }
     // SC-01: the values stay in the hotkey's task settings, untouched.
@@ -429,10 +428,11 @@ fn all_four_hotkey_overrides_are_reported_and_none_dropped_from_the_settings() {
         ("YOURLS", "Reddit", 1, "D:\\Shots")
     );
     // With the destinations left at the defaults, the shortener and sharing service do not apply (C# GetSafeTaskSettings),
-    // so only the FTP and folder overrides are listed.
+    // so only the folder override is listed (the FTP override is a route override when a destination is FTP).
     let migrated = migrate_from_legacy_with_secrets(&app, &single_override_hotkey(true), &uploaders, Some(&MemorySecretStore::new()));
     let notes = &migrated.report.unmapped;
-    assert!(notes.iter().any(|l| l.contains("FTP account override")) && notes.iter().any(|l| l.contains("screenshots folder override")), "{notes:?}");
+    assert!(notes.iter().any(|l| l.contains("screenshots folder override")), "{notes:?}");
+    assert!(!notes.iter().any(|l| l.contains("FTP account override")), "{notes:?}");
     assert!(!notes.iter().any(|l| l.contains("shortener") || l.contains("sharing service")), "{notes:?}");
 }
 

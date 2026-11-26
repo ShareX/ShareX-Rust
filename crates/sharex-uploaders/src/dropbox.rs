@@ -299,7 +299,7 @@ pub fn upload_at(
     result.is_success = true;
 
     if config.dropbox_auto_create_shareable_link {
-        let meta_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone() };
+        let meta_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None };
         let share_path = if metadata.path_display.is_empty() { full_path.as_str() } else { metadata.path_display.as_str() };
         if let Some(link) = create_shareable_link_at(&meta_job, &mut result.errors, auth, share_path, config.dropbox_use_direct_link, api_base) {
             result.url = link;

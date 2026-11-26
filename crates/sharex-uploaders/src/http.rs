@@ -41,11 +41,14 @@ pub struct Job {
     pub cancel: Arc<AtomicBool>,
     /// The proxy the job's requests go through (`ProxyInfo`), decided per request.
     pub proxy: Option<ProxySettings>,
+    /// The known hosts file SFTP trusts host keys through (`<settings folder>/SftpKnownHosts`), set by the app. None
+    /// refuses SFTP, as a key that cannot be remembered is never accepted.
+    pub known_hosts: Option<std::path::PathBuf>,
 }
 
 impl Default for Job {
     fn default() -> Self {
-        Self { progress: None, cancel: Arc::new(AtomicBool::new(false)), proxy: None }
+        Self { progress: None, cancel: Arc::new(AtomicBool::new(false)), proxy: None, known_hosts: None }
     }
 }
 
