@@ -182,7 +182,7 @@ pub fn show(task: TaskSettings, continued: impl FnOnce(TaskSettings, &mut App) +
             let device = |v: f32| (v * scale).round() as i32;
             (x - device(SHADOW.0), y - device(SHADOW.1), device(f32::from(window_size.width)), device(f32::from(window_size.height)))
         });
-        crate::platform::make_menu_popup(window, true, rect);
+        crate::platform::make_menu_popup(window, true, rect, cx);
         cx.new(|_| QuickTaskMenuWindow { menu })
     });
     if let Err(e) = opened {
