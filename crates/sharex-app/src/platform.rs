@@ -41,9 +41,9 @@ pub fn set_window_visible(window: &mut Window, visible: bool) -> bool {
 
 /// Makes a window a plain popup without any frame (GPUI's popups are overlapped windows, which Windows gives a
 /// border), without Windows 11's border, rounded corners and shadow, and brings it to the front. `rect` (desktop
-/// pixels: x, y, width, height) places it exactly; otherwise it stays where its visible frame was. Open the window on
-/// the display that holds `rect` (`display_id`): a move onto another monitor waits until the current app update is
-/// done (`sys::place_popup`, #416).
+/// pixels: x, y, width, height) places it exactly; otherwise it stays where its visible frame was. The new frame and
+/// place take effect right after the current app update (`sys::place_popup`, #416); open the window on the display
+/// that holds `rect` (`display_id`) so it starts out close to it.
 pub fn make_menu_popup(window: &mut Window, activate: bool, rect: Option<(i32, i32, i32, i32)>, cx: &App) {
     #[cfg(target_os = "windows")]
     {
@@ -51,11 +51,9 @@ pub fn make_menu_popup(window: &mut Window, activate: bool, rect: Option<(i32, i
             DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
         };
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-            WS_POPUP, WS_VISIBLE,
+SetForegroundWindow, SetWindowLongPtrW, GWL_STYLE, WS_POPUP, WS_VISIBLE,
         };
         let Some(h) = hwnd(window) else { return };
-        let display = window.display(cx).map(|d| u64::from(d.id()));
         let none: u32 = 0xFFFF_FFFE; // DWMWA_COLOR_NONE
         let corners = DWMWCP_DONOTROUND;
         let policy = DWMNCRP_DISABLED;
@@ -73,13 +71,8 @@ pub fn make_menu_popup(window: &mut Window, activate: bool, rect: Option<(i32, i
             // shows the wait cursor over a new window whose thread is still busy creating it).
             let visible_bit = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_VISIBLE;
             SetWindowLongPtrW(h, GWL_STYLE, (WS_POPUP | visible_bit) as isize);
-            if let Some(rect) = rect {
-                crate::sys::place_popup(h as isize, display, rect, cx);
-            } else if have {
-                crate::sys::place_popup(h as isize, display, (visible.left, visible.top, visible.right - visible.left, visible.bottom - visible.top), cx);
-            } else {
-                SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE);
-            }
+            let rect = rect.or(have.then(|| (visible.left, visible.top, visible.right - visible.left, visible.bottom - visible.top)));
+            crate::sys::place_popup(h as isize, rect, cx);
             DwmSetWindowAttribute(h, DWMWA_NCRENDERING_POLICY as u32, &policy as *const _ as _, 4);
             DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR as u32, &none as *const u32 as _, 4);
             DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &corners as *const _ as _, 4);
