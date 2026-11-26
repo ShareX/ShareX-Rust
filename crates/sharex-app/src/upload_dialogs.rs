@@ -403,6 +403,7 @@ impl UploadDialog {
                     .bg(hsla(p.control_background))
                     .hover(move |s| s.bg(hover))
                     .font_weight(FontWeight::NORMAL)
+                    .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(state, cx), true, p))
                     .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(input(state), label)).children(watermark(state, placeholder, 0.0, cx))),
             )
             .when(invalid, |d| d.child(div().h(line_box(12.0, line_height)).text_size(px(12.0)).font_weight(FontWeight::NORMAL).text_color(hsla(error_text(p))).child(validation)))
