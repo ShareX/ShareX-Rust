@@ -22,7 +22,7 @@
 
 use crate::native;
 use crate::scroll_bar::ScrollBarExt;
-use crate::size_to_content::{fit_window, measure, text_block, Fit, Placement};
+use crate::size_to_content::{fit_window, measure, Fit, Placement};
 use crate::{hsla, icon, Theme};
 use gpui::{
     div, px, AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, FocusHandle,
@@ -516,21 +516,18 @@ impl Render for MessageBoxView {
                 .gap(px(16.0))
                 .child(div().flex_none().children(icon_square))
                 .child(
-                    // A `SelectableTextBlock` is a tab stop (after the buttons, before the check box) with Fluent's
-                    // focus adorner over its bounds; Enter there still presses the default button.
-                    // A `Text` node for screen readers, as the C# `MessageText` is, so its focus has a node.
-                    text_block(14.0, lh)
-                        .id("message-box-text")
-                        .role(gpui::Role::Label)
-                        .aria_value(self.mb.text.clone())
-                        .tab_index(0)
-                        .child(crate::focus::adorner(&p))
+                    // A `SelectableTextBlock` ([`crate::selectable_text`]): a tab stop (after the buttons, before the
+                    // check box) with Fluent's focus adorner over its bounds, a `Text` node for screen readers as the
+                    // C# `MessageText` is, and the text can be selected and copied. Enter there still presses the
+                    // default button.
+                    crate::selectable_text::selectable_text("message-box-text", self.mb.text.clone(), window, cx)
+                        .text_size(px(14.0))
+                        .line_height(px((14.0 * lh).ceil()))
                         .flex_1()
                         .min_w_0()
                         .self_center()
                         .font_weight(FontWeight::NORMAL)
-                        .text_color(hsla(p.text))
-                        .child(self.mb.text.clone()),
+                        .text_color(hsla(p.text)),
                 ),
         );
         let scroll = crate::focus::keyed_scroll("message-box", window, cx);

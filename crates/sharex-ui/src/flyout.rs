@@ -922,7 +922,8 @@ impl Render for FlyoutMenu {
                                 .min_w(px(gesture_width))
                                 .flex()
                                 .justify_end()
-                                .text_color(hsla(if is_selected { lit.gesture } else { p.text_secondary }))
+                                // A disabled item dims its gesture with its header (`MenuItem:disabled`).
+                                .text_color(hsla(if !item.enabled { fg } else if is_selected { lit.gesture } else { p.text_secondary }))
                                 .when(is_selected, |d| d.group_hover(group_name.clone(), move |s| s.text_color(secondary)))
                                 .when(full, |d| d.font_weight(FontWeight::SEMIBOLD))
                                 .children(item.gesture.clone()),
