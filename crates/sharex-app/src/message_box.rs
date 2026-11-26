@@ -10,8 +10,8 @@
 //!   right, in `GetButtonDefinitions`'s order, with the default button in the accent color.
 //! - It opens as the modal dialog of its owner (`ShowDialog(owner)`), centred on it: Windows disables the owner while
 //!   it is open, as Avalonia does, and elsewhere the owner ignores input itself (see [`blocks`] and
-//!   [`owner_blocker`]). Without an owner it is centred on the screen and on top of everything. An owned box has no
-//!   taskbar button (`ShowInTaskbar="False"`).
+//!   [`owner_blocker`]). Without an owner it is centred on the screen and on top of everything. On Windows an owned
+//!   box has no taskbar button (`ShowInTaskbar="False"`).
 //! - The default button has the focus (without the focus adorner, as a focus set from code has none) and Enter presses
 //!   it; Escape and the window's close button answer the cancel result (`GetCancelResult`) and do nothing when the
 //!   buttons have none (Yes/No, Abort/Retry/Ignore). Alt plus the first letter or digit of a button or of the check
@@ -288,8 +288,8 @@ pub fn show(mb: MessageBox, owner: Option<&mut Window>, on_closed: impl FnOnce(D
     let for_window = pending.clone();
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&caption);
-        // `ShowInTaskbar="False"`: an owned box stays off the taskbar (checked on Windows). Windows still lists a box
-        // without an owner there, unlike the reference, which keeps a startup error easy to find.
+        // `ShowInTaskbar="False"`: an owned box stays off the taskbar (checked on Windows). A box without an owner (the
+        // startup errors) is still listed there, unlike the reference: a known gap (#479).
         crate::sys::hide_from_taskbar(crate::platform::native_handle(window));
         match owner_info {
             Some((_, Some(platform), _)) => crate::platform::set_owner(window, platform),
