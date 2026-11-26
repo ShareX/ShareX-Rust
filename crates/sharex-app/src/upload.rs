@@ -284,10 +284,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
                             UploadResult { is_url_expected: false, ..Default::default() }
                         }
                     }
-                    Err(e) => {
-                        let message = sharex_l10n::tr(sharex_l10n::main::UploadManager_DownloadAndUploadFile_Download_failed).replace("{0}", &e.to_string());
-                        UploadResult { errors: if job.is_cancelled() { Vec::new() } else { vec![message] }, ..Default::default() }
-                    }
+                    Err(e) => download_failed(&e.to_string(), job.is_cancelled()),
                 }
             }
         };
@@ -404,6 +401,14 @@ fn add_errors(result: &mut UploadResult, other: UploadResult) {
 /// the result is not an error and there is a URL, unless none was expected), and never a stopped upload.
 fn upload_succeeded(cancelled: bool, result: &UploadResult, url: &str) -> bool {
     !cancelled && !result.is_error() && (!url.is_empty() || !result.is_url_expected)
+}
+
+/// The result of a download that failed (`UploadManager_DownloadAndUploadFile_Download_failed`), for both download
+/// jobs: the task fails with the error, which Show errors, the main window and the error notification show. The
+/// reference shows it in a message box and stops the task instead (DIFFERENCES.md). A stopped download has no error.
+fn download_failed(error: &str, cancelled: bool) -> UploadResult {
+    let message = sharex_l10n::tr(sharex_l10n::main::UploadManager_DownloadAndUploadFile_Download_failed).replace("{0}", error);
+    UploadResult { errors: if cancelled { Vec::new() } else { vec![message] }, ..Default::default() }
 }
 
 /// Whether a task of `job` uploads (`TaskInfo.IsUploadJob` for the jobs that reach `upload::start`). A download-only
@@ -708,6 +713,16 @@ mod tests {
         // A downloaded file is not the capture's own file either.
         assert!(!deletes_file_after_upload(TaskJob::Download, &task));
         assert!(!deletes_file_after_upload(TaskJob::DownloadUpload, &task));
+    }
+
+    #[test]
+    fn a_failed_download_fails_the_task_with_its_error() {
+        let result = download_failed("Response status code does not indicate success: 404 (Not Found).", false);
+        assert!(result.is_error());
+        assert!(result.errors[0].contains("404 (Not Found)"), "{:?}", result.errors);
+        assert!(!upload_succeeded(false, &result, result.best_url()));
+        // A download the user stopped is not an error.
+        assert!(!download_failed("cancelled", true).is_error());
     }
 
     #[test]

@@ -441,7 +441,8 @@ pub(crate) fn begin_download_row(item: &mut TaskItem) -> Arc<std::sync::atomic::
 
 /// The end of the file name request. Returns whether the download goes on. A stop requested meanwhile, or a
 /// `HandleExistsFile` that gave no path (`DownloadFromURL` returns false), ends the row as Stopped without
-/// downloading; otherwise the row gets its file and keeps its stop flag.
+/// downloading; otherwise the row gets its file and keeps its stop flag. The row is named after the path, as setting
+/// `TaskInfo.FilePath` names it, so a unique name for an existing file shows.
 pub(crate) fn finish_head(item: &mut TaskItem, file_name: String, path: Option<PathBuf>, kind: DataKind) -> bool {
     let stop_requested = item.upload_cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
     let Some(path) = path.filter(|_| !stop_requested) else {
@@ -449,7 +450,7 @@ pub(crate) fn finish_head(item: &mut TaskItem, file_name: String, path: Option<P
         item.upload_cancel = None;
         return false;
     };
-    item.file_name = file_name;
+    item.file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(file_name);
     item.file_path = Some(path);
     item.data_kind = kind;
     true
@@ -635,6 +636,13 @@ mod tests {
         assert_eq!((row.file_name.as_str(), row.file_path.as_deref()), ("server.zip", Some(Path::new("/s/server.zip"))));
         assert_eq!(row.status, TaskStatus::Preparing);
         assert!(Arc::ptr_eq(row.upload_cancel.as_ref().unwrap(), &cancel));
+    }
+
+    #[test]
+    fn the_row_takes_the_unique_name_of_an_existing_file() {
+        let (mut row, _) = download_row();
+        assert!(finish_head(&mut row, "a.png".into(), Some(PathBuf::from("/s/a (2).png")), DataKind::Image));
+        assert_eq!(row.file_name, "a (2).png");
     }
 
     #[test]
