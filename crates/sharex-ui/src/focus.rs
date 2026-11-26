@@ -358,8 +358,7 @@ impl Element for ViewerStart {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let mut style = Style::default();
-        style.position = gpui::Position::Absolute;
+        let style = Style { position: gpui::Position::Absolute, ..Style::default() };
         (window.request_layout(style, [], cx), ())
     }
 
@@ -381,10 +380,29 @@ struct FocusMark {
     colors: Option<(Rgba8, Rgba8)>,
 }
 
-/// Kept across frames by each [`FocusMark`].
-struct MarkState {
-    own: Option<FocusHandle>,
-    was_focused: bool,
+/// The control last brought into view in each window, so that a control comes into view once each time it takes
+/// the focus, and the user can scroll away from it.
+#[derive(Default)]
+struct Revealed(Vec<(AnyWindowHandle, WeakFocusHandle)>);
+
+impl Global for Revealed {}
+
+/// Whether the control behind `key` has just taken the focus in this window, so it should come into view.
+fn arrived(key: &FocusHandle, focused: bool, window: &Window, cx: &mut App) -> bool {
+    let here = window.window_handle();
+    let list = &mut cx.default_global::<Revealed>().0;
+    list.retain(|(_, h)| h.upgrade().is_some());
+    let at = list.iter().position(|(w, _)| *w == here);
+    let current = at.is_some_and(|i| list[i].1 == *key);
+    match (focused, current, at) {
+        (true, false, Some(i)) => list[i].1 = key.downgrade(),
+        (true, false, None) => list.push((here, key.downgrade())),
+        (false, true, Some(i)) => {
+            list.remove(i);
+        }
+        _ => {}
+    }
+    focused && !current
 }
 
 impl IntoElement for FocusMark {
@@ -400,7 +418,8 @@ impl Element for FocusMark {
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
-        Some(if self.colors.is_some() { "sharex-focus-adorner" } else { "sharex-focus-reveal" }.into())
+        // Only a mark that stands for its parent keeps state (its own handle), under its parent's id.
+        self.target.is_none().then(|| "sharex-focus-adorner".into())
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
@@ -408,31 +427,25 @@ impl Element for FocusMark {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let mut style = Style::default();
-        style.position = gpui::Position::Absolute;
-        style.inset = Edges::all(gpui::Length::Definite(px(0.0).into()));
+        let style = Style { position: gpui::Position::Absolute, inset: Edges::all(gpui::Length::Definite(px(0.0).into())), ..Style::default() };
         (window.request_layout(style, [], cx), ())
     }
 
     fn prepaint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
-        let Some(id) = id else { return };
-        let target = self.target.clone();
-        let focused = window.with_element_state::<MarkState, _>(id, |state, window| {
-            let mut state = state.unwrap_or(MarkState { own: None, was_focused: false });
-            let focused = match &target {
-                Some(t) => t.is_focused(window),
-                None => {
-                    let own = state.own.get_or_insert_with(|| cx.focus_handle()).clone();
-                    window.set_focus_handle(&own, cx);
-                    own.within_focused(window, cx) && window.focused(cx).is_some_and(|f| f.tab_stop)
-                }
-            };
-            let arrived = focused && !state.was_focused;
-            state.was_focused = focused;
-            ((focused, arrived), state)
-        });
-        let (focused, arrived) = focused;
-        if arrived {
+        let (key, focused) = match &self.target {
+            Some(target) => (target.clone(), target.is_focused(window)),
+            None => {
+                let Some(id) = id else { return };
+                let own = window.with_element_state::<FocusHandle, _>(id, |own, _| {
+                    let own = own.unwrap_or_else(|| cx.focus_handle());
+                    (own.clone(), own)
+                });
+                window.set_focus_handle(&own, cx);
+                let focused = own.within_focused(window, cx) && window.focused(cx).is_some_and(|f| f.tab_stop);
+                (own, focused)
+            }
+        };
+        if arrived(&key, focused, window, cx) {
             bring_into_view(bounds, window);
         }
         // Every mark checks the keyboard mark, so a focus change by click or code drops it in the frame it happens.
