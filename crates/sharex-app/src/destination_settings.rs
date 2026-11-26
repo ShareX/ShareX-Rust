@@ -22,7 +22,7 @@ use sharex_l10n::{main as m, tr};
 use sharex_theme::Palette;
 use sharex_ui::controls::{button_icon, text_button_frame, ButtonContent};
 use sharex_ui::combo::{self, ComboKeys};
-use sharex_ui::fields::{by_value, combo, empty_state, input, text_box, textarea_watermark, watermark};
+use sharex_ui::fields::{by_value, combo, empty_state, input, text_box_for, textarea_watermark, watermark};
 use sharex_ui::form::combo_list;
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
@@ -1280,7 +1280,7 @@ fn field_label(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
 /// A text box with its watermark, named `name` for screen readers: the label in front of it, or its watermark where
 /// it has none (D034).
 fn dense_input(state: &Entity<InputState>, mark: &'static str, name: &'static str, p: &Palette, cx: &App) -> gpui::Div {
-    text_box(p)
+    text_box_for(&gpui::Focusable::focus_handle(state, cx), true, p)
         .min_h(px(32.0))
         .h(px(32.0))
         .px(px(8.0))
@@ -1485,7 +1485,7 @@ impl DestinationSettingsWindow {
                         div()
                             .w(px(240.0))
                             .child(
-                                text_box(&p)
+                                text_box_for(&gpui::Focusable::focus_handle(&self.ext_search, cx), true, &p)
                                     .relative()
                                     .min_h(px(30.0))
                                     .h(px(30.0))
@@ -2054,7 +2054,7 @@ impl DestinationSettingsWindow {
                         .gap(px(6.0))
                         .child(field_label("Per-instance uploader settings JSON (independent from other instances and UploadersConfig.json):", &p))
                         .child(
-                            text_box(&p)
+                            text_box_for(&gpui::Focusable::focus_handle(&self.settings_json_input, cx), true, &p)
                                 .flex_1()
                                 .min_h(px(120.0))
                                 .p(px(6.0))

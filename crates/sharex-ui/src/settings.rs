@@ -7,7 +7,7 @@
 use crate::color_picker::{ColorPicker, ColorPickerEvent};
 use crate::combo::{self, ComboKeys};
 use crate::scroll_bar::ScrollBarExt;
-use crate::form::{check_box, combo_box, combo_list, compact_button, frame_input, hint, section_title, settings_text_box, text_box_frame};
+use crate::form::{check_box, combo_box, combo_list, compact_button, frame_input, hint, section_title, settings_text_box, settings_text_box_for, text_box_frame_for};
 use crate::{hsla, icon, Theme};
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -445,7 +445,7 @@ impl SettingsView {
                 let value = get(cx);
                 let state = self.input(&key, value, set.clone(), *password, window, cx);
                 let input = crate::a11y::text_input(frame_input(&state), row.control_name());
-                let control = settings_text_box(true, &p, &d).min_w(px(300.0)).flex_1().child(input).child(reveal_input(&state, cx)).into_any_element();
+                let control = settings_text_box_for(&state.focus_handle(cx), true, &p, &d).min_w(px(300.0)).flex_1().child(input).child(reveal_input(&state, cx)).into_any_element();
                 labeled(label, div().flex_1().flex().child(control).into_any_element())
             }
             Row::Number { label, min, max, get, set, suffix } => {
@@ -529,7 +529,7 @@ impl SettingsView {
                         state.update(cx, |s, cx| s.set_value(value, window, cx));
                     }
                 }
-                let mut row = div().flex().items_center().gap(px(8.0)).child(settings_text_box(true, &p, &d).min_w(px(300.0)).flex_1().child(frame_input(&state)).child(reveal_input(&state, cx)));
+                let mut row = div().flex().items_center().gap(px(8.0)).child(settings_text_box_for(&state.focus_handle(cx), true, &p, &d).min_w(px(300.0)).flex_1().child(frame_input(&state)).child(reveal_input(&state, cx)));
                 for (i, (label, action)) in buttons.iter().enumerate() {
                     let action = action.clone();
                     row = row.child(settings_button(SharedString::from(format!("{key}-{i}")), label.clone(), &p, &d, move |w, cx| action(w, cx)));
@@ -798,7 +798,7 @@ impl Render for SettingsView {
             // The search icon sits 8px in, over the text box whose text starts 30px in (`SearchPadding` 30,8,8,8). Its
             // height follows the padding's top and bottom: 40 at the default spacing.
             .child(
-                text_box_frame(true, &p)
+                text_box_frame_for(&self.search.focus_handle(cx), true, &p)
                     .relative()
                     .h(px(24.0 + d.settings_search_padding.top + d.settings_search_padding.bottom))
                     .pl(px(21.0))

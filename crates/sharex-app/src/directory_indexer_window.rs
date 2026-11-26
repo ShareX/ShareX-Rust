@@ -761,7 +761,7 @@ impl DirectoryIndexerWindow {
                 .child(section_heading(tr(s::DirectoryIndexerWindow_Text_output), p))
                 .child(Self::row(
                     tr(s::DirectoryIndexerWindow_Indentation),
-                    fields::text_box(p).flex_1().min_w_0().child(div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(fields::input(&self.indentation_input), tr(s::DirectoryIndexerWindow_Indentation)))),
+                    fields::text_box_for(&gpui::Focusable::focus_handle(&self.indentation_input, cx), true, p).flex_1().min_w_0().child(div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(fields::input(&self.indentation_input), tr(s::DirectoryIndexerWindow_Indentation)))),
                     p,
                 ))
                 .child(self.switch_row(Toggle::EmptyLineAfterFolders, true, p, cx)),
@@ -818,7 +818,7 @@ impl DirectoryIndexerWindow {
             )
     }
 
-    fn output_panel(&self, p: &Palette) -> impl IntoElement {
+    fn output_panel(&self, p: &Palette, cx: &App) -> impl IntoElement {
         let has_source = has_source(&self.source);
         let mut body = div().flex_1().min_h_0().relative().mx(px(12.0)).mb(px(12.0));
         if self.preview_shows(&self.source) {
@@ -836,6 +836,7 @@ impl DirectoryIndexerWindow {
                     .text_size(px(13.0))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(hsla(p.text))
+                    .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(&self.output_view, cx), true, p))
                     .child(
                         Textarea::new(&self.output_view)
                             .appearance(false)
@@ -911,7 +912,7 @@ fn switch_pill(on: bool, enabled: bool, p: &Palette) -> gpui::Div {
 /// A `TextBox` with its placeholder, disabled when `enabled` is false ([`fields::text_box_with`]). It is named after the
 /// placeholder (D034).
 fn text_input(state: &Entity<InputState>, placeholder: &'static str, enabled: bool, p: &Palette, cx: &App) -> gpui::Div {
-    let frame = fields::text_box_with(enabled, p).flex_1().min_w_0().relative();
+    let frame = fields::text_box_for(&gpui::Focusable::focus_handle(state, cx), enabled, p).flex_1().min_w_0().relative();
     sharex_ui::focus::skip_input(state, !enabled, cx);
     frame
         .child(div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), placeholder).readonly(!enabled)))
@@ -1026,7 +1027,7 @@ impl Render for DirectoryIndexerWindow {
             .flex_col()
             .gap(px(12.0))
             .child(folder_panel)
-            .child(div().flex_1().min_h_0().flex().gap(px(12.0)).child(self.options(&p, window, cx)).child(self.output_panel(&p)))
+            .child(div().flex_1().min_h_0().flex().gap(px(12.0)).child(self.options(&p, window, cx)).child(self.output_panel(&p, cx)))
             .child(actions)
             .when(self.output_open, |d| {
                 let e = cx.entity().downgrade();

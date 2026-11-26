@@ -626,7 +626,7 @@ impl EditorView {
         list = list.child(div().h(px(8.0)));
 
         let search_box = search.map(|state| {
-            sharex_ui::form::text_box_frame(true, p).h(px(40.0)).flex_none().mx(px(16.0)).mt(px(16.0)).child(Input::new(&state).appearance(false).px_0())
+            sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(&state, cx), true, p).h(px(40.0)).flex_none().mx(px(16.0)).mt(px(16.0)).child(Input::new(&state).appearance(false).px_0())
         });
 
         let panel = div()
@@ -844,7 +844,11 @@ impl EditorView {
                 (ParamKind::Text { .. } | ParamKind::FilePath { .. }, Value::Text(_)) => {
                     let input = session.inputs.get(i).and_then(|x| x.as_ref()).map(|(s, _)| s.clone());
                     // `TextBox`: at least 40px tall.
-                    let field = sharex_ui::form::text_box_frame(true, p).h(px(40.0)).flex_1().children(input.map(|state| Input::new(&state).appearance(false).px_0()));
+                    let frame = match &input {
+                        Some(state) => sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(state, cx), true, p),
+                        None => sharex_ui::form::text_box_frame(true, p),
+                    };
+                    let field = frame.h(px(40.0)).flex_1().children(input.map(|state| Input::new(&state).appearance(false).px_0()));
                     let mut line = div().flex().items_center().child(field);
                     if matches!(param.kind, ParamKind::FilePath { .. }) {
                         line = line.child(
