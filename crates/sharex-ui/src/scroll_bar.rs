@@ -793,8 +793,11 @@ fn close_menu(state: &WeakEntity<BarState>, view: gpui::EntityId, cx: &mut App) 
 
 /// Opens bar `i`'s menu at `position` in the window, `along` from the bar's start. The first entry has the focus, as
 /// the flyout focuses its first item when it opens (`FlyoutShowMode.Standard`); it shows the keyboard highlight.
+///
+/// The menu takes the keyboard focus here rather than when it is first drawn: it is drawn from the bar's prepaint,
+/// after elements earlier in that frame have reported the focus to screen readers.
 #[allow(clippy::too_many_arguments)]
-fn open_menu(state: &Entity<BarState>, i: usize, o: Orientation, handle: Rc<dyn ScrollbarHandle>, position: Point<Pixels>, along: f32, view: gpui::EntityId, cx: &mut App) {
+fn open_menu(state: &Entity<BarState>, i: usize, o: Orientation, handle: Rc<dyn ScrollbarHandle>, position: Point<Pixels>, along: f32, view: gpui::EntityId, window: &mut Window, cx: &mut App) {
     let weak = state.downgrade();
     let entries: Vec<FlyoutEntry> = MENU
         .iter()
@@ -808,6 +811,7 @@ fn open_menu(state: &Entity<BarState>, i: usize, o: Orientation, handle: Rc<dyn 
         .collect();
     let close = weak.clone();
     let menu = cx.new(|_| FlyoutMenu::menu_flyout("scroll-bar-menu", move |_| entries.clone(), move |_, cx| close_menu(&close, view, cx)).focused(0));
+    menu.update(cx, |menu, cx| menu.take_focus(window, cx));
     state.update(cx, |s, _| s.menu = Some((position, menu)));
     cx.notify(view);
 }
@@ -998,7 +1002,7 @@ fn listen(bar: &BarFrame, state: &Entity<BarState>, handle: Rc<dyn ScrollbarHand
                 state.update(cx, |s, _| s.axes[i].right_press = false);
                 cx.stop_propagation();
                 let along = o.along_across(origin, e.position).0;
-                open_menu(&state, i, o, handle.clone(), e.position, along, view, cx);
+                open_menu(&state, i, o, handle.clone(), e.position, along, view, window, cx);
                 return;
             }
             if e.button != MouseButton::Left {

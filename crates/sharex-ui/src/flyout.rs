@@ -545,8 +545,11 @@ impl FlyoutMenu {
     }
 
     /// Takes the keyboard focus when the menu is first drawn, and gives it back when the menu goes away: to what had
-    /// it, unless something else took it meanwhile (a press beside the menu on something that takes the focus).
-    fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// it, unless something else took it meanwhile (a press beside the menu on something that takes the focus). A
+    /// menu drawn during another element's prepaint takes it where it opens instead
+    /// ([`crate::scroll_bar`]): a focus that moves mid-frame, after an element has reported the focus to screen
+    /// readers, leaves two focused nodes in that frame.
+    pub(crate) fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.depth > 0 || self.passive || self.focus.is_some() {
             return;
         }
