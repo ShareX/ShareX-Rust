@@ -13,7 +13,7 @@ use crate::tasks::TaskItem;
 use gpui::component::input::{InputEvent, RopeExt, Textarea, TextareaState};
 use gpui::component::Sizable as _;
 use gpui::{
-    div, prelude::FluentBuilder, px, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
+    div, Focusable, prelude::FluentBuilder, px, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
     Window,
 };
@@ -133,10 +133,11 @@ impl ErrorWindow {
         let buttons = Buttons::of(&report, Path::is_file);
         // `AcceptsReturn` but read-only: a plain Enter goes on to the default button, as Avalonia's `IsDefault` does.
         let text = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false).submit_on_enter(true).default_value(report.message.clone()));
-        let enter = cx.subscribe_in(&text, window, |this, _, e: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { secondary: false, shift: false } = e {
-                this.press_default(window, cx);
-            }
+        let enter = cx.subscribe_in(&text, window, |this, _, e: &InputEvent, window, cx| match e {
+            InputEvent::PressEnter { secondary: false, shift: false } => this.press_default(window, cx),
+            // The 2px border of the focused text box.
+            InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            _ => {}
         });
         let focus = sharex_ui::focus::initial_focus(window, cx);
         // `OnOpened`: `ExceptionTextBox.Focus()` and `CaretIndex = Text.Length`.
@@ -191,16 +192,20 @@ impl ErrorWindow {
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .child(div().text_size(px(19.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.accent_text)).child(tr(h::ErrorWindow_Heading)))
-                    .child(div().text_color(hsla(p.text_secondary)).child(tr(h::ErrorWindow_Description))),
+                    // Avalonia rounds each line up to whole pixels: 19px text takes 26, 13px text 18.
+                    .child(div().text_size(px(19.0)).line_height(px(26.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.accent_text)).child(tr(h::ErrorWindow_Heading)))
+                    .child(div().line_height(px(18.0)).text_color(hsla(p.text_secondary)).child(tr(h::ErrorWindow_Description))),
             )
     }
 
     /// `ExceptionTextBox`: a `TextBox` (border 1, radius 4, padding 9,7) in Cascadia Mono 12, not wrapped, scrolling
-    /// both ways.
-    fn text_box(&self, p: &Palette) -> gpui::Div {
+    /// both ways. Focused, its border is 2px (Fluent's `TextControlBorderThemeThicknessFocused`, which the ShareX
+    /// `:focus` style keeps) without moving the text: a second 1px border just inside the first.
+    fn text_box(&self, p: &Palette, window: &Window, cx: &App) -> gpui::Div {
         let hover = hsla(p.control_background_hover);
+        let focused = self.text.read(cx).focus_handle(cx).is_focused(window);
         div()
+            .relative()
             .flex_1()
             .min_h_0()
             .rounded(px(4.0))
@@ -218,6 +223,7 @@ impl ErrorWindow {
                 // Cascadia Mono 12 lines are 14 apart in ShareX.
                 Textarea::new(&self.text).appearance(false).readonly(true).with_size(gpui::component::Size::XSmall).text_size(px(12.0)).line_height(px(14.0)).h_full(),
             )
+            .when(focused, |d| d.child(div().absolute().inset_0().rounded(px(3.0)).border_1().border_color(hsla(p.border))))
     }
 
     /// The buttons row (column spacing 7): Send bug report and Open log file on the left, the others on the right.
@@ -252,7 +258,7 @@ fn compact(button: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
 }
 
 impl Render for ErrorWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         div()
@@ -293,7 +299,7 @@ impl Render for ErrorWindow {
                             .text_size(px(14.0))
                             .child(SharedString::from(self.report.title.clone())),
                     )
-                    .child(self.text_box(&p))
+                    .child(self.text_box(&p, window, cx))
                     .child(content_text(self.button_row(&p, cx))),
             )
     }
