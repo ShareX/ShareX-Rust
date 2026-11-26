@@ -1172,11 +1172,26 @@ fn apply_handle(a: &mut Annotation, original: &Annotation, handle: Handle, origi
                 delta
             };
             let (hx, hy) = handle.direction();
-            // An emoji stays square (`TryGetRotatedSquareResizeBounds`).
-            if matches!(original.kind, Kind::Emoji { .. }) {
-                if let Some(square) = square_resize(r, original.rotation, (hx, hy), local) {
-                    a.start = square.top_left();
-                    a.end = square.bottom_right();
+            // An emoji stays square (`TryGetRotatedSquareResizeBounds`), and a cursor keeps its image's proportions.
+            let keep = match &original.kind {
+                Kind::Emoji { .. } => {
+                    let size = r.width().max(r.height());
+                    let c = r.center();
+                    Some((Rect::new(c.x - size / 2.0, c.y - size / 2.0, c.x + size / 2.0, c.y + size / 2.0), MIN_EMOJI_SIZE))
+                }
+                Kind::Image { image, .. } if original.tool == EditorTool::Cursor && image.width() > 0 && image.height() > 0 => {
+                    let aspect = image.width() as f32 / image.height() as f32;
+                    // The rectangle at the image's proportions, as wide as it is now.
+                    let (c, w) = (r.center(), r.width().max(1.0));
+                    let h = w / aspect;
+                    Some((Rect::new(c.x - w / 2.0, c.y - h / 2.0, c.x + w / 2.0, c.y + h / 2.0), MIN_CURSOR_SIZE))
+                }
+                _ => None,
+            };
+            if let Some((r, min)) = keep {
+                if let Some(resized) = proportional_resize(r, original.rotation, (hx, hy), local, min) {
+                    a.start = resized.top_left();
+                    a.end = resized.bottom_right();
                 }
                 return;
             }
@@ -1222,35 +1237,41 @@ fn apply_handle(a: &mut Annotation, original: &Annotation, handle: Handle, origi
 /// The smallest side an emoji is resized to (`ResizeEmojiAnnotation` `minSize`).
 const MIN_EMOJI_SIZE: f32 = 16.0;
 
-/// `r` resized as a square by the handle in direction (`hx`, `hy`) moved by `local` in the annotation's unrotated
-/// frame, with the opposite corner or edge staying in place on screen (`TryGetRotatedSquareResizeBounds`). A side
-/// handle keeps the square centered on the other axis.
-fn square_resize(r: Rect, rotation: f32, (hx, hy): (i32, i32), local: Point) -> Option<Rect> {
-    if hx == 0 && hy == 0 {
+/// The smallest side a cursor is resized to.
+const MIN_CURSOR_SIZE: f32 = 8.0;
+
+/// `r` resized at its own proportions by the handle in direction (`hx`, `hy`) moved by `local` in the annotation's
+/// unrotated frame, with the opposite corner or edge staying in place on screen (`TryGetRotatedSquareResizeBounds`,
+/// for any proportions). A corner follows the larger move; a side handle keeps the rectangle centered on the other
+/// axis. The shorter side stays at least `min`.
+fn proportional_resize(r: Rect, rotation: f32, (hx, hy): (i32, i32), local: Point, min: f32) -> Option<Rect> {
+    let (w, h) = (r.width(), r.height());
+    if (hx == 0 && hy == 0) || w <= 0.0 || h <= 0.0 {
         return None;
     }
-    let size = r.width().max(r.height());
-    let (half, center) = (size / 2.0, r.center());
+    let center = r.center();
     let (hx, hy) = (hx.signum() as f32, hy.signum() as f32);
     // The grabbed handle followed the pointer: where it is now, and the anchor across from it.
-    let (anchor_x, anchor_y) = (center.x - hx * half, center.y - hy * half);
-    let (dragged_x, dragged_y) = (center.x + hx * half + local.x, center.y + hy * half + local.y);
+    let (anchor_x, anchor_y) = (center.x - hx * w / 2.0, center.y - hy * h / 2.0);
+    let (dragged_x, dragged_y) = (center.x + hx * w / 2.0 + local.x, center.y + hy * h / 2.0 + local.y);
+    // The new size from the axis that leads: a corner follows the larger move, relative to the size.
     let from_x = (dragged_x - anchor_x) * hx;
     let from_y = (dragged_y - anchor_y) * hy;
-    let new_size = match (hx != 0.0, hy != 0.0) {
-        (true, true) => from_x.max(from_y),
-        (true, false) => from_x,
-        _ => from_y,
+    let by_width = match (hx != 0.0, hy != 0.0) {
+        (true, true) => from_x * h >= from_y * w,
+        (by_x, _) => by_x,
+    };
+    let (mut nw, mut nh) = if by_width { (from_x, from_x * h / w) } else { (from_y * w / h, from_y) };
+    if nw.min(nh) < min {
+        (nw, nh) = if w <= h { (min, min * h / w) } else { (min * w / h, min) };
     }
-    .max(MIN_EMOJI_SIZE);
     let new_center = Point::new(
-        if hx != 0.0 { anchor_x + hx * new_size / 2.0 } else { center.x },
-        if hy != 0.0 { anchor_y + hy * new_size / 2.0 } else { center.y },
+        if hx != 0.0 { anchor_x + hx * nw / 2.0 } else { center.x },
+        if hy != 0.0 { anchor_y + hy * nh / 2.0 } else { center.y },
     );
     // The local center back on the canvas: the rectangle rotates around its own center.
     let world = new_center.rotate_around(center, rotation);
-    let h = new_size / 2.0;
-    Some(Rect::new(world.x - h, world.y - h, world.x + h, world.y + h))
+    Some(Rect::new(world.x - nw / 2.0, world.y - nh / 2.0, world.x + nw / 2.0, world.y + nh / 2.0))
 }
 
 #[cfg(test)]
@@ -1261,16 +1282,43 @@ mod tests {
     fn emoji_resizes_as_a_square() {
         let r = Rect::new(0.0, 0.0, 100.0, 100.0);
         // Bottom right corner: the larger move wins, the top left stays.
-        let s = square_resize(r, 0.0, (1, 1), Point::new(50.0, 10.0)).unwrap();
+        let s = proportional_resize(r, 0.0, (1, 1), Point::new(50.0, 10.0), MIN_EMOJI_SIZE).unwrap();
         assert_eq!(s, Rect::new(0.0, 0.0, 150.0, 150.0));
         // Left edge: grows to the left and stays centered vertically.
-        let s = square_resize(r, 0.0, (-1, 0), Point::new(-20.0, 30.0)).unwrap();
+        let s = proportional_resize(r, 0.0, (-1, 0), Point::new(-20.0, 30.0), MIN_EMOJI_SIZE).unwrap();
         assert_eq!(s, Rect::new(-20.0, -10.0, 100.0, 110.0));
         // Top edge dragged past the bottom stops at the smallest size.
-        let s = square_resize(r, 0.0, (0, -1), Point::new(0.0, 500.0)).unwrap();
+        let s = proportional_resize(r, 0.0, (0, -1), Point::new(0.0, 500.0), MIN_EMOJI_SIZE).unwrap();
         assert_eq!((s.width(), s.height()), (MIN_EMOJI_SIZE, MIN_EMOJI_SIZE));
         assert_eq!(s.bottom, 100.0);
-        assert!(square_resize(r, 0.0, (0, 0), Point::new(5.0, 5.0)).is_none());
+        assert!(proportional_resize(r, 0.0, (0, 0), Point::new(5.0, 5.0), MIN_EMOJI_SIZE).is_none());
+    }
+
+    #[test]
+    fn a_wide_rectangle_keeps_its_proportions() {
+        let r = Rect::new(0.0, 0.0, 40.0, 20.0);
+        // Bottom right corner: the larger move wins (x doubles), the top left stays.
+        let s = proportional_resize(r, 0.0, (1, 1), Point::new(40.0, 5.0), MIN_CURSOR_SIZE).unwrap();
+        assert_eq!(s, Rect::new(0.0, 0.0, 80.0, 40.0));
+        // Bottom edge: the height sets the size, centered horizontally.
+        let s = proportional_resize(r, 0.0, (0, 1), Point::new(0.0, 20.0), MIN_CURSOR_SIZE).unwrap();
+        assert_eq!(s, Rect::new(-20.0, 0.0, 60.0, 40.0));
+        // Dragged past the anchor: the shorter side stops at the smallest size.
+        let s = proportional_resize(r, 0.0, (1, 1), Point::new(-500.0, -500.0), MIN_CURSOR_SIZE).unwrap();
+        assert_eq!((s.width(), s.height()), (16.0, 8.0));
+    }
+
+    #[test]
+    fn a_cursor_resizes_at_its_image_proportions() {
+        let mut e = editor();
+        e.insert_image(RgbaImage::new(20, 40), Point::new(10.0, 10.0), EditorTool::Cursor, None);
+        let original = e.document.annotations.last().unwrap().clone();
+        assert_eq!(original.tool, EditorTool::Cursor);
+        // The bottom right handle dragged 20px right: the height follows at 1:2.
+        let mut a = original.clone();
+        let c = original.rect().center();
+        apply_handle(&mut a, &original, Handle::BottomRight, Point::new(30.0, 50.0), Point::new(50.0, 50.0), Modifiers::default(), c);
+        assert_eq!(a.rect(), Rect::new(10.0, 10.0, 50.0, 90.0));
     }
 
     #[test]
@@ -1278,7 +1326,7 @@ mod tests {
         let r = Rect::new(0.0, 0.0, 100.0, 100.0);
         // The top left corner on screen, rotated 90 degrees around the center.
         let anchor = r.top_left().rotate_around(r.center(), 90.0);
-        let s = square_resize(r, 90.0, (1, 1), Point::new(40.0, 40.0)).unwrap();
+        let s = proportional_resize(r, 90.0, (1, 1), Point::new(40.0, 40.0), MIN_EMOJI_SIZE).unwrap();
         assert!((s.width() - 140.0).abs() < 1e-3 && (s.height() - 140.0).abs() < 1e-3);
         let moved = s.top_left().rotate_around(s.center(), 90.0);
         assert!((moved.x - anchor.x).abs() < 1e-3 && (moved.y - anchor.y).abs() < 1e-3, "{moved:?} vs {anchor:?}");
