@@ -158,6 +158,7 @@ pub(crate) fn nav_button(id: impl Into<gpui::ElementId>, label: &'static str, ic
                 .child(label),
         )
         .when(is_menu, |d| d.child(div().ml(px(5.0)).opacity(0.7).child(icon(i::CHEVRON_RIGHT, 14.0, p.accent_icon))))
+        .map(|d| sharex_ui::focus::tab_stop(d, true, p))
 }
 
 /// The navigation separator (`Separator`, margin 5,2).
@@ -190,6 +191,9 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
         // The system's light or dark preference, on every system; it changes while the window is hidden too.
         cx.new(|cx| {
             cx.observe_window_appearance(window, |_, _, cx| crate::theme::system_colors_changed(cx)).detach();
+            // `ThumbnailPanel` is `Focusable`: a tab stop, and Tab into it puts the keyboard on a task.
+            let focus = cx.focus_handle().tab_stop(true);
+            cx.on_focus(&focus, window, |this: &mut MainWindow, window, cx| this.task_panel_got_focus(window, cx)).detach();
             MainWindow {
                 flyout: None,
                 message: None,
@@ -201,7 +205,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 task_area_menu: None,
                 task_menu: Default::default(),
                 task_area_right_press: false,
-                focus: cx.focus_handle(),
+                focus,
                 window_focus: cx.focus_handle(),
                 dragged_files: None,
                 dropping: None,
@@ -389,7 +393,7 @@ impl MainWindow {
             if let Some(a) = area {
                 b = b.window_control_area(a);
             }
-            b
+            sharex_ui::focus::tab_stop(b, true, &p)
         };
         let hover = hsla(p.control_background_hover);
         let show_caption_buttons = !cfg!(target_os = "macos");
@@ -686,6 +690,27 @@ impl MainWindow {
         }
     }
 
+    /// `OnThumbnailPanelGotFocus`: Tab into the task area selects the last selected task, or the first, brings it into
+    /// view and puts the keyboard focus on it.
+    fn task_panel_got_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !sharex_ui::focus::keyboard_focused(&self.focus, window, cx) {
+            return;
+        }
+        let ids = Self::ordered_ids(cx);
+        let Some(&id) = self.selection.selection.selected().last().or(ids.first()) else { return };
+        let Some(index) = ids.iter().position(|&x| x == id) else { return };
+        if !self.selection.selection.is_selected(id) {
+            self.selection.selection.press(&ids, index, false, false);
+        }
+        self.selection.keyboard_focus = Some(id);
+        if is_list_view(cx) {
+            self.reveal_list_task(index);
+        } else {
+            self.reveal_thumbnail_task(index);
+        }
+        cx.notify();
+    }
+
     /// `ThumbnailPanel`: the tasks as a list or as thumbnails, with the hotkey panel over them while there are none. It
     /// takes the keyboard focus, and a press beside the tasks clears the selection.
     fn task_area(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -780,6 +805,7 @@ impl Render for MainWindow {
         div()
             .id("main-window")
             .track_focus(&self.window_focus)
+            .map(sharex_ui::focus::tab_navigation)
             .on_key_down(cx.listener(|v, e: &KeyDownEvent, window, cx| v.window_key_down(e, window, cx)))
             .size_full()
             .relative()

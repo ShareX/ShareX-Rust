@@ -534,6 +534,11 @@ impl MainWindow {
         }
     }
 
+    /// Scrolls the thumbnails until the task at `index` is in view (`ScrollTaskIntoView`).
+    pub(super) fn reveal_thumbnail_task(&self, index: usize) {
+        self.thumbnails.scroll.scroll_to_item(index / self.thumbnails.columns.max(1), ScrollStrategy::Nearest);
+    }
+
     /// Arrow keys, Home and End while the thumbnail view has focus (`OnThumbnailPanelKeyDown`).
     pub(super) fn thumbnail_key(&mut self, key: NavKey, extend: bool, cx: &mut Context<Self>) {
         if let Some(index) = self.move_selection(key, extend, cx) {
