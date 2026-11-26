@@ -259,11 +259,7 @@ fn tab(back: bool, from_list: bool, keys: &EditComboKeys, window: &mut Window, c
     if from_list {
         keys.input.update(cx, |s, cx| s.focus(window, cx));
     }
-    if back {
-        window.focus_prev(cx);
-    } else {
-        window.focus_next(cx);
-    }
+    crate::focus::advance(back, window, cx);
     cx.stop_propagation();
 }
 

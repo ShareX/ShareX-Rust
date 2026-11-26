@@ -205,6 +205,11 @@ impl Page {
 }
 
 /// A settings window's contents: rebuilt from `pages` on every render.
+/// Brings a settings text box into view when it takes the focus.
+fn reveal_input(state: &Entity<InputState>, cx: &App) -> impl IntoElement + use<> {
+    crate::focus::reveal(&state.read(cx).focus_handle(cx))
+}
+
 pub struct SettingsView {
     pages: Rc<dyn Fn(&App) -> Vec<Page>>,
     selected: &'static str,
@@ -221,6 +226,8 @@ pub struct SettingsView {
     /// The stored value each `Row::TextButtons` box last showed, by row key.
     synced: HashMap<String, String>,
     focus: FocusHandle,
+    /// The page's scroll position, which a control focused with Tab is brought into view in.
+    page_scroll: gpui::ScrollHandle,
     _search_subscription: Subscription,
     on_change: Rc<dyn Fn(&mut App)>,
     /// Top margin of section titles: 4 in Application settings, 1 in Task settings.
@@ -256,6 +263,7 @@ impl SettingsView {
             inputs: HashMap::new(),
             synced: HashMap::new(),
             focus: crate::focus::initial_focus(window, cx),
+            page_scroll: gpui::ScrollHandle::new(),
             _search_subscription: sub,
             on_change: Rc::new(on_change),
             section_title_top: 4.0,
@@ -423,7 +431,7 @@ impl SettingsView {
             Row::Text { label, get, set, password } => {
                 let value = get(cx);
                 let state = self.input(&key, value, set.clone(), *password, window, cx);
-                let control = settings_text_box(true, &p, &d).min_w(px(300.0)).flex_1().child(frame_input(&state)).into_any_element();
+                let control = settings_text_box(true, &p, &d).min_w(px(300.0)).flex_1().child(frame_input(&state)).child(reveal_input(&state, cx)).into_any_element();
                 labeled(label, div().flex_1().flex().child(control).into_any_element())
             }
             Row::Number { label, min, max, get, set, suffix } => {
@@ -461,6 +469,7 @@ impl SettingsView {
                             .h(px(d.settings_number_box_height))
                             .pr(px(0.0))
                             .child(div().flex_1().child(frame_input(&state).text_center()))
+                            .child(reveal_input(&state, cx))
                             // `ButtonSpinner` on the right: two 34px buttons side by side, separated by the border color.
                             .child(
                                 div()
@@ -495,7 +504,7 @@ impl SettingsView {
                         state.update(cx, |s, cx| s.set_value(value, window, cx));
                     }
                 }
-                let mut row = div().flex().items_center().gap(px(8.0)).child(settings_text_box(true, &p, &d).min_w(px(300.0)).flex_1().child(frame_input(&state)));
+                let mut row = div().flex().items_center().gap(px(8.0)).child(settings_text_box(true, &p, &d).min_w(px(300.0)).flex_1().child(frame_input(&state)).child(reveal_input(&state, cx)));
                 for (i, (label, action)) in buttons.iter().enumerate() {
                     let action = action.clone();
                     row = row.child(settings_button(SharedString::from(format!("{key}-{i}")), label.clone(), &p, &d, move |w, cx| action(w, cx)));
@@ -812,7 +821,7 @@ impl Render for SettingsView {
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
             .child(sidebar)
-            .child(div().id("settings-page").flex_1().h_full().overflow_y_scroll().child(content))
+            .child(crate::focus::scroll_viewer(div(), &self.page_scroll).id("settings-page").flex_1().h_full().overflow_y_scroll().track_scroll(&self.page_scroll).child(content))
             .when(self.open_combo.is_some() || self.open_menu.is_some(), |d| {
                 let on_change = self.on_change.clone();
                 d.child(crate::flyout::dismiss_layer(move |_, cx| {

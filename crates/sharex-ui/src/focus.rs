@@ -5,16 +5,25 @@
 //!   container (`TopLevel` overrides `KeyboardNavigation.TabNavigation`), so the focus wraps around at either end.
 //! - A control is a tab stop while it is focusable, visible and enabled (`TabNavigation.IsTabStop`), so disabled
 //!   controls and the controls of hidden pages are skipped.
+//! - While an in-window modal is open ([`modal_scope`]), Tab stays inside it, as it stays inside a modal dialog.
 //! - Text boxes don't take Tab: none of ShareX's sets `AcceptsTab`, so Tab leaves single-line and multi-line text
 //!   boxes alike.
 //! - A focused button, check box or toggle switch answers Enter and Space, and the window's own Enter (a dialog's OK)
 //!   does not see them. In a window without [`tab_navigation`] (the editor and the other windows that keep their
 //!   own keys) Enter and Space stay the window's, as before.
-//! - Keyboard focus shows Fluent's focus adorner: a square 2px `SystemControlFocusVisualPrimaryBrush` border over
-//!   the control's edge with a 1px `SystemControlFocusVisualSecondaryBrush` border inside it
-//!   (`SystemControlFocusVisualMargin` is 0). Focus from a click does not (`:focus-visible`). Text boxes and combo
-//!   boxes have no adorner (their Fluent themes set `FocusAdorner` to null); a combo shows its own highlight
-//!   (`crate::combo`) and a text box its caret.
+//! - The focus adorner (Fluent's: a square 2px `SystemControlFocusVisualPrimaryBrush` border over the control's edge
+//!   with a 1px `SystemControlFocusVisualSecondaryBrush` border inside it, `SystemControlFocusVisualMargin` 0) shows
+//!   on a control the keyboard moved the focus to: Tab, Shift+Tab or the arrow keys in a list
+//!   ([`moved_by_keyboard`]). That is Avalonia's `:focus-visible`, which `InputElement` sets when the focus arrives
+//!   with `NavigationMethod.Tab` or `Directional` and clears when the focus leaves. A click, focus from code and
+//!   focus restored to a window never show it, and later key presses and mouse moves don't change it.
+//! - The adorner sits in Avalonia's adorner layer, above the control's content, so it is painted after everything
+//!   else here, clipped to the control's scroll viewer. Text boxes and combo boxes have no adorner (their Fluent
+//!   themes set `FocusAdorner` to null); a combo shows its own highlight (`crate::combo`) and a text box its caret.
+//! - A focused control comes into view in its scroll viewer ([`scroll_viewer`]), as `ScrollViewer.OnGotFocus`
+//!   brings it there (`BringIntoViewOnFocusChange`).
+//! - When the focused control is removed, the window's root takes the focus back ([`initial_focus`]), so Tab goes
+//!   on from the first control, as it does in Avalonia once `ClearFocusOnElementRemoved` has cleared the focus.
 //!
 //! GPUI keeps the order: every focusable element registers in paint order, which is the layout order, and
 //! `Window::focus_next` wraps. A window takes part by putting [`tab_navigation`] on its root element; controls
@@ -23,13 +32,15 @@
 
 use crate::hsla;
 use gpui::{
-    px, App, BoxShadow, Entity, FocusHandle, Focusable, Global, InteractiveElement, KeyDownEvent, StatefulInteractiveElement,
+    px, AnyWindowHandle, App, AvailableSpace, BorderStyle, Bounds, BoxShadow, Context, Corners, Div, Edges, Element,
+    ElementId, Entity, FocusHandle, Focusable, Global, GlobalElementId, InspectorElementId, InteractiveElement,
+    IntoElement, KeyDownEvent, LayoutId, ParentElement, Pixels, Point, ScrollHandle, StatefulInteractiveElement, Style,
     Styled, WeakFocusHandle, Window,
 };
 use sharex_theme::{Palette, Rgba8};
 use std::cell::RefCell;
 
-gpui::actions!(sharex_focus, [FocusNextControl, FocusPreviousControl, WindowTabNavigation]);
+gpui::actions!(sharex_focus, [FocusNextControl, FocusPreviousControl, WindowTabNavigation, InModal]);
 
 struct Bound;
 impl Global for Bound {}
@@ -45,6 +56,7 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([gpui::KeyBinding::new("tab", FocusNextControl, None), gpui::KeyBinding::new("shift-tab", FocusPreviousControl, None)]);
     cx.set_global(Bound);
     cx.set_global(Skipped::default());
+    cx.set_global(KeyboardFocus::default());
 }
 
 /// Puts Tab and Shift+Tab on a window: add it to the window's root element.
@@ -57,22 +69,24 @@ pub fn tab_navigation<E: InteractiveElement>(element: E) -> E {
         .on_action(|_: &FocusPreviousControl, window, cx| advance(true, window, cx))
 }
 
+/// Marks an in-window modal's root (the scrim and what is on it): while one is open, Tab and Shift+Tab move the
+/// focus between its controls only, and the controls behind it are out of the tab order.
+pub fn modal_scope<E: InteractiveElement>(element: E) -> E {
+    // Never dispatched either: `advance` asks whether a control is inside an element that handles it.
+    element.on_action(|_: &InModal, _, _| {})
+}
+
 /// Moves the focus to the next tab stop, or the previous one when `back`, past the inputs marked with
-/// [`skip_input`]. It wraps around at the ends.
+/// [`skip_input`] and, while a [`modal_scope`] has tab stops, past everything outside it. It wraps around at the
+/// ends. The control it lands on shows the focus adorner.
 ///
 /// In a window without [`tab_navigation`] (only a combo box's Tab gets here) the focus moves between text inputs
 /// and combo boxes only, as it did before the window-wide order: that window's buttons don't answer the keyboard.
 pub fn advance(back: bool, window: &mut Window, cx: &mut App) {
     let start = window.focused(cx);
     let takes_part = takes_part(window, cx);
-    let skipped = move |handle: &FocusHandle, window: &Window, cx: &App| {
-        cx.try_global::<Skipped>().is_some_and(|s| s.contains(handle))
-            || (!takes_part
-                && !window.is_action_available_in(&gpui::component::input::MoveLeft, handle)
-                && !window.is_action_available_in(&FocusNextControl, handle))
-    };
-    walk(
-        start,
+    let order = cycle(
+        start.clone(),
         |window: &mut Window, cx: &mut App| {
             if back {
                 window.focus_prev(cx);
@@ -81,27 +95,46 @@ pub fn advance(back: bool, window: &mut Window, cx: &mut App) {
             }
             window.focused(cx)
         },
-        skipped,
         window,
         cx,
     );
+    let skipped = |handle: &FocusHandle| {
+        cx.try_global::<Skipped>().is_some_and(|s| s.contains(handle))
+            || (!takes_part
+                && !window.is_action_available_in(&gpui::component::input::MoveLeft, handle)
+                && !window.is_action_available_in(&FocusNextControl, handle))
+    };
+    let in_modal = |handle: &FocusHandle| window.is_action_available_in(&InModal, handle);
+    let pick = choose(start.as_ref(), &order, skipped, in_modal);
+    match pick.or(start.clone()) {
+        Some(handle) => window.focus(&handle, cx),
+        None => window.blur(cx),
+    }
+    if window.focused(cx) != start {
+        moved_by_keyboard(window, cx);
+    }
 }
 
-/// Steps the focus with `step` until it lands on a control `skip` doesn't reject, or comes back to one it has
-/// already been on (only skipped controls left, or no tab stops at all).
-fn walk<C, W, S>(start: Option<S>, mut step: impl FnMut(&mut W, &mut C) -> Option<S>, skip: impl Fn(&S, &W, &C) -> bool, w: &mut W, cx: &mut C) -> Option<S>
+/// The tab stops in order after `start`, stepping with `step` until the focus comes back to one it has been on
+/// (`Window::focus_next` wraps). `start` is not in the list.
+fn cycle<C, W, S>(start: Option<S>, mut step: impl FnMut(&mut W, &mut C) -> Option<S>, w: &mut W, cx: &mut C) -> Vec<S>
 where
     S: PartialEq + Clone,
 {
-    let mut seen: Vec<Option<S>> = vec![start];
+    let mut order = Vec::new();
     loop {
-        let now = step(w, cx);
-        match &now {
-            Some(s) if !skip(s, w, cx) => return now,
-            _ if seen.contains(&now) => return now,
-            _ => seen.push(now),
+        match step(w, cx) {
+            Some(s) if Some(&s) != start.as_ref() && !order.contains(&s) => order.push(s),
+            _ => return order,
         }
     }
+}
+
+/// Where Tab goes from `start`: the first stop in `order` that isn't skipped. While a modal has stops (the focus
+/// is in one, or one of the stops is), only stops inside a modal count.
+fn choose<S: Clone>(start: Option<&S>, order: &[S], skipped: impl Fn(&S) -> bool, in_modal: impl Fn(&S) -> bool) -> Option<S> {
+    let modal = start.is_some_and(&in_modal) || order.iter().any(|s| !skipped(s) && in_modal(s));
+    order.iter().find(|s| !skipped(s) && (!modal || in_modal(s))).cloned()
 }
 
 /// The text inputs that are disabled, which GPUI still treats as tab stops. Inputs are marked while they are
@@ -136,8 +169,69 @@ pub fn skip_input<T: Focusable>(state: &Entity<T>, disabled: bool, cx: &App) {
     }
 }
 
+/// The control the keyboard moved the focus to last (Avalonia's `:focus-visible`), with its window. There is one
+/// for the whole app, as Avalonia has one focused element: focus moving to another window clears it.
+#[derive(Default)]
+struct KeyboardFocus(Option<(AnyWindowHandle, WeakFocusHandle)>);
+
+impl Global for KeyboardFocus {}
+
+/// The keyboard moved the focus to the focused control (Tab, or an arrow key in a list or a group): it shows the
+/// focus adorner until the focus moves again. A list that keeps one focus handle and moves its selection with the
+/// arrow keys calls it for each move, as Avalonia focuses the next `ListBoxItem` with `NavigationMethod.Directional`.
+pub fn moved_by_keyboard(window: &mut Window, cx: &mut App) {
+    let mark = window.focused(cx).map(|f| (window.window_handle(), f.downgrade()));
+    cx.default_global::<KeyboardFocus>().0 = mark;
+    window.refresh();
+}
+
+/// A click moved the focus inside a control that keeps one focus handle (another item of a list): the adorner
+/// goes, as the clicked `ListBoxItem` takes the focus with `NavigationMethod.Pointer`. Other focus changes clear it
+/// on their own.
+pub fn moved_by_pointer(window: &mut Window, cx: &mut App) {
+    let here = window.window_handle();
+    let state = cx.default_global::<KeyboardFocus>();
+    if state.0.as_ref().is_some_and(|(w, _)| *w == here) {
+        state.0 = None;
+        window.refresh();
+    }
+}
+
+/// Whether `handle` is focused and got the focus from the keyboard, so its control shows the focus adorner. For a
+/// control that draws its own adorner (a list's focused item, a combo's highlight).
+pub fn keyboard_focused(handle: &FocusHandle, window: &Window, cx: &mut App) -> bool {
+    marked(window, cx).is_some_and(|f| f == *handle)
+}
+
+/// The focused handle if the keyboard moved the focus to it. Drops the mark once the focus has moved some other
+/// way: a click or code focused something else in its window, or another window took the focus.
+fn marked(window: &Window, cx: &mut App) -> Option<FocusHandle> {
+    let here = window.window_handle();
+    let focused = window.focused(cx);
+    let active = window.is_window_active();
+    let state = cx.default_global::<KeyboardFocus>();
+    let (keep, hit) = mark_state(state.0.as_ref().map(|(w, h)| (*w == here, focused.as_ref().is_some_and(|f| h == f))), active);
+    if !keep {
+        state.0 = None;
+    }
+    if hit { focused } else { None }
+}
+
+/// What happens to the mark, given whether it is in this window and on its focused control (`None`: no mark) and
+/// whether this window is active: whether it stays, and whether it marks this window's focused control.
+fn mark_state(mark: Option<(bool, bool)>, active: bool) -> (bool, bool) {
+    match mark {
+        None => (true, false),
+        Some((true, true)) => (true, true),
+        // The focus moved in its window without the keyboard.
+        Some((true, false)) => (false, false),
+        // Another window is active, so the focus moved there (Avalonia's `KeyboardDevice` follows it).
+        Some((false, _)) => (!active, false),
+    }
+}
+
 /// Makes a clickable control a tab stop while `enabled`: it takes the focus from Tab or a click, shows Fluent's
-/// focus adorner while focused from the keyboard, and Enter and Space click it.
+/// focus adorner while focused from the keyboard, comes into view when focused, and Enter and Space click it.
 ///
 /// A disabled control is not a tab stop and a click doesn't focus it, but it stays focusable: a button that
 /// disables itself when pressed (Split, Check, Run while they work) keeps the focus, without the adorner, so Tab
@@ -148,7 +242,7 @@ pub fn skip_input<T: Focusable>(state: &Entity<T>, disabled: bool, cx: &App) {
 /// (the editor's Enter continues its task even after a toolbar button was clicked).
 pub fn tab_stop<E>(element: E, enabled: bool, p: &Palette) -> E
 where
-    E: StatefulInteractiveElement + Styled,
+    E: StatefulInteractiveElement + Styled + ParentElement,
 {
     let element = element.tab_index(0);
     if !enabled {
@@ -165,9 +259,8 @@ where
                 }
             });
     }
-    let (primary, secondary) = focus_colors(p);
     element
-        .focus_visible(move |s| adorner(s, primary, secondary))
+        .child(FocusMark { target: None, colors: Some(focus_colors(p)) })
         // Before GPUI's key-down listener, which runs in the bubble phase and skips a prevented key.
         .capture_key_down(|e: &KeyDownEvent, window, cx| {
             if is_activation_key(e) && !takes_part(window, cx) {
@@ -184,12 +277,199 @@ where
         })
 }
 
+/// The focus adorner for a control that tracks `handle` itself (a slider), while the keyboard focused it. Add it
+/// as a child of the control; it also brings the control into view when it takes the focus.
+pub fn adorner_for(handle: &FocusHandle, p: &Palette) -> impl IntoElement + use<> {
+    FocusMark { target: Some(handle.clone()), colors: Some(focus_colors(p)) }
+}
+
+/// Brings the control into view in its [`scroll_viewer`] when `handle` takes the focus, for a focusable control
+/// without the adorner (a text box, a combo box). Add it as a child of the control.
+pub fn reveal(handle: &FocusHandle) -> impl IntoElement + use<> {
+    FocusMark { target: Some(handle.clone()), colors: None }
+}
+
 /// A view's focus handle, focused: for a window's root, so that Tab has a window to start from (with nothing
-/// focused, GPUI dispatches keys to no element of the view).
-pub fn initial_focus(window: &mut Window, cx: &mut App) -> FocusHandle {
+/// focused, GPUI dispatches keys to no element of the view). When the focused control goes from the window, the
+/// root takes the focus back, so Tab still works.
+pub fn initial_focus<T: 'static>(window: &mut Window, cx: &mut Context<T>) -> FocusHandle {
     let handle = cx.focus_handle();
     window.focus(&handle, cx);
+    let root = handle.clone();
+    cx.on_focus_lost(window, move |_, window, cx| window.focus(&root, cx)).detach();
     handle
+}
+
+/// Makes `element` a scroll viewer that brings a focused control into view, scrolling as little as it can
+/// (`ScrollContentPresenter.BringDescendantIntoView`). Call it on the scroll container's `div()` before adding its
+/// children (it adds the first one), then give it an id, `overflow_y_scroll` and `track_scroll(scroll)`.
+pub fn scroll_viewer(element: Div, scroll: &ScrollHandle) -> Div {
+    element.child(ViewerStart(scroll.clone())).on_children_prepainted(|_, _, _| {
+        VIEWERS.with(|v| v.borrow_mut().pop());
+    })
+}
+
+thread_local! {
+    /// The scroll viewers whose children are being prepainted, innermost last.
+    static VIEWERS: RefCell<Vec<ScrollHandle>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The scroll offset that brings `target` into `viewport` with the least movement; the top (left) edge wins when
+/// the target is larger than the viewport. Offsets are negative, down to `-max`.
+fn reveal_offset(viewport: Bounds<Pixels>, target: Bounds<Pixels>, offset: Point<Pixels>, max: Point<Pixels>) -> Point<Pixels> {
+    let axis = |start: Pixels, len: Pixels, t_start: Pixels, t_len: Pixels, offset: Pixels, max: Pixels| {
+        let (end, t_end) = (start + len, t_start + t_len);
+        let moved = if t_start < start {
+            offset + (start - t_start)
+        } else if t_end > end {
+            offset - (t_end - end).min(t_start - start)
+        } else {
+            offset
+        };
+        moved.clamp(-max, px(0.0))
+    };
+    Point {
+        x: axis(viewport.origin.x, viewport.size.width, target.origin.x, target.size.width, offset.x, max.x),
+        y: axis(viewport.origin.y, viewport.size.height, target.origin.y, target.size.height, offset.y, max.y),
+    }
+}
+
+/// Puts a scroll viewer on [`VIEWERS`] before its other children are prepainted.
+struct ViewerStart(ScrollHandle);
+
+impl IntoElement for ViewerStart {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for ViewerStart {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.position = gpui::Position::Absolute;
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut Window, _: &mut App) {
+        VIEWERS.with(|v| v.borrow_mut().push(self.0.clone()));
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), _: &mut Window, _: &mut App) {}
+}
+
+/// A child laid over its control (absolute, inset 0) that draws the focus adorner on top of the control while the
+/// keyboard focused it, and brings the control into view when it takes the focus.
+///
+/// Without a `target` it stands for its parent, a control whose focus handle GPUI made: it registers a handle of
+/// its own on its node, and its parent is focused when the focused tab stop contains that node. A tab stop inside
+/// another one (none in ShareX) would show the adorner along with it.
+struct FocusMark {
+    target: Option<FocusHandle>,
+    colors: Option<(Rgba8, Rgba8)>,
+}
+
+/// Kept across frames by each [`FocusMark`].
+struct MarkState {
+    own: Option<FocusHandle>,
+    was_focused: bool,
+}
+
+impl IntoElement for FocusMark {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for FocusMark {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(if self.colors.is_some() { "sharex-focus-adorner" } else { "sharex-focus-reveal" }.into())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.position = gpui::Position::Absolute;
+        style.inset = Edges::all(gpui::Length::Definite(px(0.0).into()));
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        let Some(id) = id else { return };
+        let target = self.target.clone();
+        let focused = window.with_element_state::<MarkState, _>(id, |state, window| {
+            let mut state = state.unwrap_or(MarkState { own: None, was_focused: false });
+            let focused = match &target {
+                Some(t) => t.is_focused(window),
+                None => {
+                    let own = state.own.get_or_insert_with(|| cx.focus_handle()).clone();
+                    window.set_focus_handle(&own, cx);
+                    own.within_focused(window, cx) && window.focused(cx).is_some_and(|f| f.tab_stop)
+                }
+            };
+            let arrived = focused && !state.was_focused;
+            state.was_focused = focused;
+            ((focused, arrived), state)
+        });
+        let (focused, arrived) = focused;
+        if arrived {
+            bring_into_view(bounds, window);
+        }
+        // Every mark checks the keyboard mark, so a focus change by click or code drops it in the frame it happens.
+        let by_keyboard = marked(window, cx).is_some();
+        let Some((primary, secondary)) = self.colors else { return };
+        if !focused || !by_keyboard {
+            return;
+        }
+        // Painted after the whole window (the adorner layer), but before its popups, and clipped as the control is.
+        let mut ring = gpui::canvas(|_, _, _| {}, move |b, _, window, _| paint_adorner(b, primary, secondary, window))
+            .w(bounds.size.width)
+            .h(bounds.size.height)
+            .into_any_element();
+        ring.layout_as_root(bounds.size.map(AvailableSpace::Definite), window, cx);
+        window.defer_draw(ring, bounds.origin, 0, Some(window.content_mask()));
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), _: &mut Window, _: &mut App) {}
+}
+
+/// Scrolls the innermost scroll viewer being prepainted so that `bounds` is in view, from the next frame.
+fn bring_into_view(bounds: Bounds<Pixels>, window: &mut Window) {
+    let Some(scroll) = VIEWERS.with(|v| v.borrow().last().cloned()) else { return };
+    let offset = reveal_offset(scroll.bounds(), bounds, scroll.offset(), scroll.max_offset());
+    if offset != scroll.offset() {
+        scroll.set_offset(offset);
+        window.on_next_frame(|window, _| window.refresh());
+    }
+}
+
+/// Fluent's adorner over `bounds`: 2px of the primary brush at the edge, 1px of the secondary one inside it, with
+/// square corners (the adorner has no corner radius and covers the control's rounded ones).
+fn paint_adorner(bounds: Bounds<Pixels>, primary: Rgba8, secondary: Rgba8, window: &mut Window) {
+    let clear = gpui::transparent_black();
+    window.paint_quad(gpui::quad(bounds, Corners::default(), clear, Edges::all(px(2.0)), hsla(primary), BorderStyle::Solid));
+    let inner = Bounds::new(bounds.origin + gpui::point(px(2.0), px(2.0)), gpui::size((bounds.size.width - px(4.0)).max(px(0.0)), (bounds.size.height - px(4.0)).max(px(0.0))));
+    window.paint_quad(gpui::quad(inner, Corners::default(), clear, Edges::all(px(1.0)), hsla(secondary), BorderStyle::Solid));
 }
 
 /// Whether the focused control is in a window with [`tab_navigation`].
@@ -201,9 +481,9 @@ fn is_activation_key(e: &KeyDownEvent) -> bool {
     matches!(e.keystroke.key.as_str(), "enter" | "space") && !e.keystroke.modifiers.modified()
 }
 
-/// The adorner on a focused element's own style: the element's square corners (the adorner has no corner radius
-/// and is opaque over the control's corners), its border in the primary brush, and two inset rings inside it.
-/// Nothing changes size, so the layout stays put.
+/// The adorner as a style, for an element whose keyboard focus GPUI doesn't track (a menu's highlighted item): the
+/// element's square corners, its border in the primary brush, and two inset rings inside it. Nothing changes size,
+/// so the layout stays put.
 pub(crate) fn adorner(s: gpui::StyleRefinement, primary: Rgba8, secondary: Rgba8) -> gpui::StyleRefinement {
     let ring = |color: Rgba8, width: f32| BoxShadow { color: hsla(color), offset: gpui::point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(width), inset: true };
     s.rounded(px(0.0)).border_color(hsla(primary)).shadow(vec![ring(secondary, 3.0), ring(primary, 2.0)])
@@ -231,10 +511,10 @@ pub fn focus_colors(p: &Palette) -> (Rgba8, Rgba8) {
 mod tests {
     use super::*;
 
-    /// Steps through `order` from `start` (wrapping, like `Window::focus_next`) and returns where the focus lands.
-    fn land(order: &[u32], start: Option<u32>, back: bool, skip: &[u32]) -> Option<u32> {
+    /// Steps through `order` from `start` (wrapping, like `Window::focus_next`) and returns where Tab lands.
+    fn land_in(order: &[u32], start: Option<u32>, back: bool, skip: &[u32], modal: &[u32]) -> Option<u32> {
         let mut at = start;
-        walk(
+        let after = cycle(
             start,
             |_: &mut (), _: &mut ()| {
                 if order.is_empty() {
@@ -249,10 +529,14 @@ mod tests {
                 at = Some(order[i]);
                 at
             },
-            |s, _, _| skip.contains(s),
             &mut (),
             &mut (),
-        )
+        );
+        choose(start.as_ref(), &after, |s| skip.contains(s), |s| modal.contains(s)).or(start)
+    }
+
+    fn land(order: &[u32], start: Option<u32>, back: bool, skip: &[u32]) -> Option<u32> {
+        land_in(order, start, back, skip, &[])
     }
 
     #[test]
@@ -277,13 +561,62 @@ mod tests {
     }
 
     #[test]
-    fn the_walk_stops_when_only_skipped_stops_are_left() {
-        // Back on the control it started from.
+    fn the_focus_stays_put_when_only_skipped_stops_are_left() {
         assert_eq!(land(&[1, 2, 3], Some(1), false, &[2, 3]), Some(1));
-        // Nothing to land on: it ends on a repeat instead of looping.
-        assert_eq!(land(&[2, 3], None, false, &[2, 3]), Some(2));
+        assert_eq!(land(&[2, 3], None, false, &[2, 3]), None);
         assert_eq!(land(&[], None, false, &[]), None);
         assert_eq!(land(&[], Some(7), false, &[]), Some(7));
+    }
+
+    #[test]
+    fn an_open_modal_keeps_tab_inside_it() {
+        // 1 and 2 are behind the scrim, 3 and 4 on the modal.
+        let modal = [3, 4];
+        assert_eq!(land_in(&[1, 2, 3, 4], Some(4), false, &[], &modal), Some(3));
+        assert_eq!(land_in(&[1, 2, 3, 4], Some(3), true, &[], &modal), Some(4));
+        // The focus is still behind the scrim (the button that opened it): Tab goes into the modal.
+        assert_eq!(land_in(&[1, 2, 3, 4], Some(1), false, &[], &modal), Some(3));
+        assert_eq!(land_in(&[1, 2, 3, 4], Some(1), true, &[], &modal), Some(4));
+        // A modal whose only stop is focused keeps it.
+        assert_eq!(land_in(&[1, 2, 3], Some(3), false, &[], &[3]), Some(3));
+        // A modal without stops that can take the focus doesn't hold Tab.
+        assert_eq!(land_in(&[1, 2, 3], Some(1), false, &[3], &[3]), Some(2));
+    }
+
+    #[test]
+    fn only_keyboard_navigation_marks_a_control() {
+        // No mark: nothing shows the adorner, and nothing changes.
+        assert_eq!(mark_state(None, true), (true, false));
+        // The marked control still has the focus: it shows the adorner, whatever keys or mouse moves came since.
+        assert_eq!(mark_state(Some((true, true)), true), (true, true));
+        assert_eq!(mark_state(Some((true, true)), false), (true, true));
+        // A click or code moved the focus in that window: the mark goes, and doesn't come back with the focus.
+        assert_eq!(mark_state(Some((true, false)), true), (false, false));
+        // Another window drawn while the marked one is active keeps the mark; an active other window drops it.
+        assert_eq!(mark_state(Some((false, false)), false), (true, false));
+        assert_eq!(mark_state(Some((false, false)), true), (false, false));
+    }
+
+    fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h)))
+    }
+
+    #[test]
+    fn a_focused_control_comes_into_view_with_the_least_scrolling() {
+        let viewport = b(0.0, 100.0, 400.0, 300.0);
+        let max = gpui::point(px(0.0), px(1000.0));
+        let at = |y: f32| gpui::point(px(0.0), px(y));
+        // Already in view: nothing moves.
+        assert_eq!(reveal_offset(viewport, b(10.0, 150.0, 100.0, 32.0), at(-40.0), max), at(-40.0));
+        // Below: scrolled until its bottom edge meets the viewport's.
+        assert_eq!(reveal_offset(viewport, b(10.0, 420.0, 100.0, 32.0), at(-40.0), max), at(-92.0));
+        // Above: scrolled until its top edge meets the viewport's.
+        assert_eq!(reveal_offset(viewport, b(10.0, 60.0, 100.0, 32.0), at(-100.0), max), at(-60.0));
+        // Taller than the viewport: its top edge wins.
+        assert_eq!(reveal_offset(viewport, b(10.0, 200.0, 100.0, 500.0), at(0.0), max), at(-100.0));
+        // Never past the ends.
+        assert_eq!(reveal_offset(viewport, b(10.0, 90.0, 100.0, 32.0), at(-5.0), max), at(0.0));
+        assert_eq!(reveal_offset(viewport, b(10.0, 1600.0, 100.0, 32.0), at(0.0), max), at(-1000.0));
     }
 
     #[test]

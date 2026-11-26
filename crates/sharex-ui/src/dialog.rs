@@ -57,8 +57,7 @@ pub fn size_to_content() -> impl IntoElement {
 /// The modal scrim (`Border.modal-scrim`, `Overlay.Modal`) with `content` centered on it. Clicking the scrim
 /// runs `on_dismiss`.
 pub fn modal(content: impl IntoElement, p: &Palette, on_dismiss: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
-    div()
-        .id("modal-scrim")
+    crate::focus::modal_scope(div().id("modal-scrim"))
         .absolute()
         .inset_0()
         .occlude()

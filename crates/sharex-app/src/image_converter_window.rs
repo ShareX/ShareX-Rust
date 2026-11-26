@@ -682,6 +682,7 @@ impl ImageConverterWindow {
         if is_select_all_key(key, m, Modifiers::secondary_key(cx)) {
             self.update_selection(ImageList::select_all, window, cx);
         } else if is_nav_modifiers(m) {
+            let before = self.list.active_row();
             match key {
                 "up" => self.update_selection(|list| list.move_selection(-1, m.shift), window, cx),
                 "down" => self.update_selection(|list| list.move_selection(1, m.shift), window, cx),
@@ -692,6 +693,10 @@ impl ImageConverterWindow {
             if let Some(row) = self.list.active_row() {
                 self.list_scroll.scroll_to_item(row);
             }
+            // `ListBox` moves the focus to the next item with the arrow keys (`NavigationMethod.Directional`).
+            if self.list.active_row() != before {
+                sharex_ui::focus::moved_by_keyboard(window, cx);
+            }
         } else {
             return;
         }
@@ -700,7 +705,7 @@ impl ImageConverterWindow {
 
     fn image_list(&self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hover = hsla(p.control_background_hover);
-        let focused = self.list_focus.is_focused(window) && window.last_input_was_keyboard();
+        let focused = sharex_ui::focus::keyboard_focused(&self.list_focus, window, cx);
         let active = self.list.active_row();
         // A `ListBox` of the files for screen readers, each named after its path as the C# `ListBoxItem`s are.
         let mut rows = sharex_ui::a11y::list_box(div().id("convert-images"), self.list.images.len())
@@ -735,6 +740,10 @@ impl ImageConverterWindow {
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(hsla(fg)).child(name))
                     .when(focused && active == Some(index), |d| d.child(combo::focus_ring(p)))
                     .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                        // Another item takes the focus from the pointer, without the focus rectangle.
+                        if this.list.active_row() != Some(index) {
+                            sharex_ui::focus::moved_by_pointer(window, cx);
+                        }
                         window.focus(&this.list_focus, cx);
                         let m = e.modifiers();
                         let (toggle, range) = (m.secondary(cx), m.shift);

@@ -313,6 +313,8 @@ pub fn date_picker(id: impl Into<ElementId>, picker: DatePicker, p: &Palette, wi
     }
     let s = state.read(cx);
     let ring = focused && !s.quiet && !picker.open;
+    let focus = s.focus.clone();
+    let ring = ring && crate::focus::keyboard_focused(&focus, window, cx);
     let widths = part_widths(picker.order);
     let text = |f: Field| -> SharedString {
         match f {
@@ -326,7 +328,8 @@ pub fn date_picker(id: impl Into<ElementId>, picker: DatePicker, p: &Palette, wi
     let spacer = hsla(spacer_color(p));
     let mut button = div()
         .id(id.clone())
-        .track_focus(&s.focus)
+        .track_focus(&focus)
+        .child(crate::focus::reveal(&focus))
         .relative()
         .flex()
         .w(px(WIDTH))
