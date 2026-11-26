@@ -7,13 +7,23 @@
 //! that. Items are 28px tall with padding 7,2 and separators have margins 6,2 (`ShareX.Density.Menu.*`); the menu has
 //! a 1px border, radius 6, padding 6,2 (`ShareX.Density.Menu.Padding`) and a 4px scroller margin above and below.
 //! The sizes in parentheses are the default spacing; they follow the Menus spacing slider.
+//!
+//! An open menu takes the keyboard focus and answers the keys as ShareX's menus do ([`nav`]); it keeps the other keys
+//! from the window under it, and gives the focus back when it closes. The item the keyboard highlights has Fluent's
+//! `MenuItem:selected` look, the item under the pointer ShareX's hover look over it.
+
+mod nav;
 
 use crate::tool_grid::{ToolGrid, ToolGridSource};
 use crate::{controls::disabled_foreground, hsla, icon, Theme};
 use gpui::{
-    div, prelude::FluentBuilder, px, AnyElement, App, Bounds, Context, Entity, Pixels, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder, px, AnyElement, App, Bounds, Context, Entity, FocusHandle, Pixels, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, WeakEntity, WeakFocusHandle,
+    Window,
 };
+use nav::{Key, Nav, Outcome, Row};
+use sharex_theme::{Palette, Rgba8};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 pub type Action = Rc<dyn Fn(&mut App)>;
@@ -221,12 +231,103 @@ pub struct FlyoutMenu {
     passive: bool,
     /// Where the menu was in the window in the last frame.
     bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// The level: 0 for the menu itself, one more for each submenu.
+    depth: usize,
+    /// The keyboard highlight and the open submenus, shared by all levels of the menu.
+    shared: Rc<RefCell<Shared>>,
+    /// The menu's keyboard focus (the menu itself only), taken when it is first drawn.
+    focus: Option<FocusHandle>,
+    _release: Option<gpui::Subscription>,
+}
+
+/// What the levels of one menu share.
+struct Shared {
+    nav: Nav,
+    /// The menu itself, whose entries lead to every submenu.
+    root: Builder,
+    /// Each open level's view, by level.
+    levels: Vec<WeakEntity<FlyoutMenu>>,
+}
+
+impl Shared {
+    fn new(root: Builder) -> Rc<RefCell<Self>> {
+        Rc::new(RefCell::new(Shared { nav: Nav::default(), root, levels: Vec::new() }))
+    }
+}
+
+/// The entries of the level reached through `path`, the rows whose submenus are open on the way.
+fn entries_at(root: &Builder, path: &[usize], cx: &App) -> Vec<FlyoutEntry> {
+    let mut entries = root(cx);
+    for &index in path {
+        entries = match entries.get(index) {
+            Some(FlyoutEntry::Item(FlyoutItem { children: Some(SubmenuSource::Menu(builder)), .. })) => builder(cx),
+            // The Tools grid has no rows to highlight.
+            _ => return Vec::new(),
+        };
+    }
+    entries
+}
+
+/// The rows of a level as the keyboard sees them.
+fn rows_at(root: &Builder, path: &[usize], cx: &App) -> Vec<Row> {
+    entries_at(root, path, cx)
+        .iter()
+        .map(|e| match e {
+            FlyoutEntry::Separator => Row::Separator,
+            FlyoutEntry::Item(i) => Row::Item { enabled: i.enabled, submenu: i.children.is_some() },
+        })
+        .collect()
+}
+
+/// Redraws every open level of a menu.
+fn notify_levels(shared: &Rc<RefCell<Shared>>, cx: &mut App) {
+    let ids: Vec<_> = shared.borrow().levels.iter().filter_map(|l| l.upgrade()).map(|l| l.entity_id()).collect();
+    for id in ids {
+        cx.notify(id);
+    }
+}
+
+thread_local! {
+    /// The open menus' focus handles and the focus each gives back when it closes.
+    static RESTORE: RefCell<Vec<(WeakFocusHandle, Option<WeakFocusHandle>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The focus a menu taking it from `focused` gives back: what `focused` had, when it is a menu itself (one menu
+/// replacing another).
+fn focus_to_restore(focused: Option<FocusHandle>) -> Option<WeakFocusHandle> {
+    let focused = focused?;
+    RESTORE
+        .with(|r| r.borrow().iter().find(|(menu, _)| *menu == focused).map(|(_, previous)| previous.clone()))
+        .unwrap_or_else(|| Some(focused.downgrade()))
+}
+
+/// The keyboard highlight (`MenuItem:selected` in the Fluent theme, which ShareX's styles leave alone):
+/// `MenuFlyoutItemBackgroundPointerOver` (`SystemListLowColor`, the base color at 10% over the menu), the header and
+/// the chevron in `SystemBaseHighColor` and the input gesture in `SystemBaseMediumColor`. Measured on the C# app in
+/// the dark theme: #3F3F3F over the menu's #2B2B2B and a white header.
+struct Highlight {
+    background: Rgba8,
+    foreground: Rgba8,
+    gesture: Rgba8,
+}
+
+fn highlight(p: &Palette) -> Highlight {
+    if p.is_dark() {
+        Highlight { background: Rgba8::argb(0x19FFFFFF), foreground: Rgba8::rgb(0xFFFFFF), gesture: Rgba8::argb(0x99FFFFFF) }
+    } else {
+        Highlight { background: Rgba8::argb(0x19000000), foreground: Rgba8::rgb(0x000000), gesture: Rgba8::argb(0x99000000) }
+    }
 }
 
 impl FlyoutMenu {
     pub fn new(id: impl Into<SharedString>, source: impl Fn(&App) -> Vec<FlyoutEntry> + 'static, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        let source: Builder = Rc::new(source);
         Self {
-            source: Rc::new(source),
+            shared: Shared::new(source.clone()),
+            depth: 0,
+            focus: None,
+            _release: None,
+            source,
             open_child: None,
             on_close: Rc::new(on_close),
             id: id.into(),
@@ -252,32 +353,199 @@ impl FlyoutMenu {
         Self { full: true, ..Self::new(id, source, on_close) }
     }
 
-    fn open_submenu(&mut self, index: usize, source: SubmenuSource, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_child.as_ref().is_some_and(|(i, _)| *i == index) {
-            return;
-        }
+    /// The view of the submenu of row `index`.
+    fn make_child(&self, index: usize, source: SubmenuSource, cx: &mut Context<Self>) -> OpenSubmenu {
         let on_close = self.on_close.clone();
         let id = SharedString::from(format!("{}-{index}", self.id));
-        let full = self.full;
-        let trim_toggle = self.trim_toggle;
-        let child = match source {
-            SubmenuSource::Menu(builder) => OpenSubmenu::Menu(cx.new(|_| FlyoutMenu {
-                source: builder,
-                open_child: None,
-                on_close,
-                id,
-                full,
-                trim_toggle,
-                row_bounds: Default::default(),
-                prefer_left: false,
-                scroll: gpui::ScrollHandle::new(),
-                passive: false,
-                bounds: Default::default(),
-            })),
+        match source {
+            SubmenuSource::Menu(builder) => {
+                let depth = self.depth + 1;
+                let child = cx.new(|_| FlyoutMenu {
+                    source: builder,
+                    open_child: None,
+                    on_close,
+                    id,
+                    full: self.full,
+                    trim_toggle: self.trim_toggle,
+                    row_bounds: Default::default(),
+                    prefer_left: false,
+                    scroll: gpui::ScrollHandle::new(),
+                    passive: false,
+                    bounds: Default::default(),
+                    depth,
+                    shared: self.shared.clone(),
+                    focus: None,
+                    _release: None,
+                });
+                let mut shared = self.shared.borrow_mut();
+                if shared.levels.len() <= depth {
+                    shared.levels.resize(depth + 1, WeakEntity::new_invalid());
+                }
+                shared.levels[depth] = child.downgrade();
+                OpenSubmenu::Menu(child)
+            }
             SubmenuSource::Grid(grid) => OpenSubmenu::Grid(cx.new(|_| ToolGrid::new(grid, 6.0, on_close))),
+        }
+    }
+
+    /// Makes the open submenu the one the navigation has open in this level.
+    fn sync_submenu(&mut self, entries: &[FlyoutEntry], cx: &mut Context<Self>) {
+        let want = self.shared.borrow().nav.open(self.depth);
+        if self.open_child.as_ref().map(|(i, _)| *i) == want {
+            return;
+        }
+        self.open_child = want.and_then(|index| match entries.get(index) {
+            Some(FlyoutEntry::Item(FlyoutItem { children: Some(source), .. })) => Some((index, self.make_child(index, source.clone(), cx))),
+            _ => None,
+        });
+    }
+
+    /// Takes the keyboard focus when the menu is first drawn, and gives it back when the menu goes away: to what had
+    /// it, unless something else took it meanwhile (a press beside the menu on something that takes the focus).
+    fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.depth > 0 || self.passive || self.focus.is_some() {
+            return;
+        }
+        let handle = cx.focus_handle();
+        let previous = focus_to_restore(window.focused(cx));
+        RESTORE.with(|r| r.borrow_mut().push((handle.downgrade(), previous)));
+        window.focus(&handle, cx);
+        self._release = Some(cx.on_release_in(window, |this: &mut FlyoutMenu, window, cx| {
+            let Some(ours) = this.focus.take() else { return };
+            let previous = RESTORE.with(|r| {
+                let mut r = r.borrow_mut();
+                let previous = r.iter().find(|(menu, _)| *menu == ours).and_then(|(_, p)| p.clone());
+                r.retain(|(menu, _)| *menu != ours && menu.upgrade().is_some());
+                previous
+            });
+            let focused = window.focused(cx);
+            if focused.is_none() || focused.as_ref() == Some(&ours) {
+                if let Some(previous) = previous.and_then(|p| p.upgrade()) {
+                    window.focus(&previous, cx);
+                }
+            }
+        }));
+        self.focus = Some(handle);
+    }
+
+    /// A key pressed while the menu has the focus. Every key but the Alt ones (the system's, such as Alt+F4) stays
+    /// with the menu, as with the C# menu's popup.
+    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        if k.modifiers.alt {
+            return;
+        }
+        cx.stop_propagation();
+        if let Some(key) = Key::from_name(&k.key, k.modifiers.shift) {
+            self.press(key, window, cx);
+        }
+    }
+
+    fn press(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.shared.borrow().root.clone();
+        let outcome = {
+            let rows = |path: &[usize]| rows_at(&root, path, cx);
+            self.shared.borrow_mut().nav.key(key, &rows)
         };
-        self.open_child = Some((index, child));
-        cx.notify();
+        match outcome {
+            Outcome::Ignored => {}
+            Outcome::Moved => {
+                notify_levels(&self.shared, cx);
+                let focus = self.shared.borrow().nav.focus();
+                if let Some((depth, index)) = focus {
+                    self.with_level(depth, cx, |level| level.reveal(index));
+                }
+            }
+            Outcome::Page { depth, up } => self.with_level(depth, cx, |level| level.page(up)),
+            Outcome::Activate { depth, index } => {
+                let path = self.shared.borrow().nav.path(depth);
+                if let Some(FlyoutEntry::Item(item)) = entries_at(&root, &path, cx).into_iter().nth(index) {
+                    self.activate(&item, window, cx);
+                }
+            }
+            Outcome::Close => (self.on_close)(window, cx),
+        }
+    }
+
+    /// Runs `f` on the view of level `depth`, this one or one of its open submenus, and redraws it.
+    fn with_level(&self, depth: usize, cx: &mut Context<Self>, f: impl FnOnce(&FlyoutMenu)) {
+        if depth == self.depth {
+            f(self);
+            cx.notify();
+            return;
+        }
+        let level = self.shared.borrow().levels.get(depth).and_then(|l| l.upgrade());
+        if let Some(level) = level {
+            f(level.read(cx));
+            let id = level.entity_id();
+            App::notify(cx, id);
+        }
+    }
+
+    /// The pointer entered or left row `index` of level `depth`.
+    fn pointer(&mut self, depth: usize, index: usize, entered: bool, cx: &mut Context<Self>) {
+        let root = self.shared.borrow().root.clone();
+        let changed = {
+            let rows = |path: &[usize]| rows_at(&root, path, cx);
+            let mut shared = self.shared.borrow_mut();
+            if entered { shared.nav.pointer_enter(depth, index, &rows) } else { shared.nav.pointer_leave(depth, index, &rows) }
+        };
+        if changed {
+            notify_levels(&self.shared, cx);
+        }
+    }
+
+    /// A click on a submenu item of this level opens its submenu.
+    fn press_submenu(&mut self, index: usize, cx: &mut Context<Self>) {
+        let root = self.shared.borrow().root.clone();
+        let changed = {
+            let rows = |path: &[usize]| rows_at(&root, path, cx);
+            self.shared.borrow_mut().nav.press_submenu(self.depth, index, &rows)
+        };
+        if changed {
+            notify_levels(&self.shared, cx);
+        }
+    }
+
+    /// What a click on a plain item does: closes the menu (unless the item stays open) and runs the item.
+    fn activate(&mut self, item: &FlyoutItem, window: &mut Window, cx: &mut Context<Self>) {
+        // The entries are built again for the key, so one that changed since it was drawn can be disabled now.
+        let Some(action) = item.action.as_ref().filter(|_| item.enabled) else { return };
+        if !item.stays_open {
+            (self.on_close)(window, cx);
+        }
+        action(cx);
+        if item.stays_open {
+            notify_levels(&self.shared, cx);
+        }
+    }
+
+    /// Scrolls row `index` into view (`BringIntoView` on the focused item), from where the rows were in the last frame.
+    fn reveal(&self, index: usize) {
+        let Some(row) = self.row_bounds.borrow().get(index).copied() else { return };
+        let view = self.scroll.bounds();
+        let offset = self.scroll.offset();
+        let y = if row.top() < view.top() {
+            offset.y + (view.top() - row.top())
+        } else if row.bottom() > view.bottom() {
+            offset.y - (row.bottom() - view.bottom())
+        } else {
+            return;
+        };
+        self.scroll_to(y);
+    }
+
+    /// Scrolls by the height of the menu (`ScrollViewer.PageUp`/`PageDown`).
+    fn page(&self, up: bool) {
+        let height = self.scroll.bounds().size.height;
+        let offset = self.scroll.offset();
+        self.scroll_to(if up { offset.y + height } else { offset.y - height });
+    }
+
+    fn scroll_to(&self, y: Pixels) {
+        let max = self.scroll.max_offset().y;
+        let offset = self.scroll.offset();
+        self.scroll.set_offset(gpui::point(offset.x, y.min(px(0.0)).max(-max)));
     }
 
     /// This menu's size.
@@ -302,12 +570,6 @@ impl FlyoutMenu {
         self.bounds.get().is_some_and(|b| b.contains(&point))
             || matches!(&self.open_child, Some((_, OpenSubmenu::Menu(m))) if m.read(cx).contains(point, cx))
     }
-
-    fn close_submenu(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_child.take().is_some() {
-            cx.notify();
-        }
-    }
 }
 
 use gpui::AppContext as _;
@@ -319,8 +581,18 @@ impl Render for FlyoutMenu {
         let d = theme.density.clone();
         let icon_gap = d.menu_icon_margin.right;
         let entries = (self.source)(cx);
+        self.take_focus(window, cx);
+        if self.depth == 0 && self.shared.borrow().levels.is_empty() {
+            self.shared.borrow_mut().levels.push(cx.entity().downgrade());
+        }
+        self.sync_submenu(&entries, cx);
+        let (selected, adorned) = {
+            let shared = self.shared.borrow();
+            (shared.nav.selected(self.depth), shared.nav.adorned(self.depth))
+        };
+        let lit = highlight(&p);
+        let (focus_primary, focus_secondary) = crate::focus::focus_colors(&p);
         let any_children = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.children.is_some()));
-        let open_index = self.open_child.as_ref().map(|(i, _)| *i);
         let full = self.full;
         let any_toggles = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle != Toggle::None));
         let any_icons = has_icons(&entries);
@@ -342,7 +614,9 @@ impl Render for FlyoutMenu {
                     let fg = if item.enabled { p.text } else { disabled_foreground(&p) };
                     let accent = if !item.enabled { disabled_foreground(&p) } else if full { p.text } else { p.accent_icon };
                     let checked = item.toggle.checked();
-                    let is_open = open_index == Some(index);
+                    // The keyboard highlight; a submenu's item keeps it while the submenu is open.
+                    let is_selected = selected == Some(index);
+                    let is_adorned = adorned == Some(index);
                     // A plain header is drawn by the `ContentPresenter` (Inter); one with accent text is a `TextBlock`
                     // (`CreateMenuHeader`), in the TextBlock font and weight.
                     let weight = if item.bold_when_checked && checked { FontWeight::BOLD } else { FontWeight::NORMAL };
@@ -375,19 +649,21 @@ impl Render for FlyoutMenu {
                         );
                     }
                     let group = SharedString::from(format!("{}-item-{index}", self.id));
+                    let group_name = group.clone();
+                    let secondary = hsla(p.text_secondary);
                     let icon_el: AnyElement = match &item.icon {
                         // In the full style the hovered item's icon takes the accent foreground.
                         EntryIcon::Key(k) if full => div()
                             .relative()
                             .child(icon(k, 14.0, accent))
-                            .child(div().absolute().inset_0().invisible().group_hover(group.clone(), |s| s.visible()).when(is_open, |d| d.visible()).child(icon(k, 14.0, p.accent_foreground)))
+                            .child(div().absolute().inset_0().invisible().group_hover(group.clone(), |s| s.visible()).child(icon(k, 14.0, p.accent_foreground)))
                             .into_any_element(),
                         EntryIcon::Key(k) => icon(k, 16.0, accent).into_any_element(),
                         EntryIcon::Image(img) => gpui::img(gpui::ImageSource::Render(img.clone())).size(px(16.0)).into_any_element(),
                         EntryIcon::None => div().into_any_element(),
                     };
                     let hover = hsla(p.control_background_hover);
-                    let has_children = item.children.clone();
+                    let text = hsla(fg);
                     let entity = cx.entity();
                     let accent_bg = crate::accent_gradient(&p);
                     let accent_fg = hsla(p.accent_foreground);
@@ -399,12 +675,15 @@ impl Render for FlyoutMenu {
                         .rounded(px(4.0))
                         .flex()
                         .items_center()
-                        .text_color(hsla(fg))
+                        .text_color(hsla(if is_selected { lit.foreground } else { fg }))
                         .font_weight(FontWeight::NORMAL)
-                        .when(is_open && !full, |d| d.bg(hover))
-                        .when(is_open && full, |d| d.bg(accent_bg).text_color(accent_fg))
-                        .when(item.enabled && !full, |d| d.hover(move |s| s.bg(hover)))
+                        .when(is_selected, |d| d.bg(hsla(lit.background)))
+                        // ShareX's `:pointerover` styles win over `:selected`: the compact item's header keeps the text
+                        // color, the full item takes the accent.
+                        .when(item.enabled && !full, |d| d.hover(move |s| s.bg(hover).text_color(text)))
                         .when(item.enabled && full, |d| d.hover(move |s| s.bg(accent_bg).text_color(accent_fg)))
+                        // Focus from Tab shows the focus adorner over the item.
+                        .when(is_adorned, |d| crate::focus::adorn(d, focus_primary, focus_secondary))
                         .when((!full && !self.trim_toggle) || any_toggles, |d| {
                             d.child(div().w(px(16.0)).mr(px(icon_gap)).flex().justify_center().children(checked.then(|| icon(sharex_icons::app::CHECK, 16.0, accent))))
                         })
@@ -418,25 +697,19 @@ impl Render for FlyoutMenu {
                                 .min_w(px(gesture_width))
                                 .flex()
                                 .justify_end()
-                                .text_color(hsla(p.text_secondary))
+                                .text_color(hsla(if is_selected { lit.gesture } else { p.text_secondary }))
+                                .when(is_selected, |d| d.group_hover(group_name.clone(), move |s| s.text_color(secondary)))
                                 .when(full, |d| d.font_weight(FontWeight::SEMIBOLD))
                                 .children(item.gesture.clone()),
                         )
                         .when(any_children, |d| {
                             d.child(div().ml(px(12.0)).w(px(8.0)).flex().justify_center().children(item.children.is_some().then(|| {
-                                icon(sharex_icons::app::CHEVRON_RIGHT, 16.0, fg)
+                                icon(sharex_icons::app::CHEVRON_RIGHT, 16.0, if is_selected { lit.foreground } else { fg })
                             })))
                         });
                     if item.enabled {
-                        row = row.on_hover(cx.listener(move |this: &mut FlyoutMenu, hovered: &bool, window, cx| {
-                            if !*hovered {
-                                return;
-                            }
-                            match &has_children {
-                                Some(b) => this.open_submenu(index, b.clone(), window, cx),
-                                None => this.close_submenu(window, cx),
-                            }
-                        }));
+                        let depth = self.depth;
+                        row = row.on_hover(cx.listener(move |this: &mut FlyoutMenu, hovered: &bool, _, cx| this.pointer(depth, index, *hovered, cx)));
                         let action = item.action.clone();
                         let stays_open = item.stays_open;
                         let on_close = self.on_close.clone();
@@ -450,9 +723,8 @@ impl Render for FlyoutMenu {
                                 if stays_open {
                                     entity.update(cx, |_, cx| cx.notify());
                                 }
-                            } else if let Some(b) = &children {
-                                let b = b.clone();
-                                entity.update(cx, |this, cx| this.open_submenu(index, b, window, cx));
+                            } else if children.is_some() {
+                                entity.update(cx, |this, cx| this.press_submenu(index, cx));
                             }
                         });
                     }
@@ -503,6 +775,13 @@ impl Render for FlyoutMenu {
         div()
             .id(self.id.clone())
             .when(!self.passive, |d| d.occlude())
+            .when_some(self.focus.clone(), |d, focus| {
+                d.track_focus(&focus)
+                    .on_key_down(cx.listener(Self::key_down))
+                    // Tab is bound to the window's focus actions, which run before the key listeners.
+                    .on_action(cx.listener(|this, _: &crate::focus::FocusNextControl, window, cx| this.press(Key::Tab, window, cx)))
+                    .on_action(cx.listener(|this, _: &crate::focus::FocusPreviousControl, window, cx| this.press(Key::BackTab, window, cx)))
+            })
             .font_family(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
