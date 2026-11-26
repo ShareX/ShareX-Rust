@@ -51,9 +51,19 @@ fn image_format(f: ImageFormat) -> image::ImageFormat {
 pub use sharex_core::clipboard::{copy_file, copy_image, copy_text};
 pub use sharex_core::shell::{open_path, show_in_explorer};
 
-/// Runs a captured image's task (`UploadManager.RunImageTask`): the After capture window first when its task is on,
-/// which may change this capture's tasks and file name or drop the capture.
+/// Runs a captured image's task (`UploadManager.RunImageTask`): the Quick task menu first when its task is on, which
+/// may replace this capture's tasks or drop the capture, then the After capture window when its task is on, which may
+/// change this capture's tasks and file name or drop the capture.
 pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+    if task.after_capture_job.contains(AfterCaptureTasks::ShowQuickTaskMenu) {
+        crate::quick_task_menu::show(task, move |task, cx| run_after_quick_task_menu(image, metadata, task, cx), cx);
+        return;
+    }
+    run_after_quick_task_menu(image, metadata, task, cx);
+}
+
+/// `RunImageTask(metadata, taskSettings, skipQuickTaskMenu: true)`.
+fn run_after_quick_task_menu(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
     if task.after_capture_job.contains(AfterCaptureTasks::ShowAfterCaptureWindow) {
         let image = Arc::new(image);
         let shown = image.clone();
@@ -92,7 +102,6 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         return;
     }
     let skipped = [
-        AfterCaptureTasks::ShowQuickTaskMenu,
         AfterCaptureTasks::BeautifyImage,
         AfterCaptureTasks::AddImageEffects,
         AfterCaptureTasks::OpenInPhotoEditor,
