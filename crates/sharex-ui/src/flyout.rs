@@ -458,7 +458,7 @@ impl FlyoutMenu {
             }
             Outcome::Page { depth, up } => self.with_level(depth, cx, |level| level.page(up)),
             Outcome::Activate { depth, index } => {
-                let path = self.shared.borrow().nav.path_to(depth);
+                let path = self.shared.borrow().nav.path(depth);
                 if let Some(FlyoutEntry::Item(item)) = entries_at(&root, &path, cx).into_iter().nth(index) {
                     self.activate(&item, window, cx);
                 }
@@ -509,7 +509,8 @@ impl FlyoutMenu {
 
     /// What a click on a plain item does: closes the menu (unless the item stays open) and runs the item.
     fn activate(&mut self, item: &FlyoutItem, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(action) = &item.action else { return };
+        // The entries are built again for the key, so one that changed since it was drawn can be disabled now.
+        let Some(action) = item.action.as_ref().filter(|_| item.enabled) else { return };
         if !item.stays_open {
             (self.on_close)(window, cx);
         }

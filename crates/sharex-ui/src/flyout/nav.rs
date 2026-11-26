@@ -154,11 +154,7 @@ impl Nav {
     }
 
     /// The rows whose submenus are open on the way to level `depth`.
-    pub(crate) fn path_to(&self, depth: usize) -> Vec<usize> {
-        self.path(depth)
-    }
-
-    fn path(&self, depth: usize) -> Vec<usize> {
+    pub(crate) fn path(&self, depth: usize) -> Vec<usize> {
         self.levels[..depth.min(self.levels.len())].iter().map(|l| l.open.unwrap_or(0)).collect()
     }
 
