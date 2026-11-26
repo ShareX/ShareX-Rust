@@ -53,3 +53,132 @@ fn null_survives_inside_an_account() {
     assert_eq!(written["Token"]["scope"], Value::Null);
     assert_eq!(written["Token"]["token_type"], Value::Null);
 }
+
+mod proof {
+    use serde_json::{Value, json};
+    use sharex_uploaders::oauth::{OAuth2ChallengeMethod, OAuth2Info, OAuth2ProofKey, legacy_file_guard};
+    use sharex_uploaders::oauth::secrets::{MemorySecretStore, SecretStore};
+
+    const FAKE: &str = r#"{"Client_ID":"id","Client_Secret":"","Token":null,"Proof":{"CodeVerifier":"fake-verifier-0001","CodeChallenge":"fake-challenge-0002","ChallengeMethod":"S256"}}"#;
+
+    fn legacy_out(info: &OAuth2Info) -> Value {
+        let _g = legacy_file_guard();
+        serde_json::to_value(info).unwrap()
+    }
+
+    #[test]
+    fn legacy_proof_round_trips_unchanged_in_the_legacy_file() {
+        let info: OAuth2Info = serde_json::from_str(FAKE).unwrap();
+        let want: Value = serde_json::from_str(FAKE).unwrap();
+        assert_eq!(legacy_out(&info)["Proof"], want["Proof"]);
+    }
+
+    #[test]
+    fn legacy_proof_null_and_missing_key_are_kept_as_they_were() {
+        let null: OAuth2Info = serde_json::from_str(r#"{"Proof":null}"#).unwrap();
+        assert_eq!(legacy_out(&null).get("Proof"), Some(&Value::Null));
+        let missing: OAuth2Info = serde_json::from_str(r#"{"Client_ID":"id"}"#).unwrap();
+        assert!(legacy_out(&missing).get("Proof").is_none());
+        assert!(!null.has_inline_secrets());
+    }
+
+    #[test]
+    fn legacy_proof_is_not_written_to_rust_settings_and_not_shown_by_debug() {
+        let info: OAuth2Info = serde_json::from_str(FAKE).unwrap();
+        assert!(serde_json::to_value(&info).unwrap().get("Proof").is_none());
+        assert!(serde_json::to_value(info.redacted_for_settings()).unwrap().get("Proof").is_none());
+        assert!(!format!("{info:?}").contains("fake-verifier-0001"));
+    }
+
+    #[test]
+    fn legacy_proof_is_sealed_in_the_secret_store_and_restored() {
+        let store = MemorySecretStore::new();
+        let mut info: OAuth2Info = serde_json::from_str(FAKE).unwrap();
+        assert!(info.has_inline_secrets());
+        info.save_secrets(&store, "k").unwrap();
+        assert!(store.get("k").unwrap().unwrap().contains("fake-verifier-0001"));
+        let mut back = info.redacted_for_settings();
+        back.secret_ref = Some("k".into());
+        assert!(back.legacy_proof.is_none());
+        back.load_secrets(&store).unwrap();
+        assert_eq!(legacy_out(&back)["Proof"]["CodeVerifier"], json!("fake-verifier-0001"));
+        back.delete_secrets(&store).unwrap();
+        assert!(back.legacy_proof.is_none());
+    }
+
+    #[test]
+    fn debug_never_shows_the_verifier() {
+        let key = OAuth2ProofKey::from_verifier("fake-verifier-0003", OAuth2ChallengeMethod::Sha256);
+        let key_debug = format!("{key:?}");
+        assert!(!key_debug.contains("fake-verifier-0003"));
+        assert!(key_debug.contains("<redacted>"));
+        assert!(key_debug.contains(&key.code_challenge));
+        let mut info = OAuth2Info::default();
+        info.proof = Some(key);
+        assert!(!format!("{info:?}").contains("fake-verifier-0003"));
+    }
+
+    #[test]
+    fn old_store_entry_without_legacy_proof_still_loads() {
+        let store = MemorySecretStore::new();
+        store
+            .set("k", r#"{"client_secret":"fake-secret","access_token":"","refresh_token":""}"#)
+            .unwrap();
+        let mut info = OAuth2Info { secret_ref: Some("k".into()), ..OAuth2Info::default() };
+        assert!(info.load_secrets(&store).unwrap());
+        assert_eq!(info.client_secret, "fake-secret");
+        assert!(info.legacy_proof.is_none());
+    }
+
+    #[test]
+    fn store_payload_without_proof_does_not_wipe_the_file_value() {
+        let store = MemorySecretStore::new();
+        store
+            .set("k", r#"{"client_secret":"fake-secret","access_token":"","refresh_token":""}"#)
+            .unwrap();
+        let mut info: OAuth2Info = serde_json::from_str(FAKE).unwrap();
+        info.secret_ref = Some("k".into());
+        assert!(info.load_secrets(&store).unwrap());
+        assert!(info.legacy_proof.is_some());
+        assert!(legacy_out(&info).to_string().contains("fake-verifier-0001"));
+    }
+
+    #[test]
+    fn a_proof_in_the_file_wins_over_an_older_one_in_the_store() {
+        let store = MemorySecretStore::new();
+        let mut old: OAuth2Info = serde_json::from_str(FAKE).unwrap();
+        old.save_secrets(&store, "k").unwrap();
+        // C# rewrote the file: a newer Proof, then a null.
+        let mut newer: OAuth2Info =
+            serde_json::from_str(r#"{"Proof":{"CodeVerifier":"fake-verifier-0099"},"SecretRef":"k"}"#).unwrap();
+        newer.load_secrets(&store).unwrap();
+        assert_eq!(legacy_out(&newer)["Proof"]["CodeVerifier"], json!("fake-verifier-0099"));
+        let mut nulled: OAuth2Info = serde_json::from_str(r#"{"Proof":null,"SecretRef":"k"}"#).unwrap();
+        nulled.load_secrets(&store).unwrap();
+        assert_eq!(legacy_out(&nulled).get("Proof"), Some(&Value::Null));
+    }
+
+    #[test]
+    fn onedrive_proof_survives_an_uploaders_config_load_and_save() {
+        for proof in [r#"{"CodeVerifier":"fake-verifier-0001","CodeChallenge":"fake-challenge-0002","ChallengeMethod":"S256"}"#, "null"] {
+            let text = format!(r#"{{"OneDriveV2OAuth2Info":{{"Client_ID":"id","Proof":{proof}}}}}"#);
+            let config: sharex_uploaders::UploadersConfig = serde_json::from_str(&text).unwrap();
+            let written = {
+                let _g = legacy_file_guard();
+                serde_json::to_value(&config).unwrap()
+            };
+            let want: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(written["OneDriveV2OAuth2Info"]["Proof"], want["OneDriveV2OAuth2Info"]["Proof"]);
+            assert!(serde_json::to_value(&config).unwrap()["OneDriveV2OAuth2Info"].get("Proof").is_none());
+        }
+    }
+
+    #[test]
+    fn a_onedrive_instance_snapshot_has_no_proof() {
+        let text = r#"{"OneDriveV2OAuth2Info":{"Client_ID":"id","Proof":{"CodeVerifier":"fake-verifier-0001"}}}"#;
+        let config: sharex_uploaders::UploadersConfig = serde_json::from_str(text).unwrap();
+        let snap = sharex_uploaders::instances::snapshot_settings_from_config("OneDrive", &config);
+        assert!(snap["OneDriveV2OAuth2Info"].get("Proof").is_none());
+        assert!(!snap.to_string().contains("fake-verifier-0001"));
+    }
+}

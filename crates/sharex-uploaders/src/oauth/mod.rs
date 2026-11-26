@@ -223,11 +223,21 @@ impl OAuth2ChallengeMethod {
 }
 
 /// RFC 7636 PKCE proof key (`OAuth2ProofKey.cs`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct OAuth2ProofKey {
     pub code_verifier: String,
     pub code_challenge: String,
     pub method: OAuth2ChallengeMethod,
+}
+
+impl std::fmt::Debug for OAuth2ProofKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuth2ProofKey")
+            .field("code_verifier", &"<redacted>")
+            .field("code_challenge", &self.code_challenge)
+            .field("method", &self.method)
+            .finish()
+    }
 }
 
 impl OAuth2ProofKey {
@@ -342,9 +352,35 @@ pub struct OAuth2Info {
     /// Ephemeral PKCE verifier/challenge used during an interactive authorization flow (never persisted).
     #[serde(skip)]
     pub proof: Option<OAuth2ProofKey>,
+    /// The `Proof` object C# ShareX keeps in the file for the life of the account (it creates it once when it builds
+    /// the OneDrive client and clears it only on Disconnect), carried through unchanged (SC-01). It
+    /// holds the PKCE verifier, so it is a secret: written only to the legacy file, kept in the secret store, and
+    /// never shown by `Debug`.
+    #[serde(rename = "Proof", deserialize_with = "keep_null_proof", skip_serializing_if = "skip_proof")]
+    pub legacy_proof: Option<LegacyProof>,
     /// Reference key in [`SecretStore`] holding this account's secrets (R008 §3.9).
     #[serde(rename = "SecretRef", default, skip_serializing_if = "Option::is_none")]
     pub secret_ref: Option<String>,
+}
+
+/// A JSON `null` is kept as `Some(null)`, so C#'s `"Proof": null` survives; a missing key stays `None`.
+fn keep_null_proof<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<LegacyProof>, D::Error> {
+    serde_json::Value::deserialize(d).map(|v| Some(LegacyProof(v)))
+}
+
+fn skip_proof(p: &Option<LegacyProof>) -> bool {
+    p.is_none() || hide_secret(p)
+}
+
+/// An opaque legacy `OAuth2Info.Proof` value; `Debug` never prints it.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct LegacyProof(pub serde_json::Value);
+
+impl std::fmt::Debug for LegacyProof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LegacyProof(<redacted>)")
+    }
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -352,6 +388,8 @@ struct OAuth2Secrets {
     client_secret: String,
     access_token: String,
     refresh_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_proof: Option<serde_json::Value>,
 }
 
 impl OAuth2Info {
@@ -361,6 +399,7 @@ impl OAuth2Info {
             client_secret: client_secret.into(),
             token: None,
             proof: None,
+            legacy_proof: None,
             secret_ref: None,
         }
     }
@@ -384,6 +423,7 @@ impl OAuth2Info {
 
     pub fn has_inline_secrets(&self) -> bool {
         !self.client_secret.is_empty()
+            || self.legacy_proof.as_ref().is_some_and(|p| !p.0.is_null())
             || self.token.as_ref().is_some_and(|t| !t.access_token.is_empty() || !t.refresh_token.is_empty())
     }
 
@@ -392,6 +432,7 @@ impl OAuth2Info {
         let mut copy = self.clone();
         copy.client_secret.clear();
         copy.proof = None;
+        copy.legacy_proof = None;
         if let Some(t) = &mut copy.token {
             t.access_token.clear();
             t.refresh_token.clear();
@@ -405,7 +446,12 @@ impl OAuth2Info {
             Some(t) => (t.access_token.clone(), t.refresh_token.clone()),
             None => (String::new(), String::new()),
         };
-        let payload = OAuth2Secrets { client_secret: self.client_secret.clone(), access_token, refresh_token };
+        let payload = OAuth2Secrets {
+            client_secret: self.client_secret.clone(),
+            access_token,
+            refresh_token,
+            legacy_proof: self.legacy_proof.as_ref().filter(|p| !p.0.is_null()).map(|p| p.0.clone()),
+        };
         let json = serde_json::to_string(&payload).map_err(|e| SecretError::Backend(e.to_string()))?;
         store.set(key, &json)?;
         self.secret_ref = Some(key.to_string());
@@ -423,6 +469,10 @@ impl OAuth2Info {
         let Some(raw) = store.get(key)? else { return Ok(false) };
         let payload: OAuth2Secrets = serde_json::from_str(&raw).map_err(|e| SecretError::Corrupted(e.to_string()))?;
         self.client_secret = payload.client_secret;
+        // A Proof read from the file wins (C# may have rewritten it); the store fills it in only when the file has none.
+        if self.legacy_proof.is_none() {
+            self.legacy_proof = payload.legacy_proof.map(LegacyProof);
+        }
         if !payload.access_token.is_empty() || !payload.refresh_token.is_empty() {
             let token = self.token.get_or_insert_with(OAuth2Token::default);
             token.access_token = payload.access_token;
@@ -447,6 +497,7 @@ impl OAuth2Info {
             store.delete(&key)?;
         }
         self.client_secret.clear();
+        self.legacy_proof = None;
         if let Some(t) = &mut self.token {
             t.access_token.clear();
             t.refresh_token.clear();
