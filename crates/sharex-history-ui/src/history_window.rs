@@ -268,8 +268,19 @@ fn open_window(
             v.update(cx, |v, cx| v.save_settings(window, cx));
             true
         });
-        let focus = view.read(cx).focus.clone();
-        window.focus(&focus, cx);
+        if images {
+            // `ImageHistoryWindow.OnOpened` focuses the search box, whose `AutoCompleteBox.OnGotFocus` selects its
+            // text.
+            let search = view.read(cx).search.clone();
+            search.update(cx, |s, cx| {
+                s.focus(window, cx);
+                s.select_all(window, cx);
+            });
+        } else {
+            // `HistoryWindow.OnOpened` focuses the window itself, so the search box waits for Tab or a click.
+            let focus = view.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        }
         view
     })
 }
