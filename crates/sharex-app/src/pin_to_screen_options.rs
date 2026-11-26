@@ -527,6 +527,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_number_box_is_named_after_its_label() {
+        assert_eq!(Field::InitialScale.label(), tr(t::PinToScreenOptionsWindow_Initial_scale));
+        assert_eq!(Field::PlacementOffset.label(), tr(t::PinToScreenOptionsWindow_Screen_edge_offset));
+        // The two preview size boxes share the row's label.
+        assert_eq!(Field::MinimizeWidth.label(), Field::MinimizeHeight.label());
+        assert!(Field::ALL.iter().all(|f| !f.label().is_empty()));
+    }
+
+    #[test]
     fn boxes_show_their_format_and_read_typed_numbers() {
         assert_eq!(Field::InitialScale.format(150), "150%");
         assert_eq!(Field::BorderSize.format(2), "2 px");

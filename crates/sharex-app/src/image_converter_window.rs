@@ -963,6 +963,14 @@ impl Render for ImageConverterWindow {
 mod tests {
     use super::*;
 
+    #[test]
+    fn each_combo_is_named_after_its_label() {
+        assert_eq!(Combo::Format.label(), tr(s::ImageConverterWindow_OutputFormat));
+        assert_eq!(Combo::PngCompressionLevel.label(), tr(s::ImageConverterWindow_PNGCompressionLevel));
+        assert_eq!(Combo::GifQuality.label(), tr(s::ImageConverterWindow_Quality));
+        assert_eq!(Combo::JpegSubsampling.label(), tr(s::ImageConverterWindow_JPEGSubsampling));
+    }
+
     fn with(format: Format, f: impl FnOnce(&mut ConvertOptions)) -> ConvertOptions {
         let mut o = ConvertOptions { format, ..Default::default() };
         f(&mut o);
