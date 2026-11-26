@@ -17,6 +17,7 @@ pub mod display_diagnostics;
 pub mod display_diagnostics_window;
 pub mod directory_indexer_window;
 pub mod drag_drop_upload;
+pub mod error_window;
 pub mod hash_checker_window;
 pub mod history;
 pub mod hotkey_settings;

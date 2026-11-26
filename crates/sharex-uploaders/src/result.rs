@@ -14,6 +14,9 @@ pub struct UploadResult {
     /// An uploader may succeed without giving a URL (`{output:...}` custom uploaders).
     pub is_url_expected: bool,
     pub errors: Vec<String>,
+    /// The title of the errors (`UploaderErrorInfo.Title`, from `UploaderErrorManager.DefaultTitle`): "{0} error" with
+    /// the uploader's name. Kept beside the errors, so `errors_text` is `ErrorsToString`, which joins only the texts.
+    pub error_title: String,
 }
 
 impl Default for UploadResult {
@@ -28,6 +31,7 @@ impl Default for UploadResult {
             is_success: false,
             is_url_expected: true,
             errors: Vec::new(),
+            error_title: String::new(),
         }
     }
 }

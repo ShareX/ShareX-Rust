@@ -97,6 +97,11 @@ fn missing_custom_uploader() {
     let result = sharex_uploaders::upload(&Job::default(), &config, &destinations, DataKind::Image, Arc::from(vec![1u8]), "a.png", &interaction);
     assert!(result.is_error());
     assert!(result.errors_text().contains("Destination settings"));
+    // The "{0} error" title (`UploaderErrorInfo.Title`) is kept beside the errors, so the error text the Error and
+    // Response windows show is `ErrorsToString`: the texts only.
+    assert!(result.error_title.ends_with(" error"), "{:?}", result.error_title);
+    assert!(!result.errors.contains(&result.error_title));
+    assert!(!result.errors_text().starts_with(&result.error_title));
 }
 
 #[test]
