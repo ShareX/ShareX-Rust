@@ -639,8 +639,9 @@ impl AfterCaptureWindow {
             let select = select.clone();
             move |i, w, cx| select(i, w, cx)
         });
-        let text = self.destination.and_then(|i| names.get(i).cloned()).unwrap_or_default();
-        let trigger = sharex_ui::form::combo_box("after-capture-destination", text, 0.0, true, self.combo_open, p).w_full().on_click(cx.listener(|this, e, _, cx| {
+        let text = self.destination.and_then(|i| names.get(i).cloned());
+        // A plain `ComboBox HorizontalAlignment="Stretch"`: 40 high, the selected item in SemiBold.
+        let trigger = sharex_ui::fields::combo("after-capture-destination", text, "", true, p).w_full().font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(|this, e, _, cx| {
             if sharex_ui::dismiss::just_closed("after-capture-destination", e) {
                 return;
             }
@@ -650,9 +651,10 @@ impl AfterCaptureWindow {
         let trigger = sharex_ui::a11y::name(combo::keyboard(trigger, &nav, keys, p, window, cx), tr(m::AfterCaptureWindow_Destinations));
         let mut el = div().relative().w_full().flex().child(trigger);
         if self.combo_open {
+            // The list is drawn inside the window, so it moves up to fit where Avalonia's popup would leave the window.
             let width = LEFT_WIDTH - 2.0 - 8.0 - 16.0;
             let list = sharex_ui::form::combo_list("after-capture-destination-list", names, self.destination.unwrap_or(usize::MAX), width, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
-            el = el.child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(div().mt(px(36.0)).child(list))).with_priority(3));
+            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list))).with_priority(3));
         }
         el.into_any_element()
     }
