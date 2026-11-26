@@ -220,8 +220,9 @@ impl ErrorWindow {
             .text_size(px(12.0))
             .text_color(hsla(p.text))
             .child(
-                // Cascadia Mono 12 lines are 14 apart in ShareX.
-                Textarea::new(&self.text).appearance(false).readonly(true).with_size(gpui::component::Size::XSmall).text_size(px(12.0)).line_height(px(14.0)).h_full(),
+                // Cascadia Mono 12 lines are 14 apart in ShareX. Named after the error's title in the card above it
+                // (D034).
+                Textarea::new(&self.text).appearance(false).aria_label(self.report.title.clone()).readonly(true).with_size(gpui::component::Size::XSmall).text_size(px(12.0)).line_height(px(14.0)).h_full(),
             )
             .when(focused, |d| d.child(div().absolute().inset_0().rounded(px(3.0)).border_1().border_color(hsla(p.border))))
     }

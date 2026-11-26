@@ -142,8 +142,9 @@ impl IconPackPrompt {
         let preview = div().bg(hsla(p.background_main)).rounded(px(8.0)).px(px(10.0)).py(px(12.0)).flex().flex_wrap().children(
             PREVIEW_ICONS.map(|key| div().w_1_4().py(px(6.0)).flex().justify_center().child(icon(key, 22.0, p.text).pack(pack))),
         );
-        div()
-            .id(id)
+        // A `Button` named after the pack, as `ModernCard` and `LegacyCard` are, with the description read after it.
+        sharex_ui::a11y::button(div().id(id), tr(title))
+            .aria_description(tr(description))
             .flex_1()
             .min_w_0()
             .bg(hsla(p.background_panel))
