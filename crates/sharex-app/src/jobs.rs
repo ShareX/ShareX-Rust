@@ -80,8 +80,13 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::PinToScreenCloseAll => crate::pin_to_screen::close_all(cx),
         HotkeyType::NetworkMonitor => crate::network_monitor_window::show(cx),
         HotkeyType::MonitorTest => crate::monitor_test_window::show(cx),
+        HotkeyType::ClipboardViewer => crate::clipboard_viewer_window::show(cx),
         HotkeyType::HashCheck => crate::hash_checker_window::show(file_path, cx),
         HotkeyType::Metadata => crate::metadata_window::show(file_path, cx),
+        HotkeyType::StripMetadata => match file_path {
+            Some(path) => strip_metadata(path, cx),
+            None => strip_metadata_dialog(cx),
+        },
         HotkeyType::FileUpload => match file_path {
             Some(path) => crate::upload_jobs::upload_file(path, task, cx),
             None => crate::upload_jobs::upload_file_dialog(task, cx),
@@ -417,6 +422,7 @@ pub fn open_image_editor(cx: &mut App) {
         show_start_screen: true,
         fetch_url: Some(fetch),
         services: editor_services(&task),
+        run_tasks: Some(editor_run_tasks(task)),
         ..Default::default()
     };
     if let Err(e) = sharex_editor::open_editor_window(sharex_editor::blank_image(), None, options, config, cx) {
@@ -427,8 +433,14 @@ pub fn open_image_editor(cx: &mut App) {
 /// `TaskHelpers.AnnotateImageAsync` with the default task settings: opens an image that has no file in the editor.
 pub fn annotate_image(image: image::RgbaImage, cx: &mut App) {
     let task = AppState::get(cx).config.default_task_settings.clone();
-    let config = sharex_editor::EditorConfig { on_options: Some(editor_options_saver(None)), services: editor_services(&task), ..Default::default() };
-    if let Err(e) = sharex_editor::open_editor_window(image, None, task.image_editor_options(), config, cx) {
+    let options = task.image_editor_options();
+    let config = sharex_editor::EditorConfig {
+        on_options: Some(editor_options_saver(None)),
+        services: editor_services(&task),
+        run_tasks: Some(editor_run_tasks(task)),
+        ..Default::default()
+    };
+    if let Err(e) = sharex_editor::open_editor_window(image, None, options, config, cx) {
         log::error!("{e:#}");
     }
 }
@@ -442,8 +454,13 @@ pub fn annotate_image_from_file(path: &std::path::Path, cx: &mut App) {
 fn annotate_image_from_file_with_options(path: &std::path::Path, task: Option<TaskSettings>, options: sharex_annotate::EditorOptions, cx: &mut App) {
     match sharex_imaging::load_image(path) {
         Ok(image) => {
-            let services = editor_services(task.as_ref().unwrap_or(&AppState::get(cx).config.default_task_settings));
-            let config = sharex_editor::EditorConfig { on_options: Some(editor_options_saver(task)), services, ..Default::default() };
+            let run_with = task.clone().unwrap_or_else(|| AppState::get(cx).config.default_task_settings.clone());
+            let config = sharex_editor::EditorConfig {
+                on_options: Some(editor_options_saver(task)),
+                services: editor_services(&run_with),
+                run_tasks: Some(editor_run_tasks(run_with)),
+                ..Default::default()
+            };
             if let Err(e) = sharex_editor::open_editor_window(image, Some(path.to_path_buf()), options, config, cx) {
                 log::error!("{e:#}");
             }
@@ -557,6 +574,12 @@ pub fn editor_options_saver(task: Option<TaskSettings>) -> sharex_editor::Option
     })
 }
 
+/// "Run after capture tasks" in an editor the app opened outside an after capture task (`AnnotateImageAsync`): the
+/// edited image runs the task's after capture tasks (`UploadManager.RunImageTask`).
+fn editor_run_tasks(task: TaskSettings) -> sharex_editor::ImageAction {
+    std::rc::Rc::new(move |image, cx| tasks::run_capture_task(image, TaskMetadata::default(), task.clone(), cx))
+}
+
 /// The services the app gives the image editor (`AnnotateImageModern`'s `ImageEditorCallbacks`): upload through the
 /// task, pin to screen, and new from screenshot (`RegionCaptureTasks.GetRegionImageAsync`, `CaptureFullscreen`).
 /// Print is left out until the app has it, so its button stays disabled.
@@ -626,6 +649,136 @@ fn screenshots_folder_to_open(sub: std::path::PathBuf, parent: std::path::PathBu
         sub
     } else {
         parent
+    }
+}
+
+/// `TaskHelpers.StripMetadata()`: asks for a file (`FileHelpers.BrowseFile`), then strips it; nothing happens when
+/// the dialog is cancelled.
+fn strip_metadata_dialog(cx: &mut App) {
+    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+    cx.spawn(async move |cx| {
+        if let Ok(Ok(Some(paths))) = receiver.await
+            && let Some(file) = paths.into_iter().next()
+        {
+            cx.update(|cx| strip_metadata(file, cx));
+        }
+    })
+    .detach();
+}
+
+/// `TaskHelpers.StripMetadata(filePath)`: strips the file's metadata off the UI thread and shows the error box
+/// (`Exception.ShowError`) when that fails. The ActionCompleted sound that follows a success waits on #41.
+fn strip_metadata(path: std::path::PathBuf, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let failure = cx.background_executor().spawn(async move { strip_failure(&path) }).await;
+        if let Some(failure) = failure {
+            cx.update(|cx| crate::message_box::show_over_active(failure, |_, _, _| {}, cx));
+        }
+    })
+    .detach();
+}
+
+/// Strips `path`; the error box to show when that fails, None when it worked.
+fn strip_failure(path: &std::path::Path) -> Option<crate::message_box::MessageBox> {
+    match sharex_tools::metadata::strip(path) {
+        Ok(()) => None,
+        Err(e) => {
+            log::warn!("failed to strip metadata of {}: {e}", path.display());
+            Some(crate::message_box::MessageBox::error(e.to_string()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod strip_metadata_tests {
+    use super::strip_failure;
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("sharex-strip-job-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn png_crc32(chunk_type: &[u8; 4], data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in chunk_type.iter().chain(data) {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+
+    fn save_png_with_text(path: &std::path::Path, keyword: &str, text: &str) {
+        const IEND: [u8; 12] = [0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82];
+        let mut png = Vec::new();
+        image::RgbaImage::new(4, 4).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        assert!(png.ends_with(&IEND));
+        let iend_at = png.len() - IEND.len();
+        let mut data = keyword.as_bytes().to_vec();
+        data.push(0);
+        data.extend_from_slice(text.as_bytes());
+        let mut chunk = (data.len() as u32).to_be_bytes().to_vec();
+        chunk.extend_from_slice(b"tEXt");
+        chunk.extend_from_slice(&data);
+        chunk.extend_from_slice(&png_crc32(b"tEXt", &data).to_be_bytes());
+        png.splice(iend_at..iend_at, chunk);
+        std::fs::write(path, png).unwrap();
+    }
+
+    fn png_text(path: &std::path::Path, keyword: &str) -> Option<String> {
+        sharex_tools::metadata::read(path)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.group == "PNG Text" && e.tag == keyword)
+            .map(|e| e.value)
+    }
+
+    fn has_png_chunk(path: &std::path::Path, kind: &[u8; 4]) -> bool {
+        let bytes = std::fs::read(path).unwrap();
+        let mut pos = 8;
+        while pos + 12 <= bytes.len() {
+            let len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
+            if &bytes[pos + 4..pos + 8] == kind {
+                return true;
+            }
+            pos += 12 + len;
+        }
+        false
+    }
+
+    #[test]
+    fn stripping_a_png_removes_its_text_and_shows_no_error_box() {
+        let dir = temp_dir("png");
+        let file = dir.join("a.png");
+        save_png_with_text(&file, "Comment", "remove me");
+        assert!(image::open(&file).is_ok());
+        assert!(has_png_chunk(&file, b"tEXt"));
+        assert_eq!(png_text(&file, "Comment").as_deref(), Some("remove me"));
+
+        assert!(strip_failure(&file).is_none());
+
+        assert!(!has_png_chunk(&file, b"tEXt"));
+        assert_eq!(png_text(&file, "Comment"), None);
+        assert!(image::open(&file).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_strip_is_the_error_box_titled_sharex_error() {
+        let dir = temp_dir("fail");
+        let missing = strip_failure(&dir.join("gone.png")).expect("a missing file is an error");
+        assert_eq!(missing.text, "The selected file could not be found.");
+        assert_eq!(missing.caption, "ShareX - Error");
+        assert_eq!(missing.icon, sharex_ui::message_box::Icon::Error);
+
+        let text = dir.join("a.txt");
+        std::fs::write(&text, "hello").unwrap();
+        let unsupported = strip_failure(&text).expect("a text file cannot be stripped");
+        assert!(unsupported.text.contains("not supported"), "{}", unsupported.text);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

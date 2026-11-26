@@ -1,23 +1,64 @@
-//! Global hotkeys (`HotkeyManager`): registered with the system through `global-hotkey` (RegisterHotKey on
-//! Windows, Carbon on macOS, X11 on Linux) and run as jobs.
+//! Global hotkeys (`HotkeyManager`): selects the runtime backend from `sharex-session` —
+//! `global-hotkey` (Win32 `RegisterHotKey`, macOS Carbon, Linux X11 `XGrabKey`), the Wayland XDG
+//! `GlobalShortcuts` portal (`sys::hotkeys`), or trigger-client/CLI fallback — and runs jobs.
 
 use crate::state::AppState;
+use crate::sys::hotkeys::{PortalEvent, PortalHandle, PortalShortcut, protocol::xdg_trigger};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use gpui::{App, Global};
+use sharex_core::settings::HotkeySettings;
 use sharex_core::HotkeyInfo;
+use sharex_session::{Backend, Feature, Overrides, SessionProfile};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+/// Which hotkey mechanism `hotkeys::init` chose from the `sharex-session` backend plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectedBackend {
+    /// OS native / X11 global hotkey grab (`global-hotkey`).
+    GlobalHotkey,
+    /// Wayland XDG `GlobalShortcuts` portal (with Hyprland dynamic sync when needed).
+    Portal,
+    /// No in-process global grab; hotkeys run via compositor bindings (`sharex -<Job>`) or tray/CLI.
+    TriggerOnly,
+}
+
+fn select_backend(rungs: &[Backend]) -> SelectedBackend {
+    for &rung in rungs {
+        match rung {
+            Backend::Native | Backend::XGrabKey => return SelectedBackend::GlobalHotkey,
+            Backend::PortalGlobalShortcuts => return SelectedBackend::Portal,
+            Backend::TriggerClient | Backend::TrayAndCli => return SelectedBackend::TriggerOnly,
+            _ => {}
+        }
+    }
+    SelectedBackend::TriggerOnly
+}
+
+enum BackendState {
+    GlobalHotkey {
+        manager: GlobalHotKeyManager,
+        /// Registered hotkey ids and the index of their hotkey settings.
+        registered: HashMap<u32, usize>,
+        /// The registered hotkeys, to unregister them.
+        active: Vec<HotKey>,
+        /// Hotkeys that failed to register (taken by another application).
+        failed: Vec<HotkeyInfo>,
+    },
+    Portal {
+        handle: PortalHandle,
+        /// Portal shortcut ID -> index in `AppState::hotkeys.hotkeys`.
+        by_id: HashMap<String, usize>,
+        /// Hotkeys currently confirmed active by the portal / compositor.
+        registered: Vec<HotkeyInfo>,
+    },
+    TriggerOnly,
+}
+
 struct Hotkeys {
-    manager: GlobalHotKeyManager,
-    /// Registered hotkey ids and the index of their hotkey settings.
-    registered: HashMap<u32, usize>,
-    /// The registered hotkeys, to unregister them.
-    active: Vec<HotKey>,
-    /// Hotkeys that failed to register (taken by another application).
-    failed: Vec<HotkeyInfo>,
-    last_trigger: Option<(u32, Instant)>,
+    backend: BackendState,
+    last_trigger: Option<(usize, Instant)>,
 }
 
 impl Global for Hotkeys {}
@@ -164,76 +205,220 @@ fn to_hotkey(info: &HotkeyInfo) -> Option<HotKey> {
     Some(HotKey::new((!mods.is_empty()).then_some(mods), code(info.hotkey.key_code())?))
 }
 
+/// Builds stable, unique portal shortcut descriptors from the configured hotkeys.
+fn build_portal_shortcuts(hotkeys: &[HotkeySettings]) -> Vec<PortalShortcut> {
+    let mut seen_per_job: HashMap<String, usize> = HashMap::new();
+    let mut out = Vec::new();
+    for (index, hk) in hotkeys.iter().enumerate() {
+        let Some(preferred_trigger) = xdg_trigger(&hk.hotkey_info) else {
+            continue;
+        };
+        let job_name = format!("{:?}", hk.task_settings.job);
+        let count = seen_per_job.entry(job_name.clone()).or_insert(0);
+        *count += 1;
+        let id = if *count == 1 {
+            format!("sharex-{job_name}")
+        } else {
+            format!("sharex-{job_name}-{count}")
+        };
+        let description = if hk.task_settings.description.trim().is_empty() {
+            sharex_core::text::hotkey_type_description(hk.task_settings.job).to_string()
+        } else {
+            hk.task_settings.description.trim().to_string()
+        };
+        out.push(PortalShortcut {
+            id,
+            index,
+            info: hk.hotkey_info,
+            description,
+            preferred_trigger,
+        });
+    }
+    out
+}
+
 /// Registers the hotkeys of the hotkey settings and starts listening for them.
 pub fn init(cx: &mut App) {
-    let manager = match GlobalHotKeyManager::new() {
-        Ok(m) => m,
-        Err(e) => {
-            log::error!("global hotkeys are unavailable: {e}");
-            return;
-        }
-    };
-    cx.set_global(Hotkeys { manager, registered: HashMap::new(), active: Vec::new(), failed: Vec::new(), last_trigger: None });
-    register_all(cx);
+    let profile = SessionProfile::detect();
+    let plan = sharex_session::plan(&profile, &Overrides::from_process());
+    let selected = select_backend(plan.get(Feature::Hotkey));
+    log::info!(
+        "hotkeys: backend={selected:?} (plan: {})",
+        plan.get(Feature::Hotkey).iter().map(|b| b.name()).collect::<Vec<_>>().join(" > ")
+    );
 
-    cx.spawn(async move |cx| {
-        let receiver = GlobalHotKeyEvent::receiver();
-        loop {
-            cx.background_executor().timer(Duration::from_millis(30)).await;
-            while let Ok(event) = receiver.try_recv() {
-                if event.state != HotKeyState::Pressed {
-                    continue;
+    match selected {
+        SelectedBackend::GlobalHotkey => {
+            let manager = match GlobalHotKeyManager::new() {
+                Ok(m) => m,
+                Err(e) => {
+                    log::error!("global hotkeys are unavailable: {e}");
+                    return;
                 }
-                let _ = cx.update(|cx| on_hotkey(event.id, cx));
+            };
+            cx.set_global(Hotkeys {
+                backend: BackendState::GlobalHotkey {
+                    manager,
+                    registered: HashMap::new(),
+                    active: Vec::new(),
+                    failed: Vec::new(),
+                },
+                last_trigger: None,
+            });
+            register_all(cx);
+
+            cx.spawn(async move |cx| {
+                let receiver = GlobalHotKeyEvent::receiver();
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(30)).await;
+                    while let Ok(event) = receiver.try_recv() {
+                        if event.state != HotKeyState::Pressed {
+                            continue;
+                        }
+                        cx.update(|cx| on_global_hotkey(event.id, cx));
+                    }
+                }
+            })
+            .detach();
+        }
+        SelectedBackend::Portal => {
+            if let Some((handle, events)) = PortalHandle::start() {
+                cx.set_global(Hotkeys {
+                    backend: BackendState::Portal {
+                        handle,
+                        by_id: HashMap::new(),
+                        registered: Vec::new(),
+                    },
+                    last_trigger: None,
+                });
+                cx.on_app_quit(|cx| {
+                    shutdown(cx);
+                    async {}
+                })
+                .detach();
+                register_all(cx);
+
+                cx.spawn(async move |cx| {
+                    while let Ok(event) = events.recv().await {
+                        cx.update(|cx| on_portal_event(event, cx));
+                    }
+                })
+                .detach();
+            } else {
+                log::info!("global hotkeys are using trigger-client / CLI fallback");
+                cx.set_global(Hotkeys { backend: BackendState::TriggerOnly, last_trigger: None });
             }
         }
-    })
-    .detach();
+        SelectedBackend::TriggerOnly => {
+            log::info!("global hotkeys are using trigger-client / CLI fallback (`sharex -<Job>`)");
+            cx.set_global(Hotkeys { backend: BackendState::TriggerOnly, last_trigger: None });
+        }
+    }
 }
 
 /// Registers every valid hotkey (`HotkeyManager.RegisterAllHotkeys`).
 pub fn register_all(cx: &mut App) {
-    let hotkeys: Vec<_> = AppState::get(cx).hotkeys.hotkeys.iter().map(|h| h.hotkey_info).collect();
+    let hotkeys = AppState::get(cx).hotkeys.hotkeys.clone();
     if !cx.has_global::<Hotkeys>() {
         return;
     }
     let state = cx.global_mut::<Hotkeys>();
-    for hotkey in std::mem::take(&mut state.active) {
-        let _ = state.manager.unregister(hotkey);
-    }
-    state.registered.clear();
-    state.failed.clear();
-    for (index, info) in hotkeys.iter().enumerate() {
-        let Some(hotkey) = to_hotkey(info) else { continue };
-        match state.manager.register(hotkey) {
-            Ok(()) => {
-                state.registered.insert(hotkey.id(), index);
-                state.active.push(hotkey);
+    match &mut state.backend {
+        BackendState::GlobalHotkey { manager, registered, active, failed } => {
+            for hotkey in std::mem::take(active) {
+                let _ = manager.unregister(hotkey);
             }
-            Err(e) => {
-                log::warn!("hotkey {} could not be registered: {e}", info.display());
-                state.failed.push(*info);
+            registered.clear();
+            failed.clear();
+            for (index, hk) in hotkeys.iter().enumerate() {
+                let info = hk.hotkey_info;
+                let Some(hotkey) = to_hotkey(&info) else { continue };
+                match manager.register(hotkey) {
+                    Ok(()) => {
+                        registered.insert(hotkey.id(), index);
+                        active.push(hotkey);
+                    }
+                    Err(e) => {
+                        log::warn!("hotkey {} could not be registered: {e}", info.display());
+                        failed.push(info);
+                    }
+                }
             }
         }
+        BackendState::Portal { handle, by_id, .. } => {
+            let specs = build_portal_shortcuts(&hotkeys);
+            by_id.clear();
+            for spec in &specs {
+                by_id.insert(spec.id.clone(), spec.index);
+            }
+            handle.sync(specs);
+        }
+        BackendState::TriggerOnly => {}
     }
 }
 
 /// Whether a hotkey is registered with the system (the check mark in the hotkey panel).
 pub fn is_registered(info: &HotkeyInfo, cx: &App) -> bool {
     match cx.try_global::<Hotkeys>() {
-        Some(state) => to_hotkey(info).is_some_and(|h| state.registered.contains_key(&h.id())),
+        Some(state) => match &state.backend {
+            BackendState::GlobalHotkey { registered, .. } => {
+                to_hotkey(info).is_some_and(|h| registered.contains_key(&h.id()))
+            }
+            BackendState::Portal { registered, .. } => registered.contains(info),
+            BackendState::TriggerOnly => false,
+        },
         None => false,
     }
 }
 
-fn on_hotkey(id: u32, cx: &mut App) {
+fn on_global_hotkey(id: u32, cx: &mut App) {
+    let index = cx.try_global::<Hotkeys>().and_then(|s| match &s.backend {
+        BackendState::GlobalHotkey { registered, .. } => registered.get(&id).copied(),
+        _ => None,
+    });
+    if let Some(index) = index {
+        trigger_index(index, cx);
+    }
+}
+
+fn on_portal_event(event: PortalEvent, cx: &mut App) {
+    match event {
+        PortalEvent::Activated { id } => {
+            let index = cx.try_global::<Hotkeys>().and_then(|s| match &s.backend {
+                BackendState::Portal { by_id, .. } => by_id.get(&id).copied(),
+                _ => None,
+            });
+            if let Some(index) = index {
+                trigger_index(index, cx);
+            }
+        }
+        PortalEvent::StatusUpdated { registered: list } => {
+            if cx.has_global::<Hotkeys>()
+                && let BackendState::Portal { registered, .. } = &mut cx.global_mut::<Hotkeys>().backend
+            {
+                *registered = list;
+            }
+            cx.refresh_windows();
+        }
+        PortalEvent::Unavailable(reason) => {
+            log::info!("falling back to trigger-client / CLI (`sharex -<Job>`): {reason}");
+            if cx.has_global::<Hotkeys>() {
+                cx.global_mut::<Hotkeys>().backend = BackendState::TriggerOnly;
+            }
+            cx.refresh_windows();
+        }
+    }
+}
+
+fn trigger_index(index: usize, cx: &mut App) {
     let config = &AppState::get(cx).config;
     let repeat_limit = Duration::from_millis(config.hotkey_repeat_limit.max(200) as u64);
     if config.disable_hotkeys {
         // Only the hotkey that toggles hotkeys works while they are disabled.
-        let index = cx.try_global::<Hotkeys>().and_then(|s| s.registered.get(&id).copied());
-        let is_toggle = index
-            .and_then(|i| AppState::get(cx).hotkeys.hotkeys.get(i))
+        let is_toggle = AppState::get(cx)
+            .hotkeys
+            .hotkeys
+            .get(index)
             .is_some_and(|h| h.task_settings.job == sharex_core::HotkeyType::DisableHotkeys);
         if !is_toggle {
             return;
@@ -244,13 +429,13 @@ fn on_hotkey(id: u32, cx: &mut App) {
     }
     let state = cx.global_mut::<Hotkeys>();
     let now = Instant::now();
-    if let Some((last, at)) = state.last_trigger {
-        if last == id && now.duration_since(at) < repeat_limit {
-            return;
-        }
+    if let Some((last, at)) = state.last_trigger
+        && last == index
+        && now.duration_since(at) < repeat_limit
+    {
+        return;
     }
-    state.last_trigger = Some((id, now));
-    let Some(index) = state.registered.get(&id).copied() else { return };
+    state.last_trigger = Some((index, now));
     let Some(hotkey) = AppState::get(cx).hotkeys.hotkeys.get(index).cloned() else { return };
     crate::jobs::execute_job(hotkey.task_settings.job, Some(hotkey.task_settings), cx);
 }
@@ -279,8 +464,79 @@ pub fn unregister_all(cx: &mut App) {
         return;
     }
     let state = cx.global_mut::<Hotkeys>();
-    for hotkey in std::mem::take(&mut state.active) {
-        let _ = state.manager.unregister(hotkey);
+    match &mut state.backend {
+        BackendState::GlobalHotkey { manager, registered, active, .. } => {
+            for hotkey in std::mem::take(active) {
+                let _ = manager.unregister(hotkey);
+            }
+            registered.clear();
+        }
+        BackendState::Portal { handle, by_id, registered } => {
+            by_id.clear();
+            registered.clear();
+            handle.unregister_all();
+        }
+        BackendState::TriggerOnly => {}
     }
-    state.registered.clear();
+}
+
+/// Releases all global hotkeys and compositor bindings cleanly before exiting.
+pub fn shutdown(cx: &mut App) {
+    if !cx.has_global::<Hotkeys>() {
+        return;
+    }
+    let state = cx.global_mut::<Hotkeys>();
+    match &mut state.backend {
+        BackendState::GlobalHotkey { manager, registered, active, .. } => {
+            for hotkey in std::mem::take(active) {
+                let _ = manager.unregister(hotkey);
+            }
+            registered.clear();
+        }
+        BackendState::Portal { handle, by_id, registered } => {
+            by_id.clear();
+            registered.clear();
+            handle.shutdown();
+        }
+        BackendState::TriggerOnly => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sharex_core::input_key::InputKey;
+    use sharex_core::HotkeyType;
+
+    #[test]
+    fn backend_selection_follows_session_plan() {
+        assert_eq!(select_backend(&[Backend::Native]), SelectedBackend::GlobalHotkey);
+        assert_eq!(select_backend(&[Backend::XGrabKey, Backend::TrayAndCli]), SelectedBackend::GlobalHotkey);
+        assert_eq!(
+            select_backend(&[Backend::PortalGlobalShortcuts, Backend::TriggerClient, Backend::TrayAndCli]),
+            SelectedBackend::Portal
+        );
+        assert_eq!(select_backend(&[Backend::TriggerClient, Backend::TrayAndCli]), SelectedBackend::TriggerOnly);
+        assert_eq!(select_backend(&[Backend::TrayAndCli]), SelectedBackend::TriggerOnly);
+        assert_eq!(select_backend(&[]), SelectedBackend::TriggerOnly);
+    }
+
+    #[test]
+    fn portal_shortcuts_have_unique_ids_and_skip_unconfigured_rows() {
+        let mut h1 = HotkeySettings::new(HotkeyType::RectangleRegion, InputKey::new(112, true, true, false));
+        h1.task_settings.description = "My region".into();
+        let h2 = HotkeySettings::new(HotkeyType::RectangleRegion, InputKey::new(113, true, false, false));
+        let h3 = HotkeySettings::new(HotkeyType::PrintScreen, InputKey::NONE);
+
+        let specs = build_portal_shortcuts(&[h1, h2, h3]);
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].id, "sharex-RectangleRegion");
+        assert_eq!(specs[0].index, 0);
+        assert_eq!(specs[0].description, "My region");
+        assert_eq!(specs[0].preferred_trigger, "CTRL+SHIFT+F1");
+
+        assert_eq!(specs[1].id, "sharex-RectangleRegion-2");
+        assert_eq!(specs[1].index, 1);
+        assert_eq!(specs[1].preferred_trigger, "CTRL+F2");
+    }
 }
