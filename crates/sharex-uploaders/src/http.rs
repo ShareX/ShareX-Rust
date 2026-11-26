@@ -754,8 +754,12 @@ fn is_https(url: &str) -> bool {
     url.len() >= 8 && url[..8].eq_ignore_ascii_case("https://")
 }
 
-fn agent(proxy_url: Option<&str>, follow: bool) -> ureq::Agent {
+fn agent(proxy_url: Option<&str>, follow: bool, timeout: Option<Duration>) -> ureq::Agent {
     let mut builder = ureq::AgentBuilder::new().user_agent(&format!("ShareX/{}", sharex_core::settings::SHAREX_VERSION));
+    if let Some(timeout) = timeout {
+        // ureq's overall deadline: connecting, redirects and reading the body all count against it.
+        builder = builder.timeout(timeout);
+    }
     if !follow {
         // `send` follows the redirect chain itself when a proxy is configured.
         builder = builder.redirects(0);
@@ -782,8 +786,15 @@ fn agent(proxy_url: Option<&str>, follow: bool) -> ureq::Agent {
 /// (`BypassOnLocal`, the automatic method's scheme-based variable, `NO_PROXY`) has to be made per
 /// request URL. Without one, ureq's own redirect following is used as-is.
 pub fn send(job: &Job, method: Method, url: &str, headers: &[(String, String)], body: Body) -> anyhow::Result<ResponseInfo> {
+    send_with_timeout(job, method, url, headers, body, None)
+}
+
+/// [`send`] with an overall deadline per request (`None` waits as long as the server does, which is what uploads
+/// want). For short calls that must not hang, such as the update check: a server that accepts and never answers ends
+/// in an error after `timeout` instead of holding the thread for ever.
+pub fn send_with_timeout(job: &Job, method: Method, url: &str, headers: &[(String, String)], body: Body, timeout: Option<Duration>) -> anyhow::Result<ResponseInfo> {
     if job.proxy.is_none() {
-        return send_once(job, method, url, headers, body, true);
+        return send_once(job, method, url, headers, body, true, timeout);
     }
     // Headers ureq itself drops on a redirect hop: cookies and credentials go to the host they
     // were meant for, and the next request's length is not this one's.
@@ -796,7 +807,7 @@ pub fn send(job: &Job, method: Method, url: &str, headers: &[(String, String)], 
     let mut method = method;
     let mut body = body;
     let mut hop_headers = headers;
-    let mut info = send_once(job, method, &current, hop_headers, body, false)?;
+    let mut info = send_once(job, method, &current, hop_headers, body, false, timeout)?;
     for _ in 0..10 {
         if !(300..399).contains(&info.status) {
             break;
@@ -817,14 +828,14 @@ pub fn send(job: &Job, method: Method, url: &str, headers: &[(String, String)], 
         method = next;
         hop_headers = &stripped;
         body = Body::None;
-        info = send_once(job, method, &current, hop_headers, body, false)?;
+        info = send_once(job, method, &current, hop_headers, body, false, timeout)?;
     }
     Ok(info)
 }
 
-fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)], body: Body, follow: bool) -> anyhow::Result<ResponseInfo> {
+fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)], body: Body, follow: bool, timeout: Option<Duration>) -> anyhow::Result<ResponseInfo> {
     let proxy_url = job.proxy.as_ref().and_then(|p| p.url_for(url));
-    let mut request = agent(proxy_url.as_deref(), follow).request(method.as_str(), url);
+    let mut request = agent(proxy_url.as_deref(), follow, timeout).request(method.as_str(), url);
     let mut cookie_header = None;
     for (k, v) in headers {
         if k.eq_ignore_ascii_case("cookie") {
@@ -916,7 +927,7 @@ fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)],
 /// downloads authenticate in the CONNECT request as usual.
 fn download_request(job: &Job, method: &str, url: &str) -> ureq::Request {
     let proxy_url = job.proxy.as_ref().and_then(|p| p.url_for(url));
-    agent(proxy_url.as_deref(), true).request(method, url)
+    agent(proxy_url.as_deref(), true, None).request(method, url)
 }
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(100);
