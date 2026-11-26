@@ -108,6 +108,14 @@ fn panel_padding(style: MenuStyle, depth: usize, uniform: bool, d: &sharex_theme
     }
 }
 
+/// Whether any row of a panel has an icon, so the panel keeps its icon column.
+fn has_icons(entries: &[MenuEntry]) -> bool {
+    entries.iter().any(|e| match e {
+        MenuEntry::Item { icon, .. } | MenuEntry::Submenu { icon, .. } => icon.is_some(),
+        MenuEntry::Separator => false,
+    })
+}
+
 impl RenderOnce for Menu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(SharedString::from(format!("{:?}-state", self.id)), cx, |_, _| MenuState::default());
@@ -176,9 +184,11 @@ impl RenderOnce for Menu {
             .when(chrome.shadow, |m| m.shadow_md());
 
         // The icon column: a 13px icon (the `IconPresenter` takes the item's font size) in a 16px column, then
-        // `MenuIconPresenterMargin` (12px).
+        // `MenuIconPresenterMargin` (12px). A panel without any icon (Open recent's files) has no column, so its
+        // labels are as far from the row's left edge as they are from its right.
+        let with_icons = has_icons(&self.entries);
         let icon_column = |key: Option<&'static str>, color: Rgba8, hover: Option<(SharedString, Rgba8)>, open: bool| {
-            div().w(px(16.0)).mr(px(icon_gap)).flex().items_center().justify_center().children(key.map(|k| {
+            div().w(px(16.0)).mr(px(icon_gap)).flex().items_center().justify_center().when(!with_icons, |d| d.hidden()).children(key.map(|k| {
                 div().relative().child(icon(k, 13.0, color)).children(hover.map(|(group, c)| {
                     div().absolute().inset_0().invisible().group_hover(group, |s| s.visible()).when(open, |d| d.visible()).child(icon(k, 13.0, c))
                 }))
@@ -309,6 +319,13 @@ impl RenderOnce for Menu {
 mod tests {
     use super::*;
     use sharex_theme::{Density, Thickness};
+
+    #[test]
+    fn a_panel_without_icons_has_no_icon_column() {
+        let item = |icon| MenuEntry::item(icon, "x", None::<&str>, |_, _| {});
+        assert!(!has_icons(&[item(None), MenuEntry::Separator, item(None)]));
+        assert!(has_icons(&[item(None), item(Some("icon"))]));
+    }
 
     #[test]
     fn a_uniform_menu_pads_its_ends_as_its_sides() {
