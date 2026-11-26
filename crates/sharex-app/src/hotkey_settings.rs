@@ -60,10 +60,9 @@ pub fn open(cx: &mut App) {
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         window.on_window_should_close(cx, closing);
-        let view = cx.new(|cx| HotkeySettingsWindow { selected: None, capturing: None, capture_ended: None, seen_while_capturing: None, task_menu: None, confirm_reset: false, focus: cx.focus_handle() });
-        let focus = view.read(cx).focus.clone();
-        window.focus(&focus, cx);
-        view
+        // The root takes the focus back when the focused control goes (the reset question's buttons), so Escape
+        // and Tab still reach the window.
+        cx.new(|cx| HotkeySettingsWindow { selected: None, capturing: None, capture_ended: None, seen_while_capturing: None, task_menu: None, confirm_reset: false, focus: sharex_ui::focus::initial_focus(window, cx) })
     });
     match result {
         Ok(handle) => cx.global_mut::<OpenWindow>().0 = Some(handle),
@@ -170,7 +169,8 @@ impl HotkeySettingsWindow {
                 previous = pressed;
                 let _ = this.update(cx, |v, cx| {
                     if let Some(key) = new_key {
-                        if key == 27 && state == (false, false, false, false) {
+                        // `OnHotkeyKeyDown` checks only the key: Escape clears the hotkey whatever the modifiers.
+                        if key == 27 {
                             v.stop_capture(Some(key), cx);
                             return;
                         }
@@ -245,13 +245,15 @@ impl HotkeySettingsWindow {
                 }
             }
         }
-        if cfg!(windows) {
-            return;
-        }
         let Some(index) = self.capturing else { return };
         let k = &e.keystroke;
+        // `ClearAndStopCapture`, whatever the modifiers, also on Windows: the key reader polls and can miss a short
+        // press.
         if k.key == "escape" {
             self.stop_capture(None, cx);
+            return;
+        }
+        if cfg!(windows) {
             return;
         }
         if let Some(code) = gpui_key_code(&k.key) {
