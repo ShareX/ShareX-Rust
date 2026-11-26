@@ -15,6 +15,7 @@ use gpui::{
 use sharex_core::UpdateChannel;
 use sharex_icons::app as i;
 use sharex_l10n::{helpers as h, main as m, tr};
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{content_text, hsla, icon, Theme};
 use sharex_uploaders::http::{self, Body, Job, Method};
 use std::cmp::Ordering;
@@ -375,7 +376,8 @@ struct UpdateWindow {
 }
 
 impl Render for UpdateWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let notes_scroll = sharex_ui::focus::keyed_scroll("update-notes", window, cx);
         let theme = Theme::get(cx);
         let (p, font_family, line_height) = (theme.palette.clone(), theme.font_family, theme.line_height);
         let (current, latest) = version_lines(CURRENT_VERSION, &self.release);
@@ -420,6 +422,7 @@ impl Render for UpdateWindow {
                     .id("update-notes")
                     .size_full()
                     .overflow_y_scroll()
+                    .track_scroll(&notes_scroll)
                     .p(px(12.0))
                     .flex()
                     .flex_col()
@@ -438,7 +441,8 @@ impl Render for UpdateWindow {
                     })
                     .when(cut, |d| {
                         d.child(content_text(div()).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::UpdateMessageWindow_NotesCut)))
-                    }),
+                    })
+                    .vertical_scroll_bar(&notes_scroll, cx),
             );
         let footer = div()
             .flex_none()

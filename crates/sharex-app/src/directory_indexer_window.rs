@@ -31,6 +31,7 @@ use sharex_theme::Palette;
 use sharex_tools::directory_indexer::{self as indexer, IndexerOutput, IndexerSettings};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::disabled_foreground;
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form, hsla, icon, Theme};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -368,7 +369,7 @@ impl DirectoryIndexerWindow {
         let depth_input = cx.new(|cx| InputState::new(window, cx).default_value(settings.max_depth_level.to_string()));
         let indentation_input = cx.new(|cx| InputState::new(window, cx).default_value(settings.indentation_text.clone()));
         let css_input = cx.new(|cx| InputState::new(window, cx).default_value(settings.custom_css_file_path.clone()));
-        let output_view = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false));
+        let output_view = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false)));
         let subscriptions = vec![
             cx.subscribe_in(&depth_input, window, |this: &mut Self, state, e: &InputEvent, window, cx| this.depth_event(state, e, window, cx)),
             // `OnIndentationTextChanged`.
@@ -812,9 +813,9 @@ impl DirectoryIndexerWindow {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.options_scroll)
-                    .child(div().mr(px(10.0)).flex().flex_col().gap(px(12.0)).child(index_options).child(format_options)),
+                    .child(div().mr(px(10.0)).flex().flex_col().gap(px(12.0)).child(index_options).child(format_options))
+                    .vertical_scroll_bar(&self.options_scroll, cx),
             )
-            .child(gpui::component::scroll::Scrollbar::vertical(&self.options_scroll))
     }
 
     fn output_panel(&self, p: &Palette) -> impl IntoElement {

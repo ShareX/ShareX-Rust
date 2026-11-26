@@ -14,6 +14,7 @@ use sharex_icons::app as i;
 use sharex_l10n::{helpers as h, main as m, tr};
 use sharex_theme::Rgba8;
 use sharex_ui::controls::button_frame;
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu, Toggle};
 use sharex_ui::{hsla, icon, Theme};
 use std::time::{Duration, Instant};
@@ -495,7 +496,7 @@ impl Render for HotkeySettingsWindow {
                     .child(div().flex_1().child(tr(m::HotkeySettingsWindow_Task).to_uppercase()))
                     .child(div().w(px(216.0)).child(tr(m::HotkeySettingsWindow_Hotkey).to_uppercase())),
             )
-            .child(rows)
+            .child(rows.vertical_scroll_bar(&scroll, cx))
             .when(empty, |d| {
                 d.child(
                     div()

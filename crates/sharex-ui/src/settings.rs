@@ -6,6 +6,7 @@
 
 use crate::color_picker::{ColorPicker, ColorPickerEvent};
 use crate::combo::{self, ComboKeys};
+use crate::scroll_bar::ScrollBarExt;
 use crate::form::{check_box, combo_box, combo_list, compact_button, frame_input, hint, section_title, settings_text_box, text_box_frame};
 use crate::{hsla, icon, Theme};
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -812,7 +813,7 @@ impl Render for SettingsView {
                             .children(crate::fields::watermark(&self.search, sharex_l10n::tr(sharex_l10n::avalonia::SettingsNavigation_Search_settings), 9.0, cx)),
                     ),
             )
-            .child(nav);
+            .child(nav.vertical_scroll_bar(&scroll, cx));
 
         // The page: `PageMargin` (28,24,28,32); the title (`PageTitleFontSize` 24px SemiBold accent, `PageTitleIconSize`
         // 22px icon, spacing 9) then `PageTitleMargin` (14px).
@@ -879,7 +880,7 @@ impl Render for SettingsView {
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
             .child(sidebar)
-            .child(crate::focus::scroll_viewer(div(), &self.page_scroll).id("settings-page").flex_1().h_full().overflow_y_scroll().track_scroll(&self.page_scroll).child(content))
+            .child(crate::focus::scroll_viewer(div(), &self.page_scroll).id("settings-page").flex_1().h_full().overflow_y_scroll().track_scroll(&self.page_scroll).child(content).vertical_scroll_bar(&self.page_scroll, cx))
             .when(self.open_combo.is_some() || self.open_menu.is_some(), |d| {
                 let on_change = self.on_change.clone();
                 d.child(crate::flyout::dismiss_layer(move |_, cx| {

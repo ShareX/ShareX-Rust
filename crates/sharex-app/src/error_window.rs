@@ -132,7 +132,7 @@ impl ErrorWindow {
     fn new(report: ErrorReport, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let buttons = Buttons::of(&report, Path::is_file);
         // `AcceptsReturn` but read-only: a plain Enter goes on to the default button, as Avalonia's `IsDefault` does.
-        let text = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false).submit_on_enter(true).default_value(report.message.clone()));
+        let text = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false).submit_on_enter(true).default_value(report.message.clone())));
         let enter = cx.subscribe_in(&text, window, |this, _, e: &InputEvent, window, cx| match e {
             InputEvent::PressEnter { secondary: false, shift: false } => this.press_default(window, cx),
             // The 2px border of the focused text box.

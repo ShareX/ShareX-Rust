@@ -5,7 +5,6 @@
 use crate::history_window::{HistoryView, WindowSettings};
 use crate::widgets::empty_state;
 use crate::{file_exists, is_image, is_text, is_video};
-use gpui::component::scroll::Scrollbar;
 use gpui::{
     div, prelude::FluentBuilder, px, uniform_list, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, Modifiers,
     MouseButton, MouseDownEvent, ParentElement, RenderImage, ScrollStrategy, StatefulInteractiveElement, Styled, StyledImage, Window,
@@ -511,7 +510,7 @@ impl HistoryView {
         let settings = self.image_settings();
         let tw = settings.thumbnail_size.width.max(32) as f32;
         // The grid is inside the window's 6px margin; a card is the thumbnail plus its chrome.
-        let width = f32::from(window.viewport_size().width) - 12.0;
+        let width = f32::from(window.viewport_size().width) - 12.0 - sharex_ui::scroll_bar::reserved_width(&self.scroll, cx);
         let columns = ((width / (tw + CARD_CHROME)).floor() as usize).max(1);
         let loaded = match self.grid.as_mut() {
             Some(g) => {
@@ -522,6 +521,7 @@ impl HistoryView {
         };
         let rows = loaded.div_ceil(columns);
         let list = uniform_list("image-history", rows, cx.processor(|this, range, window, cx| this.cards(range, window, cx))).track_scroll(&self.scroll).size_full();
+        let list = sharex_ui::scroll_bar::reserve(list, &self.scroll, cx);
         let empty_text = if self.items.is_empty() { tr(s::HistoryWindows_No_image_history_items) } else { tr(s::ImageHistoryWindow_NoItemsMatchCurrentFilter) };
         let empty = self.loaded && self.filtered.is_empty();
         div()
@@ -538,7 +538,7 @@ impl HistoryView {
                     .m(px(6.0))
                     .relative()
                     .child(list)
-                    .child(Scrollbar::vertical(&self.scroll))
+                    .child(sharex_ui::scroll_bar::vertical(&self.scroll))
                     .when(!self.loaded, |d| d.child(empty_state(i::LOADING, 44.0, p.accent_icon, tr(s::HistoryWindows_Loading), &p)))
                     .when(empty, |d| d.child(empty_state(i::IMAGES, 44.0, p.text_secondary, empty_text, &p))),
             )

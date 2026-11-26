@@ -20,6 +20,7 @@ use sharex_core::TaskViewMode;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
 use sharex_ui::flyout::{dismiss_layer, FlyoutMenu};
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::tool_grid::ToolGrid;
 use std::rc::Rc;
 
@@ -528,6 +529,7 @@ impl MainWindow {
             .track_scroll(&scroll)
             .text_size(px(13.0))
             .child(panel)
+            .vertical_scroll_bar(&scroll, cx)
     }
 
     /// `Border.hotkey-panel`: the configured hotkeys, shown until there are tasks.

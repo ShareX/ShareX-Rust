@@ -232,7 +232,7 @@ pub fn combo_list(
                 .on_click(move |_, w, cx| f(i, w, cx)),
         );
     }
-    list
+    list.child(crate::scroll_bar::vertical(&keys.scroll).inside_border(1.0))
         .min_w(px(min_width))
         .max_h(px(400.0))
         .overflow_y_scroll()

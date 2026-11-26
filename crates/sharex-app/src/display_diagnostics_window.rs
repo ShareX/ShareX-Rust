@@ -65,7 +65,7 @@ pub struct DisplayDiagnosticsWindow {
 
 impl DisplayDiagnosticsWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let text = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false));
+        let text = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false)));
         let this = Self {
             report: Report::default(),
             text,

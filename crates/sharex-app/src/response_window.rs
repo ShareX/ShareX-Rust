@@ -384,9 +384,9 @@ impl ResponseWindow {
             .unwrap_or_else(|| tr(u::ResponseWindow_No_response_information_is_available).to_string());
         let raw_str = raw_response_text(&result).to_string();
 
-        let result_text = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false).default_value(res_str));
-        let response_info_text = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false).default_value(info_str));
-        let response_text = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false).default_value(raw_str));
+        let result_text = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false).default_value(res_str)));
+        let response_info_text = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false).default_value(info_str)));
+        let response_text = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false).default_value(raw_str)));
 
         Self {
             result,

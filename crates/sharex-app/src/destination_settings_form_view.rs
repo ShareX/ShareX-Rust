@@ -89,7 +89,7 @@ impl SettingsForm {
             .map(|field| match raw_input_of(field) {
                 RawInput::Bool(on) => RowControl::Check(on),
                 RawInput::Lines(text) => RowControl::Lines(
-                    cx.new(|cx| TextareaState::new(window, cx).default_value(text)),
+                    cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).default_value(text))),
                 ),
                 RawInput::Text(text) => {
                     let masked = field.kind == FieldKind::Secret;

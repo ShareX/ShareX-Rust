@@ -72,7 +72,7 @@ impl DebugLogWindow {
             }));
             (text, log.file_path().map(PathBuf::from), id)
         };
-        let log = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false).default_value(text));
+        let log = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false).default_value(text)));
         // `CaretIndex = Text.Length`: start at the newest line.
         log.update(cx, |state, cx| {
             let end = state.text().offset_to_position(state.text().len());

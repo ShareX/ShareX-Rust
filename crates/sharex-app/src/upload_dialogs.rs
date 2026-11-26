@@ -16,6 +16,7 @@ use sharex_theme::{Palette, Rgba8};
 use sharex_ui::controls::{text_button_frame, ButtonContent};
 use sharex_ui::fields::{checkered, input, watermark};
 use sharex_ui::form::check_box;
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{accent_gradient, content_text, hsla, icon, Theme};
 use sharex_uploaders::{EmailPromptResult, InstancePickerOption, InstancePickerPrompt, Interaction};
 use std::path::PathBuf;
@@ -249,7 +250,7 @@ impl UploadDialog {
             }
             Kind::Text => {
                 let initial = clipboard_text();
-                let state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false).default_value(initial.clone().unwrap_or_default()));
+                let state = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false).default_value(initial.clone().unwrap_or_default())));
                 subs.push(cx.subscribe(&state, |_: &mut Self, _, e: &InputEvent, cx| {
                     if matches!(e, InputEvent::Change) {
                         cx.notify();
@@ -271,7 +272,7 @@ impl UploadDialog {
                 clipboard = read_clipboard();
                 if let ClipboardContent::Text(t) = &clipboard {
                     let value = t.clone();
-                    text = Some(cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false).default_value(value)));
+                    text = Some(cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false).default_value(value))));
                 }
             }
         }
@@ -435,7 +436,8 @@ impl UploadDialog {
     }
 
     /// `Border.preview-card`: the image on a checkered surface, the text, the file list or the empty message.
-    fn clipboard_card(&self, p: &Palette) -> AnyElement {
+    fn clipboard_card(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let files_scroll = sharex_ui::focus::keyed_scroll("clipboard-files", window, cx);
         match &self.clipboard {
             ClipboardContent::Image(_, render) => card(p)
                 .flex_1()
@@ -460,8 +462,10 @@ impl UploadDialog {
                         .size_full()
                         .p(px(6.0))
                         .overflow_y_scroll()
+                        .track_scroll(&files_scroll)
                         .font_weight(FontWeight::NORMAL)
-                        .children(files.iter().map(|f| div().px(px(12.0)).py(px(9.0)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(f.to_string_lossy().into_owned()))),
+                        .children(files.iter().map(|f| div().px(px(12.0)).py(px(9.0)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(f.to_string_lossy().into_owned())))
+                        .vertical_scroll_bar(&files_scroll, cx),
                 )
                 .into_any_element(),
             ClipboardContent::Empty => card(p)
@@ -567,7 +571,7 @@ impl Render for UploadDialog {
         let body = match self.kind {
             Kind::ShortenUrl | Kind::UploadUrl => self.url_card(&p, cx),
             Kind::Text => self.text_card(false, &p),
-            Kind::Clipboard => self.clipboard_card(&p),
+            Kind::Clipboard => self.clipboard_card(&p, window, cx),
         };
         let fits_content = matches!(self.kind, Kind::ShortenUrl | Kind::UploadUrl);
         let content = div()
@@ -1075,14 +1079,14 @@ impl PromptDialog {
                 PromptBody::PickInstance(InstancePickerPromptState::new(&prompt))
             }
             PromptRequest::OutputBox { title, text, .. } => {
-                let textarea = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false).default_value(text.clone()));
+                let textarea = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false).default_value(text.clone())));
                 window.focus(&focus, cx);
                 PromptBody::OutputBox { title, text, textarea }
             }
             PromptRequest::Email { to_email, subject, body, .. } => {
                 let to_state = cx.new(|cx| InputState::new(window, cx).default_value(to_email));
                 let subject_state = cx.new(|cx| InputState::new(window, cx).default_value(subject));
-                let message_state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true).default_value(body));
+                let message_state = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(true).default_value(body)));
                 subs.push(cx.subscribe_in(&to_state, window, |this: &mut Self, _, e: &InputEvent, window, cx| match e {
                     InputEvent::Change => cx.notify(),
                     InputEvent::PressEnter { .. } => this.submit(window, cx),
@@ -1244,7 +1248,7 @@ impl PromptDialog {
                             })),
                     );
                 }
-                card(p).flex_1().min_h_0().child(list).into_any_element()
+                card(p).flex_1().min_h_0().child(list.vertical_scroll_bar(&scroll, cx)).into_any_element()
             }
             PromptBody::PickInstance(picker) => {
                 // The file, the route that matched and why its target cannot take the upload.
@@ -1329,7 +1333,7 @@ impl PromptDialog {
                             })),
                     );
                 }
-                card(p).flex_1().min_h_0().flex().flex_col().child(info).child(list).into_any_element()
+                card(p).flex_1().min_h_0().flex().flex_col().child(info).child(list.vertical_scroll_bar(&scroll, cx)).into_any_element()
             }
             PromptBody::OutputBox { textarea, .. } => card(p)
                 .flex_1()

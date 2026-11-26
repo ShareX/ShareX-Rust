@@ -18,6 +18,7 @@ use sharex_theme::{Palette, Rgba8};
 use sharex_tools::image_resizer::{self as resizer, ImageResizeMode, ImageResizeOutputFormat};
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::controls::disabled_foreground;
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form::combo_list, hsla, icon, slider::Slider, Theme};
 use std::collections::BTreeSet;
@@ -764,7 +765,7 @@ impl ImageResizerWindow {
                         .relative()
                         // Fluent's `ListBox` background, `SystemChromeMediumLowColor` (measured on the reference).
                         .bg(hsla(if p.is_dark() { Rgba8::rgb(0x2B2B2B) } else { Rgba8::rgb(0xF2F2F2) }))
-                        .child(rows)
+                        .child(rows.vertical_scroll_bar(&self.list_scroll, cx))
                         .when(self.list.images.is_empty(), |d| {
                             d.child(
                                 div()

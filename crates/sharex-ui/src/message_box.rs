@@ -21,6 +21,7 @@
 //! - `on_closed` runs once, however the box goes, or at once when it can't open, so whatever waits on it goes on.
 
 use crate::native;
+use crate::scroll_bar::ScrollBarExt;
 use crate::size_to_content::{fit_window, measure, text_block, Fit, Placement};
 use crate::{hsla, icon, Theme};
 use gpui::{
@@ -491,7 +492,7 @@ impl MessageBoxView {
 }
 
 impl Render for MessageBoxView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let lh = theme.line_height;
@@ -532,6 +533,8 @@ impl Render for MessageBoxView {
                         .child(self.mb.text.clone()),
                 ),
         );
+        let scroll = crate::focus::keyed_scroll("message-box", window, cx);
+        let message = message.track_scroll(&scroll).vertical_scroll_bar(&scroll, cx);
 
         // The footer: `Background.Toolbar` with a 1px top border, padding 14,12; the check box (8px in) on the left
         // and the buttons (MinWidth 88, Height 36, 8 apart) on the right.
