@@ -296,6 +296,13 @@
         "BorderSize": 2,
         "BorderColor": "100, 149, 237",
         "MinimizeSize": "100, 100"
+      },
+      "ImageCombinerOptions": {
+        "Orientation": "Vertical",
+        "Alignment": "LeftOrTop",
+        "Space": 0,
+        "WrapAfter": 0,
+        "AutoFillBackground": true
       }
     },
     "UseDefaultAdvancedSettings": true,
