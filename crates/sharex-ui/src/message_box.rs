@@ -21,6 +21,7 @@
 //! - `on_closed` runs once, however the box goes, or at once when it can't open, so whatever waits on it goes on.
 
 use crate::native;
+use crate::scroll_bar::ScrollBarExt;
 use crate::size_to_content::{fit_window, measure, text_block, Fit, Placement};
 use crate::{hsla, icon, Theme};
 use gpui::{
@@ -491,7 +492,7 @@ impl MessageBoxView {
 }
 
 impl Render for MessageBoxView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let lh = theme.line_height;
@@ -532,6 +533,8 @@ impl Render for MessageBoxView {
                         .child(self.mb.text.clone()),
                 ),
         );
+        let scroll = crate::focus::keyed_scroll("message-box", window, cx);
+        let message = message.track_scroll(&scroll).vertical_scroll_bar(&scroll, cx);
 
         // The footer: `Background.Toolbar` with a 1px top border, padding 14,12; the check box (8px in) on the left
         // and the buttons (MinWidth 88, Height 36, 8 apart) on the right.
@@ -547,7 +550,13 @@ impl Render for MessageBoxView {
         let buttons = self.mb.buttons.definitions().iter().enumerate().map(|(index, (result, label))| {
             let result = *result;
             let active = index == default;
-            crate::a11y::name(crate::controls::button_frame(("message-box-button", index), &p, active, false), tr(*label))
+            // The default button has ShareX's `.active` look in every state; the others hold a string.
+            let frame = if active {
+                crate::controls::button_frame(("message-box-button", index), &p, true, false).text_color(hsla(p.accent_foreground))
+            } else {
+                crate::controls::text_button_frame(("message-box-button", index), crate::controls::ButtonContent::Text, true, &p)
+            };
+            crate::a11y::name(frame, tr(*label))
                 .track_focus(&self.buttons[index])
                 .min_w(px(88.0))
                 .h(px(36.0))
@@ -558,7 +567,6 @@ impl Render for MessageBoxView {
                 .justify_center()
                 .text_size(px(13.0))
                 .font_weight(FontWeight::NORMAL)
-                .text_color(hsla(if active { p.accent_foreground } else { p.text }))
                 .child(self.access_text(tr(*label)))
                 .on_click(cx.listener(move |v, _, window, cx| v.press(result, window, cx)))
         });

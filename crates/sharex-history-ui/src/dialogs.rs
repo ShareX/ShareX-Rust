@@ -12,6 +12,7 @@ use sharex_history::{History, HistoryItem};
 use sharex_l10n::{history as s, tr};
 use sharex_ui::form::{check_box, toggle_switch};
 use sharex_ui::combo::{self, ComboKeys};
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{hsla, Theme};
 use std::rc::Rc;
 use std::collections::{BTreeMap, HashSet};
@@ -60,7 +61,7 @@ impl HistoryView {
     }
 
     pub(crate) fn show_stats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let state = cx.new(|cx| TextareaState::new(window, cx).default_value(tr(s::HistoryWindow_CalculatingStatistics)));
+        let state = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).default_value(tr(s::HistoryWindow_CalculatingStatistics))));
         let items = self.items.clone();
         let task = cx.background_executor().spawn(async move { sharex_history::stats::output_stats(&items) });
         let handle = self.window_handle;
@@ -153,7 +154,7 @@ impl HistoryView {
         });
         let fields: Vec<_> = fields.collect();
         let tags_text = item.tags.iter().map(|(k, v)| format!("{k}={}", v.as_deref().unwrap_or_default())).collect::<Vec<_>>().join("\n");
-        let tags = cx.new(|cx| TextareaState::new(window, cx).default_value(tags_text));
+        let tags = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).default_value(tags_text)));
         let date = item.date_time.map(|d| sharex_core::locale::date_time(&d.with_timezone(&Local).naive_local())).unwrap_or_default();
         self.show_modal(Modal::Edit { id: item.id, date, fields, tags }, cx);
     }
@@ -413,7 +414,7 @@ impl HistoryView {
                         .flex_col()
                         .gap(px(12.0))
                         .child(heading(tr(s::HistoryWindows_Edit_history_item)))
-                        .child(sharex_ui::focus::scroll_viewer(div(), &edit_scroll).id("edit-scroll").max_h(px(520.0)).overflow_y_scroll().track_scroll(&edit_scroll).pr(px(8.0)).child(grid))
+                        .child(sharex_ui::focus::scroll_viewer(div(), &edit_scroll).id("edit-scroll").max_h(px(520.0)).overflow_y_scroll().track_scroll(&edit_scroll).pr(px(8.0)).child(grid).vertical_scroll_bar(&edit_scroll, cx))
                         .child(
                             buttons()
                                 .child(text_button("edit-save", tr(s::HistoryWindows_Save), true, &p).on_click(cx.listener(|this, _, w, cx| this.save_edit(w, cx))))
@@ -629,7 +630,7 @@ impl HistoryView {
             .flex_col()
             .gap(px(14.0))
             .child(div().text_size(px(15.0)).text_color(hsla(p.text)).child(tr(s::HistoryWindows_Image_history_settings)))
-            .child(sharex_ui::focus::scroll_viewer(div(), &settings_scroll).id("image-settings-scroll").max_h(px(540.0)).overflow_y_scroll().track_scroll(&settings_scroll).pr(px(8.0)).child(grid))
+            .child(sharex_ui::focus::scroll_viewer(div(), &settings_scroll).id("image-settings-scroll").max_h(px(540.0)).overflow_y_scroll().track_scroll(&settings_scroll).pr(px(8.0)).child(grid).vertical_scroll_bar(&settings_scroll, cx))
             .child(
                 div()
                     .flex()

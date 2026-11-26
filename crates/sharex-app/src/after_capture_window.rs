@@ -34,6 +34,7 @@ use sharex_theme::{Palette, Rgba8};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::IconButton;
 use sharex_ui::flyout::FlyoutMenu;
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{hsla, icon, Theme};
 use sharex_uploaders::UploadersConfig;
 use std::cell::Cell;
@@ -572,14 +573,8 @@ impl AfterCaptureWindow {
     fn goal_option(&self, goal: Goal, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let checked = self.goal == goal;
         let (label, description) = goal.text();
-        let ring_color = if p.is_dark() { Rgba8::argb(0x99FFFFFF) } else { Rgba8::argb(0x99000000) };
-        let hover_border = hsla(p.accent_border);
-        let mut ring = div().size(px(20.0)).flex_none().rounded_full().flex().items_center().justify_center();
-        ring = if checked {
-            ring.bg(hsla(p.accent_start)).child(div().size(px(8.0)).rounded_full().bg(hsla(p.accent_foreground)))
-        } else {
-            ring.border_1().border_color(hsla(ring_color)).group_hover("goal", move |s| s.border_color(hover_border))
-        };
+        let ring = sharex_ui::form::radio_glyph(checked, "goal", p);
+        let text = sharex_ui::form::radio_text(sharex_ui::form::RadioContent::TextBlock, true, p);
         let id = ("after-capture-goal", goal as usize);
         sharex_ui::a11y::radio_button(div().id(id), label, checked)
             .group("goal")
@@ -589,6 +584,7 @@ impl AfterCaptureWindow {
             .flex()
             .items_start()
             .gap(px(8.0))
+            .text_color(hsla(text.rest))
             .cursor_pointer()
             // Fluent's template centres the circle in the first 32px; the content is at the top, after `Padding="7,1"`.
             .child(div().pt(px(6.0)).child(ring))
@@ -718,12 +714,12 @@ impl AfterCaptureWindow {
             content = content.child(div().flex().flex_col().gap(px(2.0)).child(Self::section_title(tr(m::AfterCaptureWindow_AfterUpload), p)).child(panel));
         }
         // `ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"`.
-        let scroller = sharex_ui::focus::scroll_viewer(div(), &self.scroll).id("after-capture-options").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(content);
+        let scroller = sharex_ui::focus::scroll_viewer(div(), &self.scroll).id("after-capture-options").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(content).vertical_scroll_bar(&self.scroll, cx);
         panel_card(p)
             .flex_1()
             .min_h_0()
             .p(px(4.0))
-            .child(div().size_full().relative().child(scroller).child(gpui::component::scroll::Scrollbar::vertical(&self.scroll)))
+            .child(div().size_full().relative().child(scroller))
     }
 
     fn file_name_box(&self, p: &Palette) -> impl IntoElement {

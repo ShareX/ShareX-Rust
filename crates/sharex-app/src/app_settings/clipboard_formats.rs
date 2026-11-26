@@ -14,6 +14,7 @@ use sharex_icons::app as i;
 use sharex_l10n::{helpers as h, main as m, tr};
 use sharex_ui::flyout::{FlyoutEntry, FlyoutMenu};
 use sharex_ui::form::{compact_button, hint, text_box_frame};
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::settings::{Card, Page, Row};
 use sharex_ui::{hsla, icon, Theme};
 use std::rc::Rc;
@@ -162,7 +163,7 @@ impl ClipboardFormatsPage {
     fn open_editor(&mut self, editing: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let current = editing.and_then(|i| Self::formats(cx).get(i).cloned()).unwrap_or_default();
         let description = cx.new(|cx| InputState::new(window, cx).default_value(current.description));
-        let format = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true).default_value(current.format));
+        let format = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(true).default_value(current.format)));
         // `ClipboardFormatDescriptionBox.Focus()` and `SelectAll()`.
         description.update(cx, |state, cx| {
             state.focus(window, cx);
@@ -459,7 +460,8 @@ impl ClipboardFormatsPage {
                             .when_some(editor.error, |d, error| {
                                 d.child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(error.message()))
                             }),
-                    ),
+                    )
+                    .vertical_scroll_bar(&body_scroll, cx),
             )
             .child(
                 div()

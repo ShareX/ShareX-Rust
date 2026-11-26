@@ -16,6 +16,7 @@ use sharex_theme::{Palette, Rgba8};
 use sharex_ui::controls::button_frame;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::fields::by_value;
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{hsla, icon, Theme};
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -548,7 +549,7 @@ impl StatsView {
                 .items_center()
                 .gap(px(8.0))
                 .font_weight(FontWeight::NORMAL)
-                .text_color(hsla(fg))
+                .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, !disabled, &p).rest))
                 .child(icon(icon_key, 14.0, fg))
                 .child(label)
         };
@@ -1141,6 +1142,7 @@ impl Render for StatsView {
             .overflow_y_scroll()
             .track_scroll(&scroll)
             .child(page)
+            .vertical_scroll_bar(&scroll, cx)
             .when_some(tooltip, |d, (pos, view)| d.child(gpui::deferred(gpui::anchored().position(pos + point(px(12.0), px(18.0))).child(view)).with_priority(4)))
             .when(self.span_open, |d| {
                 let e = cx.entity().downgrade();

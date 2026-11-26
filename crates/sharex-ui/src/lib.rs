@@ -24,6 +24,7 @@ pub mod tool_grid;
 pub mod icon;
 pub mod menu;
 pub mod message_box;
+pub mod scroll_bar;
 pub mod tooltip;
 pub mod vector;
 mod sys;
@@ -55,6 +56,9 @@ pub struct Theme {
     pub content_font_family: &'static str,
     /// The line spacing of `content_font_family`.
     pub content_line_height: f32,
+    /// `ThemeOptions.AlwaysExpandScrollBars`: scroll bars stay expanded beside the content instead of a thin line
+    /// over it that expands on hover (`scroll_bar`).
+    pub always_expand_scroll_bars: bool,
 }
 
 impl Global for Theme {}
@@ -71,6 +75,7 @@ impl Theme {
             line_height,
             content_font_family: fonts::INTER,
             content_line_height: fonts::INTER_LINE_HEIGHT,
+            always_expand_scroll_bars: false,
         }
     }
 

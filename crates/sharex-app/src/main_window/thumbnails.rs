@@ -10,7 +10,6 @@ use super::selection::NavKey;
 use super::MainWindow;
 use crate::state::AppState;
 use crate::tasks::TaskItem;
-use gpui::component::scroll::Scrollbar;
 use gpui::{
     canvas, div, img, prelude::FluentBuilder, px, uniform_list, AnyElement, App, Context, ImageSource, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, ObjectFit, ParentElement, RenderImage, ScrollStrategy, StatefulInteractiveElement, Styled,
@@ -553,7 +552,7 @@ impl MainWindow {
         let scale = window.scale_factor();
         // Until the view has been measured, the window less the navigation panel's minimum width.
         let width = self.thumbnails.width.unwrap_or_else(|| f32::from(window.viewport_size().width) - sharex_ui::Theme::get(cx).density.nav_min_width - 3.0);
-        self.thumbnails.columns = columns(width - 2.0 * LIST_MARGIN, tw, scale);
+        self.thumbnails.columns = columns(width - 2.0 * LIST_MARGIN - sharex_ui::scroll_bar::reserved_width(&self.thumbnails.scroll, cx), tw, scale);
         let count = AppState::get(cx).tasks.len();
         let rows = count.div_ceil(self.thumbnails.columns);
         let entity = cx.entity();
@@ -561,12 +560,13 @@ impl MainWindow {
             .track_scroll(&self.thumbnails.scroll)
             .p(px(LIST_MARGIN))
             .size_full();
+        let list = sharex_ui::scroll_bar::reserve(list, &self.thumbnails.scroll, cx);
         // `ThumbnailList`: the cards are announced as the items of a list.
         sharex_ui::a11y::list(div().id("thumbnail-list"))
             .size_full()
             .relative()
             .child(list)
-            .child(Scrollbar::vertical(&self.thumbnails.scroll))
+            .child(sharex_ui::scroll_bar::vertical(&self.thumbnails.scroll))
             // Measures the view, for the number of cards in a row (`OnThumbnailListSizeChanged`).
             .child(
                 canvas(

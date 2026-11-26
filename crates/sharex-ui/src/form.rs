@@ -1,20 +1,13 @@
 //! Form controls in ShareX's style (`ShareX.Avalonia/Theming/ControlStyles.axaml`): check box, combo box, text box,
 //! numeric up-down and buttons.
 
-use crate::{accent_gradient, content_text, controls::button_frame_with, hsla, icon, Theme};
+use crate::controls::{text_button_frame, ButtonContent, StateText};
+use crate::{accent_gradient, content_text, hsla, icon, Theme};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use sharex_theme::{Palette, Rgba8, ThemeKind};
-
-/// The text colours of a control whose label Fluent's template recolours by state: at rest, and while the pointer is
-/// over it or pressing it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct StateText {
-    rest: Rgba8,
-    hover: Rgba8,
-}
 
 /// The label of a `CheckBox`. ShareX's style sets `ShareX.Brush.Text`, which is all an unticked box at rest shows;
 /// Fluent's template sets the label's own colour in every other state, over ShareX's: `CheckBoxForegroundChecked`
@@ -26,19 +19,6 @@ fn check_box_text(checked: bool, enabled: bool, p: &Palette) -> StateText {
         (false, _) => StateText { rest: p.text_disabled, hover: p.text_disabled },
         (true, true) => StateText { rest: p.text_strong, hover: p.text_strong },
         (true, false) => StateText { rest: p.text, hover: p.text_strong },
-    }
-}
-
-/// The text of a `Button.compact`, whose content is a string. ShareX's `Button` style sets `ShareX.Brush.Text` and
-/// leaves the text colour of its states to Fluent's template: `ButtonForegroundPointerOver` and `Pressed`
-/// ([`Palette::text_strong`]), and `ButtonForegroundDisabled` ([`crate::controls::disabled_foreground`]) under the
-/// 35% opacity ShareX gives a disabled button.
-fn compact_button_text(enabled: bool, p: &Palette) -> StateText {
-    if enabled {
-        StateText { rest: p.text, hover: p.text_strong }
-    } else {
-        let text = crate::controls::disabled_foreground(p);
-        StateText { rest: text, hover: text }
     }
 }
 
@@ -102,23 +82,79 @@ pub fn check_box_with(
         .map(|d| crate::focus::tab_stop(d, enabled, p))
 }
 
-/// A `Button.compact` (settings): height 32, padding 10,4.
+/// A `Button.compact` (settings): height 32, padding 10,4. Its content is a string, so its text takes the colour of
+/// each state from Fluent's template ([`crate::controls::button_text`]), and pressing it puts the hover background back.
 pub fn compact_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, p: &Palette, on_click: impl Fn(&mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
     let label: SharedString = label.into();
-    let text = compact_button_text(enabled, p);
-    let hover_background = hsla(p.control_background_hover);
-    // GPUI takes one hover style per element, so the frame leaves its hover to the one below.
-    content_text(crate::a11y::name(button_frame_with(id, p, false, !enabled, false), label.clone()))
+    content_text(crate::a11y::name(text_button_frame(id, ButtonContent::Text, enabled, p), label.clone()))
         .h(px(32.0))
         .px(px(10.0))
         .py(px(4.0))
         .flex()
         .items_center()
         .justify_center()
-        .text_color(hsla(text.rest))
-        .when(enabled, |d| d.hover(move |s| s.bg(hover_background).text_color(hsla(text.hover))))
         .child(label)
         .when(enabled, |d| d.on_click(move |_, w, cx| on_click(w, cx)))
+}
+
+/// What a `RadioButton` holds, which decides the colour of its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RadioContent {
+    /// A string (`Content="..."`): ShareX doesn't style a radio button's foreground, so Fluent's `RadioButtonForeground`
+    /// and its `PointerOver` and `Pressed` ([`Palette::text_strong`]) apply, and `…Disabled`
+    /// ([`Palette::text_disabled`]) when disabled. Measured on the reference's Color picker (#504): 255 dark, 0 light,
+    /// where a label beside it is 216 / 78.
+    Text,
+    /// An explicit `TextBlock`: the global `TextBlock` style sets `ShareX.Brush.Text.Secondary` in every state.
+    TextBlock,
+}
+
+/// The text colours of a radio button holding `content`.
+pub fn radio_text(content: RadioContent, enabled: bool, p: &Palette) -> StateText {
+    match (content, enabled) {
+        (RadioContent::Text, true) => StateText::same(p.text_strong),
+        (RadioContent::Text, false) => StateText::same(p.text_disabled),
+        (RadioContent::TextBlock, _) => StateText::same(p.text_secondary),
+    }
+}
+
+/// The circle of a Fluent `RadioButton`: 20px with a 1px `SystemBaseMediumColor` ring, the accent border while the
+/// element named `group` is hovered (ShareX's `RadioButton:pointerover`); filled with the accent and an 8px
+/// `Accent.Foreground` dot when checked.
+pub fn radio_glyph(checked: bool, group: &'static str, p: &Palette) -> gpui::Div {
+    let ring = div().size(px(20.0)).flex_none().rounded_full().flex().items_center().justify_center();
+    if checked {
+        return ring.bg(hsla(p.accent_start)).child(div().size(px(8.0)).rounded_full().bg(hsla(p.accent_foreground)));
+    }
+    let ring_color = if p.is_dark() { Rgba8::argb(0x99FFFFFF) } else { Rgba8::argb(0x99000000) };
+    let hover_border = hsla(p.accent_border);
+    ring.border_1().border_color(hsla(ring_color)).group_hover(group, move |s| s.border_color(hover_border))
+}
+
+/// A Fluent `RadioButton` (`MinHeight` 32): the circle ([`radio_glyph`]) 8px from its content, whose text takes the
+/// colour of `content` ([`radio_text`]). It is a `RadioButton` for screen readers named `name`, and a tab stop.
+pub fn radio_button(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    content: RadioContent,
+    label: impl IntoElement,
+    checked: bool,
+    p: &Palette,
+    on_select: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let text = radio_text(content, true, p);
+    crate::a11y::radio_button(div().id(id), name, checked)
+        .group("radio")
+        .min_h(px(32.0))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .text_color(hsla(text.rest))
+        .cursor_pointer()
+        .child(radio_glyph(checked, "radio", p))
+        .child(label)
+        .on_click(move |_, window, cx| on_select(window, cx))
+        .map(|d| crate::focus::tab_stop(d, true, p))
 }
 
 /// The closed part of a `ComboBox.form-control`: min width 250, height 32, padding 8,4, the selected item in
@@ -196,7 +232,7 @@ pub fn combo_list(
                 .on_click(move |_, w, cx| f(i, w, cx)),
         );
     }
-    list
+    list.child(crate::scroll_bar::vertical(&keys.scroll).inside_border(1.0))
         .min_w(px(min_width))
         .max_h(px(400.0))
         .overflow_y_scroll()
@@ -328,12 +364,14 @@ mod tests {
     }
 
     #[test]
-    fn a_compact_button_draws_fluents_disabled_and_pointer_over_foregrounds() {
-        let p = Palette::dark();
-        assert_eq!(compact_button_text(true, &p), StateText { rest: p.text, hover: Rgba8::WHITE });
-        assert_eq!(compact_button_text(false, &p), StateText { rest: Rgba8::argb(0x66FFFFFF), hover: Rgba8::argb(0x66FFFFFF) });
-        let light = Palette::light();
-        assert_eq!(compact_button_text(true, &light), StateText { rest: light.text, hover: Rgba8::BLACK });
-        assert_eq!(compact_button_text(false, &light).rest, Rgba8::argb(0x66000000));
+    fn a_radio_button_with_a_string_draws_fluents_radio_foreground_and_a_text_block_keeps_the_secondary_text() {
+        // Measured on the reference's Color picker (#504): "Recent colors" is 255 dark and 0 light.
+        assert_eq!(radio_text(RadioContent::Text, true, &Palette::dark()), StateText::same(Rgba8::WHITE));
+        assert_eq!(radio_text(RadioContent::Text, true, &Palette::light()), StateText::same(Rgba8::BLACK));
+        assert_eq!(radio_text(RadioContent::Text, false, &Palette::dark()), StateText::same(Rgba8::argb(0x66FFFFFF)));
+        for p in [Palette::dark(), Palette::light()] {
+            assert_eq!(radio_text(RadioContent::TextBlock, true, &p), StateText::same(p.text_secondary));
+            assert_eq!(radio_text(RadioContent::TextBlock, false, &p), StateText::same(p.text_secondary));
+        }
     }
 }

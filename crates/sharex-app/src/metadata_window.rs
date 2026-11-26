@@ -14,6 +14,7 @@ use sharex_l10n::{tools as s, tr};
 use sharex_theme::Palette;
 use sharex_tools::metadata::{self, MetadataError, MetadataValue};
 use sharex_ui::controls::{button_frame, disabled_foreground};
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{fields, hsla, icon, Theme};
 use std::path::{Path, PathBuf};
 
@@ -498,8 +499,7 @@ impl MetadataWindow {
             div()
                 .size_full()
                 .relative()
-                .child(div().id("meta-groups").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(list))
-                .child(gpui::component::scroll::Scrollbar::vertical(&self.scroll))
+                .child(div().id("meta-groups").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(list).vertical_scroll_bar(&self.scroll, cx))
         };
 
         tool_panel(p).p_0().flex_1().min_h_0().flex().flex_col().overflow_hidden().child(header).child(div().flex_1().min_h_0().mx(px(12.0)).mb(px(12.0)).child(body))
@@ -610,7 +610,7 @@ fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, en
         .flex()
         .items_center()
         .gap(px(8.0))
-        .text_color(hsla(fg))
+        .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest))
         .child(icon(icon_key, 14.0, fg))
         .child(text_block(label, cx))
 }

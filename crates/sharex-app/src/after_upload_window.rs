@@ -24,6 +24,7 @@ use sharex_l10n::{main as m, tr, uploaders as u};
 use sharex_theme::{Palette, Rgba8};
 use sharex_ui::controls::IconButton;
 use sharex_ui::flyout::FlyoutMenu;
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{accent_gradient, hsla, icon, tooltip::Tooltip, Theme};
 use sharex_uploaders::DataKind;
 use std::cell::Cell;
@@ -591,7 +592,7 @@ impl AfterUploadWindow {
                     .child(div().line_height(px(LINE)).child(tr(m::AfterUploadWindow_ClipboardFormats))),
             )
             // `ScrollViewer.VerticalScrollBarVisibility="Auto"`.
-            .child(div().flex_1().min_h_0().relative().child(rows).child(gpui::component::scroll::Scrollbar::vertical(&self.list_scroll)))
+            .child(div().flex_1().min_h_0().relative().child(rows.vertical_scroll_bar(&self.list_scroll, cx)))
     }
 
     fn preview_panel(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {

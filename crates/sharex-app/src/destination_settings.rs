@@ -20,10 +20,11 @@ use serde_json::Value;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
 use sharex_theme::Palette;
-use sharex_ui::controls::{button_frame, disabled_foreground};
+use sharex_ui::controls::{disabled_foreground, text_button_frame, ButtonContent};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::fields::{by_value, combo, empty_state, input, text_box, textarea_watermark, watermark};
 use sharex_ui::form::combo_list;
+use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::instances::{
     self, CustomFileType, DestinationInstance, FileTypeRef, MigrationReport, PremadeFileType, migrate_from_legacy,
@@ -370,7 +371,7 @@ impl DestinationSettingsWindow {
         let new_inst_name_input = make_input("", false, window, cx, &mut subs);
         let rename_input = make_input("", false, window, cx, &mut subs);
         let code_input = make_input("", false, window, cx, &mut subs);
-        let settings_json_input = cx.new(|cx| TextareaState::new(window, cx).default_value("{}".to_string()));
+        let settings_json_input = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).default_value("{}".to_string())));
 
         let (initial_target, first_inst_id, first_inst_name, first_inst_json, first_inst_uploader) = {
             let state = AppState::get(cx);
@@ -1286,9 +1287,10 @@ fn dense_input(state: &Entity<InputState>, mark: &'static str, name: &'static st
         .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(input(state), name)).children(watermark(state, mark, 0.0, cx)))
 }
 
+/// `Button.compact` (height 32, padding 10,4) holding a string, optionally primary; its text takes the colour of each
+/// state, and a disabled primary button keeps the accent foreground.
 fn compact_btn(id: impl Into<gpui::ElementId>, primary: bool, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    let fg = if !enabled { disabled_foreground(p) } else if primary { p.accent_foreground } else { p.text };
-    button_frame(id, p, primary && enabled, !enabled)
+    text_button_frame(id, if primary { ButtonContent::Primary } else { ButtonContent::Text }, enabled, p)
         .h(px(32.0))
         .px(px(10.0))
         .flex()
@@ -1296,7 +1298,6 @@ fn compact_btn(id: impl Into<gpui::ElementId>, primary: bool, enabled: bool, p: 
         .justify_center()
         .gap(px(6.0))
         .font_weight(FontWeight::NORMAL)
-        .text_color(hsla(fg))
 }
 
 fn badge(text: impl Into<SharedString>, accent: bool, p: &Palette) -> gpui::Div {
@@ -1503,7 +1504,7 @@ impl DestinationSettingsWindow {
                 };
                 div().flex_1().min_h(px(90.0)).relative().child(empty_state(i::FILTER, 24.0, p.text_secondary, msg, &p)).into_any_element()
             } else {
-                list.into_any_element()
+                list.vertical_scroll_bar(&scroll, cx).into_any_element()
             });
 
         // Card 3: Live Route Tester
@@ -1776,7 +1777,7 @@ impl DestinationSettingsWindow {
                     .child(inst_combo)
                     .child(
                         sharex_ui::a11y::name(compact_btn("add-dest-route", true, can_add, &p), "Add route")
-                            .child(icon(i::PLUS, 14.0, if can_add { p.accent_foreground } else { disabled_foreground(&p) }))
+                            .child(icon(i::PLUS, 14.0, p.accent_foreground))
                             .child("Add route")
                             .when(can_add, |d| d.on_click(cx.listener(|this, _, _, cx| this.add_file_type_route(cx)))),
                     ),
@@ -1795,7 +1796,7 @@ impl DestinationSettingsWindow {
                     ))
                     .into_any_element()
             } else {
-                route_rows.into_any_element()
+                route_rows.vertical_scroll_bar(&scroll, cx).into_any_element()
             });
 
         // Custom file types card
@@ -1949,7 +1950,7 @@ impl DestinationSettingsWindow {
             .child(if table.instances.is_empty() {
                 div().flex_1().min_h(px(120.0)).relative().child(empty_state(i::SERVER, 22.0, p.text_secondary, "No instances yet.", &p)).into_any_element()
             } else {
-                inst_list.into_any_element()
+                inst_list.vertical_scroll_bar(&scroll, cx).into_any_element()
             });
 
         // Right panel: selected instance editor
@@ -2159,7 +2160,7 @@ impl DestinationSettingsWindow {
                     };
                     // The rows scroll inside the card; the action bar below stays on screen.
                     let viewer = sharex_ui::focus::keyed_scroll("inst-settings-scroll", window, cx);
-                    let scroll = sharex_ui::focus::scroll_viewer(div(), &viewer).id("inst-settings-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&viewer).child(body);
+                    let scroll = sharex_ui::focus::scroll_viewer(div(), &viewer).id("inst-settings-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&viewer).child(body).vertical_scroll_bar(&viewer, cx);
                     if s3_page || ftp_page {
                         // These pages bring their own title and cards.
                         div().flex_1().min_h_0().flex().flex_col().child(scroll)

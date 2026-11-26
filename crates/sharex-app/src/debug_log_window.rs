@@ -72,7 +72,7 @@ impl DebugLogWindow {
             }));
             (text, log.file_path().map(PathBuf::from), id)
         };
-        let log = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false).default_value(text));
+        let log = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false).default_value(text)));
         // `CaretIndex = Text.Length`: start at the newest line.
         log.update(cx, |state, cx| {
             let end = state.text().offset_to_position(state.text().len());
@@ -259,7 +259,7 @@ pub(crate) fn compact_button(id: &'static str, icon_key: &'static str, label: &'
         .items_center()
         .gap(px(7.0))
         .font_weight(FontWeight::NORMAL)
-        .text_color(hsla(fg))
+        .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest))
         .when(enabled, |d| d.cursor_pointer())
         .child(icon(icon_key, 13.0, fg))
         .child(label)

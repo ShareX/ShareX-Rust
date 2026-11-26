@@ -61,15 +61,18 @@ pub fn spacing(o: &ThemeOptions) -> Spacing {
     Spacing::resolve(o.sidebar_spacing, o.menu_spacing, o.tool_menu_spacing, o.settings_spacing, o.compact_mode)
 }
 
-/// Applies the theme settings to every window. Redraws only when a color, the icon pack or the spacing changed.
+/// Applies the theme settings to every window. Redraws only when a color, the icon pack, the spacing or the scroll bar setting
+/// changed.
 pub fn apply(cx: &mut App) {
     let options = &AppState::get(cx).config.theme_options;
     let density = Density::for_spacing(spacing(options));
+    let always_expand_scroll_bars = options.always_expand_scroll_bars;
     let (palette, icon_pack) = resolve(options, || cx.window_appearance(), sys::system_accent_color);
     if let Some(theme) = cx.try_global::<sharex_ui::Theme>()
         && theme.palette == palette
         && theme.icon_pack == icon_pack
         && theme.density == density
+        && theme.always_expand_scroll_bars == always_expand_scroll_bars
     {
         return;
     }
@@ -79,6 +82,7 @@ pub fn apply(cx: &mut App) {
     let theme = cx.global_mut::<sharex_ui::Theme>();
     theme.palette = palette;
     theme.icon_pack = icon_pack;
+    theme.always_expand_scroll_bars = always_expand_scroll_bars;
     let spacing_changed = theme.density != density;
     let old = std::mem::replace(&mut theme.density, density);
     cx.refresh_windows();

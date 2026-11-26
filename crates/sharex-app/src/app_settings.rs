@@ -325,7 +325,14 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         )
                         .min_width(130.0)
                         .visible_when(|cx| !AppState::get(cx).config.theme_options.use_system_theme),
-                        check!(m::ApplicationSettingsWindow_AlwaysExpandScrollBars, theme_options.always_expand_scroll_bars),
+                        Row::check(
+                            tr(m::ApplicationSettingsWindow_AlwaysExpandScrollBars),
+                            |cx| AppState::get(cx).config.theme_options.always_expand_scroll_bars,
+                            |v, cx| {
+                                AppState::get_mut(cx).config.theme_options.always_expand_scroll_bars = v;
+                                crate::apply_theme(cx);
+                            },
+                        ),
                     ],
                 )
                 .spacing(6.0),
