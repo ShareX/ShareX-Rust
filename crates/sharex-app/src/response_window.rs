@@ -530,7 +530,7 @@ impl ResponseWindow {
                     .text_color(hsla(fg))
                     .when(selected, |d| d.bg(accent_gradient(p)))
                     .when(!selected, |d| d.hover(move |s| s.bg(hover)))
-                    .child(icon(sec.icon(), 15.0, fg))
+                    .child(icon(sec.icon(), 15.0, sharex_ui::controls::list_item_icon_color(selected, p)))
                     .child(SharedString::from(sec.label()))
                     .when(ring && selected, |d| d.child(sharex_ui::combo::focus_ring(p)))
                     .on_click(cx.listener(move |this, _, window, cx| {

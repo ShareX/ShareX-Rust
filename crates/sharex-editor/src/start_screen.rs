@@ -198,7 +198,7 @@ impl EditorView {
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
-                    .child(sharex_ui::form::text_box_frame(!loading, p).child(Input::new(url).appearance(false).px_0()))
+                    .child(sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(url, cx), !loading, p).child(Input::new(url).appearance(false).px_0()))
                     .when(loading, |d| d.child(div().h(px(4.0)).rounded(px(2.0)).bg(sharex_ui::accent_gradient(p))))
                     .child(
                         div()

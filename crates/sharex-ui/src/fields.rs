@@ -87,6 +87,13 @@ pub fn text_box_with(enabled: bool, p: &Palette) -> gpui::Div {
         .text_color(hsla(if enabled { p.text } else { p.text_secondary }))
 }
 
+/// [`text_box_with`] around the text input whose focus handle is `focus`, with a focused `TextBox`'s look
+/// ([`crate::form::focused_text_box`]). [`text_box`] and [`text_box_with`] are the frame without it, for a box that
+/// holds no input. Add the input and the frame's other children after it.
+pub fn text_box_for(focus: &gpui::FocusHandle, enabled: bool, p: &Palette) -> gpui::Div {
+    text_box_with(enabled, p).child(crate::form::focused_text_box(focus, enabled, p))
+}
+
 /// Goes over the input of a disabled [`text_box_with`] to take the pointer, as a disabled control does. GPUI Kit's
 /// `Input` draws a disabled input's text at half opacity, where ShareX's `TextBox:disabled` keeps it at full strength,
 /// so a disabled text box makes its input read-only (`Input::readonly`) under this instead of disabling it, and skips

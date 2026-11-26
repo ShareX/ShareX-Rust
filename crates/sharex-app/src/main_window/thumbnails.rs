@@ -130,7 +130,9 @@ pub(super) fn progress(task: &TaskItem) -> Option<f32> {
 /// What a click on a card does (`ExecuteThumbnailClick`).
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ClickCommand {
-    /// `ShowImagesInViewer`. The image viewer (TL-28) is not ported, so the image opens in its application.
+    /// `ShowImagesInViewer`: the image viewer with every task's image file, on this one.
+    ShowImages(PathBuf),
+    /// `ImageViewerWindowIntegration.ShowImage(filePath)`: the image viewer with the images of the file's folder.
     ShowImage(PathBuf),
     OpenFile(PathBuf),
     OpenFolder(PathBuf),
@@ -141,12 +143,26 @@ pub(super) enum ClickCommand {
 impl ClickCommand {
     pub(super) fn run(self, cx: &mut App) {
         match self {
-            ClickCommand::ShowImage(path) | ClickCommand::OpenFile(path) => sharex_core::shell::open_path(&path),
+            ClickCommand::ShowImages(path) => {
+                let tasks = AppState::get(cx).tasks.iter().rev().filter_map(|t| t.file_path.clone());
+                let (images, index) = viewer_images(tasks, &path, Path::is_file);
+                crate::image_viewer::show_files(images, index, cx);
+            }
+            ClickCommand::ShowImage(path) => crate::image_viewer::show_file(&path, cx),
+            ClickCommand::OpenFile(path) => sharex_core::shell::open_path(&path),
             ClickCommand::OpenFolder(path) => sharex_core::shell::show_in_explorer(&path),
             ClickCommand::OpenUrl(url) => sharex_core::shell::open_url(&url),
             ClickCommand::EditImage(path) => crate::jobs::annotate_image_from_file(&path, cx),
         }
     }
+}
+
+/// `ShowImagesInViewer`: the tasks' image files that exist, newest first as the view lists them, and where `path` is
+/// among them (the first when it is not).
+pub(super) fn viewer_images(files: impl Iterator<Item = PathBuf>, path: &Path, exists: impl Fn(&Path) -> bool) -> (Vec<PathBuf>, usize) {
+    let images: Vec<PathBuf> = files.filter(|p| !p.as_os_str().is_empty() && exists(p) && is_image_file(p)).collect();
+    let index = images.iter().position(|p| p == path).unwrap_or(0);
+    (images, index)
 }
 
 /// The task's file path, when it has a non-empty one.
@@ -160,7 +176,7 @@ pub(super) fn click_command(action: ThumbnailViewClickAction, task: &TaskItem, e
     let existing = path.filter(|p| exists(p));
     let existing_image = existing.filter(|p| is_image_file(p));
     match action {
-        ThumbnailViewClickAction::Default => existing.map(|p| if is_image_file(p) { ClickCommand::ShowImage(p.into()) } else { ClickCommand::OpenFile(p.into()) }),
+        ThumbnailViewClickAction::Default => existing.map(|p| if is_image_file(p) { ClickCommand::ShowImages(p.into()) } else { ClickCommand::OpenFile(p.into()) }),
         ThumbnailViewClickAction::OpenImageViewer => existing_image.map(|p| ClickCommand::ShowImage(p.into())),
         ThumbnailViewClickAction::OpenFile => path.map(|p| ClickCommand::OpenFile(p.into())),
         ThumbnailViewClickAction::OpenFolder => path.map(|p| ClickCommand::OpenFolder(p.into())),
@@ -236,7 +252,7 @@ pub(super) fn uniform_size(image_w: u32, image_h: u32, width: f32, height: f32) 
 }
 
 /// An RGBA image as a GPUI image (GPUI takes BGRA).
-pub(super) fn to_render_image(mut rgba: image::RgbaImage) -> Arc<RenderImage> {
+pub(crate) fn to_render_image(mut rgba: image::RgbaImage) -> Arc<RenderImage> {
     for px in rgba.pixels_mut() {
         px.0.swap(0, 2);
     }
@@ -311,7 +327,7 @@ struct Hover {
 }
 
 /// Whether the file is in a format that can be animated, by extension (`AnimatedImagePreview.CanBeAnimated`).
-pub(super) fn can_be_animated(path: &Path) -> bool {
+pub(crate) fn can_be_animated(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif") || e.eq_ignore_ascii_case("webp"))
 }
 
@@ -352,7 +368,7 @@ fn frame_duration(frame: &image::Frame) -> u32 {
 /// Decodes the frames of an animated image one at a time, scaled to fit `max_size`, and sends each with how long it
 /// shows, looping, until the receiver is dropped. The channel queues one frame and a blocked send holds the next, so
 /// this decodes at most two frames ahead, and a send that finds the channel closed ends it as soon as the hover does. A file with a single frame sends nothing (`AnimatedImagePreview.PlayAsync`).
-pub(super) fn play_animation(path: PathBuf, max_size: u32, tx: async_channel::Sender<(Arc<RenderImage>, u32)>) {
+pub(crate) fn play_animation(path: PathBuf, max_size: u32, tx: async_channel::Sender<(Arc<RenderImage>, u32)>) {
     let send = |image: image::RgbaImage, ms: u32| {
         let (w, h) = preview_size(image.width(), image.height(), max_size, max_size);
         let image = if (w, h) == image.dimensions() { image } else { image::imageops::resize(&image, w, h, image::imageops::FilterType::Triangle) };
@@ -955,13 +971,24 @@ mod tests {
     }
 
     #[test]
+    fn viewer_gets_the_existing_task_images() {
+        let files = ["c.png", "", "b.txt", "gone.png", "a.jpg"].map(PathBuf::from);
+        let exists = |p: &Path| p != Path::new("gone.png");
+        let (images, index) = viewer_images(files.clone().into_iter(), Path::new("a.jpg"), exists);
+        assert_eq!(images, [PathBuf::from("c.png"), PathBuf::from("a.jpg")]);
+        assert_eq!(index, 1);
+        // `Math.Max(0, Array.IndexOf(images, filePath))`.
+        assert_eq!(viewer_images(files.into_iter(), Path::new("x.png"), exists).1, 0);
+    }
+
+    #[test]
     fn click_actions() {
         use ThumbnailViewClickAction as A;
         let yes = |_: &Path| true;
         let no = |_: &Path| false;
         let mut t = task(1);
         t.file_path = Some(PathBuf::from("a.png"));
-        assert_eq!(click_command(A::Default, &t, yes), Some(ClickCommand::ShowImage("a.png".into())));
+        assert_eq!(click_command(A::Default, &t, yes), Some(ClickCommand::ShowImages("a.png".into())));
         assert_eq!(click_command(A::Default, &t, no), None);
         assert_eq!(click_command(A::OpenImageViewer, &t, yes), Some(ClickCommand::ShowImage("a.png".into())));
         // Open file and Open folder don't check that the file exists.

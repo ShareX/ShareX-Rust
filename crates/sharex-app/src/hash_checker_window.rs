@@ -324,7 +324,7 @@ fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
 /// reference), so it is drawn 2px higher.
 #[allow(clippy::too_many_arguments)]
 fn text_box(state: &Entity<InputState>, name: &'static str, placeholder: &'static str, enabled: bool, readonly: bool, hash: bool, p: &Palette, cx: &App) -> gpui::Div {
-    let mut frame = fields::text_box(p).flex_1().min_w_0().relative();
+    let mut frame = fields::text_box(p).flex_1().min_w_0().relative().child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(state, cx), enabled, p));
     if !enabled {
         frame = frame.bg(hsla(p.control_background_disabled));
     }

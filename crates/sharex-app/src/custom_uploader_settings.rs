@@ -1375,7 +1375,7 @@ impl Render for CustomUploaderSettings {
                             .text_color(hsla(fg))
                             .when(selected, |d| d.bg(accent_gradient(&p)))
                             .when(!selected, |d| d.hover(move |s| s.bg(hover)))
-                            .child(icon(icon_key, 15.0, fg))
+                            .child(icon(icon_key, 15.0, sharex_ui::controls::list_item_icon_color(selected, &p)))
                             .child(section_title(n))
                             .when(ring && selected, |d| d.child(sharex_ui::combo::focus_ring(&p)))
                             .on_click(cx.listener(move |this, _, window, cx| {
