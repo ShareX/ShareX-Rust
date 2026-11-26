@@ -114,6 +114,38 @@ pub fn edit_combo_box(focus: &gpui::FocusHandle, p: &Palette) -> gpui::Div {
         .child(crate::form::edit_combo_frame(focus, p))
 }
 
+/// The width an [`edit_combo_box`] asks for when no width is set: Fluent's `ComboBox` is `HorizontalAlignment="Left"`,
+/// so it is as wide as its `TextBox`, which is as wide as its text (its placeholder while the text is empty) plus
+/// the padding of 8 on each side and at least Fluent's `TextControlThemeMinWidth` of 64, followed by the 32px
+/// drop-down column. `text_width` is [`content_text_width`] of the text, or [`watermark_text_width`] of the
+/// placeholder while the text is empty. Give the box no more than the room it has (`max_w_full`), as Avalonia's `*`
+/// column does.
+pub fn edit_combo_width(text_width: f32) -> f32 {
+    (text_width.ceil() + 16.0).max(64.0) + crate::form::EDIT_COMBO_DROP_WIDTH
+}
+
+/// How wide `text` is as typed in a text box or an editable combo, rounded up to whole pixels as Avalonia's layout
+/// rounding rounds a desired size up. A `TextBox` keeps Avalonia's default font, Inter 14 Regular: ShareX's 13 is
+/// set on `TextBlock`s only.
+pub fn content_text_width(text: &str, window: &Window) -> f32 {
+    text_width(text, crate::fonts::INTER, FontWeight::NORMAL, 14.0, window)
+}
+
+/// How wide a text box's placeholder ([`watermark`]) is, rounded up like [`content_text_width`]. The placeholder is
+/// a `TextBlock`, so ShareX's `TextBlock` style draws it in the theme font, SemiBold, not in the text's Inter.
+pub fn watermark_text_width(text: &str, window: &Window, cx: &App) -> f32 {
+    text_width(text, crate::Theme::get(cx).font_family, FontWeight::SEMIBOLD, 13.0, window)
+}
+
+fn text_width(text: &str, family: &'static str, weight: FontWeight, size: f32, window: &Window) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let font = gpui::Font { weight, ..gpui::font(family) };
+    let run = gpui::TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+    f32::from(window.text_system().layout_line(text, px(size), &[run], None).width).ceil()
+}
+
 /// Goes over the input of a disabled [`text_box_with`] to take the pointer, as a disabled control does. GPUI Kit's
 /// `Input` draws a disabled input's text at half opacity, where ShareX's `TextBox:disabled` keeps it at full strength,
 /// so a disabled text box makes its input read-only (`Input::readonly`) under this instead of disabling it, and skips
@@ -201,4 +233,26 @@ fn watermark_text(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
 /// its label with [`crate::a11y::text_input`].
 pub fn input(state: &gpui::Entity<gpui::component::input::InputState>) -> gpui::component::input::Input {
     gpui::component::input::Input::new(state).appearance(false).px_0()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::edit_combo_width;
+
+    // Measured on the C# History window's Host combo at 100%: the "All hosts" placeholder (Segoe UI
+    // SemiBold 13, 51px) gives 99, "i.imgur.com" (Inter 14, 76px) 124, a 292px typed host 340, and "ab" the 96 minimum.
+    #[test]
+    fn an_editable_combo_is_as_wide_as_its_text_with_a_minimum() {
+        assert_eq!(edit_combo_width(51.0), 99.0);
+        assert_eq!(edit_combo_width(76.0), 124.0);
+        assert_eq!(edit_combo_width(292.0), 340.0);
+        assert_eq!(edit_combo_width(14.0), 96.0);
+        assert_eq!(edit_combo_width(0.0), 96.0);
+    }
+
+    #[test]
+    fn a_fractional_text_width_rounds_up_like_avalonia_layout_rounding() {
+        assert_eq!(edit_combo_width(50.2), 99.0);
+        assert_eq!(edit_combo_width(48.01), 97.0);
+    }
 }

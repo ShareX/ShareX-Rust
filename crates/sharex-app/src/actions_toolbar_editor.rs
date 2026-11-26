@@ -310,7 +310,9 @@ impl Render for ActionsToolbarEditor {
                 cx.notify();
             });
         };
-        let rows = div().id("action-list").track_scroll(&scroll);
+        let list_focused = focus.is_focused(window);
+        // A `List` of `ListItem`s for screen readers, as Avalonia's `ListBox` is.
+        let rows = sharex_ui::a11y::list_box(div().id("action-list"), list.len()).track_scroll(&scroll);
         let current = sharex_ui::focus::keyboard_item(selected, list.len());
         let mut rows = sharex_ui::focus::list_keys(rows, &focus, list.len(), current, sharex_ui::focus::ListKind::Vertical, pick)
             .flex_1()
@@ -344,9 +346,10 @@ impl Render for ActionsToolbarEditor {
                     .child(div().w(px(24.0)).flex().items_center().child(icon(crate::menus::job_icon(job), 16.0, p.accent_icon)))
                     .child(div().flex_1().min_w_0().font_weight(FontWeight::NORMAL).whitespace_nowrap().overflow_hidden().text_ellipsis().child(title(job)))
             };
+            let a11y = sharex_ui::a11y::OptionA11y::new(title(job), index, is_selected, is_selected && list_focused);
             rows = rows.child(
-                // The `ListBoxItem`, padding 2: a press anywhere on it selects.
-                sharex_ui::focus::list_item(div().id(("action-item", index)).p(px(2.0)))
+                // The `ListBoxItem`, padding 2: a press anywhere on it selects, and it is the option screen readers see.
+                sharex_ui::focus::list_item(a11y.apply(div().id(("action-item", index))).p(px(2.0)))
                     .map(|d| {
                         let view = cx.entity().downgrade();
                         sharex_ui::focus::select_on_press(d, &focus, index, selected, move |_, cx| {
