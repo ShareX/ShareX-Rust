@@ -40,7 +40,8 @@ impl MenuEntry {
     }
 }
 
-/// Which presenter style: flyout menus (items with 6,2 margins) or context menus (`ContextMenu`, radius 6).
+/// Which presenter style: flyout menus (`MenuFlyout`, items with 6,2 margins, Fluent's presenter frame) or context
+/// menus (`ContextMenu`, radius 6).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MenuStyle {
     Flyout,
@@ -89,16 +90,19 @@ impl RenderOnce for Menu {
         let open_sub = state.read(cx).open;
         let theme = Theme::get(cx);
         let p = theme.palette.clone();
-        // Flyout menus (`MenuFlyoutPresenter`): radius 8, padding 0,2 (`FlyoutBorderThemePadding`, which the Menus
-        // spacing does not move), items with 6,2 margins (`MenuFlyoutPresenter MenuItem`) and separators 6,4. Their
-        // submenus (`MenuItem`'s popup) are padded with `MenuFlyoutPresenterThemePadding` (6,2) instead; their items
-        // are still the flyout's logical descendants, so they keep the 6,2 margins. Context menus (`ContextMenu`): radius 6, padding `ShareX.Density.Menu.Padding` (6,2), items and
-        // separators without margins. The two density paddings follow the Menus spacing slider.
+        // Flyout menus (`MenuFlyoutPresenter`): padding 0,2 (`FlyoutBorderThemePadding`, which the Menus spacing does
+        // not move), items with 6,2 margins (`MenuFlyoutPresenter MenuItem`) and separators 6,4. Their submenus
+        // (`MenuItem`'s popup) are padded with `MenuFlyoutPresenterThemePadding` (6,2) instead; their items are still
+        // the flyout's logical descendants, so they keep the 6,2 margins. Context menus (`ContextMenu`): padding
+        // `ShareX.Density.Menu.Padding` (6,2), items and separators without margins. The two density paddings follow
+        // the Menus spacing slider. The frame (radius, border, shadow) is the main window menus' ([`crate::flyout::chrome`]):
+        // Fluent's presenter frame for a flyout and every submenu, ShareX's `ContextMenu` style for a context menu.
         let d = theme.density.clone();
-        let (radius, padding, item_mx, item_my, sep_mx, sep_my) = match self.style {
-            MenuStyle::Flyout if self.depth == 0 => (8.0, sharex_theme::Thickness::hv(0.0, 2.0), 6.0, 2.0, 6.0, 4.0),
-            MenuStyle::Flyout => (8.0, d.menu_flyout_padding, 6.0, 2.0, 6.0, 4.0),
-            MenuStyle::Context => (6.0, d.menu_padding, 0.0, 0.0, 0.0, 0.0),
+        let chrome = crate::flyout::chrome(self.style == MenuStyle::Flyout, self.depth, &p);
+        let (padding, item_mx, item_my, sep_mx, sep_my) = match self.style {
+            MenuStyle::Flyout if self.depth == 0 => (sharex_theme::Thickness::hv(0.0, 2.0), 6.0, 2.0, 6.0, 4.0),
+            MenuStyle::Flyout => (d.menu_flyout_padding, 6.0, 2.0, 6.0, 4.0),
+            MenuStyle::Context => (d.menu_padding, 0.0, 0.0, 0.0, 0.0),
         };
         // Where a submenu starts, from its row's right edge: 4px back over a context menu's row; a flyout's
         // submenu starts 2px past the panel's edge (measured), which is the padding past the row.
@@ -139,13 +143,13 @@ impl RenderOnce for Menu {
             .line_height(px(18.0))
             .bg(hsla(p.background_menu))
             .border_1()
-            .border_color(hsla(p.border))
-            .rounded(px(radius))
+            .border_color(hsla(chrome.border))
+            .rounded(px(chrome.radius))
             .map(|m| crate::flyout::thickness_padding(m, padding))
             .flex()
             .flex_col()
             .min_w(px(160.0))
-            .shadow_md();
+            .when(chrome.shadow, |m| m.shadow_md());
 
         // The icon column: a 13px icon (the `IconPresenter` takes the item's font size) in a 16px column, then
         // `MenuIconPresenterMargin` (12px).

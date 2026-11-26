@@ -75,6 +75,28 @@ impl Key {
     }
 }
 
+/// What a menu with the keyboard focus does with a key press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Press {
+    /// The key goes on to the window.
+    Pass,
+    /// The menu keeps the key from the window, and answers it when it is one of its keys.
+    Keep(Option<Key>),
+}
+
+/// What a focused menu does with `key` (a GPUI key name) pressed with these modifiers. A key with Alt held goes on to
+/// the window, which keeps the system's Alt shortcuts (Alt+F4) and the window's access keys working while a menu is
+/// open. Escape is the exception: Avalonia's `DefaultMenuInteractionHandler.KeyDown` doesn't look at the modifiers,
+/// so the C# menu closes on Alt+Escape whenever the key reaches it (checked on Windows with a posted
+/// `WM_SYSKEYDOWN`, #558). Every other key stays with the menu, as a key in the C# menu's popup never reaches the
+/// window.
+pub(crate) fn press(key: &str, alt: bool, shift: bool) -> Press {
+    if alt && key != "escape" {
+        return Press::Pass;
+    }
+    Press::Keep(Key::from_name(key, shift))
+}
+
 /// `NavigationDirection`, the directions `MoveSelection` takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Dir {
@@ -504,6 +526,22 @@ mod tests {
     const SUB: Row = Row::Item { enabled: true, submenu: true };
     const OFF: Row = Row::Item { enabled: false, submenu: false };
     const SEP: Row = Row::Separator;
+
+    #[test]
+    fn alt_keys_go_to_the_window_except_alt_escape() {
+        // Alt+F4 and Alt with a letter (an access key) are the window's.
+        assert_eq!(press("f4", true, false), Press::Pass);
+        assert_eq!(press("c", true, false), Press::Pass);
+        assert_eq!(press("down", true, false), Press::Pass);
+        // Alt+Escape closes the menu, as Escape does; Shift doesn't change that.
+        assert_eq!(press("escape", true, false), Press::Keep(Some(Key::Escape)));
+        assert_eq!(press("escape", true, true), Press::Keep(Some(Key::Escape)));
+        assert_eq!(press("escape", false, false), Press::Keep(Some(Key::Escape)));
+        // Without Alt the menu keeps every key, and answers its own.
+        assert_eq!(press("down", false, false), Press::Keep(Some(Key::Down)));
+        assert_eq!(press("tab", false, true), Press::Keep(Some(Key::BackTab)));
+        assert_eq!(press("c", false, false), Press::Keep(None));
+    }
 
     /// The Capture flyout's shape: Fullscreen, Window >, Monitor >, three items, a separator, Show cursor and
     /// Screenshot delay >. Every submenu has three items.
