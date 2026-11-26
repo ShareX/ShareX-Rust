@@ -367,6 +367,17 @@ fn url_file_name(url: &str) -> String {
 /// the screenshots folder and uploads the file. The file is named by the server's `Content-Disposition`, the URL,
 /// or the name pattern with `FileUploadUseNamePattern`.
 pub fn download_and_upload_file(url: String, task: TaskSettings, cx: &mut App) {
+    download_url(url, true, task, cx);
+}
+
+/// `UploadManager.DownloadFile` ("Download selected URL", `TaskJob.Download`): downloads the URL into the screenshots
+/// folder, named as `download_and_upload_file` names it, and the task ends with the saved file.
+pub fn download_file(url: String, task: TaskSettings, cx: &mut App) {
+    download_url(url, false, task, cx);
+}
+
+/// `UploadManager.DownloadFile(url, upload, taskSettings)`: the download task, uploading the file when `upload` is set.
+fn download_url(url: String, upload: bool, task: TaskSettings, cx: &mut App) {
     let url = url.trim().to_string();
     let mut file_name = url_file_name(&url);
     let use_pattern = task.upload().file_upload_use_name_pattern;
@@ -411,7 +422,8 @@ pub fn download_and_upload_file(url: String, task: TaskSettings, cx: &mut App) {
             crate::main_window::refresh(cx);
             if proceed && let Some(path) = path {
                 // A file downloaded from a URL is not the capture's own file, so DeleteFile leaves it alone (issue #135).
-                crate::upload::start(id, Payload::Download { url, path: path.clone(), kind }, TaskJob::DownloadUpload, task, Some(path), TaskMetadata::default(), cx);
+                let job = if upload { TaskJob::DownloadUpload } else { TaskJob::Download };
+                crate::upload::start(id, Payload::Download { url, path: path.clone(), kind, upload }, job, task, Some(path), TaskMetadata::default(), cx);
             }
         });
     })
