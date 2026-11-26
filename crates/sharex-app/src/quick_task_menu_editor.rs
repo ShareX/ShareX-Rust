@@ -337,11 +337,15 @@ impl QuickTaskMenuEditor {
                         .hover(move |s| s.bg(hover))
                         .child(content)
                         .when(ring && current == Some(index), |d| d.relative().child(sharex_ui::combo::focus_ring(&p)))
-                        .on_click(cx.listener(move |v, _, window, cx| {
-                            sharex_ui::focus::list_clicked(&focus, index, v.selected, window, cx);
-                            v.selected = Some(index);
-                            cx.notify();
-                        })),
+                        .map(|d| {
+                            let view = cx.entity().downgrade();
+                            sharex_ui::focus::select_on_press(d, &focus, index, selected, move |_, cx| {
+                                let _ = view.update(cx, |v, cx| {
+                                    v.selected = Some(index);
+                                    cx.notify();
+                                });
+                            })
+                        }),
                 ),
             );
         }
