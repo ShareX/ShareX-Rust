@@ -1,6 +1,7 @@
 //! ShareX's own message box (`ShareX.Avalonia/Controls/MessageBox.axaml`, `MessageBoxWindow`), for the questions that
 //! need more than GPUI's `window.prompt`: an optional check box under the message ("Don't remind me again",
-//! `MessageBox.Show(text, caption, buttons, checkBoxText, out bool)`).
+//! `MessageBox.Show(text, caption, buttons, checkBoxText, out bool)`), and for the messages that come before any other
+//! window, like the personal folder errors at startup ([`show_startup_errors`]).
 //!
 //! As in the reference:
 //!
@@ -14,6 +15,7 @@
 //!   it; Escape and the window's close button answer the cancel result (`GetCancelResult`) and do nothing when the
 //!   buttons have none (Yes/No, Abort/Retry/Ignore). Alt plus the first letter or digit of a button or of the check
 //!   box presses it (`WithAccessKey`); the letters are underlined once Alt has been pressed, until the next click.
+//! - `on_closed` runs once, however the box goes, or at once when it can't open, so whatever waits on it goes on.
 
 use crate::start_screen::{fit_window, measure, text_block, Fit, Placement};
 use gpui::{
@@ -239,8 +241,26 @@ pub fn owner_blocker(owner: AnyWindowHandle, cx: &App) -> Option<AnyElement> {
 
 type OnClosed = Box<dyn FnOnce(DialogResult, bool, &mut App)>;
 
+/// `MessageBox.Show(text, caption, MessageBoxButtons.OK, MessageBoxIcon.Error)` with no owner window: centred on the
+/// screen and on top. `on_closed` runs once when the box closes, however it closes, or at once when it can't open, so
+/// whatever waits on it (the rest of the startup) always goes on.
+pub fn show_error(text: String, caption: String, on_closed: impl FnOnce(&mut App) + 'static, cx: &mut App) {
+    show(MessageBox::new(text, caption, Buttons::Ok).icon(Icon::Error), None, move |_, _, cx| on_closed(cx), cx);
+}
+
+/// The errors `PersonalPathManager.Initialize` shows, one message box after the other, then `then`.
+pub fn show_startup_errors(errors: Vec<sharex_core::paths::StartupError>, then: impl FnOnce(&mut App) + 'static, cx: &mut App) {
+    let mut errors = std::collections::VecDeque::from(errors);
+    let Some(error) = errors.pop_front() else {
+        then(cx);
+        return;
+    };
+    show_error(error.message(), error.caption(), move |cx| show_startup_errors(errors.into(), then, cx), cx);
+}
+
 /// `MessageBox.Show`: opens the box over `owner` as its modal dialog, or centred on the screen and on top of
-/// everything without one. `on_closed` gets the answer and whether the check box was ticked, after the box closed.
+/// everything without one. `on_closed` gets the answer and whether the check box was ticked, after the box closed
+/// (`DialogResult::None` when it went without an answer or could not open).
 pub fn show(mb: MessageBox, owner: Option<&mut Window>, on_closed: impl FnOnce(DialogResult, bool, &mut App) + 'static, cx: &mut App) {
     let owner = owner.map(|w| Owner {
         handle: w.window_handle(),
@@ -263,7 +283,8 @@ pub fn show(mb: MessageBox, owner: Option<&mut Window>, on_closed: impl FnOnce(D
         ..Default::default()
     };
     let owner_info = owner.as_ref().map(|o| (o.handle, o.platform, o.rect));
-    let on_closed: OnClosed = Box::new(on_closed);
+    let pending: Rc<RefCell<Option<OnClosed>>> = Rc::new(RefCell::new(Some(Box::new(on_closed))));
+    let for_window = pending.clone();
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&caption);
         // `ShowInTaskbar="False"`.
@@ -271,9 +292,13 @@ pub fn show(mb: MessageBox, owner: Option<&mut Window>, on_closed: impl FnOnce(D
         match owner_info {
             Some((_, Some(platform), _)) => crate::platform::set_owner(window, platform),
             Some(_) => {}
-            // `WindowStartupLocation.CenterScreen` and `Topmost`.
-            None => crate::platform::set_topmost(window, true),
+            // `WindowStartupLocation.CenterScreen` and `Topmost`, so nothing hides it (startup waits on it).
+            None => {
+                crate::platform::set_topmost(window, true);
+                window.activate_window();
+            }
         }
+        let on_closed = for_window.borrow_mut().take();
         let view = cx.new(|cx| MessageBoxView::new(mb, owner_info.map(|(h, _, r)| (h, r)), on_closed, cx));
         let focus = view.read(cx).buttons[view.read(cx).mb.default_index()].clone();
         window.focus(&focus, cx);
@@ -285,6 +310,9 @@ pub fn show(mb: MessageBox, owner: Option<&mut Window>, on_closed: impl FnOnce(D
         Ok(handle) => handle,
         Err(e) => {
             log::error!("opening the message box failed: {e:#}");
+            if let Some(on_closed) = pending.borrow_mut().take() {
+                on_closed(DialogResult::None, false, cx);
+            }
             return;
         }
     };
@@ -331,14 +359,24 @@ pub struct MessageBoxView {
 }
 
 impl MessageBoxView {
-    fn new(mb: MessageBox, owner: Option<(AnyWindowHandle, Option<(i32, i32, i32, i32)>)>, on_closed: OnClosed, cx: &mut Context<Self>) -> Self {
+    fn new(mb: MessageBox, owner: Option<(AnyWindowHandle, Option<(i32, i32, i32, i32)>)>, on_closed: Option<OnClosed>, cx: &mut Context<Self>) -> Self {
+        // The view goes with its window. Gone without an answer (ShareX quits): the owner takes input again, and
+        // what waits on the box still runs, after the window is gone.
+        cx.on_release(|view, cx| {
+            view.release_owner();
+            if let Some(on_closed) = view.on_closed.take() {
+                let checked = view.checked;
+                cx.defer(move |cx| on_closed(DialogResult::None, checked, cx));
+            }
+        })
+        .detach();
         // Tab stops, as the elements' own handles are: an explicit handle keeps its own flag.
         let buttons = mb.buttons.definitions().iter().map(|_| cx.focus_handle().tab_stop(true)).collect();
         Self {
             mb,
             checked: false,
             buttons,
-            on_closed: Some(on_closed),
+            on_closed,
             owner: owner.map(|(h, _)| h),
             owner_rect: owner.and_then(|(_, r)| r),
             disabled_owner: None,
@@ -415,13 +453,6 @@ impl MessageBoxView {
                 .into_any_element(),
             None => text.to_string().into_any_element(),
         }
-    }
-}
-
-impl Drop for MessageBoxView {
-    fn drop(&mut self) {
-        // Closed some other way (ShareX quits): the owner must not stay disabled.
-        self.release_owner();
     }
 }
 

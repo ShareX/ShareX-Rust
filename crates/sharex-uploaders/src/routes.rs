@@ -1354,7 +1354,9 @@ pub fn upload_routed_for_task_with_secrets(
         }
     }
 
-    let mut result = upload_resolved_with_secrets(job, config, routes, secrets, &target, data, file_name, interaction);
+    // FTP picks its account by the data type (`FTPSelectedImage`, `FTPSelectedText`, `FTPSelectedFile`).
+    let kind_config = crate::remote::config_for_kind(config, kind);
+    let mut result = upload_resolved_with_secrets(job, &kind_config, routes, secrets, &target, data, file_name, interaction);
     if !result.errors.is_empty() {
         let host = target.display_name();
         let title = sharex_l10n::tr(sharex_l10n::main::WorkerTask_ErrorTitle).replace("{0}", &host);

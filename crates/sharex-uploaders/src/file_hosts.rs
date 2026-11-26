@@ -28,7 +28,7 @@ pub const PUSHBULLET_WWW_PUSHES_URL: &str = "https://www.pushbullet.com/pushes";
 pub const HOSTR_UPLOAD_URL: &str = "https://api.hostr.co/file";
 
 fn without_progress(job: &Job) -> Job {
-    Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone() }
+    Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None }
 }
 
 fn basic_auth_header(username: &str, password: &str) -> (String, String) {
