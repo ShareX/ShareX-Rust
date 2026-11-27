@@ -696,6 +696,8 @@ impl ActionsToolbarWindow {
                     cx.defer(move |cx| upload_drop(upload, cx));
                 }
             }
+            // The toolbar starts no file drag of its own.
+            DropEvent::OwnOver(_) | DropEvent::OwnDrop(_) => {}
         }
     }
 

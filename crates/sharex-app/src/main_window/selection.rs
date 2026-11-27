@@ -178,6 +178,8 @@ pub(super) struct TaskSelection {
     pub(super) file_drag: sharex_ui::file_drag::Gesture,
     /// The pressed task's file (`PrepareThumbnailDrag`).
     pub(super) drag_file: Option<PathBuf>,
+    /// The pressed task (`_thumbnailDragSource`), which is not a combine target for its own drag.
+    pub(super) drag_task: Option<u64>,
 }
 
 /// The file a drag of task `id` carries: its file, when it exists (`PrepareThumbnailDrag`). Only the pressed task is
@@ -212,6 +214,7 @@ impl MainWindow {
             self.selection.selection.press(&ids, index, ctrl, modifiers.shift);
         }
         self.selection.drag_file = task_drag_file(id, cx);
+        self.selection.drag_task = Some(id);
         if self.selection.drag_file.is_some() {
             self.selection.file_drag.press(position);
         } else {
