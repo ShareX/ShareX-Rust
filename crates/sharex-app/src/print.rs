@@ -111,24 +111,68 @@ pub fn render_image_page(source: &RgbaImage, page: (u32, u32), settings: &PrintS
         (rx as f64, ry as f64, iw, ih)
     };
     let s = f64::from(SUPERSAMPLE);
-    let (dw, dh) = (((w * s).round() as u32).max(1), ((h * s).round() as u32).max(1));
-    let scaled = image::imageops::resize(image, dw, dh, image::imageops::FilterType::Triangle);
-    // `canvas.ClipRect(rectangle)`.
-    let clip = ((rx as f64 * s) as i64, (ry as f64 * s) as i64, ((rx + rw) as f64 * s) as i64, ((ry + rh) as f64 * s) as i64);
+    let (dw, dh) = (((w * s).round() as i64).max(1), ((h * s).round() as i64).max(1));
     let (ox, oy) = ((x * s).round() as i64, (y * s).round() as i64);
-    for (px, py, pixel) in scaled.enumerate_pixels() {
-        let (tx, ty) = (ox + i64::from(px), oy + i64::from(py));
-        if tx < clip.0 || ty < clip.1 || tx >= clip.2 || ty >= clip.3 {
-            continue;
+    // `canvas.ClipRect(rectangle)`: only the page pixels inside the margin and under the image are drawn, each sampled
+    // from the image where it lands, so nothing larger than the page is ever made.
+    let clip = ((rx as f64 * s) as i64, (ry as f64 * s) as i64, ((rx + rw) as f64 * s) as i64, ((ry + rh) as f64 * s) as i64);
+    let (x0, y0) = (clip.0.max(ox), clip.1.max(oy));
+    let (x1, y1) = (clip.2.min(ox + dw).min(i64::from(out.width())), clip.3.min(oy + dh).min(i64::from(out.height())));
+    let (sx, sy) = (iw / dw as f64, ih / dh as f64);
+    for ty in y0.max(0)..y1 {
+        let (fy0, fy1) = ((ty - oy) as f64 * sy, (ty - oy + 1) as f64 * sy);
+        for tx in x0.max(0)..x1 {
+            let (fx0, fx1) = ((tx - ox) as f64 * sx, (tx - ox + 1) as f64 * sx);
+            let [r, g, b, a] = sample(image, fx0, fx1, fy0, fy1);
+            if a <= 0.0 {
+                continue;
+            }
+            // Premultiplied over white-backed paper.
+            let dst = out.get_pixel_mut(tx as u32, ty as u32);
+            for (c, v) in [r, g, b].into_iter().enumerate() {
+                dst[c] = (v + f64::from(dst[c]) * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+            }
         }
-        let a = u32::from(pixel[3]);
-        if a == 0 {
-            continue;
+    }
+    out
+}
+
+/// The image's colour over the source span `[x0, x1) x [y0, y1)`, premultiplied (red, green and blue times alpha, alpha
+/// from 0 to 1), so transparent pixels add no colour: the average of the pixels the span covers when it covers more than
+/// one (shrinking), bilinear at its centre otherwise (enlarging).
+fn sample(image: &RgbaImage, x0: f64, x1: f64, y0: f64, y1: f64) -> [f64; 4] {
+    let (w, h) = (image.width() as i64, image.height() as i64);
+    let premul = |x: i64, y: i64| {
+        let p = image.get_pixel(x.clamp(0, w - 1) as u32, y.clamp(0, h - 1) as u32);
+        let a = f64::from(p[3]) / 255.0;
+        [f64::from(p[0]) * a, f64::from(p[1]) * a, f64::from(p[2]) * a, a]
+    };
+    if x1 - x0 > 1.0 || y1 - y0 > 1.0 {
+        let (ax, bx) = ((x0.floor() as i64).max(0), (x1.ceil() as i64).min(w).max(1));
+        let (ay, by) = ((y0.floor() as i64).max(0), (y1.ceil() as i64).min(h).max(1));
+        let mut sum = [0.0; 4];
+        let mut n = 0.0;
+        for y in ay..by {
+            for x in ax..bx {
+                let v = premul(x, y);
+                for c in 0..4 {
+                    sum[c] += v[c];
+                }
+                n += 1.0;
+            }
         }
-        let dst = out.get_pixel_mut(tx as u32, ty as u32);
-        for c in 0..3 {
-            dst[c] = ((u32::from(pixel[c]) * a + u32::from(dst[c]) * (255 - a)) / 255) as u8;
-        }
+        return if n > 0.0 { sum.map(|v| v / n) } else { [0.0; 4] };
+    }
+    let (cx, cy) = ((x0 + x1) / 2.0 - 0.5, (y0 + y1) / 2.0 - 0.5);
+    let (fx, fy) = (cx.floor(), cy.floor());
+    let (tx, ty) = (cx - fx, cy - fy);
+    let (ix, iy) = (fx as i64, fy as i64);
+    let (p00, p10, p01, p11) = (premul(ix, iy), premul(ix + 1, iy), premul(ix, iy + 1), premul(ix + 1, iy + 1));
+    let mut out = [0.0; 4];
+    for c in 0..4 {
+        let top = p00[c] * (1.0 - tx) + p10[c] * tx;
+        let bottom = p01[c] * (1.0 - tx) + p11[c] * tx;
+        out[c] = top * (1.0 - ty) + bottom * ty;
     }
     out
 }
@@ -249,6 +293,28 @@ mod tests {
         let settings = PrintSettings { auto_scale_image: false, margin: 10, ..Default::default() };
         let page = render_image_page(&solid(1000, 1000), (100, 100), &settings);
         assert_eq!(ink(&page), Some((30, 30, 269, 269)));
+    }
+
+    #[test]
+    fn transparent_pixels_leave_no_dark_fringe() {
+        // A white square in a transparent frame, shrunk: the frame's (0, 0, 0, 0) pixels must not darken the edge.
+        let mut image = RgbaImage::from_pixel(40, 40, image::Rgba([0, 0, 0, 0]));
+        for y in 10..30 {
+            for x in 10..30 {
+                image.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+            }
+        }
+        let settings = PrintSettings { margin: 0, ..Default::default() };
+        let page = render_image_page(&image, (20, 20), &settings);
+        assert!(page.pixels().all(|p| p[0] == 255 && p[1] == 255 && p[2] == 255), "the page stays white");
+    }
+
+    #[test]
+    fn a_huge_image_without_auto_scale_draws_only_what_fits() {
+        // Not enlarged to its full size first: a page of 100 x 100 takes only its own pixels.
+        let settings = PrintSettings { auto_scale_image: false, margin: 0, ..Default::default() };
+        let page = render_image_page(&solid(3_000, 3_000), (100, 100), &settings);
+        assert_eq!(ink(&page), Some((0, 0, 299, 299)));
     }
 
     #[test]
