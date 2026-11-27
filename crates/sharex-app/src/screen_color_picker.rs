@@ -474,10 +474,12 @@ fn try_open(options: ScreenColorPickerOptions, done: Done, cx: &mut App) -> Resu
 pub fn open(task: &TaskSettings, cx: &mut App) {
     let options = task.tools().screen_color_picker_options;
     let general = task.general();
+    let task = task.clone();
     let (format, format_ctrl) = (options.format.clone(), options.format_ctrl.clone());
     pick(options, cx, move |result, cx| {
         let Some(text) = result.and_then(|r| picker::copy_text(&format, &format_ctrl, &r)) else { return };
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        crate::sound::play(sharex_core::NotificationSound::ActionCompleted, &task);
         let message = tr(m::TaskHelpers_OpenQuickScreenColorPicker_Copied_to_clipboard___0_).replace("{0}", &text);
         crate::notification::show_task_tip(&general, &message, &crate::notification::sharex_title(tr(m::ScreenColorPicker)), None, cx);
     });

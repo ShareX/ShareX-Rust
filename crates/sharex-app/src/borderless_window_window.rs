@@ -67,10 +67,12 @@ pub fn toggle_active_window(task: &TaskSettings) {
         return;
     };
     let h = bw::foreground_window();
-    if h > 0
-        && let Err(e) = bw::manager().toggle(backend, h, task.tools().borderless_window_settings.exclude_taskbar_area)
-    {
-        log::error!("making the active window borderless failed: {e:#}");
+    if h > 0 {
+        match bw::manager().toggle(backend, h, task.tools().borderless_window_settings.exclude_taskbar_area) {
+            // `MakeActiveWindowBorderless`: the ActionCompleted sound after the toggle.
+            Ok(_) => crate::sound::play(sharex_core::NotificationSound::ActionCompleted, task),
+            Err(e) => log::error!("making the active window borderless failed: {e:#}"),
+        }
     }
 }
 

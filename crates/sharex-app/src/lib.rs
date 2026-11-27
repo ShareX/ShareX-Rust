@@ -68,6 +68,7 @@ pub mod screen_color_picker;
 pub mod start_screen;
 pub mod settings_transfer;
 pub(crate) mod startup;
+pub mod sound;
 pub mod state;
 mod sys;
 pub mod task_settings;
