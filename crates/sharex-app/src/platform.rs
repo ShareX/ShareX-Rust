@@ -39,6 +39,26 @@ pub fn set_window_visible(window: &mut Window, visible: bool) -> bool {
     }
 }
 
+/// Shows a window hidden with [`set_window_visible`] again, and restores it when it is minimized
+/// (`MainWindowIntegration.Activate`).
+pub fn show_window(window: &mut Window) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, ShowWindow, SW_RESTORE, SW_SHOW};
+        let Some(h) = hwnd(window) else { return };
+        unsafe {
+            ShowWindow(h, SW_SHOW);
+            if IsIconic(h) != 0 {
+                ShowWindow(h, SW_RESTORE);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        set_window_visible(window, true);
+    }
+}
+
 /// Makes a window a plain popup without any frame (GPUI's popups are overlapped windows, which Windows gives a
 /// border), without Windows 11's border, rounded corners and shadow, and brings it to the front. `rect` (desktop
 /// pixels: x, y, width, height) places it exactly; otherwise it stays where its visible frame was. The new frame and

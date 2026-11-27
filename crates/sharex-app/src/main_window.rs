@@ -259,9 +259,9 @@ pub fn owner(cx: &mut App) -> Option<(crate::platform::Owner, Option<Rect>)> {
     handle.update(cx, |_, window, _| crate::platform::owner(window).map(|o| (o, crate::platform::window_rect(window)))).ok().flatten()
 }
 
-/// Brings the main window to the front, opening it if needed.
+/// Brings the main window to the front, showing it again from the tray, opening it if needed (`OpenMainWindow`).
 pub fn activate(cx: &mut App) {
-    if let Err(e) = open(cx) {
+    if let Err(e) = show(cx) {
         log::error!("{e:#}");
     }
 }
@@ -321,7 +321,7 @@ pub fn show_message(text: &str, cx: &mut App) {
 pub fn show(cx: &mut App) -> anyhow::Result<()> {
     if let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) {
         let shown = handle.update(cx, |_, window, _| {
-            crate::platform::set_window_visible(window, true);
+            crate::platform::show_window(window);
             window.activate_window();
         });
         if shown.is_ok() {
