@@ -374,7 +374,10 @@ impl AnalyzeImageWindow {
                         this.set_result(ai::crlf(&text), window, cx);
                         this.elapsed = tr(t::AnalyzeImageViewModel_Time_ms).replace("{0:N0}", &thousands(started.elapsed().as_millis()));
                         if this.options.auto_copy_result && this.has_result() {
-                            this.copy_result();
+                            this.copy_result_text();
+                        }
+                        if this.has_result() {
+                            crate::sound::play(sharex_core::NotificationSound::ActionCompleted, &this.task);
                         }
                     }
                     Err(e) => {
@@ -389,11 +392,17 @@ impl AnalyzeImageWindow {
         .detach();
     }
 
-    /// `CopyResultAsync`. The ActionCompleted sound waits on #41.
+    /// `CopyResultAsync`: copies the result and plays the ActionCompleted sound.
     fn copy_result(&self) {
-        if self.has_result()
-            && let Err(e) = sharex_core::clipboard::copy_text(&self.result_text)
-        {
+        if self.has_result() {
+            self.copy_result_text();
+            crate::sound::play(sharex_core::NotificationSound::ActionCompleted, &self.task);
+        }
+    }
+
+    /// `CopyTextRequested(ResultText)`, which the automatic copy after an analysis does without a sound of its own.
+    fn copy_result_text(&self) {
+        if let Err(e) = sharex_core::clipboard::copy_text(&self.result_text) {
             log::error!("copying the analysis failed: {e:#}");
         }
     }

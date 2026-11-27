@@ -4,6 +4,7 @@
 pub mod about_window;
 pub mod analyze_image_options;
 pub mod analyze_image_window;
+pub mod animated_gif_maker_window;
 pub mod before_upload_window;
 pub mod borderless_window_window;
 pub mod after_capture_window;
@@ -68,6 +69,9 @@ pub mod screen_color_picker;
 pub mod start_screen;
 pub mod settings_transfer;
 pub(crate) mod startup;
+pub mod print;
+pub mod print_window;
+pub mod sound;
 pub mod state;
 mod sys;
 pub mod task_settings;

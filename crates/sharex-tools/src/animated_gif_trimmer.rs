@@ -1097,7 +1097,7 @@ impl GifTrimmerDocument {
 
 /// `CreateApplicationExtensionBlock`: the NETSCAPE2.0 loop extension with `repeat` repetitions, 0 for
 /// forever.
-fn netscape_loop_extension(repeat: u16) -> [u8; 19] {
+pub(crate) fn netscape_loop_extension(repeat: u16) -> [u8; 19] {
     let mut block = [0_u8; 19];
     block[..3].copy_from_slice(&[0x21, 0xFF, 0x0B]);
     block[3..14].copy_from_slice(b"NETSCAPE2.0");

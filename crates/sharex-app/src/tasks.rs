@@ -132,7 +132,6 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
     }
     let skipped = [
         AfterCaptureTasks::OpenInPhotoEditor,
-        AfterCaptureTasks::SendImageToPrinter,
         AfterCaptureTasks::DoOCR,
     ];
     for flag in skipped {
@@ -178,6 +177,11 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
     // `TaskHelpers.PinToScreen(Image.Copy(), TaskSettings)`: the task's Pin to screen options, placed by `Placement`.
     if jobs.contains(AfterCaptureTasks::PinToScreen) {
         crate::pin_to_screen::pin_image(image.clone(), &task, cx);
+    }
+
+    // `TaskHelpers.PrintImage(Image)`.
+    if jobs.contains(AfterCaptureTasks::SendImageToPrinter) {
+        crate::print::print_image(Arc::new(image.clone()), cx);
     }
 
     let image_settings = task.image();
@@ -548,10 +552,15 @@ fn after_actions(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, d
 fn notify_capture_done(item: &TaskItem, task: &TaskSettings, cx: &mut App) {
     let general = task.general();
     if let Some(error) = &item.error {
+        crate::sound::play(sharex_core::NotificationSound::Error, task);
         crate::notification::show_task_error(&general, error, cx);
         return;
     }
     let file = item.file_path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    // The TaskCompleted sound plays for a task with a result (`hasResult`): here, its file.
+    if !file.is_empty() {
+        crate::sound::play(sharex_core::NotificationSound::TaskCompleted, task);
+    }
     let format = task.advanced().balloon_tip_content_format;
     let text = if file.is_empty() || format.is_empty() {
         file

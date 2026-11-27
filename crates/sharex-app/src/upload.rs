@@ -9,7 +9,7 @@ use crate::tasks::TaskItem;
 use gpui::App;
 use sharex_core::settings::{ApplicationConfig, TaskSettings};
 use sharex_core::task_helpers::TaskMetadata;
-use sharex_core::{AfterCaptureTasks, AfterUploadTasks, TaskJob, TaskStatus};
+use sharex_core::{AfterCaptureTasks, AfterUploadTasks, NotificationSound, TaskJob, TaskStatus};
 use sharex_uploaders::{DataKind, Destinations, Job, Progress, UploadResult, UploadersConfig};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -684,9 +684,14 @@ fn finish(
     if result.is_error() {
         // The uploader's error title ("{0} error"), else the first error, as before the title was kept apart.
         let error = if result.error_title.is_empty() { result.errors.first().cloned().unwrap_or_default() } else { result.error_title.clone() };
+        crate::sound::play_general(NotificationSound::Error, &general);
         crate::main_window::show_message(&error, cx);
         crate::notification::show_task_error(&general, &error, cx);
     } else if job != TaskJob::ShareURL {
+        // `hasResult`: a URL, or the file the task holds.
+        if !url.is_empty() || item.file_path.is_some() {
+            crate::sound::play_general(NotificationSound::TaskCompleted, &general);
+        }
         // `TaskManager.Task_TaskCompleted` opens the After upload window right after the toast, when it shows one.
         if notify_upload_done(&item, &result, elapsed, &advanced, &general, cx) && after.contains(AfterUploadTasks::ShowAfterUploadWindow) && uploads(job) {
             crate::after_upload_window::show(item.clone(), Some(elapsed), advanced.auto_close_after_upload_form, cx);
