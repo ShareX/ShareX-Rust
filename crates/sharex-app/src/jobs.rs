@@ -58,6 +58,13 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::ImageComparer => crate::image_comparer_window::show(cx),
         HotkeyType::BorderlessWindow => crate::borderless_window_window::show(&task, cx),
         HotkeyType::ActiveWindowBorderless => crate::borderless_window_window::toggle_active_window(&task),
+        // `OpenQRCode`, or the scan of a file passed in (`OpenQRCodeScanFromImageFile`).
+        HotkeyType::QRCode => match file_path.clone() {
+            Some(path) => crate::qr_code_window::show(crate::qr_code_window::Start::ImageFile(path), cx),
+            None => crate::qr_code_window::open(cx),
+        },
+        HotkeyType::QRCodeDecodeFromScreen => crate::qr_code_window::show(crate::qr_code_window::Start::ScanScreen, cx),
+        HotkeyType::QRCodeScanRegion => crate::qr_code_window::show(crate::qr_code_window::Start::ScanRegion, cx),
         HotkeyType::ColorPicker => crate::color_picker_window::show(&task, cx),
         HotkeyType::ScreenColorPicker => crate::screen_color_picker::open(&task, cx),
         HotkeyType::ImageResizer => crate::image_resizer_window::show(Vec::new(), cx),
@@ -649,7 +656,7 @@ pub fn editor_services(task: &TaskSettings) -> sharex_editor::HostServices {
 
 /// A region screenshot for the editor (`GetRegionImageAsync`): Region Capture with the task's options, handing back the
 /// captured image, or `None` when it was cancelled.
-fn capture_region_image(task: &TaskSettings, done: Box<dyn FnOnce(Option<image::RgbaImage>, &mut App)>, cx: &mut App) {
+pub(crate) fn capture_region_image(task: &TaskSettings, done: Box<dyn FnOnce(Option<image::RgbaImage>, &mut App)>, cx: &mut App) {
     select_region(task, Box::new(move |selection, cx| done(selection.map(|(image, _)| image), cx)), cx);
 }
 

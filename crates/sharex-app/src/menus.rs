@@ -423,7 +423,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 index_folder,
                 { let mut e = t!(MainMenuBuilder_Metadata, i::TAG); e.action = Rc::new(job(HotkeyType::Metadata)); e },
                 t!(MainMenuBuilder_OCR, i::TEXT_RECOGNITION),
-                t!(MainMenuBuilder_QRCode, i::QR_CODE),
+                ToolEntry { action: Rc::new(job(HotkeyType::QRCode)), ..t!(MainMenuBuilder_QRCode, i::QR_CODE) },
                 t!(MainMenuBuilder_RemoteStorageBrowser, i::REMOTE_STORAGE_BROWSER),
             ],
         ),
