@@ -144,6 +144,21 @@ pub fn system_time_zones() -> Option<Vec<super::SystemTimeZone>> {
     Some(zones)
 }
 
+/// [`super::run_program`] on Windows: the command line is `"program" arguments`, as .NET builds it, and a hidden
+/// window is `CREATE_NO_WINDOW`.
+pub fn run_program(program: &std::path::Path, arguments: &str, hidden: bool) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = std::process::Command::new(program);
+    if !arguments.is_empty() {
+        command.raw_arg(arguments);
+    }
+    if hidden {
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command.status().map(|_| ())
+}
+
 /// `MoveFileExW(from, to, 0)`: a move that fails when `to` exists.
 pub fn rename_no_replace(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
