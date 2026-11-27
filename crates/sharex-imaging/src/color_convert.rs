@@ -204,12 +204,16 @@ pub fn parse_color(text: &str) -> Option<[u8; 4]> {
     let body = text.strip_prefix("rgb(").unwrap_or(text);
     let body = body.strip_suffix(')').unwrap_or(body);
     let parts: Vec<&str> = body.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).collect();
-    if parts.len() != 3 || body.starts_with([',', ' ']) || body.ends_with([',', ' ']) {
+    let separator = |c: char| c == ',' || c.is_whitespace();
+    if parts.len() != 3 || body.starts_with(separator) || body.ends_with(separator) {
         return None;
     }
     let channel = |s: &str| -> Option<u8> {
-        // `[1]?[0-9]?[0-9]|2[0-4][0-9]|25[0-5]`: one to three digits, so "007" is fine and "0255" is not.
-        (s.len() <= 3 && s.chars().all(|c| c.is_ascii_digit())).then(|| s.parse::<u16>().ok()).flatten().filter(|v| *v <= 255).map(|v| v as u8)
+        // `[1]?[0-9]?[0-9]|2[0-4][0-9]|25[0-5]`: one or two digits, or three starting with 1 or 2 up to 255, so
+        // "07" is fine and "007" is not.
+        let digits = !s.is_empty() && s.len() <= 3 && s.chars().all(|c| c.is_ascii_digit());
+        let three_ok = s.len() < 3 || s.starts_with(['1', '2']);
+        (digits && three_ok).then(|| s.parse::<u16>().ok()).flatten().filter(|v| *v <= 255).map(|v| v as u8)
     };
     Some([channel(parts[0])?, channel(parts[1])?, channel(parts[2])?, 255])
 }
@@ -298,6 +302,11 @@ mod tests {
         assert_eq!(parse_color("RGB(1, 2, 3)"), None);
         assert_eq!(parse_color("not a color"), None);
         assert_eq!(parse_color("#ff80"), None);
+        // Three digits start with 1 or 2, as the C# pattern has them; no leading tab.
+        assert_eq!(parse_color("07 0 99"), Some([7, 0, 99, 255]));
+        assert_eq!(parse_color("000 000 000"), None);
+        assert_eq!(parse_color("rgb(007,0,0)"), None);
+        assert_eq!(parse_color("rgb(	1,2,3)"), None);
     }
 
     #[test]

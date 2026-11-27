@@ -238,8 +238,6 @@ pub struct ColorPickerWindow {
     recent_selected: bool,
     screen_options: ScreenColorPickerOptions,
     inputs: Vec<(Field, Entity<InputState>)>,
-    /// While the window writes into its own boxes, so their change events don't write back (`_updatingControls`).
-    syncing: bool,
     copy_menu: Option<Entity<FlyoutMenu>>,
     area: Option<AreaImages>,
     /// A press on the box (`false`) or the slider (`true`) being dragged.
@@ -255,7 +253,9 @@ impl ColorPickerWindow {
         for field in Field::ALL {
             let state = cx.new(|cx| InputState::new(window, cx));
             subscriptions.push(cx.subscribe_in(&state, window, move |this: &mut Self, _, e: &InputEvent, window, cx| {
-                if matches!(e, InputEvent::Change) && !this.syncing {
+                // `InputState::set_value` emits no Change, so the window's own writes don't come back here
+                // (`_updatingControls` in C#).
+                if matches!(e, InputEvent::Change) {
                     this.field_changed(field, window, cx);
                 }
                 // A box shows the color's value again when it loses the focus, as `NumericUpDown` does.
@@ -274,7 +274,6 @@ impl ColorPickerWindow {
             recent_selected,
             screen_options,
             inputs,
-            syncing: false,
             copy_menu: None,
             area: None,
             drag: None,
@@ -317,7 +316,6 @@ impl ColorPickerWindow {
     }
 
     fn sync_fields(&mut self, except: Option<Field>, window: &mut Window, cx: &mut Context<Self>) {
-        self.syncing = true;
         for (field, state) in self.inputs.clone() {
             if Some(field) == except {
                 continue;
@@ -327,7 +325,6 @@ impl ColorPickerWindow {
                 state.update(cx, |s, cx| s.set_value(text, window, cx));
             }
         }
-        self.syncing = false;
     }
 
     fn field_changed(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
