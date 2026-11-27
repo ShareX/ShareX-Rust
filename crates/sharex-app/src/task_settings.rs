@@ -821,8 +821,9 @@ impl Pages {
         let g = Some("UseDefaultUploadSettings");
         let t = self.t;
         let mut cards: Vec<Card> = Vec::new();
+        // `Row(Strings.TaskSettingsWindow_Preview, Hint(...))`: "Preview:" in the label column, the parsed name beside it.
         let preview = move |window: bool| {
-            Row::Custom(Rc::new(move |_, cx| {
+            Row::labeled(tr(m::TaskSettingsWindow_Preview), move |_, cx| {
                 let upload = t.shown(cx).upload();
                 let pattern = if window {
                     &upload.name_format_pattern_active_window
@@ -831,8 +832,9 @@ impl Pages {
                 };
                 let mut parser = build_file_naming_preview_parser(&upload, AppState::get(cx).config.name_parser_auto_increment_number, window);
                 let p = sharex_ui::form::palette(cx);
-                gpui::IntoElement::into_any_element(sharex_ui::form::hint(format!("{} {}", tr(m::TaskSettingsWindow_Preview), parser.parse(pattern)), &p))
-            }))
+                // TextBlock.hint: 12px Normal with Margin="0,4".
+                gpui::IntoElement::into_any_element(sharex_ui::form::hint(parser.parse(pattern), &p).my(px(4.0)).font_weight(gpui::FontWeight::NORMAL))
+            })
         };
         cards.push(Card::new(
             s(m::TaskSettingsWindow_NamePatterns),
