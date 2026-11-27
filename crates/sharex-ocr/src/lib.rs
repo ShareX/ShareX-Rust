@@ -12,7 +12,7 @@ mod result;
 mod tensor;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use anyhow::bail;
 use image::RgbaImage;
@@ -53,7 +53,7 @@ impl OcrEngine {
     }
 
     pub fn new(models_folder: &Path) -> anyhow::Result<Self> {
-        let environment = environment()?;
+        let environment = sharex_onnx::environment()?;
         let detection_model_folder = find_model_folder(models_folder, &DETECTION_MODEL_NAMES, BUILT_IN_DETECTION_MODEL_NAME);
         let recognition_model_folder = find_model_folder(models_folder, &RECOGNITION_MODEL_NAMES, BUILT_IN_RECOGNITION_MODEL_NAME);
         let detector = TextDetector::new(environment, &detection_model_folder)?;
@@ -90,22 +90,6 @@ impl OcrEngine {
             .collect();
         Ok(OcrResult::new(regions))
     }
-}
-
-/// ONNX Runtime allows one environment per process, and `ort` refuses a second one even after the first is dropped,
-/// so every engine shares this one (sessions keep it alive). Built under a lock so two first engines cannot race.
-fn environment() -> anyhow::Result<&'static ort::environment::Environment> {
-    static ENVIRONMENT: OnceLock<ort::environment::Environment> = OnceLock::new();
-    static INIT: Mutex<()> = Mutex::new(());
-    if let Some(environment) = ENVIRONMENT.get() {
-        return Ok(environment);
-    }
-    let _guard = INIT.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(environment) = ENVIRONMENT.get() {
-        return Ok(environment);
-    }
-    let environment = ort::init().with_name("ShareX OCR").build()?;
-    Ok(ENVIRONMENT.get_or_init(|| environment))
 }
 
 /// Loading the models takes a moment, so one engine is kept for the life of the process. A failed load is tried again

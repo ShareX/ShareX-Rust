@@ -33,6 +33,8 @@ sharex-record = { path = "crates/sharex-record" }
 sharex-tools = { path = "crates/sharex-tools" }
 sharex-image-effects = { path = "crates/sharex-image-effects" }
 sharex-ocr = { path = "crates/sharex-ocr" }
+sharex-onnx = { path = "crates/sharex-onnx" }
+sharex-background-remover = { path = "crates/sharex-background-remover" }
 
 # Imaging.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico", "tiff"] }
