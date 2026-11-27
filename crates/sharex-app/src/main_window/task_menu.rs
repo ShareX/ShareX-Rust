@@ -11,6 +11,7 @@ use crate::state::AppState;
 use crate::tasks::TaskItem;
 use gpui::{App, AppContext, Context, Pixels, Point, Window};
 use sharex_core::destinations::{FILE_DESTINATIONS, URL_SHARING_SERVICES, URL_SHORTENERS};
+use sharex_core::external_program::ExternalProgram;
 use crate::upload_info::{is_image_url, pattern};
 use sharex_core::files::{is_image_file, is_text_file, is_video_file};
 use sharex_core::name_parser::NameParser;
@@ -175,6 +176,8 @@ pub(super) enum Command {
     SwitchView,
     /// Ctrl+V (`UploadManager.ClipboardUploadMainWindow`): not a menu entry.
     ClipboardUpload,
+    /// Runs the default task settings' action at this index on the first selected task's file.
+    RunAction(usize),
 }
 
 impl Command {
@@ -194,7 +197,7 @@ impl Command {
 pub(super) enum Submenu {
     Open,
     Copy,
-    /// The external programs (`ExternalPrograms`, TP-12): not run by the Rust app yet.
+    /// The external programs (`BuildExternalActionsMenu`).
     RunAction,
     ShortenUrl,
     ShareUrl,
@@ -204,7 +207,7 @@ pub(super) enum Submenu {
 
 impl Submenu {
     fn available(self) -> bool {
-        !matches!(self, Submenu::RunAction)
+        true
     }
 }
 
@@ -257,8 +260,9 @@ pub(super) struct MenuInput<'a> {
     pub disable_upload: bool,
     /// The descriptions of `ClipboardContentFormats`.
     pub clipboard_formats: &'a [String],
-    /// `HasExternalActions` for the first selected task's file.
-    pub external_actions: bool,
+    /// The actions for the first selected task's file (`HasExternalActions`, `BuildExternalActionsMenu`): each one's
+    /// index in the default task settings' list and its menu text.
+    pub external_actions: &'a [(usize, String)],
     /// `CanDeleteAmazonS3Object` for the first selected task.
     pub remote_delete: bool,
 }
@@ -316,7 +320,10 @@ pub(super) fn task_menu(input: &MenuInput) -> Vec<Node> {
     add(idle && s.image_file, item(Command::BeautifyImage, tr(m::MainWindow_BeautifyImage), i::IMAGE_BEAUTIFIER));
     add(idle && s.image_file, item(Command::ImageEffects, tr(m::MainWindow_AddImageEffects), i::MAGIC_WAND));
     add(idle && s.image_file, keyed(Command::PinToScreen, tr(m::MainWindow_PinToScreen), i::PIN, "Ctrl+P"));
-    add(idle && input.external_actions, menu(Submenu::RunAction, tr(m::MainWindow_RunAction), i::PLAY, Vec::new()));
+    add(
+        idle && !input.external_actions.is_empty(),
+        menu(Submenu::RunAction, tr(m::MainWindow_RunAction), i::PLAY, input.external_actions.iter().map(|(index, name)| item(Command::RunAction(*index), name.clone(), i::PLAY)).collect()),
+    );
     add(idle, keyed(Command::DeleteItem, tr(m::MainWindow_DeleteSelectedItem), i::TRASH, "Delete"));
     add(idle && s.file_exists, keyed(Command::DeleteFile, tr(m::MainWindow_DeleteSelectedFile), i::FILE_DELETE, "Shift+Delete"));
     add(all.len() == 1 && idle && input.remote_delete, item(Command::DeleteRemotely, tr(m::MainWindow_DeleteItemRemotely), i::CLOUD_OFF));
@@ -426,26 +433,31 @@ fn sharing_menu() -> Vec<Node> {
 /// `ExternalProgram.CheckExtension`: no extensions match every path; otherwise the path ends in one of them, split at
 /// any character that is not a letter or digit.
 pub(super) fn check_extension(path: &str, extensions: &str) -> bool {
-    if path.trim().is_empty() {
-        return false;
-    }
-    if extensions.trim().is_empty() {
-        return true;
-    }
-    let path = path.to_lowercase();
-    extensions.split(|c: char| !c.is_alphanumeric()).filter(|e| !e.is_empty()).any(|e| path.ends_with(&format!(".{}", e.to_lowercase())))
+    sharex_core::external_program::check_extension(path, extensions)
 }
 
-/// `HasExternalActions`: an external program of the default task settings with a name takes this existing file.
-fn has_external_actions(path: Option<&Path>, programs: Option<&serde_json::Value>) -> bool {
-    let Some(path) = path.filter(|p| p.is_file()) else { return false };
+/// `HasExternalActions` and `BuildExternalActionsMenu`: the default task settings' actions with a name that take this
+/// existing file, by their index, named `action.Name.Truncate(50, "...")`.
+fn external_actions(path: Option<&Path>, programs: Option<&[ExternalProgram]>) -> Vec<(usize, String)> {
+    let Some(path) = path.filter(|p| p.is_file()) else { return Vec::new() };
     let path = path.to_string_lossy();
-    let Some(programs) = programs.and_then(|p| p.as_array()) else { return false };
-    programs.iter().any(|p| {
-        let name = p.get("Name").and_then(|v| v.as_str()).unwrap_or_default();
-        let extensions = p.get("Extensions").and_then(|v| v.as_str()).unwrap_or_default();
-        !name.is_empty() && check_extension(&path, extensions)
-    })
+    programs
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| !p.name.is_empty() && check_extension(&path, &p.extensions))
+        .map(|(index, p)| (index, truncate_with_ending(&p.name, 50, "...")))
+        .collect()
+}
+
+/// `StringExtensions.Truncate(maxLength, endings)`: a longer text cut to `max` characters with the ending in them.
+fn truncate_with_ending(text: &str, max: usize, ending: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let keep = max.saturating_sub(ending.chars().count());
+    if chars.len() <= max || keep == 0 {
+        return text.to_string();
+    }
+    chars[..keep].iter().collect::<String>() + ending
 }
 
 /// `CanDeleteAmazonS3Object`, as far as a task records it: a URL uploaded to Amazon S3. The task does not keep its job
@@ -631,13 +643,14 @@ impl MainWindow {
         let state = AppState::get(cx);
         let formats: Vec<String> = state.config.clipboard_content_formats.iter().map(|f| f.description.clone()).collect();
         let first = tasks.first();
+        let actions = external_actions(first.and_then(|t| t.file_path.as_deref()), state.default_task_settings().external_programs.as_deref());
         let input = MenuInput {
             selected: &statuses,
             list_view: super::is_list_view(cx),
             task_count: state.tasks.len(),
             disable_upload: state.config.disable_upload,
             clipboard_formats: &formats,
-            external_actions: has_external_actions(first.and_then(|t| t.file_path.as_deref()), state.default_task_settings().external_programs.as_ref()),
+            external_actions: &actions,
             remote_delete: first.is_some_and(can_delete_remotely),
         };
         let nodes = task_menu(&input);
@@ -804,6 +817,17 @@ impl MainWindow {
             Command::ClearTasks => super::clear_tasks(cx),
             Command::SwitchView => super::switch_task_view_mode(cx),
             // After the key's event: the content viewer may open, or the upload may ask first in the active window.
+            // `ExternalProgram.RunAsync(filePath)` on the first selected task's file, off the UI thread.
+            Command::RunAction(index) => {
+                let action = AppState::get(cx).default_task_settings().external_programs.and_then(|a| a.get(index).cloned());
+                if let (Some(action), Some(path)) = (action, tasks.first().and_then(|t| t.file_path.clone())) {
+                    cx.background_executor()
+                        .spawn(async move {
+                            action.run(&path.to_string_lossy());
+                        })
+                        .detach();
+                }
+            }
             Command::ClipboardUpload => cx.defer(|cx| {
                 let task = AppState::get(cx).default_task_settings();
                 crate::upload_dialogs::clipboard_upload_main_window(task, cx);
@@ -1032,7 +1056,7 @@ mod tests {
     }
 
     fn input(selected: &[Status]) -> MenuInput<'_> {
-        MenuInput { selected, list_view: false, task_count: 3, disable_upload: false, clipboard_formats: &[], external_actions: false, remote_delete: false }
+        MenuInput { selected, list_view: false, task_count: 3, disable_upload: false, clipboard_formats: &[], external_actions: &[], remote_delete: false }
     }
 
     /// What a menu shows: commands, submenus by name and separators as `-`, with a `!` for disabled entries.
@@ -1188,9 +1212,11 @@ mod tests {
         let formats = ["One".to_string(), "Two".to_string()];
         let mut i = input(std::slice::from_ref(&s));
         i.clipboard_formats = &formats;
-        i.external_actions = true;
+        let actions = [(2, "Optimize".to_string())];
+        i.external_actions = &actions;
         let nodes = task_menu(&i);
-        assert!(shape(&nodes).contains(&"!RunAction>".to_string()));
+        assert!(shape(&nodes).contains(&"RunAction>".to_string()));
+        assert_eq!(shape(&children(&nodes, Submenu::RunAction)), ["RunAction(2)"]);
         let copy = shape(&children(&nodes, Submenu::Copy));
         assert_eq!(&copy[copy.len() - 3..], ["-", "Copy(Custom(0))", "Copy(Custom(1))"]);
     }
@@ -1277,16 +1303,18 @@ mod tests {
         assert!(check_extension("C:/a/b.jpg", ".png,.jpg"));
         assert!(!check_extension("C:/a/b.gif", "png;jpg"));
         assert!(!check_extension(" ", ""));
-        let programs = serde_json::json!([{ "Name": "", "Extensions": "" }, { "Name": "Optimize", "Extensions": "png" }]);
+        let programs = [ExternalProgram::new("", ""), ExternalProgram { extensions: "png".into(), ..ExternalProgram::new("Optimize", "") }];
         let dir = std::env::temp_dir().join(format!("sharex-task-menu-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let png = dir.join("a.png");
         std::fs::write(&png, b"x").unwrap();
-        assert!(has_external_actions(Some(&png), Some(&programs)));
-        assert!(!has_external_actions(Some(&dir.join("b.png")), Some(&programs)));
+        assert_eq!(external_actions(Some(&png), Some(&programs)), vec![(1, "Optimize".to_string())]);
+        assert!(external_actions(Some(&dir.join("b.png")), Some(&programs)).is_empty());
+        assert_eq!(truncate_with_ending(&"x".repeat(60), 50, "..."), format!("{}...", "x".repeat(47)));
+        assert_eq!(truncate_with_ending("short", 50, "..."), "short");
         let gif = dir.join("a.gif");
         std::fs::write(&gif, b"x").unwrap();
-        assert!(!has_external_actions(Some(&gif), Some(&programs)));
+        assert!(external_actions(Some(&gif), Some(&programs)).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
