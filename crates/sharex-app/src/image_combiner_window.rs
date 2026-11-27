@@ -21,7 +21,7 @@ use sharex_l10n::{tools as s, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_tools::image_combiner::{self as combiner, Alignment, CombineOptions, Orientation};
 use sharex_ui::combo::{self, ComboKeys};
-use sharex_ui::form::{check_box, combo_list, radio_button, RadioContent};
+use sharex_ui::form::{check_box_with, combo_list, radio_button, RadioContent};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{fields, flyout::dismiss_layer, hsla, icon, Theme};
 use std::path::PathBuf;
@@ -579,12 +579,20 @@ impl ImageCombinerWindow {
         let vertical = radio(ImageCombinerOrientation::Vertical, tr(s::ImageCombinerWindow_Vertical), cx);
         let auto_fill = {
             let entity = cx.entity().downgrade();
-            check_box("combine-auto-fill", tr(s::ImageCombinerWindow_Auto_fill_background), self.options.auto_fill_background, true, p, move |checked, window, cx| {
-                let _ = entity.update(cx, |this, cx| this.update_options(|o| o.auto_fill_background = checked, window, cx));
-            })
-            // Its content is a `TextBlock FontWeight="Normal"`, so it is drawn in the TextBlock font, not Inter (#575).
-            .font_family(theme.font_family)
-            .line_height(gpui::relative(theme.line_height))
+            let text = tr(s::ImageCombinerWindow_Auto_fill_background);
+            // Its content is a `TextBlock FontWeight="Normal"`, so the global `TextBlock` style draws it in the TextBlock
+            // font and `Text.Secondary`, checked or not, not in Inter (#575).
+            let label = div()
+                .font_family(theme.font_family)
+                .line_height(gpui::relative(theme.line_height))
+                .text_color(hsla(p.text_secondary))
+                .child(sharex_ui::rounded_text::rounded_text(text));
+            sharex_ui::a11y::name(
+                check_box_with("combine-auto-fill", label, self.options.auto_fill_background, true, p, move |checked, window, cx| {
+                    let _ = entity.update(cx, |this, cx| this.update_options(|o| o.auto_fill_background = checked, window, cx));
+                }),
+                text,
+            )
         };
         tool_panel(p)
             .p(px(16.0))

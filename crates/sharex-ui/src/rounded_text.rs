@@ -22,18 +22,17 @@ pub fn rounded_text(text: impl Into<SharedString>) -> RoundedText {
 }
 
 /// Avalonia's `LayoutHelper.RoundLayoutValueUp`: `value` (in logical pixels) rounded up to whole device pixels at
-/// `scale`, after cutting it to 8 decimal places toward zero (`RoundTo8Digits`) when the scale isn't 1.
-pub fn round_layout_up(value: f32, scale: f32) -> f32 {
-    if scale == 1.0 {
-        return value.ceil();
-    }
-    let value = f64::from(value);
-    let cut = (value * 1e8).trunc() / 1e8;
-    ((cut * f64::from(scale)).ceil() / f64::from(scale)) as f32
+/// `scale`. A width that is a whole number of device pixels stays: Avalonia cuts its doubles to 8 decimal places for
+/// that (`RoundTo8Digits`), which is finer than an `f32` holds, so this lets a thousandth of a device pixel through.
+fn round_layout_up(value: f32, scale: f32) -> f32 {
+    let device = value * scale;
+    let whole = device.round();
+    let device = if (device - whole).abs() < 1e-3 { whole } else { device.ceil() };
+    device / scale
 }
 
 /// `features` with `kern` turned on, which HarfBuzz applies by default and GPUI's DirectWrite path doesn't.
-pub fn kerned(features: &FontFeatures) -> FontFeatures {
+fn kerned(features: &FontFeatures) -> FontFeatures {
     let mut list: Vec<(String, u32)> = features.0.iter().filter(|(tag, _)| tag != "kern").cloned().collect();
     list.push(("kern".into(), 1));
     FontFeatures(Arc::new(list))
@@ -45,14 +44,15 @@ pub struct RoundedText {
 }
 
 impl RoundedText {
-    /// The text shaped in the current text style, and that style's line height.
-    fn shape(&self, window: &Window) -> (ShapedLine, Pixels) {
+    /// The text shaped in the current text style, that style's line height as GPUI's text paints it (whole logical
+    /// pixels), and the line height as it is (for the layout, which rounds it up to device pixels as Avalonia does).
+    fn shape(&self, window: &Window) -> (ShapedLine, Pixels, Pixels) {
         let mut style = window.text_style();
         style.font_features = kerned(&style.font_features);
         let rem = window.rem_size();
         let run = style.to_run(self.text.len());
         let line = window.text_system().shape_line(self.text.clone(), style.font_size.to_pixels(rem), &[run], None);
-        (line, style.line_height_in_pixels(rem))
+        (line, style.line_height_in_pixels(rem), style.line_height.to_pixels(style.font_size, rem))
     }
 }
 
@@ -77,8 +77,9 @@ impl Element for RoundedText {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let (line, line_height) = self.shape(window);
-        // Avalonia rounds the whole desired size up (`LayoutHelper.RoundLayoutSizeUp`): Inter 13's 15.73 line is 16.
+        let (line, _, line_height) = self.shape(window);
+        // Avalonia rounds the whole desired size up (`LayoutHelper.RoundLayoutSizeUp`): Inter 13's 15.73 line is 16,
+        // Segoe UI 13's 17.29 is 18.
         let scale = window.scale_factor();
         let width = round_layout_up(f32::from(line.width), scale);
         let height = round_layout_up(f32::from(line_height), scale);
@@ -90,7 +91,7 @@ impl Element for RoundedText {
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
         // Shaped again here, so a colour a hover or pressed style sets at paint time is used.
-        let (line, line_height) = self.shape(window);
+        let (line, line_height, _) = self.shape(window);
         if let Err(e) = line.paint(bounds.origin, line_height, TextAlign::Left, None, window, cx) {
             log::warn!("painting {:?} failed: {e:#}", self.text);
         }
@@ -112,8 +113,13 @@ mod tests {
         assert!((round_layout_up(29.1, 1.5) - 44.0 / 1.5).abs() < 1e-4);
         // 125%: 29.65 is 37.06 device pixels, so 38 (30.4); GPUI's own whole logical pixel would be 30.
         assert!((round_layout_up(29.65, 1.25) - 30.4).abs() < 1e-4);
-        // A width already on a device pixel stays.
+        // A width already on a device pixel stays, though the `f32` holding it is a little over (31.2 is 31.20000076).
         assert!((round_layout_up(30.4, 1.25) - 30.4).abs() < 1e-4);
+        assert!((round_layout_up(31.2, 1.25) - 31.2).abs() < 1e-4);
+        assert!((round_layout_up(17.6, 1.25) - 17.6).abs() < 1e-4);
+        // A line height: Inter 13 (15.73) is 16 at 100%, and 19 device pixels at 120%, not the 20 of a whole logical 16.
+        assert_eq!(round_layout_up(13.0 * 2478.0 / 2048.0, 1.0), 16.0);
+        assert!((round_layout_up(13.0 * 2478.0 / 2048.0, 1.2) - 19.0 / 1.2).abs() < 1e-4);
     }
 
     #[test]
