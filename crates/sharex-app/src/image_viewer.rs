@@ -8,7 +8,7 @@
 //! or a file picker (`ImageViewerWindowIntegration.ShowImage`). Files and images decode off the UI thread, and the
 //! image is resampled off it to the pixels it covers.
 
-mod model;
+pub(crate) mod model;
 
 pub use model::{status_text, Playlist, Zoom};
 

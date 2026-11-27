@@ -1,0 +1,19 @@
+[package]
+name = "sharex-background-remover"
+description = "The Background remover's model runner (ShareX.Tools BackgroundRemovalService): an ONNX matting model on the GPU or the CPU, without any window."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+image.workspace = true
+ort.workspace = true
+sharex-onnx.workspace = true
+log.workspace = true
+
+# The GPU device: DirectML, as the C# app's `Microsoft.ML.OnnxRuntime.DirectML`, on the adapter with the most
+# dedicated video memory (DXGI). `copy-dylibs` puts `DirectML.dll` next to the executables, where it ships.
+[target.'cfg(windows)'.dependencies]
+ort = { workspace = true, features = ["directml", "copy-dylibs"] }
+windows = { version = "0.62", features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
