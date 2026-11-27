@@ -136,3 +136,15 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSURL",
     "NSValue",
 ] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "pipewire", "screencast"] }
+futures-lite = "2"
+libc = "0.2"
+libspa = "0.10.1"
+memmap2 = "0.9"
+pipewire = "0.10.1"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+x11rb = { version = "0.13", default-features = false, features = ["shm", "xfixes", "randr"] }

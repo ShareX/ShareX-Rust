@@ -7848,10 +7848,15 @@ name = "sharex-record"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ashpd 0.14.3",
  "block2 0.6.2",
  "dispatch2",
+ "futures-lite",
  "image",
+ "libc",
+ "libspa",
  "log",
+ "memmap2",
  "objc2 0.6.5",
  "objc2-av-foundation",
  "objc2-core-audio",
@@ -7861,11 +7866,16 @@ dependencies = [
  "objc2-core-media",
  "objc2-core-video",
  "objc2-foundation 0.3.2",
+ "pipewire",
  "sharex-core",
  "sharex-session",
  "uuid",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "x11rb",
 ]
 
 [[package]]
