@@ -855,6 +855,11 @@ impl AppPaths {
         }
     }
 
+    /// `AppPaths.ModelsFolder`: the Background remover's ONNX models, put there by the user.
+    pub fn models_folder(&self) -> PathBuf {
+        self.personal_folder.join("Models")
+    }
+
     pub fn backup_folder(&self) -> PathBuf {
         self.personal_folder.join("Backup")
     }

@@ -56,6 +56,8 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         // `MouseHighlighterManager.Toggle` with the task's tools settings.
         HotkeyType::MouseHighlighter => crate::mouse_highlighter::toggle(&task.tools().mouse_highlighter_options, cx),
         HotkeyType::ImageComparer => crate::image_comparer_window::show(cx),
+        // `OpenBackgroundRemover` with the task's tools settings.
+        HotkeyType::BackgroundRemover => crate::background_remover_window::show(&task, cx),
         HotkeyType::BorderlessWindow => crate::borderless_window_window::show(&task, cx),
         HotkeyType::ActiveWindowBorderless => crate::borderless_window_window::toggle_active_window(&task),
         // `OpenQRCode`, or the scan of a file passed in (`OpenQRCodeScanFromImageFile`).

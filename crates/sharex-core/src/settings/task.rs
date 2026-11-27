@@ -1179,6 +1179,29 @@ impl Default for ImageCombinerOptions {
 }
 
 named_enum! {
+    /// `ShareX.Tools.BackgroundRemovalDevice`.
+    pub enum BackgroundRemovalDevice { Auto, GPU, CPU }
+}
+
+/// Options for the Background remover (`ShareX.Tools.BackgroundRemoverOptions`): the model last picked, by file name, and
+/// the device.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct BackgroundRemoverOptions {
+    #[serde(deserialize_with = "null_as_default")]
+    pub selected_model_file_name: String,
+    pub selected_device: BackgroundRemovalDevice,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for BackgroundRemoverOptions {
+    fn default() -> Self {
+        Self { selected_model_file_name: String::new(), selected_device: BackgroundRemovalDevice::Auto, other: Other::new() }
+    }
+}
+
+named_enum! {
     /// `ShareX.Tools.AIProvider`.
     pub enum AIProvider { OpenAI, Gemini, OpenRouter, OpenAILegacy }
 }
@@ -1263,6 +1286,8 @@ pub struct TaskSettingsTools {
     pub image_combiner_options: ImageCombinerOptions,
     #[serde(rename = "AIOptions", deserialize_with = "null_as_default")]
     pub ai_options: AIOptions,
+    #[serde(deserialize_with = "null_as_default")]
+    pub background_remover_options: BackgroundRemoverOptions,
     #[serde(flatten)]
     pub other: Other,
 }

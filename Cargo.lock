@@ -7751,6 +7751,7 @@ dependencies = [
  "raw-window-handle",
  "serde_json",
  "sharex-annotate",
+ "sharex-background-remover",
  "sharex-capture",
  "sharex-core",
  "sharex-editor",
