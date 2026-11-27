@@ -1004,6 +1004,25 @@ impl Default for ScreenColorPickerOptions {
     }
 }
 
+/// Settings of the Borderless window tool (`ShareX.Tools.BorderlessWindowSettings`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct BorderlessWindowSettings {
+    pub remember_window_title: bool,
+    #[serde(deserialize_with = "null_as_default")]
+    pub window_title: String,
+    pub auto_close_window: bool,
+    pub exclude_taskbar_area: bool,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for BorderlessWindowSettings {
+    fn default() -> Self {
+        Self { remember_window_title: true, window_title: String::new(), auto_close_window: false, exclude_taskbar_area: false, other: Other::new() }
+    }
+}
+
 crate::named_enum! {
     /// `ShareX.Tools.MouseHighlightMode`.
     pub enum MouseHighlightMode { Circle, Ripple }
@@ -1160,6 +1179,8 @@ pub struct TaskSettingsTools {
     pub pin_to_screen_options: PinToScreenOptions,
     #[serde(deserialize_with = "null_as_default")]
     pub mouse_highlighter_options: MouseHighlighterOptions,
+    #[serde(deserialize_with = "null_as_default")]
+    pub borderless_window_settings: BorderlessWindowSettings,
     #[serde(deserialize_with = "null_as_default")]
     pub image_combiner_options: ImageCombinerOptions,
     #[serde(flatten)]
@@ -1504,6 +1525,10 @@ mod image_capture_tools_tests {
         assert!(mh.auto_activate && mh.mode == MouseHighlightMode::Circle && mh.radius == 33);
         assert_eq!(mh.primary_color.0, sharex_annotate::Rgba8::argb(0xC8010203));
         assert_eq!(mh.always_color.0.a, 0);
+        assert!(tools.borderless_window_settings.remember_window_title);
+        let bw: TaskSettingsTools = serde_json::from_str(r#"{"BorderlessWindowSettings":{"RememberWindowTitle":false,"WindowTitle":"Notepad","ExcludeTaskbarArea":true}}"#).unwrap();
+        let bw = bw.borderless_window_settings;
+        assert!(!bw.remember_window_title && bw.exclude_taskbar_area && bw.window_title == "Notepad");
         let standard: TaskSettingsTools = serde_json::from_str(r#"{"ColorPickerOptions":{"RecentColorsSelected":false}}"#).unwrap();
         assert!(!standard.color_picker_options.recent_colors_selected);
         assert_eq!(serde_json::to_value(&standard).unwrap()["ColorPickerOptions"]["RecentColorsSelected"], Value::Bool(false));
