@@ -47,3 +47,92 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "0.62"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "alloc",
+    "block2",
+    "dispatch2",
+    "objc2-core-audio-types",
+    "objc2-core-media",
+    "objc2-core-video",
+    "AVAssetWriter",
+    "AVAssetWriterInput",
+    "AVCaptureAudioDataOutput",
+    "AVCaptureDevice",
+    "AVCaptureInput",
+    "AVCaptureOutput",
+    "AVCaptureOutputBase",
+    "AVCaptureSession",
+    "AVCaptureSessionPreset",
+    "AVCaptureVideoDataOutput",
+    "AVMediaFormat",
+    "AVVideoSettings",
+] }
+objc2-core-audio = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "alloc",
+    "AudioHardware",
+] }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CoreAudioBaseTypes",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "alloc",
+    "objc2",
+    "CFArray",
+    "CFBase",
+    "CFCGTypes",
+    "CFDictionary",
+    "CFString",
+] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "alloc",
+    "objc2",
+    "CGColorSpace",
+    "CGDirectDisplay",
+    "CGError",
+    "CGWindow",
+] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "alloc",
+    "objc2",
+    "objc2-core-audio-types",
+    "objc2-core-video",
+    "CMBase",
+    "CMBlockBuffer",
+    "CMFormatDescription",
+    "CMSampleBuffer",
+    "CMTime",
+] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "alloc",
+    "objc2",
+    "CVBase",
+    "CVBuffer",
+    "CVImageBuffer",
+    "CVPixelBuffer",
+    "CVPixelBufferPool",
+    "CVReturn",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "alloc",
+    "NSArray",
+    "NSDictionary",
+    "NSError",
+    "NSObject",
+    "NSProcessInfo",
+    "NSString",
+    "NSURL",
+    "NSValue",
+] }
