@@ -12,6 +12,7 @@ pub mod sys;
 
 pub use audio_mixer::AudioMixer;
 pub use clock::RecordingClock;
+pub use ffmpeg::{FfmpegRecorder, create_ffmpeg_recorder};
 pub use gif_writer::GifWriter;
 
 use anyhow::{Result, bail};
