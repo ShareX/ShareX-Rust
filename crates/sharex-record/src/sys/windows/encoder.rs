@@ -1,0 +1,620 @@
+//! Media Foundation zero-copy GPU H.264/HEVC + AAC MP4 writer, tracked NV12 texture pool, and GIF staging bridge.
+
+use super::devices::mf_get_string;
+use super::graphics::{GpuVideoProcessor, GraphicsDevice, nv12_pool_bind_flags};
+use super::layout::{
+    EncoderAttempt, EncoderCodec, aac_avg_bytes_per_sec, audio_frame_to_hns, build_encoder_attempts,
+    pack_mf_ratio,
+};
+use crate::{GifWriter, RecordingOptions, VideoEncoderInfo};
+use anyhow::{Context, Result, bail};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use windows::Win32::Foundation::E_NOTIMPL;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC, ID3D11Texture2D,
+    ID3D11VideoProcessorOutputView,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
+use windows::Win32::Media::MediaFoundation::{
+    CODECAPI_AVEncCommonLowLatency, CODECAPI_AVEncMPVDefaultBPictureCount, ICodecAPI,
+    IMFAsyncCallback, IMFAsyncCallback_Impl, IMFAsyncResult, IMFDXGIDeviceManager,
+    IMFMediaType, IMFSample, IMFSinkWriter, IMFSinkWriterEx, IMFTrackedSample, IMFTransform,
+    MF_LOW_LATENCY, MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, MF_MT_AAC_PAYLOAD_TYPE,
+    MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT,
+    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
+    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE,
+    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE,
+    MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+    MF_SA_D3D11_AWARE, MF_SA_D3D11_BINDFLAGS, MF_SINK_WRITER_D3D_MANAGER,
+    MF_SINK_WRITER_DISABLE_THROTTLING, MF_TRANSCODE_CONTAINERTYPE, MFAudioFormat_AAC,
+    MFAudioFormat_PCM, MFCreateAttributes, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer,
+    MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL,
+    MFCreateVideoSampleFromSurface, MFMediaType_Audio, MFMediaType_Video,
+    MFSampleExtension_Discontinuity, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_HARDWARE_URL_Attribute,
+    MFT_FRIENDLY_NAME_Attribute, MFTranscodeContainerType_MPEG4, MFVideoFormat_H264,
+    MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
+};
+use windows::Win32::System::Variant::VARIANT;
+use windows_core::{GUID, HRESULT, HSTRING, Interface, Ref, implement};
+
+/// `MF_E_INVALIDMEDIATYPE` (`0xC00D36B4`).
+const MF_E_INVALIDMEDIATYPE: HRESULT = HRESULT(0xC00D_36B4u32 as i32);
+
+const TEXTURE_POOL_SIZE: usize = 8;
+
+struct PoolQueue {
+    available: Mutex<VecDeque<usize>>,
+    disposed: AtomicBool,
+}
+
+#[implement(IMFAsyncCallback)]
+struct SampleReleaseCallback {
+    slot_index: usize,
+    queue: Arc<PoolQueue>,
+}
+
+impl IMFAsyncCallback_Impl for SampleReleaseCallback_Impl {
+    fn GetParameters(&self, pdwflags: *mut u32, pdwqueue: *mut u32) -> windows_core::Result<()> {
+        unsafe {
+            if !pdwflags.is_null() {
+                *pdwflags = 0;
+            }
+            if !pdwqueue.is_null() {
+                *pdwqueue = 0;
+            }
+        }
+        Err(windows_core::Error::from(E_NOTIMPL))
+    }
+
+    fn Invoke(&self, _pasyncresult: Ref<IMFAsyncResult>) -> windows_core::Result<()> {
+        if !self.queue.disposed.load(Ordering::Acquire) {
+            self.queue.available.lock().unwrap().push_back(self.slot_index);
+        }
+        Ok(())
+    }
+}
+
+struct PoolSlot {
+    texture: ID3D11Texture2D,
+    view: ID3D11VideoProcessorOutputView,
+    callback: IMFAsyncCallback,
+}
+
+/// Bounded pool of NV12 GPU textures tracked by `IMFTrackedSample` so the encoder never stalls.
+pub(crate) struct VideoTexturePool {
+    slots: Vec<PoolSlot>,
+    queue: Arc<PoolQueue>,
+}
+
+impl VideoTexturePool {
+    pub(crate) fn new(
+        graphics: &GraphicsDevice,
+        processor: &GpuVideoProcessor,
+        encoder_bind_flags: u32,
+    ) -> Result<Self> {
+        let queue = Arc::new(PoolQueue {
+            available: Mutex::new(VecDeque::with_capacity(TEXTURE_POOL_SIZE)),
+            disposed: AtomicBool::new(false),
+        });
+        let bind_flags = nv12_pool_bind_flags(encoder_bind_flags);
+        let mut slots = Vec::with_capacity(TEXTURE_POOL_SIZE);
+        for index in 0..TEXTURE_POOL_SIZE {
+            let texture = graphics.create_texture(
+                processor.output_width,
+                processor.output_height,
+                DXGI_FORMAT_NV12,
+                bind_flags,
+            )?;
+            let view = processor.create_output_view(&texture)?;
+            let callback: IMFAsyncCallback = SampleReleaseCallback {
+                slot_index: index,
+                queue: Arc::clone(&queue),
+            }
+            .into();
+            slots.push(PoolSlot {
+                texture,
+                view,
+                callback,
+            });
+            queue.available.lock().unwrap().push_back(index);
+        }
+        Ok(Self { slots, queue })
+    }
+
+    pub(crate) fn try_rent(&self) -> Option<usize> {
+        self.queue.available.lock().unwrap().pop_front()
+    }
+
+    pub(crate) fn return_slot(&self, index: usize) {
+        if !self.queue.disposed.load(Ordering::Acquire) {
+            self.queue.available.lock().unwrap().push_back(index);
+        }
+    }
+
+    pub(crate) fn view(&self, index: usize) -> &ID3D11VideoProcessorOutputView {
+        &self.slots[index].view
+    }
+
+    pub(crate) fn create_sample(&self, index: usize) -> Result<IMFSample> {
+        let slot = &self.slots[index];
+        let sample = unsafe { MFCreateVideoSampleFromSurface(None) }
+            .context("MFCreateVideoSampleFromSurface failed")?;
+        let build = (|| -> Result<IMFSample> {
+            let buffer = unsafe {
+                MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &slot.texture, 0, false)
+            }
+            .context("MFCreateDXGISurfaceBuffer failed")?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            unsafe { slot.texture.GetDesc(&mut desc) };
+            let nv12_len = desc
+                .Width
+                .checked_mul(desc.Height)
+                .and_then(|n| n.checked_mul(3))
+                .map(|n| n / 2)
+                .context("NV12 buffer length overflow")?;
+            unsafe { buffer.SetCurrentLength(nv12_len) }?;
+            unsafe { sample.AddBuffer(&buffer) }?;
+            let tracked: IMFTrackedSample = sample
+                .cast()
+                .context("querying IMFTrackedSample on video sample")?;
+            unsafe { tracked.SetAllocator(&slot.callback, None) }
+                .context("IMFTrackedSample::SetAllocator failed")?;
+            Ok(sample)
+        })();
+        if build.is_err() {
+            self.return_slot(index);
+        }
+        build
+    }
+}
+
+impl Drop for VideoTexturePool {
+    fn drop(&mut self) {
+        self.queue.disposed.store(true, Ordering::Release);
+        self.queue.available.lock().unwrap().clear();
+    }
+}
+
+/// Media Foundation `IMFSinkWriter` H.264/HEVC + 48 kHz stereo AAC MP4 writer.
+pub(crate) struct MediaFoundationWriter {
+    writer: IMFSinkWriter,
+    _device_manager: IMFDXGIDeviceManager,
+    video_stream: u32,
+    audio_stream: Option<u32>,
+    started: bool,
+    finalized: bool,
+    pub(crate) encoder: VideoEncoderInfo,
+    pub(crate) encoder_bind_flags: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) frames_per_second: u32,
+    pub(crate) adjustment_note: Option<String>,
+}
+
+impl MediaFoundationWriter {
+    pub(crate) fn create(
+        graphics: &GraphicsDevice,
+        options: &RecordingOptions,
+        width: u32,
+        height: u32,
+    ) -> Result<Self> {
+        let attempts = build_encoder_attempts(
+            width,
+            height,
+            options.frames_per_second,
+            options.video_bitrate,
+            options.require_hardware_encoder,
+        );
+        let mut last_err: Option<anyhow::Error> = None;
+
+        for (index, attempt) in attempts.iter().copied().enumerate() {
+            match Self::try_open(graphics, options, attempt) {
+                Ok(mut writer) => {
+                    if index > 0
+                        || attempt.width != width
+                        || attempt.height != height
+                        || attempt.frames_per_second != options.frames_per_second
+                        || attempt.video_bitrate != options.video_bitrate
+                        || attempt.codec != EncoderCodec::H264
+                        || !attempt.full_media_type
+                        || !attempt.enable_hardware_transforms
+                    {
+                        writer.adjustment_note = Some(format!(
+                            "Encoder negotiated {} {}x{} @ {} FPS, {} kbps{}{}",
+                            attempt.codec.display_name(),
+                            attempt.width,
+                            attempt.height,
+                            attempt.frames_per_second,
+                            attempt.video_bitrate / 1000,
+                            if attempt.full_media_type {
+                                ""
+                            } else {
+                                " (minimal media type)"
+                            },
+                            if attempt.enable_hardware_transforms {
+                                ""
+                            } else {
+                                " (software MFT)"
+                            },
+                        ));
+                    }
+                    return Ok(writer);
+                }
+                Err(err) => {
+                    let is_invalid_mt = err.chain().any(|cause| {
+                        cause
+                            .downcast_ref::<windows_core::Error>()
+                            .is_some_and(|we| we.code() == MF_E_INVALIDMEDIATYPE)
+                    });
+                    // On HEVC attempts, any negotiation or hardware-encoder mismatch falls through to H.264.
+                    if attempt.codec == EncoderCodec::Hevc || is_invalid_mt {
+                        if is_invalid_mt {
+                            last_err = Some(err);
+                        }
+                        continue;
+                    }
+                    return Err(err);
+                }
+            }
+        }
+
+        let detail = last_err
+            .map(|e| format!(" Last error: {e:#}"))
+            .unwrap_or_default();
+        bail!(
+            "Windows Media Foundation rejected the video format ({width}x{height} at {} FPS, {} kbps). \
+             Update your graphics driver, install the Windows Media Feature Pack if using a Windows N edition, \
+             or disable the built-in screen recorder to use FFmpeg.{detail}",
+            options.frames_per_second,
+            options.video_bitrate / 1000,
+        )
+    }
+
+    fn try_open(
+        graphics: &GraphicsDevice,
+        options: &RecordingOptions,
+        attempt: EncoderAttempt,
+    ) -> Result<Self> {
+        let mut reset_token = 0u32;
+        let mut device_manager = None;
+        unsafe { MFCreateDXGIDeviceManager(&mut reset_token, &mut device_manager) }
+            .context("MFCreateDXGIDeviceManager failed")?;
+        let device_manager = device_manager.context("MFCreateDXGIDeviceManager returned null")?;
+        unsafe { device_manager.ResetDevice(&graphics.device, reset_token) }
+            .context("IMFDXGIDeviceManager::ResetDevice failed")?;
+
+        let mut attrs = None;
+        unsafe { MFCreateAttributes(&mut attrs, 5) }.context("MFCreateAttributes failed")?;
+        let attrs = attrs.unwrap();
+        unsafe {
+            if attempt.enable_hardware_transforms {
+                attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+            }
+            if attempt.full_media_type {
+                attrs.SetUINT32(&MF_LOW_LATENCY, 1)?;
+            }
+            attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
+            attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
+            attrs.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, &device_manager)?;
+        }
+
+        let url = HSTRING::from(options.output_path.as_os_str());
+        let writer = unsafe { MFCreateSinkWriterFromURL(&url, None, &attrs) }
+            .context("MFCreateSinkWriterFromURL failed")?;
+
+        let codec_guid = match attempt.codec {
+            EncoderCodec::H264 => MFVideoFormat_H264,
+            EncoderCodec::Hevc => MFVideoFormat_HEVC,
+        };
+        let video_out = create_video_type(
+            codec_guid,
+            attempt.width,
+            attempt.height,
+            attempt.frames_per_second,
+            attempt.full_media_type,
+        )?;
+        unsafe {
+            video_out.SetUINT32(&MF_MT_AVG_BITRATE, attempt.video_bitrate)?;
+            if attempt.full_media_type {
+                // HEVC Main (1) / H.264 Main (77)
+                let profile = if attempt.codec == EncoderCodec::Hevc {
+                    1u32
+                } else {
+                    77u32
+                };
+                video_out.SetUINT32(&MF_MT_MPEG2_PROFILE, profile)?;
+            }
+        }
+        let video_stream = unsafe { writer.AddStream(&video_out) }?;
+
+        let video_in = create_video_type(
+            MFVideoFormat_NV12,
+            attempt.width,
+            attempt.height,
+            attempt.frames_per_second,
+            attempt.full_media_type,
+        )?;
+        unsafe { writer.SetInputMediaType(video_stream, &video_in, None) }?;
+
+        let audio_stream = if options.has_audio() {
+            Some(add_aac_audio_stream(
+                &writer,
+                options.audio_bitrate,
+                attempt.full_media_type,
+            )?)
+        } else {
+            None
+        };
+
+        let (encoder, encoder_bind_flags) = inspect_video_encoder(&writer, video_stream)?;
+        if options.require_hardware_encoder
+            && (!encoder.is_hardware_accelerated || !encoder.is_gpu_surface_aware)
+        {
+            bail!(
+                "Windows selected '{}', which does not provide D3D11 hardware video encoding on this GPU. \
+                 Disable RequireHardwareEncoder to allow Windows software encoding.",
+                encoder.name
+            );
+        }
+
+        unsafe { writer.BeginWriting() }.context("IMFSinkWriter::BeginWriting failed")?;
+
+        Ok(Self {
+            writer,
+            _device_manager: device_manager,
+            video_stream,
+            audio_stream,
+            started: true,
+            finalized: false,
+            encoder,
+            encoder_bind_flags,
+            width: attempt.width,
+            height: attempt.height,
+            frames_per_second: attempt.frames_per_second,
+            adjustment_note: None,
+        })
+    }
+
+    pub(crate) fn write_video(
+        &self,
+        sample: &IMFSample,
+        timestamp_hns: i64,
+        duration_hns: i64,
+        discontinuity: bool,
+    ) -> Result<()> {
+        unsafe {
+            sample.SetSampleTime(timestamp_hns)?;
+            sample.SetSampleDuration(duration_hns)?;
+            if discontinuity {
+                sample.SetUINT32(&MFSampleExtension_Discontinuity, 1)?;
+            }
+            self.writer.WriteSample(self.video_stream, sample)
+        }
+        .context("IMFSinkWriter::WriteSample (video) failed")
+    }
+
+    pub(crate) fn write_audio(&self, pcm: &[i16], frame_offset: i64) -> Result<()> {
+        let Some(audio_stream) = self.audio_stream else {
+            return Ok(());
+        };
+        let byte_len = std::mem::size_of_val(pcm) as u32;
+        let sample = unsafe { MFCreateSample() }?;
+        let buffer = unsafe { MFCreateMemoryBuffer(byte_len) }?;
+        let mut dst: *mut u8 = std::ptr::null_mut();
+        unsafe { buffer.Lock(&mut dst, None, None) }?;
+        unsafe {
+            std::ptr::copy_nonoverlapping(pcm.as_ptr() as *const u8, dst, byte_len as usize);
+            buffer.Unlock()?;
+            buffer.SetCurrentLength(byte_len)?;
+            sample.AddBuffer(&buffer)?;
+        }
+        let sample_time = audio_frame_to_hns(frame_offset);
+        let sample_end = audio_frame_to_hns(frame_offset + (pcm.len() as i64) / 2);
+        unsafe {
+            sample.SetSampleTime(sample_time)?;
+            sample.SetSampleDuration(sample_end - sample_time)?;
+            self.writer.WriteSample(audio_stream, &sample)
+        }
+        .context("IMFSinkWriter::WriteSample (audio) failed")
+    }
+
+    pub(crate) fn finish(&mut self) -> Result<()> {
+        if self.started && !self.finalized {
+            unsafe {
+                let _ = self.writer.NotifyEndOfSegment(self.video_stream);
+                self.writer.Finalize()
+            }
+            .context("IMFSinkWriter::Finalize failed")?;
+            self.finalized = true;
+        }
+        Ok(())
+    }
+}
+
+fn create_media_type(major: GUID, subtype: GUID) -> Result<IMFMediaType> {
+    let mt = unsafe { MFCreateMediaType() }?;
+    unsafe {
+        mt.SetGUID(&MF_MT_MAJOR_TYPE, &major)?;
+        mt.SetGUID(&MF_MT_SUBTYPE, &subtype)?;
+    }
+    Ok(mt)
+}
+
+fn create_video_type(
+    subtype: GUID,
+    width: u32,
+    height: u32,
+    fps: u32,
+    include_color_info: bool,
+) -> Result<IMFMediaType> {
+    let mt = create_media_type(MFMediaType_Video, subtype)?;
+    unsafe {
+        mt.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+        mt.SetUINT64(&MF_MT_FRAME_SIZE, pack_mf_ratio(width, height))?;
+        mt.SetUINT64(&MF_MT_FRAME_RATE, pack_mf_ratio(fps, 1))?;
+        mt.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_mf_ratio(1, 1))?;
+        if include_color_info {
+            mt.SetUINT32(&MF_MT_VIDEO_PRIMARIES, 2)?; // BT.709
+            mt.SetUINT32(&MF_MT_TRANSFER_FUNCTION, 5)?; // BT.709
+            mt.SetUINT32(&MF_MT_YUV_MATRIX, 1)?; // BT.709
+            mt.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, 2)?; // 16-235
+        }
+    }
+    Ok(mt)
+}
+
+fn add_aac_audio_stream(
+    writer: &IMFSinkWriter,
+    bitrate: u32,
+    include_profile_level: bool,
+) -> Result<u32> {
+    let out_mt = create_media_type(MFMediaType_Audio, MFAudioFormat_AAC)?;
+    unsafe {
+        out_mt.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+        out_mt.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000)?;
+        out_mt.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        out_mt.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, aac_avg_bytes_per_sec(bitrate))?;
+        out_mt.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
+        if include_profile_level {
+            out_mt.SetUINT32(&MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29)?;
+        }
+    }
+    let stream = unsafe { writer.AddStream(&out_mt) }?;
+
+    let in_mt = create_media_type(MFMediaType_Audio, MFAudioFormat_PCM)?;
+    unsafe {
+        in_mt.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+        in_mt.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000)?;
+        in_mt.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        in_mt.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
+        in_mt.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 192_000)?;
+        writer.SetInputMediaType(stream, &in_mt, None)?;
+    }
+    Ok(stream)
+}
+
+fn inspect_video_encoder(writer: &IMFSinkWriter, video_stream: u32) -> Result<(VideoEncoderInfo, u32)> {
+    let extended: IMFSinkWriterEx = writer
+        .cast()
+        .context("querying IMFSinkWriterEx for encoder inspection")?;
+    for i in 0..8u32 {
+        let mut category = GUID::zeroed();
+        let mut transform: Option<IMFTransform> = None;
+        if unsafe { extended.GetTransformForStream(video_stream, i, Some(&mut category), &mut transform) }.is_err() {
+            break;
+        }
+        let Some(transform) = transform else {
+            continue;
+        };
+        if category != MFT_CATEGORY_VIDEO_ENCODER {
+            continue;
+        }
+        configure_low_latency(&transform);
+        let attrs = unsafe { transform.GetAttributes() }
+            .context("IMFTransform::GetAttributes failed")?;
+        let hardware = mf_get_string(&attrs, &MFT_ENUM_HARDWARE_URL_Attribute)
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
+        let d3d11 = unsafe { attrs.GetUINT32(&MF_SA_D3D11_AWARE) }
+            .map(|v| v != 0)
+            .unwrap_or(false);
+        let name = mf_get_string(&attrs, &MFT_FRIENDLY_NAME_Attribute).unwrap_or_else(|_| {
+            if hardware {
+                "Windows hardware video encoder".into()
+            } else {
+                "Windows video encoder".into()
+            }
+        });
+        let bind_flags = unsafe { transform.GetInputStreamAttributes(0) }
+            .ok()
+            .and_then(|in_attrs| unsafe { in_attrs.GetUINT32(&MF_SA_D3D11_BINDFLAGS) }.ok())
+            .unwrap_or(0);
+        return Ok((
+            VideoEncoderInfo {
+                name,
+                is_hardware_accelerated: hardware,
+                is_gpu_surface_aware: d3d11,
+            },
+            bind_flags,
+        ));
+    }
+    bail!("Media Foundation did not expose the selected video encoder.")
+}
+
+fn configure_low_latency(transform: &IMFTransform) {
+    let Ok(codec) = transform.cast::<ICodecAPI>() else {
+        return;
+    };
+    if unsafe { codec.IsSupported(&CODECAPI_AVEncCommonLowLatency) }.is_ok() {
+        let val = VARIANT::from(true);
+        let _ = unsafe { codec.SetValue(&CODECAPI_AVEncCommonLowLatency, &val) };
+    }
+    if unsafe { codec.IsSupported(&CODECAPI_AVEncMPVDefaultBPictureCount) }.is_ok() {
+        let val = VARIANT::from(0u32);
+        let _ = unsafe { codec.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &val) };
+    }
+}
+
+/// Stages GPU BGRA textures to CPU memory and feeds [`crate::GifWriter`].
+pub(crate) struct GifFrameBridge {
+    staging: ID3D11Texture2D,
+    height: u32,
+    writer: Option<GifWriter>,
+}
+
+impl GifFrameBridge {
+    pub(crate) fn new(
+        graphics: &GraphicsDevice,
+        options: &RecordingOptions,
+        width: u32,
+        height: u32,
+    ) -> Result<Self> {
+        let staging = graphics.create_staging_bgra(width, height)?;
+        let writer = GifWriter::new(&options.output_path, width, height)?;
+        Ok(Self {
+            staging,
+            height,
+            writer: Some(writer),
+        })
+    }
+
+    pub(crate) fn try_write_texture(
+        &self,
+        graphics: &GraphicsDevice,
+        texture: &ID3D11Texture2D,
+        timestamp_ns: i64,
+    ) -> Result<bool> {
+        let writer = self.writer.as_ref().context("GIF writer already finished")?;
+        unsafe { graphics.context.CopyResource(&self.staging, texture) };
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        unsafe {
+            graphics
+                .context
+                .Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+        }
+        .context("mapping GIF BGRA staging texture")?;
+
+        let write_res = (|| -> Result<bool> {
+            let stride = mapped.RowPitch as usize;
+            let total_bytes = stride
+                .checked_mul(self.height as usize)
+                .context("GIF mapped slice overflow")?;
+            let slice = unsafe { std::slice::from_raw_parts(mapped.pData as *const u8, total_bytes) };
+            writer.try_write_bgra(slice, stride, timestamp_ns)
+        })();
+        unsafe { graphics.context.Unmap(&self.staging, 0) };
+        write_res
+    }
+
+    pub(crate) fn finish(
+        &mut self,
+        duration_ns: i64,
+        progress: impl FnMut(u8),
+        aborted: impl Fn() -> bool,
+    ) -> Result<()> {
+        let writer = self.writer.take().context("GIF writer already finalized")?;
+        writer.finish(duration_ns, progress, aborted)
+    }
+}

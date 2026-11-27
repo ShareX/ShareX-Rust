@@ -8081,6 +8081,7 @@ dependencies = [
  "sharex-image-effects",
  "sharex-imaging",
  "sharex-l10n",
+ "sharex-record",
  "sharex-region",
  "sharex-render",
  "sharex-session",
@@ -8235,6 +8236,8 @@ dependencies = [
  "sharex-core",
  "sharex-session",
  "uuid",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

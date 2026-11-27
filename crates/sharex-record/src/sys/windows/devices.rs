@@ -1,0 +1,248 @@
+//! Windows COM/MF lifecycle guards, QPC clock alignment, window exclusion, and device enumeration.
+
+use super::layout::hns_to_ns;
+use crate::{AudioDevice, CameraDevice, RecordingClock};
+use anyhow::{Context, Result, bail};
+use std::ffi::c_void;
+use std::sync::OnceLock;
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Foundation::{HWND, RPC_E_CHANGED_MODE};
+use windows::Win32::Media::Audio::{
+    DEVICE_STATE_ACTIVE, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+    eCapture, eCommunications, eMultimedia, eRender,
+};
+use windows::Win32::Media::MediaFoundation::{
+    IMFActivate, IMFAttributes, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME,
+    MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
+    MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, MF_VERSION, MFCreateAttributes,
+    MFEnumDeviceSources, MFSTARTUP_LITE, MFShutdown, MFStartup,
+};
+use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize, STGM_READ,
+};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+use windows_core::{GUID, PWSTR};
+
+/// Marks a Windows `HWND` with `WDA_EXCLUDEFROMCAPTURE` so ShareX's recorder bar and region
+/// border windows never appear inside captured video or screenshots.
+pub fn exclude_window_from_capture(hwnd: isize) -> Result<()> {
+    if hwnd == 0 {
+        bail!("Cannot exclude a null window handle from capture.");
+    }
+    unsafe {
+        SetWindowDisplayAffinity(HWND(hwnd as *mut c_void), WDA_EXCLUDEFROMCAPTURE)
+            .context("SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed")
+    }
+}
+
+/// RAII guard for COM initialization on the current thread.
+/// Accepts `RPC_E_CHANGED_MODE` when `allow_existing_apartment` is true (e.g. device listing on a UI STA thread).
+pub(crate) struct ComGuard {
+    should_uninit: bool,
+}
+
+impl ComGuard {
+    pub(crate) fn init_mta(allow_existing_apartment: bool) -> Result<Self> {
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr.is_ok() {
+            Ok(Self { should_uninit: true })
+        } else if allow_existing_apartment && hr == RPC_E_CHANGED_MODE {
+            Ok(Self { should_uninit: false })
+        } else {
+            Err(windows_core::Error::from(hr)).context("CoInitializeEx(COINIT_MULTITHREADED) failed")
+        }
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// RAII guard for `MFStartup` / `MFShutdown`.
+pub(crate) struct MfGuard;
+
+impl MfGuard {
+    pub(crate) fn startup() -> Result<Self> {
+        unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE) }.context("MFStartup failed")?;
+        Ok(Self)
+    }
+}
+
+impl Drop for MfGuard {
+    fn drop(&mut self) {
+        let _ = unsafe { MFShutdown() };
+    }
+}
+
+/// Converts a 100-nanosecond QPC timestamp (from WGC `SystemRelativeTime` or WASAPI `QPCPosition`)
+/// onto [`RecordingClock::now_ns`]'s process-local nanosecond epoch.
+pub(crate) fn qpc_hns_to_clock_ns(qpc_hns: i64) -> i64 {
+    static QPC_OFFSET_NS: OnceLock<i64> = OnceLock::new();
+    let offset = *QPC_OFFSET_NS.get_or_init(|| {
+        let mut freq = 0i64;
+        let mut counter = 0i64;
+        unsafe {
+            let _ = QueryPerformanceFrequency(&mut freq);
+            let _ = QueryPerformanceCounter(&mut counter);
+        }
+        let now_ns = RecordingClock::now_ns();
+        let qpc_ns = if freq > 0 {
+            ((counter as i128) * 1_000_000_000 / (freq as i128)) as i64
+        } else {
+            now_ns
+        };
+        now_ns.saturating_sub(qpc_ns)
+    });
+    hns_to_ns(qpc_hns).saturating_add(offset)
+}
+
+/// Reads a `PWSTR` returned by a COM method and frees it with `CoTaskMemFree`.
+pub(crate) unsafe fn pwstr_to_string_and_free(pwstr: PWSTR) -> String {
+    if pwstr.is_null() {
+        return String::new();
+    }
+    let result = unsafe { pwstr.to_string() }.unwrap_or_default();
+    unsafe { CoTaskMemFree(Some(pwstr.0 as *const c_void)) };
+    result
+}
+
+/// Reads a Media Foundation string attribute (`GetAllocatedString`) safely.
+pub(crate) fn mf_get_string(attrs: &IMFAttributes, key: &GUID) -> Result<String> {
+    let mut raw = PWSTR::null();
+    let mut len = 0u32;
+    unsafe { attrs.GetAllocatedString(key, &mut raw, &mut len) }?;
+    Ok(unsafe { pwstr_to_string_and_free(raw) })
+}
+
+/// Enumerates all active audio output endpoints usable for WASAPI loopback capture.
+pub(crate) fn list_system_audio_devices() -> Result<Vec<AudioDevice>> {
+    list_audio_devices(eRender)
+}
+
+/// Enumerates all active microphone / audio capture endpoints.
+pub(crate) fn list_microphones() -> Result<Vec<AudioDevice>> {
+    list_audio_devices(eCapture)
+}
+
+/// Resolves the default system audio output endpoint (`eRender` + `eMultimedia`).
+pub(crate) fn default_system_audio_device() -> Result<Option<AudioDevice>> {
+    default_audio_device(eRender)
+}
+
+/// Resolves the default microphone (`eCapture` + `eCommunications`, falling back to `eMultimedia`).
+pub(crate) fn default_microphone() -> Result<Option<AudioDevice>> {
+    default_audio_device(eCapture)
+}
+
+fn create_mm_enumerator() -> Result<IMMDeviceEnumerator> {
+    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
+        .context("creating Windows IMMDeviceEnumerator")
+}
+
+fn read_audio_device(endpoint: &IMMDevice) -> Result<AudioDevice> {
+    let id_ptr = unsafe { endpoint.GetId() }.context("IMMDevice::GetId failed")?;
+    let id = unsafe { pwstr_to_string_and_free(id_ptr) };
+    let store =
+        unsafe { endpoint.OpenPropertyStore(STGM_READ) }.context("OpenPropertyStore failed")?;
+    let value = unsafe { store.GetValue(&PKEY_Device_FriendlyName) }
+        .context("reading PKEY_Device_FriendlyName")?;
+    let name = match unsafe { PropVariantToStringAlloc(&value) } {
+        Ok(pwstr) => unsafe { pwstr_to_string_and_free(pwstr) },
+        Err(_) => String::new(),
+    };
+    Ok(AudioDevice { id, name })
+}
+
+fn default_audio_device(flow: EDataFlow) -> Result<Option<AudioDevice>> {
+    let _com = ComGuard::init_mta(true)?;
+    let enumerator = create_mm_enumerator()?;
+    let primary_role: ERole = if flow == eRender {
+        eMultimedia
+    } else {
+        eCommunications
+    };
+    let endpoint = match unsafe { enumerator.GetDefaultAudioEndpoint(flow, primary_role) } {
+        Ok(ep) => ep,
+        Err(_) if flow == eCapture => {
+            match unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eMultimedia) } {
+                Ok(ep) => ep,
+                Err(_) => return Ok(None),
+            }
+        }
+        Err(_) => return Ok(None),
+    };
+    Ok(read_audio_device(&endpoint).ok())
+}
+
+fn list_audio_devices(flow: EDataFlow) -> Result<Vec<AudioDevice>> {
+    let _com = ComGuard::init_mta(true)?;
+    let enumerator = create_mm_enumerator()?;
+    let collection = unsafe { enumerator.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) }
+        .context("IMMDeviceEnumerator::EnumAudioEndpoints failed")?;
+    let count = unsafe { collection.GetCount() }.context("IMMDeviceCollection::GetCount failed")?;
+    let mut devices = Vec::with_capacity(count as usize);
+    for idx in 0..count {
+        if let Ok(endpoint) = unsafe { collection.Item(idx) }
+            && let Ok(dev) = read_audio_device(&endpoint)
+        {
+            devices.push(dev);
+        }
+    }
+    Ok(devices)
+}
+
+/// Enumerates video capture devices via Media Foundation (`MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID`).
+pub(crate) fn enum_video_device_activates() -> Result<Vec<IMFActivate>> {
+    let mut attrs: Option<IMFAttributes> = None;
+    unsafe { MFCreateAttributes(&mut attrs, 1) }.context("MFCreateAttributes failed")?;
+    let attrs = attrs.context("MFCreateAttributes returned null")?;
+    unsafe {
+        attrs.SetGUID(
+            &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
+            &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
+        )
+    }
+    .context("setting MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE")?;
+
+    let mut raw_ptr: *mut Option<IMFActivate> = std::ptr::null_mut();
+    let mut count = 0u32;
+    unsafe { MFEnumDeviceSources(&attrs, &mut raw_ptr, &mut count) }
+        .context("MFEnumDeviceSources failed")?;
+
+    let mut result = Vec::with_capacity(count as usize);
+    if !raw_ptr.is_null() {
+        for i in 0..count as usize {
+            let item = unsafe { std::ptr::read(raw_ptr.add(i)) };
+            if let Some(activate) = item {
+                result.push(activate);
+            }
+        }
+        unsafe { CoTaskMemFree(Some(raw_ptr as *const c_void)) };
+    }
+    Ok(result)
+}
+
+/// Lists available Windows webcams using persistent Media Foundation symbolic links as IDs.
+pub(crate) fn list_cameras() -> Result<Vec<CameraDevice>> {
+    let _com = ComGuard::init_mta(true)?;
+    let _mf = MfGuard::startup()?;
+    let activates = enum_video_device_activates()?;
+    let mut cameras = Vec::with_capacity(activates.len());
+    for activate in activates {
+        let attrs: IMFAttributes = activate.into();
+        if let (Ok(id), Ok(name)) = (
+            mf_get_string(&attrs, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK),
+            mf_get_string(&attrs, &MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME),
+        ) {
+            cameras.push(CameraDevice { id, name });
+        }
+    }
+    Ok(cameras)
+}
