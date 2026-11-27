@@ -1164,9 +1164,7 @@ impl FfmpegOptionsWindow {
                 ),
             )
             .child(
-                div()
-                    .h_full()
-                    .flex()
+                sharex_ui::text_menu::keeps_press(div().h_full().flex())
                     .child(spin("up", i::CHEVRON_UP, 1, false))
                     .child(spin("down", i::CHEVRON_DOWN, -1, true)),
             )
