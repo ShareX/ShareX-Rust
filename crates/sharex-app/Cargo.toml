@@ -35,6 +35,8 @@ serde_json.workspace = true
 global-hotkey = "0.7"
 fancy-regex = "0.14"
 async-channel = "2"
+# Watch folders: `FileSystemWatcher`'s created-file events (ReadDirectoryChangesW, inotify, FSEvents/kqueue).
+notify = "8"
 indexmap = "2"
 dirs.workspace = true
 raw-window-handle = "0.6"
@@ -60,8 +62,6 @@ ashpd = { version = "0.13", default-features = false, features = ["async-io", "s
 # Runs the portal watch on its own thread (`block_on`) and reads the signal stream. Already in the build through
 # ksni and async-io.
 futures-lite = "2"
-# Watch folders: `FileSystemWatcher`'s created-file events (ReadDirectoryChangesW, inotify, FSEvents/kqueue).
-notify = "8"
 # Desktop notifications with ShareX's own icon (GPUI's system notification has no icon field). Already in the build
 # through GPUI, same version and features.
 notify-rust = "4"

@@ -76,6 +76,24 @@ pub fn search_program_path(file_name: &str) -> Option<String> {
     }
 }
 
+/// Whether file names compare ignoring case, as .NET's `FileSystemWatcher` filters them: on Windows and macOS, not
+/// on Linux.
+pub const FILE_NAMES_IGNORE_CASE: bool = cfg!(any(windows, target_os = "macos"));
+
+/// `FileHelpers.IsFileLocked`: whether another program holds the file open so it can't be opened exclusively
+/// (`FileShare.None`). Elsewhere than Windows nothing locks a file that way, so it never is.
+pub fn is_file_locked(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        windows::is_file_locked(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// Gives the finished file `from` the name `to` in one step, failing instead of replacing a file named `to`, like
 /// .NET's `File.Move`. Both paths must be in the same folder. Windows: `MoveFileExW` without
 /// `MOVEFILE_REPLACE_EXISTING`, which also works on FAT32 and exFAT. Elsewhere: a hard link, then `from` is
