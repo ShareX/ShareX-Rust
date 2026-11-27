@@ -144,6 +144,61 @@ pub fn system_time_zones() -> Option<Vec<super::SystemTimeZone>> {
     Some(zones)
 }
 
+/// [`super::is_file_locked`] on Windows: opening it for reading with no sharing fails with a sharing violation.
+pub fn is_file_locked(path: &std::path::Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).share_mode(0).open(path).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
+}
+
+/// [`super::search_program_path`] on Windows.
+pub fn search_program_path(file_name: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY_CLASSES_ROOT, KEY_READ};
+    // `HKEY_CLASSES_ROOT\Applications\<file>\shell\<open|edit>\command`, its default value.
+    for command in ["open", "edit"] {
+        if let Some(value) = registry_string(HKEY_CLASSES_ROOT, &format!(r"Applications\{file_name}\shell\{command}\command"), "") {
+            let path = crate::external_program::parse_quote_string(&value);
+            if !path.is_empty() && std::path::Path::new(&path).is_file() {
+                return Some(path);
+            }
+        }
+    }
+    // The value names of `MuiCache`, without `.ApplicationCompany` / `.FriendlyAppName`.
+    let key = wide(r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache");
+    let mut root: HKEY = std::ptr::null_mut();
+    // SAFETY: `key` is NUL-terminated; the opened key is closed below.
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, KEY_READ, &mut root) } != ERROR_SUCCESS {
+        return None;
+    }
+    let mut found = None;
+    for index in 0.. {
+        let mut name = vec![0u16; 1024];
+        let mut len = name.len() as u32;
+        // SAFETY: `name` holds `len` characters; the type and data are not asked for.
+        let status = unsafe {
+            RegEnumValueW(root, index, name.as_mut_ptr(), &mut len, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut())
+        };
+        if status == ERROR_MORE_DATA {
+            continue;
+        }
+        if status != ERROR_SUCCESS {
+            break;
+        }
+        let mut path = String::from_utf16_lossy(&name[..len as usize]);
+        for trim in [".ApplicationCompany", ".FriendlyAppName"] {
+            if ends_with_ignore_case(&path, trim) {
+                path.truncate(path.len() - trim.len());
+            }
+        }
+        if ends_with_ignore_case(&path, file_name) && std::path::Path::new(&path).is_file() {
+            found = Some(path);
+            break;
+        }
+    }
+    // SAFETY: `root` was opened above.
+    unsafe { RegCloseKey(root) };
+    found
+}
+
 /// [`super::run_program`] on Windows: the command line is `"program" arguments`, as .NET builds it, and a hidden
 /// window is `CREATE_NO_WINDOW`.
 pub fn run_program(program: &std::path::Path, arguments: &str, hidden: bool) -> std::io::Result<()> {
@@ -293,4 +348,10 @@ mod tests {
         );
         assert_eq!(system_option_string(&key.0, "Other"), None);
     }
+}
+
+/// `EndsWith(suffix, OrdinalIgnoreCase)` for an ASCII suffix, without slicing inside a character.
+fn ends_with_ignore_case(text: &str, suffix: &str) -> bool {
+    let start = text.len().wrapping_sub(suffix.len());
+    text.len() >= suffix.len() && text.is_char_boundary(start) && text[start..].eq_ignore_ascii_case(suffix)
 }

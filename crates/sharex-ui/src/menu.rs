@@ -134,7 +134,7 @@ impl RenderOnce for Menu {
         // (`MenuItem`'s popup) are padded with `MenuFlyoutPresenterThemePadding` (6,2) instead; their items are still
         // the flyout's logical descendants, so they keep the 6,2 margins. Context menus (`ContextMenu`): padding
         // `ShareX.Density.Menu.Padding` (6,2), items and separators without margins. The two density paddings follow
-        // the Menus spacing slider. The frame (radius, border, shadow) is the main window menus' ([`crate::flyout::chrome`]):
+        // the Menus spacing slider. The frame (radius, border, no shadow) is the main window menus' ([`crate::flyout::chrome`]):
         // Fluent's presenter frame for a flyout and every submenu, ShareX's `ContextMenu` style for a context menu.
         let d = theme.density.clone();
         let chrome = crate::flyout::chrome(self.style == MenuStyle::Flyout, self.depth, &p);
@@ -188,8 +188,7 @@ impl RenderOnce for Menu {
             .map(|m| crate::flyout::thickness_padding(m, padding))
             .flex()
             .flex_col()
-            .min_w(px(160.0))
-            .when(chrome.shadow, |m| m.shadow_md());
+            .min_w(px(160.0));
 
         // The icon column: a 13px icon (the `IconPresenter` takes the item's font size) in a 16px column, then
         // `MenuIconPresenterMargin` (12px). A panel without any icon (Open recent's files) has no column, so its

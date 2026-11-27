@@ -26,6 +26,11 @@ fn check_box_text(checked: bool, enabled: bool, p: &Palette) -> StateText {
 /// A `CheckBox` (Fluent): a 20px box with radius 4 (`Control.Background` and a 1px border, the accent with a white
 /// check mark when checked) and an 8px gap to the label. `min_height` is 32 in settings (`CheckBox.setting`).
 /// The label's colour follows the state ([`check_box_text`]).
+///
+/// The label is the check box's string content, an `AccessText` in Inter 13, as wide as Avalonia lays it out
+/// ([`crate::rounded_text`]). Its weight is Regular, what every settings window's `CheckBox.setting` (and the
+/// other window styles that set `FontWeight="Normal"`) asks for; a plain `CheckBox` under ShareX's own `CheckBox`
+/// style is SemiBold, so chain `.font_weight(FontWeight::SEMIBOLD)` for one (#575: the History window's filters).
 pub fn check_box(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -36,7 +41,7 @@ pub fn check_box(
 ) -> gpui::Stateful<gpui::Div> {
     let label: SharedString = label.into();
     // The label names the check box.
-    crate::a11y::name(check_box_with(id, label.clone(), checked, enabled, p, on_toggle), label)
+    crate::a11y::name(check_box_with(id, crate::rounded_text::rounded_text(label.clone()), checked, enabled, p, on_toggle), label)
 }
 
 /// [`check_box`] with any element as its label (an `AccessText` whose access key is underlined while Alt is held).
@@ -73,7 +78,7 @@ pub fn check_box_with(
         .flex()
         .items_center()
         .gap(px(8.0))
-        // `CheckBox` asks for SemiBold, which the reference draws with Inter Regular's widths (`fonts::INTER`).
+        // The weight most check boxes get: see `check_box`.
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(text.rest))
         .when(enabled, |d| d.hover(move |s| s.text_color(hsla(text.hover))))
@@ -541,7 +546,10 @@ pub fn switch_pill(on: bool, p: &Palette) -> gpui::Div {
 }
 
 /// A `ToggleSwitch` (Fluent) with its header above: a 40x20 pill (1px border when off, the accent when on) with
-/// a 10px knob, in a 32px tall row.
+/// a 10px knob, in a 32px tall row. The header is its string content, an `AccessText` in Inter SemiBold 13 (ShareX's
+/// `ToggleSwitch` style), laid out as Avalonia does ([`crate::rounded_text`]); measured on the reference (#575),
+/// "Remember search text" is 142x54. Fluent's `ToggleSwitch` is left aligned, so in a column it is as wide as its
+/// header, not the column.
 pub fn toggle_switch(
     id: impl Into<ElementId>,
     header: impl Into<SharedString>,
@@ -552,11 +560,13 @@ pub fn toggle_switch(
     let pill = switch_pill(on, p);
     let header: SharedString = header.into();
     crate::a11y::switch(div().id(id), header.clone(), on)
+        .self_start()
         .flex()
         .flex_col()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(p.text))
-        .child(div().mb(px(4.0)).child(header))
+        // Fluent's `ToggleSwitchTopHeaderMargin` (0,0,0,6) under the 16px header: 54 high in all, as measured.
+        .child(content_text(div().mb(px(6.0)).flex()).child(crate::rounded_text::rounded_text(header)))
         .child(div().h(px(32.0)).flex().items_center().child(pill))
         .cursor_pointer()
         .on_click(move |_, w, cx| on_toggle(!on, w, cx))

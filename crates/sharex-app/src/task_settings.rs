@@ -30,6 +30,11 @@ use sharex_uploaders::UploaderService;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+#[path = "task_settings_actions.rs"]
+mod actions;
+#[path = "task_settings_watch_folders.rs"]
+mod watch_folders_page;
+
 /// Which task settings the window edits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -1926,7 +1931,14 @@ fn remove_uploader_filter(task: &mut TaskSettings, defaults: &TaskSettings, inde
     }
 }
 
-fn pages(t: Target, filters_editor: &Entity<UploaderFiltersEditorState>, ui: &Entity<TaskSettingsUiState>, cx: &App) -> Vec<Page> {
+fn pages(
+    t: Target,
+    filters_editor: &Entity<UploaderFiltersEditorState>,
+    ui: &Entity<TaskSettingsUiState>,
+    actions: &Entity<actions::ActionsState>,
+    watch_folders: &Entity<watch_folders_page::WatchFoldersState>,
+    cx: &App,
+) -> Vec<Page> {
     let p = Pages { t };
     let child = |mut page: Page| {
         page.level = 1;
@@ -1952,6 +1964,8 @@ fn pages(t: Target, filters_editor: &Entity<UploaderFiltersEditorState>, ui: &En
     pages.push(p.tools_page(ui));
     pages.push(child(p.image_editor_page(ui)));
     pages.push(child(p.mouse_highlighter_page(ui)));
+    pages.push(p.actions_page(actions));
+    pages.push(p.watch_folders_page(watch_folders));
     pages.push(p.advanced_page());
     for page in &mut pages {
         for card in &mut page.cards {
@@ -1974,11 +1988,17 @@ fn open(t: Target, cx: &mut App) {
     let filters_editor = cx.new(|_| UploaderFiltersEditorState::new());
     let ui_state = cx.new(|_| TaskSettingsUiState::new());
     let ui_for_pages = ui_state.clone();
+    let actions_state = cx.new(|_| actions::ActionsState::new());
+    let watch_folders_state = cx.new(|_| watch_folders_page::WatchFoldersState::new());
+    // `BuildActionsPage` → `AddDefaultExternalPrograms`: the image programs found on this system join the list.
+    actions::add_default_programs(t, cx);
     match sharex_ui::settings::open_settings_window(
         &title,
-        move |cx| pages(t, &filters_editor, &ui_for_pages, cx),
+        move |cx| pages(t, &filters_editor, &ui_for_pages, &actions_state, &watch_folders_state, cx),
         |cx| {
             crate::main_window::refresh(cx);
+            // `UpdateWatchFolderState` and friends: watch what the settings ask for now.
+            crate::watch_folders::sync(cx);
             cx.refresh_windows();
         },
         cx,

@@ -35,6 +35,8 @@ serde_json.workspace = true
 global-hotkey = "0.7"
 fancy-regex = "0.14"
 async-channel = "2"
+# Watch folders: `FileSystemWatcher`'s created-file events (ReadDirectoryChangesW, inotify, FSEvents/kqueue).
+notify = "8"
 indexmap = "2"
 dirs.workspace = true
 raw-window-handle = "0.6"
