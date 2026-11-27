@@ -101,8 +101,8 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::HashCheck => crate::hash_checker_window::show(file_path, cx),
         HotkeyType::Metadata => crate::metadata_window::show(file_path, cx),
         HotkeyType::StripMetadata => match file_path {
-            Some(path) => strip_metadata(path, cx),
-            None => strip_metadata_dialog(cx),
+            Some(path) => strip_metadata(path, task.clone(), cx),
+            None => strip_metadata_dialog(task.clone(), cx),
         },
         HotkeyType::FileUpload => match file_path {
             Some(path) => crate::upload_jobs::upload_file(path, task, cx),
@@ -273,6 +273,8 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
     }
     let finish = |image: Option<image::RgbaImage>, meta: TaskMetadata, task: TaskSettings, cx: &mut App| {
         if let Some(image) = image {
+            // `CaptureBase.AfterCapture`: the capture sound, then the image's task.
+            crate::sound::play(sharex_core::NotificationSound::Capture, &task);
             tasks::run_capture_task(image, meta, task, cx);
         }
     };
@@ -420,6 +422,7 @@ fn region_capture(screenshot: Screenshot, task: TaskSettings, cx: &mut App) {
                 Some(w) => TaskMetadata { window_title: Some(w.title), process_name: Some(w.app_name), ..Default::default() },
                 None => TaskMetadata::default(),
             };
+            crate::sound::play(sharex_core::NotificationSound::Capture, &task);
             tasks::run_capture_task(image, meta, task, cx);
         }
     });
@@ -600,6 +603,7 @@ fn transparent_region(task: TaskSettings, cx: &mut App) {
                 };
                 AppState::get_mut(cx).last_region = Some(rect);
                 AppState::get_mut(cx).last_regions = vec![rect];
+                crate::sound::play(sharex_core::NotificationSound::Capture, &task);
                 tasks::run_capture_task(image, meta, task, cx);
             });
         })
@@ -712,25 +716,26 @@ fn screenshots_folder_to_open(sub: std::path::PathBuf, parent: std::path::PathBu
 
 /// `TaskHelpers.StripMetadata()`: asks for a file (`FileHelpers.BrowseFile`), then strips it; nothing happens when
 /// the dialog is cancelled.
-fn strip_metadata_dialog(cx: &mut App) {
+fn strip_metadata_dialog(task: TaskSettings, cx: &mut App) {
     let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await
             && let Some(file) = paths.into_iter().next()
         {
-            cx.update(|cx| strip_metadata(file, cx));
+            cx.update(|cx| strip_metadata(file, task, cx));
         }
     })
     .detach();
 }
 
 /// `TaskHelpers.StripMetadata(filePath)`: strips the file's metadata off the UI thread and shows the error box
-/// (`Exception.ShowError`) when that fails. The ActionCompleted sound that follows a success waits on #41.
-fn strip_metadata(path: std::path::PathBuf, cx: &mut App) {
+/// (`Exception.ShowError`) when that fails, or plays the ActionCompleted sound when it worked.
+fn strip_metadata(path: std::path::PathBuf, task: TaskSettings, cx: &mut App) {
     cx.spawn(async move |cx| {
         let failure = cx.background_executor().spawn(async move { strip_failure(&path) }).await;
-        if let Some(failure) = failure {
-            cx.update(|cx| crate::message_box::show_over_active(failure, |_, _, _| {}, cx));
+        match failure {
+            Some(failure) => cx.update(|cx| crate::message_box::show_over_active(failure, |_, _, _| {}, cx)),
+            None => crate::sound::play(sharex_core::NotificationSound::ActionCompleted, &task),
         }
     })
     .detach();

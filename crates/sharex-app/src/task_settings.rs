@@ -318,7 +318,7 @@ impl Pages {
         Page { id: "task", level: 0, icon: i::KEYBOARD, title: s(m::TaskSettingsWindow_Task), cards }
     }
 
-    fn notifications_page(&self) -> Page {
+    fn notifications_page(&self, ui: &Entity<TaskSettingsUiState>) -> Page {
         let g = Some("UseDefaultGeneralSettings");
         let mut cards: Vec<Card> = Vec::new();
         cards.push(Card::new(
@@ -353,7 +353,59 @@ impl Pages {
                 self.check(m::TaskSettingsWindow_DisableToastNotificationsOnFullscreen, "GeneralSettings.DisableNotificationsOnFullscreen", g),
             ],
         ));
+        // `Custom sounds`: each "Use custom ... sound" check box over its file box and browse button, which it enables.
+        let mut sounds = Vec::new();
+        for (label, use_path, file_path) in [
+            (m::TaskSettingsWindow_UseCustomCaptureSound, "GeneralSettings.UseCustomCaptureSound", "GeneralSettings.CustomCaptureSoundPath"),
+            (m::TaskSettingsWindow_UseCustomTaskCompletedSound, "GeneralSettings.UseCustomTaskCompletedSound", "GeneralSettings.CustomTaskCompletedSoundPath"),
+            (m::TaskSettingsWindow_UseCustomActionCompletedSound, "GeneralSettings.UseCustomActionCompletedSound", "GeneralSettings.CustomActionCompletedSoundPath"),
+            (m::TaskSettingsWindow_UseCustomErrorSound, "GeneralSettings.UseCustomErrorSound", "GeneralSettings.CustomErrorSoundPath"),
+        ] {
+            sounds.push(self.sound_path(ui, label, use_path, file_path, g));
+        }
+        // The card's `StackPanel` puts 6 between the sounds.
+        cards.push(Card::new(s(m::TaskSettingsWindow_CustomSounds), sounds).spacing(6.0));
         Page { id: "general-notifications", level: 0, icon: i::BELL, title: s(m::TaskSettingsWindow_Notifications), cards }
+    }
+
+    /// `SoundPath`: the check box, and 3 below it the path box (`TextBox.form-control`, 40 high) with a "..." button
+    /// (`Button.compact`) 6 to its right that picks a WAV file (`TaskSettingsWindow_ChooseAudioFile`); both are
+    /// enabled while the check box is on (`BindEnabled`).
+    fn sound_path(&self, ui: &Entity<TaskSettingsUiState>, label: Key, use_path: &'static str, file_path: &'static str, section: Option<&'static str>) -> Row {
+        let t = self.t;
+        let ui = ui.clone();
+        Row::Custom(Rc::new(move |window, cx| {
+            let card_enabled = section.is_none_or(|flag| t.overrides(flag, cx));
+            let checked = t.get(use_path, cx).as_bool().unwrap_or(false);
+            let enabled = card_enabled && checked;
+            let p = Theme::get(cx).palette.clone();
+            let current = t.get(file_path, cx).as_str().unwrap_or_default().to_string();
+            let input = ensure_ui_input(&ui, file_path, current.clone(), move |v, cx| t.set(file_path, Value::String(v), cx), window, cx);
+            // The browse button set the path: the box shows it, unless it is being typed in.
+            let focus = gpui::Focusable::focus_handle(&input, cx);
+            if input.read(cx).value().as_ref() != current.as_str() && !focus.is_focused(window) {
+                input.update(cx, |s, cx| s.set_value(current, window, cx));
+            }
+            sharex_ui::focus::skip_input(&input, !enabled, cx);
+            let check = sharex_ui::form::check_box(SharedString::from(format!("{use_path}-check")), tr(label), checked, card_enabled, &p, move |v, window, cx| {
+                t.set(use_path, Value::Bool(v), cx);
+                window.refresh();
+            })
+            .my(px(0.0));
+            let text_box = settings_text_box_for(&focus, enabled, &p, &Theme::get(cx).density)
+                .h(px(40.0))
+                .flex_1()
+                .min_w_0()
+                .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&input), tr(label)).disabled(!enabled), &input));
+            let browse = compact_button(SharedString::from(format!("{file_path}-browse")), "...", enabled, &p, move |_, cx| browse_sound(t, file_path, cx));
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .child(check)
+                .child(div().flex().items_center().gap(px(6.0)).child(text_box).child(browse))
+                .into_any_element()
+        }))
     }
 
     fn image_page(&self, ui: &Entity<TaskSettingsUiState>, cx: &App) -> Page {
@@ -1589,6 +1641,23 @@ impl TaskSettingsUiState {
     }
 }
 
+/// "..." of a custom sound: picks the WAV file (`PickFileAsync(ChooseAudioFile, WaveAudio, "*.wav")`; GPUI's file
+/// dialog has no file type filter).
+fn browse_sound(t: Target, file_path: &'static str, cx: &mut App) {
+    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(m::TaskSettingsWindow_ChooseAudioFile).into()) });
+    cx.spawn(async move |cx| {
+        if let Ok(Ok(Some(paths))) = receiver.await
+            && let Some(path) = paths.into_iter().next()
+        {
+            cx.update(|cx| {
+                t.set(file_path, Value::String(path.to_string_lossy().into_owned()), cx);
+                cx.refresh_windows();
+            });
+        }
+    })
+    .detach();
+}
+
 fn ensure_ui_input(
     ui: &Entity<TaskSettingsUiState>,
     key: &str,
@@ -1950,7 +2019,7 @@ fn pages(
         pages.push(p.task_page());
     }
     pages.push(parent("general", i::SETTINGS, m::TaskSettingsWindow_General, p.override_card(m::TaskSettingsWindow_OverrideGeneralSettings, "UseDefaultGeneralSettings", None)));
-    pages.push(child(p.notifications_page()));
+    pages.push(child(p.notifications_page(ui)));
     pages.push(p.image_page(ui, cx));
     pages.push(child(p.image_effects_page()));
     pages.push(child(p.thumbnail_page()));

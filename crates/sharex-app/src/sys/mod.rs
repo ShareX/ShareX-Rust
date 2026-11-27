@@ -57,6 +57,14 @@ pub mod recycle;
 #[path = "recycle_other.rs"]
 pub mod recycle;
 
+/// Notification sounds (`SoundPlayer`): Windows only, as in the reference.
+#[cfg(windows)]
+#[path = "sound_windows.rs"]
+pub mod sound;
+#[cfg(not(windows))]
+#[path = "sound_other.rs"]
+pub mod sound;
+
 pub mod hotkeys_protocol;
 #[cfg(all(unix, not(target_os = "macos")))]
 #[path = "hotkeys_linux.rs"]
