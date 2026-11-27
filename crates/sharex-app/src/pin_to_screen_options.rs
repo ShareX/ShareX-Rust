@@ -411,20 +411,18 @@ fn row(label: &'static str, control: impl IntoElement, p: &Palette) -> gpui::Div
 }
 
 /// A `*,Auto` row (MinHeight 30) of normal text and a `ToggleSwitch` without its On and Off text.
-fn switch_row(id: &'static str, label: &'static str, on: bool, p: &Palette, on_toggle: impl Fn(&mut OptionsWindow, &mut Context<OptionsWindow>) + 'static, cx: &mut Context<OptionsWindow>) -> gpui::Stateful<gpui::Div> {
-    // A toggle switch named after the text beside it (D034).
-    sharex_ui::a11y::switch(div().id(id), label, on)
-        .min_h(px(30.0))
-        .flex()
-        .items_center()
-        .cursor_pointer()
-        .child(div().flex_1().font_weight(FontWeight::NORMAL).child(label))
-        .child(form::switch_pill(on, p))
-        .on_click(cx.listener(move |this, _, _, cx| {
+fn switch_row(id: &'static str, label: &'static str, on: bool, p: &Palette, on_toggle: impl Fn(&mut OptionsWindow, &mut Context<OptionsWindow>) + 'static, cx: &mut Context<OptionsWindow>) -> gpui::Div {
+    form::switch_row(
+        id,
+        label,
+        on,
+        true,
+        p,
+        cx.listener(move |this, _, _, cx| {
             on_toggle(this, cx);
             cx.notify();
-        }))
-        .map(|d| sharex_ui::focus::tab_stop(d, true, p))
+        }),
+    )
 }
 
 impl Render for OptionsWindow {

@@ -30,7 +30,6 @@ use sharex_l10n::{tools as s, tr};
 use sharex_theme::Palette;
 use sharex_tools::directory_indexer::{self as indexer, IndexerOutput, IndexerSettings};
 use sharex_ui::combo::{self, ComboKeys};
-use sharex_ui::controls::disabled_foreground;
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form, hsla, icon, Theme};
 use std::path::{Path, PathBuf};
@@ -643,21 +642,12 @@ impl DirectoryIndexerWindow {
             .child(div().flex_1().min_w_0().flex().child(control))
     }
 
-    /// A `*,Auto` row (MinHeight 30) of normal text and a `ToggleSwitch` without its On and Off text. Fluent's
-    /// switch is 32 tall and keeps its 12px content margin on the right even with empty content (measured on the
-    /// reference).
-    fn switch_row(&self, toggle: Toggle, enabled: bool, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    /// A `*,Auto` row (MinHeight 30) of normal text and a `ToggleSwitch` without its On and Off text; only the switch
+    /// takes a click.
+    fn switch_row(&self, toggle: Toggle, enabled: bool, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
         let mut settings = self.settings.clone();
         let on = *toggle.value(&mut settings);
-        // A toggle switch named after the text beside it (the C# `ToggleSwitch` has no name, D034).
-        sharex_ui::a11y::switch(div().id(toggle.id()), toggle.label(), on)
-            .min_h(px(32.0))
-            .flex()
-            .items_center()
-            .child(div().flex_1().font_weight(FontWeight::NORMAL).child(toggle.label()))
-            .child(switch_pill(on, enabled, p).mr(px(12.0)))
-            .when(enabled, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle, cx))))
-            .map(|d| sharex_ui::focus::tab_stop(d, enabled, p))
+        form::switch_row(toggle.id(), toggle.label(), on, enabled, p, cx.listener(move |this, _, _, cx| this.toggle(toggle, cx)))
     }
 
     /// A `NumericUpDown` (height 40) with its placeholder: the number box, with the two spinner buttons side by side.
@@ -888,25 +878,6 @@ impl DirectoryIndexerWindow {
                 .child(body),
         )
     }
-}
-
-/// The switch of a `ToggleSwitch`, in Fluent's disabled colors when `enabled` is false.
-fn switch_pill(on: bool, enabled: bool, p: &Palette) -> gpui::Div {
-    if enabled {
-        return form::switch_pill(on, p);
-    }
-    let dim = disabled_foreground(p);
-    div()
-        .flex_none()
-        .w(px(40.0))
-        .h(px(20.0))
-        .rounded(px(10.0))
-        .flex()
-        .items_center()
-        .px(px(4.0))
-        .when(on, |d| d.bg(hsla(p.control_background_disabled)).justify_end())
-        .when(!on, |d| d.border_1().border_color(hsla(dim)))
-        .child(div().size(px(10.0)).rounded_full().bg(hsla(dim)))
 }
 
 /// A `TextBox` with its placeholder, disabled when `enabled` is false ([`fields::text_box_with`]). It is named after the
