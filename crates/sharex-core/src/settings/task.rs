@@ -1004,6 +1004,66 @@ impl Default for ScreenColorPickerOptions {
     }
 }
 
+crate::named_enum! {
+    /// `ShareX.Tools.MouseHighlightMode`.
+    pub enum MouseHighlightMode { Circle, Ripple }
+}
+
+/// Options for the Mouse highlighter (`ShareX.Tools.MouseHighlighterOptions`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct MouseHighlighterOptions {
+    pub auto_activate: bool,
+    pub mode: MouseHighlightMode,
+    pub highlight_primary_clicks: bool,
+    pub primary_color: DColor,
+    pub show_primary_release_crosshairs: bool,
+    pub highlight_secondary_clicks: bool,
+    pub secondary_color: DColor,
+    pub show_secondary_release_crosshairs: bool,
+    pub highlight_middle_clicks: bool,
+    pub middle_color: DColor,
+    pub show_middle_release_crosshairs: bool,
+    pub always_color: DColor,
+    pub radius: i32,
+    pub fade_delay: i32,
+    pub fade_duration: i32,
+    pub ripple_size: i32,
+    pub ripple_intensity: f64,
+    pub ripple_duration: i32,
+    pub follow_cursor_while_held: bool,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for MouseHighlighterOptions {
+    fn default() -> Self {
+        let argb = |v: u32| DColor(sharex_annotate::Rgba8::argb(v));
+        Self {
+            auto_activate: false,
+            mode: MouseHighlightMode::Ripple,
+            highlight_primary_clicks: true,
+            primary_color: argb(0xA636A9E1),
+            show_primary_release_crosshairs: false,
+            highlight_secondary_clicks: true,
+            secondary_color: argb(0xA659B86A),
+            show_secondary_release_crosshairs: false,
+            highlight_middle_clicks: true,
+            middle_color: argb(0xA6F2C14E),
+            show_middle_release_crosshairs: false,
+            always_color: argb(0x00FFFFFF),
+            radius: 20,
+            fade_delay: 500,
+            fade_duration: 250,
+            ripple_size: 60,
+            ripple_intensity: 0.7,
+            ripple_duration: 500,
+            follow_cursor_while_held: true,
+            other: Other::new(),
+        }
+    }
+}
+
 /// Options for Pin to screen (`ShareX.Tools.PinToScreenOptions`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
@@ -1098,6 +1158,8 @@ pub struct TaskSettingsTools {
     pub image_editor_options: sharex_annotate::EditorOptions,
     #[serde(deserialize_with = "null_as_default")]
     pub pin_to_screen_options: PinToScreenOptions,
+    #[serde(deserialize_with = "null_as_default")]
+    pub mouse_highlighter_options: MouseHighlighterOptions,
     #[serde(deserialize_with = "null_as_default")]
     pub image_combiner_options: ImageCombinerOptions,
     #[serde(flatten)]
@@ -1432,6 +1494,16 @@ mod image_capture_tools_tests {
         assert_eq!(defaults.image_editor_options().canvas_fill_color.to_hex_argb(), "#FF112233");
 
         assert!(tools.color_picker_options.recent_colors_selected);
+        let mh = tools.mouse_highlighter_options.clone();
+        assert_eq!((mh.mode, mh.radius, mh.ripple_size, mh.primary_color.0), (MouseHighlightMode::Ripple, 20, 60, sharex_annotate::Rgba8::argb(0xA636A9E1)));
+        let read: TaskSettingsTools = serde_json::from_str(
+            r#"{"MouseHighlighterOptions":{"AutoActivate":true,"Mode":"Circle","PrimaryColor":"200, 1, 2, 3","AlwaysColor":"Transparent","Radius":33}}"#,
+        )
+        .unwrap();
+        let mh = read.mouse_highlighter_options;
+        assert!(mh.auto_activate && mh.mode == MouseHighlightMode::Circle && mh.radius == 33);
+        assert_eq!(mh.primary_color.0, sharex_annotate::Rgba8::argb(0xC8010203));
+        assert_eq!(mh.always_color.0.a, 0);
         let standard: TaskSettingsTools = serde_json::from_str(r#"{"ColorPickerOptions":{"RecentColorsSelected":false}}"#).unwrap();
         assert!(!standard.color_picker_options.recent_colors_selected);
         assert_eq!(serde_json::to_value(&standard).unwrap()["ColorPickerOptions"]["RecentColorsSelected"], Value::Bool(false));

@@ -16,6 +16,7 @@ pub mod image_watermark;
 pub mod inspect_window;
 pub mod metadata;
 pub mod monitor_test;
+pub mod mouse_highlighter;
 pub mod network_monitor;
 pub mod ruler;
 pub mod screen_color_picker;
