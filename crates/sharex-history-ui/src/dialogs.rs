@@ -6,11 +6,17 @@ use sharex_core::settings::history::ImageHistoryThumbnailHeaderPosition as Heade
 use crate::widgets::{by_value, text_box, text_button};
 use crate::{is_image, is_text};
 use chrono::{DateTime, Local};
+use gpui::component::Sizable as _;
 use gpui::component::input::{InputState, Textarea, TextareaState};
 use gpui::{div, prelude::FluentBuilder, px, AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window};
 use sharex_history::{History, HistoryItem};
 use sharex_l10n::{history as s, tr};
 use sharex_ui::form::{check_box, toggle_switch};
+
+/// The frame padding of a `TextBox.dialog-multiline` (the global `TextBox` padding 8,6) around a textarea sized
+/// `Size::Size(16)`, whose own editor padding is 8,2 around 14px text.
+const DIALOG_TEXT_FRAME_PX: f32 = 0.0;
+const DIALOG_TEXT_FRAME_PY: f32 = 4.0;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{hsla, Theme};
@@ -286,7 +292,7 @@ impl HistoryView {
                     .flex_col()
                     .gap(px(12.0))
                     .child(heading(tr(s::HistoryWindows_History_statistics)))
-                    .child(sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(state, cx), true, &p).flex_1().min_h_0().items_start().py(px(6.0)).child(sharex_ui::text_menu::textarea(Textarea::new(state).appearance(false).readonly(true).h_full(), state)))
+                    .child(sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(state, cx), true, &p).flex_1().min_h_0().items_start().px(px(DIALOG_TEXT_FRAME_PX)).py(px(DIALOG_TEXT_FRAME_PY)).child(sharex_ui::text_menu::textarea(Textarea::new(state).appearance(false).readonly(true).with_size(gpui::component::Size::Size(px(16.0))).h_full(), state)))
                     .child(buttons().child(text_button("stats-close", tr(s::HistoryWindows_Close), true, &p).on_click(cx.listener(|this, _, w, cx| this.close_modal(w, cx)))))
                     .into_any_element(),
             ),
@@ -403,10 +409,11 @@ impl HistoryView {
                                 .flex_1()
                                 .h(px(110.0))
                                 .items_start()
-                                .py(px(6.0))
-                                .child(sharex_ui::text_menu::textarea(Textarea::new(tags).appearance(false).aria_label(tr(s::HistoryWindows_Tags)).h_full(), tags))
-                                // The frame padding 8,6 and the textarea's 10,8 come before the text.
-                                .children(crate::widgets::textarea_watermark(tags, tr(s::HistoryWindows_One_key_value_pair_per_line), 18.0, 14.0, cx)),
+                                .px(px(DIALOG_TEXT_FRAME_PX))
+                                .py(px(DIALOG_TEXT_FRAME_PY))
+                                .child(sharex_ui::text_menu::textarea(Textarea::new(tags).appearance(false).aria_label(tr(s::HistoryWindows_Tags)).with_size(gpui::component::Size::Size(px(16.0))).h_full(), tags))
+                                // The `TextBox` padding 8,6 comes before the text and the watermark.
+                                .children(crate::widgets::textarea_watermark(tags, tr(s::HistoryWindows_One_key_value_pair_per_line), 8.0, 6.0, cx)),
                         ),
                 );
                 (
@@ -695,9 +702,7 @@ fn number_box(id: &'static str, name: &'static str, state: &Entity<InputState>, 
         .pr_0()
         .child(div().flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(crate::widgets::input(state), name), state)))
         .child(
-            div()
-                .h_full()
-                .flex()
+            sharex_ui::text_menu::keeps_press(div().h_full().flex())
                 .child(button("up", sharex_icons::app::CHEVRON_UP).on_click(cx.listener(spin(step))))
                 .child(button("down", sharex_icons::app::CHEVRON_DOWN).on_click(cx.listener(spin(-step)))),
         )

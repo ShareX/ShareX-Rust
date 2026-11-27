@@ -748,9 +748,7 @@ fn number_editor(
                 ),
             )
             .child(
-                div()
-                    .h_full()
-                    .flex()
+                sharex_ui::text_menu::keeps_press(div().h_full().flex())
                     .child(spin("up", sharex_icons::app::CHEVRON_UP, 1, false))
                     .child(spin("down", sharex_icons::app::CHEVRON_DOWN, -1, true)),
             ),

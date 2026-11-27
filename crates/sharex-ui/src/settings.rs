@@ -545,9 +545,7 @@ impl SettingsView {
                             .child(reveal_input(&state, cx))
                             // `ButtonSpinner` on the right: two 34px buttons side by side, separated by the border color.
                             .child(
-                                div()
-                                    .h_full()
-                                    .flex()
+                                crate::text_menu::keeps_press(div().h_full().flex())
                                     .child(div().id(SharedString::from(format!("{key}-up"))).w(px(34.0)).h_full().border_l_1().border_color(hsla(p.border)).flex().items_center().justify_center().hover(|s| s.bg(hsla(p.control_background_hover))).child(icon(sharex_icons::app::CHEVRON_UP, 16.0, p.text)).on_click(step(1.0)))
                                     .child(div().id(SharedString::from(format!("{key}-down"))).w(px(34.0)).h_full().border_l_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)).flex().items_center().justify_center().hover(|s| s.bg(hsla(p.control_background_hover))).child(icon(sharex_icons::app::CHEVRON_DOWN, 16.0, p.text)).on_click(step(-1.0))),
                             ),

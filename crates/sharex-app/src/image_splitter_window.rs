@@ -284,9 +284,7 @@ impl ImageSplitterWindow {
             // the right and 1px down put the digits where the reference has them.
             .child(div().flex_1().min_w_0().mr(px(8.0)).relative().top(px(1.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(input).appearance(false).px_0(), tr(if is_columns { s::ImageSplitterWindow_Columns } else { s::ImageSplitterWindow_Rows })).text_center(), input)))
             .child(
-                div()
-                    .h_full()
-                    .flex()
+                sharex_ui::text_menu::keeps_press(div().h_full().flex())
                     .child(spin("up", i::CHEVRON_UP, false, can_up).when(can_up, |d| d.on_click(step(1))))
                     .child(spin("down", i::CHEVRON_DOWN, true, can_down).when(can_down, |d| d.on_click(step(-1)))),
             )

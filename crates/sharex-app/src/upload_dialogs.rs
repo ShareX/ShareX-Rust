@@ -3,6 +3,7 @@
 //! toolbar-colored header with an icon tile, a card holding the input or preview, and Cancel and the action button.
 
 use crate::state::AppState;
+use gpui::component::Sizable as _;
 use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui::{
     div, img, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, Global,
@@ -403,6 +404,7 @@ impl UploadDialog {
                     .bg(hsla(p.control_background))
                     .hover(move |s| s.bg(hover))
                     .font_weight(FontWeight::NORMAL)
+                    .child(sharex_ui::text_menu::frame(true))
                     .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(state, cx), true, p))
                     .child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(input(state), label), state)).children(watermark(state, placeholder, 0.0, cx))),
             )
@@ -432,6 +434,7 @@ impl UploadDialog {
                     .border_color(hsla(p.border))
                     .bg(hsla(p.control_background))
                     .hover(move |s| s.bg(hover))
+                    .child(sharex_ui::text_menu::frame(true))
                     .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(state, cx), true, p))
                     // `TextBox` padding 12, less the textarea's own editor padding of 10,8.
                     .px(px(2.0))
@@ -1305,6 +1308,7 @@ impl PromptDialog {
                         .bg(hsla(p.control_background))
                         .hover(move |s| s.bg(hover))
                         .font_weight(FontWeight::NORMAL)
+                        .child(sharex_ui::text_menu::frame(true))
                         .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(state, cx), true, p))
                         // Named after the title above it (D034).
                         .child(div().flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(input(state), prompt.display_title().to_string()), state))),
@@ -1437,14 +1441,16 @@ impl PromptDialog {
                         .border_1()
                         .border_color(hsla(p.border))
                         .bg(hsla(p.control_background))
+                        .child(sharex_ui::text_menu::frame(true))
                         .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(textarea, cx), true, p))
-                        .px(px(2.0))
-                        .py(px(4.0))
+                        // `Padding="10"`: the extra-small textarea pads its text 4 left and right and 0 above and below.
+                        .px(px(6.0))
+                        .py(px(10.0))
                         .font_family("Cascadia Mono")
                         .text_size(px(12.0))
                         .font_weight(FontWeight::NORMAL)
-                        // Named after the title above it (D034).
-                        .child(sharex_ui::text_menu::textarea(Textarea::new(textarea).appearance(false).aria_label(output_box_display_title(title).to_string()).readonly(true).h_full(), textarea)),
+                        // Named after the title above it (D034). Cascadia Mono 12 lines are 14 apart in ShareX.
+                        .child(sharex_ui::text_menu::textarea(Textarea::new(textarea).appearance(false).aria_label(output_box_display_title(title).to_string()).readonly(true).with_size(gpui::component::Size::XSmall).text_size(px(12.0)).line_height(px(14.0)).h_full(), textarea)),
                 )
                 .into_any_element(),
             PromptBody::Email { to_email, subject, message } => {
@@ -1461,6 +1467,7 @@ impl PromptDialog {
                         .bg(hsla(p.control_background))
                         .hover(move |s| s.bg(hover))
                         .font_weight(FontWeight::NORMAL)
+                        .child(sharex_ui::text_menu::frame(true))
                         .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(state, cx), true, p))
                         .child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(input(state), name), state)).children(watermark(state, placeholder, 0.0, cx)))
                 };
@@ -1511,11 +1518,13 @@ impl PromptDialog {
                                     .border_color(hsla(p.border))
                                     .bg(hsla(p.control_background))
                                     .hover(move |s| s.bg(hover))
+                                    .child(sharex_ui::text_menu::frame(true))
                                     .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(message, cx), true, p))
-                                    .px(px(2.0))
-                                    .py(px(4.0))
+                                    // `Padding="9"`, less the textarea's own editor padding of 8,2 at its 16 size (14px text).
+                                    .px(px(1.0))
+                                    .py(px(7.0))
                                     .font_weight(FontWeight::NORMAL)
-                                    .child(sharex_ui::text_menu::textarea(Textarea::new(message).appearance(false).aria_label(tr(u::EmailWindow_Message)).h_full(), message)),
+                                    .child(sharex_ui::text_menu::textarea(Textarea::new(message).appearance(false).aria_label(tr(u::EmailWindow_Message)).with_size(gpui::component::Size::Size(px(16.0))).h_full(), message)),
                             ),
                     )
                     .into_any_element()

@@ -592,6 +592,7 @@ fn detail(view: &PropertyView, theme: &Theme, cx: &App) -> impl IntoElement {
                 .text_size(px(13.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(hsla(p.text))
+                .child(sharex_ui::text_menu::frame(true))
                 .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(&view.text, cx), true, p))
                 .child(
                     div().w_full().h(px(text_height)).child(
