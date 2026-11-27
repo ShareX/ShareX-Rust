@@ -395,6 +395,22 @@
         "Space": 0,
         "WrapAfter": 0,
         "AutoFillBackground": true
+      },
+      "AIOptions": {
+        "Provider": "OpenAI",
+        "OpenAIAPIKey": "",
+        "OpenAIModel": "gpt-5-mini",
+        "OpenAICustomURL": "",
+        "OpenAIReasoningEffort": "minimal",
+        "OpenAIVerbosity": "medium",
+        "GeminiAPIKey": "",
+        "GeminiModel": "gemini-1.5-flash-latest",
+        "OpenRouterAPIKey": "",
+        "OpenRouterModel": "google/gemini-flash-1.5",
+        "Input": "What is in this image?",
+        "AutoStartRegion": true,
+        "AutoStartAnalyze": true,
+        "AutoCopyResult": false
       }
     },
     "UseDefaultAdvancedSettings": true,
