@@ -3,7 +3,6 @@
 use super::{
     number_control, s, GetNumber, NumberSpec, Pages, SetNumber, Target, TaskSettingsUiState,
 };
-use crate::message_box::{Buttons, Icon, MessageBox};
 use crate::state::AppState;
 use gpui::{
     deferred, div, prelude::FluentBuilder, px, App, Entity, FontWeight, InteractiveElement,
@@ -321,33 +320,16 @@ pub(super) fn clamp_float_seconds(value: f64, min: f64, max: f64) -> f32 {
     ((clamped * 100.0).round() / 100.0) as f32
 }
 
-/// Informational notice shown by `Screen recording options...` until `FFmpegOptionsWindow` (#592) lands.
-pub(super) fn ffmpeg_options_unavailable_box() -> MessageBox {
-    MessageBox::new(
-        format!(
-            "{}: not available yet in this version.",
-            tr(m::TaskSettingsWindow_ScreenRecordingOptionsWithEllipsis)
-        ),
-        tr(m::TaskSettingsWindow_ScreenRecorder),
-        Buttons::Ok,
-    )
-    .icon(Icon::Information)
+fn target_hotkey_index(t: Target) -> Option<usize> {
+    match t {
+        Target::Default => None,
+        Target::Hotkey(i) => Some(i),
+    }
 }
 
 /// Opens FFmpeg screen recording options for `t` (`ShowScreenRecordingOptions`).
-///
-/// Once `FFmpegOptionsWindow` (#592) merges, swap this body to open that window with
-/// `capture.ffmpeg_options`, `capture.screen_record_fps`, `capture.screen_record_fixed_duration`,
-/// `capture.screen_record_duration`, and `capture.screen_record_show_cursor`, and write back
-/// `capture.ffmpeg_options` on close.
-fn open_screen_recording_options(t: Target, window: &mut Window, cx: &mut App) {
-    let _capture = t.shown(cx).capture();
-    crate::message_box::show(
-        ffmpeg_options_unavailable_box(),
-        Some(window),
-        |_, _, _| {},
-        cx,
-    );
+fn open_screen_recording_options(t: Target, _window: &mut Window, cx: &mut App) {
+    crate::ffmpeg_options_window::open_for_task_settings(target_hotkey_index(t), cx);
 }
 
 fn enablement(t: Target, cx: &App) -> ScreenRecorderEnablement {
@@ -1261,9 +1243,7 @@ mod tests {
         assert_eq!(clamp_float_seconds(0.1 + 0.2, 0.0, 3600.0), 0.3);
         assert_eq!(clamp_float_seconds(99999.0, 0.0, 86400.0), 86400.0);
 
-        let notice = ffmpeg_options_unavailable_box();
-        assert_eq!(notice.buttons, Buttons::Ok);
-        assert_eq!(notice.icon, Icon::Information);
-        assert!(!notice.text.is_empty());
+        assert_eq!(target_hotkey_index(Target::Default), None);
+        assert_eq!(target_hotkey_index(Target::Hotkey(3)), Some(3));
     }
 }

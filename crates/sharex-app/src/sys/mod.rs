@@ -36,6 +36,14 @@ pub mod layer_toast;
 #[path = "layer_toast_other.rs"]
 pub mod layer_toast;
 
+/// Screen recording overlays and floating bars as layer-shell surfaces on Wayland (Linux only).
+#[cfg(target_os = "linux")]
+#[path = "layer_record_linux.rs"]
+pub mod layer_record;
+#[cfg(not(target_os = "linux"))]
+#[path = "layer_record_other.rs"]
+pub mod layer_record;
+
 #[cfg(windows)]
 mod display_windows;
 #[cfg(not(windows))]

@@ -733,6 +733,8 @@ pub struct TaskSettingsCapture {
     pub screen_record_duration: f32,
     pub screen_record_two_pass_encoding: bool,
     pub screen_record_ask_confirmation_on_abort: bool,
+    #[serde(rename = "OCROptions", deserialize_with = "null_as_default")]
+    pub ocr_options: OcrOptions,
     #[serde(flatten)]
     pub other: Other,
 }
@@ -784,6 +786,7 @@ impl Default for TaskSettingsCapture {
             screen_record_duration: 3.0,
             screen_record_two_pass_encoding: false,
             screen_record_ask_confirmation_on_abort: false,
+            ocr_options: OcrOptions::default(),
             other: Other::new(),
         }
     }
@@ -1137,6 +1140,84 @@ impl Default for PinToScreenOptions {
             border_size: 2,
             border_color: DColor(sharex_annotate::Rgba8::rgb(0x6495ED)),
             minimize_size: DSize { width: 100, height: 100 },
+            other: Other::new(),
+        }
+    }
+}
+
+/// A web service the OCR window opens with the recognized text (`ShareX.Tools.OCRServiceLinkOption`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct OcrServiceLink {
+    #[serde(deserialize_with = "null_as_default")]
+    pub name: String,
+    #[serde(deserialize_with = "null_as_default")]
+    pub url: String,
+}
+
+impl OcrServiceLink {
+    pub fn new(name: impl Into<String>, url: impl Into<String>) -> Self {
+        Self { name: name.into(), url: url.into() }
+    }
+}
+
+/// Options for OCR (`ShareX.Tools.OCROptions`), in the capture settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct OcrOptions {
+    pub single_line: bool,
+    /// Puts an empty line between paragraphs, which are found from the spacing and size of the lines in the image.
+    pub separate_paragraphs: bool,
+    pub silent: bool,
+    pub auto_copy: bool,
+    #[serde(deserialize_with = "null_as_default")]
+    pub service_links: Vec<OcrServiceLink>,
+    pub close_window_after_opening_service_link: bool,
+    pub selected_service_link: i32,
+    #[serde(deserialize_with = "null_as_default")]
+    pub window_state: super::WindowState,
+    /// Width of the result panel beside the image preview; 0 uses the default.
+    pub result_panel_width: f64,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl OcrOptions {
+    /// `OCROptions.DefaultServiceLinks`, named in the current language.
+    pub fn default_service_links() -> Vec<OcrServiceLink> {
+        use sharex_l10n::{tools as t, tr};
+        vec![
+            OcrServiceLink::new(tr(t::OCROptions_Google_Translate), "https://translate.google.com/?sl=auto&tl=en&text={0}&op=translate"),
+            OcrServiceLink::new(tr(t::OCROptions_Google_Search), "https://www.google.com/search?q={0}"),
+            OcrServiceLink::new(tr(t::OCROptions_Google_Images), "https://www.google.com/search?q={0}&tbm=isch"),
+            OcrServiceLink::new(tr(t::OCROptions_Bing), "https://www.bing.com/search?q={0}"),
+            OcrServiceLink::new(tr(t::OCROptions_DuckDuckGo), "https://duckduckgo.com/?q={0}"),
+            OcrServiceLink::new(tr(t::OCROptions_DeepL), "https://www.deepl.com/translator#auto/en/{0}"),
+        ]
+    }
+
+    /// `TaskHelpers.OCRImage`: service links that are all default ones by name (or none) are replaced by the defaults
+    /// in the current language (`Helpers.IsDefaultSettings`), so they follow a language change.
+    pub fn refresh_default_service_links(&mut self) {
+        let defaults = Self::default_service_links();
+        if self.service_links.iter().all(|link| defaults.iter().any(|d| d.name == link.name)) {
+            self.service_links = defaults;
+        }
+    }
+}
+
+impl Default for OcrOptions {
+    fn default() -> Self {
+        Self {
+            single_line: false,
+            separate_paragraphs: true,
+            silent: false,
+            auto_copy: false,
+            service_links: Self::default_service_links(),
+            close_window_after_opening_service_link: false,
+            selected_service_link: 0,
+            window_state: super::WindowState::default(),
+            result_panel_width: 0.0,
             other: Other::new(),
         }
     }
@@ -1826,5 +1907,33 @@ mod image_capture_tools_tests {
             DRect { x: 100, y: 200, width: 1280, height: 720 }
         );
         assert_eq!(serde_json::to_value(&cfg).unwrap()["ScreenRecordRegion"], "100, 200, 1280, 720");
+    }
+
+    #[test]
+    fn ocr_options_read_the_csharp_json_and_refresh_default_links() {
+        let defaults = OcrOptions::default();
+        assert!(defaults.separate_paragraphs && !defaults.single_line && !defaults.silent);
+        assert_eq!(defaults.service_links.len(), 6);
+        assert_eq!(defaults.service_links[1].url, "https://www.google.com/search?q={0}");
+
+        let json = r#"{"OCROptions":{"SingleLine":true,"Silent":true,"ServiceLinks":[{"Name":"Mine","Url":"https://example.com/?q={0}"}],"SelectedServiceLink":0,"WindowState":{"Location":"10, 20","Size":"900, 600","IsMaximized":true},"ResultPanelWidth":380.0}}"#;
+        let capture: TaskSettingsCapture = serde_json::from_str(json).unwrap();
+        let ocr = &capture.ocr_options;
+        assert!(ocr.single_line && ocr.silent && ocr.separate_paragraphs);
+        assert_eq!(ocr.service_links, [OcrServiceLink::new("Mine", "https://example.com/?q={0}")]);
+        assert!(ocr.window_state.is_maximized);
+        assert_eq!(ocr.result_panel_width, 380.0);
+        let saved = serde_json::to_value(&capture).unwrap();
+        assert_eq!(saved["OCROptions"]["ServiceLinks"][0]["Url"], "https://example.com/?q={0}");
+
+        // A custom link keeps the list; a list of default names only (or an empty one) is replaced.
+        let mut custom = ocr.clone();
+        custom.refresh_default_service_links();
+        assert_eq!(custom.service_links.len(), 1);
+        let mut renamed = OcrOptions { service_links: vec![defaults.service_links[3].clone()], ..OcrOptions::default() };
+        renamed.refresh_default_service_links();
+        assert_eq!(renamed.service_links, defaults.service_links);
+        let null_links: TaskSettingsCapture = serde_json::from_str(r#"{"OCROptions":null}"#).unwrap();
+        assert_eq!(null_links.ocr_options, OcrOptions::default());
     }
 }

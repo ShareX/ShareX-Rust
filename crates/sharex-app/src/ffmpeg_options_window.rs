@@ -1,0 +1,2522 @@
+//! FFmpeg screen recording options window (`ShareX.ScreenCaptureLib/Presentation/FFmpegOptions/FFmpegOptionsWindow.axaml`).
+//!
+//! Like-for-like GPUI port with four tabs (Sources, Video, Audio, Advanced), per-codec settings panels,
+//! FFmpeg binary browse/test, device enumeration, reset confirmation, and live command preview.
+
+use crate::state::AppState;
+use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui::{
+    div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, ClickEvent,
+    Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
+};
+use sharex_core::enums::{
+    FFmpegAMFQuality, FFmpegAMFUsage, FFmpegAudioCodec, FFmpegNVENCPreset, FFmpegNVENCTune,
+    FFmpegPaletteGenStatsMode, FFmpegPaletteUseDither, FFmpegPreset, FFmpegQSVPreset,
+    FFmpegVideoCodec,
+};
+use sharex_core::settings::{FFmpegOptions, TaskSettingsCapture};
+use sharex_icons::app as i;
+use sharex_l10n::{screen_capture as sc, tr};
+use sharex_record::ffmpeg::{
+    build_ffmpeg_command_preview, build_ffmpeg_custom_template, build_source_lists,
+    list_ffmpeg_devices, probe_ffmpeg_version, resolve_ffmpeg_path, CapturePlatform,
+    FfmpegCaptureDevice, FfmpegCommandOptions, FfmpegDevices,
+};
+use sharex_record::PixelRect;
+use sharex_theme::{Palette, Rgba8};
+use sharex_ui::combo::{self, ComboKeys};
+use sharex_ui::controls::{button_frame, disabled_foreground, ButtonContent};
+use sharex_ui::{accent_gradient, dialog, fields, form, hsla, icon, tooltip::Tooltip, Theme};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+const RECORDER_DEVICES_URL: &str = "https://github.com/ShareX/RecorderDevices/releases/tag/v0.12.10";
+
+/// Goldenrod accent border used for preset and animated-image warning banners (`BorderBrush="Goldenrod"`).
+const GOLDENROD: Rgba8 = Rgba8::rgb(0xDAA520);
+
+/// AAC bitrate choices in kbps (`Enumerable.Range(2, 9).Select(x => x * 32)`).
+pub const AAC_BITRATES: [i32; 9] = [64, 96, 128, 160, 192, 224, 256, 288, 320];
+
+/// Opus bitrate choices in kbps (`Enumerable.Range(1, 16).Select(x => x * 32)`).
+pub const OPUS_BITRATES: [i32; 16] = [
+    32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 480, 512,
+];
+
+/// Vorbis quality scale choices (`Enumerable.Range(0, 11)`).
+pub const VORBIS_QUALITIES: [i32; 11] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+
+/// MP3 quality scale choices (`Enumerable.Range(0, 10).Reverse()`).
+pub const MP3_QUALITIES: [i32; 10] = [9, 8, 7, 6, 5, 4, 3, 2, 1, 0];
+
+/// Section navigation tab of `FFmpegOptionsWindow`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OptionsTab {
+    Sources,
+    Video,
+    Audio,
+    Advanced,
+}
+
+impl OptionsTab {
+    pub const ALL: [OptionsTab; 4] = [
+        OptionsTab::Sources,
+        OptionsTab::Video,
+        OptionsTab::Audio,
+        OptionsTab::Advanced,
+    ];
+
+    pub fn label(self) -> &'static str {
+        tr(match self {
+            OptionsTab::Sources => sc::FFmpegOptionsWindow_Sources,
+            OptionsTab::Video => sc::FFmpegOptionsWindow_Video,
+            OptionsTab::Audio => sc::FFmpegOptionsWindow_Audio,
+            OptionsTab::Advanced => sc::FFmpegOptionsWindow_Advanced,
+        })
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            OptionsTab::Sources => i::MONITOR,
+            OptionsTab::Video => i::VIDEO,
+            OptionsTab::Audio => i::AUDIO,
+            OptionsTab::Advanced => i::TERMINAL,
+        }
+    }
+}
+
+/// Which per-codec video encoder settings panel is visible on the Video tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoSettingsPanel {
+    X264,
+    Vpx,
+    Xvid,
+    Nvenc,
+    Gif,
+    Amf,
+    Qsv,
+    None,
+}
+
+/// Which per-codec audio encoder settings panel is visible on the Audio tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioSettingsPanel {
+    Aac,
+    Opus,
+    Vorbis,
+    Mp3,
+}
+
+/// Numeric fields exposed in `FFmpegOptionsWindow`, matching the Avalonia `NumericUpDown` ranges and steps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NumericField {
+    X264Crf,
+    X264Bitrate,
+    VpxBitrate,
+    XvidQScale,
+    NvencBitrate,
+    GifBayerScale,
+    AmfBitrate,
+    QsvBitrate,
+}
+
+impl NumericField {
+    pub const ALL: [NumericField; 8] = [
+        NumericField::X264Crf,
+        NumericField::X264Bitrate,
+        NumericField::VpxBitrate,
+        NumericField::XvidQScale,
+        NumericField::NvencBitrate,
+        NumericField::GifBayerScale,
+        NumericField::AmfBitrate,
+        NumericField::QsvBitrate,
+    ];
+
+    pub fn range(self) -> (i32, i32) {
+        match self {
+            NumericField::X264Crf => (0, 51),
+            NumericField::X264Bitrate
+            | NumericField::VpxBitrate
+            | NumericField::NvencBitrate
+            | NumericField::AmfBitrate
+            | NumericField::QsvBitrate => (100, 100_000),
+            NumericField::XvidQScale => (1, 31),
+            NumericField::GifBayerScale => (0, 5),
+        }
+    }
+
+    pub fn step(self) -> i32 {
+        match self {
+            NumericField::X264Bitrate
+            | NumericField::VpxBitrate
+            | NumericField::NvencBitrate
+            | NumericField::AmfBitrate
+            | NumericField::QsvBitrate => 100,
+            NumericField::X264Crf | NumericField::XvidQScale | NumericField::GifBayerScale => 1,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        tr(match self {
+            NumericField::X264Crf => sc::FFmpegOptionsWindow_Constant_rate_factor,
+            NumericField::X264Bitrate
+            | NumericField::VpxBitrate
+            | NumericField::NvencBitrate
+            | NumericField::AmfBitrate
+            | NumericField::QsvBitrate => sc::FFmpegOptionsWindow_Target_bitrate,
+            NumericField::XvidQScale => sc::FFmpegOptionsWindow_Variable_bitrate_quality,
+            NumericField::GifBayerScale => sc::FFmpegOptionsWindow_Bayer_scale,
+        })
+    }
+
+    pub fn get(self, o: &FFmpegOptions) -> i32 {
+        match self {
+            NumericField::X264Crf => o.x264_crf,
+            NumericField::X264Bitrate => o.x264_bitrate,
+            NumericField::VpxBitrate => o.vpx_bitrate,
+            NumericField::XvidQScale => o.xvid_qscale,
+            NumericField::NvencBitrate => o.nvenc_bitrate,
+            NumericField::GifBayerScale => o.gif_bayer_scale,
+            NumericField::AmfBitrate => o.amf_bitrate,
+            NumericField::QsvBitrate => o.qsv_bitrate,
+        }
+    }
+
+    pub fn set(self, o: &mut FFmpegOptions, value: i32) {
+        let (min, max) = self.range();
+        let clamped = value.clamp(min, max);
+        match self {
+            NumericField::X264Crf => o.x264_crf = clamped,
+            NumericField::X264Bitrate => o.x264_bitrate = clamped,
+            NumericField::VpxBitrate => o.vpx_bitrate = clamped,
+            NumericField::XvidQScale => o.xvid_qscale = clamped,
+            NumericField::NvencBitrate => o.nvenc_bitrate = clamped,
+            NumericField::GifBayerScale => o.gif_bayer_scale = clamped,
+            NumericField::AmfBitrate => o.amf_bitrate = clamped,
+            NumericField::QsvBitrate => o.qsv_bitrate = clamped,
+        }
+    }
+
+    /// Parses user-typed text into a clamped integer value for this field.
+    pub fn parse(self, text: &str) -> Option<i32> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let parsed = trimmed.parse::<f64>().ok().filter(|v| v.is_finite())?;
+        let (min, max) = self.range();
+        Some((parsed.round() as i64).clamp(min as i64, max as i64) as i32)
+    }
+}
+
+/// Pure, testable view-model state for `FFmpegOptionsWindow`.
+#[derive(Clone, Debug)]
+pub struct FfmpegOptionsModel {
+    pub options: FFmpegOptions,
+    pub fps: u32,
+    pub duration_secs: f32,
+    pub draw_cursor: bool,
+    pub platform: CapturePlatform,
+    pub active_tab: OptionsTab,
+    pub reset_confirm_open: bool,
+    pub video_sources: Vec<FfmpegCaptureDevice>,
+    pub audio_sources: Vec<FfmpegCaptureDevice>,
+    pub device_status: String,
+    pub test_status: Option<String>,
+    pub refreshing_devices: bool,
+    pub testing_ffmpeg: bool,
+}
+
+impl FfmpegOptionsModel {
+    pub fn new(
+        mut initial: FFmpegOptions,
+        fps: i32,
+        duration: f32,
+        draw_cursor: bool,
+        platform: CapturePlatform,
+    ) -> Self {
+        initial.fix_sources();
+        let (video_sources, audio_sources) = build_source_lists(
+            platform,
+            tr(sc::FFmpegOptionsWindow_None),
+            tr(sc::FFmpegOptionsWindow_Source_GDI),
+            tr(sc::FFmpegOptionsWindow_Source_DDA),
+            &FfmpegDevices::default(),
+        );
+        let mut model = Self {
+            options: initial,
+            fps: fps.max(1) as u32,
+            duration_secs: duration.max(0.0),
+            draw_cursor,
+            platform,
+            active_tab: OptionsTab::Sources,
+            reset_confirm_open: false,
+            video_sources,
+            audio_sources,
+            device_status: tr(sc::FFmpegOptionsWindow_Looking_for_devices).to_string(),
+            test_status: None,
+            refreshing_devices: false,
+            testing_ffmpeg: false,
+        };
+        model.ensure_selected_sources_present();
+        model
+    }
+
+    /// Which per-codec video settings panel is active for the currently selected video codec.
+    pub fn video_settings_panel(&self) -> VideoSettingsPanel {
+        match self.options.video_codec {
+            FFmpegVideoCodec::libx264 | FFmpegVideoCodec::libx265 => VideoSettingsPanel::X264,
+            FFmpegVideoCodec::libvpx | FFmpegVideoCodec::libvpx_vp9 => VideoSettingsPanel::Vpx,
+            FFmpegVideoCodec::libxvid => VideoSettingsPanel::Xvid,
+            FFmpegVideoCodec::h264_nvenc | FFmpegVideoCodec::hevc_nvenc => {
+                VideoSettingsPanel::Nvenc
+            }
+            FFmpegVideoCodec::gif => VideoSettingsPanel::Gif,
+            FFmpegVideoCodec::h264_amf | FFmpegVideoCodec::hevc_amf => VideoSettingsPanel::Amf,
+            FFmpegVideoCodec::h264_qsv | FFmpegVideoCodec::hevc_qsv => VideoSettingsPanel::Qsv,
+            FFmpegVideoCodec::libwebp | FFmpegVideoCodec::apng => VideoSettingsPanel::None,
+        }
+    }
+
+    /// Which per-codec audio settings panel is active for the currently selected audio codec.
+    pub fn audio_settings_panel(&self) -> AudioSettingsPanel {
+        match self.options.audio_codec {
+            FFmpegAudioCodec::libvoaacenc => AudioSettingsPanel::Aac,
+            FFmpegAudioCodec::libopus => AudioSettingsPanel::Opus,
+            FFmpegAudioCodec::libvorbis => AudioSettingsPanel::Vorbis,
+            FFmpegAudioCodec::libmp3lame => AudioSettingsPanel::Mp3,
+        }
+    }
+
+    /// Whether the x264/x265 slow-preset warning banner should be shown (`x264_Preset > FFmpegPreset.fast`).
+    pub fn show_slow_preset_warning(&self) -> bool {
+        self.options.x264_preset.index() > FFmpegPreset::fast.index()
+    }
+
+    /// Whether the GIF Bayer scale field should be shown (`GIFDither == bayer`).
+    pub fn show_gif_bayer_scale(&self) -> bool {
+        self.options.gif_dither == FFmpegPaletteUseDither::bayer
+    }
+
+    /// Whether audio controls are enabled (`!options.is_animated_image()`).
+    pub fn audio_enabled(&self) -> bool {
+        !self.options.is_animated_image()
+    }
+
+    /// Builds [`FfmpegCommandOptions`] matching the window's live preview context.
+    pub fn command_options(&self) -> FfmpegCommandOptions {
+        FfmpegCommandOptions {
+            is_recording: true,
+            is_lossless: false,
+            input_path: None,
+            output_path: PathBuf::from("output.mp4"),
+            fps: self.fps,
+            capture_area: PixelRect::new(0, 0, 1920, 1080),
+            duration_secs: self.duration_secs,
+            draw_cursor: self.draw_cursor,
+            platform: self.platform,
+            monitor_index: 0,
+            x11_display: Some(":0.0".into()),
+            rawvideo_pixel_format: "bgra".into(),
+            ffmpeg: self.options.clone(),
+        }
+    }
+
+    /// Returns the live FFmpeg command string shown on the Advanced tab.
+    pub fn command_preview(&self) -> String {
+        build_ffmpeg_command_preview(&self.command_options())
+    }
+
+    /// Toggles `use_custom_commands`, auto-populating placeholder template commands when empty.
+    pub fn set_use_custom_commands(&mut self, enabled: bool) {
+        self.options.use_custom_commands = enabled;
+        if enabled && self.options.custom_commands.trim().is_empty() {
+            self.options.custom_commands = build_ffmpeg_custom_template(&self.command_options());
+        }
+    }
+
+    /// Resets encoding options to defaults while preserving `override_cli_path` and `cli_path`
+    /// (`FFmpegOptionsWindow.ResetOptionsAsync`).
+    pub fn reset_encoding_options(&mut self) {
+        let override_cli_path = self.options.override_cli_path;
+        let cli_path = self.options.cli_path.clone();
+        self.options = FFmpegOptions {
+            override_cli_path,
+            cli_path,
+            video_source: self.platform.default_video_source().into(),
+            ..FFmpegOptions::default()
+        };
+        self.reset_confirm_open = false;
+        self.ensure_selected_sources_present();
+    }
+
+    /// Applies freshly discovered capture devices and updates the status banner text.
+    pub fn apply_discovered_devices(
+        &mut self,
+        ffmpeg_path: &std::path::Path,
+        result: Result<FfmpegDevices, String>,
+    ) {
+        self.refreshing_devices = false;
+        match result {
+            Ok(devices) => {
+                let extra_count = devices.video_devices.len() + devices.audio_devices.len();
+                let (video_sources, audio_sources) = build_source_lists(
+                    self.platform,
+                    tr(sc::FFmpegOptionsWindow_None),
+                    tr(sc::FFmpegOptionsWindow_Source_GDI),
+                    tr(sc::FFmpegOptionsWindow_Source_DDA),
+                    &devices,
+                );
+                self.video_sources = video_sources;
+                self.audio_sources = audio_sources;
+                self.ensure_selected_sources_present();
+                self.device_status = match extra_count {
+                    0 => tr(sc::FFmpegOptionsWindow_No_devices_found).to_string(),
+                    1 => tr(sc::FFmpegOptionsWindow_One_device_found).replace("{0}", "1"),
+                    n => tr(sc::FFmpegOptionsWindow_Multiple_devices_found)
+                        .replace("{0}", &n.to_string()),
+                };
+            }
+            Err(err) => {
+                let (video_sources, audio_sources) = build_source_lists(
+                    self.platform,
+                    tr(sc::FFmpegOptionsWindow_None),
+                    tr(sc::FFmpegOptionsWindow_Source_GDI),
+                    tr(sc::FFmpegOptionsWindow_Source_DDA),
+                    &FfmpegDevices::default(),
+                );
+                self.video_sources = video_sources;
+                self.audio_sources = audio_sources;
+                self.ensure_selected_sources_present();
+                if !ffmpeg_path.is_file() {
+                    self.device_status = tr(sc::FFmpegOptionsWindow_FFmpeg_not_found)
+                        .replace("{0}", &ffmpeg_path.display().to_string());
+                } else {
+                    self.device_status = format!(
+                        "{} ({err})",
+                        tr(sc::FFmpegOptionsWindow_Device_enumeration_failed)
+                    );
+                }
+            }
+        }
+    }
+
+    /// Ensures the currently saved video/audio sources remain selectable even if disconnected or platform-foreign.
+    fn ensure_selected_sources_present(&mut self) {
+        if !self.options.video_source.is_empty()
+            && !self
+                .video_sources
+                .iter()
+                .any(|d| d.value.eq_ignore_ascii_case(&self.options.video_source))
+        {
+            self.video_sources.push(FfmpegCaptureDevice::new(
+                self.options.video_source.clone(),
+                format!("{} (saved)", self.options.video_source),
+            ));
+        }
+        if !self.options.audio_source.is_empty()
+            && !self
+                .audio_sources
+                .iter()
+                .any(|d| d.value.eq_ignore_ascii_case(&self.options.audio_source))
+        {
+            self.audio_sources.push(FfmpegCaptureDevice::new(
+                self.options.audio_source.clone(),
+                format!("{} (saved)", self.options.audio_source),
+            ));
+        }
+    }
+
+    pub fn selected_video_source_index(&self) -> usize {
+        self.video_sources
+            .iter()
+            .position(|d| d.value.eq_ignore_ascii_case(&self.options.video_source))
+            .unwrap_or(0)
+    }
+
+    pub fn selected_audio_source_index(&self) -> usize {
+        self.audio_sources
+            .iter()
+            .position(|d| d.value.eq_ignore_ascii_case(&self.options.audio_source))
+            .unwrap_or(0)
+    }
+}
+
+/// Human-readable display label for each `FFmpegVideoCodec` (matching `[Description(...)]` in `Enums.cs`).
+pub fn video_codec_label(codec: FFmpegVideoCodec) -> &'static str {
+    match codec {
+        FFmpegVideoCodec::libx264 => "H.264 / x264",
+        FFmpegVideoCodec::libx265 => "H.265 / x265",
+        FFmpegVideoCodec::libvpx => "VP8",
+        FFmpegVideoCodec::libvpx_vp9 => "VP9",
+        FFmpegVideoCodec::libxvid => "MPEG-4 / Xvid",
+        FFmpegVideoCodec::h264_nvenc => "H.264 / NVENC",
+        FFmpegVideoCodec::hevc_nvenc => "HEVC / NVENC",
+        FFmpegVideoCodec::h264_amf => "H.264 / AMF",
+        FFmpegVideoCodec::hevc_amf => "HEVC / AMF",
+        FFmpegVideoCodec::h264_qsv => "H.264 / Quick Sync",
+        FFmpegVideoCodec::hevc_qsv => "HEVC / Quick Sync",
+        FFmpegVideoCodec::gif => "GIF",
+        FFmpegVideoCodec::libwebp => "WebP",
+        FFmpegVideoCodec::apng => "APNG",
+    }
+}
+
+/// Localized summary title and hint for each `FFmpegVideoCodec` (`GetVideoCodecDescription`).
+pub fn video_codec_description(codec: FFmpegVideoCodec) -> (&'static str, &'static str) {
+    match codec {
+        FFmpegVideoCodec::libx264 => (
+            tr(sc::FFmpegOptionsWindow_Codec_H264_software),
+            tr(sc::FFmpegOptionsWindow_Codec_H264_software_hint),
+        ),
+        FFmpegVideoCodec::libx265 => (
+            tr(sc::FFmpegOptionsWindow_Codec_H265_software),
+            tr(sc::FFmpegOptionsWindow_Codec_H265_software_hint),
+        ),
+        FFmpegVideoCodec::libvpx => (
+            tr(sc::FFmpegOptionsWindow_Codec_VP8_software),
+            tr(sc::FFmpegOptionsWindow_Codec_VP8_software_hint),
+        ),
+        FFmpegVideoCodec::libvpx_vp9 => (
+            tr(sc::FFmpegOptionsWindow_Codec_VP9_software),
+            tr(sc::FFmpegOptionsWindow_Codec_VP9_software_hint),
+        ),
+        FFmpegVideoCodec::libxvid => (
+            tr(sc::FFmpegOptionsWindow_Codec_MPEG4_Xvid),
+            tr(sc::FFmpegOptionsWindow_Codec_MPEG4_Xvid_hint),
+        ),
+        FFmpegVideoCodec::h264_nvenc => (
+            tr(sc::FFmpegOptionsWindow_Codec_H264_NVIDIA),
+            tr(sc::FFmpegOptionsWindow_Codec_H264_NVIDIA_hint),
+        ),
+        FFmpegVideoCodec::hevc_nvenc => (
+            tr(sc::FFmpegOptionsWindow_Codec_HEVC_NVIDIA),
+            tr(sc::FFmpegOptionsWindow_Codec_HEVC_NVIDIA_hint),
+        ),
+        FFmpegVideoCodec::h264_amf => (
+            tr(sc::FFmpegOptionsWindow_Codec_H264_AMD),
+            tr(sc::FFmpegOptionsWindow_Codec_H264_AMD_hint),
+        ),
+        FFmpegVideoCodec::hevc_amf => (
+            tr(sc::FFmpegOptionsWindow_Codec_HEVC_AMD),
+            tr(sc::FFmpegOptionsWindow_Codec_HEVC_AMD_hint),
+        ),
+        FFmpegVideoCodec::h264_qsv => (
+            tr(sc::FFmpegOptionsWindow_Codec_H264_Intel_Quick_Sync),
+            tr(sc::FFmpegOptionsWindow_Codec_H264_Intel_Quick_Sync_hint),
+        ),
+        FFmpegVideoCodec::hevc_qsv => (
+            tr(sc::FFmpegOptionsWindow_Codec_HEVC_Intel_Quick_Sync),
+            tr(sc::FFmpegOptionsWindow_Codec_HEVC_Intel_Quick_Sync_hint),
+        ),
+        FFmpegVideoCodec::gif => (
+            tr(sc::FFmpegOptionsWindow_Codec_animated_GIF),
+            tr(sc::FFmpegOptionsWindow_Codec_animated_GIF_hint),
+        ),
+        FFmpegVideoCodec::libwebp => (
+            tr(sc::FFmpegOptionsWindow_Codec_animated_WebP),
+            tr(sc::FFmpegOptionsWindow_Codec_animated_WebP_hint),
+        ),
+        FFmpegVideoCodec::apng => (
+            tr(sc::FFmpegOptionsWindow_Codec_animated_PNG),
+            tr(sc::FFmpegOptionsWindow_Codec_animated_PNG_hint),
+        ),
+    }
+}
+
+pub fn audio_codec_label(codec: FFmpegAudioCodec) -> &'static str {
+    match codec {
+        FFmpegAudioCodec::libvoaacenc => "AAC",
+        FFmpegAudioCodec::libopus => "Opus",
+        FFmpegAudioCodec::libvorbis => "Vorbis",
+        FFmpegAudioCodec::libmp3lame => "MP3",
+    }
+}
+
+pub fn x264_preset_label(preset: FFmpegPreset) -> &'static str {
+    tr(match preset {
+        FFmpegPreset::ultrafast => sc::FFmpegOptionsWindow_Preset_ultra_fast,
+        FFmpegPreset::superfast => sc::FFmpegOptionsWindow_Preset_super_fast,
+        FFmpegPreset::veryfast => sc::FFmpegOptionsWindow_Preset_very_fast,
+        FFmpegPreset::faster => sc::FFmpegOptionsWindow_Preset_faster,
+        FFmpegPreset::fast => sc::FFmpegOptionsWindow_Preset_fast,
+        FFmpegPreset::medium => sc::FFmpegOptionsWindow_Preset_medium,
+        FFmpegPreset::slow => sc::FFmpegOptionsWindow_Preset_slow,
+        FFmpegPreset::slower => sc::FFmpegOptionsWindow_Preset_slower,
+        FFmpegPreset::veryslow => sc::FFmpegOptionsWindow_Preset_very_slow,
+        FFmpegPreset::placebo => sc::FFmpegOptionsWindow_Preset_placebo,
+    })
+}
+
+pub fn nvenc_preset_label(preset: FFmpegNVENCPreset) -> &'static str {
+    tr(match preset {
+        FFmpegNVENCPreset::p1 => sc::FFmpegOptionsWindow_NVENC_fastest_lowest_quality,
+        FFmpegNVENCPreset::p2 => sc::FFmpegOptionsWindow_NVENC_faster_lower_quality,
+        FFmpegNVENCPreset::p3 => sc::FFmpegOptionsWindow_NVENC_fast_low_quality,
+        FFmpegNVENCPreset::p4 => sc::FFmpegOptionsWindow_NVENC_medium_medium_quality,
+        FFmpegNVENCPreset::p5 => sc::FFmpegOptionsWindow_NVENC_slow_good_quality,
+        FFmpegNVENCPreset::p6 => sc::FFmpegOptionsWindow_NVENC_slower_better_quality,
+        FFmpegNVENCPreset::p7 => sc::FFmpegOptionsWindow_NVENC_slowest_best_quality,
+    })
+}
+
+pub fn nvenc_tune_label(tune: FFmpegNVENCTune) -> &'static str {
+    tr(match tune {
+        FFmpegNVENCTune::hq => sc::FFmpegOptionsWindow_NVENC_high_quality,
+        FFmpegNVENCTune::ll => sc::FFmpegOptionsWindow_NVENC_low_latency,
+        FFmpegNVENCTune::ull => sc::FFmpegOptionsWindow_NVENC_ultra_low_latency,
+        FFmpegNVENCTune::lossless => sc::FFmpegOptionsWindow_NVENC_lossless,
+    })
+}
+
+pub fn gif_stats_mode_label(mode: FFmpegPaletteGenStatsMode) -> &'static str {
+    tr(match mode {
+        FFmpegPaletteGenStatsMode::full => sc::FFmpegOptionsWindow_Palette_full,
+        FFmpegPaletteGenStatsMode::diff => sc::FFmpegOptionsWindow_Palette_diff,
+        FFmpegPaletteGenStatsMode::single => sc::FFmpegOptionsWindow_Palette_single,
+    })
+}
+
+pub fn gif_dither_label(dither: FFmpegPaletteUseDither) -> &'static str {
+    match dither {
+        FFmpegPaletteUseDither::none => tr(sc::FFmpegOptionsWindow_None),
+        other => other.name(),
+    }
+}
+
+pub fn amf_usage_label(usage: FFmpegAMFUsage) -> &'static str {
+    tr(match usage {
+        FFmpegAMFUsage::transcoding => sc::FFmpegOptionsWindow_AMF_generic_transcoding,
+        FFmpegAMFUsage::ultralowlatency => {
+            sc::FFmpegOptionsWindow_AMF_ultra_low_latency_transcoding
+        }
+        FFmpegAMFUsage::lowlatency => sc::FFmpegOptionsWindow_AMF_low_latency_transcoding,
+        FFmpegAMFUsage::webcam => sc::FFmpegOptionsWindow_AMF_webcam,
+        FFmpegAMFUsage::high_quality => sc::FFmpegOptionsWindow_AMF_high_quality_transcoding,
+        FFmpegAMFUsage::lowlatency_high_quality => {
+            sc::FFmpegOptionsWindow_AMF_low_latency_high_quality_transcoding
+        }
+    })
+}
+
+pub fn amf_quality_label(q: FFmpegAMFQuality) -> &'static str {
+    tr(match q {
+        FFmpegAMFQuality::speed => sc::FFmpegOptionsWindow_AMF_prefer_speed,
+        FFmpegAMFQuality::balanced => sc::FFmpegOptionsWindow_AMF_balanced,
+        FFmpegAMFQuality::quality => sc::FFmpegOptionsWindow_AMF_prefer_quality,
+    })
+}
+
+pub fn qsv_preset_label(preset: FFmpegQSVPreset) -> &'static str {
+    tr(match preset {
+        FFmpegQSVPreset::veryfast => sc::FFmpegOptionsWindow_Preset_very_fast,
+        FFmpegQSVPreset::faster => sc::FFmpegOptionsWindow_Preset_faster,
+        FFmpegQSVPreset::fast => sc::FFmpegOptionsWindow_Preset_fast,
+        FFmpegQSVPreset::medium => sc::FFmpegOptionsWindow_Preset_medium,
+        FFmpegQSVPreset::slow => sc::FFmpegOptionsWindow_Preset_slow,
+        FFmpegQSVPreset::slower => sc::FFmpegOptionsWindow_Preset_slower,
+        FFmpegQSVPreset::veryslow => sc::FFmpegOptionsWindow_Preset_very_slow,
+    })
+}
+
+type OnSave = Rc<dyn Fn(FFmpegOptions, &mut App)>;
+
+/// Opens the FFmpeg screen recording options window (`940 × 720`, min `760 × 620`).
+///
+/// Invokes `on_save` whenever options change so edits stay in sync with the caller's settings.
+pub fn open(
+    on_save: impl Fn(FFmpegOptions, &mut App) + 'static,
+    initial: FFmpegOptions,
+    fps: i32,
+    duration: f32,
+    draw_cursor: bool,
+    cx: &mut App,
+) {
+    let bounds = Bounds::centered(None, size(px(940.0), px(720.0)), cx);
+    let title = SharedString::from(tr(sc::FFmpegOptionsWindow_Title));
+    let window_options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.clone()),
+            appears_transparent: false,
+            traffic_light_position: None,
+        }),
+        window_min_size: Some(size(px(760.0), px(620.0))),
+        is_resizable: true,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let on_save: OnSave = Rc::new(on_save);
+    let opened = cx.open_window(window_options, move |window, cx| {
+        window.set_window_title(&title);
+        cx.new(|cx| FfmpegOptionsWindow::new(initial, fps, duration, draw_cursor, on_save, window, cx))
+    });
+    if let Err(e) = opened {
+        log::error!("opening the FFmpeg options window failed: {e:#}");
+    }
+}
+
+/// Convenience helper for opening `FFmpegOptionsWindow` directly against default task settings
+/// (`hotkey_index = None`) or a specific hotkey's task settings (`Some(index)`).
+pub fn open_for_task_settings(hotkey_index: Option<usize>, cx: &mut App) {
+    let capture = {
+        let state = AppState::get(cx);
+        match hotkey_index {
+            None => state.config.default_task_settings.capture(),
+            Some(i) => state
+                .hotkeys
+                .hotkeys
+                .get(i)
+                .map(|h| state.resolve(&h.task_settings).capture())
+                .unwrap_or_else(|| state.config.default_task_settings.capture()),
+        }
+    };
+    let duration = if capture.screen_record_fixed_duration {
+        capture.screen_record_duration
+    } else {
+        0.0
+    };
+    open(
+        move |updated, cx| {
+            let state = AppState::get_mut(cx);
+            let defaults = state.config.default_task_settings.capture();
+            match hotkey_index {
+                None => {
+                    state
+                        .config
+                        .default_task_settings
+                        .capture_settings
+                        .get_or_insert_with(TaskSettingsCapture::default)
+                        .ffmpeg_options = updated;
+                }
+                Some(i) => {
+                    if let Some(hotkey) = state.hotkeys.hotkeys.get_mut(i) {
+                        hotkey.task_settings.use_default_capture_settings = false;
+                        hotkey
+                            .task_settings
+                            .capture_settings
+                            .get_or_insert_with(|| defaults.clone())
+                            .ffmpeg_options = updated;
+                    }
+                }
+            }
+            state.save();
+        },
+        capture.ffmpeg_options,
+        capture.screen_record_fps,
+        duration,
+        capture.screen_record_show_cursor,
+        cx,
+    );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OpenCombo {
+    VideoSource,
+    AudioSource,
+    VideoCodec,
+    AudioCodec,
+    X264Preset,
+    NvencPreset,
+    NvencTune,
+    GifStatsMode,
+    GifDither,
+    AmfUsage,
+    AmfQuality,
+    QsvPreset,
+    AacBitrate,
+    OpusBitrate,
+    VorbisQuality,
+    Mp3Quality,
+}
+
+struct FfmpegOptionsWindow {
+    model: FfmpegOptionsModel,
+    on_save: OnSave,
+    open_combo: Option<OpenCombo>,
+    cli_path_input: Entity<InputState>,
+    user_args_input: Entity<InputState>,
+    command_input: Entity<TextareaState>,
+    numeric_inputs: Vec<(NumericField, Entity<InputState>)>,
+    updating_command_box: bool,
+    scroll: gpui::ScrollHandle,
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl FfmpegOptionsWindow {
+    fn new(
+        initial: FFmpegOptions,
+        fps: i32,
+        duration: f32,
+        draw_cursor: bool,
+        on_save: OnSave,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let model = FfmpegOptionsModel::new(
+            initial,
+            fps,
+            duration,
+            draw_cursor,
+            CapturePlatform::current(),
+        );
+        let mut subs = Vec::new();
+
+        let cli_path_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(model.options.cli_path.clone())
+                .placeholder(tr(sc::FFmpegOptionsWindow_Path_to_ffmpeg))
+        });
+        subs.push(cx.subscribe_in(
+            &cli_path_input,
+            window,
+            |this: &mut Self, state, e: &InputEvent, _, cx| {
+                if matches!(e, InputEvent::Change) {
+                    this.model.options.cli_path = state.read(cx).value().to_string();
+                    this.emit_save(cx);
+                }
+            },
+        ));
+
+        let user_args_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(model.options.user_args.clone())
+                .placeholder(tr(sc::FFmpegOptionsWindow_Arguments_example))
+        });
+        subs.push(cx.subscribe_in(
+            &user_args_input,
+            window,
+            |this: &mut Self, state, e: &InputEvent, window, cx| {
+                if matches!(e, InputEvent::Change) {
+                    this.model.options.user_args = state.read(cx).value().to_string();
+                    this.sync_command_preview(window, cx);
+                    this.emit_save(cx);
+                }
+            },
+        ));
+
+        let initial_preview = model.command_preview();
+        let command_input = cx.new(|cx| {
+            sharex_ui::scroll_bar::text_area(
+                TextareaState::new(window, cx)
+                    .soft_wrap(true)
+                    .default_value(initial_preview),
+            )
+        });
+        subs.push(cx.subscribe_in(
+            &command_input,
+            window,
+            |this: &mut Self, state, e: &InputEvent, _, cx| {
+                if matches!(e, InputEvent::Change)
+                    && !this.updating_command_box
+                    && this.model.options.use_custom_commands
+                {
+                    this.model.options.custom_commands = state.read(cx).value().to_string();
+                    this.emit_save(cx);
+                }
+            },
+        ));
+
+        let mut numeric_inputs = Vec::with_capacity(NumericField::ALL.len());
+        for field in NumericField::ALL {
+            let text = field.get(&model.options).to_string();
+            let state = cx.new(|cx| InputState::new(window, cx).default_value(text));
+            subs.push(cx.subscribe_in(
+                &state,
+                window,
+                move |this: &mut Self, state, e: &InputEvent, window, cx| {
+                    this.on_numeric_event(field, state, e, window, cx);
+                },
+            ));
+            numeric_inputs.push((field, state));
+        }
+
+        let mut this = Self {
+            model,
+            on_save,
+            open_combo: None,
+            cli_path_input,
+            user_args_input,
+            command_input,
+            numeric_inputs,
+            updating_command_box: false,
+            scroll: gpui::ScrollHandle::new(),
+            focus: sharex_ui::focus::initial_focus(window, cx),
+            _subscriptions: subs,
+        };
+        this.refresh_devices(window, cx);
+        this
+    }
+
+    fn emit_save(&self, cx: &mut Context<Self>) {
+        (self.on_save)(self.model.options.clone(), cx);
+        cx.notify();
+    }
+
+    fn resolved_ffmpeg_path(&self, cx: &App) -> PathBuf {
+        let personal = cx
+            .try_global::<AppState>()
+            .map(|s| s.paths.personal_folder.clone())
+            .unwrap_or_else(sharex_core::paths::default_personal_folder);
+        let app = sharex_core::paths::application_folder();
+        resolve_ffmpeg_path(&self.model.options, Some(&personal), Some(&app))
+    }
+
+    fn numeric_input(&self, field: NumericField) -> &Entity<InputState> {
+        &self
+            .numeric_inputs
+            .iter()
+            .find(|(f, _)| *f == field)
+            .expect("every numeric field has an input")
+            .1
+    }
+
+    fn on_numeric_event(
+        &mut self,
+        field: NumericField,
+        state: &Entity<InputState>,
+        e: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match e {
+            InputEvent::Change => {
+                if let Some(v) = field.parse(&state.read(cx).value()) {
+                    field.set(&mut self.model.options, v);
+                    self.sync_command_preview(window, cx);
+                    self.emit_save(cx);
+                }
+            }
+            InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                let text = field.get(&self.model.options).to_string();
+                if state.read(cx).value() != text.as_str() {
+                    state.update(cx, |s, cx| s.set_value(text, window, cx));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn step_numeric(
+        &mut self,
+        field: NumericField,
+        direction: i32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = field.get(&self.model.options) + direction * field.step();
+        field.set(&mut self.model.options, next);
+        let text = field.get(&self.model.options).to_string();
+        self.numeric_input(field)
+            .clone()
+            .update(cx, |s, cx| s.set_value(text, window, cx));
+        self.sync_command_preview(window, cx);
+        self.emit_save(cx);
+    }
+
+    fn sync_all_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cli = self.model.options.cli_path.clone();
+        self.cli_path_input
+            .update(cx, |s, cx| s.set_value(cli, window, cx));
+        let user_args = self.model.options.user_args.clone();
+        self.user_args_input
+            .update(cx, |s, cx| s.set_value(user_args, window, cx));
+        for field in NumericField::ALL {
+            let val = field.get(&self.model.options).to_string();
+            self.numeric_input(field)
+                .clone()
+                .update(cx, |s, cx| s.set_value(val, window, cx));
+        }
+        self.sync_command_preview(window, cx);
+    }
+
+    fn sync_command_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let preview = self.model.command_preview();
+        self.updating_command_box = true;
+        if self.command_input.read(cx).value() != preview.as_str() {
+            self.command_input
+                .update(cx, |s, cx| s.set_value(preview, window, cx));
+        }
+        self.updating_command_box = false;
+    }
+
+    fn refresh_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.refreshing_devices {
+            return;
+        }
+        self.model.refreshing_devices = true;
+        self.model.device_status = tr(sc::FFmpegOptionsWindow_Looking_for_devices).to_string();
+        cx.notify();
+
+        let ffmpeg_path = self.resolved_ffmpeg_path(cx);
+        let platform = self.model.platform;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    list_ffmpeg_devices(&ffmpeg_path, platform)
+                        .map_err(|e| format!("{e:#}"))
+                        .map(|d| (ffmpeg_path.clone(), d))
+                        .map_err(|e| (ffmpeg_path, e))
+                })
+                .await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                match result {
+                    Ok((path, devices)) => view.model.apply_discovered_devices(&path, Ok(devices)),
+                    Err((path, err)) => view.model.apply_discovered_devices(&path, Err(err)),
+                }
+                view.sync_command_preview(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn test_ffmpeg(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.testing_ffmpeg {
+            return;
+        }
+        self.model.testing_ffmpeg = true;
+        self.model.test_status = Some("Testing FFmpeg...".into());
+        cx.notify();
+
+        let ffmpeg_path = self.resolved_ffmpeg_path(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { probe_ffmpeg_version(&ffmpeg_path).map_err(|e| format!("{e:#}")) })
+                .await;
+            let _ = this.update_in(cx, |view, _, cx| {
+                view.model.testing_ffmpeg = false;
+                view.model.test_status = Some(match result {
+                    Ok(version) => version,
+                    Err(err) => err,
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn browse_ffmpeg(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr(sc::FFmpegOptionsWindow_Browse_for_ffmpeg).into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(chosen) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |view, window, cx| {
+                let text = chosen.to_string_lossy().into_owned();
+                view.model.options.override_cli_path = true;
+                view.model.options.cli_path = text.clone();
+                view.cli_path_input
+                    .update(cx, |s, cx| s.set_value(text, window, cx));
+                view.emit_save(cx);
+                view.refresh_devices(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.model.reset_encoding_options();
+        self.sync_all_inputs(window, cx);
+        self.emit_save(cx);
+        self.refresh_devices(window, cx);
+    }
+
+    fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.keystroke.key != "escape" {
+            return;
+        }
+        if self.open_combo.is_some() {
+            self.open_combo = None;
+            cx.notify();
+            cx.stop_propagation();
+        } else if self.model.reset_confirm_open {
+            self.model.reset_confirm_open = false;
+            cx.notify();
+            cx.stop_propagation();
+        } else {
+            window.remove_window();
+            cx.stop_propagation();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_combo(
+        &self,
+        combo_id: OpenCombo,
+        dom_id: &'static str,
+        label: &'static str,
+        placeholder: &'static str,
+        items: Vec<SharedString>,
+        selected: usize,
+        enabled: bool,
+        p: &Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        on_select: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let is_open = self.open_combo == Some(combo_id);
+        let select = Rc::new(fields::by_value(cx, move |this: &mut Self, idx: usize, w, cx| {
+            this.open_combo = None;
+            on_select(this, idx, w, cx);
+        }));
+        let set_open = fields::by_value(cx, move |this: &mut Self, open: bool, _, cx| {
+            this.open_combo = open.then_some(combo_id);
+            cx.notify();
+        });
+        let nav = combo::state(dom_id, window, cx);
+        let keys = ComboKeys::new(is_open, items.clone(), Some(selected), set_open, {
+            let select = select.clone();
+            move |i, w, cx| select(i, w, cx)
+        })
+        .enabled(enabled);
+        let trigger = sharex_ui::a11y::name(
+            fields::combo(dom_id, items.get(selected).cloned(), placeholder, enabled, p),
+            label,
+        )
+        .w_full()
+        .when(enabled, |d| {
+            d.on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                if sharex_ui::dismiss::just_closed(dom_id, e) {
+                    return;
+                }
+                this.open_combo = if this.open_combo == Some(combo_id) {
+                    None
+                } else {
+                    Some(combo_id)
+                };
+                cx.notify();
+            }))
+        });
+
+        let mut wrapper = div()
+            .relative()
+            .w_full()
+            .child(combo::keyboard(trigger, &nav, keys, p, window, cx));
+        if is_open && enabled {
+            let list = form::combo_list(
+                SharedString::from(format!("{dom_id}-list")),
+                items,
+                selected,
+                220.0,
+                nav.read(cx).list(),
+                p,
+                move |i, w, cx| select(i, w, cx),
+            );
+            wrapper = wrapper.child(
+                gpui::deferred(div().absolute().top(px(44.0)).left_0().right_0().child(list))
+                    .with_priority(3),
+            );
+        }
+        wrapper.into_any_element()
+    }
+
+    fn render_numeric(&self, field: NumericField, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.numeric_input(field).clone();
+        let hover = hsla(p.control_background_hover);
+        let spin = |suffix: &'static str, icon_key: &'static str, dir: i32, last: bool| {
+            div()
+                .id(SharedString::from(format!("ffmpeg-{field:?}-{suffix}")))
+                .w(px(30.0))
+                .h_full()
+                .border_l_1()
+                .border_color(hsla(p.border))
+                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.step_numeric(field, dir, window, cx);
+                }))
+                .child(icon(icon_key, 18.0, p.text))
+        };
+        form::text_box_frame(true, p)
+            .w(px(160.0))
+            .h(px(36.0))
+            .pl(px(8.0))
+            .pr_0()
+            .flex()
+            .items_center()
+            .child(
+                div().flex_1().min_w_0().mr(px(4.0)).child(
+                    sharex_ui::text_menu::input(
+                        sharex_ui::a11y::text_input(
+                            Input::new(&state).appearance(false).px_0(),
+                            field.label(),
+                        ),
+                        &state,
+                    ),
+                ),
+            )
+            .child(
+                sharex_ui::text_menu::keeps_press(div().h_full().flex())
+                    .child(spin("up", i::CHEVRON_UP, 1, false))
+                    .child(spin("down", i::CHEVRON_DOWN, -1, true)),
+            )
+            .into_any_element()
+    }
+
+    fn render_header(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let right_controls: AnyElement = if self.model.reset_confirm_open {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(hsla(p.text))
+                        .child(tr(sc::FFmpegOptionsWindow_Reset_all_options)),
+                )
+                .child(
+                    sharex_ui::a11y::name(
+                        dialog::button("ffmpeg-reset-cancel", p),
+                        tr(sc::FFmpegOptionsWindow_Cancel),
+                    )
+                    .child(tr(sc::FFmpegOptionsWindow_Cancel))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.model.reset_confirm_open = false;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    sharex_ui::a11y::name(
+                        dialog::primary_button("ffmpeg-reset-confirm", p),
+                        tr(sc::FFmpegOptionsWindow_Reset),
+                    )
+                    .child(tr(sc::FFmpegOptionsWindow_Reset))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.confirm_reset(window, cx);
+                    })),
+                )
+                .into_any_element()
+        } else {
+            let tip = tr(sc::FFmpegOptionsWindow_Reset_encoding_options);
+            sharex_ui::a11y::name(
+                dialog::button_for("ffmpeg-reset-btn", ButtonContent::TextBlock, true, p),
+                tr(sc::FFmpegOptionsWindow_Reset_options),
+            )
+            .gap(px(8.0))
+            .child(icon(i::RESET, 15.0, p.text))
+            .child(tr(sc::FFmpegOptionsWindow_Reset_options))
+            .tooltip(move |window, cx| Tooltip::view(tip.into(), window, cx))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.model.reset_confirm_open = true;
+                cx.notify();
+            }))
+            .into_any_element()
+        };
+
+        div()
+            .px(px(20.0))
+            .py(px(18.0))
+            .bg(hsla(p.background_toolbar))
+            .border_b_1()
+            .border_color(hsla(p.border))
+            .flex()
+            .items_center()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .size(px(44.0))
+                    .flex_none()
+                    .rounded(px(10.0))
+                    .bg(accent_gradient(p))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(i::VIDEO, 22.0, p.accent_foreground)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .text_size(px(22.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hsla(p.text))
+                            .child(tr(sc::FFmpegOptionsWindow_Screen_recording)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(hsla(p.text_secondary))
+                            .child(tr(sc::FFmpegOptionsWindow_Description)),
+                    ),
+            )
+            .child(right_controls)
+            .into_any_element()
+    }
+
+    fn render_tabs(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let hover = hsla(p.control_background_hover);
+        let mut strip = div()
+            .bg(hsla(p.background_toolbar))
+            .rounded(px(6.0))
+            .p(px(4.0))
+            .flex()
+            .items_center()
+            .gap(px(3.0));
+
+        for tab in OptionsTab::ALL {
+            let selected = self.model.active_tab == tab;
+            let fg = if selected { p.accent_foreground } else { p.text };
+            let label = tab.label();
+            let item = sharex_ui::a11y::button(
+                div().id(SharedString::from(format!("ffmpeg-tab-{tab:?}"))),
+                label,
+            )
+            .px(px(11.0))
+            .py(px(6.0))
+            .rounded(px(4.0))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .text_color(hsla(fg))
+            .when(selected, |d| d.bg(accent_gradient(p)))
+            .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+            .child(icon(tab.icon(), 15.0, fg))
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open_combo = None;
+                this.model.active_tab = tab;
+                cx.notify();
+            }));
+            strip = strip.child(item);
+        }
+
+        div().flex().child(strip).into_any_element()
+    }
+
+    fn render_sources_tab(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let override_cli = self.model.options.override_cli_path;
+        let browse_tip = tr(sc::FFmpegOptionsWindow_Browse_for_ffmpeg);
+        let cli_focus = self.cli_path_input.read(cx).focus_handle(cx);
+        sharex_ui::focus::skip_input(&self.cli_path_input, !override_cli, cx);
+
+        let path_card = section_card(p)
+            .child(section_title(tr(sc::FFmpegOptionsWindow_FFmpeg_executable), p))
+            .child(form::check_box(
+                "ffmpeg-custom-path",
+                tr(sc::FFmpegOptionsWindow_Use_custom_path),
+                override_cli,
+                true,
+                p,
+                fields::by_value(cx, |this: &mut Self, checked: bool, window, cx| {
+                    this.model.options.override_cli_path = checked;
+                    this.emit_save(cx);
+                    this.refresh_devices(window, cx);
+                }),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div().relative().flex_1().min_w_0().child(
+                            fields::text_box_for(&cli_focus, override_cli, p)
+                                .w_full()
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        sharex_ui::text_menu::input(
+                                            sharex_ui::a11y::text_input(
+                                                Input::new(&self.cli_path_input)
+                                                    .appearance(false)
+                                                    .px_0(),
+                                                tr(sc::FFmpegOptionsWindow_Path_to_ffmpeg),
+                                            )
+                                            .readonly(!override_cli),
+                                            &self.cli_path_input,
+                                        ),
+                                    ),
+                                )
+                                .when(!override_cli, |d| d.child(fields::disabled_input_cover())),
+                        ),
+                    )
+                    .child(
+                        sharex_ui::a11y::name(
+                            button_frame("ffmpeg-browse-btn", p, false, !override_cli),
+                            browse_tip,
+                        )
+                        .size(px(40.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .tooltip(move |window, cx| Tooltip::view(browse_tip.into(), window, cx))
+                        .child(icon(
+                            i::FOLDER_OPEN,
+                            16.0,
+                            if override_cli {
+                                p.text
+                            } else {
+                                disabled_foreground(p)
+                            },
+                        ))
+                        .when(override_cli, |d| {
+                            d.on_click(cx.listener(|this, _, window, cx| {
+                                this.browse_ffmpeg(window, cx);
+                            }))
+                        }),
+                    )
+                    .child(
+                        sharex_ui::a11y::name(
+                            dialog::button_for(
+                                "ffmpeg-test-btn",
+                                ButtonContent::TextBlock,
+                                !self.model.testing_ffmpeg,
+                                p,
+                            ),
+                            "Test",
+                        )
+                        .gap(px(6.0))
+                        .child(icon(i::PLAY, 14.0, p.text))
+                        .child("Test")
+                        .when(!self.model.testing_ffmpeg, |d| {
+                            d.on_click(cx.listener(|this, _, window, cx| {
+                                this.test_ffmpeg(window, cx);
+                            }))
+                        }),
+                    ),
+            )
+            .when_some(self.model.test_status.clone(), |card, status| {
+                card.child(
+                    info_card(p, None)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(icon(i::TERMINAL, 14.0, p.accent_start))
+                        .child(hint_text(status, p)),
+                )
+            });
+
+        let video_items: Vec<SharedString> = self
+            .model
+            .video_sources
+            .iter()
+            .map(|d| SharedString::from(d.title.clone()))
+            .collect();
+        let audio_items: Vec<SharedString> = self
+            .model
+            .audio_sources
+            .iter()
+            .map(|d| SharedString::from(d.title.clone()))
+            .collect();
+
+        let video_combo = self.render_combo(
+            OpenCombo::VideoSource,
+            "ffmpeg-video-source",
+            tr(sc::FFmpegOptionsWindow_Video_source),
+            tr(sc::FFmpegOptionsWindow_Choose_video_source),
+            video_items,
+            self.model.selected_video_source_index(),
+            true,
+            p,
+            window,
+            cx,
+            |this, idx, window, cx| {
+                if let Some(dev) = this.model.video_sources.get(idx) {
+                    this.model.options.video_source = dev.value.clone();
+                    this.sync_command_preview(window, cx);
+                    this.emit_save(cx);
+                }
+            },
+        );
+        let audio_combo = self.render_combo(
+            OpenCombo::AudioSource,
+            "ffmpeg-audio-source",
+            tr(sc::FFmpegOptionsWindow_Audio_source),
+            tr(sc::FFmpegOptionsWindow_Choose_audio_source),
+            audio_items,
+            self.model.selected_audio_source_index(),
+            true,
+            p,
+            window,
+            cx,
+            |this, idx, window, cx| {
+                if let Some(dev) = this.model.audio_sources.get(idx) {
+                    this.model.options.audio_source = dev.value.clone();
+                    this.sync_command_preview(window, cx);
+                    this.emit_save(cx);
+                }
+            },
+        );
+
+        let sources_card = section_card(p)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(section_title(tr(sc::FFmpegOptionsWindow_Capture_sources), p))
+                    .child(
+                        sharex_ui::a11y::name(
+                            dialog::button_for(
+                                "ffmpeg-refresh-devices",
+                                ButtonContent::TextBlock,
+                                !self.model.refreshing_devices,
+                                p,
+                            ),
+                            tr(sc::FFmpegOptionsWindow_Refresh_devices),
+                        )
+                        .gap(px(8.0))
+                        .child(icon(i::REFRESH, 15.0, p.text))
+                        .child(tr(sc::FFmpegOptionsWindow_Refresh_devices))
+                        .when(!self.model.refreshing_devices, |d| {
+                            d.on_click(cx.listener(|this, _, window, cx| {
+                                this.refresh_devices(window, cx);
+                            }))
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Video_source), p))
+                            .child(video_combo),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Audio_source), p))
+                            .child(audio_combo),
+                    ),
+            )
+            .child(
+                info_card(p, None)
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(icon(i::INFO, 16.0, p.accent_start))
+                    .child(div().flex_1().min_w_0().child(hint_text(self.model.device_status.clone(), p)))
+                    .child(
+                        sharex_ui::a11y::name(
+                            dialog::button("ffmpeg-get-recorder-devices", p),
+                            tr(sc::FFmpegOptionsWindow_Get_recorder_devices),
+                        )
+                        .child(tr(sc::FFmpegOptionsWindow_Get_recorder_devices))
+                        .on_click(|_, _, _| sharex_core::shell::open_url(RECORDER_DEVICES_URL)),
+                    ),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(path_card)
+            .child(sources_card)
+            .into_any_element()
+    }
+
+    fn render_video_tab(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let codec_items: Vec<SharedString> = FFmpegVideoCodec::ALL
+            .iter()
+            .map(|c| SharedString::from(video_codec_label(*c)))
+            .collect();
+        let (summary, hint) = video_codec_description(self.model.options.video_codec);
+
+        let left_card = section_card(p)
+            .w(px(300.0))
+            .flex_none()
+            .child(section_title(tr(sc::FFmpegOptionsWindow_Video_encoder), p))
+            .child(self.render_combo(
+                OpenCombo::VideoCodec,
+                "ffmpeg-video-codec",
+                tr(sc::FFmpegOptionsWindow_Video_encoder),
+                "",
+                codec_items,
+                self.model.options.video_codec.index(),
+                true,
+                p,
+                window,
+                cx,
+                |this, idx, window, cx| {
+                    if let Some(&codec) = FFmpegVideoCodec::ALL.get(idx) {
+                        this.model.options.video_codec = codec;
+                        this.sync_command_preview(window, cx);
+                        this.emit_save(cx);
+                    }
+                },
+            ))
+            .child(
+                info_card(p, None)
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hsla(p.text))
+                            .child(summary),
+                    )
+                    .child(hint_text(hint, p)),
+            );
+
+        let mut right_card = section_card(p)
+            .flex_1()
+            .min_w_0()
+            .child(section_title(tr(sc::FFmpegOptionsWindow_Encoder_settings), p));
+
+        match self.model.video_settings_panel() {
+            VideoSettingsPanel::X264 => {
+                let presets: Vec<SharedString> = FFmpegPreset::ALL
+                    .iter()
+                    .map(|pr| SharedString::from(x264_preset_label(*pr)))
+                    .collect();
+                right_card = right_card
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Preset), p))
+                            .child(self.render_combo(
+                                OpenCombo::X264Preset,
+                                "ffmpeg-x264-preset",
+                                tr(sc::FFmpegOptionsWindow_Preset),
+                                "",
+                                presets,
+                                self.model.options.x264_preset.index(),
+                                true,
+                                p,
+                                window,
+                                cx,
+                                |this, idx, window, cx| {
+                                    if let Some(&preset) = FFmpegPreset::ALL.get(idx) {
+                                        this.model.options.x264_preset = preset;
+                                        this.sync_command_preview(window, cx);
+                                        this.emit_save(cx);
+                                    }
+                                },
+                            )),
+                    )
+                    .when(self.model.show_slow_preset_warning(), |card| {
+                        card.child(
+                            info_card(p, Some(GOLDENROD))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(icon(i::WARNING, 16.0, GOLDENROD))
+                                .child(hint_text(tr(sc::FFmpegOptionsWindow_Slow_presets_warning), p)),
+                        )
+                    })
+                    .child(form::check_box(
+                        "ffmpeg-x264-use-bitrate",
+                        tr(sc::FFmpegOptionsWindow_Use_target_bitrate),
+                        self.model.options.x264_use_bitrate,
+                        true,
+                        p,
+                        fields::by_value(cx, |this: &mut Self, checked: bool, window, cx| {
+                            this.model.options.x264_use_bitrate = checked;
+                            this.sync_command_preview(window, cx);
+                            this.emit_save(cx);
+                        }),
+                    ));
+                if self.model.options.x264_use_bitrate {
+                    right_card = right_card.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Target_bitrate), p))
+                            .child(self.render_numeric(NumericField::X264Bitrate, p, cx)),
+                    );
+                } else {
+                    right_card = right_card.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(field_label(
+                                tr(sc::FFmpegOptionsWindow_Constant_rate_factor),
+                                p,
+                            ))
+                            .child(self.render_numeric(NumericField::X264Crf, p, cx))
+                            .child(hint_text(tr(sc::FFmpegOptionsWindow_CRF_hint), p)),
+                    );
+                }
+            }
+            VideoSettingsPanel::Vpx => {
+                right_card = right_card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(field_label(tr(sc::FFmpegOptionsWindow_Target_bitrate), p))
+                        .child(self.render_numeric(NumericField::VpxBitrate, p, cx)),
+                );
+            }
+            VideoSettingsPanel::Xvid => {
+                right_card = right_card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(field_label(
+                            tr(sc::FFmpegOptionsWindow_Variable_bitrate_quality),
+                            p,
+                        ))
+                        .child(self.render_numeric(NumericField::XvidQScale, p, cx))
+                        .child(hint_text(tr(sc::FFmpegOptionsWindow_Variable_bitrate_hint), p)),
+                );
+            }
+            VideoSettingsPanel::Nvenc => {
+                let presets: Vec<SharedString> = FFmpegNVENCPreset::ALL
+                    .iter()
+                    .map(|pr| SharedString::from(nvenc_preset_label(*pr)))
+                    .collect();
+                let tunes: Vec<SharedString> = FFmpegNVENCTune::ALL
+                    .iter()
+                    .map(|t| SharedString::from(nvenc_tune_label(*t)))
+                    .collect();
+                right_card = right_card
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Preset), p))
+                            .child(self.render_combo(
+                                OpenCombo::NvencPreset,
+                                "ffmpeg-nvenc-preset",
+                                tr(sc::FFmpegOptionsWindow_Preset),
+                                "",
+                                presets,
+                                self.model.options.nvenc_preset.index(),
+                                true,
+                                p,
+                                window,
+                                cx,
+                                |this, idx, window, cx| {
+                                    if let Some(&preset) = FFmpegNVENCPreset::ALL.get(idx) {
+                                        this.model.options.nvenc_preset = preset;
+                                        this.sync_command_preview(window, cx);
+                                        this.emit_save(cx);
+                                    }
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Tune), p))
+                            .child(self.render_combo(
+                                OpenCombo::NvencTune,
+                                "ffmpeg-nvenc-tune",
+                                tr(sc::FFmpegOptionsWindow_Tune),
+                                "",
+                                tunes,
+                                self.model.options.nvenc_tune.index(),
+                                true,
+                                p,
+                                window,
+                                cx,
+                                |this, idx, window, cx| {
+                                    if let Some(&tune) = FFmpegNVENCTune::ALL.get(idx) {
+                                        this.model.options.nvenc_tune = tune;
+                                        this.sync_command_preview(window, cx);
+                                        this.emit_save(cx);
+                                    }
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Target_bitrate), p))
+                            .child(self.render_numeric(NumericField::NvencBitrate, p, cx)),
+                    );
+            }
+            VideoSettingsPanel::Gif => {
+                let stats_modes: Vec<SharedString> = FFmpegPaletteGenStatsMode::ALL
+                    .iter()
+                    .map(|m| SharedString::from(gif_stats_mode_label(*m)))
+                    .collect();
+                let dithers: Vec<SharedString> = FFmpegPaletteUseDither::ALL
+                    .iter()
+                    .map(|d| SharedString::from(gif_dither_label(*d)))
+                    .collect();
+                right_card = right_card
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Palette_mode), p))
+                            .child(self.render_combo(
+                                OpenCombo::GifStatsMode,
+                                "ffmpeg-gif-stats-mode",
+                                tr(sc::FFmpegOptionsWindow_Palette_mode),
+                                "",
+                                stats_modes,
+                                self.model.options.gif_stats_mode.index(),
+                                true,
+                                p,
+                                window,
+                                cx,
+                                |this, idx, window, cx| {
+                                    if let Some(&mode) = FFmpegPaletteGenStatsMode::ALL.get(idx) {
+                                        this.model.options.gif_stats_mode = mode;
+                                        this.sync_command_preview(window, cx);
+                                        this.emit_save(cx);
+                                    }
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Dithering_mode), p))
+                            .child(self.render_combo(
+                                OpenCombo::GifDither,
+                                "ffmpeg-gif-dither",
+                                tr(sc::FFmpegOptionsWindow_Dithering_mode),
+                                "",
+                                dithers,
+                                self.model.options.gif_dither.index(),
+                                true,
+                                p,
+                                window,
+                                cx,
+                                |this, idx, window, cx| {
+                                    if let Some(&dither) = FFmpegPaletteUseDither::ALL.get(idx) {
+                                        this.model.options.gif_dither = dither;
+                                        this.sync_command_preview(window, cx);
+                                        this.emit_save(cx);
+                                    }
+                                },
+                            )),
+                    )
+                    .when(self.model.show_gif_bayer_scale(), |card| {
+                        card.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .child(field_label(tr(sc::FFmpegOptionsWindow_Bayer_scale), p))
+                                .child(self.render_numeric(NumericField::GifBayerScale, p, cx))
+                                .child(hint_text(tr(sc::FFmpegOptionsWindow_Bayer_scale_hint), p)),
+                        )
+                    });
+            }
+            VideoSettingsPanel::Amf => {
+                let usages: Vec<SharedString> = FFmpegAMFUsage::ALL
+                    .iter()
+                    .map(|u| SharedString::from(amf_usage_label(*u)))
+                    .collect();
+                let qualities: Vec<SharedString> = FFmpegAMFQuality::ALL
+                    .iter()
+                    .map(|q| SharedString::from(amf_quality_label(*q)))
+                    .collect();
+                right_card = right_card
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Usage), p))
+                            .child(self.render_combo(
+                                OpenCombo::AmfUsage,
+                                "ffmpeg-amf-usage",
+                                tr(sc::FFmpegOptionsWindow_Usage),
+                                "",
+                                usages,
+                                self.model.options.amf_usage.index(),
+                                true,
+                                p,
+                                window,
+                                cx,
+                                |this, idx, window, cx| {
+                                    if let Some(&usage) = FFmpegAMFUsage::ALL.get(idx) {
+                                        this.model.options.amf_usage = usage;
+                                        this.sync_command_preview(window, cx);
+                                        this.emit_save(cx);
+                                    }
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Quality), p))
+                            .child(self.render_combo(
+                                OpenCombo::AmfQuality,
+                                "ffmpeg-amf-quality",
+                                tr(sc::FFmpegOptionsWindow_Quality),
+                                "",
+                                qualities,
+                                self.model.options.amf_quality.index(),
+                                true,
+                                p,
+                                window,
+                                cx,
+                                |this, idx, window, cx| {
+                                    if let Some(&q) = FFmpegAMFQuality::ALL.get(idx) {
+                                        this.model.options.amf_quality = q;
+                                        this.sync_command_preview(window, cx);
+                                        this.emit_save(cx);
+                                    }
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Target_bitrate), p))
+                            .child(self.render_numeric(NumericField::AmfBitrate, p, cx)),
+                    );
+            }
+            VideoSettingsPanel::Qsv => {
+                let presets: Vec<SharedString> = FFmpegQSVPreset::ALL
+                    .iter()
+                    .map(|pr| SharedString::from(qsv_preset_label(*pr)))
+                    .collect();
+                right_card = right_card
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Preset), p))
+                            .child(self.render_combo(
+                                OpenCombo::QsvPreset,
+                                "ffmpeg-qsv-preset",
+                                tr(sc::FFmpegOptionsWindow_Preset),
+                                "",
+                                presets,
+                                self.model.options.qsv_preset.index(),
+                                true,
+                                p,
+                                window,
+                                cx,
+                                |this, idx, window, cx| {
+                                    if let Some(&preset) = FFmpegQSVPreset::ALL.get(idx) {
+                                        this.model.options.qsv_preset = preset;
+                                        this.sync_command_preview(window, cx);
+                                        this.emit_save(cx);
+                                    }
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Target_bitrate), p))
+                            .child(self.render_numeric(NumericField::QsvBitrate, p, cx)),
+                    );
+            }
+            VideoSettingsPanel::None => {
+                right_card = right_card.child(
+                    info_card(p, None)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(icon(i::CIRCLE_CHECK, 16.0, p.accent_start))
+                        .child(hint_text(
+                            tr(sc::FFmpegOptionsWindow_No_additional_settings),
+                            p,
+                        )),
+                );
+            }
+        }
+
+        div()
+            .flex()
+            .items_start()
+            .gap(px(12.0))
+            .child(left_card)
+            .child(right_card)
+            .into_any_element()
+    }
+
+    fn render_audio_tab(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let enabled = self.model.audio_enabled();
+        let codec_items: Vec<SharedString> = FFmpegAudioCodec::ALL
+            .iter()
+            .map(|c| SharedString::from(audio_codec_label(*c)))
+            .collect();
+
+        let left_card = section_card(p)
+            .w(px(300.0))
+            .flex_none()
+            .child(section_title(tr(sc::FFmpegOptionsWindow_Audio_encoder), p))
+            .child(self.render_combo(
+                OpenCombo::AudioCodec,
+                "ffmpeg-audio-codec",
+                tr(sc::FFmpegOptionsWindow_Audio_encoder),
+                "",
+                codec_items,
+                self.model.options.audio_codec.index(),
+                enabled,
+                p,
+                window,
+                cx,
+                |this, idx, window, cx| {
+                    if let Some(&codec) = FFmpegAudioCodec::ALL.get(idx) {
+                        this.model.options.audio_codec = codec;
+                        this.sync_command_preview(window, cx);
+                        this.emit_save(cx);
+                    }
+                },
+            ))
+            .when(!enabled, |card| {
+                card.child(
+                    info_card(p, Some(GOLDENROD))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(icon(i::WARNING, 16.0, GOLDENROD))
+                        .child(hint_text(
+                            tr(sc::FFmpegOptionsWindow_Animated_formats_no_audio),
+                            p,
+                        )),
+                )
+            });
+
+        let mut right_card = section_card(p)
+            .flex_1()
+            .min_w_0()
+            .child(section_title(tr(sc::FFmpegOptionsWindow_Encoder_settings), p));
+
+        match self.model.audio_settings_panel() {
+            AudioSettingsPanel::Aac => {
+                let items: Vec<SharedString> = AAC_BITRATES
+                    .iter()
+                    .map(|v| SharedString::from(v.to_string()))
+                    .collect();
+                let selected = AAC_BITRATES
+                    .iter()
+                    .position(|&v| v == self.model.options.aac_bitrate)
+                    .unwrap_or(2);
+                right_card = right_card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(field_label(tr(sc::FFmpegOptionsWindow_Bitrate), p))
+                        .child(self.render_combo(
+                            OpenCombo::AacBitrate,
+                            "ffmpeg-aac-bitrate",
+                            tr(sc::FFmpegOptionsWindow_Bitrate),
+                            "",
+                            items,
+                            selected,
+                            enabled,
+                            p,
+                            window,
+                            cx,
+                            |this, idx, window, cx| {
+                                if let Some(&v) = AAC_BITRATES.get(idx) {
+                                    this.model.options.aac_bitrate = v;
+                                    this.sync_command_preview(window, cx);
+                                    this.emit_save(cx);
+                                }
+                            },
+                        )),
+                );
+            }
+            AudioSettingsPanel::Opus => {
+                let items: Vec<SharedString> = OPUS_BITRATES
+                    .iter()
+                    .map(|v| SharedString::from(v.to_string()))
+                    .collect();
+                let selected = OPUS_BITRATES
+                    .iter()
+                    .position(|&v| v == self.model.options.opus_bitrate)
+                    .unwrap_or(3);
+                right_card = right_card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(field_label(tr(sc::FFmpegOptionsWindow_Bitrate), p))
+                        .child(self.render_combo(
+                            OpenCombo::OpusBitrate,
+                            "ffmpeg-opus-bitrate",
+                            tr(sc::FFmpegOptionsWindow_Bitrate),
+                            "",
+                            items,
+                            selected,
+                            enabled,
+                            p,
+                            window,
+                            cx,
+                            |this, idx, window, cx| {
+                                if let Some(&v) = OPUS_BITRATES.get(idx) {
+                                    this.model.options.opus_bitrate = v;
+                                    this.sync_command_preview(window, cx);
+                                    this.emit_save(cx);
+                                }
+                            },
+                        )),
+                );
+            }
+            AudioSettingsPanel::Vorbis => {
+                let items: Vec<SharedString> = VORBIS_QUALITIES
+                    .iter()
+                    .map(|v| SharedString::from(v.to_string()))
+                    .collect();
+                let selected = VORBIS_QUALITIES
+                    .iter()
+                    .position(|&v| v == self.model.options.vorbis_qscale)
+                    .unwrap_or(3);
+                right_card = right_card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(field_label(tr(sc::FFmpegOptionsWindow_Quality), p))
+                        .child(self.render_combo(
+                            OpenCombo::VorbisQuality,
+                            "ffmpeg-vorbis-quality",
+                            tr(sc::FFmpegOptionsWindow_Quality),
+                            "",
+                            items,
+                            selected,
+                            enabled,
+                            p,
+                            window,
+                            cx,
+                            |this, idx, window, cx| {
+                                if let Some(&v) = VORBIS_QUALITIES.get(idx) {
+                                    this.model.options.vorbis_qscale = v;
+                                    this.sync_command_preview(window, cx);
+                                    this.emit_save(cx);
+                                }
+                            },
+                        )),
+                );
+            }
+            AudioSettingsPanel::Mp3 => {
+                let items: Vec<SharedString> = MP3_QUALITIES
+                    .iter()
+                    .map(|v| SharedString::from(v.to_string()))
+                    .collect();
+                let selected = MP3_QUALITIES
+                    .iter()
+                    .position(|&v| v == self.model.options.mp3_qscale)
+                    .unwrap_or(5);
+                right_card = right_card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(field_label(tr(sc::FFmpegOptionsWindow_Quality), p))
+                        .child(self.render_combo(
+                            OpenCombo::Mp3Quality,
+                            "ffmpeg-mp3-quality",
+                            tr(sc::FFmpegOptionsWindow_Quality),
+                            "",
+                            items,
+                            selected,
+                            enabled,
+                            p,
+                            window,
+                            cx,
+                            |this, idx, window, cx| {
+                                if let Some(&v) = MP3_QUALITIES.get(idx) {
+                                    this.model.options.mp3_qscale = v;
+                                    this.sync_command_preview(window, cx);
+                                    this.emit_save(cx);
+                                }
+                            },
+                        ))
+                        .child(hint_text(
+                            tr(sc::FFmpegOptionsWindow_Lower_values_higher_quality),
+                            p,
+                        )),
+                );
+            }
+        }
+
+        div()
+            .flex()
+            .items_start()
+            .gap(px(12.0))
+            .child(left_card)
+            .child(right_card)
+            .into_any_element()
+    }
+
+    fn render_advanced_tab(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let user_args_focus = self.user_args_input.read(cx).focus_handle(cx);
+        let use_custom = self.model.options.use_custom_commands;
+
+        let args_card = section_card(p)
+            .child(section_title(
+                tr(sc::FFmpegOptionsWindow_Additional_arguments),
+                p,
+            ))
+            .child(
+                fields::text_box_for(&user_args_focus, true, p)
+                    .w_full()
+                    .child(
+                        div().flex_1().min_w_0().child(sharex_ui::text_menu::input(
+                            sharex_ui::a11y::text_input(
+                                Input::new(&self.user_args_input).appearance(false).px_0(),
+                                tr(sc::FFmpegOptionsWindow_Additional_arguments),
+                            ),
+                            &self.user_args_input,
+                        )),
+                    ),
+            );
+
+        let command_card = section_card(p)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(section_title(tr(sc::FFmpegOptionsWindow_FFmpeg_command), p))
+                    .child(form::check_box(
+                        "ffmpeg-use-custom-commands",
+                        tr(sc::FFmpegOptionsWindow_Use_custom_commands),
+                        use_custom,
+                        true,
+                        p,
+                        fields::by_value(cx, |this: &mut Self, checked: bool, window, cx| {
+                            this.model.set_use_custom_commands(checked);
+                            this.sync_command_preview(window, cx);
+                            this.emit_save(cx);
+                        }),
+                    )),
+            )
+            .child(
+                info_card(p, None).child(hint_text(
+                    tr(sc::FFmpegOptionsWindow_Custom_command_placeholders),
+                    p,
+                )),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(px(260.0))
+                    .p(px(8.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(hsla(p.border))
+                    .bg(hsla(if use_custom {
+                        p.control_background
+                    } else {
+                        p.background_toolbar
+                    }))
+                    .font_family("monospace")
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(hsla(p.text))
+                    .child(sharex_ui::text_menu::textarea(
+                        Textarea::new(&self.command_input)
+                            .appearance(false)
+                            .aria_label(tr(sc::FFmpegOptionsWindow_FFmpeg_command))
+                            .readonly(!use_custom)
+                            .h_full(),
+                        &self.command_input,
+                    )),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(args_card)
+            .child(command_card)
+            .into_any_element()
+    }
+}
+
+fn section_card(p: &Palette) -> gpui::Div {
+    div()
+        .bg(hsla(p.background_panel))
+        .border_1()
+        .border_color(hsla(p.border))
+        .rounded(px(8.0))
+        .p(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+}
+
+fn info_card(p: &Palette, border_override: Option<Rgba8>) -> gpui::Div {
+    div()
+        .bg(hsla(p.background_toolbar))
+        .border_1()
+        .border_color(hsla(border_override.unwrap_or(p.border)))
+        .rounded(px(6.0))
+        .p(px(12.0))
+}
+
+fn section_title(text: &'static str, p: &Palette) -> gpui::Div {
+    div()
+        .text_size(px(16.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(hsla(p.text))
+        .child(text)
+}
+
+fn field_label(text: &'static str, p: &Palette) -> gpui::Div {
+    div()
+        .mb(px(5.0))
+        .text_size(px(13.0))
+        .font_weight(FontWeight::NORMAL)
+        .text_color(hsla(p.text_secondary))
+        .child(text)
+}
+
+fn hint_text(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
+    div()
+        .text_size(px(12.0))
+        .font_weight(FontWeight::NORMAL)
+        .text_color(hsla(p.text_secondary))
+        .child(text.into())
+}
+
+impl Render for FfmpegOptionsWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+
+        let body: AnyElement = match self.model.active_tab {
+            OptionsTab::Sources => self.render_sources_tab(&p, window, cx),
+            OptionsTab::Video => self.render_video_tab(&p, window, cx),
+            OptionsTab::Audio => self.render_audio_tab(&p, window, cx),
+            OptionsTab::Advanced => self.render_advanced_tab(&p, cx),
+        };
+
+        div()
+            .id("ffmpeg-options-window")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .map(sharex_ui::focus::tab_navigation)
+            .size_full()
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .line_height(gpui::relative(theme.line_height))
+            .text_color(hsla(p.text))
+            .bg(hsla(p.background_main))
+            .flex()
+            .flex_col()
+            .child(self.render_header(&p, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(self.render_tabs(&p, cx))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .child(
+                                div()
+                                    .id("ffmpeg-options-scroll")
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.scroll)
+                                    .pr(px(2.0))
+                                    .child(body),
+                            )
+                            .child(sharex_ui::scroll_bar::vertical(&self.scroll)),
+                    ),
+            )
+            .when(self.open_combo.is_some(), |root| {
+                let entity = cx.entity().downgrade();
+                root.child(sharex_ui::flyout::dismiss_layer(move |_, cx| {
+                    let _ = entity.update(cx, |this, cx| {
+                        this.open_combo = None;
+                        cx.notify();
+                    });
+                }))
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sharex_record::ffmpeg;
+
+    #[test]
+    fn video_and_audio_panels_match_selected_codecs() {
+        let mut model = FfmpegOptionsModel::new(
+            FFmpegOptions::default(),
+            30,
+            0.0,
+            true,
+            CapturePlatform::LinuxX11,
+        );
+
+        let video_expected = [
+            (FFmpegVideoCodec::libx264, VideoSettingsPanel::X264),
+            (FFmpegVideoCodec::libx265, VideoSettingsPanel::X264),
+            (FFmpegVideoCodec::libvpx, VideoSettingsPanel::Vpx),
+            (FFmpegVideoCodec::libvpx_vp9, VideoSettingsPanel::Vpx),
+            (FFmpegVideoCodec::libxvid, VideoSettingsPanel::Xvid),
+            (FFmpegVideoCodec::h264_nvenc, VideoSettingsPanel::Nvenc),
+            (FFmpegVideoCodec::hevc_nvenc, VideoSettingsPanel::Nvenc),
+            (FFmpegVideoCodec::h264_amf, VideoSettingsPanel::Amf),
+            (FFmpegVideoCodec::hevc_amf, VideoSettingsPanel::Amf),
+            (FFmpegVideoCodec::h264_qsv, VideoSettingsPanel::Qsv),
+            (FFmpegVideoCodec::hevc_qsv, VideoSettingsPanel::Qsv),
+            (FFmpegVideoCodec::gif, VideoSettingsPanel::Gif),
+            (FFmpegVideoCodec::libwebp, VideoSettingsPanel::None),
+            (FFmpegVideoCodec::apng, VideoSettingsPanel::None),
+        ];
+        for (codec, panel) in video_expected {
+            model.options.video_codec = codec;
+            assert_eq!(model.video_settings_panel(), panel, "{codec:?}");
+            let (summary, hint) = video_codec_description(codec);
+            assert!(!summary.is_empty());
+            assert!(!hint.is_empty());
+            assert!(!video_codec_label(codec).is_empty());
+        }
+
+        let audio_expected = [
+            (FFmpegAudioCodec::libvoaacenc, AudioSettingsPanel::Aac),
+            (FFmpegAudioCodec::libopus, AudioSettingsPanel::Opus),
+            (FFmpegAudioCodec::libvorbis, AudioSettingsPanel::Vorbis),
+            (FFmpegAudioCodec::libmp3lame, AudioSettingsPanel::Mp3),
+        ];
+        for (codec, panel) in audio_expected {
+            model.options.audio_codec = codec;
+            assert_eq!(model.audio_settings_panel(), panel, "{codec:?}");
+            assert!(!audio_codec_label(codec).is_empty());
+        }
+    }
+
+    #[test]
+    fn gating_warnings_and_animated_image_audio_disable() {
+        let mut model = FfmpegOptionsModel::new(
+            FFmpegOptions::default(),
+            30,
+            0.0,
+            true,
+            CapturePlatform::Windows,
+        );
+        assert!(!model.show_slow_preset_warning());
+        model.options.x264_preset = FFmpegPreset::fast;
+        assert!(!model.show_slow_preset_warning());
+        model.options.x264_preset = FFmpegPreset::medium;
+        assert!(model.show_slow_preset_warning());
+
+        assert!(!model.show_gif_bayer_scale());
+        model.options.gif_dither = FFmpegPaletteUseDither::bayer;
+        assert!(model.show_gif_bayer_scale());
+
+        assert!(model.audio_enabled());
+        model.options.video_codec = FFmpegVideoCodec::gif;
+        assert!(!model.audio_enabled());
+        model.options.video_codec = FFmpegVideoCodec::libwebp;
+        assert!(!model.audio_enabled());
+        model.options.video_codec = FFmpegVideoCodec::apng;
+        assert!(!model.audio_enabled());
+    }
+
+    #[test]
+    fn numeric_fields_parse_clamp_and_round_trip() {
+        let mut opts = FFmpegOptions::default();
+        assert_eq!(NumericField::X264Crf.parse("23"), Some(23));
+        assert_eq!(NumericField::X264Crf.parse("-5"), Some(0));
+        assert_eq!(NumericField::X264Crf.parse("99"), Some(51));
+        assert_eq!(NumericField::X264Bitrate.parse("50"), Some(100));
+        assert_eq!(NumericField::X264Bitrate.parse("250000"), Some(100_000));
+        assert_eq!(NumericField::GifBayerScale.parse("9"), Some(5));
+        assert_eq!(NumericField::XvidQScale.parse("0"), Some(1));
+        assert_eq!(NumericField::X264Crf.parse("not-a-number"), None);
+
+        for field in NumericField::ALL {
+            let (min, max) = field.range();
+            let mid = (min + max) / 2;
+            field.set(&mut opts, mid);
+            assert_eq!(field.get(&opts), mid);
+            assert!(!field.label().is_empty());
+        }
+    }
+
+    #[test]
+    fn custom_commands_auto_populate_and_reset_preserves_cli_path() {
+        let mut opts = FFmpegOptions {
+            override_cli_path: true,
+            cli_path: "/opt/ffmpeg/bin/ffmpeg".into(),
+            video_codec: FFmpegVideoCodec::libvpx_vp9,
+            x264_crf: 18,
+            ..FFmpegOptions::default()
+        };
+        opts.video_source = ffmpeg::DEVICE_X11_GRAB.into();
+
+        let mut model =
+            FfmpegOptionsModel::new(opts, 60, 10.0, true, CapturePlatform::LinuxX11);
+        let live = model.command_preview();
+        assert!(live.contains("-c:v libvpx-vp9"));
+        assert!(live.contains("-framerate 60"));
+
+        model.set_use_custom_commands(true);
+        assert!(model.options.custom_commands.contains("$fps$"));
+        assert!(model.options.custom_commands.contains("$output$"));
+        assert_eq!(model.command_preview(), model.options.custom_commands);
+
+        model.reset_encoding_options();
+        assert!(model.options.override_cli_path);
+        assert_eq!(model.options.cli_path, "/opt/ffmpeg/bin/ffmpeg");
+        assert_eq!(model.options.video_codec, FFmpegVideoCodec::libx264);
+        assert_eq!(model.options.x264_crf, 28);
+        assert!(!model.options.use_custom_commands);
+        assert_eq!(model.options.video_source, ffmpeg::DEVICE_X11_GRAB);
+    }
+
+    #[test]
+    fn device_refresh_preserves_disconnected_saved_sources() {
+        let opts = FFmpegOptions {
+            video_source: "Custom Camera".into(),
+            audio_source: "USB Mic".into(),
+            ..FFmpegOptions::default()
+        };
+        let mut model =
+            FfmpegOptionsModel::new(opts, 30, 0.0, true, CapturePlatform::Windows);
+        model.apply_discovered_devices(
+            std::path::Path::new("/nonexistent/ffmpeg"),
+            Ok(FfmpegDevices {
+                video_devices: vec![FfmpegCaptureDevice::new("Cam A", "dshow (Cam A)")],
+                audio_devices: vec![FfmpegCaptureDevice::new("Mic B", "dshow (Mic B)")],
+            }),
+        );
+        assert!(model
+            .video_sources
+            .iter()
+            .any(|d| d.value == "Custom Camera"));
+        assert!(model.audio_sources.iter().any(|d| d.value == "USB Mic"));
+        assert!(model.device_status.contains('2'));
+    }
+}

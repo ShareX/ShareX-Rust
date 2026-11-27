@@ -672,6 +672,7 @@ impl Render for DisplayDiagnosticsWindow {
                                     .text_size(px(12.0))
                                     .font_weight(FontWeight::NORMAL)
                                     .text_color(hsla(p.text))
+                                    .child(sharex_ui::text_menu::frame(true))
                                     .child(
                                         // Cascadia Mono 12 lines are 14 apart in ShareX.
                                         sharex_ui::text_menu::textarea(Textarea::new(&self.text)

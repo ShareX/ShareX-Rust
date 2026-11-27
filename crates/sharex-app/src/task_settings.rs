@@ -762,6 +762,31 @@ impl Pages {
         Page { id: "capture", level: 0, icon: i::CAMERA, title: s(m::TaskSettingsWindow_Capture), cards }
     }
 
+    /// `BuildOcrPage`: the OCR options, under the capture override. Copying the text automatically is the window's
+    /// option, so it is disabled while OCR runs silently (`BindEnabled(autoCopy, silent, invert: true)`).
+    fn ocr_page(&self) -> Page {
+        const SECTION: &str = "UseDefaultCaptureSettings";
+        const SILENT: &str = "CaptureSettings.OCROptions.Silent";
+        let t = self.t;
+        let auto_copy = self
+            .check(m::TaskSettingsWindow_AutomaticallyCopyResultsToClipboard, "CaptureSettings.OCROptions.AutoCopy", None)
+            .enabled_when(move |cx| t.overrides(SECTION, cx) && !t.get(SILENT, cx).as_bool().unwrap_or(false));
+        Page {
+            id: "capture-ocr",
+            level: 0,
+            icon: i::TEXT_RECOGNITION,
+            title: s(m::TaskSettingsWindow_OCR),
+            cards: vec![Card::new(
+                s(m::TaskSettingsWindow_OpticalCharacterRecognition),
+                vec![
+                    self.check(m::TaskSettingsWindow_ProcessOCRSilently, SILENT, Some(SECTION)),
+                    auto_copy,
+                    self.check(m::TaskSettingsWindow_CloseOCRWindowAfterOpeningServiceLink, "CaptureSettings.OCROptions.CloseWindowAfterOpeningServiceLink", Some(SECTION)),
+                ],
+            )],
+        }
+    }
+
     fn region_page(&self) -> Page {
         let g = Some("UseDefaultCaptureSettings");
         const ACTIONS: &[&str] = &["None", "CancelCapture", "RemoveShapeCancelCapture", "RemoveShape", "SwapToolType", "CaptureFullscreen", "CaptureActiveMonitor", "CaptureLastRegion", "CaptureSelection"];
@@ -1796,9 +1821,7 @@ fn number_control(
                 .pr(px(0.0))
                 .child(div().flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&state), name).text_center().disabled(!enabled), &state)))
                 .child(
-                    div()
-                        .h_full()
-                        .flex()
+                    sharex_ui::text_menu::keeps_press(div().h_full().flex())
                         .child(
                             div()
                                 .id(SharedString::from(format!("{key}-up")))
@@ -2032,6 +2055,7 @@ fn pages(
     pages.push(p.capture_page(ui));
     pages.push(child(p.region_page()));
     pages.push(child(p.screen_recorder_page(ui, cx)));
+    pages.push(child(p.ocr_page()));
     pages.push(p.upload_page(cx));
     pages.push(child(p.file_naming_page()));
     pages.push(child(p.clipboard_page()));
@@ -2132,6 +2156,21 @@ mod tests {
         }
         let image = task.image();
         assert!(image.show_image_effects_window_after_capture && image.image_effect_only_region_capture && image.use_random_image_effect);
+    }
+
+    #[test]
+    fn ocr_page_paths_are_the_capture_ocr_options() {
+        // `BuildOcrPage`'s three check boxes, read and written through their JSON paths.
+        let mut task = TaskSettings::default();
+        for path in ["CaptureSettings.OCROptions.Silent", "CaptureSettings.OCROptions.AutoCopy", "CaptureSettings.OCROptions.CloseWindowAfterOpeningServiceLink"] {
+            assert_eq!(task.get_path(path), Value::Bool(false), "{path}");
+            task.set_path(path, Value::Bool(true));
+            assert_eq!(task.get_path(path), Value::Bool(true), "{path}");
+        }
+        let ocr = task.capture().ocr_options;
+        assert!(ocr.silent && ocr.auto_copy && ocr.close_window_after_opening_service_link);
+        // The window's own options are kept.
+        assert!(ocr.separate_paragraphs && ocr.service_links.len() == 6);
     }
 
     #[test]

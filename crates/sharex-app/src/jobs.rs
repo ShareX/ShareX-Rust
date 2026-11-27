@@ -45,6 +45,57 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::RectangleTransparent => transparent_region(task, cx),
         HotkeyType::CustomRegion => capture(CaptureKind::CustomRegion, task, false, cx),
         HotkeyType::LastRegion => capture(CaptureKind::LastRegion, task, false, cx),
+        HotkeyType::ScreenRecorder => crate::screen_recording::start_stop_recording(
+            sharex_core::enums::ScreenRecordOutput::FFmpeg,
+            sharex_core::enums::ScreenRecordStartMethod::Region,
+            task,
+            cx,
+        ),
+        HotkeyType::ScreenRecorderActiveWindow => crate::screen_recording::start_stop_recording(
+            sharex_core::enums::ScreenRecordOutput::FFmpeg,
+            sharex_core::enums::ScreenRecordStartMethod::ActiveWindow,
+            task,
+            cx,
+        ),
+        HotkeyType::ScreenRecorderCustomRegion => crate::screen_recording::start_stop_recording(
+            sharex_core::enums::ScreenRecordOutput::FFmpeg,
+            sharex_core::enums::ScreenRecordStartMethod::CustomRegion,
+            task,
+            cx,
+        ),
+        HotkeyType::StartScreenRecorder => crate::screen_recording::start_stop_recording(
+            sharex_core::enums::ScreenRecordOutput::FFmpeg,
+            sharex_core::enums::ScreenRecordStartMethod::LastRegion,
+            task,
+            cx,
+        ),
+        HotkeyType::ScreenRecorderGIF => crate::screen_recording::start_stop_recording(
+            sharex_core::enums::ScreenRecordOutput::GIF,
+            sharex_core::enums::ScreenRecordStartMethod::Region,
+            task,
+            cx,
+        ),
+        HotkeyType::ScreenRecorderGIFActiveWindow => crate::screen_recording::start_stop_recording(
+            sharex_core::enums::ScreenRecordOutput::GIF,
+            sharex_core::enums::ScreenRecordStartMethod::ActiveWindow,
+            task,
+            cx,
+        ),
+        HotkeyType::ScreenRecorderGIFCustomRegion => crate::screen_recording::start_stop_recording(
+            sharex_core::enums::ScreenRecordOutput::GIF,
+            sharex_core::enums::ScreenRecordStartMethod::CustomRegion,
+            task,
+            cx,
+        ),
+        HotkeyType::StartScreenRecorderGIF => crate::screen_recording::start_stop_recording(
+            sharex_core::enums::ScreenRecordOutput::GIF,
+            sharex_core::enums::ScreenRecordStartMethod::LastRegion,
+            task,
+            cx,
+        ),
+        HotkeyType::StopScreenRecording => crate::screen_recording::stop_recording(cx),
+        HotkeyType::PauseScreenRecording => crate::screen_recording::pause_resume_recording(cx),
+        HotkeyType::AbortScreenRecording => crate::screen_recording::abort_recording(cx),
         HotkeyType::ImageEditor => match file_path {
             Some(ref path) => annotate_image_from_file_with_options(path, Some(task.clone()), task.image_editor_options(), cx),
             None => open_image_editor(cx),
@@ -67,6 +118,11 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         },
         // `AnalyzeImage(filePath)` or `AnalyzeImage()`, with the task's tools settings.
         HotkeyType::AnalyzeImage => crate::analyze_image_window::show(file_path.clone(), &task, cx),
+        // `OCRImage(filePath)`, or `OCRImage()`: a region first.
+        HotkeyType::OCR => match file_path.clone() {
+            Some(path) => crate::ocr_window::ocr_file(path, task.clone(), cx),
+            None => crate::ocr_window::ocr_region(task.clone(), cx),
+        },
         HotkeyType::QRCodeDecodeFromScreen => crate::qr_code_window::show(crate::qr_code_window::Start::ScanScreen, cx),
         HotkeyType::QRCodeScanRegion => crate::qr_code_window::show(crate::qr_code_window::Start::ScanRegion, cx),
         HotkeyType::ColorPicker => crate::color_picker_window::show(&task, cx),

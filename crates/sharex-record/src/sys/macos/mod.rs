@@ -1,31 +1,57 @@
-//! Native macOS recording backend skeleton (SR-04, #591: ScreenCaptureKit + AVAssetWriter + CoreAudio + AVCapture).
+//! Native macOS recording backend (SR-04, #591: ScreenCaptureKit, AVAssetWriter/VideoToolbox,
+//! CoreAudio HAL, and AVCapture camera PiP).
 
+pub mod config;
+
+#[cfg(target_os = "macos")]
+mod audio;
+#[cfg(target_os = "macos")]
+mod camera;
+#[cfg(target_os = "macos")]
+mod recorder;
+#[cfg(target_os = "macos")]
+mod sck;
+#[cfg(target_os = "macos")]
+mod writer;
+
+pub use config::{
+    ExcludedWindowGuard, excluded_window_ids, register_excluded_window, unregister_excluded_window,
+};
+
+#[cfg(target_os = "macos")]
 use crate::{AudioDevice, CameraDevice, RecorderBackend, RecorderCallbacks, RecordingOptions};
-use anyhow::{Result, bail};
+#[cfg(target_os = "macos")]
+use anyhow::Result;
 
+#[cfg(target_os = "macos")]
 pub(crate) fn create_native_recorder(
-    _options: RecordingOptions,
-    _callbacks: RecorderCallbacks,
+    options: RecordingOptions,
+    callbacks: RecorderCallbacks,
 ) -> Result<Box<dyn RecorderBackend>> {
-    bail!("Native macOS screen recorder backend is not yet implemented (tracked in #591).")
+    Ok(Box::new(recorder::MacRecorder::new(options, callbacks)?))
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn list_system_audio_devices() -> Result<Vec<AudioDevice>> {
-    Ok(Vec::new())
+    audio::list_system_audio_devices()
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn list_microphones() -> Result<Vec<AudioDevice>> {
-    Ok(Vec::new())
+    audio::list_microphones()
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn default_system_audio_device() -> Result<Option<AudioDevice>> {
-    Ok(None)
+    audio::default_system_audio_device()
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn default_microphone() -> Result<Option<AudioDevice>> {
-    Ok(None)
+    audio::default_microphone()
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn list_cameras() -> Result<Vec<CameraDevice>> {
-    Ok(Vec::new())
+    camera::list_cameras()
 }

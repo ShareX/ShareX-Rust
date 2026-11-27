@@ -532,6 +532,7 @@ impl ClipboardViewerWindow {
                         .text_size(px(13.0))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(hsla(p.text))
+                        .child(sharex_ui::text_menu::frame(true))
                         .child(
                             sharex_ui::text_menu::textarea(Textarea::new(&self.text)
                                 .appearance(false)
