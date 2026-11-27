@@ -2,8 +2,9 @@
 //! `ImageEffectOptionsPanel`): the presets and their effects on the left, the selected effect's options in the
 //! middle and a live preview of the selected preset on the right.
 //!
-//! The window edits the presets of the default task settings (`TaskSettingsImage.ImageEffectPresets`) in place, as the
-//! C# window edits the list it is handed: every change is stored at once, and the settings are saved when it closes.
+//! The window edits the presets of the default task settings (`TaskSettingsImage.ImageEffectPresets`), or of a hotkey's
+//! own image settings when Task settings opens it for that hotkey, in place, as the C# window edits the list it is
+//! handed: every change is stored at once, and the settings are saved when it closes.
 //! The effects themselves are `sharex_image_effects`; the presets model is `sharex_core::image_effects`.
 
 pub mod model;
@@ -48,13 +49,31 @@ const IMAGE_EFFECTS_PAGE: &str = "https://getsharex.com/image-effects";
 pub enum Target {
     /// The default task settings' image settings, stored as they change and saved when the window closes.
     Default,
+    /// The image settings of the hotkey at this index (Task settings for a hotkey that overrides them), stored and
+    /// saved as the default ones are.
+    Hotkey(usize),
     /// A workflow's own image settings: the changes are for this capture only (see DIFFERENCES.md).
     Unsaved,
 }
 
-/// The presets of the default task settings.
-fn stored_presets(cx: &App) -> (Vec<ImageEffectPreset>, i32) {
-    let image = AppState::get(cx).config.default_task_settings.image();
+impl Target {
+    /// Whether the presets are kept in the settings (and saved), rather than for one capture only.
+    fn is_stored(self) -> bool {
+        self != Target::Unsaved
+    }
+}
+
+/// The presets kept at `target`: the default task settings' (also for [`Target::Unsaved`], which never reads them), or
+/// a hotkey's own (the defaults' while it has no image settings of its own).
+fn stored_presets(target: Target, cx: &App) -> (Vec<ImageEffectPreset>, i32) {
+    let state = AppState::get(cx);
+    let image = match target {
+        Target::Hotkey(i) => match state.hotkeys.hotkeys.get(i).and_then(|h| h.task_settings.image_settings.clone()) {
+            Some(image) => image,
+            None => state.config.default_task_settings.image(),
+        },
+        Target::Default | Target::Unsaved => state.config.default_task_settings.image(),
+    };
     (image.image_effect_presets, image.selected_image_effect_preset)
 }
 
@@ -117,12 +136,31 @@ pub fn presets_changed() -> u64 {
     PRESETS_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
 }
 
-fn store_presets(presets: &[ImageEffectPreset], selected: usize, cx: &mut App) -> u64 {
-    let task = &mut AppState::get_mut(cx).config.default_task_settings;
+fn store_presets(target: Target, presets: &[ImageEffectPreset], selected: usize, cx: &mut App) -> u64 {
+    let state = AppState::get_mut(cx);
+    let task = match target {
+        Target::Default => &mut state.config.default_task_settings,
+        Target::Hotkey(i) => {
+            let defaults = state.config.default_task_settings.clone();
+            match state.hotkeys.hotkeys.get_mut(i) {
+                Some(h) => {
+                    h.task_settings.ensure_section("ImageSettings", &defaults);
+                    &mut h.task_settings
+                }
+                None => return presets_generation(),
+            }
+        }
+        Target::Unsaved => return presets_generation(),
+    };
+    write_presets(task, presets, selected);
+    presets_changed()
+}
+
+/// Puts the presets and the selected index into `task`'s image settings, making them when it has none.
+fn write_presets(task: &mut TaskSettings, presets: &[ImageEffectPreset], selected: usize) {
     let image = task.image_settings.get_or_insert_with(Default::default);
     image.image_effect_presets = presets.to_vec();
     image.selected_image_effect_preset = selected as i32;
-    presets_changed()
 }
 
 /// Where a workflow's presets are kept: the default task settings' unless it has image settings of its own.
@@ -165,20 +203,18 @@ fn open_file(path: &Path, task: Option<TaskSettings>, cx: &mut App) {
             open_with(Mode::Tool, Some(img), file_path, (image.image_effect_presets, image.selected_image_effect_preset), Target::Unsaved, Some(task), None, cx)
         }
         task => {
-            let presets = stored_presets(cx);
+            let presets = stored_presets(Target::Default, cx);
             open_with(Mode::Tool, Some(img), file_path, presets, Target::Default, task, None, cx)
         }
     }
 }
 
-/// `TaskHelpers.OpenImageEffectsSingleton`: the presets on the sample image.
-pub fn show_presets(cx: &mut App) {
-    open(Mode::Presets, None, String::new(), cx);
-}
-
-fn open(mode: Mode, source: Option<RgbaImage>, file_path: String, cx: &mut App) {
-    let presets = stored_presets(cx);
-    open_with(mode, source, file_path, presets, Target::Default, None, None, cx);
+/// `TaskHelpers.OpenImageEffectsSingleton(taskSettings)`: the presets on the sample image, those of the default task
+/// settings or, with `hotkey`, that hotkey's own (Task settings' Image effects configuration...).
+pub fn show_presets(hotkey: Option<usize>, cx: &mut App) {
+    let target = hotkey.map_or(Target::Default, Target::Hotkey);
+    let presets = stored_presets(target, cx);
+    open_with(Mode::Presets, None, String::new(), presets, target, None, None, cx);
 }
 
 /// What runs when an Editor mode window closes: the presets as edited and the selected one.
@@ -329,7 +365,7 @@ impl ImageEffectsWindow {
             // Saved when the window closes, as ShareX saves its settings; an Editor mode window then hands its
             // presets back (`ImageEffectsDialogResult`).
             cx.on_release(|this: &mut Self, cx| {
-                if this.target == Target::Default {
+                if this.target.is_stored() {
                     AppState::get_mut(cx).save();
                 }
                 if let Some(on_closed) = this.on_closed.take() {
@@ -375,18 +411,18 @@ impl ImageEffectsWindow {
 
     /// Writes the presets back to the task settings.
     fn store(&mut self, cx: &mut App) {
-        if self.target == Target::Default {
-            self.seen_generation = store_presets(&self.model.presets, self.model.selected_preset_index(), cx);
+        if self.target.is_stored() {
+            self.seen_generation = store_presets(self.target, &self.model.presets, self.model.selected_preset_index(), cx);
         }
     }
 
     /// Takes the stored presets again when another window or the After capture tasks menu changed them.
     pub(super) fn reload_if_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.target != Target::Default || self.seen_generation == presets_generation() {
+        if !self.target.is_stored() || self.seen_generation == presets_generation() {
             return;
         }
         self.seen_generation = presets_generation();
-        let (presets, selected) = stored_presets(cx);
+        let (presets, selected) = stored_presets(self.target, cx);
         let effect = self.model.selected_effect_index();
         self.model = EffectsModel::new(presets, selected);
         self.model.select_effect(effect.or(self.model.selected_effect_index()));
@@ -793,6 +829,23 @@ mod tests {
 
     fn named(name: &str) -> ImageEffectPreset {
         ImageEffectPreset { name: name.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn only_settings_targets_store_their_presets() {
+        assert!(Target::Default.is_stored());
+        assert!(Target::Hotkey(3).is_stored());
+        assert!(!Target::Unsaved.is_stored());
+    }
+
+    #[test]
+    fn presets_are_written_into_the_image_settings() {
+        // A hotkey's image settings, copied from the defaults by `ensure_section` first, or made when missing.
+        let mut task = TaskSettings { image_settings: None, ..Default::default() };
+        write_presets(&mut task, &[named("a"), named("b")], 1);
+        let image = task.image();
+        assert_eq!(image.image_effect_presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(image.selected_image_effect_preset, 1);
     }
 
     #[test]
