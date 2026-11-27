@@ -37,7 +37,11 @@ impl MainWindow {
                 if self.dropping.take().is_some() {
                     cx.notify();
                 }
+                self.clear_combine(cx);
             }
+            // The window's own drag of a task's file: the combine drop zones.
+            DropEvent::OwnOver(position) => self.own_drag_over(position, cx),
+            DropEvent::OwnDrop(position) => self.own_drag_drop(position, cx),
             DropEvent::Drop(data) => {
                 self.dropping = None;
                 cx.notify();
