@@ -1088,7 +1088,7 @@ impl Pages {
                 table.routes.len(),
                 table.instances.len()
             )),
-            Row::button("Edit file extension & destination routes...", |_, cx| crate::destination_settings::open(cx)),
+            Row::button("Edit file extension & destination routes...", |_, cx| crate::destination_settings::open_tab(crate::destination_settings::TAB_EXTENSION_ROUTES, cx)),
         ];
         if t != Target::Default && !table.routes.is_empty() {
             rows.push(Row::hint("Per-hotkey route overrides (choose 'Use default' to inherit the global route):"));
