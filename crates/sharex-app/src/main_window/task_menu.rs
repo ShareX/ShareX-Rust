@@ -186,8 +186,8 @@ impl Command {
         !matches!(
             self,
             // The photo and pixel editors (PE-02, PE-05), the video and GIF trimmers (TL-35, TL-32), deleting from
-            // Amazon S3 (UP-18) and OCR (TL-24).
-            Command::PhotoEditor | Command::PixelEditor | Command::TrimVideo | Command::TrimGif | Command::DeleteRemotely | Command::Ocr
+            // Amazon S3 (UP-18).
+            Command::PhotoEditor | Command::PixelEditor | Command::TrimVideo | Command::TrimGif | Command::DeleteRemotely
         )
     }
 }
@@ -850,7 +850,14 @@ impl MainWindow {
                     crate::qr_code_window::show(crate::qr_code_window::Start::Text(t.url.clone().unwrap_or_default()), cx);
                 }
             }
-            Command::PhotoEditor | Command::PixelEditor | Command::TrimVideo | Command::TrimGif | Command::DeleteRemotely | Command::Ocr => {}
+            // `UploadInfoManager.OCRImage`: `TaskHelpers.OCRImage(filePath)` with the default task settings.
+            Command::Ocr => {
+                if let Some((t, _)) = first.filter(|(_, s)| s.image_file) {
+                    let task = AppState::get(cx).default_task_settings();
+                    crate::ocr_window::ocr_file(file(t), task, cx);
+                }
+            }
+            Command::PhotoEditor | Command::PixelEditor | Command::TrimVideo | Command::TrimGif | Command::DeleteRemotely => {}
         }
     }
 
@@ -1127,7 +1134,7 @@ mod tests {
             shape(&nodes),
             [
                 "Open>", "Copy>", "Upload", "Download", "EditImage", "!PhotoEditor", "!PixelEditor", "ResizeImage", "BeautifyImage", "ImageEffects", "PinToScreen", "DeleteItem",
-                "DeleteFile", "ShortenUrl>", "ShareUrl>", "AnalyzeImage", "GoogleLens", "BingVisualSearch", "QrCode", "!Ocr", "ShowResponse", "-", "ClearTasks", "SwitchView",
+                "DeleteFile", "ShortenUrl>", "ShareUrl>", "AnalyzeImage", "GoogleLens", "BingVisualSearch", "QrCode", "Ocr", "ShowResponse", "-", "ClearTasks", "SwitchView",
             ]
         );
         assert_eq!(gesture(&nodes, Command::Upload), Some("Ctrl+U"));

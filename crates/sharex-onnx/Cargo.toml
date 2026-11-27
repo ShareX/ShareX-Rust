@@ -1,0 +1,10 @@
+[package]
+name = "sharex-onnx"
+description = "The one ONNX Runtime environment that ShareX's model runners (OCR, Background remover) share."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ort.workspace = true

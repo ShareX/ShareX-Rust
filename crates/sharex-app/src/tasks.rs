@@ -132,7 +132,6 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
     }
     let skipped = [
         AfterCaptureTasks::OpenInPhotoEditor,
-        AfterCaptureTasks::DoOCR,
     ];
     for flag in skipped {
         if jobs.contains(flag) {
@@ -506,13 +505,31 @@ fn stop_task(mut item: TaskItem, reason: &str, cx: &mut App) {
 
 /// The rest of the file jobs (`DoFileJobs`), then the upload, or the history and the notification when nothing is
 /// uploaded.
-fn after_actions(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
-    let jobs = task.after_capture_job;
-    let uploads = jobs.contains(AfterCaptureTasks::UploadImageToHost);
+fn after_actions(item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
     if let Some(path) = item.file_path.clone() {
         file_side_jobs(&path, &task, true, cx);
     }
+    // `DoOCR`: the OCR window on the task's image (or the silent OCR), which the task waits for before it uploads.
+    if task.after_capture_job.contains(AfterCaptureTasks::DoOCR)
+        && let Some(image) = item.image.clone()
+    {
+        list_task(&item, cx);
+        let rest = task.clone();
+        let on_closed: crate::ocr_window::OnClosed = Box::new(move |_, cx| {
+            if still_listed(item.id, cx) {
+                after_ocr(item, encoded, delete_path, metadata, rest, cx);
+            }
+        });
+        crate::ocr_window::ocr_image((*image).clone(), None, task, Some(on_closed), cx);
+        return;
+    }
+    after_ocr(item, encoded, delete_path, metadata, task, cx);
+}
 
+/// The upload, or the history and the notification when nothing is uploaded.
+fn after_ocr(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+    let jobs = task.after_capture_job;
+    let uploads = jobs.contains(AfterCaptureTasks::UploadImageToHost);
     item.status = if item.error.is_some() { TaskStatus::Failed } else { TaskStatus::Completed };
     let upload_data: Option<Arc<[u8]>> = (uploads && item.error.is_none()).then(|| encoded.map(|e| Arc::from(e.bytes))).flatten();
     let tasks = &mut AppState::get_mut(cx).tasks;
@@ -659,8 +676,23 @@ pub fn add_to_history_with_tags(
             history_item.tags.insert(k.clone(), Some(v.clone()));
         }
     }
+    // `StartHistoryOCR`: with Save OCR text to history, a captured image's text goes in the `OCR` tag, on one line so
+    // it stays one line in the tag editor.
+    let ocr_image = (state.config.history_save_ocr_text && item.data_kind == sharex_uploaders::DataKind::Image).then(|| item.image.clone()).flatten();
     let path = state.paths.history_file();
     std::thread::spawn(move || {
+        if let Some(image) = ocr_image {
+            match sharex_ocr::recognize(&image) {
+                Ok(result) => {
+                    let text = result.text(true, true, " ");
+                    if !text.trim().is_empty() {
+                        history_item.tags.insert("OCR".into(), Some(text));
+                    }
+                }
+                // The item is still added without its text, e.g. when the OCR models are missing.
+                Err(e) => log::error!("OCR for history failed: {e:#}"),
+            }
+        }
         let result = sharex_history::History::open(&path).and_then(|mut h| h.append(std::slice::from_mut(&mut history_item)));
         if let Err(e) = result {
             log::error!("adding to the history failed: {e:#}");
