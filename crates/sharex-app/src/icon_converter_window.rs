@@ -345,26 +345,35 @@ impl IconConverterWindow {
         ];
         let check = |index: usize, cx: &mut Context<Self>| {
             let entity = cx.entity().downgrade();
-            // The content is a `TextBlock FontWeight="Normal"`, so it is drawn in the TextBlock font, not Inter.
-            form::check_box(("icon-size", index), tr(labels[index]), self.sizes[index], true, p, move |on, _, cx| {
-                let _ = entity.update(cx, |this, cx| {
-                    this.sizes[index] = on;
-                    cx.notify();
-                });
-            })
-            .font_family(theme.font_family)
-            .line_height(relative(theme.line_height))
+            let text = tr(labels[index]);
+            // The content is a `TextBlock FontWeight="Normal"`, so the global `TextBlock` style draws it in the
+            // TextBlock font and `Text.Secondary`, checked or not, not in Inter and the check box's state colour.
+            let label = div()
+                .font_family(theme.font_family)
+                .line_height(relative(theme.line_height))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(hsla(p.text_secondary))
+                .child(sharex_ui::rounded_text::rounded_text(text));
+            sharex_ui::a11y::name(
+                form::check_box_with(("icon-size", index), label, self.sizes[index], true, p, move |on, _, cx| {
+                    let _ = entity.update(cx, |this, cx| {
+                        this.sizes[index] = on;
+                        cx.notify();
+                    });
+                }),
+                text,
+            )
             // `MinHeight` 32 with no margin: the rows are 32 + `RowSpacing` 10 apart (the helper's 1px margin is for
             // the settings pages).
             .my(px(0.0))
-            .flex_1()
-            .min_w_0()
         };
-        // `Grid ColumnDefinitions="*,*" RowSpacing="10" ColumnSpacing="12"`.
+        // `Grid ColumnDefinitions="*,*" RowSpacing="10" ColumnSpacing="12"`: each check box is left aligned in its
+        // half, only as wide as its label (#617).
+        let cell = |check: gpui::Stateful<gpui::Div>| div().flex_1().min_w_0().flex().child(check);
         let mut grid = div().flex().flex_col().gap(px(10.0));
         for row in 0..3 {
             let (left, right) = (check(row * 2, cx), check(row * 2 + 1, cx));
-            grid = grid.child(div().flex().gap(px(12.0)).child(left).child(right));
+            grid = grid.child(div().flex().gap(px(12.0)).child(cell(left)).child(cell(right)));
         }
         let radio = |depth: IconBitDepth, label: &'static str, cx: &mut Context<Self>| {
             let entity = cx.entity().downgrade();

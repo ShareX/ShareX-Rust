@@ -498,7 +498,10 @@ impl ImageCombinerWindow {
         )
     }
 
-    /// A `NumericUpDown`: the number box with the two spinner buttons side by side on the right.
+    /// A `NumericUpDown`: the number box with the two spinner buttons side by side on the right, filling its own `*`
+    /// cell. As a flex item itself, the box's padding and border would be a floor under its zero basis, and it would
+    /// take 10px more than the other `*` column of its row (#617: the Auto fill check box was 5px right of the
+    /// reference's).
     fn numeric(&self, number: Number, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let id = number.id();
         let state = self.number_input(number);
@@ -518,13 +521,14 @@ impl ImageCombinerWindow {
                 .hover(move |s| s.bg(hover))
                 .child(icon(key, 24.0, p.text))
         };
-        fields::text_box(p)
+        let number_box = fields::text_box(p)
             .flex_1()
             .min_w_0()
             .h(px(40.0))
             .pr(px(0.0))
             .child(div().flex_1().min_w_0().mr(px(6.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0(), number.label()), &state)))
-            .child(div().h_full().flex().child(spin("up", i::CHEVRON_UP, false).on_click(step(1))).child(spin("down", i::CHEVRON_DOWN, true).on_click(step(-1))))
+            .child(div().h_full().flex().child(spin("up", i::CHEVRON_UP, false).on_click(step(1))).child(spin("down", i::CHEVRON_DOWN, true).on_click(step(-1))));
+        div().flex_1().min_w_0().flex().child(number_box)
     }
 
     fn toggle_alignment(&mut self, e: &ClickEvent, cx: &mut Context<Self>) {
@@ -619,8 +623,8 @@ impl ImageCombinerWindow {
                     .child(label(tr(s::ImageCombinerWindow_Wrap_after)))
                     .child(self.numeric(Number::WrapAfter, p, cx))
                     // `Grid.ColumnSpan="2"` over the 120px label column and the `*` column, so the number box keeps the
-                    // width of the Alignment box above it.
-                    .child(div().flex_grow(1.0).flex_shrink(1.0).flex_basis(px(130.0)).min_w_0().child(auto_fill)),
+                    // width of the Alignment box above it. The check box is left aligned in it.
+                    .child(div().flex_grow(1.0).flex_shrink(1.0).flex_basis(px(130.0)).min_w_0().flex().child(auto_fill)),
             )
     }
 

@@ -46,6 +46,13 @@ pub fn check_box(
 
 /// [`check_box`] with any element as its label (an `AccessText` whose access key is underlined while Alt is held).
 /// It is a `CheckBox` for screen readers with its checked state; name it after its text ([`crate::a11y::name`]).
+///
+/// Fluent's `CheckBox` is `HorizontalAlignment="Left"`, so it is as wide as its box, gap and label, and a click
+/// beside the label does nothing (#617). In a flex column GPUI's `align-items: stretch` would make it, and its hit
+/// target, as wide as the column, so it takes `align-self: start`; in a flex row it is as wide as its content
+/// already, but the same `align-self: start` puts it at the top of the row rather than in the middle, so a row with
+/// controls taller than the check box (34 with its margin) chains `.self_center()` after it. A block parent (a `div`
+/// that is not `flex`) still stretches it: make that parent `flex`.
 pub fn check_box_with(
     id: impl Into<ElementId>,
     label: impl IntoElement,
@@ -72,6 +79,7 @@ pub fn check_box_with(
     };
     // The label is the `CheckBox`'s string content, drawn by its `ContentPresenter` in Inter.
     content_text(crate::a11y::check_box(div().id(id), "", checked))
+        .self_start()
         .group("check")
         .min_h(px(32.0))
         .my(px(1.0))
@@ -138,7 +146,8 @@ pub fn radio_glyph(checked: bool, group: &'static str, p: &Palette) -> gpui::Div
 }
 
 /// A Fluent `RadioButton` (`MinHeight` 32): the circle ([`radio_glyph`]) 8px from its content, whose text takes the
-/// colour of `content` ([`radio_text`]). It is a `RadioButton` for screen readers named `name`, and a tab stop.
+/// colour of `content` ([`radio_text`]). It is a `RadioButton` for screen readers named `name`, and a tab stop. Like
+/// a `CheckBox` it is left aligned, only as wide as its content (see [`check_box_with`]).
 pub fn radio_button(
     id: impl Into<ElementId>,
     name: impl Into<SharedString>,
@@ -150,6 +159,7 @@ pub fn radio_button(
 ) -> gpui::Stateful<gpui::Div> {
     let text = radio_text(content, true, p);
     crate::a11y::radio_button(div().id(id), name, checked)
+        .self_start()
         .group("radio")
         .min_h(px(32.0))
         .flex()
@@ -769,6 +779,24 @@ mod tests {
             // GPUI keeps a disabled input focusable; Avalonia doesn't focus a disabled `TextBox`.
             assert_eq!(focused_text_box_look(true, false, &p), None);
         }
+    }
+
+    #[test]
+    fn check_boxes_and_radio_buttons_keep_to_their_content_instead_of_stretching() {
+        // Fluent's `CheckBox` and `RadioButton` are `HorizontalAlignment="Left"`: measured on the reference (#617),
+        // Show tray icon is 119 wide in a 648px settings card, so a click beside the label does nothing. The builders
+        // set no width and no growth, and `align-self: start` keeps a flex column from stretching them.
+        let p = Palette::dark();
+        let mut check = check_box("c", "Show tray icon", false, true, &p, |_, _, _| {});
+        let mut radio = radio_button("r", "Horizontal", RadioContent::Text, div().child("Horizontal"), false, &p, |_, _| {});
+        for style in [check.style(), radio.style()] {
+            assert_eq!(style.align_self, Some(gpui::AlignSelf::Start));
+            assert_eq!(style.flex_grow, None);
+            assert_eq!(style.size.width, None);
+        }
+        // A caller can still centre one in a row with taller controls.
+        let mut centred = check_box("c2", "Type", false, true, &p, |_, _, _| {}).self_center();
+        assert_eq!(centred.style().align_self, Some(gpui::AlignSelf::Center));
     }
 
     #[test]
