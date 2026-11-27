@@ -49,7 +49,7 @@ fn every_switch_comes_from_the_form_builders() {
                 continue;
             }
             let pill = line.contains("switch_pill(") && !ALLOWED_PILLS.iter().any(|(f, piece, _)| *f == rel && line.contains(piece));
-            if pill || line.contains("a11y::switch(") {
+            if pill || line.contains("a11y::switch(") || line.contains("ControlA11y::switch(") {
                 found.push(format!("{rel}:{}: {}", number + 1, line.trim()));
             }
         }

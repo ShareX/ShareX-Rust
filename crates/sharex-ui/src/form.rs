@@ -599,11 +599,11 @@ fn switch_pill_in(on: bool, enabled: bool, p: &Palette) -> gpui::Div {
 /// the reference's Borderless window (#643): each switch with empty content is 52x32 and takes clicks in the 52x22
 /// in its middle, and the focus adorner outlines that 52x22.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SwitchLayout {
+struct SwitchLayout {
     /// The control: `(width, height)`.
-    pub size: (f32, f32),
+    size: (f32, f32),
     /// The part that takes the pointer and draws the focus adorner, inside the control: `(x, y, width, height)`.
-    pub area: (f32, f32, f32, f32),
+    area: (f32, f32, f32, f32),
 }
 
 /// The pill's width, the column between it and the content (`ToggleSwitch`'s second column, `Width="12"`), and
@@ -615,14 +615,14 @@ const SWITCH_ROW_MARGIN: f32 = 6.0;
 const SWITCH_AREA_MARGIN: f32 = 5.0;
 
 /// The layout of a header-less `ToggleSwitch` whose On and Off content is `content_width` wide (0 for `""`).
-pub fn switch_layout(content_width: f32) -> SwitchLayout {
+fn switch_layout(content_width: f32) -> SwitchLayout {
     let width = SWITCH_PILL.0 + SWITCH_CONTENT_GAP + content_width;
     let height = SWITCH_PILL.1 + 2.0 * SWITCH_ROW_MARGIN;
     SwitchLayout { size: (width, height), area: (0.0, SWITCH_AREA_MARGIN, width, height - 2.0 * SWITCH_AREA_MARGIN) }
 }
 
 /// A `ToggleSwitch` with empty On and Off content (`OnContent="" OffContent=""`), named `name` for screen readers:
-/// 52x32, the pill at its left, and only the 52x22 in its middle takes a click or Tab ([`SwitchLayout`]). Space and
+/// 52x32, the pill at its left, and only the 52x22 in its middle takes a click or Tab (`SwitchLayout`). Space and
 /// Enter toggle it while focused, as a click does. A disabled switch takes neither and draws Fluent's disabled
 /// colours.
 ///
@@ -641,7 +641,7 @@ pub fn switch(
 
 /// A `ToggleSwitch` whose On and Off content is the same `content` (the Inspect window's Always on top): the pill, the
 /// 12px column and the content, as wide as they are (Fluent's switch is left aligned), 32 tall. The pill, the gap
-/// and the content all take a click, in the 22px tall band in the middle ([`SwitchLayout`]).
+/// and the content all take a click, in the 22px tall band in the middle (`SwitchLayout`).
 pub fn switch_with_content(
     id: impl Into<ElementId>,
     name: impl Into<SharedString>,
