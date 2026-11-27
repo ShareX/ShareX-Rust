@@ -277,7 +277,8 @@ pub fn image_bounds(x: f32, y: f32, width: f32, height: f32, image_width: f32, i
 }
 
 /// The preview: the image and its size in pixels.
-type Preview = (Arc<RenderImage>, u32, u32);
+/// The preview's texture and size, and the decoded preview for the image viewer.
+type Preview = (Arc<RenderImage>, u32, u32, Arc<image::RgbaImage>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Combo {
@@ -428,7 +429,7 @@ impl ImageResizerWindow {
     }
 
     fn set_preview(&mut self, preview: Option<Preview>, window: &mut Window) {
-        if let Some((old, _, _)) = std::mem::replace(&mut self.preview, preview) {
+        if let Some((old, _, _, _)) = std::mem::replace(&mut self.preview, preview) {
             let _ = window.drop_image(old);
         }
     }
@@ -458,7 +459,7 @@ impl ImageResizerWindow {
                     }
                     let image = image::load_from_memory(&bytes)?.into_rgba8();
                     let (w, h) = image.dimensions();
-                    anyhow::Ok(Some((sharex_editor::surface::render_image(&image, 0, 0, w, h), w, h)))
+                    anyhow::Ok(Some((sharex_editor::surface::render_image(&image, 0, 0, w, h), w, h, Arc::new(image))))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -827,8 +828,21 @@ impl ImageResizerWindow {
                 ),
             );
         }
-        if let Some((image, w, h)) = self.preview.clone() {
+        if let Some((image, w, h, source)) = self.preview.clone() {
             let (w, h) = (w as f32, h as f32);
+            // `OnPreviewPointerPressed`: the preview in the image viewer, named after the previewed file (`Cursor="Hand"`).
+            let name = Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned());
+            body = body.child(
+                div()
+                    .id("resize-preview-viewer")
+                    .absolute()
+                    .top(px(12.0))
+                    .left(px(12.0))
+                    .right(px(12.0))
+                    .bottom(px(12.0))
+                    .cursor_pointer()
+                    .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| crate::image_viewer::show_image(source.clone(), name.clone(), cx)),
+            );
             body = body.child(
                 canvas(
                     |_, _, _| (),
