@@ -538,7 +538,7 @@ impl UploadDialog {
             .flex()
             .items_center()
             .gap(px(7.0))
-            .child(div().flex_1().min_w_0().children(left))
+            .child(div().flex_1().min_w_0().flex().children(left))
             .child(content_text(dialog_button("cancel", cancel, min_width, false, true, p)).on_click(|_, window, cx| close(window, cx)))
             .child(content_text(dialog_button("action", action, min_width, true, enabled, p)).when(enabled, |b| b.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))))
     }

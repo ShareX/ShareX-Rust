@@ -1147,8 +1147,10 @@ impl CustomUploaderSettings {
             0 => {
                 let choice = |kind: Dest, cx: &mut Context<Self>| {
                     let checked = item.destination_type.contains(kind);
+                    // A `Border.choice-card` around a left-aligned `CheckBox`, only as wide as its label (#617).
                     div()
                         .flex_1()
+                        .flex()
                         .bg(hsla(p.background_main))
                         .border_1()
                         .border_color(hsla(p.border))

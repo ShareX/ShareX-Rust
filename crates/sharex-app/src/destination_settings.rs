@@ -2071,16 +2071,19 @@ impl DestinationSettingsWindow {
                             text_box_for(&gpui::Focusable::focus_handle(&self.settings_json_input, cx), true, &p)
                                 .flex_1()
                                 .min_h(px(120.0))
-                                .p(px(6.0))
-                                .items_start()
+                                .relative()
                                 .font_family("Cascadia Mono")
                                 .child(
+                                    // Pinned to the box's edges: the box's own height is the text box's single-line
+                                    // height, grown by flex, so a percentage height here would be one line tall.
                                     div()
-                                        .flex_1()
-                                        .h_full()
-                                        .relative()
+                                        .absolute()
+                                        .top(px(6.0))
+                                        .left(px(6.0))
+                                        .right(px(6.0))
+                                        .bottom(px(6.0))
                                         // Named after the label above it (D034).
-                                        .child(sharex_ui::text_menu::textarea(Textarea::new(&self.settings_json_input).appearance(false).aria_label("Per-instance uploader settings JSON (independent from other instances and UploadersConfig.json)"), &self.settings_json_input))
+                                        .child(sharex_ui::text_menu::textarea(Textarea::new(&self.settings_json_input).appearance(false).aria_label("Per-instance uploader settings JSON (independent from other instances and UploadersConfig.json)").h_full(), &self.settings_json_input))
                                         .children(textarea_watermark(&self.settings_json_input, "{ }", 0.0, 0.0, cx)),
                                 ),
                         )

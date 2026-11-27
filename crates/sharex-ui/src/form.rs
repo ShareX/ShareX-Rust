@@ -46,6 +46,13 @@ pub fn check_box(
 
 /// [`check_box`] with any element as its label (an `AccessText` whose access key is underlined while Alt is held).
 /// It is a `CheckBox` for screen readers with its checked state; name it after its text ([`crate::a11y::name`]).
+///
+/// Fluent's `CheckBox` is `HorizontalAlignment="Left"`, so it is as wide as its box, gap and label, and a click
+/// beside the label does nothing (#617). In a flex column GPUI's `align-items: stretch` would make it, and its hit
+/// target, as wide as the column, so it takes `align-self: start`; in a flex row it is as wide as its content
+/// already, but the same `align-self: start` puts it at the top of the row rather than in the middle, so a row with
+/// controls taller than the check box (34 with its margin) chains `.self_center()` after it. A block parent (a `div`
+/// that is not `flex`) still stretches it: make that parent `flex`.
 pub fn check_box_with(
     id: impl Into<ElementId>,
     label: impl IntoElement,
@@ -72,6 +79,7 @@ pub fn check_box_with(
     };
     // The label is the `CheckBox`'s string content, drawn by its `ContentPresenter` in Inter.
     content_text(crate::a11y::check_box(div().id(id), "", checked))
+        .self_start()
         .group("check")
         .min_h(px(32.0))
         .my(px(1.0))
@@ -138,7 +146,8 @@ pub fn radio_glyph(checked: bool, group: &'static str, p: &Palette) -> gpui::Div
 }
 
 /// A Fluent `RadioButton` (`MinHeight` 32): the circle ([`radio_glyph`]) 8px from its content, whose text takes the
-/// colour of `content` ([`radio_text`]). It is a `RadioButton` for screen readers named `name`, and a tab stop.
+/// colour of `content` ([`radio_text`]). It is a `RadioButton` for screen readers named `name`, and a tab stop. Like
+/// a `CheckBox` it is left aligned, only as wide as its content (see [`check_box_with`]).
 pub fn radio_button(
     id: impl Into<ElementId>,
     name: impl Into<SharedString>,
@@ -150,6 +159,7 @@ pub fn radio_button(
 ) -> gpui::Stateful<gpui::Div> {
     let text = radio_text(content, true, p);
     crate::a11y::radio_button(div().id(id), name, checked)
+        .self_start()
         .group("radio")
         .min_h(px(32.0))
         .flex()
@@ -575,6 +585,133 @@ pub fn toggle_switch(
         .map(|d| crate::focus::tab_stop(d, true, p))
 }
 
+/// The pill of a `ToggleSwitch` ([`switch_pill`]), in Fluent's disabled colours while `enabled` is false: the
+/// `ToggleSwitch*Disabled` stroke and knob, and the disabled control fill when on.
+fn switch_pill_in(on: bool, enabled: bool, p: &Palette) -> gpui::Div {
+    if enabled {
+        return switch_pill(on, p);
+    }
+    let dim = crate::controls::disabled_foreground(p);
+    div()
+        .flex_none()
+        .w(px(40.0))
+        .h(px(20.0))
+        .rounded(px(10.0))
+        .flex()
+        .items_center()
+        .px(px(4.0))
+        .when(on, |d| d.bg(hsla(p.control_background_disabled)).justify_end())
+        .when(!on, |d| d.border_1().border_color(hsla(dim)))
+        .child(div().size(px(10.0)).rounded_full().bg(hsla(dim)))
+}
+
+/// A `ToggleSwitch` with no header, as Fluent's template lays it out: the 40x20 pill, a 12px column, then the On or
+/// Off content; rows of 6px above and below the pill make it 32 tall. Only `SwitchAreaGrid` (margin 0,5, all three
+/// columns) takes the pointer and is the focus target, so a click in the top or bottom 5px does nothing. Measured on
+/// the reference's Borderless window (#643): each switch with empty content is 52x32 and takes clicks in the 52x22
+/// in its middle, and the focus adorner outlines that 52x22.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SwitchLayout {
+    /// The control: `(width, height)`.
+    size: (f32, f32),
+    /// The part that takes the pointer and draws the focus adorner, inside the control: `(x, y, width, height)`.
+    area: (f32, f32, f32, f32),
+}
+
+/// The pill's width, the column between it and the content (`ToggleSwitch`'s second column, `Width="12"`), and
+/// the rows above and below it (`ToggleSwitchPreContentMargin` and `PostContentMargin`).
+const SWITCH_PILL: (f32, f32) = (40.0, 20.0);
+const SWITCH_CONTENT_GAP: f32 = 12.0;
+const SWITCH_ROW_MARGIN: f32 = 6.0;
+/// `SwitchAreaGrid`'s top and bottom margin.
+const SWITCH_AREA_MARGIN: f32 = 5.0;
+
+/// The layout of a header-less `ToggleSwitch` whose On and Off content is `content_width` wide (0 for `""`).
+fn switch_layout(content_width: f32) -> SwitchLayout {
+    let width = SWITCH_PILL.0 + SWITCH_CONTENT_GAP + content_width;
+    let height = SWITCH_PILL.1 + 2.0 * SWITCH_ROW_MARGIN;
+    SwitchLayout { size: (width, height), area: (0.0, SWITCH_AREA_MARGIN, width, height - 2.0 * SWITCH_AREA_MARGIN) }
+}
+
+/// A `ToggleSwitch` with empty On and Off content (`OnContent="" OffContent=""`), named `name` for screen readers:
+/// 52x32, the pill at its left, and only the 52x22 in its middle takes a click or Tab (`SwitchLayout`). Space and
+/// Enter toggle it while focused, as a click does. A disabled switch takes neither and draws Fluent's disabled
+/// colours.
+///
+/// For a row of text with the switch on the right, use [`switch_row`]; this is the switch alone, for a grid cell of
+/// its own (the Image effects window's bool options).
+pub fn switch(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    on: bool,
+    enabled: bool,
+    p: &Palette,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Div {
+    switch_with(id, name, None, on, enabled, p, on_click)
+}
+
+/// A `ToggleSwitch` whose On and Off content is the same `content` (the Inspect window's Always on top): the pill, the
+/// 12px column and the content, as wide as they are (Fluent's switch is left aligned), 32 tall. The pill, the gap
+/// and the content all take a click, in the 22px tall band in the middle (`SwitchLayout`).
+pub fn switch_with_content(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    content: impl IntoElement,
+    on: bool,
+    enabled: bool,
+    p: &Palette,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Div {
+    switch_with(id, name, Some(content.into_any_element()), on, enabled, p, on_click)
+}
+
+fn switch_with(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    content: Option<AnyElement>,
+    on: bool,
+    enabled: bool,
+    p: &Palette,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Div {
+    let layout = switch_layout(0.0);
+    let (_, top, empty_width, area_height) = layout.area;
+    let area = crate::a11y::switch(div().id(id), name, on)
+        .flex_none()
+        .h(px(area_height))
+        .flex()
+        .items_center()
+        .child(switch_pill_in(on, enabled, p).mr(px(SWITCH_CONTENT_GAP)))
+        .map(|d| match content {
+            Some(content) => d.child(content),
+            None => d.w(px(empty_width)),
+        })
+        .when(enabled, |d| d.cursor_pointer().on_click(on_click))
+        .map(|d| crate::focus::tab_stop(d, enabled, p));
+    div().flex_none().h(px(layout.size.1)).py(px(top)).flex().child(area)
+}
+
+/// A `*,Auto` row of normal text and a `ToggleSwitch` with empty On and Off content on the right (`<Grid
+/// ColumnDefinitions="*,Auto">` with a `TextBlock` and the switch: the tool windows' options). The text is a label
+/// of its own and takes no click; only the switch does ([`switch`]), and the switch is named after the text for
+/// screen readers, where the C# one has no name (D034). The row is as tall as the switch, 32, or the text if taller.
+pub fn switch_row(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+    enabled: bool,
+    p: &Palette,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Div {
+    let label: SharedString = label.into();
+    div()
+        .flex()
+        .items_center()
+        .child(div().flex_1().font_weight(FontWeight::NORMAL).child(label.clone()))
+        .child(switch(id, label, on, enabled, p, on_click))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -647,6 +784,24 @@ mod tests {
     }
 
     #[test]
+    fn check_boxes_and_radio_buttons_keep_to_their_content_instead_of_stretching() {
+        // Fluent's `CheckBox` and `RadioButton` are `HorizontalAlignment="Left"`: measured on the reference (#617),
+        // Show tray icon is 119 wide in a 648px settings card, so a click beside the label does nothing. The builders
+        // set no width and no growth, and `align-self: start` keeps a flex column from stretching them.
+        let p = Palette::dark();
+        let mut check = check_box("c", "Show tray icon", false, true, &p, |_, _, _| {});
+        let mut radio = radio_button("r", "Horizontal", RadioContent::Text, div().child("Horizontal"), false, &p, |_, _| {});
+        for style in [check.style(), radio.style()] {
+            assert_eq!(style.align_self, Some(gpui::AlignSelf::Start));
+            assert_eq!(style.flex_grow, None);
+            assert_eq!(style.size.width, None);
+        }
+        // A caller can still centre one in a row with taller controls.
+        let mut centred = check_box("c2", "Type", false, true, &p, |_, _, _| {}).self_center();
+        assert_eq!(centred.style().align_self, Some(gpui::AlignSelf::Center));
+    }
+
+    #[test]
     fn a_ticked_check_box_draws_its_label_in_fluents_checked_foreground() {
         let p = Palette::dark();
         // Measured on the reference's Integration page (#499): 216,218,219 unticked, white ticked.
@@ -678,5 +833,19 @@ mod tests {
             assert_eq!(radio_text(RadioContent::TextBlock, true, &p), StateText::same(p.text_secondary));
             assert_eq!(radio_text(RadioContent::TextBlock, false, &p), StateText::same(p.text_secondary));
         }
+    }
+
+    #[test]
+    fn a_switch_without_content_is_52_by_32_and_takes_clicks_only_in_the_22_in_its_middle() {
+        // Measured on the reference's Borderless window (#643): each switch is 52x32 at x 499; posted clicks 0 to 4px
+        // from its top or bottom edge, on the text and 1px right of it do nothing, and the focus adorner outlines
+        // 52x22 from 5px down.
+        let layout = switch_layout(0.0);
+        assert_eq!(layout.size, (52.0, 32.0));
+        assert_eq!(layout.area, (0.0, 5.0, 52.0, 22.0));
+        // With content, the pill, the 12px column and the content all take a click, in the same band.
+        let layout = switch_layout(90.0);
+        assert_eq!(layout.size, (142.0, 32.0));
+        assert_eq!(layout.area, (0.0, 5.0, 142.0, 22.0));
     }
 }

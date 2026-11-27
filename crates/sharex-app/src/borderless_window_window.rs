@@ -285,18 +285,17 @@ impl BorderlessWindow {
 
     /// A `*,Auto` row of text and a `ToggleSwitch` without its On and Off text, which keeps its 12px content margin.
     fn switch_row(&self, id: &'static str, label: &'static str, on: bool, f: fn(&mut BorderlessWindowSettings, bool), p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        sharex_ui::a11y::switch(div().id(id), label, on)
-            .min_h(px(32.0))
-            .flex()
-            .items_center()
-            .child(div().flex_1().font_weight(FontWeight::NORMAL).child(label))
-            .child(form::switch_pill(on, p).mr(px(12.0)))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
+        form::switch_row(
+            id,
+            label,
+            on,
+            true,
+            p,
+            cx.listener(move |this, _, _, cx| {
                 f(&mut this.settings, !on);
                 this.save(cx);
-            }))
-            .map(|d| sharex_ui::focus::tab_stop(d, true, p))
+            }),
+        )
     }
 }
 
