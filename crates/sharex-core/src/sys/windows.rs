@@ -144,6 +144,12 @@ pub fn system_time_zones() -> Option<Vec<super::SystemTimeZone>> {
     Some(zones)
 }
 
+/// [`super::is_file_locked`] on Windows: opening it for reading with no sharing fails with a sharing violation.
+pub fn is_file_locked(path: &std::path::Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).share_mode(0).open(path).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
+}
+
 /// [`super::search_program_path`] on Windows.
 pub fn search_program_path(file_name: &str) -> Option<String> {
     use windows_sys::Win32::System::Registry::{RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY_CLASSES_ROOT, KEY_READ};

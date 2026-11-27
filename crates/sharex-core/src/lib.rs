@@ -19,6 +19,7 @@ pub mod shell;
 pub mod sys;
 pub mod task_helpers;
 pub mod text;
+pub mod watch_folder;
 
 pub use enums::*;
 pub use input_key::{HotkeyInfo, InputKey};

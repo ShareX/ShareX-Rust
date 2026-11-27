@@ -1986,6 +1986,8 @@ fn open(t: Target, cx: &mut App) {
         move |cx| pages(t, &filters_editor, &ui_for_pages, &actions_state, cx),
         |cx| {
             crate::main_window::refresh(cx);
+            // `UpdateWatchFolderState` and friends: watch what the settings ask for now.
+            crate::watch_folders::sync(cx);
             cx.refresh_windows();
         },
         cx,
