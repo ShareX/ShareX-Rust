@@ -7760,6 +7760,7 @@ dependencies = [
  "sharex-image-effects",
  "sharex-imaging",
  "sharex-l10n",
+ "sharex-ocr",
  "sharex-record",
  "sharex-region",
  "sharex-render",

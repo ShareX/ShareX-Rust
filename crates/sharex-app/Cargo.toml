@@ -24,6 +24,7 @@ sharex-render.workspace = true
 sharex-session.workspace = true
 sharex-theme.workspace = true
 sharex-tools.workspace = true
+sharex-ocr.workspace = true
 sharex-ui.workspace = true
 image.workspace = true
 tiny-skia.workspace = true
