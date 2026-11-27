@@ -74,6 +74,23 @@ pub fn upload_file(path: PathBuf, task: TaskSettings, cx: &mut App) {
     if !path.is_file() {
         return;
     }
+    // `UseAfterCaptureTasksDuringFileUpload`: the file jobs (actions, copy, open folder, analyze, QR) first.
+    if task.advanced().use_after_capture_tasks_during_file_upload {
+        let original = path.clone();
+        let is_image = find_data_type(&path, &task) == DataKind::Image;
+        crate::tasks::file_upload_jobs(path, task.clone(), is_image, cx, move |path, cx| {
+            if let Some(path) = path {
+                upload_existing_file(path, Some(original), task, cx);
+            }
+        });
+        return;
+    }
+    upload_existing_file(path, None, task, cx);
+}
+
+/// The upload of a file that exists. `original` is the file an action replaced: the task keeps its name with the new
+/// file's extension (`ChangeFileNameExtension`).
+fn upload_existing_file(path: PathBuf, original: Option<PathBuf>, task: TaskSettings, cx: &mut App) {
     let kind = find_data_type(&path, &task);
     let file_name = if task.upload().file_upload_use_name_pattern {
         let orig_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -82,7 +99,13 @@ pub fn upload_file(path: PathBuf, task: TaskSettings, cx: &mut App) {
         let ext = (!kept_ext.is_empty()).then_some(kept_ext);
         task_helpers::get_file_name(&mut state.config, &task, ext.as_deref(), &TaskMetadata::default())
     } else {
-        path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        match original.filter(|o| *o != path) {
+            Some(original) => {
+                let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+                original.file_name().map(|n| Path::new(n).with_extension(ext).to_string_lossy().into_owned()).unwrap_or_default()
+            }
+            None => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        }
     };
     let data = match std::fs::read(&path) {
         Ok(d) => Arc::<[u8]>::from(d),

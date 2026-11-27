@@ -435,6 +435,61 @@ fn after_thumbnail(item: TaskItem, encoded: Option<sharex_imaging::Encoded>, del
     .detach();
 }
 
+/// The file jobs after the actions (`DoFileJobs`): copy the file, its path or its folder, show it in the folder, and
+/// for an image (`EDataType.Image`) Analyze image and Scan QR code.
+fn file_side_jobs(path: &Path, task: &TaskSettings, is_image: bool, cx: &mut App) {
+    let jobs = task.after_capture_job;
+    if jobs.contains(AfterCaptureTasks::CopyFileToClipboard) {
+        let _ = copy_file(path);
+    } else if jobs.contains(AfterCaptureTasks::CopyFilePathToClipboard) {
+        let _ = copy_text(&path.to_string_lossy());
+    } else if jobs.contains(AfterCaptureTasks::CopyFolderPathToClipboard) {
+        let _ = copy_text(&path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
+    }
+    if jobs.contains(AfterCaptureTasks::ShowInExplorer) {
+        show_in_explorer(path);
+    }
+    // `TaskHelpers.AnalyzeImage(FilePath, TaskSettings)`.
+    if is_image && jobs.contains(AfterCaptureTasks::AnalyzeImage) {
+        crate::analyze_image_window::show(Some(path.to_path_buf()), task, cx);
+    }
+    // `TaskHelpers.OpenQRCodeScanFromImageFile(FilePath)`.
+    if is_image && jobs.contains(AfterCaptureTasks::ScanQRCode) {
+        crate::qr_code_window::show(crate::qr_code_window::Start::ImageFile(path.to_path_buf()), cx);
+    }
+}
+
+/// `DoFileJobs` for a file upload with `UseAfterCaptureTasksDuringFileUpload`: the task's active actions on the file
+/// (on a thread of their own), then the other file jobs. `done` gets the file the upload carries on with, or `None`
+/// when an action's result is missing and the task stops.
+pub(crate) fn file_upload_jobs(path: PathBuf, task: TaskSettings, is_image: bool, cx: &mut App, done: impl FnOnce(Option<PathBuf>, &mut App) + 'static) {
+    let actions: Vec<sharex_core::external_program::ExternalProgram> = task.external_programs.clone().unwrap_or_default().into_iter().filter(|a| a.is_active).collect();
+    if !task.after_capture_job.contains(AfterCaptureTasks::PerformActions) || actions.is_empty() || !path.is_file() {
+        file_side_jobs(&path, &task, is_image, cx);
+        return done(Some(path), cx);
+    }
+    let (sender, receiver) = async_channel::bounded(1);
+    let input = path.clone();
+    std::thread::spawn(move || {
+        let _ = sender.send_blocking(sharex_core::external_program::run_all(&actions, &input));
+    });
+    cx.spawn(async move |cx| {
+        let Ok(outcome) = receiver.recv().await else { return };
+        cx.update(|cx| match outcome {
+            Ok(changed) => {
+                let path = changed.unwrap_or(path);
+                file_side_jobs(&path, &task, is_image, cx);
+                done(Some(path), cx);
+            }
+            Err(missing) => {
+                log::warn!("upload stopped: action result file does not exist: \"{}\"", missing.display());
+                done(None, cx);
+            }
+        });
+    })
+    .detach();
+}
+
 /// `StopRequested`: the task ends stopped, without uploading or reaching the history.
 fn stop_task(mut item: TaskItem, reason: &str, cx: &mut App) {
     log::warn!("task stopped: {reason}");
@@ -448,24 +503,7 @@ fn after_actions(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, d
     let jobs = task.after_capture_job;
     let uploads = jobs.contains(AfterCaptureTasks::UploadImageToHost);
     if let Some(path) = item.file_path.clone() {
-        if jobs.contains(AfterCaptureTasks::CopyFileToClipboard) {
-            let _ = copy_file(&path);
-        } else if jobs.contains(AfterCaptureTasks::CopyFilePathToClipboard) {
-            let _ = copy_text(&path.to_string_lossy());
-        } else if jobs.contains(AfterCaptureTasks::CopyFolderPathToClipboard) {
-            let _ = copy_text(&path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
-        }
-        if jobs.contains(AfterCaptureTasks::ShowInExplorer) {
-            show_in_explorer(&path);
-        }
-        // `TaskHelpers.AnalyzeImage(FilePath, TaskSettings)`.
-        if jobs.contains(AfterCaptureTasks::AnalyzeImage) {
-            crate::analyze_image_window::show(Some(path.clone()), &task, cx);
-        }
-        // `TaskHelpers.OpenQRCodeScanFromImageFile(FilePath)`.
-        if jobs.contains(AfterCaptureTasks::ScanQRCode) {
-            crate::qr_code_window::show(crate::qr_code_window::Start::ImageFile(path.clone()), cx);
-        }
+        file_side_jobs(&path, &task, true, cx);
     }
 
     item.status = if item.error.is_some() { TaskStatus::Failed } else { TaskStatus::Completed };
