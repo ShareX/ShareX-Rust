@@ -1676,6 +1676,8 @@ mod tests {
             SyntaxTarget::ArgumentValue(0),
             SyntaxTarget::FileFormName,
             SyntaxTarget::BodyData,
+            SyntaxTarget::SyntaxTestResponse,
+            SyntaxTarget::SyntaxTestResult,
         ];
         let output_targets = [
             SyntaxTarget::ResultUrl,
