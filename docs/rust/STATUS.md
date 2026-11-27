@@ -31,9 +31,9 @@ you change FEATURES.md.
 
 | Platform | Verified | Built | Done | Partial | Not checked | Not started | Rows |
 |---|---|---|---|---|---|---|---|
-| Windows | 70% | 88% | 162 | 21 | 36 | 29 | 248 |
-| Linux | 2% | 87% | 0 | 9 | 205 | 32 | 246 |
-| macOS | 2% | 87% | 0 | 8 | 205 | 33 | 246 |
+| Windows | 70% | 89% | 162 | 22 | 36 | 28 | 248 |
+| Linux | 2% | 87% | 0 | 9 | 206 | 31 | 246 |
+| macOS | 2% | 87% | 0 | 8 | 206 | 32 | 246 |
 
 Counted on 2026-11-27. Linux has had the layer-shell overlays, toast and S3 upload checked by hand on Hyprland, but
 FEATURES.md rows only move to Done once compared with the reference there, so those rows still read Not checked.

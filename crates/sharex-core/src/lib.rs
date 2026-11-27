@@ -6,6 +6,7 @@ pub mod debug_log;
 pub mod destinations;
 pub mod drawing;
 pub mod enums;
+pub mod external_program;
 pub mod files;
 pub mod image_effects;
 pub mod input_key;

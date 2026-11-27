@@ -10,6 +10,12 @@ use serde_json::{Map, Value};
 
 type Other = Map<String, Value>;
 
+/// `ExternalPrograms`: null is none, and an item that isn't an action is left out rather than failing the file.
+fn lenient_programs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<crate::external_program::ExternalProgram>>, D::Error> {
+    let value = Option::<Value>::deserialize(d)?;
+    Ok(value.filter(|v| v.is_array()).map(|v| crate::external_program::from_json(&v)))
+}
+
 named_enum! {
     pub enum RegionCaptureAction { None, CancelCapture, RemoveShapeCancelCapture, RemoveShape, SwapToolType, CaptureFullscreen, CaptureActiveMonitor, CaptureLastRegion, CaptureSelection }
 }
@@ -65,7 +71,8 @@ pub struct TaskSettings {
     pub use_default_upload_settings: bool,
     pub upload_settings: Option<TaskSettingsUpload>,
     pub use_default_actions: bool,
-    pub external_programs: Option<Value>,
+    #[serde(deserialize_with = "lenient_programs")]
+    pub external_programs: Option<Vec<crate::external_program::ExternalProgram>>,
     pub use_default_tools_settings: bool,
     pub tools_settings: Option<TaskSettingsTools>,
     pub use_default_advanced_settings: bool,
@@ -112,7 +119,7 @@ impl Default for TaskSettings {
             use_default_upload_settings: true,
             upload_settings: Some(TaskSettingsUpload::default()),
             use_default_actions: true,
-            external_programs: Some(Value::Array(Vec::new())),
+            external_programs: Some(Vec::new()),
             use_default_tools_settings: true,
             tools_settings: Some(TaskSettingsTools::default()),
             use_default_advanced_settings: true,
