@@ -311,19 +311,20 @@ impl HistoryView {
                                 .flex()
                                 .flex_col()
                                 .gap(px(8.0))
-                                // Plain `CheckBox`es with string content, in Inter SemiBold (#575), left aligned as Fluent's are.
+                                // Plain `CheckBox`es with string content, in Inter SemiBold (#575), left aligned as Fluent's
+                                // are, with no margin: one every 40px, as measured.
                                 .child(check_box("images-only", tr(s::HistoryWindows_Only_import_image_files), *images_only, true, &p, by_value(cx, |this, v: bool, _, cx| {
                                     if let Some(Modal::Import { images_only, .. }) = &mut this.modal {
                                         *images_only = v;
                                     }
                                     cx.notify();
-                                })).font_weight(FontWeight::SEMIBOLD).self_start())
+                                })).font_weight(FontWeight::SEMIBOLD).self_start().my(px(0.0)))
                                 .child(check_box("skip-duplicates", tr(s::HistoryWindows_Skip_duplicate_files), *skip_duplicates, true, &p, by_value(cx, |this, v: bool, _, cx| {
                                     if let Some(Modal::Import { skip_duplicates, .. }) = &mut this.modal {
                                         *skip_duplicates = v;
                                     }
                                     cx.notify();
-                                })).font_weight(FontWeight::SEMIBOLD).self_start()),
+                                })).font_weight(FontWeight::SEMIBOLD).self_start().my(px(0.0))),
                         )
                         .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(status.clone()))
                         .child(

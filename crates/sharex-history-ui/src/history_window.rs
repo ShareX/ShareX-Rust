@@ -1378,12 +1378,14 @@ impl HistoryView {
         let a = &self.adv;
         let check = |id: &'static str, label: &'static str, checked: bool, cx: &mut Context<Self>, set: fn(&mut Self, bool)| {
             // Plain `CheckBox`es with string content: ShareX's `CheckBox` style draws them in Inter SemiBold (#575).
+            // They have no margin (the helper's 1px is for the settings pages): Date range is 8 under the Host row.
             sharex_ui::form::check_box(id, label, checked, true, &p, by_value(cx, move |this, v: bool, _, cx| {
                 set(this, v);
                 this.schedule_filter(cx);
                 cx.notify();
             }))
             .font_weight(FontWeight::SEMIBOLD)
+            .my(px(0.0))
         };
         let from_picker = self.date_picker(false, a.from, window, cx);
         let to_picker = self.date_picker(true, a.to, window, cx);
