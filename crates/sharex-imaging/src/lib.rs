@@ -1,6 +1,7 @@
 //! Image loading, saving and pixel operations.
 
 pub mod color;
+pub mod color_convert;
 pub mod effects;
 
 use anyhow::{Context, Result};
