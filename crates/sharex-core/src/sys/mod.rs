@@ -62,6 +62,20 @@ pub fn run_program(program: &std::path::Path, arguments: &str, hidden: bool) -> 
     }
 }
 
+/// `RegistryHelpers.SearchProgramPath`: where an installed program is, from the registry's `Applications` open or
+/// edit command, else from the shell's `MuiCache`. Windows only.
+pub fn search_program_path(file_name: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::search_program_path(file_name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = file_name;
+        None
+    }
+}
+
 /// Gives the finished file `from` the name `to` in one step, failing instead of replacing a file named `to`, like
 /// .NET's `File.Move`. Both paths must be in the same folder. Windows: `MoveFileExW` without
 /// `MOVEFILE_REPLACE_EXISTING`, which also works on FAT32 and exFAT. Elsewhere: a hard link, then `from` is
