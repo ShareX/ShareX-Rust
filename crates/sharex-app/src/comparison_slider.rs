@@ -25,28 +25,41 @@ pub struct ComparisonSlider {
     /// `SliderPosition`, 0..1.
     position: f64,
     dragging: bool,
+    /// Replaced images, whose textures the window frees at the next frame (GPUI keeps them until told).
+    stale: Vec<Arc<RenderImage>>,
 }
 
 impl ComparisonSlider {
     pub fn new() -> Self {
-        Self { left: None, right: None, position: 0.5, dragging: false }
+        Self { left: None, right: None, position: 0.5, dragging: false, stale: Vec::new() }
     }
 
     /// `LeftImage` and `RightImage`.
     pub fn set_images(&mut self, left: Option<SliderImage>, right: Option<SliderImage>, cx: &mut Context<Self>) {
-        self.left = left;
-        self.right = right;
-        cx.notify();
+        self.set_left(left, cx);
+        self.set_right(right, cx);
     }
 
     pub fn set_left(&mut self, left: Option<SliderImage>, cx: &mut Context<Self>) {
-        self.left = left;
+        let old = std::mem::replace(&mut self.left, left);
+        self.retire(old);
         cx.notify();
     }
 
     pub fn set_right(&mut self, right: Option<SliderImage>, cx: &mut Context<Self>) {
-        self.right = right;
+        let old = std::mem::replace(&mut self.right, right);
+        self.retire(old);
         cx.notify();
+    }
+
+    /// An image no longer shown, unless it is still the other side's.
+    fn retire(&mut self, old: Option<SliderImage>) {
+        if let Some((image, _)) = old {
+            let shown = |side: &Option<SliderImage>| side.as_ref().is_some_and(|(i, _)| Arc::ptr_eq(i, &image));
+            if !shown(&self.left) && !shown(&self.right) {
+                self.stale.push(image);
+            }
+        }
     }
 
     pub fn set_position(&mut self, position: f64, cx: &mut Context<Self>) {
@@ -65,7 +78,10 @@ impl Default for ComparisonSlider {
 
 impl Render for ComparisonSlider {
     /// The right image, the left one up to the slider over the checkerboard, and the handle.
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for image in self.stale.drain(..) {
+            let _ = window.drop_image(image);
+        }
         let (left, right) = (self.left.clone(), self.right.clone());
         let position = self.position;
         let entity = cx.entity();

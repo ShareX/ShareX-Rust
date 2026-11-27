@@ -157,6 +157,9 @@ pub struct BackgroundRemoverWindow {
     service: Arc<Service>,
     processing: bool,
     saving: bool,
+    /// An image decoding, and which pick it is (the latest wins).
+    loading: bool,
+    load_version: u64,
     guide_highlighted: bool,
     guide_since: Instant,
     model_combo_open: bool,
@@ -183,6 +186,8 @@ impl BackgroundRemoverWindow {
             service: Arc::new(Service::new()),
             processing: false,
             saving: false,
+            loading: false,
+            load_version: 0,
             guide_highlighted: true,
             guide_since: Instant::now(),
             model_combo_open: false,
@@ -243,19 +248,32 @@ impl BackgroundRemoverWindow {
     }
 
     /// `LoadImage`: a file that doesn't decode is left out.
+    /// The decode runs off the UI thread; C# decodes at once, so the last pick wins and Remove waits for it.
     fn load_image(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if self.processing {
             return;
         }
+        self.load_version += 1;
+        let version = self.load_version;
+        self.loading = true;
+        cx.notify();
         let work = cx.background_executor().spawn({
             let path = path.clone();
             async move { sharex_imaging::load_image(&path) }
         });
-        cx.spawn(async move |this, cx| match work.await {
-            Ok(image) => {
-                let _ = this.update(cx, |this, cx| this.set_source(image, path, cx));
-            }
-            Err(e) => log::warn!("loading {} failed: {e:#}", path.display()),
+        cx.spawn(async move |this, cx| {
+            let loaded = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.load_version != version {
+                    return;
+                }
+                this.loading = false;
+                match loaded {
+                    Ok(image) => this.set_source(image, path, cx),
+                    Err(e) => log::warn!("loading {} failed: {e:#}", path.display()),
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -277,16 +295,19 @@ impl BackgroundRemoverWindow {
 
     /// `CanRemoveBackground`.
     fn can_remove(&self) -> bool {
-        self.image_path.is_some() && self.selected_model.is_some() && !self.processing
+        self.image_path.is_some() && self.selected_model.is_some() && !self.processing && !self.loading
     }
 
     /// `RemoveBackgroundAsync`: the image is read from its file again, as C# decodes `ImagePath`.
     fn remove_background(&mut self, cx: &mut Context<Self>) {
         let (Some(path), Some(model)) = (self.image_path.clone(), self.selected_model.and_then(|i| self.models.get(i)).cloned()) else { return };
-        if self.processing {
+        if self.processing || self.loading {
             return;
         }
         self.processing = true;
+        // `SetSourceImage` runs before the model in C#, so the previous result is gone, also when this run fails.
+        self.result = None;
+        self.slider.update(cx, |s, cx| s.set_right(None, cx));
         cx.notify();
         let device = self.device;
         let service = self.service.clone();
@@ -363,7 +384,21 @@ impl BackgroundRemoverWindow {
         self.saving = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let chosen = receiver.await.ok().and_then(|r| r.ok()).flatten();
+            let mut chosen = receiver.await.ok().and_then(|r| r.ok()).flatten();
+            // A name typed without an extension gets `.png` (`DefaultExtension`). When that file exists, the dialog
+            // opens again on it, so the system asks before replacing it, as the C# picker does.
+            if let Some(path) = chosen.clone().filter(|p| p.extension().is_none())
+                && path.with_extension("png").exists()
+            {
+                let png = path.with_extension("png");
+                let dir = png.parent().map(Path::to_path_buf).unwrap_or_default();
+                let name = png.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let again = this.update(cx, |_, cx| cx.prompt_for_new_path(&dir, Some(&name)));
+                chosen = match again {
+                    Ok(receiver) => receiver.await.ok().and_then(|r| r.ok()).flatten(),
+                    Err(_) => None,
+                };
+            }
             let _ = this.update(cx, |this, cx| {
                 this.saving = false;
                 if let Some(path) = chosen {

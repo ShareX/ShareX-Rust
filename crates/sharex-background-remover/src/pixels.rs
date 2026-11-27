@@ -143,7 +143,8 @@ pub(crate) fn mask_alpha(values: &[f32]) -> Vec<u8> {
         values
     };
     let range = (max - min).max(0.000_001);
-    values.iter().map(|v| (((v - min) / range).clamp(0.0, 1.0) * 255.0).round() as u8).collect()
+    // `MathF.Round` rounds halves to even.
+    values.iter().map(|v| (((v - min) / range).clamp(0.0, 1.0) * 255.0).round_ties_even() as u8).collect()
 }
 
 fn min_max(values: &[f32]) -> (f32, f32) {
