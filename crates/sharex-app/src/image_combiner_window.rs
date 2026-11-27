@@ -617,9 +617,12 @@ impl ImageCombinerWindow {
                     .items_center()
                     .gap(px(10.0))
                     .child(label(tr(s::ImageCombinerWindow_Wrap_after)))
-                    .child(self.numeric(Number::WrapAfter, p, cx))
+                    // The number box in its own `*` cell: as a flex item itself, its padding and border would be a floor
+                    // under its zero basis, and it would take 10px more than the check box's cell (#617: the check box
+                    // was 5px right of the reference's).
+                    .child(div().flex_1().min_w_0().flex().child(self.numeric(Number::WrapAfter, p, cx)))
                     // `Grid.ColumnSpan="2"` over the 120px label column and the `*` column, so the number box keeps the
-                    // width of the Alignment box above it.
+                    // width of the Alignment box above it. The check box is left aligned in it.
                     .child(div().flex_grow(1.0).flex_shrink(1.0).flex_basis(px(130.0)).min_w_0().flex().child(auto_fill)),
             )
     }
