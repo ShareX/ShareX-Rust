@@ -582,6 +582,9 @@ impl ImageCombinerWindow {
             check_box("combine-auto-fill", tr(s::ImageCombinerWindow_Auto_fill_background), self.options.auto_fill_background, true, p, move |checked, window, cx| {
                 let _ = entity.update(cx, |this, cx| this.update_options(|o| o.auto_fill_background = checked, window, cx));
             })
+            // Its content is a `TextBlock FontWeight="Normal"`, so it is drawn in the TextBlock font, not Inter (#575).
+            .font_family(theme.font_family)
+            .line_height(gpui::relative(theme.line_height))
         };
         tool_panel(p)
             .p(px(16.0))
