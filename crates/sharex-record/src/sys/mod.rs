@@ -10,8 +10,8 @@ pub mod windows;
 mod windows_layout;
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "macos")]
-mod macos;
+#[cfg(any(target_os = "macos", test))]
+pub mod macos;
 
 use crate::{AudioDevice, CameraDevice, RecorderBackend, RecorderCallbacks, RecordingOptions};
 use anyhow::Result;
