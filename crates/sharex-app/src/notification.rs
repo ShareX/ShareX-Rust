@@ -548,9 +548,15 @@ pub struct TaskResult {
     pub image: Option<Arc<image::RgbaImage>>,
 }
 
+/// `DisableNotificationsOnFullscreen`: a finished or failed task says nothing while a full screen application is in
+/// front.
+fn hidden_on_fullscreen(general: &TaskSettingsGeneral) -> bool {
+    general.disable_notifications_on_fullscreen && sharex_tools::inspect_window::is_active_window_fullscreen()
+}
+
 /// The notification of a task that completed: the result and the image, with the task's click actions.
 pub fn show_task_completed(general: &TaskSettingsGeneral, result: TaskResult, cx: &mut App) -> bool {
-    if !general.show_toast_notification_after_task_completed || (result.text.is_empty() && result.image.is_none()) {
+    if !general.show_toast_notification_after_task_completed || (result.text.is_empty() && result.image.is_none()) || hidden_on_fullscreen(general) {
         return false;
     }
     let mut config = NotificationConfig::from_general(general).with_click_actions(general);
@@ -565,7 +571,7 @@ pub fn show_task_completed(general: &TaskSettingsGeneral, result: TaskResult, cx
 
 /// The notification of a task that failed: its first error, for five seconds.
 pub fn show_task_error(general: &TaskSettingsGeneral, error: &str, cx: &mut App) {
-    if !error.is_empty() {
+    if !error.is_empty() && !hidden_on_fullscreen(general) {
         show_task_tip(general, error, &sharex_title(tr(m::TaskManager_task_UploadCompleted_Error)), Some(5000), cx);
     }
 }

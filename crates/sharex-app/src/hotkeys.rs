@@ -424,6 +424,10 @@ fn trigger_index(index: usize, cx: &mut App) {
             return;
         }
     }
+    // `DisableHotkeysOnFullscreen`: nothing while a full screen application (a game, a video) is in front.
+    if config.disable_hotkeys_on_fullscreen && sharex_tools::inspect_window::is_active_window_fullscreen() {
+        return;
+    }
     if !cx.has_global::<Hotkeys>() {
         return;
     }

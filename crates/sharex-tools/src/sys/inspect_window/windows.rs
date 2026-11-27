@@ -312,3 +312,24 @@ fn icon_to_rgba(icon: HICON) -> Option<RgbaImage> {
     }
     image
 }
+
+/// `CaptureHelpers.IsActiveWindowFullscreen`: the foreground window covers its whole monitor, the desktop itself
+/// (`Progman`, `WorkerW`) left out.
+pub fn is_active_window_fullscreen() -> bool {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let h = unsafe { GetForegroundWindow() };
+    if h.is_null() {
+        return false;
+    }
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if unsafe { GetWindowRect(h, &mut r) } == 0 {
+        return false;
+    }
+    let monitor = unsafe { MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..unsafe { std::mem::zeroed() } };
+    if monitor.is_null() || unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+        return false;
+    }
+    crate::inspect_window::covers_monitor(&class_name(h), rect(r), rect(info.rcMonitor))
+}
