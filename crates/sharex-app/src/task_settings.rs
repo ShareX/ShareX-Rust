@@ -1184,6 +1184,42 @@ impl Pages {
         Page { id: "tools", level: 0, icon: i::WRENCH, title: s(m::TaskSettingsWindow_Tools), cards }
     }
 
+    /// `BuildMouseHighlighterPage`: the Mouse highlighter settings in a card, enabled while the tools settings are
+    /// this target's own.
+    fn mouse_highlighter_page(&self, ui: &Entity<TaskSettingsUiState>) -> Page {
+        use crate::mouse_highlighter_settings::{GetOptions, MouseHighlighterSettings, SetOptions};
+        let t = self.t;
+        let ui = ui.clone();
+        let view = Row::Custom(Rc::new(move |window, cx| {
+            let existing = ui.read(cx).mouse_highlighter.clone();
+            let view = match existing {
+                Some(view) => view,
+                None => {
+                    let get: GetOptions = Rc::new(move |cx| t.shown(cx).tools().mouse_highlighter_options);
+                    let set: SetOptions = Rc::new(move |o, cx| {
+                        t.update(cx, |task, defaults| {
+                            task.ensure_section("ToolsSettings", defaults);
+                            task.tools_settings.get_or_insert_with(Default::default).mouse_highlighter_options = o;
+                        })
+                    });
+                    let enabled = Rc::new(move |cx: &App| t.overrides("UseDefaultToolsSettings", cx));
+                    // A running highlighter uses the default task settings' options.
+                    let view = cx.new(|cx| MouseHighlighterSettings::new(get, set, enabled, t == Target::Default, window, cx));
+                    ui.update(cx, |u, _| u.mouse_highlighter = Some(view.clone()));
+                    view
+                }
+            };
+            view.into_any_element()
+        }));
+        Page {
+            id: "tools-mouse-highlighter",
+            level: 0,
+            icon: i::POINTER_CLICK,
+            title: s(m::MouseHighlighter),
+            cards: vec![Card::new(s(m::MouseHighlighter), vec![view])],
+        }
+    }
+
     fn image_editor_page(&self, ui: &Entity<TaskSettingsUiState>) -> Page {
         let t = self.t;
         let g = Some("UseDefaultToolsSettings");
@@ -1524,6 +1560,8 @@ fn select_custom_region(t: Target, ui: &Entity<TaskSettingsUiState>, cx: &mut Ap
 struct TaskSettingsUiState {
     inputs: HashMap<String, (Entity<InputState>, Subscription)>,
     canvas_color_open: bool,
+    /// The Mouse highlighter page's settings, made the first time the page shows.
+    mouse_highlighter: Option<Entity<crate::mouse_highlighter_settings::MouseHighlighterSettings>>,
 }
 
 impl TaskSettingsUiState {
@@ -1531,6 +1569,7 @@ impl TaskSettingsUiState {
         Self {
             inputs: HashMap::new(),
             canvas_color_open: false,
+            mouse_highlighter: None,
         }
     }
 }
@@ -1873,6 +1912,7 @@ fn pages(t: Target, filters_editor: &Entity<UploaderFiltersEditorState>, ui: &En
     pages.push(child(p.uploader_filters_page(filters_editor)));
     pages.push(p.tools_page(ui));
     pages.push(child(p.image_editor_page(ui)));
+    pages.push(child(p.mouse_highlighter_page(ui)));
     pages.push(p.advanced_page());
     for page in &mut pages {
         for card in &mut page.cards {

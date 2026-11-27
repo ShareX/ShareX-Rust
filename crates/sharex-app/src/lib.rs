@@ -47,6 +47,7 @@ pub mod metadata_window;
 pub mod migration_report;
 pub mod monitor_test_window;
 pub mod mouse_highlighter;
+pub mod mouse_highlighter_settings;
 pub mod notification;
 pub mod network_monitor_window;
 pub mod pin_to_screen;
