@@ -73,6 +73,8 @@ pub fn rotation_value(value: f32) -> i32 {
 /// The preview: the image and its size in pixels.
 struct Preview {
     image: Arc<RenderImage>,
+    /// The decoded preview, for the image viewer.
+    source: Arc<image::RgbaImage>,
     width: u32,
     height: u32,
 }
@@ -399,8 +401,8 @@ impl ImageWatermarkWindow {
                     }
                     let image = image::load_from_memory(&preview.data)?.into_rgba8();
                     let (w, h) = image.dimensions();
-                    let image = sharex_editor::surface::render_image(&image, 0, 0, w, h);
-                    Ok((Some(Preview { image, width: w, height: h }), size))
+                    let render = sharex_editor::surface::render_image(&image, 0, 0, w, h);
+                    Ok((Some(Preview { image: render, source: Arc::new(image), width: w, height: h }), size))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -596,10 +598,9 @@ impl ImageWatermarkWindow {
         let items = combo.items();
         let selected = combo.selected(self);
         let text = items.get(selected).cloned();
-        // `ComboBox` stretched over the `*` column, the selected item in SemiBold.
-        let button = sharex_ui::a11y::name(fields::combo(id, text, "", true, p), combo.label())
-            .w_full()
-            .font_weight(FontWeight::SEMIBOLD)
+        // `ComboBox` left in the `*` column, as wide as its selected item (SemiBold) and the chevron (measured: 73px
+        // for "Text", 125 for "Bottom right").
+        let button = sharex_ui::a11y::name(crate::analyze_image_window::auto_combo(id, text, "", p, window, cx), combo.label())
             .on_click(cx.listener(move |this, e, _, cx| this.toggle_combo(combo, e, cx)));
         let select = std::rc::Rc::new(fields::by_value(cx, move |this: &mut Self, index: usize, window, cx| this.select(combo, index, window, cx)));
         let set_open = fields::by_value(cx, move |this: &mut Self, open: bool, _, cx| {
@@ -616,9 +617,9 @@ impl ImageWatermarkWindow {
             move |i, w, cx| select(i, w, cx)
         });
         let (button, list_keys) = combo::attach(id, button, keys, p, window, cx);
-        let mut el = div().relative().flex_1().min_w_0().child(button);
+        let mut el = div().relative().flex_1().min_w_0().flex().child(button);
         if self.open_combo == Some(combo) {
-            let list = combo_list(SharedString::from(format!("{id}-list")), items, selected, 220.0, list_keys, p, move |i, w, cx| select(i, w, cx));
+            let list = combo_list(SharedString::from(format!("{id}-list")), items, selected, 120.0, list_keys, p, move |i, w, cx| select(i, w, cx));
             // Kept inside the window, as Avalonia's popup moves to stay on screen.
             el = el.child(div().absolute().top(px(44.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)));
         }
@@ -649,7 +650,7 @@ impl ImageWatermarkWindow {
             .flex_1()
             .h(px(40.0))
             .pr(px(0.0))
-            .child(div().flex_1().min_w_0().mr(px(6.0)).child(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0(), number.label())))
+            .child(div().flex_1().min_w_0().mr(px(6.0)).child(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().text_center(), number.label())))
             .child(div().h_full().flex().child(spin("up", i::CHEVRON_UP, false).on_click(step(1))).child(spin("down", i::CHEVRON_DOWN, true).on_click(step(-1))))
     }
 
@@ -658,9 +659,13 @@ impl ImageWatermarkWindow {
     fn slider_row(&self, id: &'static str, label: &'static str, value: f32, (min, max): (f32, f32), text: String, set: fn(&mut Self, f32, &mut Window, &mut Context<Self>), p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
         let slider = Slider::new(id, value, min, max)
             .name(label)
-            // The `*` column of the 360px panel and Fluent's horizontal slider height, as on the Image resizer.
-            .width(146.0)
+            // The `*` column of the 360px panel beside the 40px value column (measured: 155), and Fluent's horizontal
+            // slider height, as on the Image resizer.
+            .width(155.0)
             .height(50.0)
+            // Fluent's own track here: 2px, white at 40% on dark (measured #7C7C7C on the panel).
+            .track(sharex_ui::slider::fluent_track(p))
+            .track_height(2.0)
             .on_change(fields::by_value(cx, move |this: &mut Self, v: f32, window, cx| set(this, v, window, cx)));
         div()
             .flex()
@@ -668,7 +673,7 @@ impl ImageWatermarkWindow {
             .gap(px(10.0))
             .child(row_label(label, p).w(px(110.0)).flex_none())
             .child(div().flex_1().child(slider))
-            .child(div().min_w(px(40.0)).flex().justify_end().child(text))
+            .child(div().min_w(px(40.0)).flex_none().child(text))
     }
 
     /// Avalonia's `ColorPicker` button: 64x32 in Fluent's `SystemControlBackgroundBaseLowBrush`, the colour in a 2px
@@ -688,7 +693,7 @@ impl ImageWatermarkWindow {
                 .items_center()
                 .cursor_pointer()
                 .child(div().w(px(29.0)).h_full().rounded_l(px(2.0)).bg(hsla(color_value)))
-                .child(div().flex_1().flex().justify_center().child(icon(i::CHEVRON_DOWN, 12.0, p.text)))
+                .child(div().flex_1().flex().justify_center().child(icon(i::CHEVRON_DOWN, 16.0, p.text)))
                 .on_click(cx.listener(move |this, e, window, cx| this.toggle_picker(which, e, window, cx)))
                 .map(|d| sharex_ui::focus::tab_stop(d, true, p)),
         );
@@ -919,11 +924,13 @@ impl ImageWatermarkWindow {
                     .rounded(px(4.0))
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
+                    // The template's ColumnSpacing="10".
+                    .gap(px(10.0))
                     .when(selected, |d| d.bg(sharex_ui::accent_gradient(p)))
                     .when(!selected, |d| d.hover(move |s| s.bg(hover)))
-                    .child(icon(i::IMAGE, 12.0, if selected { p.accent_foreground } else { p.text_secondary }))
-                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(hsla(fg)).child(name))
+                    .child(icon(i::IMAGE, 14.0, if selected { p.accent_foreground } else { p.text_secondary }))
+                    // A ListBoxItem's text is Normal (measured).
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(fg)).child(name))
                     .when(focused && active == Some(index), |d| d.child(combo::focus_ring(p)))
                     .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                         // Another item takes the focus from the pointer, without the focus rectangle.
@@ -1012,6 +1019,19 @@ impl ImageWatermarkWindow {
         }
         if let Some(preview) = &self.preview {
             let (image, w, h) = (preview.image.clone(), preview.width as f32, preview.height as f32);
+            // `OnPreviewPointerPressed`: the preview in the image viewer, named after the previewed file.
+            let (source, name) = (preview.source.clone(), Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()));
+            body = body.child(
+                div()
+                    .id("watermark-preview-viewer")
+                    .absolute()
+                    .top(px(12.0))
+                    .left(px(12.0))
+                    .right(px(12.0))
+                    .bottom(px(12.0))
+                    .cursor_pointer()
+                    .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| crate::image_viewer::show_image(source.clone(), name.clone(), cx)),
+            );
             body = body.child(
                 canvas(
                     |_, _, _| (),
