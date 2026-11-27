@@ -278,7 +278,7 @@ fn editor_overlay(t: Target, state: &Entity<WatchFoldersState>, window: &mut Win
             div()
                 .flex()
                 .gap(px(6.0))
-                .child(settings_text_box_for(&gpui::Focusable::focus_handle(&path, cx), true, &p, &theme.density).flex_1().child(sharex_ui::a11y::text_input(frame_input(&path), tr(m::TaskSettingsWindow_FolderPath))))
+                .child(settings_text_box_for(&gpui::Focusable::focus_handle(&path, cx), true, &p, &theme.density).flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&path), tr(m::TaskSettingsWindow_FolderPath)), &path)))
                 .child(
                     sharex_ui::a11y::name(sharex_ui::controls::button_frame("task-watch-folder-browse", &p, false, false), tr(m::TaskSettingsWindow_BrowseWithEllipsis))
                         .size(px(32.0))
@@ -295,7 +295,7 @@ fn editor_overlay(t: Target, state: &Entity<WatchFoldersState>, window: &mut Win
         .flex_col()
         .gap(px(4.0))
         .child(label(tr(m::TaskSettingsWindow_Filter), cx))
-        .child(settings_text_box_for(&gpui::Focusable::focus_handle(&filter, cx), true, &p, &theme.density).w_full().child(sharex_ui::a11y::text_input(frame_input(&filter), tr(m::TaskSettingsWindow_Filter))))
+        .child(settings_text_box_for(&gpui::Focusable::focus_handle(&filter, cx), true, &p, &theme.density).w_full().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&filter), tr(m::TaskSettingsWindow_Filter)), &filter)))
         .child(sharex_ui::form::hint(tr(m::TaskSettingsWindow_ExamplePng), &p).my(px(4.0)).font_weight(FontWeight::NORMAL));
     let (include_state, move_state) = (state.clone(), state.clone());
     let checks = div()

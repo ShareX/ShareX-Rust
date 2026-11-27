@@ -650,7 +650,7 @@ impl ImageWatermarkWindow {
             .flex_1()
             .h(px(40.0))
             .pr(px(0.0))
-            .child(div().flex_1().min_w_0().mr(px(6.0)).child(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().text_center(), number.label())))
+            .child(div().flex_1().min_w_0().mr(px(6.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().text_center(), number.label()), &state)))
             .child(div().h_full().flex().child(spin("up", i::CHEVRON_UP, false).on_click(step(1))).child(spin("down", i::CHEVRON_DOWN, true).on_click(step(-1))))
     }
 
@@ -737,7 +737,7 @@ impl ImageWatermarkWindow {
             WatermarkType::Text => {
                 let text = tr(s::DirectoryIndexerViewModel_Text);
                 watermark_panel = watermark_panel
-                    .child(row(text, fields::text_box(p).flex_1().child(sharex_ui::a11y::text_input(fields::input(&self.text_input), text)).into_any_element()))
+                    .child(row(text, fields::text_box(p).flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.text_input), text), &self.text_input)).into_any_element()))
                     .child(row(Number::TextSize.label(), self.numeric(Number::TextSize, p, cx).into_any_element()))
                     .child(row(tr(s::MonitorTestWindow_Color), self.color_button(Picker::Text, tr(s::MonitorTestWindow_Color), p, cx).into_any_element()));
             }
@@ -827,7 +827,7 @@ impl ImageWatermarkWindow {
         let file_name_label = tr(s::ImageThumbnailerWindow_File_name_template);
         output = output
             .child(row_label(file_name_label, p).min_h(px(18.0)))
-            .child(fields::text_box(p).child(sharex_ui::a11y::text_input(fields::input(&self.file_name_input), file_name_label)))
+            .child(fields::text_box(p).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.file_name_input), file_name_label), &self.file_name_input)))
             .child(
                 div().flex().items_center().gap(px(8.0)).child(path_text(self.output_folder.clone(), p).flex_1()).child(
                     sharex_ui::a11y::name(dialog::button("watermark-browse", p), tr(s::ImageThumbnailerWindow_Browse))

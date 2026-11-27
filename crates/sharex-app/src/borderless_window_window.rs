@@ -320,7 +320,7 @@ impl Render for BorderlessWindow {
             .h(px(44.0))
             .relative()
             .child(form::focused_text_box(&gpui::Focusable::focus_handle(&self.title_box, cx), true, &p))
-            .child(div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(Input::new(&self.title_box).appearance(false).px_0(), tr(t::BorderlessWindowWindow_Window_title))))
+            .child(div().flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&self.title_box).appearance(false).px_0(), tr(t::BorderlessWindowWindow_Window_title)), &self.title_box)))
             .children(fields::watermark(&self.title_box, tr(t::BorderlessWindowWindow_Enter_a_window_title_manually), 8.0, cx));
         let window_panel = tool_panel(&p)
             .flex()

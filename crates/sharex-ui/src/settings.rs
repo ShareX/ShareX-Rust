@@ -482,7 +482,7 @@ impl SettingsView {
             Row::Text { label, get, set, password } => {
                 let value = get(cx);
                 let state = self.input(&key, value, set.clone(), *password, window, cx);
-                let input = crate::a11y::text_input(frame_input(&state), row.control_name());
+                let input = crate::text_menu::input(crate::a11y::text_input(frame_input(&state), row.control_name()), &state);
                 let control = settings_text_box_for(&state.focus_handle(cx), true, &p, &d).min_w(px(300.0)).flex_1().child(input).child(reveal_input(&state, cx)).into_any_element();
                 labeled(label, div().flex_1().flex().child(control).into_any_element())
             }
@@ -531,7 +531,7 @@ impl SettingsView {
                             .w(px(130.0))
                             .h(px(d.settings_number_box_height))
                             .pr(px(0.0))
-                            .child(div().flex_1().child(crate::a11y::text_input(frame_input(&state), row.control_name()).text_center()))
+                            .child(div().flex_1().child(crate::text_menu::input(crate::a11y::text_input(frame_input(&state), row.control_name()).text_center(), &state)))
                             .child(reveal_input(&state, cx))
                             // `ButtonSpinner` on the right: two 34px buttons side by side, separated by the border color.
                             .child(
@@ -567,7 +567,7 @@ impl SettingsView {
                         state.update(cx, |s, cx| s.set_value(value, window, cx));
                     }
                 }
-                let mut row = div().flex().items_center().gap(px(8.0)).child(settings_text_box_for(&state.focus_handle(cx), true, &p, &d).min_w(px(300.0)).flex_1().child(frame_input(&state)).child(reveal_input(&state, cx)));
+                let mut row = div().flex().items_center().gap(px(8.0)).child(settings_text_box_for(&state.focus_handle(cx), true, &p, &d).min_w(px(300.0)).flex_1().child(crate::text_menu::input(frame_input(&state), &state)).child(reveal_input(&state, cx)));
                 for (i, (label, action)) in buttons.iter().enumerate() {
                     let action = action.clone();
                     row = row.child(settings_button(SharedString::from(format!("{key}-{i}")), label.clone(), &p, &d, move |w, cx| action(w, cx)));
@@ -848,7 +848,7 @@ impl Render for SettingsView {
                         div()
                             .flex_1()
                             .relative()
-                            .child(crate::a11y::text_input(Input::new(&self.search).appearance(false), sharex_l10n::tr(sharex_l10n::avalonia::SettingsNavigation_Search_settings)))
+                            .child(crate::text_menu::input(crate::a11y::text_input(Input::new(&self.search).appearance(false), sharex_l10n::tr(sharex_l10n::avalonia::SettingsNavigation_Search_settings)), &self.search))
                             // The input's own padding comes before its text; 9px lines the watermark up with the reference.
                             .children(crate::fields::watermark(&self.search, sharex_l10n::tr(sharex_l10n::avalonia::SettingsNavigation_Search_settings), 9.0, cx)),
                     ),

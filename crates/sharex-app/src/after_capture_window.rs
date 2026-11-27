@@ -725,7 +725,7 @@ impl AfterCaptureWindow {
 
     fn file_name_box(&self, p: &Palette, cx: &App) -> impl IntoElement {
         let focus = gpui::Focusable::focus_handle(&self.file_name, cx);
-        let input = sharex_ui::a11y::text_input(sharex_ui::form::frame_input(&self.file_name), tr(m::AfterCaptureWindow_FileName));
+        let input = sharex_ui::text_menu::input(sharex_ui::a11y::text_input(sharex_ui::form::frame_input(&self.file_name), tr(m::AfterCaptureWindow_FileName)), &self.file_name);
         div()
             .flex_none()
             .flex()

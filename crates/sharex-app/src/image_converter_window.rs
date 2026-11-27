@@ -661,7 +661,7 @@ impl ImageConverterWindow {
             .child(jpeg_subsampling)
             .child(background)
             .child(row_label(tr(s::ImageConverterWindow_FileNameTemplate), p).min_h(px(18.0)))
-            .child(fields::text_box_for(&gpui::Focusable::focus_handle(&self.file_name_input, cx), true, p).child(sharex_ui::a11y::text_input(fields::input(&self.file_name_input), tr(s::ImageConverterWindow_FileNameTemplate))));
+            .child(fields::text_box_for(&gpui::Focusable::focus_handle(&self.file_name_input, cx), true, p).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.file_name_input), tr(s::ImageConverterWindow_FileNameTemplate)), &self.file_name_input)));
         let folder = tool_panel(p).p(px(16.0)).flex().items_center().gap(px(8.0)).child(path_text(self.output_folder.clone(), p).flex_1()).child(
             sharex_ui::a11y::name(dialog::button("convert-browse", p), tr(s::ImageThumbnailerWindow_Browse))
                 .child(tr(s::ImageThumbnailerWindow_Browse))

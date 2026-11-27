@@ -701,7 +701,7 @@ fn text_editor(state: &Entity<InputState>, name: &str, enabled: bool, p: &Palett
     // Drawn on every render, so it follows the protocol.
     sharex_ui::focus::skip_input(state, !enabled, cx);
     text_box_frame_for(&gpui::Focusable::focus_handle(state, cx), enabled, p).flex_1().min_w_0().child(
-        div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), name.to_string()).disabled(!enabled)),
+        div().flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), name.to_string()).disabled(!enabled), state)),
     )
 }
 

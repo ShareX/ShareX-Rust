@@ -351,7 +351,7 @@ impl OptionsDialog {
             .max_w_full()
             .flex_none()
             .pr_0()
-            .child(div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(fields::input(&input), label)))
+            .child(div().flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&input), label), &input)))
             .child(
                 div()
                     .id("analyze-model-drop")
@@ -395,7 +395,7 @@ impl OptionsDialog {
             .h(px(40.0))
             .relative()
             .child(form::focused_text_box(&gpui::Focusable::focus_handle(state, cx), true, p))
-            .child(div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(fields::input(state), label)))
+            .child(div().flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(state), label), state)))
             .children(placeholder.and_then(|text| fields::watermark(state, text, 8.0, cx)))
     }
 

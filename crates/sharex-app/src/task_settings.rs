@@ -946,7 +946,7 @@ impl Pages {
             let control = settings_text_box_for(&gpui::Focusable::focus_handle(&input_state, cx), enabled, &p, &Theme::get(cx).density)
                 .min_w(px(300.0))
                 .flex_1()
-                .child(sharex_ui::a11y::text_input(frame_input(&input_state), tr(m::TaskSettingsWindow_Extensions)).disabled(!enabled))
+                .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&input_state), tr(m::TaskSettingsWindow_Extensions)).disabled(!enabled), &input_state))
                 .into_any_element();
             div()
                 .flex()
@@ -1342,7 +1342,7 @@ impl Pages {
                     .child(
                         text_box_frame_for(&gpui::Focusable::focus_handle(&hex_input, cx), true, &p)
                             .w(px(6.0 * 28.0))
-                            .child(sharex_ui::a11y::text_input(Input::new(&hex_input).appearance(false), tr(m::TaskSettingsWindow_CanvasFillColor))),
+                            .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&hex_input).appearance(false), tr(m::TaskSettingsWindow_CanvasFillColor)), &hex_input)),
                     );
                 wrapper = wrapper.child(
                     div()
@@ -1452,7 +1452,7 @@ impl Pages {
             let control = settings_text_box_for(&gpui::Focusable::focus_handle(&input_state, cx), is_enabled, &p, &Theme::get(cx).density)
                 .min_w(px(300.0))
                 .flex_1()
-                .child(sharex_ui::a11y::text_input(frame_input(&input_state), tr(label)).disabled(!is_enabled))
+                .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&input_state), tr(label)).disabled(!is_enabled), &input_state))
                 .into_any_element();
             div()
                 .flex()
@@ -1720,7 +1720,7 @@ fn number_control(
                 .w(px(spec.width))
                 .h(px(Theme::get(cx).density.settings_number_box_height))
                 .pr(px(0.0))
-                .child(div().flex_1().child(sharex_ui::a11y::text_input(frame_input(&state), name).text_center().disabled(!enabled)))
+                .child(div().flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&state), name).text_center().disabled(!enabled), &state)))
                 .child(
                     div()
                         .h_full()

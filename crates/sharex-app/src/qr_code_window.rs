@@ -303,7 +303,7 @@ impl QrCodeWindow {
             .w(px(120.0))
             .h(px(40.0))
             .pr(px(0.0))
-            .child(div().flex_1().min_w_0().child(fields::input(&self.size_box).text_center()))
+            .child(div().flex_1().min_w_0().child(sharex_ui::text_menu::input(fields::input(&self.size_box).text_center(), &self.size_box)))
             .child(div().h_full().flex().child(spin(true, cx)).child(spin(false, cx)))
     }
 }
@@ -375,7 +375,7 @@ impl Render for QrCodeWindow {
             .pt(px(0.0))
             .pb(px(4.0))
             .relative()
-            .child(div().size_full().relative().top(px(-3.0)).child(Textarea::new(&self.text).appearance(false).aria_label(tr(t::QRCodeWindow_Content)).h_full()))
+            .child(div().size_full().relative().top(px(-3.0)).child(sharex_ui::text_menu::textarea(Textarea::new(&self.text).appearance(false).aria_label(tr(t::QRCodeWindow_Content)).h_full(), &self.text)))
             .children(fields::textarea_watermark(&self.text, tr(t::QRCodeWindow_Enter_text_or_a_URL_to_encode), 8.0, 4.0, cx));
         let size_row = div()
             .flex()

@@ -1151,7 +1151,7 @@ impl HistoryView {
                             .pl(px(11.0))
                             .pr(px(30.0))
                             .capture_key_down(cx.listener(Self::search_key))
-                            .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(crate::widgets::input(&self.search), tr(s::HistoryWindows_Search_file_names_and_tags))).children(watermark(&self.search, tr(s::HistoryWindows_Search_file_names_and_tags), 1.0, cx))),
+                            .child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(crate::widgets::input(&self.search), tr(s::HistoryWindows_Search_file_names_and_tags)), &self.search)).children(watermark(&self.search, tr(s::HistoryWindows_Search_file_names_and_tags), 1.0, cx))),
                     )
                     .child(div().absolute().right(px(12.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 14.0, p.text_secondary)))
                     .when(self.popup == Some(Popup::Search), |d| d.child(self.search_popup(cx))),
@@ -1434,7 +1434,7 @@ impl HistoryView {
             .w(px(host_width))
             .max_w_full()
             .pr_0()
-            .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(crate::widgets::input(&a.host), tr(s::HistoryWindows_Host))).children(watermark(&a.host, tr(s::HistoryWindows_All_hosts), 0.0, cx)))
+            .child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(crate::widgets::input(&a.host), tr(s::HistoryWindows_Host)), &a.host)).children(watermark(&a.host, tr(s::HistoryWindows_All_hosts), 0.0, cx)))
             .child(
                 div()
                     .id("host-drop")
@@ -1499,8 +1499,8 @@ impl HistoryView {
                             .on_click(cx.listener(|this, _, window, cx| this.reset_filters(window, cx))),
                     ),
             )
-            .child(sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(&a.filename, cx), true, &p).child(div().flex_1().relative().child(sharex_ui::a11y::text_input(crate::widgets::input(&a.filename), tr(s::HistoryWindows_File_name))).children(watermark(&a.filename, tr(s::HistoryWindows_File_name), 0.0, cx))))
-            .child(sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(&a.url, cx), true, &p).child(div().flex_1().relative().child(sharex_ui::a11y::text_input(crate::widgets::input(&a.url), tr(s::HistoryWindows_URL))).children(watermark(&a.url, tr(s::HistoryWindows_URL), 0.0, cx))))
+            .child(sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(&a.filename, cx), true, &p).child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(crate::widgets::input(&a.filename), tr(s::HistoryWindows_File_name)), &a.filename)).children(watermark(&a.filename, tr(s::HistoryWindows_File_name), 0.0, cx))))
+            .child(sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(&a.url, cx), true, &p).child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(crate::widgets::input(&a.url), tr(s::HistoryWindows_URL)), &a.url)).children(watermark(&a.url, tr(s::HistoryWindows_URL), 0.0, cx))))
             .child(
                 div()
                     .flex()

@@ -353,6 +353,11 @@ fn buttons(t: Target, state: &Entity<ActionsState>, cx: &mut App) -> AnyElement 
 
 /// One labelled field of the editor (`TextBlock.action-editor-label` 3px above its `TextBox.form-control`).
 fn field(label: &'static str, input: &Entity<InputState>, cx: &App) -> gpui::Div {
+    labelled(label, input, sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(input), label), input), cx)
+}
+
+/// [`field`] with the text box given.
+fn labelled(label: &'static str, input: &Entity<InputState>, text_box: sharex_ui::text_menu::TextBoxMenu, cx: &App) -> gpui::Div {
     let theme = Theme::get(cx);
     let p = &theme.palette;
     div()
@@ -360,7 +365,44 @@ fn field(label: &'static str, input: &Entity<InputState>, cx: &App) -> gpui::Div
         .flex_col()
         .gap(px(4.0))
         .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(label))
-        .child(settings_text_box_for(&gpui::Focusable::focus_handle(input, cx), true, p, &theme.density).w_full().child(sharex_ui::a11y::text_input(frame_input(input), label)))
+        .child(settings_text_box_for(&gpui::Focusable::focus_handle(input, cx), true, p, &theme.density).w_full().child(text_box))
+}
+
+/// The Arguments box's `ContextMenu` (`AttachActionArgumentsMenu`): `$input` and `$output`, each as
+/// `"{token} — {description}"`.
+fn argument_tokens() -> [(&'static str, String); 2] {
+    use sharex_core::external_program::{INPUT, OUTPUT};
+    use sharex_l10n::helpers as h;
+    [
+        (INPUT, format!("{INPUT} \u{2014} {}", tr(h::ActionsCodeMenuEntry_FilePath_File_path))),
+        (OUTPUT, format!("{OUTPUT} \u{2014} {}", tr(h::ActionsCodeMenuEntry_OutputFilePath_File_path_without_extension____Output_file_name_extension_))),
+    ]
+}
+
+/// The Arguments box with its token menu on a right-click: an item puts its token in place of the selection, at the
+/// caret, and gives the box the focus (`InsertArgumentToken`).
+fn arguments_box(label: &'static str, args: &Entity<InputState>) -> sharex_ui::text_menu::TextBoxMenu {
+    let input = args.downgrade();
+    sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(args), label), args).variables(move |window, _| {
+        argument_tokens()
+            .into_iter()
+            .map(|(token, text)| {
+                let input = input.clone();
+                sharex_ui::flyout::FlyoutEntry::item(text, "", move |cx| {
+                    let input = input.clone();
+                    // Menu actions get no window; insert once the click is handled.
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |_, window, cx| {
+                            let _ = input.update(cx, |s, cx| {
+                                s.replace(token, window, cx);
+                                s.focus(window, cx);
+                            });
+                        });
+                    });
+                })
+            })
+            .collect()
+    })
 }
 
 /// `ActionEditorOverlay`: the modal scrim over the whole window, with the 640px editor in its middle.
@@ -412,7 +454,7 @@ fn editor_overlay(t: Target, state: &Entity<ActionsState>, window: &mut Window, 
             div()
                 .flex()
                 .gap(px(6.0))
-                .child(settings_text_box_for(&gpui::Focusable::focus_handle(&path, cx), true, &p, &theme.density).flex_1().child(sharex_ui::a11y::text_input(frame_input(&path), tr(m::TaskSettingsWindow_FilePath))))
+                .child(settings_text_box_for(&gpui::Focusable::focus_handle(&path, cx), true, &p, &theme.density).flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&path), tr(m::TaskSettingsWindow_FilePath)), &path)))
                 .child(
                     sharex_ui::a11y::name(sharex_ui::controls::button_frame("task-action-browse", &p, false, false), tr(m::TaskSettingsWindow_BrowseWithEllipsis))
                         .size(px(32.0))
@@ -459,7 +501,7 @@ fn editor_overlay(t: Target, state: &Entity<ActionsState>, window: &mut Window, 
         .child(field(tr(m::TaskSettingsWindow_Name), &name, cx))
         .child(path_row)
         // The hint's `Margin="0,4"`.
-        .child(field(tr(m::TaskSettingsWindow_Arguments), &args, cx).child(sharex_ui::form::hint(tr(m::TaskSettingsWindow_RightClickToInsertAnInputOrOutputFileToken), &p).my(px(4.0)).font_weight(FontWeight::NORMAL)))
+        .child(labelled(tr(m::TaskSettingsWindow_Arguments), &args, arguments_box(tr(m::TaskSettingsWindow_Arguments), &args), cx).child(sharex_ui::form::hint(tr(m::TaskSettingsWindow_RightClickToInsertAnInputOrOutputFileToken), &p).my(px(4.0)).font_weight(FontWeight::NORMAL)))
         .child(field(tr(m::TaskSettingsWindow_OutputFileNameExtensionEmptyUsesTheSameFileName), &output_extension, cx))
         .child(field(tr(m::TaskSettingsWindow_ExtensionFilterExampleJpgPngMp4), &extensions, cx))
         .child(checks)
@@ -510,6 +552,15 @@ fn editor_overlay(t: Target, state: &Entity<ActionsState>, window: &mut Window, 
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn the_arguments_menu_offers_the_input_and_output_tokens() {
+        let items = argument_tokens();
+        assert_eq!([items[0].0, items[1].0], ["$input", "$output"]);
+        assert_eq!(items[0].1, "$input \u{2014} File path");
+        assert_eq!(items[1].1, "$output \u{2014} File path with output file name extension");
+    }
     #[test]
     fn a_new_action_starts_on_with_the_quoted_input() {
         let a = sharex_core::external_program::ExternalProgram { is_active: true, ..Default::default() };
