@@ -57,6 +57,9 @@ pub fn open_editor_window(image: image::RgbaImage, path: Option<PathBuf>, option
             if v.config.show_start_screen {
                 v.open_start_screen(cx);
             }
+            if v.config.open_background_panel {
+                v.toggle_background_panel(cx);
+            }
             v
         });
         window.set_window_title(&view.read(cx).title());
@@ -90,6 +93,9 @@ pub fn open_editor_task(
         let view = cx.new(|cx| {
             let mut v = EditorView::new(image, options, config, cx);
             v.task = Some(Box::new(done));
+            if v.config.open_background_panel {
+                v.toggle_background_panel(cx);
+            }
             v
         });
         window.set_window_title(&view.read(cx).title());

@@ -49,6 +49,8 @@ pub struct EditorConfig {
     /// the task buttons with it (`ShowTaskButtons` without `UseContinueWorkflow`): "Run after capture tasks" closes the
     /// editor and hands the image here (`UploadManager.RunImageTask`).
     pub run_tasks: Option<ImageAction>,
+    /// Opens with the Background panel showing (`openBackgroundPanel`, `IsSettingsPanelOpen`): the Image beautifier.
+    pub open_background_panel: bool,
 }
 
 /// Hands the edited image to the host (pin, print, upload).
@@ -95,7 +97,7 @@ impl std::fmt::Debug for EditorConfig {
 
 impl Default for EditorConfig {
     fn default() -> Self {
-        Self { show_file_menu: true, show_bottom_toolbar: true, services: HostServices::default(), on_options: None, show_start_screen: false, fetch_url: None, run_tasks: None }
+        Self { show_file_menu: true, show_bottom_toolbar: true, services: HostServices::default(), on_options: None, show_start_screen: false, fetch_url: None, run_tasks: None, open_background_panel: false }
     }
 }
 

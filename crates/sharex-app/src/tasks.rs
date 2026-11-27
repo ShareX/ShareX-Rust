@@ -76,10 +76,38 @@ fn run_after_quick_task_menu(image: image::RgbaImage, metadata: TaskMetadata, ta
     run_image_task(image, metadata, task, None, cx);
 }
 
+/// The editor in task mode (`AnnotateImageModern` with `taskMode`), with the Background panel open for Beautify image:
+/// `done` gets the edited image, or `None` when it was cancelled.
+fn open_task_editor(image: image::RgbaImage, task: &TaskSettings, background: bool, cx: &mut App, done: impl FnOnce(Option<image::RgbaImage>, &mut App) + 'static) {
+    let options = task.image_editor_options();
+    let config = sharex_editor::EditorConfig {
+        show_file_menu: false,
+        on_options: Some(crate::jobs::editor_options_saver(Some(task.clone()))),
+        services: crate::jobs::editor_services(task),
+        open_background_panel: background,
+        ..Default::default()
+    };
+    if let Err(e) = sharex_editor::open_editor_task(image, options, config, cx, done) {
+        log::error!("opening the editor failed: {e:#}");
+    }
+}
+
 /// Runs the after capture tasks for a captured image (`WorkerTask.DoAfterCaptureJobs` and `DoFileJobs`).
 /// `file_name` is the name typed in the After capture window, without its extension.
 fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSettings, file_name: Option<String>, cx: &mut App) {
     let jobs = task.after_capture_job;
+    if jobs.contains(AfterCaptureTasks::BeautifyImage) {
+        // `TaskHelpers.BeautifyImage`, first in `DoAfterCaptureJobs`: the editor in task mode with the Background panel
+        // open. No image (closed or cancelled) stops the task.
+        let mut rest = task.clone();
+        rest.after_capture_job.set(AfterCaptureTasks::BeautifyImage, false);
+        open_task_editor(image, &task, true, cx, move |edited, cx| {
+            if let Some(edited) = edited {
+                run_image_task(edited, metadata, rest, file_name, cx);
+            }
+        });
+        return;
+    }
     if jobs.contains(AfterCaptureTasks::AddImageEffects) {
         // `DoAfterCaptureJobs`: the effects before Annotate image. No image (`ApplyImageEffects` returned null) stops
         // the task.
@@ -93,27 +121,16 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
     }
     if jobs.contains(AfterCaptureTasks::AnnotateImage) {
         // `TaskHelpers.AnnotateImage`: the editor opens in task mode and the task continues with the result.
-        let options = task.image_editor_options();
         let mut rest = task.clone();
         rest.after_capture_job.set(AfterCaptureTasks::AnnotateImage, false);
-        let config = sharex_editor::EditorConfig {
-            show_file_menu: false,
-            on_options: Some(crate::jobs::editor_options_saver(Some(task.clone()))),
-            services: crate::jobs::editor_services(&task),
-            ..Default::default()
-        };
-        let result = sharex_editor::open_editor_task(image, options, config, cx, move |edited, cx| {
+        open_task_editor(image, &task, false, cx, move |edited, cx| {
             if let Some(edited) = edited {
                 run_image_task(edited, metadata, rest, file_name, cx);
             }
         });
-        if let Err(e) = result {
-            log::error!("opening the editor failed: {e:#}");
-        }
         return;
     }
     let skipped = [
-        AfterCaptureTasks::BeautifyImage,
         AfterCaptureTasks::OpenInPhotoEditor,
         AfterCaptureTasks::PinToScreen,
         AfterCaptureTasks::SendImageToPrinter,
