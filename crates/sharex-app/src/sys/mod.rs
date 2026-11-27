@@ -65,6 +65,14 @@ pub mod sound;
 #[path = "sound_other.rs"]
 pub mod sound;
 
+/// Printing (`PrintHelper`): Windows only, as in the reference.
+#[cfg(windows)]
+#[path = "print_windows.rs"]
+pub mod print;
+#[cfg(not(windows))]
+#[path = "print_other.rs"]
+pub mod print;
+
 pub mod hotkeys_protocol;
 #[cfg(all(unix, not(target_os = "macos")))]
 #[path = "hotkeys_linux.rs"]

@@ -1,6 +1,7 @@
 //! The main window (`MainWindow.axaml`): a 38px title bar with the theme, always on top and caption buttons, the
 //! navigation panel on the left, and the tasks (or the hotkey panel when there are none) on the right.
 
+mod combine;
 mod drop;
 mod preview;
 mod selection;
@@ -81,6 +82,8 @@ pub struct MainWindow {
     dragged_files: Option<ExternalPaths>,
     /// What the window's own drop target has over the window (`drop`), until it leaves or drops.
     dropping: Option<sharex_ui::drop_target::DropKind>,
+    /// The thumbnail that shows the combine drop zones during the window's own file drag.
+    combine: combine::CombineDrag,
     title_icon: Option<Arc<RenderImage>>,
     topmost: bool,
 }
@@ -209,6 +212,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 window_focus: cx.focus_handle(),
                 dragged_files: None,
                 dropping: None,
+                combine: Default::default(),
                 title_icon: None,
                 topmost: false,
             }

@@ -389,6 +389,8 @@ impl MetadataWindow {
             let result = cx.background_executor().spawn(async move { metadata::strip(&path) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.state.finish_strip(result) {
+                    // A strip that worked (`StripMetadataAsync`, then the ActionCompleted sound).
+                    crate::sound::play_default(sharex_core::NotificationSound::ActionCompleted, cx);
                     this.load(window, cx);
                 }
                 cx.notify();
