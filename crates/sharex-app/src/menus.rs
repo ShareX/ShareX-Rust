@@ -418,7 +418,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
         ToolCategory::new(
             tr(m::MainMenuBuilder_ToolCategoryData),
             vec![
-                t!(MainMenuBuilder_AnalyzeImage, i::ROBOT),
+                ToolEntry { action: Rc::new(job(HotkeyType::AnalyzeImage)), ..t!(MainMenuBuilder_AnalyzeImage, i::ROBOT) },
                 hash_checker,
                 index_folder,
                 { let mut e = t!(MainMenuBuilder_Metadata, i::TAG); e.action = Rc::new(job(HotkeyType::Metadata)); e },
