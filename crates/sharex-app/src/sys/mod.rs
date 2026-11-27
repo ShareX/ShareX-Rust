@@ -101,18 +101,9 @@ pub fn monitor_for_rect(rect: DesktopRect, monitors: &[DesktopRect]) -> Option<u
     best.map(|(i, _)| i).or_else(|| monitors.iter().enumerate().min_by_key(|(_, m)| gap(m)).map(|(i, _)| i))
 }
 
-/// Whether moving a GPUI window onto `target_monitor` must wait until the app update it is asked for in is done
-/// (#416). On Windows GPUI's `WM_MOVE` handler updates the app when the window lands on another monitor than the one
-/// GPUI has it on (`gpui_monitor`), and that panics and aborts ShareX while the app is already being updated. An
-/// unknown monitor counts as another one.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn move_must_wait(gpui_monitor: Option<u64>, target_monitor: Option<u64>) -> bool {
-    gpui_monitor.is_none() || gpui_monitor != target_monitor
-}
-
 #[cfg(test)]
 mod placement_tests {
-    use super::{monitor_for_rect, move_must_wait};
+    use super::monitor_for_rect;
 
     /// A 1920x1080 primary monitor with a 2560x1440 one to its right, 200 pixels higher.
     const MONITORS: [super::DesktopRect; 2] = [(0, 0, 1920, 1080), (1920, -200, 2560, 1440)];
@@ -142,15 +133,6 @@ mod placement_tests {
         // On the shared edge the pixel is the second monitor's first column.
         assert_eq!(monitor_for_rect((1920, 100, 0, 0), &MONITORS), Some(1));
         assert_eq!(monitor_for_rect((1919, 100, 0, 0), &MONITORS), Some(0));
-    }
-
-    #[test]
-    fn a_move_waits_only_when_it_changes_or_cannot_tell_the_monitor() {
-        assert!(!move_must_wait(Some(7), Some(7)));
-        assert!(move_must_wait(Some(7), Some(8)));
-        assert!(move_must_wait(Some(7), None));
-        assert!(move_must_wait(None, Some(7)));
-        assert!(move_must_wait(None, None));
     }
 }
 
