@@ -52,6 +52,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::ClassicRuler => classic_ruler(&task, cx),
         HotkeyType::OpenHistory => crate::history::open_history(cx),
         HotkeyType::Ruler => crate::ruler::open(cx),
+        HotkeyType::ImageBeautifier => open_image_beautifier(file_path.clone(), task.clone(), cx),
         HotkeyType::ColorPicker => crate::color_picker_window::show(&task, cx),
         HotkeyType::ScreenColorPicker => crate::screen_color_picker::open(&task, cx),
         HotkeyType::ImageResizer => crate::image_resizer_window::show(Vec::new(), cx),
@@ -455,6 +456,12 @@ pub fn annotate_image_from_file(path: &std::path::Path, cx: &mut App) {
 }
 
 fn annotate_image_from_file_with_options(path: &std::path::Path, task: Option<TaskSettings>, options: sharex_annotate::EditorOptions, cx: &mut App) {
+    open_editor_on_file(path, task, options, false, cx);
+}
+
+/// The editor on an image file, run with `task` (the default task settings without one); `background` opens it with
+/// the Background panel showing (`openBackgroundPanel`).
+fn open_editor_on_file(path: &std::path::Path, task: Option<TaskSettings>, options: sharex_annotate::EditorOptions, background: bool, cx: &mut App) {
     match sharex_imaging::load_image(path) {
         Ok(image) => {
             let run_with = task.clone().unwrap_or_else(|| AppState::get(cx).config.default_task_settings.clone());
@@ -462,6 +469,7 @@ fn annotate_image_from_file_with_options(path: &std::path::Path, task: Option<Ta
                 on_options: Some(editor_options_saver(task)),
                 services: editor_services(&run_with),
                 run_tasks: Some(editor_run_tasks(run_with)),
+                open_background_panel: background,
                 ..Default::default()
             };
             if let Err(e) = sharex_editor::open_editor_window(image, Some(path.to_path_buf()), options, config, cx) {
@@ -469,6 +477,32 @@ fn annotate_image_from_file_with_options(path: &std::path::Path, task: Option<Ta
             }
         }
         Err(e) => log::error!("{e:#}"),
+    }
+}
+
+/// `TaskHelpers.OpenImageBeautifier`: the image file (or one picked in a file dialog) in the editor with the
+/// Background panel open; "Run after capture tasks" runs the image task with `task`, as `RunImageTask` does with the
+/// result. Nothing opens for a file that doesn't exist.
+pub fn open_image_beautifier(path: Option<std::path::PathBuf>, task: TaskSettings, cx: &mut App) {
+    let open = move |path: std::path::PathBuf, cx: &mut App| {
+        if path.is_file() {
+            let options = task.image_editor_options();
+            open_editor_on_file(&path, Some(task), options, true, cx);
+        }
+    };
+    match path {
+        Some(path) => open(path, cx),
+        None => {
+            let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+            cx.spawn(async move |cx| {
+                if let Ok(Ok(Some(paths))) = receiver.await
+                    && let Some(path) = paths.into_iter().next()
+                {
+                    let _ = cx.update(|cx| open(path, cx));
+                }
+            })
+            .detach();
+        }
     }
 }
 
