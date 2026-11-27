@@ -183,15 +183,8 @@ impl Command {
         !matches!(
             self,
             // The photo and pixel editors (PE-02, PE-05), the video and GIF trimmers (TL-35, TL-32), deleting from
-            // Amazon S3 (UP-18), analyze image (TL-23), the QR code (TL-20) and OCR (TL-24).
-            Command::PhotoEditor
-                | Command::PixelEditor
-                | Command::TrimVideo
-                | Command::TrimGif
-                | Command::DeleteRemotely
-                | Command::AnalyzeImage
-                | Command::QrCode
-                | Command::Ocr
+            // Amazon S3 (UP-18) and OCR (TL-24).
+            Command::PhotoEditor | Command::PixelEditor | Command::TrimVideo | Command::TrimGif | Command::DeleteRemotely | Command::Ocr
         )
     }
 }
@@ -821,14 +814,20 @@ impl MainWindow {
                     crate::error_window::show_task_errors(t, cx);
                 }
             }
-            Command::PhotoEditor
-            | Command::PixelEditor
-            | Command::TrimVideo
-            | Command::TrimGif
-            | Command::DeleteRemotely
-            | Command::AnalyzeImage
-            | Command::QrCode
-            | Command::Ocr => {}
+            // `UploadInfoManager.AnalyzeImage`: the first selected task's image file.
+            Command::AnalyzeImage => {
+                if let Some((t, _)) = first.filter(|(_, s)| s.image_file) {
+                    let task = AppState::get(cx).default_task_settings();
+                    crate::analyze_image_window::show(Some(file(t)), &task, cx);
+                }
+            }
+            // `UploadInfoManager.ShowQRCode`: `OpenQRCode` with the first selected task's URL.
+            Command::QrCode => {
+                if let Some((t, _)) = first.filter(|(_, s)| s.url) {
+                    crate::qr_code_window::show(crate::qr_code_window::Start::Text(t.url.clone().unwrap_or_default()), cx);
+                }
+            }
+            Command::PhotoEditor | Command::PixelEditor | Command::TrimVideo | Command::TrimGif | Command::DeleteRemotely | Command::Ocr => {}
         }
     }
 
@@ -1105,7 +1104,7 @@ mod tests {
             shape(&nodes),
             [
                 "Open>", "Copy>", "Upload", "Download", "EditImage", "!PhotoEditor", "!PixelEditor", "ResizeImage", "BeautifyImage", "ImageEffects", "PinToScreen", "DeleteItem",
-                "DeleteFile", "ShortenUrl>", "ShareUrl>", "!AnalyzeImage", "GoogleLens", "BingVisualSearch", "!QrCode", "!Ocr", "ShowResponse", "-", "ClearTasks", "SwitchView",
+                "DeleteFile", "ShortenUrl>", "ShareUrl>", "AnalyzeImage", "GoogleLens", "BingVisualSearch", "QrCode", "!Ocr", "ShowResponse", "-", "ClearTasks", "SwitchView",
             ]
         );
         assert_eq!(gesture(&nodes, Command::Upload), Some("Ctrl+U"));
@@ -1153,7 +1152,7 @@ mod tests {
         let nodes = task_menu(&input(&[url, image, image]));
         assert_eq!(
             shape(&nodes),
-            ["Open>", "Copy>", "Download", "!PhotoEditor", "!PixelEditor", "ResizeImage", "DeleteItem", "ShortenUrl>", "ShareUrl>", "GoogleLens", "BingVisualSearch", "!QrCode", "CombineImages>", "-", "ClearTasks", "SwitchView"]
+            ["Open>", "Copy>", "Download", "!PhotoEditor", "!PixelEditor", "ResizeImage", "DeleteItem", "ShortenUrl>", "ShareUrl>", "GoogleLens", "BingVisualSearch", "QrCode", "CombineImages>", "-", "ClearTasks", "SwitchView"]
         );
         assert_eq!(shape(&children(&nodes, Submenu::CombineImages)), ["CombineImages(Horizontal)", "CombineImages(Vertical)"]);
         let copy = children(&nodes, Submenu::Copy);
