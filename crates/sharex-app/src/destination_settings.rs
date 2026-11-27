@@ -1287,7 +1287,7 @@ fn dense_input(state: &Entity<InputState>, mark: &'static str, name: &'static st
         .min_h(px(32.0))
         .h(px(32.0))
         .px(px(8.0))
-        .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(input(state), name)).children(watermark(state, mark, 0.0, cx)))
+        .child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(input(state), name), state)).children(watermark(state, mark, 0.0, cx)))
 }
 
 /// `Button.compact` (height 32, padding 10,4) holding a string, optionally primary; its text takes the colour of each
@@ -1495,7 +1495,7 @@ impl DestinationSettingsWindow {
                                     .pl(px(28.0))
                                     .child(div().absolute().left(px(8.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 14.0, p.text_secondary)))
                                     // Named after its watermark: it has no label (D034).
-                                    .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(input(&self.ext_search), "Filter extensions or targets...")).children(watermark(&self.ext_search, "Filter extensions or targets...", 0.0, cx))),
+                                    .child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(input(&self.ext_search), "Filter extensions or targets..."), &self.ext_search)).children(watermark(&self.ext_search, "Filter extensions or targets...", 0.0, cx))),
                             ),
                     ),
             )
@@ -2069,7 +2069,7 @@ impl DestinationSettingsWindow {
                                         .h_full()
                                         .relative()
                                         // Named after the label above it (D034).
-                                        .child(Textarea::new(&self.settings_json_input).appearance(false).aria_label("Per-instance uploader settings JSON (independent from other instances and UploadersConfig.json)"))
+                                        .child(sharex_ui::text_menu::textarea(Textarea::new(&self.settings_json_input).appearance(false).aria_label("Per-instance uploader settings JSON (independent from other instances and UploadersConfig.json)"), &self.settings_json_input))
                                         .children(textarea_watermark(&self.settings_json_input, "{ }", 0.0, 0.0, cx)),
                                 ),
                         )

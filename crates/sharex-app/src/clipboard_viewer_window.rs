@@ -533,14 +533,14 @@ impl ClipboardViewerWindow {
                         .font_weight(FontWeight::NORMAL)
                         .text_color(hsla(p.text))
                         .child(
-                            Textarea::new(&self.text)
+                            sharex_ui::text_menu::textarea(Textarea::new(&self.text)
                                 .appearance(false)
                                 .aria_label(tr(t::ClipboardViewerViewModel_Clipboard_content))
                                 .readonly(true)
                                 .with_size(gpui::component::Size::XSmall)
                                 .text_size(px(13.0))
                                 .line_height(px(16.33))
-                                .h_full(),
+                                .h_full(), &self.text),
                         ),
                 );
             }

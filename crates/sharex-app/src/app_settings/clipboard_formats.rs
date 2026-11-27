@@ -443,7 +443,7 @@ impl ClipboardFormatsPage {
                                     .gap(px(3.0))
                                     .child(label(tr(m::ApplicationSettingsWindow_Description)))
                                     // `TextBox.form-control`: padding 8,4, so the text starts 8px in.
-                                    .child(text_box_frame_for(&gpui::Focusable::focus_handle(&editor.description, cx), true, &p).min_w(px(300.0)).child(sharex_ui::a11y::text_input(Input::new(&editor.description).appearance(false).px_0(), tr(m::ApplicationSettingsWindow_Description)))),
+                                    .child(text_box_frame_for(&gpui::Focusable::focus_handle(&editor.description, cx), true, &p).min_w(px(300.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&editor.description).appearance(false).px_0(), tr(m::ApplicationSettingsWindow_Description)), &editor.description))),
                             )
                             .child(
                                 div()

@@ -626,7 +626,7 @@ impl EditorView {
         list = list.child(div().h(px(8.0)));
 
         let search_box = search.map(|state| {
-            sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(&state, cx), true, p).h(px(40.0)).flex_none().mx(px(16.0)).mt(px(16.0)).child(Input::new(&state).appearance(false).px_0())
+            sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(&state, cx), true, p).h(px(40.0)).flex_none().mx(px(16.0)).mt(px(16.0)).child(sharex_ui::text_menu::input(Input::new(&state).appearance(false).px_0(), &state))
         });
 
         let panel = div()
@@ -837,7 +837,7 @@ impl EditorView {
                         .h(px(40.0))
                         .pr(px(0.0))
                         .font_weight(gpui::FontWeight::NORMAL)
-                        .children(input.map(|state| div().flex_1().child(Input::new(&state).appearance(false).px_0().text_center())))
+                        .children(input.map(|state| div().flex_1().child(sharex_ui::text_menu::input(Input::new(&state).appearance(false).px_0().text_center(), &state))))
                         .child(div().h_full().flex().child(step(increment, "effect-up", sharex_icons::app::CHEVRON_UP)).child(step(-increment, "effect-down", sharex_icons::app::CHEVRON_DOWN)));
                     div().flex().flex_col().gap(px(4.0)).mb(px(10.0)).child(div().h(px(LABEL_HEIGHT)).child(label)).child(field).into_any_element()
                 }
@@ -848,7 +848,7 @@ impl EditorView {
                         Some(state) => sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(state, cx), true, p),
                         None => sharex_ui::form::text_box_frame(true, p),
                     };
-                    let field = frame.h(px(40.0)).flex_1().children(input.map(|state| Input::new(&state).appearance(false).px_0()));
+                    let field = frame.h(px(40.0)).flex_1().children(input.map(|state| sharex_ui::text_menu::input(Input::new(&state).appearance(false).px_0(), &state)));
                     let mut line = div().flex().items_center().child(field);
                     if matches!(param.kind, ParamKind::FilePath { .. }) {
                         line = line.child(

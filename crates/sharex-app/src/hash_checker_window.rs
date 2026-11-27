@@ -329,7 +329,7 @@ fn text_box(state: &Entity<InputState>, name: &'static str, placeholder: &'stati
         frame = frame.bg(hsla(p.control_background_disabled));
     }
     sharex_ui::focus::skip_input(state, !enabled, cx);
-    let input = div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), name).disabled(!enabled).readonly(readonly));
+    let input = div().flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), name).disabled(!enabled).readonly(readonly), state));
     frame
         .child(if hash { input.font_family("Consolas").relative().top(px(-2.0)) } else { input })
         .children(fields::watermark(state, placeholder, 8.0, cx))

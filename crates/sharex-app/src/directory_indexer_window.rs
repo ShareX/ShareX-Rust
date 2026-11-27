@@ -695,7 +695,7 @@ impl DirectoryIndexerWindow {
                     .mr(px(6.0))
                     .flex()
                     .justify_center()
-                    .child(div().w(px(text_width)).child(sharex_ui::a11y::text_input(Input::new(&self.depth_input).appearance(false).px_0(), tr(s::DirectoryIndexerWindow_Maximum_depth)))),
+                    .child(div().w(px(text_width)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&self.depth_input).appearance(false).px_0(), tr(s::DirectoryIndexerWindow_Maximum_depth)), &self.depth_input))),
             )
             .children(fields::watermark(&self.depth_input, tr(s::DirectoryIndexerWindow_0_is_unlimited), 8.0, cx))
             .child(div().h_full().flex().child(spin("up", i::CHEVRON_UP, 1, false)).child(spin("down", i::CHEVRON_DOWN, -1, true)))
@@ -761,7 +761,7 @@ impl DirectoryIndexerWindow {
                 .child(section_heading(tr(s::DirectoryIndexerWindow_Text_output), p))
                 .child(Self::row(
                     tr(s::DirectoryIndexerWindow_Indentation),
-                    fields::text_box_for(&gpui::Focusable::focus_handle(&self.indentation_input, cx), true, p).flex_1().min_w_0().child(div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(fields::input(&self.indentation_input), tr(s::DirectoryIndexerWindow_Indentation)))),
+                    fields::text_box_for(&gpui::Focusable::focus_handle(&self.indentation_input, cx), true, p).flex_1().min_w_0().child(div().flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.indentation_input), tr(s::DirectoryIndexerWindow_Indentation)), &self.indentation_input))),
                     p,
                 ))
                 .child(self.switch_row(Toggle::EmptyLineAfterFolders, true, p, cx)),
@@ -838,7 +838,7 @@ impl DirectoryIndexerWindow {
                     .text_color(hsla(p.text))
                     .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(&self.output_view, cx), true, p))
                     .child(
-                        Textarea::new(&self.output_view)
+                        sharex_ui::text_menu::textarea(Textarea::new(&self.output_view)
                             .appearance(false)
                             // Named after the panel's heading (D034).
                             .aria_label(tr(s::DirectoryIndexerWindow_Generated_output))
@@ -847,7 +847,7 @@ impl DirectoryIndexerWindow {
                             .text_size(px(13.0))
                             // Consolas 13 lines are 16.33 apart in the reference's TextBox (10 lines measured).
                             .line_height(px(16.33))
-                            .h_full(),
+                            .h_full(), &self.output_view),
                     ),
             );
         } else if has_source {
@@ -915,7 +915,7 @@ fn text_input(state: &Entity<InputState>, placeholder: &'static str, enabled: bo
     let frame = fields::text_box_for(&gpui::Focusable::focus_handle(state, cx), enabled, p).flex_1().min_w_0().relative();
     sharex_ui::focus::skip_input(state, !enabled, cx);
     frame
-        .child(div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), placeholder).readonly(!enabled)))
+        .child(div().flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), placeholder).readonly(!enabled), state)))
         .children(fields::watermark(state, placeholder, 8.0, cx))
         .when(!enabled, |d| d.child(fields::disabled_input_cover()))
 }

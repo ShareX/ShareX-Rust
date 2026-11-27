@@ -404,7 +404,7 @@ impl UploadDialog {
                     .hover(move |s| s.bg(hover))
                     .font_weight(FontWeight::NORMAL)
                     .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(state, cx), true, p))
-                    .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(input(state), label)).children(watermark(state, placeholder, 0.0, cx))),
+                    .child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(input(state), label), state)).children(watermark(state, placeholder, 0.0, cx))),
             )
             .when(invalid, |d| d.child(div().h(line_box(12.0, line_height)).text_size(px(12.0)).font_weight(FontWeight::NORMAL).text_color(hsla(error_text(p))).child(validation)))
             .into_any_element()
@@ -437,7 +437,7 @@ impl UploadDialog {
                     .px(px(2.0))
                     .py(px(4.0))
                     .font_weight(FontWeight::NORMAL)
-                    .child(Textarea::new(state).appearance(false).aria_label(name).readonly(readonly).h_full()),
+                    .child(sharex_ui::text_menu::textarea(Textarea::new(state).appearance(false).aria_label(name).readonly(readonly).h_full(), state)),
             )
             .into_any_element()
     }
@@ -1307,7 +1307,7 @@ impl PromptDialog {
                         .font_weight(FontWeight::NORMAL)
                         .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(state, cx), true, p))
                         // Named after the title above it (D034).
-                        .child(div().flex_1().child(sharex_ui::a11y::text_input(input(state), prompt.display_title().to_string()))),
+                        .child(div().flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(input(state), prompt.display_title().to_string()), state))),
                 )
                 .into_any_element(),
             PromptBody::Select(select) => {
@@ -1444,7 +1444,7 @@ impl PromptDialog {
                         .text_size(px(12.0))
                         .font_weight(FontWeight::NORMAL)
                         // Named after the title above it (D034).
-                        .child(Textarea::new(textarea).appearance(false).aria_label(output_box_display_title(title).to_string()).readonly(true).h_full()),
+                        .child(sharex_ui::text_menu::textarea(Textarea::new(textarea).appearance(false).aria_label(output_box_display_title(title).to_string()).readonly(true).h_full(), textarea)),
                 )
                 .into_any_element(),
             PromptBody::Email { to_email, subject, message } => {
@@ -1462,7 +1462,7 @@ impl PromptDialog {
                         .hover(move |s| s.bg(hover))
                         .font_weight(FontWeight::NORMAL)
                         .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(state, cx), true, p))
-                        .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(input(state), name)).children(watermark(state, placeholder, 0.0, cx)))
+                        .child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(input(state), name), state)).children(watermark(state, placeholder, 0.0, cx)))
                 };
                 div()
                     .flex_1()
@@ -1515,7 +1515,7 @@ impl PromptDialog {
                                     .px(px(2.0))
                                     .py(px(4.0))
                                     .font_weight(FontWeight::NORMAL)
-                                    .child(Textarea::new(message).appearance(false).aria_label(tr(u::EmailWindow_Message)).h_full()),
+                                    .child(sharex_ui::text_menu::textarea(Textarea::new(message).appearance(false).aria_label(tr(u::EmailWindow_Message)).h_full(), message)),
                             ),
                     )
                     .into_any_element()

@@ -642,7 +642,7 @@ impl ColorPickerWindow {
         if readonly {
             sharex_ui::focus::skip_input(state, true, cx);
         }
-        let input = sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0().text_center(), field.label()).readonly(readonly);
+        let input = sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0().text_center(), field.label()).readonly(readonly), state);
         div()
             .flex_1()
             .min_w_0()

@@ -286,7 +286,7 @@ impl HistoryView {
                     .flex_col()
                     .gap(px(12.0))
                     .child(heading(tr(s::HistoryWindows_History_statistics)))
-                    .child(sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(state, cx), true, &p).flex_1().min_h_0().items_start().py(px(6.0)).child(Textarea::new(state).appearance(false).readonly(true).h_full()))
+                    .child(sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(state, cx), true, &p).flex_1().min_h_0().items_start().py(px(6.0)).child(sharex_ui::text_menu::textarea(Textarea::new(state).appearance(false).readonly(true).h_full(), state)))
                     .child(buttons().child(text_button("stats-close", tr(s::HistoryWindows_Close), true, &p).on_click(cx.listener(|this, _, w, cx| this.close_modal(w, cx)))))
                     .into_any_element(),
             ),
@@ -402,7 +402,7 @@ impl HistoryView {
                                 .h(px(110.0))
                                 .items_start()
                                 .py(px(6.0))
-                                .child(Textarea::new(tags).appearance(false).aria_label(tr(s::HistoryWindows_Tags)).h_full())
+                                .child(sharex_ui::text_menu::textarea(Textarea::new(tags).appearance(false).aria_label(tr(s::HistoryWindows_Tags)).h_full(), tags))
                                 // The frame padding 8,6 and the textarea's 10,8 come before the text.
                                 .children(crate::widgets::textarea_watermark(tags, tr(s::HistoryWindows_One_key_value_pair_per_line), 18.0, 14.0, cx)),
                         ),

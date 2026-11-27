@@ -132,7 +132,7 @@ impl Render for FontFamilyPicker {
             .flex_col()
             .on_key_down(cx.listener(Self::on_key_down))
             .child(
-                sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(&self.search, cx), true, &p).mb(px(4.0)).h(px(40.0)).px(px(8.0)).rounded(px(4.0)).flex().items_center().child(Input::new(&self.search).appearance(false).px_0()),
+                sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(&self.search, cx), true, &p).mb(px(4.0)).h(px(40.0)).px(px(8.0)).rounded(px(4.0)).flex().items_center().child(sharex_ui::text_menu::input(Input::new(&self.search).appearance(false).px_0(), &self.search)),
             )
             .when(self.matches.is_empty(), |d| {
                 d.child(div().mx(px(8.0)).my(px(6.0)).text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(tr(s::FontFamilyPickerDropdown_Nomatchingfonts)))
@@ -258,7 +258,7 @@ impl Render for FontSizePicker {
                     .mb(px(4.0))
                     .self_center()
                     .text_size(px(12.0))
-                    .child(div().pl(px(indent)).flex_1().child(Input::new(&self.input).appearance(false).px_0().text_size(px(12.0)))),
+                    .child(div().pl(px(indent)).flex_1().child(sharex_ui::text_menu::input(Input::new(&self.input).appearance(false).px_0().text_size(px(12.0)), &self.input))),
             )
             .child(list)
     }

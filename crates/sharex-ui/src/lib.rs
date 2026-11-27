@@ -27,6 +27,7 @@ pub mod menu;
 pub mod message_box;
 pub mod scroll_bar;
 pub mod selectable_text;
+pub mod text_menu;
 pub mod tooltip;
 pub mod vector;
 mod sys;

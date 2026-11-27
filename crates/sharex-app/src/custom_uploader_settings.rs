@@ -697,31 +697,7 @@ impl CustomUploaderSettings {
         let menu = cx.new(|_| {
             FlyoutMenu::new(
                 menu_id,
-                move |_| {
-                    let entity = entity.clone();
-                    let target = menu_target.clone();
-                    syntax_tokens(target.token_set())
-                        .iter()
-                        .map(|entry| {
-                            let entity = entity.clone();
-                            let target = target.clone();
-                            let token = entry.token;
-                            FlyoutEntry::item(token, "", move |cx| {
-                                let entity = entity.clone();
-                                let target = target.clone();
-                                // Menu click runs while the window handles the event; defer updating the input until it finishes.
-                                cx.defer(move |cx| {
-                                    let _ = window_handle.update(cx, |_, window, cx| {
-                                        let _ = entity.update(cx, |this, cx| {
-                                            this.insert_syntax_token(&target, token, window, cx);
-                                        });
-                                    });
-                                });
-                            })
-                            .gesture(tr(entry.description))
-                        })
-                        .collect()
-                },
+                move |_| syntax_entries(&entity, &menu_target, window_handle),
                 move |_, cx| {
                     let _ = close_entity.update(cx, |this, cx| {
                         this.open_syntax_menu = None;
@@ -732,6 +708,13 @@ impl CustomUploaderSettings {
         });
         self.open_syntax_menu = Some((target, menu));
         cx.notify();
+    }
+
+    /// The variables menu C# sets as a syntax box's `ContextMenu` (`AttachSyntaxMenu`): the tokens the box's button
+    /// lists, on a right-click.
+    fn syntax_menu(&self, target: SyntaxTarget, cx: &Context<Self>) -> impl Fn(gpui::AnyWindowHandle, &App) -> Vec<FlyoutEntry> + 'static {
+        let entity = cx.entity().downgrade();
+        move |window_handle, _| syntax_entries(&entity, &target, window_handle)
     }
 
     fn insert_syntax_token(&mut self, target: &SyntaxTarget, token: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -794,15 +777,44 @@ fn field_label(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
     div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(text.into())
 }
 
+/// The items of `target`'s syntax tokens menu: each inserts its token into the box.
+fn syntax_entries(entity: &gpui::WeakEntity<CustomUploaderSettings>, target: &SyntaxTarget, window_handle: gpui::AnyWindowHandle) -> Vec<FlyoutEntry> {
+    let (entity, target) = (entity.clone(), target.clone());
+    token_entries(target.token_set(), move |token, cx| {
+        let (entity, target) = (entity.clone(), target.clone());
+        // Menu click runs while the window handles the event; defer updating the input until it finishes.
+        cx.defer(move |cx| {
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = entity.update(cx, |this, cx| {
+                    this.insert_syntax_token(&target, token, window, cx);
+                });
+            });
+        });
+    })
+}
+
+/// A syntax tokens menu: each token with its description beside it, inserted with `insert`.
+fn token_entries(set: SyntaxTokenSet, insert: impl Fn(&'static str, &mut App) + Clone + 'static) -> Vec<FlyoutEntry> {
+    syntax_tokens(set)
+        .iter()
+        .map(|entry| {
+            let (insert, token) = (insert.clone(), entry.token);
+            FlyoutEntry::item(token, "", move |cx| insert(token, cx)).gesture(tr(entry.description))
+        })
+        .collect()
+}
+
 /// `TextBox.dense`: min height 30, padding 7,4, with its watermark. `name` names it for screen readers: the label
-/// drawn above it, or its watermark when it has none (D034).
-fn dense(state: &Entity<InputState>, mark: Option<&'static str>, name: &'static str, syntax: bool, p: &Palette, cx: &App) -> gpui::Div {
+/// drawn above it, or its watermark when it has none (D034). A syntax box gets its syntax tokens menu on a right-click.
+fn dense(state: &Entity<InputState>, mark: Option<&'static str>, name: &'static str, syntax: Option<sharex_ui::text_menu::TextBoxMenu>, p: &Palette, cx: &App) -> gpui::Div {
+    let is_syntax = syntax.is_some();
+    let text_box = syntax.unwrap_or_else(|| sharex_ui::text_menu::input(sharex_ui::a11y::text_input(input(state), name), state));
     text_box_for(&gpui::Focusable::focus_handle(state, cx), true, p)
         .min_h(px(30.0))
         .h(px(30.0))
         .px(px(7.0))
-        .when(syntax, |d| d.font_family("Cascadia Mono"))
-        .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(input(state), name)).children(mark.and_then(|m| watermark(state, m, 0.0, cx))))
+        .when(is_syntax, |d| d.font_family("Cascadia Mono"))
+        .child(div().flex_1().relative().child(text_box).children(mark.and_then(|m| watermark(state, m, 0.0, cx))))
 }
 
 /// `Button.compact` (height 30, padding 10,4) holding `content`, its text in the colour of each state.
@@ -924,7 +936,7 @@ impl CustomUploaderSettings {
                     .pl(px(29.0))
                     .child(div().absolute().left(px(9.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 15.0, p.text)))
                     // Named after its watermark: it has no label (D034).
-                    .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(input(&self.search), tr(m::CustomUploaderSettingsWindow_SearchUploaders))).children(watermark(&self.search, tr(m::CustomUploaderSettingsWindow_SearchUploaders), 0.0, cx))),
+                    .child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(input(&self.search), tr(m::CustomUploaderSettingsWindow_SearchUploaders)), &self.search)).children(watermark(&self.search, tr(m::CustomUploaderSettingsWindow_SearchUploaders), 0.0, cx))),
             )
             .child(
                 div()
@@ -977,7 +989,7 @@ impl CustomUploaderSettings {
                 div()
                     .flex()
                     .gap(px(4.0))
-                    .child(div().flex_basis(gpui::relative(0.38)).flex_grow(0.38).min_w_0().child(dense(k, Some(tr(m::CustomUploaderKeyValueEditor_Name)), tr(m::CustomUploaderKeyValueEditor_Name), false, &p, cx)))
+                    .child(div().flex_basis(gpui::relative(0.38)).flex_grow(0.38).min_w_0().child(dense(k, Some(tr(m::CustomUploaderKeyValueEditor_Name)), tr(m::CustomUploaderKeyValueEditor_Name), None, &p, cx)))
                     .child(div().flex_basis(gpui::relative(0.62)).flex_grow(0.62).min_w_0().child(self.syntax_dense(v, Some(tr(m::CustomUploaderKeyValueEditor_Value)), tr(m::CustomUploaderKeyValueEditor_Value), value_target, &p, cx)))
                     .child(compact(SharedString::from(format!("kv-remove-{title}-{n}")), ButtonContent::TextBlock, true, &p).w(px(30.0)).px_0().child(button_icon(i::TRASH, 14.0, false, true, &p)).on_click(cx.listener(move |this, _, _, cx| this.remove_row(map, n, cx)))),
             );
@@ -1088,7 +1100,7 @@ impl CustomUploaderSettings {
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
-                    .child(card(&p).gap(px(7.0)).child(card_title(tr(m::CustomUploaderSettingsWindow_Identity), &p)).child(field_label(tr(m::CustomUploaderSettingsWindow_Name), &p)).child(dense(&f.name, Some(tr(m::CustomUploaderSettingsWindow_NamePlaceholder)), tr(m::CustomUploaderSettingsWindow_Name), false, &p, cx)))
+                    .child(card(&p).gap(px(7.0)).child(card_title(tr(m::CustomUploaderSettingsWindow_Identity), &p)).child(field_label(tr(m::CustomUploaderSettingsWindow_Name), &p)).child(dense(&f.name, Some(tr(m::CustomUploaderSettingsWindow_NamePlaceholder)), tr(m::CustomUploaderSettingsWindow_Name), None, &p, cx)))
                     .child(
                         card(&p)
                             .gap(px(8.0))
@@ -1213,7 +1225,7 @@ impl CustomUploaderSettings {
                                     .child(sharex_ui::a11y::name(compact("beautify", ButtonContent::Text, true, &p), tr(m::CustomUploaderSettingsWindow_Beautify)).child(tr(m::CustomUploaderSettingsWindow_Beautify)).on_click(cx.listener(|this, _, w, cx| this.format_data(true, w, cx))))
                                     .when(json, |d| d.child(sharex_ui::a11y::name(compact("minify", ButtonContent::Text, true, &p), tr(m::CustomUploaderSettingsWindow_Minify)).child(tr(m::CustomUploaderSettingsWindow_Minify)).on_click(cx.listener(|this, _, w, cx| this.format_data(false, w, cx))))),
                             )
-                            .child(text_box_for(&gpui::Focusable::focus_handle(&data_state, cx), true, &p).h(px(300.0)).items_start().py(px(4.0)).font_family("Cascadia Mono").child(Textarea::new(&data_state).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_RequestData)).h_full())),
+                            .child(text_box_for(&gpui::Focusable::focus_handle(&data_state, cx), true, &p).h(px(300.0)).items_start().py(px(4.0)).font_family("Cascadia Mono").child(sharex_ui::text_menu::textarea(Textarea::new(&data_state).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_RequestData)).h_full(), &data_state).variables(self.syntax_menu(SyntaxTarget::BodyData, cx)))),
                     );
                 } else {
                     col = col.child(card(&p).p(px(32.0)).items_center().gap(px(8.0)).child(icon(i::FILE_CODE, 28.0, p.text_secondary)).child(field_label(tr(m::CustomUploaderSettingsWindow_NoAdditionalBodyFields), &p)));
@@ -1353,7 +1365,7 @@ impl CustomUploaderSettings {
             .flex()
             .items_center()
             .gap(px(4.0))
-            .child(div().flex_1().min_w_0().child(dense(state, mark, name, true, p, cx)))
+            .child(div().flex_1().min_w_0().child(dense(state, mark, name, Some(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(input(state), name), state).variables(self.syntax_menu(target.clone(), cx))), p, cx)))
             .child(self.syntax_menu_button(target, p, cx))
             .into_any_element()
     }
@@ -1381,7 +1393,7 @@ impl CustomUploaderSettings {
                 .gap(px(10.0))
                 .child(header(i::FLASK, tr(m::CustomUploaderSettingsWindow_TestURLSyntax)))
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_ResponseText), &p))
-                .child(text_box_for(&gpui::Focusable::focus_handle(response, cx), true, &p).h(px(230.0)).items_start().py(px(4.0)).font_family("Cascadia Mono").child(Textarea::new(response).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_ResponseText)).h_full()))
+                .child(text_box_for(&gpui::Focusable::focus_handle(response, cx), true, &p).h(px(230.0)).items_start().py(px(4.0)).font_family("Cascadia Mono").child(sharex_ui::text_menu::textarea(Textarea::new(response).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_ResponseText)).h_full(), response)))
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_URLSyntax), &p))
                 .child(self.syntax_dense(syntax, None, tr(m::CustomUploaderSettingsWindow_URLSyntax), SyntaxTarget::SyntaxTest, &p, cx))
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_Result), &p))
@@ -1395,7 +1407,7 @@ impl CustomUploaderSettings {
                         .px(px(3.0))
                         .py(px(4.0))
                         .font_family("Cascadia Mono")
-                        .child(Textarea::new(result).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_Result)).readonly(true).with_size(gpui::component::Size::XSmall).text_size(px(14.0)).line_height(px(14.0 * crate::response_window::CASCADIA_MONO_LINE_HEIGHT)).h_full()),
+                        .child(sharex_ui::text_menu::textarea(Textarea::new(result).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_Result)).readonly(true).with_size(gpui::component::Size::XSmall).text_size(px(14.0)).line_height(px(14.0 * crate::response_window::CASCADIA_MONO_LINE_HEIGHT)).h_full(), result)),
                 )
                 .into_any_element(),
         };
@@ -1561,6 +1573,24 @@ impl Render for CustomUploaderSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A syntax box's right-click menu (C#'s `AttachSyntaxMenu`) is the menu its button lists: each token with its
+    // description beside it (D057).
+    #[test]
+    fn a_right_click_lists_each_token_with_its_description() {
+        for set in [SyntaxTokenSet::Input, SyntaxTokenSet::Output] {
+            let entries = token_entries(set, |_, _| {});
+            let items: Vec<(String, Option<String>)> = entries
+                .iter()
+                .map(|e| match e {
+                    FlyoutEntry::Item(i) => (i.label.to_string(), i.gesture.as_ref().map(|g| g.to_string())),
+                    _ => panic!("only items"),
+                })
+                .collect();
+            let expected: Vec<(String, Option<String>)> = syntax_tokens(set).iter().map(|t| (t.token.to_string(), Some(tr(t.description).to_string()))).collect();
+            assert_eq!(items, expected);
+        }
+    }
 
     /// Replaces `range` (clamped to valid UTF-8 boundaries in `text`) with `token`,
     /// returning the updated text and the new caret byte offset after the inserted token.

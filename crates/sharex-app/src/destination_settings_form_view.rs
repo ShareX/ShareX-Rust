@@ -250,7 +250,7 @@ impl SettingsForm {
                         .px(px(8.0))
                         .flex_1()
                         // Named after the row's label (D034).
-                        .child(div().flex_1().child(sharex_ui::a11y::text_input(input(state), field.label.clone()))),
+                        .child(div().flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(input(state), field.label.clone()), state))),
                 ),
                 RowControl::Lines(state) => labeled(
                     &field.label,
@@ -264,7 +264,7 @@ impl SettingsForm {
                             div()
                                 .flex_1()
                                 .h_full()
-                                .child(Textarea::new(state).appearance(false).aria_label(field.label.clone())),
+                                .child(sharex_ui::text_menu::textarea(Textarea::new(state).appearance(false).aria_label(field.label.clone()), state)),
                         ),
                 ),
             };
