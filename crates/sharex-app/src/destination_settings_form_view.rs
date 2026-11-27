@@ -228,7 +228,7 @@ impl SettingsForm {
         }
         for (index, (field, control)) in self.fields.iter().zip(&self.controls).enumerate() {
             let row = match control {
-                RowControl::Check(on) => div().child(
+                RowControl::Check(on) => div().flex().child(
                     check_box(
                         SharedString::from(format!("{id_prefix}-check-{index}")),
                         field.label.clone(),

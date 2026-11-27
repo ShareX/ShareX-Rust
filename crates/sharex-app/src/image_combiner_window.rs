@@ -620,7 +620,7 @@ impl ImageCombinerWindow {
                     .child(self.numeric(Number::WrapAfter, p, cx))
                     // `Grid.ColumnSpan="2"` over the 120px label column and the `*` column, so the number box keeps the
                     // width of the Alignment box above it.
-                    .child(div().flex_grow(1.0).flex_shrink(1.0).flex_basis(px(130.0)).min_w_0().child(auto_fill)),
+                    .child(div().flex_grow(1.0).flex_shrink(1.0).flex_basis(px(130.0)).min_w_0().flex().child(auto_fill)),
             )
     }
 

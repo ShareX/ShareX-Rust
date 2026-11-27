@@ -387,7 +387,7 @@ impl Render for MouseHighlighterSettings {
                 .flex()
                 .items_center()
                 .gap(px(12.0))
-                .child(div().flex_1().min_w_0().child(this.check(id, label, on, enabled, f, &p, cx)))
+                .child(div().flex_1().min_w_0().flex().child(this.check(id, label, on, enabled, f, &p, cx)))
                 .child(div().w(px(EDITOR_WIDTH)).flex_none().child(this.color_button(target, enabled && on, &p, cx)))
         };
         let mut panel = div().flex().flex_col().gap(px(12.0)).child(Self::row(tr(t::MouseHighlighter_Mode), self.mode_combo(enabled, &p, window, cx)));
