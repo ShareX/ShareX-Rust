@@ -46,6 +46,7 @@ pub mod message_box;
 pub mod metadata_window;
 pub mod migration_report;
 pub mod monitor_test_window;
+pub mod mouse_highlighter;
 pub mod notification;
 pub mod network_monitor_window;
 pub mod pin_to_screen;
@@ -624,6 +625,9 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
         log::error!("opening the main window failed: {e:#}");
     }
     icon_pack_prompt::show_once_with_main_window(cx);
+    // `MouseHighlighterManager.ActivateOnStartup` with the default task settings' options.
+    let highlighter = AppState::get(cx).config.default_task_settings.tools().mouse_highlighter_options;
+    mouse_highlighter::activate_on_startup(&highlighter, cx);
     update_check::auto_check(cx);
     use_command_line_args(&options, cx);
     if AppState::get(cx).config.actions_toolbar_run_at_startup {
@@ -666,6 +670,7 @@ fn handle_forwarded_args(args: Vec<String>, cx: &mut App) {
 /// Saves the settings and quits (`ApplicationLifecycle.ForceClose`).
 pub fn exit(cx: &mut App) {
     hotkeys::shutdown(cx);
+    mouse_highlighter::stop(cx);
     AppState::get_mut(cx).save();
     cx.quit();
 }

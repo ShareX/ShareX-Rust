@@ -14,3 +14,4 @@ mod unix;
 pub use unix::*;
 
 pub(crate) mod inspect_window;
+pub(crate) mod mouse_highlighter;

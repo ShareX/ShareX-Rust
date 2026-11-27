@@ -6,6 +6,8 @@
 //! Positions and sizes are in physical desktop pixels, as in the C# service.
 
 use sharex_imaging::effects::skia::blur_pixmap;
+
+pub use crate::sys::mouse_highlighter::{MouseInput, Overlay, RawButtonEvent, INPUT_CAPACITY};
 use tiny_skia::{Color, FillRule, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform};
 
 /// `MouseHighlightMode`.
@@ -68,7 +70,8 @@ impl Default for Options {
             highlight_middle_clicks: true,
             middle_color: [242, 193, 78, 166],
             show_middle_release_crosshairs: false,
-            always_color: [0, 0, 0, 0],
+            // `Color.Transparent`.
+            always_color: [255, 255, 255, 0],
             radius: 20,
             fade_delay: 500,
             fade_duration: 250,
