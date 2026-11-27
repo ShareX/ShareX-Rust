@@ -396,7 +396,8 @@ impl OcrWindow {
                         this.regions = Rc::new(result.regions.clone());
                         this.result = Some(result);
                         this.set_text(text, window, cx);
-                        if this.auto_copy {
+                        // Only when there is text (`AutoCopy && !string.IsNullOrWhiteSpace(ResultText)`).
+                        if this.auto_copy && !this.text.read(cx).value().trim().is_empty() {
                             this.copy_text(this.result_text(cx));
                         }
                     }
@@ -685,6 +686,13 @@ impl OcrWindow {
 
     fn on_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         let (point, bounds) = self.local(e.position);
+        // A button released where the window did not see it (outside it, or over a dialog) ends the drag, as losing the
+        // pointer capture does in C#.
+        if e.pressed_button.is_none() && (self.pointer.drag.is_some() || self.pointer.press.is_some()) {
+            self.pointer.drag = None;
+            self.pointer.press = None;
+            self.pointer.press_region = None;
+        }
         if let Some(press) = self.pointer.press
             && !preview::is_click_distance(press, point)
         {
@@ -990,7 +998,12 @@ impl OcrWindow {
                     .on_scroll(cx.listener(|this, e: &ScrollEvent, w, cx| this.on_wheel(e, w, cx)))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| this.on_down(e, cx)))
                     .on_mouse_down(MouseButton::Middle, cx.listener(|this, e: &MouseDownEvent, _, cx| this.on_down(e, cx)))
-                    .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.on_move(e, cx)))
+                    // A drag is followed by the window's handler, so it goes on over the rest of the window (`Pointer.Capture`).
+                    .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                        if this.pointer.drag.is_none() {
+                            this.on_move(e, cx);
+                        }
+                    }))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _, cx| this.on_up(e, cx)))
                     .on_mouse_up(MouseButton::Middle, cx.listener(|this, e: &MouseUpEvent, _, cx| this.on_up(e, cx)))
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
@@ -1263,6 +1276,9 @@ impl Render for OcrWindow {
                 }
             }))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                if this.pointer.drag.is_some() {
+                    this.on_move(e, cx);
+                }
                 if let Some((start_x, start_width)) = this.split_drag {
                     if !e.dragging() {
                         this.split_drag = None;
@@ -1274,7 +1290,12 @@ impl Render for OcrWindow {
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                if this.split_drag.take().is_some() {
+                if this.split_drag.take().is_some() | this.pointer.drag.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Middle, cx.listener(|this, _, _, cx| {
+                if this.pointer.drag.take().is_some() {
                     cx.notify();
                 }
             }))
