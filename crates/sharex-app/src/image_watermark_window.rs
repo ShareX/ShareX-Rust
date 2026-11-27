@@ -651,7 +651,7 @@ impl ImageWatermarkWindow {
             .h(px(40.0))
             .pr(px(0.0))
             .child(div().flex_1().min_w_0().mr(px(6.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().text_center(), number.label()), &state)))
-            .child(div().h_full().flex().child(spin("up", i::CHEVRON_UP, false).on_click(step(1))).child(spin("down", i::CHEVRON_DOWN, true).on_click(step(-1))))
+            .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", i::CHEVRON_UP, false).on_click(step(1))).child(spin("down", i::CHEVRON_DOWN, true).on_click(step(-1))))
     }
 
     /// A `Grid ColumnDefinitions="110,*,Auto"` row: the label, a slider in the `*` column and its value.

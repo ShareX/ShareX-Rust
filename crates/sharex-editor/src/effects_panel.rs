@@ -838,7 +838,7 @@ impl EditorView {
                         .pr(px(0.0))
                         .font_weight(gpui::FontWeight::NORMAL)
                         .children(input.map(|state| div().flex_1().child(sharex_ui::text_menu::input(Input::new(&state).appearance(false).px_0().text_center(), &state))))
-                        .child(div().h_full().flex().child(step(increment, "effect-up", sharex_icons::app::CHEVRON_UP)).child(step(-increment, "effect-down", sharex_icons::app::CHEVRON_DOWN)));
+                        .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(step(increment, "effect-up", sharex_icons::app::CHEVRON_UP)).child(step(-increment, "effect-down", sharex_icons::app::CHEVRON_DOWN)));
                     div().flex().flex_col().gap(px(4.0)).mb(px(10.0)).child(div().h(px(LABEL_HEIGHT)).child(label)).child(field).into_any_element()
                 }
                 (ParamKind::Text { .. } | ParamKind::FilePath { .. }, Value::Text(_)) => {

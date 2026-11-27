@@ -19,6 +19,8 @@ pub struct IconButton {
     icon: &'static str,
     icon_size: f32,
     size: f32,
+    /// The height when it isn't [`Self::size`].
+    height: Option<f32>,
     active: bool,
     /// The compact toolbar style: no background or border until hovered, and this corner radius.
     flat: Option<f32>,
@@ -37,6 +39,7 @@ impl IconButton {
             icon,
             icon_size: 20.0,
             size: 40.0,
+            height: None,
             active: false,
             flat: None,
             disabled: false,
@@ -54,6 +57,12 @@ impl IconButton {
 
     pub fn size(mut self, size: f32) -> Self {
         self.size = size;
+        self
+    }
+
+    /// A height other than its width (a dialog's `Button.icon-button` is 32x30).
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = Some(height);
         self
     }
 
@@ -121,7 +130,7 @@ impl RenderOnce for IconButton {
         let frame = crate::a11y::name(frame, name);
         let mut el = frame
             .w(px(self.size))
-            .h(px(self.size))
+            .h(px(self.height.unwrap_or(self.size)))
             .flex()
             .items_center()
             .justify_center()

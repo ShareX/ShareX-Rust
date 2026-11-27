@@ -1,0 +1,2303 @@
+//! Pre-recording floating setup toolbar (`ScreenRecorderBarWindow.axaml(.cs)` & `ScreenRecorderBarSettings.cs`).
+
+use super::region_border::{BorderAccent, RegionOutlineWindow};
+use crate::actions_toolbar::{self, Rect, Screen};
+use crate::mouse_highlighter_settings::MouseHighlighterSettings;
+use gpui::{
+    canvas, div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context,
+    Corners, Edges, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowControlArea, WindowHandle, WindowKind, WindowOptions,
+};
+use sharex_core::enums::{CameraCaptureResolution, CameraOverlayPosition, CameraOverlayShape};
+use sharex_core::settings::{
+    HotkeySettings, MouseHighlighterOptions, TaskSettings, TaskSettingsCapture,
+};
+use sharex_icons::app as i;
+use sharex_l10n::{main as m, tr};
+use sharex_record::PixelRect;
+use sharex_theme::{Palette, Rgba8};
+use sharex_ui::controls::button_frame;
+use sharex_ui::cursor::size_all;
+use sharex_ui::flyout::{FlyoutEntry, Toggle};
+use sharex_ui::form;
+use sharex_ui::scroll_bar::ScrollBarExt;
+use sharex_ui::slider::Slider;
+use sharex_ui::tooltip::Tooltip;
+use sharex_ui::{accent_gradient, hsla, icon, Theme};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// Red record button palette matching `ScreenRecorderBarWindow.axaml`.
+const RECORD_BG: Rgba8 = Rgba8::rgb(0xB8323F);
+const RECORD_HOVER: Rgba8 = Rgba8::rgb(0xCA3E4B);
+const RECORD_PRESSED: Rgba8 = Rgba8::rgb(0xA02935);
+
+/// `24x36` drag grip dimensions (`ScreenRecorderBarWindow.axaml.cs`).
+const GRIP_WIDTH: f32 = 24.0;
+const BUTTON_HEIGHT: f32 = 36.0;
+const ARROW_MIN_WIDTH: f32 = 30.0;
+const CLOSE_SIZE: f32 = 28.0;
+const REGION_GAP_LOGICAL: f32 = 8.0;
+
+/// Draft copy of settings edited in `ScreenRecorderBarWindow` (`ScreenRecorderBarSettings.cs`).
+///
+/// Setup edits are saved together when the bar closes, including when recording is cancelled.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScreenRecorderBarSettings {
+    pub capture: TaskSettingsCapture,
+    pub mouse_highlighter: MouseHighlighterOptions,
+}
+
+impl ScreenRecorderBarSettings {
+    pub fn from_task_settings(settings: &TaskSettings) -> Self {
+        Self {
+            capture: settings.capture(),
+            mouse_highlighter: settings.tools().mouse_highlighter_options,
+        }
+    }
+
+    /// Commits the draft edits to both the active recording snapshot and the persisted task
+    /// settings (either `default_task_settings` or the matching workflow hotkey).
+    pub fn commit(
+        &self,
+        recording: &mut TaskSettings,
+        default_task: &mut TaskSettings,
+        hotkeys: &mut [HotkeySettings],
+    ) {
+        let rec_cap = recording.capture_settings.get_or_insert_with(Default::default);
+        self.apply_capture(rec_cap);
+        recording
+            .tools_settings
+            .get_or_insert_with(Default::default)
+            .mouse_highlighter_options = self.mouse_highlighter.clone();
+
+        // Persist capture edits onto the origin task or default task settings.
+        if recording.is_using_default_settings() || recording.use_default_capture_settings {
+            let target = default_task.capture_settings.get_or_insert_with(Default::default);
+            self.apply_capture(target);
+        } else if let Some(h) = hotkeys.iter_mut().find(|h| {
+            h.task_settings.job == recording.job
+                && h.task_settings.description == recording.description
+                && !h.task_settings.use_default_capture_settings
+        }) {
+            let target = h.task_settings.capture_settings.get_or_insert_with(Default::default);
+            self.apply_capture(target);
+        } else {
+            let target = default_task.capture_settings.get_or_insert_with(Default::default);
+            self.apply_capture(target);
+        }
+
+        // Persist mouse highlighter edits onto the origin tools settings or default task settings.
+        if recording.is_using_default_settings() || recording.use_default_tools_settings {
+            default_task
+                .tools_settings
+                .get_or_insert_with(Default::default)
+                .mouse_highlighter_options = self.mouse_highlighter.clone();
+        } else if let Some(h) = hotkeys.iter_mut().find(|h| {
+            h.task_settings.job == recording.job
+                && h.task_settings.description == recording.description
+                && !h.task_settings.use_default_tools_settings
+        }) {
+            h.task_settings
+                .tools_settings
+                .get_or_insert_with(Default::default)
+                .mouse_highlighter_options = self.mouse_highlighter.clone();
+        } else {
+            default_task
+                .tools_settings
+                .get_or_insert_with(Default::default)
+                .mouse_highlighter_options = self.mouse_highlighter.clone();
+        }
+    }
+
+    fn apply_capture(&self, target: &mut TaskSettingsCapture) {
+        let c = &self.capture;
+        target.screen_record_show_bar = c.screen_record_show_bar;
+        target.screen_record_system_audio = c.screen_record_system_audio;
+        target.screen_record_system_audio_device_id = c.screen_record_system_audio_device_id.clone();
+        target.screen_record_system_audio_gain = c.screen_record_system_audio_gain;
+        target.screen_record_microphone = c.screen_record_microphone;
+        target.screen_record_microphone_device_id = c.screen_record_microphone_device_id.clone();
+        target.screen_record_microphone_gain = c.screen_record_microphone_gain;
+        target.screen_record_camera = c.screen_record_camera;
+        target.screen_record_camera_device_id = c.screen_record_camera_device_id.clone();
+        target.screen_record_camera_resolution = c.screen_record_camera_resolution;
+        target.screen_record_camera_fps = c.screen_record_camera_fps;
+        target.screen_record_camera_position = c.screen_record_camera_position;
+        target.screen_record_camera_shape = c.screen_record_camera_shape;
+        target.screen_record_camera_width_percent = c.screen_record_camera_width_percent;
+        target.screen_record_camera_margin = c.screen_record_camera_margin;
+        target.screen_record_require_hardware_encoder = c.screen_record_require_hardware_encoder;
+        target.screen_record_video_bitrate = c.screen_record_video_bitrate;
+        target.screen_record_fps = c.screen_record_fps;
+        target.gif_fps = c.gif_fps;
+        target.screen_record_show_cursor = c.screen_record_show_cursor;
+        target.screen_record_mouse_highlighter = c.screen_record_mouse_highlighter;
+        target.screen_record_show_timer = c.screen_record_show_timer;
+        target.screen_record_show_button_labels = c.screen_record_show_button_labels;
+        target.screen_record_start_delay_enabled = c.screen_record_start_delay_enabled;
+        target.screen_record_start_delay = c.screen_record_start_delay;
+        target.screen_record_fixed_duration = c.screen_record_fixed_duration;
+        target.screen_record_duration = c.screen_record_duration;
+    }
+}
+
+/// Device choice item in a source popover (`DeviceChoice`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceChoice {
+    pub id: String,
+    pub name: String,
+}
+
+/// Which capture source a split button controls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceKind {
+    SystemAudio,
+    Microphone,
+    Camera,
+}
+
+impl SourceKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SystemAudio => tr(m::ScreenRecorderBar_SystemAudio),
+            Self::Microphone => tr(m::ScreenRecorderBar_Microphone),
+            Self::Camera => tr(m::ScreenRecorderBar_Camera),
+        }
+    }
+
+    pub const fn icon(self) -> &'static str {
+        match self {
+            Self::SystemAudio => i::VOLUME,
+            Self::Microphone => i::MICROPHONE,
+            Self::Camera => i::WEBCAM,
+        }
+    }
+
+    pub const fn off_icon(self) -> &'static str {
+        off_icon(self.icon())
+    }
+
+    pub fn default_label(self) -> &'static str {
+        match self {
+            Self::SystemAudio => tr(m::TaskSettingsWindow_NativeRecorderDefaultSystemAudioDevice),
+            Self::Microphone => tr(m::TaskSettingsWindow_NativeRecorderDefaultMicrophone),
+            Self::Camera => tr(m::TaskSettingsWindow_NativeRecorderCamera_DefaultDevice),
+        }
+    }
+
+    pub fn unavailable_label(self) -> &'static str {
+        match self {
+            Self::SystemAudio => {
+                tr(m::TaskSettingsWindow_NativeRecorderUnavailableSystemAudioDevice)
+            }
+            Self::Microphone => tr(m::TaskSettingsWindow_NativeRecorderUnavailableMicrophone),
+            Self::Camera => tr(m::TaskSettingsWindow_NativeRecorderCamera_UnavailableDevice),
+        }
+    }
+}
+
+/// State of a selectable capture source (`Source` in `ScreenRecorderBarWindow.axaml.cs`).
+#[derive(Clone, Debug)]
+pub struct SourceState {
+    pub kind: SourceKind,
+    pub devices: Vec<DeviceChoice>,
+    pub resolved_default: Option<String>,
+    pub available: bool,
+}
+
+impl SourceState {
+    pub fn new(kind: SourceKind) -> Self {
+        Self {
+            kind,
+            devices: Vec::new(),
+            resolved_default: None,
+            available: false,
+        }
+    }
+
+    pub fn is_enabled(&self, capture: &TaskSettingsCapture) -> bool {
+        match self.kind {
+            SourceKind::SystemAudio => capture.screen_record_system_audio,
+            SourceKind::Microphone => capture.screen_record_microphone,
+            SourceKind::Camera => capture.screen_record_camera,
+        }
+    }
+
+    pub fn set_enabled(&self, capture: &mut TaskSettingsCapture, value: bool) {
+        match self.kind {
+            SourceKind::SystemAudio => capture.screen_record_system_audio = value,
+            SourceKind::Microphone => capture.screen_record_microphone = value,
+            SourceKind::Camera => capture.screen_record_camera = value,
+        }
+    }
+
+    pub fn selected_id<'a>(&self, capture: &'a TaskSettingsCapture) -> &'a str {
+        match self.kind {
+            SourceKind::SystemAudio => &capture.screen_record_system_audio_device_id,
+            SourceKind::Microphone => &capture.screen_record_microphone_device_id,
+            SourceKind::Camera => &capture.screen_record_camera_device_id,
+        }
+    }
+
+    pub fn set_selected_id(&self, capture: &mut TaskSettingsCapture, id: String) {
+        match self.kind {
+            SourceKind::SystemAudio => capture.screen_record_system_audio_device_id = id,
+            SourceKind::Microphone => capture.screen_record_microphone_device_id = id,
+            SourceKind::Camera => capture.screen_record_camera_device_id = id,
+        }
+    }
+
+    /// Refreshes device availability using injected device and default lists (pure, unit-testable).
+    pub fn refresh_from(
+        &mut self,
+        selected_id: &str,
+        mut devices: Vec<DeviceChoice>,
+        resolved_default: Option<String>,
+    ) {
+        devices.sort_by_key(|a| a.name.to_lowercase());
+        self.resolved_default =
+            resolved_default.or_else(|| devices.first().map(|d| d.name.clone()));
+        self.devices = devices;
+        self.available = if selected_id.is_empty() {
+            self.resolved_default.is_some()
+        } else {
+            self.devices.iter().any(|d| d.id == selected_id)
+        };
+    }
+
+    /// Refreshes this source from the OS enumeration functions in `sharex-record`.
+    pub fn refresh(&mut self, capture: &TaskSettingsCapture) {
+        let selected = self.selected_id(capture).to_string();
+        match self.kind {
+            SourceKind::SystemAudio => {
+                let devices = sharex_record::list_system_audio_devices()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|d| DeviceChoice { id: d.id, name: d.name })
+                    .collect();
+                let default_name = sharex_record::default_system_audio_device()
+                    .ok()
+                    .flatten()
+                    .map(|d| d.name);
+                self.refresh_from(&selected, devices, default_name);
+            }
+            SourceKind::Microphone => {
+                let devices = sharex_record::list_microphones()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|d| DeviceChoice { id: d.id, name: d.name })
+                    .collect();
+                let default_name = sharex_record::default_microphone()
+                    .ok()
+                    .flatten()
+                    .map(|d| d.name);
+                self.refresh_from(&selected, devices, default_name);
+            }
+            SourceKind::Camera => {
+                let devices = sharex_record::list_cameras()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|d| DeviceChoice { id: d.id, name: d.name })
+                    .collect();
+                self.refresh_from(&selected, devices, None);
+            }
+        }
+    }
+
+    /// Builds the combo choices list: default `""` first, sorted devices, and an unavailable entry
+    /// if a saved device ID is currently disconnected.
+    pub fn choices(&self, selected_id: &str) -> Vec<DeviceChoice> {
+        let default_name = match &self.resolved_default {
+            None if self.kind == SourceKind::Camera => {
+                tr(m::TaskSettingsWindow_NativeRecorderCamera_NoDevices).to_string()
+            }
+            None => format!("{} ({})", self.kind.default_label(), self.kind.unavailable_label()),
+            Some(name) => format!("{} ({name})", self.kind.default_label()),
+        };
+        let mut list = Vec::with_capacity(self.devices.len() + 2);
+        list.push(DeviceChoice { id: String::new(), name: default_name });
+        list.extend(self.devices.iter().cloned());
+        if !selected_id.is_empty() && !list.iter().any(|d| d.id == selected_id) {
+            list.push(DeviceChoice {
+                id: selected_id.to_string(),
+                name: self.kind.unavailable_label().to_string(),
+            });
+        }
+        list
+    }
+
+    pub fn tooltip_detail(&self, selected_id: &str) -> String {
+        if selected_id.is_empty() {
+            self.resolved_default
+                .clone()
+                .unwrap_or_else(|| self.kind.unavailable_label().to_string())
+        } else {
+            self.devices
+                .iter()
+                .find(|d| d.id == selected_id)
+                .map(|d| d.name.clone())
+                .unwrap_or_else(|| self.kind.unavailable_label().to_string())
+        }
+    }
+}
+
+/// Returns the first error message if any enabled source is unavailable (`ValidateSources`).
+pub fn validate_sources(
+    sources: &[SourceState],
+    capture: &TaskSettingsCapture,
+) -> Option<&'static str> {
+    sources
+        .iter()
+        .find(|s| s.is_enabled(capture) && !s.available)
+        .map(|s| s.kind.unavailable_label())
+}
+
+/// Muted/crossed-out icon variant when a toggle is off (`OffIcon` in `ScreenRecorderBarWindow.axaml.cs`).
+pub const fn off_icon(icon_key: &'static str) -> &'static str {
+    match icon_key.as_bytes() {
+        b"app/volume" => i::MUTE,
+        b"app/microphone" => i::MICROPHONE_OFF,
+        b"app/webcam" => i::WEBCAM_OFF,
+        b"app/timer" => i::TIMER_OFF,
+        _ => icon_key,
+    }
+}
+
+/// Localized label for a start delay duration (`StartDelayLabel`).
+pub fn start_delay_label(delay: f32) -> String {
+    if (delay - 1.0).abs() < 0.001 {
+        tr(m::ScreenRecorderBar_StartDelay_1Second).to_string()
+    } else if (delay - 2.0).abs() < 0.001 {
+        tr(m::ScreenRecorderBar_StartDelay_2Seconds).to_string()
+    } else if (delay - 3.0).abs() < 0.001 {
+        tr(m::ScreenRecorderBar_StartDelay_3Seconds).to_string()
+    } else if (delay - 4.0).abs() < 0.001 {
+        tr(m::ScreenRecorderBar_StartDelay_4Seconds).to_string()
+    } else if (delay - 5.0).abs() < 0.001 {
+        tr(m::ScreenRecorderBar_StartDelay_5Seconds).to_string()
+    } else {
+        let formatted = format!("{delay:.2}");
+        let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
+        format!("{trimmed} {}", tr(m::AutoCaptureWindow_Seconds))
+    }
+}
+
+/// Positions the setup bar centered above `region` (or just inside the top edge when above would
+/// leave `work`), then clamps to `work` (`PositionNearRegion` & `ClampToScreen`).
+pub fn position_near_region(
+    region: PixelRect,
+    bar_logical_size: (f32, f32),
+    work: Rect,
+    scale: f32,
+) -> (i32, i32) {
+    let scale = scale.max(0.5);
+    let width = (bar_logical_size.0 * scale).ceil() as i32;
+    let height = (bar_logical_size.1 * scale).ceil() as i32;
+    let gap = (REGION_GAP_LOGICAL * scale).ceil() as i32;
+
+    let mut top = region.y - height - gap;
+    if top < work.y {
+        top = region.y.max(work.y) + gap;
+    }
+    let mut left = region.x.max(work.x);
+    let mut right = region.right().min(work.x + work.width);
+    if right <= left {
+        left = work.x;
+        right = work.x + work.width;
+    }
+    let x = left + (right - left - width) / 2;
+    clamp_to_work_area((x, top), bar_logical_size, work, scale)
+}
+
+/// Clamps a bar window's top-left pixel origin to `work` (`ClampToScreen`).
+pub fn clamp_to_work_area(
+    origin: (i32, i32),
+    bar_logical_size: (f32, f32),
+    work: Rect,
+    scale: f32,
+) -> (i32, i32) {
+    let scale = scale.max(0.5);
+    let width = (bar_logical_size.0 * scale).ceil() as i32;
+    let height = (bar_logical_size.1 * scale).ceil() as i32;
+    let max_x = work.x.max(work.x + work.width - width);
+    let max_y = work.y.max(work.y + work.height - height);
+    (origin.0.clamp(work.x, max_x), origin.1.clamp(work.y, max_y))
+}
+
+/// Pure layout rectangles for `CameraLayoutPreview` (matching `CameraLayoutPreview.cs`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraPreviewLayout {
+    pub screen: (f32, f32, f32, f32),
+    pub camera: (f32, f32, f32, f32),
+    pub is_circle: bool,
+}
+
+impl CameraPreviewLayout {
+    pub fn compute(
+        capture: &TaskSettingsCapture,
+        region: PixelRect,
+        container: (f32, f32),
+    ) -> Option<Self> {
+        if region.width == 0 || region.height == 0 || container.0 <= 0.0 || container.1 <= 0.0 {
+            return None;
+        }
+        let target_w = region.width as f64;
+        let target_h = region.height as f64;
+        let scale = (container.0 as f64 / target_w).min(container.1 as f64 / target_h);
+        let sw = target_w * scale;
+        let sh = target_h * scale;
+        let sx = (container.0 as f64 - sw) / 2.0;
+        let sy = (container.1 as f64 - sh) / 2.0;
+
+        let aspect = match capture.screen_record_camera_resolution {
+            CameraCaptureResolution::Size640x480 => 4.0 / 3.0,
+            CameraCaptureResolution::Size1280x720 | CameraCaptureResolution::Size1920x1080 => {
+                16.0 / 9.0
+            }
+        };
+        let min_dim = region.width.min(region.height) as i32;
+        let max_margin = (min_dim / 2 - 1).max(0);
+        let margin_px = capture.screen_record_camera_margin.clamp(0, max_margin);
+        let avail_w = (region.width as i32 - margin_px * 2).max(2);
+        let avail_h = (region.height as i32 - margin_px * 2).max(2);
+        let mut width_px =
+            ((region.width as i32 * capture.screen_record_camera_width_percent) / 100)
+                .clamp(2, avail_w);
+        let circle = capture.screen_record_camera_shape == CameraOverlayShape::Circle;
+        let mut height_px = if circle {
+            width_px
+        } else {
+            ((width_px as f64 / aspect) as i32).max(2)
+        };
+        if height_px > avail_h {
+            height_px = avail_h;
+            width_px = if circle {
+                height_px
+            } else {
+                ((height_px as f64 * aspect) as i32).clamp(2, avail_w)
+            };
+        }
+
+        let cw = width_px as f64 * scale;
+        let ch = height_px as f64 * scale;
+        let cm = margin_px as f64 * scale;
+        let left = matches!(
+            capture.screen_record_camera_position,
+            CameraOverlayPosition::TopLeft | CameraOverlayPosition::BottomLeft
+        );
+        let top = matches!(
+            capture.screen_record_camera_position,
+            CameraOverlayPosition::TopLeft | CameraOverlayPosition::TopRight
+        );
+        let cx = if left { sx + cm } else { sx + sw - cm - cw };
+        let cy = if top { sy + cm } else { sy + sh - cm - ch };
+
+        Some(Self {
+            screen: (sx as f32, sy as f32, sw as f32, sh as f32),
+            camera: (cx as f32, cy as f32, cw as f32, ch as f32),
+            is_circle: circle,
+        })
+    }
+}
+
+/// Which inline popover panel is currently expanded below the setup bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivePanel {
+    SystemAudio,
+    Microphone,
+    Camera,
+    Highlighter,
+    Options,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CameraTab {
+    Overlay,
+    Capture,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OptionsTab {
+    Recording,
+    Bar,
+}
+
+/// Result delivered when the pre-recording setup bar finishes (`ShowSetupAsync`).
+#[derive(Clone, Debug)]
+pub struct SetupBarResult {
+    pub record: bool,
+    pub settings: ScreenRecorderBarSettings,
+    pub region: PixelRect,
+    pub capture_window: Option<u64>,
+}
+
+/// Pre-recording floating setup toolbar (`ScreenRecorderBarWindow`).
+pub struct ScreenRecorderBarWindow {
+    draft: Rc<RefCell<ScreenRecorderBarSettings>>,
+    gif: bool,
+    native: bool,
+    region: PixelRect,
+    capture_window: Option<u64>,
+    sources: Vec<SourceState>,
+    active_panel: Option<ActivePanel>,
+    open_combo: Option<&'static str>,
+    camera_tab: CameraTab,
+    options_tab: OptionsTab,
+    highlighter_view: Option<Entity<MouseHighlighterSettings>>,
+    error_message: Option<String>,
+    outline: Option<WindowHandle<RegionOutlineWindow>>,
+    reply: Option<async_channel::Sender<SetupBarResult>>,
+    closed: bool,
+    focus: FocusHandle,
+    panel_scroll: ScrollHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// Opens the pre-recording setup bar and returns its handle and completion receiver.
+pub fn open(
+    task: &TaskSettings,
+    region: PixelRect,
+    capture_window: Option<u64>,
+    gif: bool,
+    native: bool,
+    cx: &mut App,
+) -> anyhow::Result<(
+    WindowHandle<ScreenRecorderBarWindow>,
+    async_channel::Receiver<SetupBarResult>,
+)> {
+    let (tx, rx) = async_channel::bounded(1);
+    let draft = ScreenRecorderBarSettings::from_task_settings(task);
+    let mut initial_sources = Vec::new();
+    if native && !gif {
+        initial_sources.push(SourceState::new(SourceKind::SystemAudio));
+        initial_sources.push(SourceState::new(SourceKind::Microphone));
+    }
+    if native {
+        initial_sources.push(SourceState::new(SourceKind::Camera));
+    }
+    for s in &mut initial_sources {
+        s.refresh(&draft.capture);
+    }
+    let initial_error = validate_sources(&initial_sources, &draft.capture).map(str::to_string);
+
+    let show_labels = draft.capture.screen_record_show_button_labels;
+    let bar_width = estimated_bar_width(native, gif, show_labels);
+    let bar_height = estimated_bar_height(None, initial_error.is_some());
+    let screens = actions_toolbar::screens();
+    let screen = screen_for_region(&screens, region);
+    let (scale, work) = screen.map_or(
+        (1.0, Rect::new(0, 0, 1920, 1080)),
+        |s| (s.scale, s.work),
+    );
+    let pos = position_near_region(region, (bar_width, bar_height), work, scale);
+    let logical_size = size(px(bar_width), px(bar_height));
+    let (bounds, display_id) = actions_toolbar::placement(pos, logical_size, cx)
+        .unwrap_or_else(|| (Bounds::centered(None, logical_size, cx), None));
+
+    let title = SharedString::from(if native {
+        tr(m::TaskSettingsWindow_NativeRecorder)
+    } else {
+        tr(m::MainMenuBuilder_ScreenRecording)
+    });
+
+    // Show the goldenrod region outline behind the setup bar.
+    let outline = RegionOutlineWindow::open(region, title.clone(), BorderAccent::Waiting, cx).ok();
+
+    let reply_for_close = tx.clone();
+    let draft_rc = Rc::new(RefCell::new(draft));
+    let draft_for_close = draft_rc.clone();
+    let sources_rc = initial_sources;
+
+    if crate::sys::layer_record::use_layer_shell()
+        && let Some(lm) = super::region_border::match_layer_monitor(region, cx)
+    {
+        let left = ((pos.0 - lm.bounds.x) as f32 / lm.scale)
+            .clamp(0.0, (lm.logical.2 - bar_width).max(0.0));
+        let top = ((pos.1 - lm.bounds.y) as f32 / lm.scale)
+            .clamp(0.0, (lm.logical.3 - bar_height).max(0.0));
+        if let Some(kind) =
+            crate::sys::layer_record::floating_bar_kind("sharex-record-bar", top, left, true)
+        {
+            let layer_options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.0), px(0.0)),
+                    logical_size,
+                ))),
+                display_id: lm.display_id,
+                titlebar: None,
+                focus: true,
+                show: true,
+                kind,
+                is_movable: true,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: WindowBackgroundAppearance::Transparent,
+                app_id: Some("ShareX".into()),
+                ..Default::default()
+            };
+            let title_layer = title.clone();
+            let draft_layer = draft_rc.clone();
+            let draft_close_layer = draft_for_close.clone();
+            let sources_layer = sources_rc.clone();
+            let err_layer = initial_error.clone();
+            let outline_layer = outline;
+            let tx_layer = tx.clone();
+            let reply_close_layer = reply_for_close.clone();
+
+            match cx.open_window(layer_options, move |window, cx| {
+                window.set_window_title(&title_layer);
+                let view = cx.new(|cx| {
+                    let focus = cx.focus_handle();
+                    window.focus(&focus, cx);
+                    let activation = cx.observe_window_activation(
+                        window,
+                        |this: &mut ScreenRecorderBarWindow, window, cx| {
+                            if !window.is_window_active() && this.active_panel.is_some() {
+                                this.close_panel(window, cx);
+                            }
+                        },
+                    );
+                    ScreenRecorderBarWindow {
+                        draft: draft_layer,
+                        gif,
+                        native,
+                        region,
+                        capture_window,
+                        sources: sources_layer,
+                        active_panel: None,
+                        open_combo: None,
+                        camera_tab: CameraTab::Overlay,
+                        options_tab: OptionsTab::Recording,
+                        highlighter_view: None,
+                        error_message: err_layer,
+                        outline: outline_layer,
+                        reply: Some(tx_layer),
+                        closed: false,
+                        focus,
+                        panel_scroll: ScrollHandle::new(),
+                        _subscriptions: vec![activation],
+                    }
+                });
+                let weak = view.downgrade();
+                window.on_window_should_close(cx, move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| this.finish_cancelled(cx));
+                    let _ = reply_close_layer.try_send(SetupBarResult {
+                        record: false,
+                        settings: draft_close_layer.borrow().clone(),
+                        region,
+                        capture_window,
+                    });
+                    true
+                });
+                view
+            }) {
+                Ok(handle) => return Ok((handle, rx)),
+                Err(e) if crate::sys::layer_record::unsupported(&e) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id,
+        titlebar: None,
+        focus: true,
+        show: true,
+        kind: WindowKind::PopUp,
+        is_movable: true,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+
+    let handle = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title);
+        crate::platform::make_menu_popup(window, true, None, cx);
+        let view = cx.new(|cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            let activation = cx.observe_window_activation(window, |this: &mut ScreenRecorderBarWindow, window, cx| {
+                if !window.is_window_active() && this.active_panel.is_some() {
+                    this.close_panel(window, cx);
+                }
+            });
+            ScreenRecorderBarWindow {
+                draft: draft_rc,
+                gif,
+                native,
+                region,
+                capture_window,
+                sources: sources_rc,
+                active_panel: None,
+                open_combo: None,
+                camera_tab: CameraTab::Overlay,
+                options_tab: OptionsTab::Recording,
+                highlighter_view: None,
+                error_message: initial_error,
+                outline,
+                reply: Some(tx),
+                closed: false,
+                focus,
+                panel_scroll: ScrollHandle::new(),
+                _subscriptions: vec![activation],
+            }
+        });
+        let weak = view.downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            let _ = weak.update(cx, |this, cx| this.finish_cancelled(cx));
+            let _ = reply_for_close.try_send(SetupBarResult {
+                record: false,
+                settings: draft_for_close.borrow().clone(),
+                region,
+                capture_window,
+            });
+            true
+        });
+        view
+    })?;
+
+    Ok((handle, rx))
+}
+
+fn screen_for_region(screens: &[Screen], region: PixelRect) -> Option<&Screen> {
+    let cx = region.x + region.width as i32 / 2;
+    let cy = region.y + region.height as i32 / 2;
+    actions_toolbar::screen_at(screens, (cx, cy))
+}
+
+fn estimated_bar_width(native: bool, gif: bool, show_labels: bool) -> f32 {
+    if show_labels {
+        if native && !gif {
+            860.0
+        } else if native {
+            640.0
+        } else {
+            540.0
+        }
+    } else if native && !gif {
+        500.0
+    } else if native {
+        380.0
+    } else {
+        320.0
+    }
+}
+
+fn estimated_bar_height(active_panel: Option<ActivePanel>, has_error: bool) -> f32 {
+    let base = match active_panel {
+        None => 46.0,
+        Some(ActivePanel::SystemAudio | ActivePanel::Microphone) => 210.0,
+        Some(ActivePanel::Camera) => 460.0,
+        Some(ActivePanel::Highlighter) => 480.0,
+        Some(ActivePanel::Options) => 310.0,
+    };
+    if has_error { base + 30.0 } else { base }
+}
+
+impl ScreenRecorderBarWindow {
+    /// Triggers recording from the Record button or a second press of the start hotkey
+    /// (`ScreenRecorderBarWindow.RequestRecord`).
+    pub fn request_record(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closed {
+            return;
+        }
+        {
+            let d = self.draft.borrow();
+            for s in &mut self.sources {
+                s.refresh(&d.capture);
+            }
+            self.error_message = validate_sources(&self.sources, &d.capture).map(str::to_string);
+        }
+        if self.error_message.is_some() {
+            self.resize_for_panel(window, cx);
+            cx.notify();
+            return;
+        }
+        self.closed = true;
+        self.close_outline(cx);
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.try_send(SetupBarResult {
+                record: true,
+                settings: self.draft.borrow().clone(),
+                region: self.region,
+                capture_window: self.capture_window,
+            });
+        }
+        window.remove_window();
+    }
+
+    /// Cancels the setup bar (`ScreenRecorderBarWindow.Cancel`).
+    pub fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closed {
+            return;
+        }
+        self.finish_cancelled(cx);
+        window.remove_window();
+    }
+
+    fn finish_cancelled(&mut self, cx: &mut App) {
+        self.closed = true;
+        self.close_outline(cx);
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.try_send(SetupBarResult {
+                record: false,
+                settings: self.draft.borrow().clone(),
+                region: self.region,
+                capture_window: self.capture_window,
+            });
+        }
+    }
+
+    fn close_outline(&mut self, cx: &mut App) {
+        if let Some(outline) = self.outline.take() {
+            let _ = outline.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
+    fn toggle_panel(&mut self, panel: ActivePanel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_panel == Some(panel) {
+            self.close_panel(window, cx);
+            return;
+        }
+        self.active_panel = Some(panel);
+        self.open_combo = None;
+        if panel == ActivePanel::Highlighter && self.highlighter_view.is_none() {
+            let draft_get = self.draft.clone();
+            let draft_set = self.draft.clone();
+            let view = cx.new(|cx| {
+                MouseHighlighterSettings::new(
+                    Rc::new(move |_| draft_get.borrow().mouse_highlighter.clone()),
+                    Rc::new(move |opts, _| {
+                        draft_set.borrow_mut().mouse_highlighter = opts;
+                    }),
+                    Rc::new(|_| true),
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            self.highlighter_view = Some(view);
+        }
+        self.resize_for_panel(window, cx);
+        cx.notify();
+    }
+
+    fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_panel.is_none() && self.open_combo.is_none() {
+            return;
+        }
+        self.active_panel = None;
+        self.open_combo = None;
+        self.resize_for_panel(window, cx);
+        cx.notify();
+    }
+
+    fn resize_for_panel(&self, window: &mut Window, cx: &mut App) {
+        let show_labels = self.draft.borrow().capture.screen_record_show_button_labels;
+        let width = estimated_bar_width(self.native, self.gif, show_labels).max(match self.active_panel {
+            Some(ActivePanel::Highlighter) => 460.0,
+            Some(ActivePanel::Camera) => 420.0,
+            Some(_) => 380.0,
+            None => 0.0,
+        });
+        let height = estimated_bar_height(self.active_panel, self.error_message.is_some());
+        let scale = window.scale_factor().max(0.5);
+        match crate::platform::window_rect(window) {
+            Some((x, y, _, _)) => {
+                let screens = actions_toolbar::screens();
+                let work = actions_toolbar::screen_at(&screens, (x, y))
+                    .map_or(Rect::new(0, 0, 1920, 1080), |s| s.work);
+                let (cx_pos, cy_pos) = clamp_to_work_area((x, y), (width, height), work, scale);
+                crate::platform::set_window_rect(
+                    window,
+                    (
+                        cx_pos,
+                        cy_pos,
+                        (width * scale).ceil() as i32,
+                        (height * scale).ceil() as i32,
+                    ),
+                    cx,
+                );
+            }
+            None => window.resize(size(px(width), px(height))),
+        }
+    }
+
+    fn refresh_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_error = self.error_message.is_some();
+        let d = self.draft.borrow();
+        for s in &mut self.sources {
+            s.refresh(&d.capture);
+        }
+        self.error_message = validate_sources(&self.sources, &d.capture).map(str::to_string);
+        drop(d);
+        if had_error != self.error_message.is_some() {
+            self.resize_for_panel(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn open_start_delay_menu(
+        &mut self,
+        click_pos: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_panel(window, cx);
+        let entity = cx.entity().downgrade();
+        let current = self.draft.borrow().capture.screen_record_start_delay;
+        let logical = window.bounds().origin + click_pos;
+        let physical = sharex_capture::cursor_position();
+        let fallback = window.display(cx).map(|d| {
+            let b = d.bounds();
+            (b, if b.contains(&logical) { logical - b.origin } else { click_pos })
+        });
+        cx.defer(move |cx| {
+            crate::tray_menu::show_context_menu(
+                physical,
+                fallback,
+                move |_| {
+                    (1..=5)
+                        .map(|seconds| {
+                            let delay = seconds as f32;
+                            let entity = entity.clone();
+                            FlyoutEntry::item(start_delay_label(delay), "", move |cx| {
+                                let _ = entity.update(cx, |this, cx| {
+                                    this.draft.borrow_mut().capture.screen_record_start_delay =
+                                        delay;
+                                    cx.notify();
+                                });
+                            })
+                            .toggle(Toggle::Radio((current - delay).abs() < 0.001))
+                        })
+                        .collect()
+                },
+                cx,
+            );
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_toggle_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        icon_key: &'static str,
+        checked: bool,
+        enabled: bool,
+        show_labels: bool,
+        tooltip_text: String,
+        split_left: bool,
+        p: &Palette,
+    ) -> gpui::Stateful<gpui::Div> {
+        let glyph = if checked { icon_key } else { off_icon(icon_key) };
+        let fg = if checked && enabled {
+            p.accent_foreground
+        } else if enabled {
+            p.text
+        } else {
+            p.text_disabled
+        };
+        let hover_bg = hsla(p.control_background_hover);
+        let base = div()
+            .id(id)
+            .h(px(BUTTON_HEIGHT))
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .border_1()
+            .when(split_left, |d| d.rounded_l(px(5.0)))
+            .when(!split_left, |d| d.rounded(px(5.0)))
+            .when(checked && enabled, |d| {
+                d.bg(accent_gradient(p)).border_color(hsla(p.accent_border))
+            })
+            .when(!checked && enabled, |d| {
+                d.bg(hsla(p.control_background))
+                    .border_color(hsla(p.border))
+                    .hover(move |s| s.bg(hover_bg))
+            })
+            .when(!enabled, |d| {
+                d.bg(hsla(p.control_background_disabled))
+                    .border_color(hsla(p.border))
+            })
+            .when(enabled, |d| d.cursor_pointer())
+            .text_color(hsla(fg))
+            .tooltip(move |window, cx| Tooltip::view(tooltip_text.clone().into(), window, cx))
+            .child(icon(glyph, 16.0, fg));
+
+        if show_labels {
+            let state_text = if checked {
+                tr(m::ScreenRecorderBar_On)
+            } else {
+                tr(m::ScreenRecorderBar_Off)
+            };
+            base.child(div().whitespace_nowrap().child(label)).child(
+                div()
+                    .text_size(px(11.0))
+                    .opacity(0.8)
+                    .whitespace_nowrap()
+                    .child(state_text),
+            )
+        } else {
+            base
+        }
+    }
+
+    fn render_split_arrow(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        p: &Palette,
+    ) -> gpui::Stateful<gpui::Div> {
+        let tip = tr(m::ScreenRecorderBar_SourceOptions).replace("{0}", label);
+        let hover_bg = hsla(p.control_background_hover);
+        div()
+            .id(id)
+            .min_w(px(ARROW_MIN_WIDTH))
+            .h(px(BUTTON_HEIGHT))
+            .px(px(6.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_r(px(5.0))
+            .border_t_1()
+            .border_b_1()
+            .border_r_1()
+            .border_color(hsla(p.border))
+            .bg(hsla(p.control_background))
+            .hover(move |s| s.bg(hover_bg))
+            .cursor_pointer()
+            .tooltip(move |window, cx| Tooltip::view(tip.clone().into(), window, cx))
+            .child(icon(i::CHEVRON_DOWN, 14.0, p.text))
+    }
+
+    fn render_source_panel(
+        &self,
+        source_index: usize,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let Some(source) = self.sources.get(source_index) else {
+            return div().into_any_element();
+        };
+        let kind = source.kind;
+        let capture = self.draft.borrow().capture.clone();
+        let selected_id = source.selected_id(&capture).to_string();
+        let choices = source.choices(&selected_id);
+        let selected_name = choices
+            .iter()
+            .find(|c| c.id == selected_id)
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| kind.unavailable_label().to_string());
+        let combo_id = match kind {
+            SourceKind::SystemAudio => "sr-bar-sys-audio-combo",
+            SourceKind::Microphone => "sr-bar-mic-combo",
+            SourceKind::Camera => "sr-bar-cam-combo",
+        };
+        let combo_open = self.open_combo == Some(combo_id);
+
+        let mut device_combo = div().relative().flex_1().min_w(px(220.0)).child(
+            form::combo_box(combo_id, selected_name, 220.0, true, combo_open, p)
+                .w_full()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.refresh_sources(window, cx);
+                    this.open_combo = if this.open_combo == Some(combo_id) {
+                        None
+                    } else {
+                        Some(combo_id)
+                    };
+                    cx.notify();
+                })),
+        );
+
+        if combo_open {
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .mt(px(4.0))
+                .p(px(4.0))
+                .rounded(px(6.0))
+                .bg(hsla(p.background_menu))
+                .border_1()
+                .border_color(hsla(p.border));
+            for (idx, choice) in choices.iter().enumerate() {
+                let id_val = choice.id.clone();
+                let is_sel = id_val == selected_id;
+                let hover = hsla(p.control_background_hover);
+                list = list.child(
+                    div()
+                        .id((combo_id, idx))
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .when(is_sel, |d| {
+                            d.bg(accent_gradient(p)).text_color(hsla(p.accent_foreground))
+                        })
+                        .when(!is_sel, |d| {
+                            d.hover(move |s| s.bg(hover)).text_color(hsla(p.text))
+                        })
+                        .child(choice.name.clone())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            {
+                                let mut d = this.draft.borrow_mut();
+                                if let Some(src) = this.sources.get(source_index) {
+                                    src.set_selected_id(&mut d.capture, id_val.clone());
+                                }
+                            }
+                            this.open_combo = None;
+                            this.refresh_sources(window, cx);
+                        })),
+                );
+            }
+            device_combo = device_combo.child(list);
+        }
+
+        let refresh_btn = button_frame("sr-bar-refresh-devices", p, false, false)
+            .size(px(32.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .tooltip(|window, cx| {
+                Tooltip::view(tr(m::ScreenRecorderBar_RefreshDevices).into(), window, cx)
+            })
+            .child(icon(i::REFRESH, 15.0, p.text))
+            .on_click(cx.listener(|this, _, window, cx| this.refresh_sources(window, cx)));
+
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(6.0))
+                    .child(device_combo)
+                    .child(refresh_btn),
+            );
+
+        match kind {
+            SourceKind::SystemAudio | SourceKind::Microphone => {
+                let is_system = kind == SourceKind::SystemAudio;
+                let gain = if is_system {
+                    capture.screen_record_system_audio_gain
+                } else {
+                    capture.screen_record_microphone_gain
+                };
+                let pct = (gain * 100.0).clamp(0.0, 400.0).round();
+                let entity = cx.entity().downgrade();
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_between()
+                                .items_center()
+                                .child(tr(m::ScreenRecorderBar_Volume))
+                                .child(format!("{pct:.0}%")),
+                        )
+                        .child(
+                            Slider::new(
+                                if is_system { "sr-bar-sys-vol" } else { "sr-bar-mic-vol" },
+                                pct,
+                                0.0,
+                                400.0,
+                            )
+                            .step(5.0)
+                            .small_change(5.0)
+                            .large_change(25.0)
+                            .fill()
+                            .name(tr(m::ScreenRecorderBar_Volume))
+                            .on_change(move |val, _, cx| {
+                                let _ = entity.update(cx, |this, cx| {
+                                    let mut d = this.draft.borrow_mut();
+                                    let g = (val / 100.0).clamp(0.0, 4.0);
+                                    if is_system {
+                                        d.capture.screen_record_system_audio_gain = g;
+                                    } else {
+                                        d.capture.screen_record_microphone_gain = g;
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                        ),
+                );
+            }
+            SourceKind::Camera => {
+                panel = panel.child(self.render_camera_panel(&capture, p, cx));
+            }
+        }
+
+        panel.into_any_element()
+    }
+
+    fn render_camera_panel(
+        &self,
+        capture: &TaskSettingsCapture,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let tabs = div()
+            .flex()
+            .gap(px(6.0))
+            .child(self.tab_button(
+                "sr-bar-cam-tab-overlay",
+                tr(m::ScreenRecorderBar_Overlay),
+                self.camera_tab == CameraTab::Overlay,
+                p,
+                cx.listener(|this, _, _, cx| {
+                    this.camera_tab = CameraTab::Overlay;
+                    cx.notify();
+                }),
+            ))
+            .child(self.tab_button(
+                "sr-bar-cam-tab-capture",
+                tr(m::ScreenRecorderBar_Capture),
+                self.camera_tab == CameraTab::Capture,
+                p,
+                cx.listener(|this, _, _, cx| {
+                    this.camera_tab = CameraTab::Capture;
+                    cx.notify();
+                }),
+            ));
+
+        let body = match self.camera_tab {
+            CameraTab::Overlay => {
+                let preview_capture = capture.clone();
+                let preview_region = self.region;
+                let accent = p.accent_start;
+                let border = p.accent_border;
+                let preview = canvas(
+                    |_, _, _| (),
+                    move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+                        let w = f32::from(bounds.size.width);
+                        let h = f32::from(bounds.size.height);
+                        let Some(layout) =
+                            CameraPreviewLayout::compute(&preview_capture, preview_region, (w, h))
+                        else {
+                            return;
+                        };
+                        let ox = f32::from(bounds.origin.x);
+                        let oy = f32::from(bounds.origin.y);
+                        let screen_b = Bounds::new(
+                            point(px(ox + layout.screen.0), px(oy + layout.screen.1)),
+                            size(px(layout.screen.2), px(layout.screen.3)),
+                        );
+                        window.paint_quad(gpui::quad(
+                            screen_b,
+                            Corners::default(),
+                            hsla(Rgba8::argb(0x1E80_8080)),
+                            Edges::all(px(1.0)),
+                            hsla(border),
+                            gpui::BorderStyle::Solid,
+                        ));
+                        let cam_b = Bounds::new(
+                            point(px(ox + layout.camera.0), px(oy + layout.camera.1)),
+                            size(px(layout.camera.2), px(layout.camera.3)),
+                        );
+                        let radius = if layout.is_circle {
+                            Corners::all(px(layout.camera.2.min(layout.camera.3) / 2.0))
+                        } else {
+                            Corners::all(px(2.0))
+                        };
+                        window.paint_quad(gpui::quad(
+                            cam_b,
+                            radius,
+                            hsla(accent),
+                            Edges::all(px(1.0)),
+                            hsla(border),
+                            gpui::BorderStyle::Solid,
+                        ));
+                    },
+                )
+                .w_full()
+                .h(px(120.0));
+
+                let shape_row = self.setting_row(
+                    tr(m::TaskSettingsWindow_NativeRecorderCamera_Shape),
+                    div()
+                        .flex()
+                        .gap(px(4.0))
+                        .child(self.choice_chip(
+                            "sr-bar-cam-rect",
+                            tr(m::TaskSettingsWindow_NativeRecorderCamera_Rectangle),
+                            capture.screen_record_camera_shape == CameraOverlayShape::Rectangle,
+                            p,
+                            cx.listener(|this, _, _, cx| {
+                                this.draft.borrow_mut().capture.screen_record_camera_shape =
+                                    CameraOverlayShape::Rectangle;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(self.choice_chip(
+                            "sr-bar-cam-circle",
+                            tr(m::TaskSettingsWindow_NativeRecorderCamera_Circle),
+                            capture.screen_record_camera_shape == CameraOverlayShape::Circle,
+                            p,
+                            cx.listener(|this, _, _, cx| {
+                                this.draft.borrow_mut().capture.screen_record_camera_shape =
+                                    CameraOverlayShape::Circle;
+                                cx.notify();
+                            }),
+                        )),
+                );
+
+                let placements = [
+                    (CameraOverlayPosition::TopLeft, tr(m::ApplicationSettingsWindow_TopLeft)),
+                    (CameraOverlayPosition::TopRight, tr(m::ApplicationSettingsWindow_TopRight)),
+                    (CameraOverlayPosition::BottomLeft, tr(m::ApplicationSettingsWindow_BottomLeft)),
+                    (
+                        CameraOverlayPosition::BottomRight,
+                        tr(m::ApplicationSettingsWindow_BottomRight),
+                    ),
+                ];
+                let mut placement_row_controls = div().flex().flex_wrap().gap(px(4.0));
+                for (idx, (pos, label)) in placements.into_iter().enumerate() {
+                    placement_row_controls = placement_row_controls.child(self.choice_chip(
+                        ("sr-bar-cam-pos", idx),
+                        label,
+                        capture.screen_record_camera_position == pos,
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.draft.borrow_mut().capture.screen_record_camera_position = pos;
+                            cx.notify();
+                        }),
+                    ));
+                }
+
+                let width_pct = capture.screen_record_camera_width_percent;
+                let margin = capture.screen_record_camera_margin;
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(form::hint(tr(m::ScreenRecorderBar_LayoutPreview), p))
+                    .child(preview)
+                    .child(shape_row)
+                    .child(self.setting_row(tr(m::TaskSettingsWindow_Placement), placement_row_controls))
+                    .child(self.stepper_row(
+                        "sr-bar-cam-width",
+                        tr(m::TaskSettingsWindow_NativeRecorderCamera_Width),
+                        format!("{width_pct}%"),
+                        true,
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            let c = &mut this.draft.borrow_mut().capture;
+                            c.screen_record_camera_width_percent =
+                                (c.screen_record_camera_width_percent - 1).clamp(5, 50);
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            let c = &mut this.draft.borrow_mut().capture;
+                            c.screen_record_camera_width_percent =
+                                (c.screen_record_camera_width_percent + 1).clamp(5, 50);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.stepper_row(
+                        "sr-bar-cam-margin",
+                        tr(m::TaskSettingsWindow_NativeRecorderCamera_Margin),
+                        format!("{margin}"),
+                        true,
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            let c = &mut this.draft.borrow_mut().capture;
+                            c.screen_record_camera_margin =
+                                (c.screen_record_camera_margin - 4).clamp(0, 1000);
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            let c = &mut this.draft.borrow_mut().capture;
+                            c.screen_record_camera_margin =
+                                (c.screen_record_camera_margin + 4).clamp(0, 1000);
+                            cx.notify();
+                        }),
+                    ))
+            }
+            CameraTab::Capture => {
+                let resolutions = [
+                    (CameraCaptureResolution::Size640x480, "640 × 480"),
+                    (CameraCaptureResolution::Size1280x720, "1280 × 720"),
+                    (CameraCaptureResolution::Size1920x1080, "1920 × 1080"),
+                ];
+                let mut res_controls = div().flex().gap(px(4.0));
+                for (idx, (res, label)) in resolutions.into_iter().enumerate() {
+                    res_controls = res_controls.child(self.choice_chip(
+                        ("sr-bar-cam-res", idx),
+                        label,
+                        capture.screen_record_camera_resolution == res,
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.draft.borrow_mut().capture.screen_record_camera_resolution = res;
+                            cx.notify();
+                        }),
+                    ));
+                }
+                let fps = capture.screen_record_camera_fps;
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(self.setting_row(
+                        tr(m::TaskSettingsWindow_NativeRecorderCamera_Resolution),
+                        res_controls,
+                    ))
+                    .child(self.stepper_row(
+                        "sr-bar-cam-fps",
+                        tr(m::TaskSettingsWindow_NativeRecorderCamera_FPS),
+                        format!("{fps}"),
+                        true,
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            let c = &mut this.draft.borrow_mut().capture;
+                            c.screen_record_camera_fps =
+                                (c.screen_record_camera_fps - 1).clamp(1, 60);
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            let c = &mut this.draft.borrow_mut().capture;
+                            c.screen_record_camera_fps =
+                                (c.screen_record_camera_fps + 1).clamp(1, 60);
+                            cx.notify();
+                        }),
+                    ))
+            }
+        };
+
+        div().flex().flex_col().gap(px(8.0)).child(tabs).child(body)
+    }
+
+    fn render_options_panel(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let capture = self.draft.borrow().capture.clone();
+        let tabs = div()
+            .flex()
+            .gap(px(6.0))
+            .child(self.tab_button(
+                "sr-bar-opt-tab-rec",
+                tr(m::TaskSettingsWindow_Recording),
+                self.options_tab == OptionsTab::Recording,
+                p,
+                cx.listener(|this, _, _, cx| {
+                    this.options_tab = OptionsTab::Recording;
+                    cx.notify();
+                }),
+            ))
+            .child(self.tab_button(
+                "sr-bar-opt-tab-bar",
+                tr(m::ScreenRecorderBar_Bar),
+                self.options_tab == OptionsTab::Bar,
+                p,
+                cx.listener(|this, _, _, cx| {
+                    this.options_tab = OptionsTab::Bar;
+                    cx.notify();
+                }),
+            ));
+
+        let body = match self.options_tab {
+            OptionsTab::Recording => {
+                let mut col = div().flex().flex_col().gap(px(8.0));
+                if self.gif {
+                    col = col.child(self.stepper_row(
+                        "sr-bar-gif-fps",
+                        tr(m::TaskSettingsWindow_GIFFPS),
+                        format!("{}", capture.gif_fps),
+                        true,
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            let c = &mut this.draft.borrow_mut().capture;
+                            c.gif_fps = (c.gif_fps - 1).clamp(1, 30);
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            let c = &mut this.draft.borrow_mut().capture;
+                            c.gif_fps = (c.gif_fps + 1).clamp(1, 30);
+                            cx.notify();
+                        }),
+                    ));
+                } else {
+                    col = col.child(self.stepper_row(
+                        "sr-bar-rec-fps",
+                        tr(m::TaskSettingsWindow_ScreenRecordingFPS),
+                        format!("{}", capture.screen_record_fps),
+                        true,
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            let c = &mut this.draft.borrow_mut().capture;
+                            c.screen_record_fps = (c.screen_record_fps - 1).clamp(1, 120);
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            let c = &mut this.draft.borrow_mut().capture;
+                            c.screen_record_fps = (c.screen_record_fps + 1).clamp(1, 120);
+                            cx.notify();
+                        }),
+                    ));
+                    if self.native {
+                        col = col.child(self.stepper_row(
+                            "sr-bar-rec-bitrate",
+                            tr(m::TaskSettingsWindow_NativeRecorderBitrate),
+                            format!("{}", capture.screen_record_video_bitrate),
+                            true,
+                            p,
+                            cx.listener(|this, _, _, cx| {
+                                let c = &mut this.draft.borrow_mut().capture;
+                                c.screen_record_video_bitrate =
+                                    (c.screen_record_video_bitrate - 500).clamp(100, 200_000);
+                                cx.notify();
+                            }),
+                            cx.listener(|this, _, _, cx| {
+                                let c = &mut this.draft.borrow_mut().capture;
+                                c.screen_record_video_bitrate =
+                                    (c.screen_record_video_bitrate + 500).clamp(100, 200_000);
+                                cx.notify();
+                            }),
+                        ));
+                    }
+                }
+                let entity = cx.entity().downgrade();
+                col = col
+                    .child(form::check_box(
+                        "sr-bar-fixed-dur",
+                        tr(m::TaskSettingsWindow_UseFixedDuration),
+                        capture.screen_record_fixed_duration,
+                        true,
+                        p,
+                        move |checked, _, cx| {
+                            let _ = entity.update(cx, |this, cx| {
+                                this.draft.borrow_mut().capture.screen_record_fixed_duration =
+                                    checked;
+                                cx.notify();
+                            });
+                        },
+                    ))
+                    .child(self.stepper_row(
+                        "sr-bar-dur-secs",
+                        tr(m::TaskSettingsWindow_DurationSeconds),
+                        format!("{:.1}", capture.screen_record_duration),
+                        capture.screen_record_fixed_duration,
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            let c = &mut this.draft.borrow_mut().capture;
+                            c.screen_record_duration =
+                                ((c.screen_record_duration - 1.0) * 10.0).round() / 10.0;
+                            c.screen_record_duration = c.screen_record_duration.clamp(0.1, 86400.0);
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            let c = &mut this.draft.borrow_mut().capture;
+                            c.screen_record_duration =
+                                ((c.screen_record_duration + 1.0) * 10.0).round() / 10.0;
+                            c.screen_record_duration = c.screen_record_duration.clamp(0.1, 86400.0);
+                            cx.notify();
+                        }),
+                    ));
+                col
+            }
+            OptionsTab::Bar => {
+                let e1 = cx.entity().downgrade();
+                let e2 = cx.entity().downgrade();
+                let e3 = cx.entity().downgrade();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(form::check_box(
+                        "sr-bar-show-before",
+                        tr(m::ScreenRecorderBar_ShowBeforeRecording),
+                        capture.screen_record_show_bar,
+                        true,
+                        p,
+                        move |checked, _, cx| {
+                            let _ = e1.update(cx, |this, cx| {
+                                this.draft.borrow_mut().capture.screen_record_show_bar = checked;
+                                cx.notify();
+                            });
+                        },
+                    ))
+                    .child(form::check_box(
+                        "sr-bar-show-timer",
+                        tr(m::TaskSettingsWindow_ShowRecordingTimer),
+                        capture.screen_record_show_timer,
+                        true,
+                        p,
+                        move |checked, _, cx| {
+                            let _ = e2.update(cx, |this, cx| {
+                                this.draft.borrow_mut().capture.screen_record_show_timer = checked;
+                                cx.notify();
+                            });
+                        },
+                    ))
+                    .child(form::check_box(
+                        "sr-bar-show-labels",
+                        tr(m::TaskSettingsWindow_ShowRecordingButtonLabels),
+                        capture.screen_record_show_button_labels,
+                        true,
+                        p,
+                        move |checked, window, cx| {
+                            let _ = e3.update(cx, |this, cx| {
+                                this.draft.borrow_mut().capture.screen_record_show_button_labels =
+                                    checked;
+                                this.resize_for_panel(window, cx);
+                                cx.notify();
+                            });
+                        },
+                    ))
+            }
+        };
+
+        div().flex().flex_col().gap(px(8.0)).child(tabs).child(body)
+    }
+
+    fn tab_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        active: bool,
+        p: &Palette,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
+        let hover = hsla(p.control_background_hover);
+        div()
+            .id(id)
+            .px(px(10.0))
+            .py(px(5.0))
+            .rounded(px(4.0))
+            .cursor_pointer()
+            .when(active, |d| {
+                d.bg(accent_gradient(p)).text_color(hsla(p.accent_foreground))
+            })
+            .when(!active, |d| {
+                d.bg(hsla(p.control_background))
+                    .text_color(hsla(p.text))
+                    .hover(move |s| s.bg(hover))
+            })
+            .child(label)
+            .on_click(on_click)
+    }
+
+    fn choice_chip(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        label: &'static str,
+        selected: bool,
+        p: &Palette,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
+        let hover = hsla(p.control_background_hover);
+        div()
+            .id(id)
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(4.0))
+            .border_1()
+            .cursor_pointer()
+            .text_size(px(12.0))
+            .when(selected, |d| {
+                d.bg(accent_gradient(p))
+                    .border_color(hsla(p.accent_border))
+                    .text_color(hsla(p.accent_foreground))
+            })
+            .when(!selected, |d| {
+                d.bg(hsla(p.control_background))
+                    .border_color(hsla(p.border))
+                    .text_color(hsla(p.text))
+                    .hover(move |s| s.bg(hover))
+            })
+            .child(label)
+            .on_click(on_click)
+    }
+
+    fn setting_row(&self, label: &'static str, control: impl IntoElement) -> gpui::Div {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(div().flex_1().child(label))
+            .child(control)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stepper_row(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        value: String,
+        enabled: bool,
+        p: &Palette,
+        on_dec: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+        on_inc: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> gpui::Div {
+        let controls = div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                button_frame((id, 0usize), p, false, !enabled)
+                    .size(px(28.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child("-")
+                    .when(enabled, |d| d.on_click(on_dec)),
+            )
+            .child(
+                div()
+                    .min_w(px(64.0))
+                    .h(px(28.0))
+                    .px(px(8.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(hsla(p.border))
+                    .bg(hsla(if enabled {
+                        p.control_background
+                    } else {
+                        p.control_background_disabled
+                    }))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(hsla(if enabled { p.text } else { p.text_disabled }))
+                    .child(value),
+            )
+            .child(
+                button_frame((id, 1usize), p, false, !enabled)
+                    .size(px(28.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child("+")
+                    .when(enabled, |d| d.on_click(on_inc)),
+            );
+        self.setting_row(label, controls)
+    }
+}
+
+impl Render for ScreenRecorderBarWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        let capture = self.draft.borrow().capture.clone();
+        let show_labels = capture.screen_record_show_button_labels;
+        let can_record = self.error_message.is_none();
+
+        // 24x36 drag grip with SizeAll cursor.
+        let grip = div()
+            .id("sr-bar-grip")
+            .w(px(GRIP_WIDTH))
+            .h(px(BUTTON_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(size_all())
+            .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                crate::platform::begin_move_drag(window);
+            })
+            .child(icon(i::GRIP, 16.0, p.text_secondary));
+
+        // Red Record button (#B8323F / #CA3E4B / #A02935).
+        let record_btn = div()
+            .id("sr-bar-record")
+            .h(px(BUTTON_HEIGHT))
+            .px(px(10.0))
+            .mx(px(3.0))
+            .rounded(px(5.0))
+            .bg(hsla(RECORD_BG))
+            .border_1()
+            .border_color(hsla(RECORD_BG))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .text_color(hsla(Rgba8::WHITE))
+            .when(can_record, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(hsla(RECORD_HOVER)).border_color(hsla(RECORD_HOVER)))
+                    .active(|s| s.bg(hsla(RECORD_PRESSED)).border_color(hsla(RECORD_PRESSED)))
+                    .on_click(cx.listener(|this, _, window, cx| this.request_record(window, cx)))
+            })
+            .when(!can_record, |d| d.opacity(0.35))
+            .tooltip(|window, cx| {
+                Tooltip::view(tr(m::ScreenRecorderBar_Record).into(), window, cx)
+            })
+            .child(icon(i::CIRCLE, 16.0, Rgba8::WHITE))
+            .when(show_labels, |d| {
+                d.child(div().whitespace_nowrap().child(tr(m::ScreenRecorderBar_Record)))
+            });
+
+        // Start delay split button.
+        let delay_enabled = capture.screen_record_start_delay_enabled;
+        let delay_tip = format!(
+            "{}\n{}",
+            tr(m::ScreenRecorderBar_StartDelay),
+            if delay_enabled {
+                start_delay_label(capture.screen_record_start_delay)
+            } else {
+                tr(m::ScreenRecorderBar_Off).to_string()
+            }
+        );
+        let start_delay = div()
+            .flex()
+            .items_center()
+            .mx(px(3.0))
+            .child(
+                self.render_toggle_button(
+                    "sr-bar-delay-toggle",
+                    tr(m::ScreenRecorderBar_StartDelay),
+                    i::TIMER,
+                    delay_enabled,
+                    true,
+                    show_labels,
+                    delay_tip,
+                    true,
+                    &p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let c = &mut this.draft.borrow_mut().capture;
+                    c.screen_record_start_delay_enabled = !c.screen_record_start_delay_enabled;
+                    cx.notify();
+                })),
+            )
+            .child(
+                self.render_split_arrow(
+                    "sr-bar-delay-arrow",
+                    tr(m::ScreenRecorderBar_StartDelay),
+                    &p,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
+                        this.open_start_delay_menu(e.position, window, cx);
+                    }),
+                ),
+            );
+
+        // Sources (System audio, Microphone, Camera) + Cursor + Mouse highlighter.
+        let mut inputs = div().flex().items_center().flex_1().min_w_0();
+        for (idx, source) in self.sources.iter().enumerate() {
+            let kind = source.kind;
+            let enabled = source.is_enabled(&capture);
+            let interactive = enabled || source.available;
+            let detail = source.tooltip_detail(source.selected_id(&capture));
+            let tip = format!("{}\n{detail}", kind.label());
+            let (toggle_id, arrow_id, panel_id) = match kind {
+                SourceKind::SystemAudio => (
+                    "sr-bar-sys-audio-toggle",
+                    "sr-bar-sys-audio-arrow",
+                    ActivePanel::SystemAudio,
+                ),
+                SourceKind::Microphone => (
+                    "sr-bar-mic-toggle",
+                    "sr-bar-mic-arrow",
+                    ActivePanel::Microphone,
+                ),
+                SourceKind::Camera => {
+                    ("sr-bar-cam-toggle", "sr-bar-cam-arrow", ActivePanel::Camera)
+                }
+            };
+            inputs = inputs.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .mx(px(3.0))
+                    .child(
+                        self.render_toggle_button(
+                            toggle_id,
+                            kind.label(),
+                            kind.icon(),
+                            enabled,
+                            interactive,
+                            show_labels,
+                            tip,
+                            true,
+                            &p,
+                        )
+                        .when(interactive, |d| {
+                            d.on_click(cx.listener(move |this, _, window, cx| {
+                                let had_error = this.error_message.is_some();
+                                {
+                                    let mut d = this.draft.borrow_mut();
+                                    if let Some(src) = this.sources.get_mut(idx) {
+                                        src.refresh(&d.capture);
+                                        let next = !src.is_enabled(&d.capture);
+                                        src.set_enabled(&mut d.capture, next && src.available);
+                                    }
+                                    this.error_message =
+                                        validate_sources(&this.sources, &d.capture)
+                                            .map(str::to_string);
+                                }
+                                if had_error != this.error_message.is_some() {
+                                    this.resize_for_panel(window, cx);
+                                }
+                                cx.notify();
+                            }))
+                        }),
+                    )
+                    .child(
+                        self.render_split_arrow(arrow_id, kind.label(), &p).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.toggle_panel(panel_id, window, cx);
+                            }),
+                        ),
+                    ),
+            );
+        }
+
+        // Cursor toggle.
+        let cursor_on = capture.screen_record_show_cursor;
+        inputs = inputs.child(
+            div().mx(px(3.0)).child(
+                self.render_toggle_button(
+                    "sr-bar-cursor",
+                    tr(m::ScreenRecorderBar_Cursor),
+                    i::POINTER,
+                    cursor_on,
+                    true,
+                    show_labels,
+                    tr(m::ScreenRecorderBar_Cursor).to_string(),
+                    false,
+                    &p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let c = &mut this.draft.borrow_mut().capture;
+                    c.screen_record_show_cursor = !c.screen_record_show_cursor;
+                    cx.notify();
+                })),
+            ),
+        );
+
+        // Mouse highlighter split button.
+        let hl_on = capture.screen_record_mouse_highlighter;
+        inputs = inputs.child(
+            div()
+                .flex()
+                .items_center()
+                .mx(px(3.0))
+                .child(
+                    self.render_toggle_button(
+                        "sr-bar-highlighter-toggle",
+                        tr(m::MouseHighlighter),
+                        i::POINTER_CLICK,
+                        hl_on,
+                        true,
+                        show_labels,
+                        tr(m::MouseHighlighter).to_string(),
+                        true,
+                        &p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let c = &mut this.draft.borrow_mut().capture;
+                        c.screen_record_mouse_highlighter = !c.screen_record_mouse_highlighter;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    self.render_split_arrow(
+                        "sr-bar-highlighter-arrow",
+                        tr(m::MouseHighlighter),
+                        &p,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_panel(ActivePanel::Highlighter, window, cx);
+                    })),
+                ),
+        );
+
+        // Options gear button.
+        let hover_bg = hsla(p.control_background_hover);
+        let options_btn = div()
+            .id("sr-bar-options")
+            .h(px(BUTTON_HEIGHT))
+            .px(px(10.0))
+            .mx(px(3.0))
+            .rounded(px(5.0))
+            .border_1()
+            .border_color(hsla(p.border))
+            .bg(hsla(p.control_background))
+            .hover(move |s| s.bg(hover_bg))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .text_color(hsla(p.text))
+            .tooltip(|window, cx| {
+                Tooltip::view(tr(m::ScreenRecorderBar_Options).into(), window, cx)
+            })
+            .child(icon(i::SETTINGS, 16.0, p.text))
+            .when(show_labels, |d| {
+                d.child(div().whitespace_nowrap().child(tr(m::ScreenRecorderBar_Options)))
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_panel(ActivePanel::Options, window, cx);
+            }));
+
+        // Close / Cancel button (28x28).
+        let close_btn = div()
+            .id("sr-bar-cancel")
+            .size(px(CLOSE_SIZE))
+            .mx(px(3.0))
+            .rounded(px(4.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .tooltip(|window, cx| {
+                Tooltip::view(tr(m::TaskSettingsWindow_Cancel).into(), window, cx)
+            })
+            .child(icon(i::CLOSE, 16.0, p.text))
+            .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)));
+
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .child(grip)
+            .child(record_btn)
+            .child(start_delay)
+            .child(inputs)
+            .child(options_btn)
+            .child(close_btn);
+
+        let mut root = div()
+            .id("screen-recorder-bar")
+            .track_focus(&self.focus)
+            .size_full()
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .text_color(hsla(p.text))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape" {
+                    if this.active_panel.is_some() {
+                        this.close_panel(window, cx);
+                    } else {
+                        this.cancel(window, cx);
+                    }
+                    cx.stop_propagation();
+                }
+            }));
+
+        let mut card = div()
+            .w_full()
+            .p(px(2.0))
+            .rounded(px(8.0))
+            .bg(hsla(p.background_toolbar))
+            .border_1()
+            .border_color(hsla(p.border))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(toolbar);
+
+        if let Some(error) = &self.error_message {
+            card = card.child(
+                div()
+                    .px(px(8.0))
+                    .pb(px(4.0))
+                    .text_size(px(12.0))
+                    .text_color(hsla(RECORD_BG))
+                    .child(error.clone()),
+            );
+        }
+
+        if let Some(panel) = self.active_panel {
+            let panel_title = match panel {
+                ActivePanel::SystemAudio => tr(m::ScreenRecorderBar_SystemAudio),
+                ActivePanel::Microphone => tr(m::ScreenRecorderBar_Microphone),
+                ActivePanel::Camera => tr(m::ScreenRecorderBar_Camera),
+                ActivePanel::Highlighter => tr(m::MouseHighlighter),
+                ActivePanel::Options => tr(m::ScreenRecorderBar_Options),
+            };
+            let panel_body: gpui::AnyElement = match panel {
+                ActivePanel::SystemAudio => self.render_source_panel(0, &p, cx),
+                ActivePanel::Microphone => self.render_source_panel(1, &p, cx),
+                ActivePanel::Camera => {
+                    let cam_idx = self
+                        .sources
+                        .iter()
+                        .position(|s| s.kind == SourceKind::Camera)
+                        .unwrap_or(0);
+                    self.render_source_panel(cam_idx, &p, cx)
+                }
+                ActivePanel::Highlighter => match &self.highlighter_view {
+                    Some(view) => view.clone().into_any_element(),
+                    None => div().into_any_element(),
+                },
+                ActivePanel::Options => self.render_options_panel(&p, cx).into_any_element(),
+            };
+            let panel_close = div()
+                .id("sr-bar-close-panel")
+                .size(px(CLOSE_SIZE))
+                .rounded(px(4.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .tooltip(|window, cx| {
+                    Tooltip::view(tr(m::ActionsToolbarWindow_Close).into(), window, cx)
+                })
+                .child(icon(i::CLOSE, 15.0, p.text))
+                .on_click(cx.listener(|this, _, window, cx| this.close_panel(window, cx)));
+
+            let scroll_body = div()
+                .id("sr-bar-panel-scroll")
+                .max_h(px(380.0))
+                .overflow_y_scroll()
+                .track_scroll(&self.panel_scroll)
+                .child(panel_body)
+                .vertical_scroll_bar(&self.panel_scroll, cx);
+
+            card = card.child(
+                div()
+                    .p(px(12.0))
+                    .rounded(px(6.0))
+                    .bg(hsla(p.background_panel))
+                    .border_1()
+                    .border_color(hsla(p.border))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(panel_title))
+                            .child(panel_close),
+                    )
+                    .child(scroll_body),
+            );
+        }
+
+        root = root.child(card);
+        root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_bar_settings_commit_writes_default_and_hotkey_overrides() {
+        let mut default_task = TaskSettings::default();
+        let mut recording = default_task.clone();
+        let mut draft = ScreenRecorderBarSettings::from_task_settings(&recording);
+        draft.capture.screen_record_fps = 60;
+        draft.capture.screen_record_system_audio = false;
+        draft.capture.screen_record_microphone = true;
+        draft.capture.screen_record_microphone_gain = 1.75;
+        draft.capture.screen_record_show_button_labels = true;
+        draft.mouse_highlighter.radius = 42;
+
+        let mut hotkeys = Vec::new();
+        draft.commit(&mut recording, &mut default_task, &mut hotkeys);
+
+        assert_eq!(recording.capture().screen_record_fps, 60);
+        assert_eq!(default_task.capture().screen_record_fps, 60);
+        assert!(!default_task.capture().screen_record_system_audio);
+        assert!(default_task.capture().screen_record_microphone);
+        assert_eq!(default_task.capture().screen_record_microphone_gain, 1.75);
+        assert!(default_task.capture().screen_record_show_button_labels);
+        assert_eq!(default_task.tools().mouse_highlighter_options.radius, 42);
+    }
+
+    #[test]
+    fn position_near_region_places_above_or_inside_top_edge_and_clamps() {
+        let work = Rect::new(0, 0, 1920, 1080);
+        // Plenty of room above.
+        let region = PixelRect::new(400, 300, 600, 400);
+        let pos = position_near_region(region, (500.0, 46.0), work, 1.0);
+        assert_eq!(pos, (450, 300 - 46 - 8));
+
+        // Region at top of screen: places bar just inside top edge.
+        let top_region = PixelRect::new(400, 0, 600, 400);
+        let pos_top = position_near_region(top_region, (500.0, 46.0), work, 1.0);
+        assert_eq!(pos_top, (450, 8));
+
+        // Region near right edge: clamped into work area.
+        let right_region = PixelRect::new(1700, 300, 220, 200);
+        let pos_right = position_near_region(right_region, (500.0, 46.0), work, 1.0);
+        assert_eq!(pos_right.0, 1920 - 500);
+    }
+
+    #[test]
+    fn source_state_sorts_devices_preserves_disconnected_and_validates() {
+        let mut src = SourceState::new(SourceKind::Microphone);
+        let mut cap = TaskSettingsCapture {
+            screen_record_microphone: true,
+            screen_record_microphone_device_id: "missing-id".into(),
+            ..TaskSettingsCapture::default()
+        };
+
+        src.refresh_from(
+            "missing-id",
+            vec![
+                DeviceChoice { id: "b".into(), name: "Zeta Mic".into() },
+                DeviceChoice { id: "a".into(), name: "Alpha Mic".into() },
+            ],
+            Some("Alpha Mic".into()),
+        );
+        assert!(!src.available);
+        assert!(validate_sources(&[src.clone()], &cap).is_some());
+
+        let choices = src.choices("missing-id");
+        assert_eq!(choices[0].id, "");
+        assert_eq!(choices[1].name, "Alpha Mic");
+        assert_eq!(choices[2].name, "Zeta Mic");
+        assert_eq!(choices[3].id, "missing-id");
+
+        // Switching to default makes it available.
+        cap.screen_record_microphone_device_id.clear();
+        src.refresh_from("", src.devices.clone(), Some("Alpha Mic".into()));
+        assert!(src.available);
+        assert!(validate_sources(&[src], &cap).is_none());
+    }
+
+    #[test]
+    fn camera_preview_layout_places_overlay_in_chosen_corner() {
+        let cap = TaskSettingsCapture {
+            screen_record_camera_position: CameraOverlayPosition::TopLeft,
+            screen_record_camera_shape: CameraOverlayShape::Circle,
+            screen_record_camera_width_percent: 25,
+            screen_record_camera_margin: 20,
+            ..TaskSettingsCapture::default()
+        };
+
+        let layout =
+            CameraPreviewLayout::compute(&cap, PixelRect::new(0, 0, 1000, 500), (200.0, 100.0))
+                .expect("valid layout");
+        assert!(layout.is_circle);
+        assert!((layout.camera.2 - layout.camera.3).abs() < 0.01);
+        assert!((layout.camera.0 - (layout.screen.0 + 4.0)).abs() < 0.01);
+        assert!((layout.camera.1 - (layout.screen.1 + 4.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn estimated_bar_height_expands_for_error_banner() {
+        assert_eq!(estimated_bar_height(None, false), 46.0);
+        assert_eq!(estimated_bar_height(None, true), 76.0);
+        assert!(estimated_bar_height(Some(ActivePanel::Options), true) > estimated_bar_height(Some(ActivePanel::Options), false));
+    }
+
+    #[test]
+    fn start_delay_labels_cover_1_to_5_and_custom() {
+        assert!(!start_delay_label(1.0).is_empty());
+        assert!(!start_delay_label(5.0).is_empty());
+        assert!(start_delay_label(2.5).starts_with("2.5 "));
+    }
+}

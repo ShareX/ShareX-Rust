@@ -1,0 +1,632 @@
+//! Pure Linux video pixel conversion, cropping, cursor compositing, and camera PiP helpers.
+
+use crate::PixelRect;
+use sharex_core::enums::{CameraOverlayPosition, CameraOverlayShape};
+
+/// Pixel memory layout of a captured frame buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameFormat {
+    /// Bytes `[B, G, R, A]` (Wayland LE `ARGB8888`, PipeWire `BGRA`, X11 little-endian 32bpp).
+    Bgra8,
+    /// Bytes `[B, G, R, X]` (Wayland LE `XRGB8888`, PipeWire `BGRx`).
+    Bgrx8,
+    /// Bytes `[R, G, B, A]` (Wayland LE `ABGR8888`, PipeWire `RGBA`).
+    Rgba8,
+    /// Bytes `[R, G, B, X]` (Wayland LE `XBGR8888`, PipeWire `RGBx`).
+    Rgbx8,
+    /// Bytes `[A, R, G, B]` (PipeWire `ARGB`).
+    Argb8,
+    /// Bytes `[X, R, G, B]` (PipeWire `xRGB`).
+    Xrgb8,
+    /// Bytes `[A, B, G, R]` (PipeWire `ABGR`).
+    Abgr8,
+    /// Bytes `[X, B, G, R]` (PipeWire `xBGR`).
+    Xbgr8,
+    /// Bytes `[R, G, B]` packed 24-bit.
+    Rgb24,
+    /// Bytes `[B, G, R]` packed 24-bit.
+    Bgr24,
+}
+
+impl FrameFormat {
+    pub const fn bytes_per_pixel(self) -> usize {
+        match self {
+            Self::Rgb24 | Self::Bgr24 => 3,
+            _ => 4,
+        }
+    }
+}
+
+/// Ensures even dimensions (`>= 2`) required by YUV420 H.264 encoders.
+pub const fn even_dimensions(width: u32, height: u32) -> (u32, u32) {
+    let w = if width < 2 { 2 } else { width & !1 };
+    let h = if height < 2 { 2 } else { height & !1 };
+    (w, h)
+}
+
+/// Converts and crops a source buffer into tightly-packed opaque BGRA8888 (`dst_w * dst_h * 4`).
+///
+/// Pixels outside the source rectangle are filled with opaque black so moved regions
+/// near monitor edges never panic or leave stale pixels behind.
+#[allow(clippy::too_many_arguments)]
+pub fn convert_and_crop_to_bgra(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    src_stride: usize,
+    format: FrameFormat,
+    y_invert: bool,
+    crop_x: i32,
+    crop_y: i32,
+    dst_w: u32,
+    dst_h: u32,
+    dst_bgra: &mut [u8],
+) {
+    let expected_dst = (dst_w as usize) * (dst_h as usize) * 4;
+    debug_assert!(dst_bgra.len() >= expected_dst);
+    let dst = &mut dst_bgra[..expected_dst];
+
+    // Fast clear to opaque black for any out-of-bounds areas.
+    let fully_covered = crop_x >= 0
+        && crop_y >= 0
+        && (crop_x as u64) + (dst_w as u64) <= (src_w as u64)
+        && (crop_y as u64) + (dst_h as u64) <= (src_h as u64);
+    if !fully_covered {
+        for px in dst.as_chunks_mut::<4>().0 {
+            px[0] = 0;
+            px[1] = 0;
+            px[2] = 0;
+            px[3] = 255;
+        }
+    }
+
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return;
+    }
+
+    let bpp = format.bytes_per_pixel();
+    let dst_row_bytes = (dst_w as usize) * 4;
+
+    let x_start_dst = (-crop_x).max(0) as u32;
+    let y_start_dst = (-crop_y).max(0) as u32;
+    let x_end_dst = (src_w as i64 - crop_x as i64).clamp(0, dst_w as i64) as u32;
+    let y_end_dst = (src_h as i64 - crop_y as i64).clamp(0, dst_h as i64) as u32;
+
+    if x_start_dst >= x_end_dst || y_start_dst >= y_end_dst {
+        return;
+    }
+
+    let copy_cols = (x_end_dst - x_start_dst) as usize;
+    let src_x0 = (crop_x + x_start_dst as i32) as usize;
+
+    for dy in y_start_dst..y_end_dst {
+        let logical_sy = (crop_y + dy as i32) as u32;
+        let sy = if y_invert {
+            src_h - 1 - logical_sy
+        } else {
+            logical_sy
+        } as usize;
+
+        let src_row_start = sy.saturating_mul(src_stride).saturating_add(src_x0 * bpp);
+        let src_row_end = src_row_start.saturating_add(copy_cols * bpp);
+        if src_row_end > src.len() {
+            continue;
+        }
+
+        let dst_row_start = (dy as usize) * dst_row_bytes + (x_start_dst as usize) * 4;
+        let src_slice = &src[src_row_start..src_row_end];
+        let dst_slice = &mut dst[dst_row_start..dst_row_start + copy_cols * 4];
+
+        convert_row_to_bgra(src_slice, dst_slice, format);
+    }
+}
+
+/// Blits a source image located at `(src_origin_x, src_origin_y)` in desktop coordinates
+/// onto a destination BGRA canvas located at `dst_rect` without clearing untouched canvas pixels.
+#[allow(clippy::too_many_arguments)]
+pub fn blit_desktop_source_to_bgra(
+    src: &[u8],
+    src_origin_x: i32,
+    src_origin_y: i32,
+    src_w: u32,
+    src_h: u32,
+    src_stride: usize,
+    format: FrameFormat,
+    y_invert: bool,
+    dst_rect: PixelRect,
+    dst_bgra: &mut [u8],
+) {
+    if src_w == 0 || src_h == 0 || dst_rect.is_empty() {
+        return;
+    }
+    let inter_left = dst_rect.x.max(src_origin_x);
+    let inter_top = dst_rect.y.max(src_origin_y);
+    let inter_right = dst_rect
+        .right()
+        .min(src_origin_x.saturating_add(src_w as i32));
+    let inter_bottom = dst_rect
+        .bottom()
+        .min(src_origin_y.saturating_add(src_h as i32));
+    if inter_left >= inter_right || inter_top >= inter_bottom {
+        return;
+    }
+
+    let copy_cols = (inter_right - inter_left) as usize;
+    let copy_rows = (inter_bottom - inter_top) as usize;
+    let src_x0 = (inter_left - src_origin_x) as usize;
+    let src_y0 = (inter_top - src_origin_y) as u32;
+    let dst_x0 = (inter_left - dst_rect.x) as usize;
+    let dst_y0 = (inter_top - dst_rect.y) as usize;
+
+    let bpp = format.bytes_per_pixel();
+    let dst_row_bytes = (dst_rect.width as usize) * 4;
+
+    for row in 0..copy_rows {
+        let logical_sy = src_y0 + row as u32;
+        let sy = if y_invert {
+            src_h - 1 - logical_sy
+        } else {
+            logical_sy
+        } as usize;
+        let src_start = sy.saturating_mul(src_stride).saturating_add(src_x0 * bpp);
+        let src_end = src_start.saturating_add(copy_cols * bpp);
+        let dst_start = (dst_y0 + row) * dst_row_bytes + dst_x0 * 4;
+        let dst_end = dst_start + copy_cols * 4;
+        if src_end > src.len() || dst_end > dst_bgra.len() {
+            continue;
+        }
+        convert_row_to_bgra(&src[src_start..src_end], &mut dst_bgra[dst_start..dst_end], format);
+    }
+}
+
+/// Fills an entire BGRA buffer with opaque black (`[0, 0, 0, 255]`).
+pub fn fill_opaque_black(dst_bgra: &mut [u8]) {
+    for px in dst_bgra.as_chunks_mut::<4>().0 {
+        px[0] = 0;
+        px[1] = 0;
+        px[2] = 0;
+        px[3] = 255;
+    }
+}
+
+fn convert_row_to_bgra(src: &[u8], dst: &mut [u8], format: FrameFormat) {
+    match format {
+        FrameFormat::Bgra8 | FrameFormat::Bgrx8 => {
+            dst.copy_from_slice(src);
+            for px in dst.as_chunks_mut::<4>().0 {
+                px[3] = 255;
+            }
+        }
+        FrameFormat::Rgba8 | FrameFormat::Rgbx8 => {
+            for (s, d) in src.as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<4>().0) {
+                d[0] = s[2];
+                d[1] = s[1];
+                d[2] = s[0];
+                d[3] = 255;
+            }
+        }
+        FrameFormat::Argb8 | FrameFormat::Xrgb8 => {
+            for (s, d) in src.as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<4>().0) {
+                d[0] = s[3];
+                d[1] = s[2];
+                d[2] = s[1];
+                d[3] = 255;
+            }
+        }
+        FrameFormat::Abgr8 | FrameFormat::Xbgr8 => {
+            for (s, d) in src.as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<4>().0) {
+                d[0] = s[1];
+                d[1] = s[2];
+                d[2] = s[3];
+                d[3] = 255;
+            }
+        }
+        FrameFormat::Rgb24 => {
+            for (s, d) in src.as_chunks::<3>().0.iter().zip(dst.as_chunks_mut::<4>().0) {
+                d[0] = s[2];
+                d[1] = s[1];
+                d[2] = s[0];
+                d[3] = 255;
+            }
+        }
+        FrameFormat::Bgr24 => {
+            for (s, d) in src.as_chunks::<3>().0.iter().zip(dst.as_chunks_mut::<4>().0) {
+                d[0] = s[0];
+                d[1] = s[1];
+                d[2] = s[2];
+                d[3] = 255;
+            }
+        }
+    }
+}
+
+/// Alpha-blends a premultiplied XFixes `0xAARRGGBB` cursor image onto a BGRA8888 frame.
+#[allow(clippy::too_many_arguments)]
+pub fn composite_xfixes_cursor_bgra(
+    dst_bgra: &mut [u8],
+    dst_w: u32,
+    dst_h: u32,
+    cursor_argb: &[u32],
+    cursor_w: u32,
+    cursor_h: u32,
+    pos_x: i32,
+    pos_y: i32,
+) {
+    if cursor_w == 0 || cursor_h == 0 || dst_w == 0 || dst_h == 0 {
+        return;
+    }
+    if cursor_argb.len() < (cursor_w as usize) * (cursor_h as usize) {
+        return;
+    }
+    let dst_row_bytes = (dst_w as usize) * 4;
+    for cy in 0..cursor_h as i32 {
+        let dy = pos_y + cy;
+        if dy < 0 || dy >= dst_h as i32 {
+            continue;
+        }
+        for cx in 0..cursor_w as i32 {
+            let dx = pos_x + cx;
+            if dx < 0 || dx >= dst_w as i32 {
+                continue;
+            }
+            let px = cursor_argb[(cy as usize) * (cursor_w as usize) + (cx as usize)];
+            let a = (px >> 24) & 0xFF;
+            if a == 0 {
+                continue;
+            }
+            let r = (px >> 16) & 0xFF;
+            let g = (px >> 8) & 0xFF;
+            let b = px & 0xFF;
+            let off = (dy as usize) * dst_row_bytes + (dx as usize) * 4;
+            if off + 4 > dst_bgra.len() {
+                continue;
+            }
+            if a == 255 {
+                dst_bgra[off] = b as u8;
+                dst_bgra[off + 1] = g as u8;
+                dst_bgra[off + 2] = r as u8;
+                dst_bgra[off + 3] = 255;
+            } else {
+                // XFixes cursor pixels are premultiplied ARGB.
+                let inv_a = 255 - a;
+                let db = dst_bgra[off] as u32;
+                let dg = dst_bgra[off + 1] as u32;
+                let dr = dst_bgra[off + 2] as u32;
+                dst_bgra[off] = (b + (db * inv_a + 127) / 255).min(255) as u8;
+                dst_bgra[off + 1] = (g + (dg * inv_a + 127) / 255).min(255) as u8;
+                dst_bgra[off + 2] = (r + (dr * inv_a + 127) / 255).min(255) as u8;
+                dst_bgra[off + 3] = 255;
+            }
+        }
+    }
+}
+
+/// Composites a BGRA camera frame as a picture-in-picture overlay onto `dst_bgra`.
+#[allow(clippy::too_many_arguments)]
+pub fn composite_camera_pip(
+    dst_bgra: &mut [u8],
+    dst_w: u32,
+    dst_h: u32,
+    cam_bgra: &[u8],
+    cam_w: u32,
+    cam_h: u32,
+    position: CameraOverlayPosition,
+    shape: CameraOverlayShape,
+    width_percent: u32,
+    margin: u32,
+) {
+    if dst_w < 4 || dst_h < 4 || cam_w == 0 || cam_h == 0 {
+        return;
+    }
+    if cam_bgra.len() < (cam_w as usize) * (cam_h as usize) * 4 {
+        return;
+    }
+
+    let pct = width_percent.clamp(5, 50);
+    let max_w = dst_w.saturating_sub(margin.saturating_mul(2)).max(2);
+    let max_h = dst_h.saturating_sub(margin.saturating_mul(2)).max(2);
+
+    let desired_w = ((dst_w as u64 * pct as u64) / 100).max(16) as u32;
+    let (pip_w, pip_h) = match shape {
+        CameraOverlayShape::Circle => {
+            let side = desired_w.min(max_w).min(max_h);
+            (side, side)
+        }
+        CameraOverlayShape::Rectangle => {
+            let mut w = desired_w.min(max_w);
+            let mut h = ((w as u64 * cam_h as u64) / cam_w as u64).max(2) as u32;
+            if h > max_h {
+                h = max_h;
+                w = ((h as u64 * cam_w as u64) / cam_h as u64).max(2) as u32;
+            }
+            (w.min(dst_w), h.min(dst_h))
+        }
+    };
+
+    if pip_w == 0 || pip_h == 0 {
+        return;
+    }
+
+    let m = margin.min(dst_w.saturating_sub(pip_w)).min(dst_h.saturating_sub(pip_h));
+    let ox = match position {
+        CameraOverlayPosition::TopLeft | CameraOverlayPosition::BottomLeft => m,
+        CameraOverlayPosition::TopRight | CameraOverlayPosition::BottomRight => {
+            dst_w.saturating_sub(pip_w).saturating_sub(m)
+        }
+    };
+    let oy = match position {
+        CameraOverlayPosition::TopLeft | CameraOverlayPosition::TopRight => m,
+        CameraOverlayPosition::BottomLeft | CameraOverlayPosition::BottomRight => {
+            dst_h.saturating_sub(pip_h).saturating_sub(m)
+        }
+    };
+
+    // For circle shape, center-crop the camera image to a square so faces aren't squashed.
+    let (crop_x0, crop_y0, crop_w, crop_h) = match shape {
+        CameraOverlayShape::Circle => {
+            let side = cam_w.min(cam_h);
+            ((cam_w - side) / 2, (cam_h - side) / 2, side, side)
+        }
+        CameraOverlayShape::Rectangle => (0, 0, cam_w, cam_h),
+    };
+
+    let dst_row_bytes = (dst_w as usize) * 4;
+    let cam_row_bytes = (cam_w as usize) * 4;
+    let radius = (pip_w as f32) * 0.5;
+    let center = radius - 0.5;
+
+    for y in 0..pip_h {
+        let sy = crop_y0 + ((y as u64 * crop_h as u64) / pip_h as u64) as u32;
+        let dy = oy + y;
+        if dy >= dst_h {
+            continue;
+        }
+        let dy_f = (y as f32) - center;
+        for x in 0..pip_w {
+            let dx = ox + x;
+            if dx >= dst_w {
+                continue;
+            }
+            let alpha = if shape == CameraOverlayShape::Circle {
+                let dx_f = (x as f32) - center;
+                let dist = (dx_f * dx_f + dy_f * dy_f).sqrt();
+                if dist > radius + 0.5 {
+                    continue;
+                } else if dist >= radius - 0.5 {
+                    ((radius + 0.5 - dist).clamp(0.0, 1.0) * 255.0) as u32
+                } else {
+                    255
+                }
+            } else {
+                255
+            };
+
+            let sx = crop_x0 + ((x as u64 * crop_w as u64) / pip_w as u64) as u32;
+            let s_off = (sy as usize) * cam_row_bytes + (sx as usize) * 4;
+            let d_off = (dy as usize) * dst_row_bytes + (dx as usize) * 4;
+            if s_off + 4 > cam_bgra.len() || d_off + 4 > dst_bgra.len() {
+                continue;
+            }
+            if alpha == 255 {
+                dst_bgra[d_off] = cam_bgra[s_off];
+                dst_bgra[d_off + 1] = cam_bgra[s_off + 1];
+                dst_bgra[d_off + 2] = cam_bgra[s_off + 2];
+                dst_bgra[d_off + 3] = 255;
+            } else {
+                let inv = 255 - alpha;
+                for c in 0..3 {
+                    let s_val = cam_bgra[s_off + c] as u32;
+                    let d_val = dst_bgra[d_off + c] as u32;
+                    dst_bgra[d_off + c] = ((s_val * alpha + d_val * inv + 127) / 255) as u8;
+                }
+                dst_bgra[d_off + 3] = 255;
+            }
+        }
+    }
+}
+
+/// Converts V4L2 YUYV 4:2:2 (`[Y0, U, Y1, V]`) to packed opaque BGRA8888.
+pub fn yuyv_to_bgra(yuyv: &[u8], width: u32, height: u32, dst_bgra: &mut [u8]) {
+    let pixel_pairs = ((width as usize) * (height as usize)) / 2;
+    let needed_src = pixel_pairs * 4;
+    let needed_dst = pixel_pairs * 8;
+    if yuyv.len() < needed_src || dst_bgra.len() < needed_dst {
+        return;
+    }
+
+    for i in 0..pixel_pairs {
+        let s = i * 4;
+        let y0 = yuyv[s] as i32;
+        let u = yuyv[s + 1] as i32 - 128;
+        let y1 = yuyv[s + 2] as i32;
+        let v = yuyv[s + 3] as i32 - 128;
+
+        let d = i * 8;
+        let (r0, g0, b0) = yuv_to_rgb(y0, u, v);
+        dst_bgra[d] = b0;
+        dst_bgra[d + 1] = g0;
+        dst_bgra[d + 2] = r0;
+        dst_bgra[d + 3] = 255;
+
+        let (r1, g1, b1) = yuv_to_rgb(y1, u, v);
+        dst_bgra[d + 4] = b1;
+        dst_bgra[d + 5] = g1;
+        dst_bgra[d + 6] = r1;
+        dst_bgra[d + 7] = 255;
+    }
+}
+
+#[inline]
+fn yuv_to_rgb(y: i32, u: i32, v: i32) -> (u8, u8, u8) {
+    let c = (y - 16).max(0);
+    let r = (298 * c + 409 * v + 128) >> 8;
+    let g = (298 * c - 100 * u - 208 * v + 128) >> 8;
+    let b = (298 * c + 516 * u + 128) >> 8;
+    (r.clamp(0, 255) as u8, g.clamp(0, 255) as u8, b.clamp(0, 255) as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn even_dimensions_rounds_down_and_clamps_to_two() {
+        assert_eq!(even_dimensions(1920, 1080), (1920, 1080));
+        assert_eq!(even_dimensions(1921, 1081), (1920, 1080));
+        assert_eq!(even_dimensions(3, 1), (2, 2));
+        assert_eq!(even_dimensions(0, 0), (2, 2));
+    }
+
+    #[test]
+    fn convert_and_crop_handles_stride_y_invert_and_swizzles() {
+        // 4x2 source in RGBA8 with 4 bytes of row stride padding (20 bytes/row).
+        let stride = 20;
+        let mut src = vec![0x99u8; stride * 2];
+        // Row 0: red pixels [255, 0, 0, 10]
+        for x in 0..4 {
+            src[x * 4..x * 4 + 4].copy_from_slice(&[255, 0, 0, 10]);
+        }
+        // Row 1: blue pixels [0, 0, 255, 20]
+        for x in 0..4 {
+            src[stride + x * 4..stride + x * 4 + 4].copy_from_slice(&[0, 0, 255, 20]);
+        }
+
+        // Crop 2x2 at (1, 0) with y_invert = true: row 0 becomes blue (BGRA = [255, 0, 0, 255]),
+        // row 1 becomes red (BGRA = [0, 0, 255, 255]).
+        let mut dst = vec![0u8; 2 * 2 * 4];
+        convert_and_crop_to_bgra(
+            &src,
+            4,
+            2,
+            stride,
+            FrameFormat::Rgba8,
+            true,
+            1,
+            0,
+            2,
+            2,
+            &mut dst,
+        );
+
+        assert_eq!(&dst[0..4], &[255, 0, 0, 255]);
+        assert_eq!(&dst[4..8], &[255, 0, 0, 255]);
+        assert_eq!(&dst[8..12], &[0, 0, 255, 255]);
+        assert_eq!(&dst[12..16], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn convert_and_crop_fills_out_of_bounds_with_opaque_black() {
+        let src = vec![10, 20, 30, 0, 40, 50, 60, 0]; // 2x1 Bgrx8
+        let mut dst = vec![0x55u8; 4 * 2 * 4];
+        // Crop starts at (-1, -1) so only dst(1, 1) and dst(2, 1) hit src.
+        convert_and_crop_to_bgra(
+            &src,
+            2,
+            1,
+            8,
+            FrameFormat::Bgrx8,
+            false,
+            -1,
+            -1,
+            4,
+            2,
+            &mut dst,
+        );
+        // Top-left (0, 0) is out of bounds -> opaque black.
+        assert_eq!(&dst[0..4], &[0, 0, 0, 255]);
+        // (1, 1) -> first source pixel with alpha forced to 255.
+        let off = 4 * 4 + 4;
+        assert_eq!(&dst[off..off + 4], &[10, 20, 30, 255]);
+        assert_eq!(&dst[off + 4..off + 8], &[40, 50, 60, 255]);
+        // (3, 1) -> out of bounds -> opaque black.
+        assert_eq!(&dst[off + 8..off + 12], &[0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn blit_desktop_source_composites_two_adjacent_monitors() {
+        let left_mon = [0u8, 0, 255, 255].repeat(4); // 2x2 red BGRA at (0, 0)
+        let right_mon = [0u8, 255, 0, 255].repeat(4); // 2x2 green BGRA at (2, 0)
+        let mut canvas = vec![0u8; 2 * 2 * 4];
+        fill_opaque_black(&mut canvas);
+
+        let region = PixelRect::new(1, 0, 2, 2); // spans x=1 (left) and x=2 (right)
+        blit_desktop_source_to_bgra(&left_mon, 0, 0, 2, 2, 8, FrameFormat::Bgra8, false, region, &mut canvas);
+        blit_desktop_source_to_bgra(&right_mon, 2, 0, 2, 2, 8, FrameFormat::Bgra8, false, region, &mut canvas);
+
+        // Col 0 is red, col 1 is green.
+        assert_eq!(&canvas[0..4], &[0, 0, 255, 255]);
+        assert_eq!(&canvas[4..8], &[0, 255, 0, 255]);
+        assert_eq!(&canvas[8..12], &[0, 0, 255, 255]);
+        assert_eq!(&canvas[12..16], &[0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn cursor_composite_blends_premultiplied_argb_onto_bgra() {
+        let mut frame = [100u8, 100, 100, 255].repeat(4); // 2x2 gray
+        // 1x1 50% red premultiplied cursor: A=128, R=128, G=0, B=0
+        let cursor = [0x8080_0000u32];
+        composite_xfixes_cursor_bgra(&mut frame, 2, 2, &cursor, 1, 1, 1, 0);
+        // Pixel (0, 0) untouched
+        assert_eq!(&frame[0..4], &[100, 100, 100, 255]);
+        // Pixel (1, 0): B=100*127/255=50, G=50, R=128+50=178
+        assert_eq!(&frame[4..8], &[50, 50, 178, 255]);
+    }
+
+    #[test]
+    fn camera_pip_places_rectangle_and_circle_overlays() {
+        let mut frame = [0u8, 0, 0, 255].repeat(100 * 100);
+        let cam = [255u8, 0, 0, 255].repeat(40 * 40); // solid blue BGRA
+
+        composite_camera_pip(
+            &mut frame,
+            100,
+            100,
+            &cam,
+            40,
+            40,
+            CameraOverlayPosition::BottomRight,
+            CameraOverlayShape::Rectangle,
+            20,
+            5,
+        );
+        // Bottom-right box is x in 75..95, y in 75..95.
+        let center_off = (85 * 100 + 85) * 4;
+        assert_eq!(&frame[center_off..center_off + 4], &[255, 0, 0, 255]);
+        // Top-left pixel remains black.
+        assert_eq!(&frame[0..4], &[0, 0, 0, 255]);
+
+        // Circle overlay at TopLeft: corner of the bounding box stays black, center is blue.
+        let mut frame2 = [0u8, 0, 0, 255].repeat(100 * 100);
+        composite_camera_pip(
+            &mut frame2,
+            100,
+            100,
+            &cam,
+            40,
+            40,
+            CameraOverlayPosition::TopLeft,
+            CameraOverlayShape::Circle,
+            20,
+            0,
+        );
+        // Corner (0, 0) of 20x20 circle is outside radius -> stays black.
+        assert_eq!(&frame2[0..4], &[0, 0, 0, 255]);
+        // Center (10, 10) is inside circle -> blue.
+        let c2 = (10 * 100 + 10) * 4;
+        assert_eq!(&frame2[c2..c2 + 4], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn yuyv_to_bgra_converts_neutral_gray_accurately() {
+        // Y=128, U=128, V=128 -> neutral gray (~130)
+        let yuyv = [128u8, 128, 235, 128]; // 2x1: mid-gray then white
+        let mut dst = vec![0u8; 8];
+        yuyv_to_bgra(&yuyv, 2, 1, &mut dst);
+        // Pixel 0: gray with R==G==B
+        assert_eq!(dst[0], dst[1]);
+        assert_eq!(dst[1], dst[2]);
+        assert_eq!(dst[3], 255);
+        // Pixel 1: Y=235 -> white (255, 255, 255, 255)
+        assert_eq!(&dst[4..8], &[255, 255, 255, 255]);
+    }
+}

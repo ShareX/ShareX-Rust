@@ -376,9 +376,7 @@ impl AnimatedGifMakerWindow {
             .when(!enabled, |d| d.opacity(0.5))
             .child(div().flex_1().min_w_0().mr(px(8.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(input).appearance(false).px_0().disabled(!enabled), label).text_center(), input)))
             .child(
-                div()
-                    .h_full()
-                    .flex()
+                sharex_ui::text_menu::keeps_press(div().h_full().flex())
                     .child(spin("up", i::CHEVRON_UP, false).when(enabled, |d| d.on_click(step(true))))
                     .child(spin("down", i::CHEVRON_DOWN, true).when(enabled, |d| d.on_click(step(false)))),
             )

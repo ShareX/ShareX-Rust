@@ -271,7 +271,8 @@ pub fn combo_list(
 /// height 32 in settings. This is the frame at rest and hovered only; a `TextBox` takes [`text_box_frame_for`], which
 /// adds the focused look. Use this one for a `NumericUpDown`, whose focused look ShareX takes off
 /// (`NumericUpDown /template/ TextBox:focus` sets the border thickness to 0, so its frame stays 1px: measured on the
-/// reference's Upload settings, #521), and for a box that holds no input.
+/// reference's Upload settings, #521), and for a box that holds no input. Its padding and border send a press to the
+/// input inside ([`crate::text_menu::frame`]).
 pub fn text_box_frame(enabled: bool, p: &Palette) -> gpui::Div {
     let hover = hsla(p.control_background_hover);
     content_text(div())
@@ -285,6 +286,7 @@ pub fn text_box_frame(enabled: bool, p: &Palette) -> gpui::Div {
         .bg(hsla(if enabled { p.control_background } else { p.control_background_disabled }))
         .when(enabled, |d| d.hover(move |s| s.bg(hover)))
         .text_color(hsla(if enabled { p.text } else { p.text_secondary }))
+        .child(crate::text_menu::frame(enabled))
 }
 
 /// The frame of a `TextBox` around the text input whose focus handle is `focus` ([`text_box_frame`] with the focused
@@ -369,12 +371,12 @@ impl Element for FocusedBorder {
 /// The width, in logical pixels, GPUI lays out a `logical` border at on a display with this `scale` factor: whole
 /// device pixels, ties toward zero, at least one (`round_stroke_to_device_pixel`). A 1px border is 1 device pixel
 /// at 150%, not 1.5.
-fn laid_out_border(logical: f32, scale: f32) -> f32 {
+pub(crate) fn laid_out_border(logical: f32, scale: f32) -> f32 {
     (logical * scale - 0.5).ceil().max(1.0) / scale
 }
 
 /// The border and corner radius of a [`text_box_frame`].
-const TEXT_BOX_BORDER: f32 = 1.0;
+pub(crate) const TEXT_BOX_BORDER: f32 = 1.0;
 const TEXT_BOX_RADIUS: f32 = 4.0;
 
 /// The width of an editable `ComboBox`'s drop-down column: Fluent's template is a `Grid` with

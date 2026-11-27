@@ -212,7 +212,7 @@ impl PrintWindow {
                 }))
             })
             .child(div().flex_1().min_w_0().mr(px(8.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&self.margin).appearance(false).px_0(), tr(h::PrintWindow_Margin)).text_center(), &self.margin)))
-            .child(div().h_full().flex().child(spin("up", i::CHEVRON_UP, false, can_up).when(can_up, |d| d.on_click(step(1)))).child(spin("down", i::CHEVRON_DOWN, true, can_down).when(can_down, |d| d.on_click(step(-1)))))
+            .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", i::CHEVRON_UP, false, can_up).when(can_up, |d| d.on_click(step(1)))).child(spin("down", i::CHEVRON_DOWN, true, can_down).when(can_down, |d| d.on_click(step(-1)))))
     }
 
     /// A `CheckBox.print-option` (Regular, margin 0,1), indented 24 for the options under "Auto scale image".

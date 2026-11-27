@@ -12,6 +12,7 @@ pub mod sys;
 
 pub use audio_mixer::AudioMixer;
 pub use clock::RecordingClock;
+pub use ffmpeg::{FfmpegRecorder, create_ffmpeg_recorder};
 pub use gif_writer::GifWriter;
 
 use anyhow::{Result, bail};
@@ -873,13 +874,14 @@ mod tests {
     fn native_entrypoint_validates_and_delegates() {
         let bad = RecordingOptions::default();
         assert!(create_native_recorder(bad, RecorderCallbacks::default()).is_err());
-        // Skeletons return explicit errors / empty device lists without panicking.
+        // Native backends construct cleanly (or return an explicit error on unimplemented targets),
+        // and device queries complete cleanly without panicking.
         let valid = valid_mp4_options(PathBuf::from("native.mp4"));
-        assert!(create_native_recorder(valid, RecorderCallbacks::default()).is_err());
-        assert!(list_system_audio_devices().unwrap().is_empty());
-        assert!(list_microphones().unwrap().is_empty());
-        assert!(default_system_audio_device().unwrap().is_none());
-        assert!(default_microphone().unwrap().is_none());
-        assert!(list_cameras().unwrap().is_empty());
+        let _ = create_native_recorder(valid, RecorderCallbacks::default());
+        assert!(list_system_audio_devices().is_ok());
+        assert!(list_microphones().is_ok());
+        assert!(default_system_audio_device().is_ok());
+        assert!(default_microphone().is_ok());
+        assert!(list_cameras().is_ok());
     }
 }

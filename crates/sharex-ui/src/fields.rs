@@ -70,7 +70,8 @@ pub fn text_box(p: &Palette) -> gpui::Div {
 
 /// [`text_box`], disabled when `enabled` is false: ShareX's `TextBox:disabled` draws `Control.Background.Disabled` and
 /// keeps the text in `ShareX.Brush.Text.Secondary`, with no opacity (measured on the reference's Directory indexer,
-/// #504: 216 dark, 78 light), and takes no pointer.
+/// #504: 216 dark, 78 light), and takes no pointer. Its padding and border send a press to the input inside
+/// ([`crate::text_menu::frame`]).
 pub fn text_box_with(enabled: bool, p: &Palette) -> gpui::Div {
     let hover = hsla(p.control_background_hover);
     content_text(div())
@@ -85,6 +86,7 @@ pub fn text_box_with(enabled: bool, p: &Palette) -> gpui::Div {
         .when(enabled, |d| d.hover(move |s| s.bg(hover)))
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(if enabled { p.text } else { p.text_secondary }))
+        .child(crate::text_menu::frame(enabled))
 }
 
 /// [`text_box_with`] around the text input whose focus handle is `focus`, with a focused `TextBox`'s look
@@ -111,6 +113,7 @@ pub fn edit_combo_box(focus: &gpui::FocusHandle, p: &Palette) -> gpui::Div {
         .border_color(gpui::transparent_black())
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(p.text))
+        .child(crate::text_menu::combo_frame(crate::form::EDIT_COMBO_DROP_WIDTH))
         .child(crate::form::edit_combo_frame(focus, p))
 }
 
