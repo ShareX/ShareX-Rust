@@ -17,5 +17,6 @@ pub mod metadata;
 pub mod monitor_test;
 pub mod network_monitor;
 pub mod ruler;
+pub mod screen_color_picker;
 
 mod sys;
