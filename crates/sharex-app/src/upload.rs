@@ -145,7 +145,134 @@ pub enum Payload {
 /// Uploads the data of a task and finishes it (`DoUploadJob`). `job` is the task's `TaskJob`, and `file_path`
 /// the file the data came from (`Info.FilePath`): with the after capture `DeleteFile` task it is removed after a
 /// successful upload, and `deletes_file_after_upload` decides which jobs that is.
+///
+/// Data larger than `ShowLargeFileSizeWarning` MB opens the Large file upload window first; Cancel stops the task
+/// (`Stop()`), and "Don't show this message again." sets the limit to 0. A downloaded file is not checked: the
+/// reference checks it once the download has finished, which happens on the upload's own thread here.
 pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
+    // The task is preparing, and can be stopped, from here on, also while a window below waits for an answer.
+    prepare(item_id, cx);
+    let size = match &payload {
+        Payload::Data(_, data) => Some(data.len() as u64),
+        _ => None,
+    };
+    let config = &AppState::get(cx).config;
+    let limit = crate::upload_confirmation_window::large_file_limit(config.show_large_file_size_warning, config.binary_units);
+    if let (Some(size), Some(limit)) = (size, limit)
+        && size > limit
+    {
+        let answer = crate::upload_confirmation_window::ask(crate::upload_confirmation_window::Kind::LargeFile, cx);
+        cx.spawn(async move |cx| {
+            let answer = answer.recv().await.unwrap_or_default();
+            cx.update(|cx| {
+                if answer.dont_show_again {
+                    let state = AppState::get_mut(cx);
+                    state.config.show_large_file_size_warning = 0;
+                    state.save();
+                }
+                if answer.confirmed && !stop_requested(item_id, cx) {
+                    before_upload(item_id, payload, job, task, file_path, metadata, cx);
+                } else {
+                    stop_before_upload(item_id, cx);
+                }
+            });
+        })
+        .detach();
+        return;
+    }
+    before_upload(item_id, payload, job, task, file_path, metadata, cx);
+}
+
+/// `Status = TaskStatus.Preparing` with a stop flag, which the upload keeps using once it begins.
+fn prepare(item_id: u64, cx: &mut App) {
+    if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
+        t.status = TaskStatus::Preparing;
+        t.upload_cancel.get_or_insert_with(Default::default);
+    }
+    crate::main_window::refresh(cx);
+}
+
+/// Whether the task was stopped (`StopRequested`) while it waited for a window.
+fn stop_requested(item_id: u64, cx: &App) -> bool {
+    AppState::get(cx)
+        .tasks
+        .iter()
+        .find(|t| t.id == item_id)
+        .is_none_or(|t| t.upload_cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)))
+}
+
+/// A task stopped before its upload began (`WorkerTask.Stop` from `DoUploadJob`).
+fn stop_before_upload(item_id: u64, cx: &mut App) {
+    if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
+        t.status = TaskStatus::Stopped;
+        t.upload_cancel = None;
+    }
+    crate::main_window::refresh(cx);
+}
+
+/// The Before upload window, when the After capture task "Show before upload window" is on (`DoUploadJob`): Upload
+/// uploads with the destination picked there, anything else leaves the task without an upload (`cancelUpload`, which
+/// completes it with `IsURLExpected = false`). A download is uploaded without it.
+fn before_upload(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
+    use crate::before_upload_window::{self as window, DataType};
+    let data = match &payload {
+        Payload::Data(DataKind::Image, _) => Some(DataType::Image),
+        Payload::Data(DataKind::Text, _) => Some(DataType::Text),
+        Payload::Data(DataKind::File, _) => Some(DataType::File),
+        Payload::ShortenUrl(_) | Payload::ShareUrl(_) => Some(DataType::Url),
+        Payload::Download { .. } => None,
+    };
+    let Some(data) = data.filter(|_| task.after_capture_job.contains(AfterCaptureTasks::ShowBeforeUploadWindow)) else {
+        return begin(item_id, payload, job, task, file_path, metadata, None, cx);
+    };
+    // `Status = TaskStatus.Working` ("Uploading...") before the window opens.
+    if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
+        t.status = TaskStatus::Working;
+    }
+    crate::main_window::refresh(cx);
+    let (file_name, image) = AppState::get(cx).tasks.iter().find(|t| t.id == item_id).map(|t| (t.file_name.clone(), t.image.clone())).unwrap_or_default();
+    // `Info.Metadata.Image`, else the task's image file (`LoadImage(FilePath)`).
+    let image = image.or_else(|| {
+        let path = file_path.as_ref().filter(|p| sharex_core::files::is_image_file(p))?;
+        image::open(path).ok().map(|i| Arc::new(i.to_rgba8()))
+    });
+    let answer = window::ask(window::Info { data, file_name, image }, task.clone(), cx);
+    cx.spawn(async move |cx| {
+        let picked = answer.recv().await.ok().flatten();
+        cx.update(|cx| match picked {
+            _ if stop_requested(item_id, cx) => stop_before_upload(item_id, cx),
+            Some(window::Picked { task, target }) => begin(item_id, payload, job, task, file_path, metadata, target, cx),
+            None => skip_upload(item_id, job, &task, metadata, cx),
+        });
+    })
+    .detach();
+}
+
+/// A task whose upload was cancelled in the Before upload window: it completes without a URL (`IsURLExpected = false`),
+/// with its history, notification and the After upload window as for any other completed task. Its file is kept even
+/// with the after capture task "Delete file", which only follows a successful upload here (issue #135).
+fn skip_upload(item_id: u64, job: TaskJob, task: &TaskSettings, metadata: TaskMetadata, cx: &mut App) {
+    finish(item_id, skipped_upload_result(), 0, false, task.after_upload_job, task.advanced(), task.general(), job, None, String::new(), Vec::new(), metadata, cx);
+}
+
+/// What a task whose upload was cancelled ends with: no URL, and none expected.
+fn skipped_upload_result() -> UploadResult {
+    UploadResult { is_url_expected: false, ..Default::default() }
+}
+
+/// [`start`] once the data may be uploaded. `explicit` is a destination the user picked for this upload, which wins
+/// over the routes.
+#[allow(clippy::too_many_arguments)]
+fn begin(
+    item_id: u64,
+    payload: Payload,
+    job: TaskJob,
+    task: TaskSettings,
+    file_path: Option<PathBuf>,
+    metadata: TaskMetadata,
+    explicit: Option<sharex_uploaders::RouteTarget>,
+    cx: &mut App,
+) {
     let kind = match &payload {
         Payload::Data(k, _) | Payload::Download { kind: k, .. } => *k,
         Payload::ShortenUrl(_) | Payload::ShareUrl(_) => DataKind::File,
@@ -181,7 +308,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
             &routes,
             &task_route_overrides,
             &upload_settings.uploader_filters,
-            None,
+            explicit.as_ref(),
             kind,
             &file_name,
         );
@@ -236,7 +363,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
                     Some(secrets.as_ref()),
                     &task_route_overrides,
                     &upload_settings.uploader_filters,
-                    None,
+                    explicit.as_ref(),
                     kind,
                     data,
                     &file_name,
@@ -270,7 +397,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
                                 Some(secrets.as_ref()),
                                 &task_route_overrides,
                                 &upload_settings.uploader_filters,
-                                None,
+                                explicit.as_ref(),
                                 kind,
                                 Arc::from(data),
                                 &file_name,
@@ -532,7 +659,9 @@ fn finish(
         crate::main_window::refresh(cx);
         return;
     }
-    if succeeded && uploads(job) {
+    // `ThreadDoWork` runs `DoAfterUploadJobs` only for a result that expects a URL: not for a cancelled upload or a
+    // shared URL.
+    if succeeded && uploads(job) && result.is_url_expected {
         if after.contains(AfterUploadTasks::CopyURLToClipboard) {
             let text = if advanced.clipboard_content_format.is_empty() { url.clone() } else { parse_upload_info(&advanced.clipboard_content_format, &item, &result, elapsed) };
             if !text.is_empty() {
@@ -736,6 +865,15 @@ mod tests {
         for job in [TaskJob::Job, TaskJob::FileUpload, TaskJob::DataUpload, TaskJob::TextUpload, TaskJob::DownloadUpload, TaskJob::ShortenURL, TaskJob::ShareURL] {
             assert!(uploads(job), "{job:?}");
         }
+    }
+
+    #[test]
+    fn a_cancelled_before_upload_completes_without_a_url() {
+        // `cancelUpload`: `IsURLExpected = false`, so the task completes (and runs no after upload job that needs a URL).
+        let result = skipped_upload_result();
+        assert!(!result.is_error());
+        assert!(upload_succeeded(false, &result, result.best_url()));
+        assert!(result.best_url().is_empty());
     }
 
     #[test]
