@@ -993,18 +993,17 @@ impl StartScreen {
         let option = crate::startup::get(cx);
         let checked = option.checked;
         // A toggle switch named after the title beside it.
-        let startup = sharex_ui::a11y::switch(div().id("start-with-system"), option.text.clone(), checked)
-            .flex_none()
-            .mr(px(12.0))
-            .child(form::switch_pill(checked, p))
-            .when(!option.enabled, |d| d.opacity(0.4))
-            .when(option.enabled, |d| {
-                d.cursor_pointer().on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                    crate::startup::set(!checked, cx);
-                    cx.notify();
-                }))
-            })
-            .map(|d| sharex_ui::focus::tab_stop(d, option.enabled, p));
+        let startup = form::switch(
+            "start-with-system",
+            option.text.clone(),
+            checked,
+            option.enabled,
+            p,
+            cx.listener(move |_, _: &ClickEvent, _, cx| {
+                crate::startup::set(!checked, cx);
+                cx.notify();
+            }),
+        );
         div()
             .mt(px(20.0))
             .bg(hsla(p.background_panel))

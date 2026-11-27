@@ -199,23 +199,17 @@ impl Render for PackagerWindow {
                     .child(section_heading(tr(s::ImageEffectPackagerWindow_Package_preset), &p))
                     .child(row(tr(s::ImageEffectPackagerWindow_Assets_folder), &self.assets, "effects-packager-assets", Self::browse_assets, cx))
                     .child(row(tr(s::ImageEffectPackagerWindow_Package_file), &self.package, "effects-packager-file", Self::browse_package, cx))
-                    .child(
-                        div()
-                            .min_h(px(30.0))
-                            .flex()
-                            .items_center()
-                            .child(div().flex_1().font_weight(FontWeight::NORMAL).child(overwrite_label))
-                            .child(
-                                sharex_ui::a11y::switch(div().id("effects-packager-overwrite"), overwrite_label, overwrite)
-                                    .cursor_pointer()
-                                    .child(sharex_ui::form::switch_pill(overwrite, &p))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.overwrite = !this.overwrite;
-                                        cx.notify();
-                                    }))
-                                    .map(|d| sharex_ui::focus::tab_stop(d, true, &p)),
-                            ),
-                    ),
+                    .child(sharex_ui::form::switch_row(
+                        "effects-packager-overwrite",
+                        overwrite_label,
+                        overwrite,
+                        true,
+                        &p,
+                        cx.listener(|this, _, _, cx| {
+                            this.overwrite = !this.overwrite;
+                            cx.notify();
+                        }),
+                    )),
             )
             .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(self.status.clone()))
             .child(

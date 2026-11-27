@@ -467,17 +467,15 @@ impl InspectWindow {
                 .child(section_heading(tr(t::InspectWindowWindow_Window_settings).to_string()))
                 .child(
                     // `ToggleSwitch` with the same On and Off content beside the switch.
-                    sharex_ui::a11y::switch(div().id("always-on-top"), tr(t::InspectWindowWindow_Always_on_top), top_most)
-                        .h(px(32.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(12.0))
-                        .cursor_pointer()
-                        .font_weight(FontWeight::NORMAL)
-                        .child(sharex_ui::form::switch_pill(top_most, p))
-                        .child(tr(t::InspectWindowWindow_Always_on_top))
-                        .on_click(cx.listener(move |this, _, window, cx| this.set_top_most(!top_most, window, cx)))
-                        .map(|d| sharex_ui::focus::tab_stop(d, true, p)),
+                    sharex_ui::form::switch_with_content(
+                        "always-on-top",
+                        tr(t::InspectWindowWindow_Always_on_top),
+                        div().font_weight(FontWeight::NORMAL).child(tr(t::InspectWindowWindow_Always_on_top)),
+                        top_most,
+                        true,
+                        p,
+                        cx.listener(move |this, _, window, cx| this.set_top_most(!top_most, window, cx)),
+                    ),
                 )
                 .child(
                     div()

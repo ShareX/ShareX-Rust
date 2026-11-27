@@ -543,15 +543,15 @@ impl ImageEffectsWindow {
         match prop.kind {
             PropKind::Bool => {
                 let on = effect.bool(prop.name);
-                sharex_ui::a11y::switch(div().id(SharedString::from(format!("effects-bool-{row}"))), name, on)
-                    .h(px(32.0))
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .child(sharex_ui::form::switch_pill(on, p))
-                    .on_click(cx.listener(move |this, _, window, cx| this.with_effect(|e| e.set_bool(prop.name, !on), window, cx)))
-                    .map(|d| sharex_ui::focus::tab_stop(d, true, p))
-                    .into_any_element()
+                sharex_ui::form::switch(
+                    SharedString::from(format!("effects-bool-{row}")),
+                    name,
+                    on,
+                    true,
+                    p,
+                    cx.listener(move |this, _, window, cx| this.with_effect(|e| e.set_bool(prop.name, !on), window, cx)),
+                )
+                .into_any_element()
             }
             PropKind::Enum { resource, flags: true, values } => {
                 // `CreateFlagsEditor`: a check box per single-bit value.
