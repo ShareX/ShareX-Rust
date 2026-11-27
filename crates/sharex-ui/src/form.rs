@@ -822,7 +822,10 @@ impl Element for SwitchKnob {
             s.press.as_ref().map_or(knob_rest(on), |(press, _)| press.left())
         });
         let knob = Bounds::new(pill.origin + gpui::point(px(KNOB_INSET + left), px(KNOB_INSET)), gpui::size(px(KNOB_SIZE), px(KNOB_SIZE)));
-        let hitbox = enabled.then(|| window.insert_hitbox(knob, HitboxBehavior::Normal));
+        // `PART_MovingKnobs`, the 20x20 square around the knob: [`on_knob`] decides the circle, edge included, which a
+        // 10x10 hitbox would leave out at its right and bottom (a hitbox holds its origin but not its far edges).
+        let panel = Bounds::new(pill.origin + gpui::point(px(left), px(0.0)), gpui::size(px(SWITCH_PILL.1), px(SWITCH_PILL.1)));
+        let hitbox = enabled.then(|| window.insert_hitbox(panel, HitboxBehavior::Normal));
         KnobFrame { state, pill, knob, hitbox }
     }
 
