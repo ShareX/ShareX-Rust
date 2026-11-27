@@ -430,7 +430,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
         ToolCategory::new(
             tr(m::MainMenuBuilder_ToolCategorySystem),
             vec![
-                t!(MainMenuBuilder_BorderlessWindow, i::BORDERLESS_WINDOW),
+                ToolEntry { action: Rc::new(job(HotkeyType::BorderlessWindow)), ..t!(MainMenuBuilder_BorderlessWindow, i::BORDERLESS_WINDOW) },
                 { let mut clipboard_viewer = t!(MainMenuBuilder_ClipboardViewer, i::CLIPBOARD_VIEWER); clipboard_viewer.action = Rc::new(job(HotkeyType::ClipboardViewer)); clipboard_viewer },
                 inspect_window,
                 { let mut monitor_test = t!(MainMenuBuilder_MonitorTest, i::MONITOR_TEST); monitor_test.action = Rc::new(job(HotkeyType::MonitorTest)); monitor_test },
