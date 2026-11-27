@@ -682,12 +682,6 @@ fn format_cli_token(token: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-/// Formats a `dshow` device value the same way legacy `Helpers.EscapeCLIText` does for `video="..."`/`audio="..."`.
-fn escape_dshow_device(name: &str) -> String {
-    let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\"{escaped}\"")
-}
-
 fn append_input_device(args: &mut Vec<String>, input_device: &str, audio_buffer: bool) {
     args.push("-f".into());
     args.push(input_device.into());
@@ -866,10 +860,7 @@ pub fn build_ffmpeg_args(
                     if ffmpeg.is_audio_source_selected() {
                         append_input_device(&mut args, "dshow", true);
                         args.push("-i".into());
-                        args.push(format!(
-                            "audio={}",
-                            escape_dshow_device(&ffmpeg.audio_source)
-                        ));
+                        args.push(format!("audio={}", ffmpeg.audio_source));
                     }
                     append_input_device(&mut args, "gdigrab", false);
                     args.extend([
@@ -891,10 +882,7 @@ pub fn build_ffmpeg_args(
                     if ffmpeg.is_audio_source_selected() {
                         append_input_device(&mut args, "dshow", true);
                         args.push("-i".into());
-                        args.push(format!(
-                            "audio={}",
-                            escape_dshow_device(&ffmpeg.audio_source)
-                        ));
+                        args.push(format!("audio={}", ffmpeg.audio_source));
                     }
                     append_input_device(&mut args, "lavfi", false);
                     let mut filter = format!(
@@ -921,12 +909,9 @@ pub fn build_ffmpeg_args(
                     args.push("-framerate".into());
                     args.push(fps_str.clone());
                     args.push("-i".into());
-                    let mut spec = format!("video={}", escape_dshow_device(&ffmpeg.video_source));
+                    let mut spec = format!("video={}", ffmpeg.video_source);
                     if ffmpeg.is_audio_source_selected() {
-                        spec.push_str(&format!(
-                            ":audio={}",
-                            escape_dshow_device(&ffmpeg.audio_source)
-                        ));
+                        spec.push_str(&format!(":audio={}", ffmpeg.audio_source));
                     }
                     args.push(spec);
                 }
@@ -1017,10 +1002,7 @@ pub fn build_ffmpeg_args(
                 CapturePlatform::Windows => {
                     append_input_device(&mut args, "dshow", true);
                     args.push("-i".into());
-                    args.push(format!(
-                        "audio={}",
-                        escape_dshow_device(&ffmpeg.audio_source)
-                    ));
+                    args.push(format!("audio={}", ffmpeg.audio_source));
                 }
                 CapturePlatform::MacOs => {
                     let audio_idx = ffmpeg
@@ -1093,7 +1075,7 @@ pub fn build_ffmpeg_args(
         let dur = if is_custom_template {
             "$duration$".to_string()
         } else {
-            format!("{:.1}", options.duration_secs)
+            format!("{:.1}", options.duration_secs.max(0.1))
         };
         args.push("-t".into());
         args.push(dur);
@@ -1545,6 +1527,8 @@ pub fn encode_two_pass_gif(
 }
 
 /// Runs second-pass video/animated-image encoding from a lossless first-pass file.
+///
+/// Returns the resolved output file path (with the codec's container extension applied).
 pub fn encode_two_pass_video(
     ffmpeg_path: &Path,
     input: &Path,
@@ -1553,8 +1537,9 @@ pub fn encode_two_pass_video(
     ffmpeg: &FFmpegOptions,
     callbacks: &RecorderCallbacks,
     abort_flag: Option<&AtomicBool>,
-) -> Result<()> {
-    if let Some(parent) = output.parent()
+) -> Result<PathBuf> {
+    let resolved_output = with_extension(output, ffmpeg.extension());
+    if let Some(parent) = resolved_output.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)?;
@@ -1563,7 +1548,7 @@ pub fn encode_two_pass_video(
         is_recording: false,
         is_lossless: false,
         input_path: Some(input.to_path_buf()),
-        output_path: output.to_path_buf(),
+        output_path: resolved_output.clone(),
         fps: fps.max(1),
         capture_area: PixelRect::default(),
         duration_secs: 0.0,
@@ -1583,7 +1568,7 @@ pub fn encode_two_pass_video(
         abort_flag,
         DEFAULT_STOP_TIMEOUT,
     )?;
-    Ok(())
+    Ok(resolved_output)
 }
 
 /// Default timeout waiting for FFmpeg to exit after sending `q\n` before force-killing.
@@ -1840,14 +1825,14 @@ pub struct FfmpegRecorder {
 impl FfmpegRecorder {
     /// Creates a new [`FfmpegRecorder`] using resolved defaults for the current platform.
     pub fn new(
-        options: RecordingOptions,
-        ffmpeg: FFmpegOptions,
+        mut options: RecordingOptions,
+        mut ffmpeg: FFmpegOptions,
         two_pass: bool,
         callbacks: RecorderCallbacks,
     ) -> Result<Self> {
-        let mut ffmpeg = ffmpeg;
         ffmpeg.fix_sources();
         validate_ffmpeg_recording(&options, &ffmpeg)?;
+        options.output_path = with_extension(&options.output_path, ffmpeg.extension());
         let ffmpeg_path = default_ffmpeg_path(&ffmpeg);
         let platform = CapturePlatform::current();
         Ok(Self {
@@ -1955,16 +1940,18 @@ impl FfmpegRecorder {
     }
 
     fn spawn_segment(&mut self) -> Result<()> {
-        let seg_path = self.next_segment_path();
         let remaining_duration = if self.options.duration > Duration::ZERO {
             let elapsed = self.clock.elapsed();
-            self.options
-                .duration
-                .saturating_sub(elapsed)
-                .as_secs_f32()
+            let remaining = self.options.duration.saturating_sub(elapsed);
+            if remaining.is_zero() {
+                self.stop_requested.store(true, Ordering::Release);
+                return Ok(());
+            }
+            remaining.as_secs_f32()
         } else {
             0.0
         };
+        let seg_path = self.next_segment_path();
         let cmd = FfmpegCommandOptions {
             is_recording: true,
             is_lossless: self.two_pass,
@@ -2081,7 +2068,9 @@ impl RecorderBackend for FfmpegRecorder {
             self.options.target = RecordingTarget::Region(region);
         }
         self.spawn_segment()?;
-        self.clock.resume();
+        if self.active_process.is_some() {
+            self.clock.resume();
+        }
         self.paused = false;
         Ok(())
     }
@@ -2192,7 +2181,7 @@ impl RecorderBackend for FfmpegRecorder {
         };
 
         if self.two_pass {
-            let encode_res = if self.ffmpeg.video_codec == FFmpegVideoCodec::gif {
+            let encode_res: Result<()> = if self.ffmpeg.video_codec == FFmpegVideoCodec::gif {
                 encode_two_pass_gif(
                     &self.ffmpeg_path,
                     &merged_path,
@@ -2211,6 +2200,9 @@ impl RecorderBackend for FfmpegRecorder {
                     &self.callbacks,
                     Some(&self.abort_requested),
                 )
+                .map(|written_path| {
+                    self.options.output_path = written_path;
+                })
             };
             if let Err(err) = encode_res {
                 self.finished = true;
@@ -2907,6 +2899,111 @@ exit 0
         aborted.request_abort();
         assert!(aborted.wait().is_err());
         assert!(!aborted_path.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dshow_args_have_no_literal_embedded_quotes() {
+        let mut win = base_cmd(CapturePlatform::Windows);
+        win.ffmpeg.video_source = FFmpegOptions::DEVICE_GDI_GRAB.into();
+        win.ffmpeg.audio_source = "Microphone (USB)".into();
+        let args = build_ffmpeg_args(&win, false).unwrap();
+        assert!(args.iter().any(|a| a == "audio=Microphone (USB)"));
+        assert!(!args.iter().any(|a| a.contains('"')));
+        let preview = format_cli_args(&args);
+        assert!(preview.contains("\"audio=Microphone (USB)\""));
+        assert!(!preview.contains("\\\""));
+
+        win.ffmpeg.video_source = FFmpegOptions::DEVICE_SCREEN_CAPTURE_RECORDER.into();
+        let dshow_args = build_ffmpeg_args(&win, false).unwrap();
+        assert!(
+            dshow_args
+                .iter()
+                .any(|a| a == "video=screen-capture-recorder:audio=Microphone (USB)")
+        );
+        assert!(!dshow_args.iter().any(|a| a.contains('"')));
+    }
+
+    #[test]
+    fn two_pass_video_extension_matches_result_and_exhausted_duration_stops_on_resume() {
+        if Os::current() == Os::Windows {
+            return;
+        }
+        let dir = temp_dir("two-pass-ext");
+        let fake_ffmpeg = dir.join("fake-ffmpeg-2p.sh");
+        let log_file = dir.join("calls.log");
+        let script = format!(
+            r#"#!/bin/sh
+echo "CALL: $*" >> "{log}"
+out=""
+for arg in "$@"; do
+    out="$arg"
+done
+case " $* " in
+    *" -c:v libvpx-vp9 "*)
+        printf "WEBM_2P" > "$out"
+        exit 0
+        ;;
+    *)
+        while IFS= read -r line; do
+            case "$line" in
+                q*) break ;;
+            esac
+        done
+        printf "LOSSLESS_SEG" > "$out"
+        exit 0
+        ;;
+esac
+"#,
+            log = log_file.display()
+        );
+        std::fs::write(&fake_ffmpeg, script).unwrap();
+        assert!(Command::new("chmod")
+            .args(["+x", &fake_ffmpeg.to_string_lossy()])
+            .status()
+            .unwrap()
+            .success());
+
+        // Pass `.mp4` output path with VP9 codec (which writes `.webm`):
+        // RecordingResult.output_path must match the actual written `.webm` file.
+        let requested_path = dir.join("clip.mp4");
+        let expected_path = dir.join("clip.webm");
+        let opts = RecordingOptions {
+            output_path: requested_path,
+            target: RecordingTarget::Region(PixelRect::new(0, 0, 320, 240)),
+            frames_per_second: 30,
+            duration: Duration::from_millis(50),
+            ..RecordingOptions::default()
+        };
+        let ffmpeg_opts = FFmpegOptions {
+            video_source: DEVICE_X11_GRAB.into(),
+            video_codec: FFmpegVideoCodec::libvpx_vp9,
+            ..FFmpegOptions::default()
+        };
+
+        let mut recorder =
+            FfmpegRecorder::new(opts, ffmpeg_opts, true, RecorderCallbacks::default())
+                .unwrap()
+                .with_ffmpeg_path(&fake_ffmpeg)
+                .with_platform(CapturePlatform::LinuxX11)
+                .with_x11_display(":99");
+
+        recorder.start().unwrap();
+        // Wait until the 50ms fixed duration is exhausted before pausing and resuming.
+        thread::sleep(Duration::from_millis(70));
+        recorder.pause().unwrap();
+        // Resuming after fixed duration is exhausted must not spawn a second unbounded segment.
+        recorder.resume(None).unwrap();
+        assert!(recorder.active_process.is_none());
+
+        let result = recorder.wait().unwrap();
+        assert_eq!(result.output_path, expected_path);
+        assert_eq!(std::fs::read(&expected_path).unwrap(), b"WEBM_2P");
+
+        // Verify only 1 recording pass + 1 encode pass occurred (no second unbounded capture).
+        let calls = std::fs::read_to_string(&log_file).unwrap();
+        assert_eq!(calls.lines().count(), 2, "unexpected calls:\n{calls}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
