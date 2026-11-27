@@ -55,6 +55,7 @@ pub mod quick_task_menu;
 pub mod quick_task_menu_editor;
 pub mod response_window;
 pub mod ruler;
+pub mod screen_color_picker;
 pub mod start_screen;
 pub mod settings_transfer;
 pub(crate) mod startup;
@@ -733,17 +734,7 @@ fn system_language() -> String {
 fn init_screen_color_picker(cx: &mut App) {
     use sharex_ui::color_picker::{RecentColors, ScreenColorPickerHook};
     cx.set_global(RecentColors::default());
-    cx.set_global(ScreenColorPickerHook(std::rc::Rc::new(|done, cx| match sharex_capture::capture_all() {
-        Ok(screenshot) => {
-            if let Err(e) = sharex_region::pick_color(screenshot, cx, done) {
-                log::error!("screen color picker failed: {e:#}");
-            }
-        }
-        Err(e) => {
-            log::error!("capture failed: {e:#}");
-            done(None, cx);
-        }
-    })));
+    cx.set_global(ScreenColorPickerHook(std::rc::Rc::new(|done, cx| crate::screen_color_picker::pick_for_color_picker(cx, done))));
 }
 
 /// Shares `ApplicationConfig.RecentColors` with the color pickers (`ApplicationSettingsRuntime.InitializeAsync`),

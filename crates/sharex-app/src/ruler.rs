@@ -84,7 +84,7 @@ fn contrast_ratio(a: Rgba8, b: Rgba8) -> f64 {
 
 /// Captured pixels per window point on a monitor. This is the monitor's scale, except on macOS, where every monitor
 /// is captured at the highest scale of all of them.
-fn pixels_per_point(m: &MonitorInfo) -> f32 {
+pub(crate) fn pixels_per_point(m: &MonitorInfo) -> f32 {
     if m.logical.2 > 0.0 { m.bounds.width as f32 / m.logical.2 } else { m.scale_factor }
 }
 
@@ -580,7 +580,7 @@ fn try_open(cx: &mut App) -> anyhow::Result<()> {
 }
 
 /// The size a layer surface asks for: the monitor's logical rectangle (never 0x0).
-fn layer_bounds(m: &MonitorInfo) -> Bounds<Pixels> {
+pub(crate) fn layer_bounds(m: &MonitorInfo) -> Bounds<Pixels> {
     let (x, y, w, h) = m.logical;
     Bounds::new(point(px(x), px(y)), size(px(w.max(1.0)), px(h.max(1.0))))
 }
