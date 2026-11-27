@@ -79,6 +79,71 @@ pub fn registry_string(hive: HKEY, key: &str, name: &str) -> Option<String> {
     None
 }
 
+/// The time zones under `HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Time Zones`, as .NET's
+/// `TimeZoneInfo.GetSystemTimeZones` reads them on Windows: the key name is the id, the display name is the
+/// localized `MUI_Display` (`Display` when that can't be loaded), and the base offset is minus the `TZI` bias.
+/// `None` when the key can't be read.
+pub fn system_time_zones() -> Option<Vec<super::SystemTimeZone>> {
+    use windows_sys::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegLoadMUIStringW, RegOpenKeyExW, KEY_READ, RRF_RT_REG_BINARY};
+    const KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Time Zones";
+    let key = wide(KEY);
+    let mut root: HKEY = std::ptr::null_mut();
+    // SAFETY: `key` is NUL-terminated and `root` receives the opened key, closed below.
+    if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, key.as_ptr(), 0, KEY_READ, &mut root) } != ERROR_SUCCESS {
+        return None;
+    }
+    let mut zones = Vec::new();
+    for index in 0.. {
+        let mut name = [0u16; 256];
+        let mut len = name.len() as u32;
+        // SAFETY: `name` holds `len` characters; the class and time outputs are not asked for.
+        let status = unsafe {
+            RegEnumKeyExW(root, index, name.as_mut_ptr(), &mut len, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut())
+        };
+        if status != ERROR_SUCCESS {
+            break;
+        }
+        let id = String::from_utf16_lossy(&name[..len as usize]);
+        let sub = wide(&id);
+        let mut zone: HKEY = std::ptr::null_mut();
+        // SAFETY: as above, relative to the open `root`.
+        if unsafe { RegOpenKeyExW(root, sub.as_ptr(), 0, KEY_READ, &mut zone) } != ERROR_SUCCESS {
+            continue;
+        }
+        // `MUI_Display` names a string in tzres.dll in the user's language.
+        let mut display = [0u16; 256];
+        let mut written = 0u32;
+        let mui = wide("MUI_Display");
+        // SAFETY: `display` is valid for its size in bytes; no directory is given, so the system's is used.
+        let loaded = unsafe {
+            RegLoadMUIStringW(zone, mui.as_ptr(), display.as_mut_ptr(), (display.len() * 2) as u32, &mut written, 0, std::ptr::null())
+        } == ERROR_SUCCESS;
+        let display = if loaded {
+            let text = &display[..(written as usize / 2).min(display.len())];
+            String::from_utf16_lossy(&text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())])
+        } else {
+            registry_string(HKEY_LOCAL_MACHINE, &format!(r"{KEY}\{id}"), "Display").unwrap_or_else(|| id.clone())
+        };
+        // `TZI`: a `REG_TZI_FORMAT`, whose first field is the bias in minutes (UTC = local + bias).
+        let mut tzi = [0u8; 44];
+        let mut size = tzi.len() as u32;
+        let empty = wide("");
+        let tzi_name = wide("TZI");
+        // SAFETY: `tzi` is valid for `size` bytes.
+        let status = unsafe { RegGetValueW(zone, empty.as_ptr(), tzi_name.as_ptr(), RRF_RT_REG_BINARY, std::ptr::null_mut(), tzi.as_mut_ptr().cast(), &mut size) };
+        // SAFETY: `zone` was opened above.
+        unsafe { RegCloseKey(zone) };
+        if status != ERROR_SUCCESS || size < 4 {
+            continue;
+        }
+        let bias = i32::from_le_bytes([tzi[0], tzi[1], tzi[2], tzi[3]]);
+        zones.push(super::SystemTimeZone { id, display_name: display, base_utc_offset_minutes: -bias });
+    }
+    // SAFETY: `root` was opened above.
+    unsafe { RegCloseKey(root) };
+    Some(zones)
+}
+
 /// `MoveFileExW(from, to, 0)`: a move that fails when `to` exists.
 pub fn rename_no_replace(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
