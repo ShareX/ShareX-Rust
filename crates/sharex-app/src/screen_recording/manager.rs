@@ -1,0 +1,1607 @@
+//! Screen recording orchestration, atomic output commits, and task pipeline handoff
+//! (`ScreenRecordManager.cs`).
+
+use super::record_window::{
+    RecordControlAction, RecordControlState, ScreenRecordState, ScreenRecordWindow,
+    ScreenRecordingStatus,
+};
+use super::setup_bar::{self, ScreenRecorderBarWindow};
+use crate::state::AppState;
+use crate::tasks::TaskItem;
+use gpui::{App, Global, WindowHandle};
+use sharex_core::drawing::DRect;
+use sharex_core::enums::{FFmpegVideoCodec, ScreenRecordOutput, ScreenRecordStartMethod};
+use sharex_core::settings::{FFmpegOptions, TaskSettings, TaskSettingsCapture};
+use sharex_core::task_helpers::{self, TaskMetadata};
+use sharex_core::{AfterCaptureTasks, TaskJob, TaskStatus};
+use sharex_icons::app as i;
+use sharex_l10n::{main as m, screen_capture as sc, tr};
+use sharex_record::{
+    PixelRect, RecorderBackend, RecorderCallbacks, RecordingOptions, RecordingResult,
+    RecordingTarget,
+};
+use sharex_ui::flyout::FlyoutEntry;
+use sharex_uploaders::DataKind;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+static TEMP_NONCE: AtomicU64 = AtomicU64::new(1);
+
+/// Returns whether even width and height are required for the current recording mode
+/// (`ScreenRecordManager.cs` line 180).
+pub fn is_even_size_required(use_native: bool, is_gif: bool, ffmpeg: &FFmpegOptions) -> bool {
+    if use_native {
+        !is_gif
+    } else {
+        ffmpeg.is_even_size_required()
+    }
+}
+
+/// Intersects `region` with `screen_bounds`, optionally rounds width and height down to even
+/// integers, and returns `None` when the resulting region is smaller than `2x2` pixels.
+pub fn clamp_and_round_region(
+    region: PixelRect,
+    screen_bounds: PixelRect,
+    even_size: bool,
+) -> Option<PixelRect> {
+    let x = region.x.max(screen_bounds.x);
+    let y = region.y.max(screen_bounds.y);
+    let right = region.right().min(screen_bounds.right());
+    let bottom = region.bottom().min(screen_bounds.bottom());
+    if right <= x || bottom <= y {
+        return None;
+    }
+    let mut width = (right - x) as u32;
+    let mut height = (bottom - y) as u32;
+    if even_size {
+        width &= !1;
+        height &= !1;
+    }
+    (width >= 2 && height >= 2).then_some(PixelRect::new(x, y, width, height))
+}
+
+/// Determines the output file extension matching `ScreenRecordManager.cs` lines 258-270.
+pub fn output_extension(use_native: bool, is_gif: bool, capture: &TaskSettingsCapture) -> &'static str {
+    if use_native && is_gif {
+        "gif"
+    } else if use_native || capture.screen_record_two_pass_encoding {
+        "mp4"
+    } else {
+        capture.ffmpeg_options.extension()
+    }
+}
+
+/// Builds a unique temporary recording path in the same directory as `final_path` so committing
+/// the completed recording is an atomic rename on the same filesystem.
+pub fn temp_recording_path(final_path: &Path, nonce: u64) -> PathBuf {
+    let parent = final_path.parent().unwrap_or_else(|| Path::new(""));
+    let stem = final_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "recording".to_string());
+    let ext = final_path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    parent.join(format!("{stem}-recording-{nonce:016x}{ext}"))
+}
+
+/// Atomically moves `temp_path` to `final_path`. When `replace_existing` is false and `final_path`
+/// already exists, returns an error without overwriting the existing file.
+pub fn commit_temp_output(
+    temp_path: &Path,
+    final_path: &Path,
+    replace_existing: bool,
+) -> anyhow::Result<()> {
+    if !replace_existing && final_path.exists() {
+        anyhow::bail!(
+            "Output file '{}' already exists and replace_existing is false; completed recording kept at '{}'.",
+            final_path.display(),
+            temp_path.display()
+        );
+    }
+    if let Some(parent) = final_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::rename(temp_path, final_path) {
+        Ok(()) => Ok(()),
+        Err(err) if replace_existing && final_path.exists() => {
+            std::fs::remove_file(final_path)?;
+            std::fs::rename(temp_path, final_path).map_err(|e| {
+                anyhow::anyhow!(
+                    "The recording finished, but its output could not be moved to '{}': {e} (original error: {err}). The completed recording is available at '{}'.",
+                    final_path.display(),
+                    temp_path.display()
+                )
+            })
+        }
+        Err(err) => anyhow::bail!(
+            "The recording finished, but its output could not be moved to '{}': {err}. The completed recording is available at '{}'.",
+            final_path.display(),
+            temp_path.display()
+        ),
+    }
+}
+
+/// Configuration for a pure, testable [`RecordingSession`].
+#[derive(Clone, Debug)]
+pub struct RecordingSessionConfig {
+    pub final_output_path: PathBuf,
+    pub replace_existing: bool,
+    pub capture: TaskSettingsCapture,
+    pub region: PixelRect,
+    pub capture_window: Option<u64>,
+    pub is_gif: bool,
+    pub use_native: bool,
+}
+
+/// Outcome of a [`RecordingSession`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecordingSessionOutcome {
+    Completed {
+        path: PathBuf,
+        result: RecordingResult,
+    },
+    Aborted,
+    Failed(String),
+}
+
+/// Commands sent from the UI/hotkeys to the background recording runner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunnerCommand {
+    WakeGate,
+    Pause,
+    Resume(Option<PixelRect>),
+    Stop,
+    Abort,
+    Restart,
+}
+
+/// Events sent from the background recording runner back to the UI.
+#[derive(Clone, Debug)]
+pub enum RunnerEvent {
+    State(ScreenRecordState),
+    Countdown(Duration),
+    EncodingProgress(u8),
+    Diagnostic(String),
+    Finished(RecordingSessionOutcome),
+}
+
+/// Pure session orchestrator driving any `RecorderBackend` factory (used directly with
+/// `sharex_record::FakeRecorder` in tests and with native/FFmpeg backends at runtime).
+pub struct RecordingSession<F> {
+    config: RecordingSessionConfig,
+    factory: F,
+}
+
+impl<F> RecordingSession<F>
+where
+    F: FnMut(RecordingOptions, RecorderCallbacks) -> anyhow::Result<Box<dyn RecorderBackend>>,
+{
+    pub fn new(config: RecordingSessionConfig, factory: F) -> Self {
+        Self { config, factory }
+    }
+
+    /// Runs the recording lifecycle synchronously (on a worker thread in production, or directly in
+    /// unit tests), reading commands from `cmd_rx` and pushing UI updates to `emit`.
+    pub fn run(
+        mut self,
+        cmd_rx: &mpsc::Receiver<RunnerCommand>,
+        mut emit: impl FnMut(RunnerEvent),
+    ) -> RecordingSessionOutcome {
+        let nonce = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
+        let temp_path = temp_recording_path(&self.config.final_output_path, nonce);
+        let mut current_region = self.config.region;
+
+        loop {
+            let target = match self.config.capture_window {
+                Some(handle) if handle != 0 => RecordingTarget::Window(handle),
+                _ => RecordingTarget::Region(current_region),
+            };
+            let mut options = RecordingOptions::from_task_settings(
+                &self.config.capture,
+                &temp_path,
+                target,
+            );
+            if self.config.is_gif {
+                options.capture_system_audio = false;
+                options.capture_microphone = false;
+            }
+
+            let (cb_tx, cb_rx) = mpsc::channel::<RunnerEvent>();
+            let callbacks = RecorderCallbacks {
+                on_diagnostic: Some({
+                    let tx = cb_tx.clone();
+                    Arc::new(move |msg| {
+                        let _ = tx.send(RunnerEvent::Diagnostic(msg));
+                    })
+                }),
+                on_encoding_progress: Some({
+                    let tx = cb_tx.clone();
+                    Arc::new(move |pct| {
+                        let _ = tx.send(RunnerEvent::EncodingProgress(pct));
+                    })
+                }),
+            };
+
+            let mut recorder = match (self.factory)(options.clone(), callbacks) {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = std::fs::remove_file(&temp_path);
+                    let outcome = RecordingSessionOutcome::Failed(format!("{e:#}"));
+                    emit(RunnerEvent::Finished(outcome.clone()));
+                    return outcome;
+                }
+            };
+
+            emit(RunnerEvent::State(ScreenRecordState::BeforeStart));
+            if let Err(e) = recorder.prepare() {
+                let _ = std::fs::remove_file(&temp_path);
+                let outcome = RecordingSessionOutcome::Failed(format!("{e:#}"));
+                emit(RunnerEvent::Finished(outcome.clone()));
+                return outcome;
+            }
+
+            // Start delay countdown.
+            let delay = if self.config.capture.screen_record_start_delay_enabled
+                && self.config.capture.screen_record_start_delay > 0.0
+            {
+                Duration::try_from_secs_f32(self.config.capture.screen_record_start_delay)
+                    .unwrap_or(Duration::ZERO)
+            } else {
+                Duration::ZERO
+            };
+
+            let mut aborted_early = false;
+            let mut restart_requested = false;
+            if delay > Duration::ZERO {
+                emit(RunnerEvent::Countdown(delay));
+                let deadline = Instant::now() + delay;
+                while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+                    if rem.is_zero() {
+                        break;
+                    }
+                    match cmd_rx.recv_timeout(rem.min(Duration::from_millis(20))) {
+                        Ok(RunnerCommand::WakeGate) => break,
+                        Ok(RunnerCommand::Abort) | Ok(RunnerCommand::Stop) => {
+                            aborted_early = true;
+                            break;
+                        }
+                        Ok(RunnerCommand::Restart) => {
+                            restart_requested = true;
+                            break;
+                        }
+                        Ok(RunnerCommand::Resume(Some(moved))) => {
+                            current_region = moved;
+                        }
+                        Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            aborted_early = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if aborted_early {
+                recorder.request_abort();
+                let _ = std::fs::remove_file(&temp_path);
+                emit(RunnerEvent::State(ScreenRecordState::RecordingEnd));
+                emit(RunnerEvent::Finished(RecordingSessionOutcome::Aborted));
+                return RecordingSessionOutcome::Aborted;
+            }
+            if restart_requested {
+                recorder.request_abort();
+                let _ = std::fs::remove_file(&temp_path);
+                continue;
+            }
+
+            // If region moved before start, rebuild recorder for final coordinates.
+            if self.config.capture_window.is_none()
+                && options.target != RecordingTarget::Region(current_region)
+            {
+                let mut moved_opts = options;
+                moved_opts.target = RecordingTarget::Region(current_region);
+                let callbacks2 = RecorderCallbacks {
+                    on_diagnostic: Some({
+                        let tx = cb_tx.clone();
+                        Arc::new(move |msg| {
+                            let _ = tx.send(RunnerEvent::Diagnostic(msg));
+                        })
+                    }),
+                    on_encoding_progress: Some({
+                        let tx = cb_tx.clone();
+                        Arc::new(move |pct| {
+                            let _ = tx.send(RunnerEvent::EncodingProgress(pct));
+                        })
+                    }),
+                };
+                recorder = match (self.factory)(moved_opts, callbacks2) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&temp_path);
+                        let outcome = RecordingSessionOutcome::Failed(format!("{e:#}"));
+                        emit(RunnerEvent::Finished(outcome.clone()));
+                        return outcome;
+                    }
+                };
+                if let Err(e) = recorder.prepare() {
+                    let _ = std::fs::remove_file(&temp_path);
+                    let outcome = RecordingSessionOutcome::Failed(format!("{e:#}"));
+                    emit(RunnerEvent::Finished(outcome.clone()));
+                    return outcome;
+                }
+            }
+
+            emit(RunnerEvent::State(ScreenRecordState::AfterStart));
+            if let Err(e) = recorder.start() {
+                let _ = std::fs::remove_file(&temp_path);
+                emit(RunnerEvent::State(ScreenRecordState::RecordingEnd));
+                let outcome = RecordingSessionOutcome::Failed(format!("{e:#}"));
+                emit(RunnerEvent::Finished(outcome.clone()));
+                return outcome;
+            }
+            emit(RunnerEvent::State(ScreenRecordState::AfterRecordingStart));
+
+            // Active capture loop: process Pause/Resume/Stop/Abort/Restart and fixed duration.
+            let fixed_duration = if self.config.capture.screen_record_fixed_duration
+                && self.config.capture.screen_record_duration > 0.0
+            {
+                Duration::try_from_secs_f32(self.config.capture.screen_record_duration)
+                    .unwrap_or(Duration::ZERO)
+            } else {
+                Duration::ZERO
+            };
+            let mut active_elapsed = Duration::ZERO;
+            let mut segment_start = Some(Instant::now());
+            let mut aborted = false;
+            let mut stopped = false;
+
+            while !aborted && !stopped && !restart_requested {
+                while let Ok(ev) = cb_rx.try_recv() {
+                    emit(ev);
+                }
+
+                if fixed_duration > Duration::ZERO {
+                    let current_elapsed = active_elapsed
+                        + segment_start.map_or(Duration::ZERO, |s| s.elapsed());
+                    if current_elapsed >= fixed_duration {
+                        recorder.request_stop();
+                        break;
+                    }
+                }
+
+                match cmd_rx.recv_timeout(Duration::from_millis(20)) {
+                    Ok(RunnerCommand::Pause) => {
+                        if let Some(s) = segment_start.take() {
+                            active_elapsed += s.elapsed();
+                        }
+                        if let Err(e) = recorder.pause() {
+                            emit(RunnerEvent::Diagnostic(format!("pause failed: {e:#}")));
+                        }
+                    }
+                    Ok(RunnerCommand::Resume(moved)) => {
+                        if let Some(r) = moved {
+                            current_region = r;
+                        }
+                        let arg = if self.config.capture_window.is_none() {
+                            moved
+                        } else {
+                            None
+                        };
+                        if let Err(e) = recorder.resume(arg) {
+                            emit(RunnerEvent::Diagnostic(format!("resume failed: {e:#}")));
+                        }
+                        if segment_start.is_none() {
+                            segment_start = Some(Instant::now());
+                        }
+                    }
+                    Ok(RunnerCommand::Stop) => {
+                        recorder.request_stop();
+                        stopped = true;
+                    }
+                    Ok(RunnerCommand::Abort) => {
+                        recorder.request_abort();
+                        aborted = true;
+                    }
+                    Ok(RunnerCommand::Restart) => {
+                        recorder.request_abort();
+                        restart_requested = true;
+                    }
+                    Ok(RunnerCommand::WakeGate) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        recorder.request_stop();
+                        stopped = true;
+                    }
+                }
+            }
+
+            let wait_result = recorder.wait();
+            let mut saw_encoding = false;
+            while let Ok(ev) = cb_rx.try_recv() {
+                if let RunnerEvent::EncodingProgress(pct) = ev {
+                    if !saw_encoding {
+                        saw_encoding = true;
+                        emit(RunnerEvent::State(ScreenRecordState::RecordingEnd));
+                        emit(RunnerEvent::State(ScreenRecordState::Encoding));
+                    }
+                    emit(RunnerEvent::EncodingProgress(pct));
+                } else {
+                    emit(ev);
+                }
+            }
+            if !saw_encoding {
+                emit(RunnerEvent::State(ScreenRecordState::RecordingEnd));
+            }
+
+            if restart_requested {
+                let _ = std::fs::remove_file(&temp_path);
+                continue;
+            }
+
+            if aborted {
+                let _ = std::fs::remove_file(&temp_path);
+                emit(RunnerEvent::Finished(RecordingSessionOutcome::Aborted));
+                return RecordingSessionOutcome::Aborted;
+            }
+
+            match wait_result {
+                Ok(mut result) => {
+                    if let Err(e) = commit_temp_output(
+                        &temp_path,
+                        &self.config.final_output_path,
+                        self.config.replace_existing,
+                    ) {
+                        let outcome = RecordingSessionOutcome::Failed(format!("{e:#}"));
+                        emit(RunnerEvent::Finished(outcome.clone()));
+                        return outcome;
+                    }
+                    result.output_path = self.config.final_output_path.clone();
+                    let outcome = RecordingSessionOutcome::Completed {
+                        path: self.config.final_output_path.clone(),
+                        result,
+                    };
+                    emit(RunnerEvent::Finished(outcome.clone()));
+                    return outcome;
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&temp_path);
+                    let outcome = RecordingSessionOutcome::Failed(format!("{e:#}"));
+                    emit(RunnerEvent::Finished(outcome.clone()));
+                    return outcome;
+                }
+            }
+        }
+    }
+}
+
+/// Active screen recording phase tracked globally in GPUI `App`.
+#[derive(Default)]
+struct ScreenRecordGlobal {
+    phase: ActivePhase,
+    highlighter_started_by_recording: bool,
+}
+
+#[derive(Default)]
+enum ActivePhase {
+    #[default]
+    Idle,
+    SelectingRegion,
+    SetupBar(WindowHandle<ScreenRecorderBarWindow>),
+    Recording {
+        window: WindowHandle<ScreenRecordWindow>,
+        cmd_tx: mpsc::Sender<RunnerCommand>,
+    },
+}
+
+impl Global for ScreenRecordGlobal {}
+
+/// Returns whether a screen recording workflow (selection, setup bar, or live recording) is active.
+pub fn is_recording(cx: &App) -> bool {
+    cx.try_global::<ScreenRecordGlobal>()
+        .is_some_and(|g| !matches!(g.phase, ActivePhase::Idle))
+}
+
+/// Tray menu entries shown at the top of the tray menu while a recording is active.
+pub fn recording_tray_entries(cx: &App) -> Vec<FlyoutEntry> {
+    let Some(global) = cx.try_global::<ScreenRecordGlobal>() else {
+        return Vec::new();
+    };
+    match &global.phase {
+        ActivePhase::SetupBar(_) => vec![
+            FlyoutEntry::item(tr(m::ScreenRecorderBar_Record), i::CIRCLE_PLAY, |cx| {
+                if let Some(g) = cx.try_global::<ScreenRecordGlobal>()
+                    && let ActivePhase::SetupBar(bar) = g.phase
+                {
+                    let _ = bar.update(cx, |view, window, cx| view.request_record(window, cx));
+                }
+            }),
+            FlyoutEntry::item(tr(m::TaskSettingsWindow_Cancel), i::CLOSE, abort_recording),
+            FlyoutEntry::Separator,
+        ],
+        ActivePhase::Recording { window, .. } => {
+            let status = window
+                .read_with(cx, |view, _| view.state.status)
+                .unwrap_or(ScreenRecordingStatus::Recording);
+            let (start_label, start_icon) = match status {
+                ScreenRecordingStatus::Working
+                | ScreenRecordingStatus::Recording
+                | ScreenRecordingStatus::Paused => (tr(sc::ScreenRecordForm_Stop), i::STOP),
+                _ => (tr(sc::ScreenRecordForm_Start), i::CIRCLE_PLAY),
+            };
+            let (pause_label, pause_icon) = match status {
+                ScreenRecordingStatus::Waiting | ScreenRecordingStatus::Paused => {
+                    (tr(sc::Resume), i::PLAY)
+                }
+                _ => (tr(sc::Pause), i::PAUSE),
+            };
+            let can_restart = matches!(
+                status,
+                ScreenRecordingStatus::Recording | ScreenRecordingStatus::Paused
+            );
+            let mut entries = vec![
+                FlyoutEntry::item(start_label, start_icon, stop_recording),
+                FlyoutEntry::item(pause_label, pause_icon, pause_resume_recording),
+            ];
+            if can_restart {
+                entries.push(FlyoutEntry::item(
+                    tr(sc::ScreenRecordWindow_Restart),
+                    i::RESET,
+                    restart_recording,
+                ));
+            }
+            entries.push(FlyoutEntry::item(
+                tr(sc::ScreenRecordWindow_Abort),
+                i::CLOSE,
+                abort_recording,
+            ));
+            entries.push(FlyoutEntry::Separator);
+            entries
+        }
+        ActivePhase::Idle | ActivePhase::SelectingRegion => Vec::new(),
+    }
+}
+
+/// Toggle entrypoint matching `ScreenRecordManager.StartStopRecording`.
+pub fn start_stop_recording(
+    output: ScreenRecordOutput,
+    start_method: ScreenRecordStartMethod,
+    task: TaskSettings,
+    cx: &mut App,
+) {
+    let existing = cx.try_global::<ScreenRecordGlobal>().map(|g| match &g.phase {
+        ActivePhase::Idle => 0u8,
+        ActivePhase::SelectingRegion => 1,
+        ActivePhase::SetupBar(_) => 2,
+        ActivePhase::Recording { .. } => 3,
+    });
+    match existing.unwrap_or(0) {
+        1 => return,
+        2 => {
+            if let ActivePhase::SetupBar(bar) = cx.default_global::<ScreenRecordGlobal>().phase {
+                let _ = bar.update(cx, |view, window, cx| view.request_record(window, cx));
+            }
+            return;
+        }
+        3 => {
+            if let ActivePhase::Recording { window, .. } =
+                &cx.default_global::<ScreenRecordGlobal>().phase
+            {
+                let window = *window;
+                let _ = window.update(cx, |view, _, cx| view.start_stop(cx));
+            }
+            return;
+        }
+        _ => {}
+    }
+
+    start_recording(output, start_method, task, cx);
+}
+
+/// `ScreenRecordManager.StopRecording`.
+pub fn stop_recording(cx: &mut App) {
+    let phase = std::mem::take(&mut cx.default_global::<ScreenRecordGlobal>().phase);
+    match phase {
+        ActivePhase::SetupBar(bar) => {
+            let _ = bar.update(cx, |view, window, cx| view.cancel(window, cx));
+        }
+        ActivePhase::Recording { window, cmd_tx } => {
+            cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Recording {
+                window,
+                cmd_tx: cmd_tx.clone(),
+            };
+            let _ = window.update(cx, |view, _, cx| view.stop(cx));
+        }
+        other => {
+            cx.default_global::<ScreenRecordGlobal>().phase = other;
+        }
+    }
+}
+
+/// `ScreenRecordManager.PauseScreenRecording`.
+pub fn pause_resume_recording(cx: &mut App) {
+    if let ActivePhase::Recording { window, .. } = &cx.default_global::<ScreenRecordGlobal>().phase
+    {
+        let window = *window;
+        let _ = window.update(cx, |view, _, cx| view.pause_resume(cx));
+    }
+}
+
+/// Restarts the active recording from the tray menu.
+pub fn restart_recording(cx: &mut App) {
+    if let ActivePhase::Recording { window, .. } = &cx.default_global::<ScreenRecordGlobal>().phase
+    {
+        let window = *window;
+        let _ = window.update(cx, |view, win, cx| view.restart(win, cx));
+    }
+}
+
+/// `ScreenRecordManager.AbortRecording`.
+pub fn abort_recording(cx: &mut App) {
+    let phase = std::mem::take(&mut cx.default_global::<ScreenRecordGlobal>().phase);
+    match phase {
+        ActivePhase::SetupBar(bar) => {
+            let _ = bar.update(cx, |view, window, cx| view.cancel(window, cx));
+        }
+        ActivePhase::Recording { window, cmd_tx } => {
+            cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Recording {
+                window,
+                cmd_tx,
+            };
+            let _ = window.update(cx, |view, win, cx| view.abort_immediately(win, cx));
+        }
+        ActivePhase::SelectingRegion | ActivePhase::Idle => {}
+    }
+}
+
+fn virtual_screen_bounds() -> PixelRect {
+    let monitors = sharex_capture::monitors().unwrap_or_default();
+    monitors
+        .iter()
+        .map(|m| PixelRect::new(m.bounds.x, m.bounds.y, m.bounds.width, m.bounds.height))
+        .reduce(|a, b| {
+            let x = a.x.min(b.x);
+            let y = a.y.min(b.y);
+            let r = a.right().max(b.right());
+            let bot = a.bottom().max(b.bottom());
+            PixelRect::new(x, y, (r - x).max(0) as u32, (bot - y).max(0) as u32)
+        })
+        .unwrap_or(PixelRect::new(0, 0, 1920, 1080))
+}
+
+fn start_recording(
+    output: ScreenRecordOutput,
+    start_method: ScreenRecordStartMethod,
+    mut task: TaskSettings,
+    cx: &mut App,
+) {
+    let is_gif = output == ScreenRecordOutput::GIF;
+    let use_native = task.capture().screen_record_use_native;
+
+    if !use_native {
+        let cap = task.capture_settings.get_or_insert_with(Default::default);
+        if is_gif {
+            cap.ffmpeg_options.video_codec = FFmpegVideoCodec::gif;
+        }
+        if cap.ffmpeg_options.is_animated_image() {
+            cap.screen_record_two_pass_encoding = true;
+        }
+        if !cap.ffmpeg_options.is_source_selected() {
+            let title = format!("ShareX - {}", tr(m::FFmpeg_FFmpeg_error));
+            let msg = crate::message_box::MessageBox::new(
+                tr(m::FFmpeg_FFmpeg_video_and_audio_source_both_can_t_be__None__),
+                title,
+                crate::message_box::Buttons::Ok,
+            )
+            .icon(crate::message_box::Icon::Warning);
+            crate::message_box::show_over_active(msg, |_, _, _| {}, cx);
+            return;
+        }
+    }
+
+    if task.general().toast_window_auto_hide {
+        crate::notification::close_active(cx);
+    }
+
+    match start_method {
+        ScreenRecordStartMethod::Region => {
+            cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::SelectingRegion;
+            let screenshot = match sharex_capture::capture_all() {
+                Ok(s) => s,
+                Err(e) => {
+                    log::error!("capture for region selection failed: {e:#}");
+                    cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
+                    return;
+                }
+            };
+            let mut options = crate::jobs::region_options(&task.capture().region_capture_options);
+            options.allow_multiple_regions = false;
+            options.enable_annotations = false;
+            let editor_options = task.image_editor_options();
+            let task_for_cb = task.clone();
+            let res = sharex_region::start(
+                screenshot,
+                options,
+                editor_options,
+                cx,
+                move |result, opts, cx| {
+                    crate::jobs::save_region_options(&task_for_cb, opts, cx);
+                    match result {
+                        sharex_region::RegionResult::Captured { rect, window, .. } => {
+                            let meta = match window {
+                                Some(w) => TaskMetadata {
+                                    window_title: Some(w.title),
+                                    process_name: Some(w.app_name),
+                                    ..Default::default()
+                                },
+                                None => TaskMetadata::default(),
+                            };
+                            let pr = PixelRect::new(rect.x, rect.y, rect.width, rect.height);
+                            continue_after_selection(
+                                output,
+                                start_method,
+                                task_for_cb,
+                                pr,
+                                None,
+                                meta,
+                                cx,
+                            );
+                        }
+                        _ => {
+                            cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
+                        }
+                    }
+                },
+            );
+            if let Err(e) = res {
+                log::error!("region selection failed: {e:#}");
+                cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
+            }
+        }
+        ScreenRecordStartMethod::ActiveWindow => {
+            let Some((window, client)) = sharex_capture::active_window() else {
+                return;
+            };
+            let rect = if task.capture().capture_client_area {
+                client
+            } else {
+                window.bounds
+            };
+            let meta = TaskMetadata {
+                window_title: Some(window.title),
+                process_name: Some(window.app_name),
+                ..Default::default()
+            };
+            let pr = PixelRect::new(rect.x, rect.y, rect.width, rect.height);
+            continue_after_selection(output, start_method, task, pr, None, meta, cx);
+        }
+        ScreenRecordStartMethod::CustomRegion => {
+            let r = task.capture().capture_custom_region;
+            let pr = PixelRect::from(r);
+            continue_after_selection(
+                output,
+                start_method,
+                task,
+                pr,
+                None,
+                TaskMetadata::default(),
+                cx,
+            );
+        }
+        ScreenRecordStartMethod::LastRegion => {
+            let r = AppState::get(cx).config.screen_record_region;
+            let pr = PixelRect::from(r);
+            continue_after_selection(
+                output,
+                start_method,
+                task,
+                pr,
+                None,
+                TaskMetadata::default(),
+                cx,
+            );
+        }
+    }
+}
+
+fn continue_after_selection(
+    output: ScreenRecordOutput,
+    start_method: ScreenRecordStartMethod,
+    mut task: TaskSettings,
+    raw_region: PixelRect,
+    capture_window: Option<u64>,
+    metadata: TaskMetadata,
+    cx: &mut App,
+) {
+    let is_gif = output == ScreenRecordOutput::GIF;
+    let capture = task.capture();
+    let use_native = capture.screen_record_use_native;
+    let even_size = is_even_size_required(use_native, is_gif, &capture.ffmpeg_options);
+    let screen_bounds = virtual_screen_bounds();
+    let Some(region) = clamp_and_round_region(raw_region, screen_bounds, even_size) else {
+        cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
+        return;
+    };
+
+    if capture.screen_record_show_bar {
+        let use_gif_fps = is_gif
+            || (!use_native && capture.ffmpeg_options.video_codec == FFmpegVideoCodec::gif);
+        match setup_bar::open(&task, region, capture_window, use_gif_fps, use_native, cx) {
+            Ok((handle, rx)) => {
+                cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::SetupBar(handle);
+                cx.spawn(async move |cx| {
+                    let result = rx.recv().await.ok();
+                    cx.update(|cx| {
+                        let Some(res) = result else {
+                            cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
+                            return;
+                        };
+                        {
+                            let state = AppState::get_mut(cx);
+                            res.settings.commit(
+                                &mut task,
+                                &mut state.config.default_task_settings,
+                                &mut state.hotkeys.hotkeys,
+                            );
+                            state.save();
+                        }
+                        if !res.record {
+                            cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
+                            return;
+                        }
+                        begin_live_recording(
+                            output,
+                            start_method,
+                            task,
+                            res.region,
+                            res.capture_window,
+                            metadata,
+                            cx,
+                        );
+                    });
+                })
+                .detach();
+            }
+            Err(e) => {
+                log::error!("opening screen recorder bar failed: {e:#}");
+                cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
+                sharex_ui::message_box::show_error(format!("{e:#}"), "ShareX".into(), |_| {}, cx);
+            }
+        }
+    } else {
+        begin_live_recording(
+            output,
+            start_method,
+            task,
+            region,
+            capture_window,
+            metadata,
+            cx,
+        );
+    }
+}
+
+fn begin_live_recording(
+    output: ScreenRecordOutput,
+    start_method: ScreenRecordStartMethod,
+    task: TaskSettings,
+    region: PixelRect,
+    capture_window: Option<u64>,
+    metadata: TaskMetadata,
+    cx: &mut App,
+) {
+    let is_gif = output == ScreenRecordOutput::GIF;
+    let capture = task.capture();
+    let use_native = capture.screen_record_use_native;
+    let ext = output_extension(use_native, is_gif, &capture);
+
+    // Save last screen record region to ApplicationConfig.
+    let (requested_path, file_exist_action) = {
+        let state = AppState::get_mut(cx);
+        state.config.screen_record_region = DRect::from(region);
+        let folder = task_helpers::get_screenshots_folder(
+            &state.paths,
+            &state.config,
+            &task,
+            &metadata,
+        );
+        let file_name = task_helpers::get_file_name(&mut state.config, &task, Some(ext), &metadata);
+        (folder.join(file_name), task.image().file_exist_action)
+    };
+
+    cx.spawn(async move |cx| {
+        let native_overwrite_candidate = use_native && requested_path.exists();
+        let resolved_path =
+            crate::file_exist_window::handle_exists_file(requested_path.clone(), file_exist_action, cx)
+                .await;
+        cx.update(|cx| {
+            let Some(final_path) = resolved_path else {
+                cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
+                return;
+            };
+            let replace_existing = native_overwrite_candidate && final_path == requested_path;
+            launch_recording_window_and_runner(
+                is_gif,
+                start_method,
+                task,
+                region,
+                capture_window,
+                final_path,
+                replace_existing,
+                metadata,
+                cx,
+            );
+        });
+    })
+    .detach();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn launch_recording_window_and_runner(
+    is_gif: bool,
+    start_method: ScreenRecordStartMethod,
+    task: TaskSettings,
+    region: PixelRect,
+    capture_window: Option<u64>,
+    final_path: PathBuf,
+    replace_existing: bool,
+    metadata: TaskMetadata,
+    cx: &mut App,
+) {
+    let capture = task.capture();
+    let use_native = capture.screen_record_use_native;
+
+    let mut control_state = RecordControlState::new(region);
+    control_state.capture_window = capture_window;
+    control_state.use_in_process_pause = use_native;
+    control_state.exclude_from_capture = use_native;
+    control_state.ask_confirmation_on_abort = capture.screen_record_ask_confirmation_on_abort;
+    control_state.show_timer = capture.screen_record_show_timer;
+    control_state.show_button_labels = capture.screen_record_show_button_labels;
+    if capture.screen_record_fixed_duration && capture.screen_record_duration > 0.0 {
+        control_state.duration =
+            Duration::try_from_secs_f32(capture.screen_record_duration).unwrap_or(Duration::ZERO);
+    }
+
+    let (cmd_tx, cmd_rx) = mpsc::channel::<RunnerCommand>();
+    let cmd_tx_for_ui = cmd_tx.clone();
+    let activate = start_method == ScreenRecordStartMethod::Region;
+
+    let record_window = match ScreenRecordWindow::open(
+        control_state,
+        activate,
+        Box::new(move |actions, _| {
+            for action in actions {
+                let cmd = match action {
+                    RecordControlAction::WakeGate => RunnerCommand::WakeGate,
+                    RecordControlAction::Stop => RunnerCommand::Stop,
+                    RecordControlAction::Pause => RunnerCommand::Pause,
+                    RecordControlAction::Resume(r) => RunnerCommand::Resume(r),
+                    RecordControlAction::Abort => RunnerCommand::Abort,
+                    RecordControlAction::Restart { .. } => RunnerCommand::Restart,
+                };
+                let _ = cmd_tx_for_ui.send(cmd);
+            }
+        }),
+        cx,
+    ) {
+        Ok(w) => w,
+        Err(e) => {
+            log::error!("opening ScreenRecordWindow failed: {e:#}");
+            cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
+            sharex_ui::message_box::show_error(format!("{e:#}"), "ShareX".into(), |_| {}, cx);
+            return;
+        }
+    };
+
+    cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Recording {
+        window: record_window,
+        cmd_tx,
+    };
+
+    // Start mouse highlighter if enabled for recording and not already manually active.
+    if capture.screen_record_mouse_highlighter && !crate::mouse_highlighter::is_active(cx) {
+        crate::mouse_highlighter::toggle(&task.tools().mouse_highlighter_options, cx);
+        cx.default_global::<ScreenRecordGlobal>().highlighter_started_by_recording = true;
+    }
+
+    let (ev_tx, ev_rx) = async_channel::unbounded::<RunnerEvent>();
+    let ffmpeg_opts = capture.ffmpeg_options.clone();
+    let config = RecordingSessionConfig {
+        final_output_path: final_path,
+        replace_existing,
+        capture,
+        region,
+        capture_window,
+        is_gif,
+        use_native,
+    };
+
+    std::thread::Builder::new()
+        .name("sharex-screen-record".into())
+        .spawn(move || {
+            let session = RecordingSession::new(config, move |opts, cbs| {
+                if use_native {
+                    sharex_record::create_native_recorder(opts, cbs)
+                } else {
+                    sharex_record::ffmpeg::create_ffmpeg_recorder(opts, ffmpeg_opts.clone(), cbs)
+                }
+            });
+            session.run(&cmd_rx, |ev| {
+                let _ = ev_tx.try_send(ev);
+            });
+        })
+        .ok();
+
+    cx.spawn(async move |cx| {
+        while let Ok(ev) = ev_rx.recv().await {
+            let done = cx.update(|cx| match ev {
+                RunnerEvent::State(state) => {
+                    if state == ScreenRecordState::Encoding {
+                        stop_recording_highlighter(cx);
+                    }
+                    let _ = record_window
+                        .update(cx, |view, win, cx| view.apply_state_change(state, win, cx));
+                    false
+                }
+                RunnerEvent::Countdown(dur) => {
+                    let _ = record_window.update(cx, |view, _, cx| view.apply_countdown(dur, cx));
+                    false
+                }
+                RunnerEvent::EncodingProgress(pct) => {
+                    let _ = record_window
+                        .update(cx, |view, _, cx| view.apply_encoding_progress(pct, cx));
+                    false
+                }
+                RunnerEvent::Diagnostic(msg) => {
+                    log::info!("screen recorder: {msg}");
+                    false
+                }
+                RunnerEvent::Finished(outcome) => {
+                    stop_recording_highlighter(cx);
+                    let _ = record_window.update(cx, |_, win, _| win.remove_window());
+                    crate::tray::set_tooltip(&crate::progress_ui::shown_title(cx), cx);
+                    match outcome {
+                        RecordingSessionOutcome::Completed { path, result } => {
+                            log::info!(
+                                "screen recording completed: {} (encoder: {}, frames: {}, dropped: {})",
+                                path.display(),
+                                result.encoder.name,
+                                result.video_frames,
+                                result.dropped_video_frames
+                            );
+                            finish_recording_handoff(path, metadata.clone(), task.clone(), cx);
+                        }
+                        RecordingSessionOutcome::Aborted => {
+                            cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
+                        }
+                        RecordingSessionOutcome::Failed(err) => {
+                            log::error!("screen recording failed: {err}");
+                            cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
+                            sharex_ui::message_box::show_error(err, "ShareX".into(), |_| {}, cx);
+                        }
+                    }
+                    true
+                }
+            });
+            if done {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+fn stop_recording_highlighter(cx: &mut App) {
+    let global = cx.default_global::<ScreenRecordGlobal>();
+    if std::mem::take(&mut global.highlighter_started_by_recording) {
+        crate::mouse_highlighter::stop(cx);
+    }
+}
+
+/// Hands a completed video/GIF file to QuickTaskMenu / AfterCaptureWindow (file-only mode) and
+/// then runs the file task pipeline (`ScreenRecordManager.FinishRecording`).
+fn finish_recording_handoff(
+    path: PathBuf,
+    metadata: TaskMetadata,
+    task: TaskSettings,
+    cx: &mut App,
+) {
+    if task
+        .after_capture_job
+        .contains(AfterCaptureTasks::ShowQuickTaskMenu)
+    {
+        // Release active recording lock before the quick task menu opens, since cancelling
+        // that popup menu does not invoke its continuation callback.
+        cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
+        crate::quick_task_menu::show(
+            task,
+            move |task, cx| finish_after_quick_task_menu(path, metadata, task, cx),
+            cx,
+        );
+        return;
+    }
+    finish_after_quick_task_menu(path, metadata, task, cx);
+}
+
+fn finish_after_quick_task_menu(
+    path: PathBuf,
+    metadata: TaskMetadata,
+    task: TaskSettings,
+    cx: &mut App,
+) {
+    if task
+        .after_capture_job
+        .contains(AfterCaptureTasks::ShowAfterCaptureWindow)
+    {
+        crate::after_capture_window::show_file(
+            path.clone(),
+            metadata.clone(),
+            task,
+            move |result, cx| {
+                cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
+                if let Some((task, custom_name)) = result {
+                    let final_path = maybe_rename_recording(path, &custom_name);
+                    run_file_job_task(final_path, metadata, task, cx);
+                }
+            },
+            cx,
+        );
+        return;
+    }
+    cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
+    run_file_job_task(path, metadata, task, cx);
+}
+
+/// Renames `path` in-place when the user typed a different stem in `AfterCaptureWindow`
+/// (`ScreenRecordManager.cs` lines 448-457).
+pub fn maybe_rename_recording(path: PathBuf, custom_file_name: &str) -> PathBuf {
+    let trimmed = custom_file_name.trim();
+    if trimmed.is_empty() {
+        return path;
+    }
+    let current_stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if current_stem.eq_ignore_ascii_case(trimmed) {
+        return path;
+    }
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let target = path
+        .parent()
+        .unwrap_or_else(|| Path::new(""))
+        .join(format!("{trimmed}{ext}"));
+    match std::fs::rename(&path, &target) {
+        Ok(()) => target,
+        Err(e) => {
+            log::warn!(
+                "renaming recording {} to {} failed: {e}",
+                path.display(),
+                target.display()
+            );
+            path
+        }
+    }
+}
+
+/// Runs the post-recording file jobs, task list entry, upload, history, and toast notification
+/// (`WorkerTask.CreateFileJobTask`).
+fn run_file_job_task(
+    path: PathBuf,
+    metadata: TaskMetadata,
+    task: TaskSettings,
+    cx: &mut App,
+) {
+    let jobs = task.after_capture_job;
+    if jobs.contains(AfterCaptureTasks::CopyFileToClipboard) {
+        let _ = crate::tasks::copy_file(&path);
+    } else if jobs.contains(AfterCaptureTasks::CopyFilePathToClipboard) {
+        let _ = crate::tasks::copy_text(&path.to_string_lossy());
+    } else if jobs.contains(AfterCaptureTasks::CopyFolderPathToClipboard) {
+        let _ = crate::tasks::copy_text(
+            &path
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        );
+    }
+    if jobs.contains(AfterCaptureTasks::ShowInExplorer) {
+        crate::tasks::show_in_explorer(&path);
+    }
+
+    let kind = crate::upload_jobs::find_data_type(&path, &task);
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let id = {
+        let state = AppState::get_mut(cx);
+        let id = state.next_task_id;
+        state.next_task_id += 1;
+        id
+    };
+
+    let item = TaskItem {
+        id,
+        file_name,
+        file_path: Some(path.clone()),
+        url: None,
+        status: TaskStatus::Completed,
+        error: None,
+        image: None,
+        thumbnail_file: None,
+        started: chrono::Local::now(),
+        data_kind: kind,
+        host: String::new(),
+        thumbnail_url: None,
+        deletion_url: None,
+        shortened_url: None,
+        progress: None,
+        upload_cancel: None,
+        upload_result: None,
+    };
+
+    let uploads =
+        jobs.contains(AfterCaptureTasks::UploadImageToHost) && !AppState::get(cx).config.disable_upload;
+    AppState::get_mut(cx).tasks.push(item.clone());
+
+    if uploads {
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                crate::upload::start(
+                    item.id,
+                    crate::upload::Payload::Data(kind, Arc::from(bytes)),
+                    TaskJob::Job,
+                    task,
+                    Some(path),
+                    metadata,
+                    cx,
+                );
+                return;
+            }
+            Err(e) => {
+                log::error!("reading completed recording {} failed: {e}", path.display());
+            }
+        }
+    }
+
+    let history_kind = match kind {
+        DataKind::Image => "Image",
+        DataKind::Text => "Text",
+        DataKind::File => "File",
+    };
+    crate::tasks::add_to_history(&item, history_kind, "", &metadata, cx);
+    crate::main_window::refresh(cx);
+
+    let general = task.general();
+    let text = path.to_string_lossy().into_owned();
+    let result = crate::notification::TaskResult {
+        text,
+        url: None,
+        file_path: Some(path),
+        image: None,
+    };
+    crate::notification::show_task_completed(&general, result, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sharex_record::FakeRecorder;
+    use std::sync::Mutex;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let id = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "sharex-sr-ui-{label}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn clamp_and_round_region_enforces_screen_bounds_and_even_dimensions() {
+        let screen = PixelRect::new(0, 0, 1920, 1080);
+        // Odd dimensions rounded down when even_size = true.
+        assert_eq!(
+            clamp_and_round_region(PixelRect::new(10, 20, 101, 55), screen, true),
+            Some(PixelRect::new(10, 20, 100, 54))
+        );
+        // Odd dimensions preserved when even_size = false (e.g., native GIF).
+        assert_eq!(
+            clamp_and_round_region(PixelRect::new(10, 20, 101, 55), screen, false),
+            Some(PixelRect::new(10, 20, 101, 55))
+        );
+        // Partially offscreen clipped to screen bounds.
+        assert_eq!(
+            clamp_and_round_region(PixelRect::new(-10, -5, 100, 50), screen, true),
+            Some(PixelRect::new(0, 0, 90, 44))
+        );
+        // Completely offscreen or too small returns None.
+        assert_eq!(
+            clamp_and_round_region(PixelRect::new(2000, 0, 100, 100), screen, true),
+            None
+        );
+        assert_eq!(
+            clamp_and_round_region(PixelRect::new(0, 0, 1, 100), screen, true),
+            None
+        );
+    }
+
+    #[test]
+    fn even_size_and_output_extension_rules_match_reference() {
+        let mut cap = TaskSettingsCapture::default();
+        assert!(is_even_size_required(true, false, &cap.ffmpeg_options));
+        assert!(!is_even_size_required(true, true, &cap.ffmpeg_options));
+        assert_eq!(output_extension(true, false, &cap), "mp4");
+        assert_eq!(output_extension(true, true, &cap), "gif");
+
+        cap.ffmpeg_options.video_codec = FFmpegVideoCodec::gif;
+        assert!(!is_even_size_required(false, true, &cap.ffmpeg_options));
+        assert_eq!(output_extension(false, true, &cap), "gif");
+        cap.screen_record_two_pass_encoding = true;
+        assert_eq!(output_extension(false, true, &cap), "mp4");
+    }
+
+    #[test]
+    fn session_completes_with_atomic_commit_pause_retarget_and_progress() {
+        let dir = temp_dir("complete");
+        let final_path = dir.join("clip.gif");
+        let moved_region = PixelRect::new(200, 150, 320, 240);
+        let seen_resumes: Arc<Mutex<Vec<Option<PixelRect>>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_resumes_clone = seen_resumes.clone();
+
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        cmd_tx.send(RunnerCommand::Pause).unwrap();
+        cmd_tx.send(RunnerCommand::Resume(Some(moved_region))).unwrap();
+        cmd_tx.send(RunnerCommand::Stop).unwrap();
+
+        let mut cap = TaskSettingsCapture::default();
+        cap.screen_record_start_delay_enabled = false;
+        let config = RecordingSessionConfig {
+            final_output_path: final_path.clone(),
+            replace_existing: false,
+            capture: cap,
+            region: PixelRect::new(100, 100, 320, 240),
+            capture_window: None,
+            is_gif: true,
+            use_native: true,
+        };
+
+        struct SpyRecorder {
+            inner: FakeRecorder,
+            seen: Arc<Mutex<Vec<Option<PixelRect>>>>,
+        }
+        impl RecorderBackend for SpyRecorder {
+            fn prepare(&mut self) -> anyhow::Result<()> {
+                self.inner.prepare()
+            }
+            fn start(&mut self) -> anyhow::Result<()> {
+                self.inner.start()
+            }
+            fn pause(&mut self) -> anyhow::Result<()> {
+                self.inner.pause()
+            }
+            fn resume(&mut self, moved: Option<PixelRect>) -> anyhow::Result<()> {
+                self.seen.lock().unwrap().push(moved);
+                self.inner.resume(moved)
+            }
+            fn request_stop(&self) {
+                self.inner.request_stop();
+            }
+            fn request_abort(&self) {
+                self.inner.request_abort();
+            }
+            fn wait(&mut self) -> anyhow::Result<RecordingResult> {
+                self.inner.wait()
+            }
+            fn is_recording(&self) -> bool {
+                self.inner.is_recording()
+            }
+            fn is_paused(&self) -> bool {
+                self.inner.is_paused()
+            }
+            fn elapsed(&self) -> Duration {
+                self.inner.elapsed()
+            }
+        }
+
+        let session = RecordingSession::new(config, move |opts, cbs| {
+            let fake = FakeRecorder::new(opts, cbs)?;
+            Ok(Box::new(SpyRecorder {
+                inner: fake,
+                seen: seen_resumes_clone.clone(),
+            }))
+        });
+
+        let mut progress_seen = Vec::new();
+        let outcome = session.run(&cmd_rx, |ev| {
+            if let RunnerEvent::EncodingProgress(p) = ev {
+                progress_seen.push(p);
+            }
+        });
+
+        match outcome {
+            RecordingSessionOutcome::Completed { path, .. } => {
+                assert_eq!(path, final_path);
+                assert!(final_path.is_file());
+                assert_eq!(std::fs::read(&final_path).unwrap(), b"SHAREX_FAKE_RECORDING");
+            }
+            other => panic!("expected Completed, got {other:?}"),
+        }
+        assert_eq!(*seen_resumes.lock().unwrap(), vec![Some(moved_region)]);
+        assert_eq!(progress_seen, vec![0, 25, 50, 75, 100]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_abort_deletes_temp_and_preserves_existing_file() {
+        let dir = temp_dir("abort");
+        let existing = dir.join("clip.mp4");
+        std::fs::write(&existing, b"ORIGINAL_VIDEO").unwrap();
+
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        cmd_tx.send(RunnerCommand::Abort).unwrap();
+
+        let config = RecordingSessionConfig {
+            final_output_path: existing.clone(),
+            replace_existing: true,
+            capture: TaskSettingsCapture::default(),
+            region: PixelRect::new(0, 0, 640, 360),
+            capture_window: None,
+            is_gif: false,
+            use_native: true,
+        };
+        let session = RecordingSession::new(config, |opts, cbs| {
+            Ok(Box::new(FakeRecorder::new(opts, cbs)?))
+        });
+
+        let outcome = session.run(&cmd_rx, |_| {});
+        assert_eq!(outcome, RecordingSessionOutcome::Aborted);
+        assert_eq!(std::fs::read(&existing).unwrap(), b"ORIGINAL_VIDEO");
+        // No leftover temp recording files.
+        let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(entries.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_restart_discards_first_attempt_and_commits_second() {
+        let dir = temp_dir("restart");
+        let final_path = dir.join("clip.mp4");
+        let launches = Arc::new(AtomicU64::new(0));
+        let launches_clone = launches.clone();
+
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        cmd_tx.send(RunnerCommand::Restart).unwrap();
+        cmd_tx.send(RunnerCommand::Stop).unwrap();
+
+        let config = RecordingSessionConfig {
+            final_output_path: final_path.clone(),
+            replace_existing: true,
+            capture: TaskSettingsCapture::default(),
+            region: PixelRect::new(0, 0, 640, 360),
+            capture_window: None,
+            is_gif: false,
+            use_native: true,
+        };
+        let session = RecordingSession::new(config, move |opts, cbs| {
+            launches_clone.fetch_add(1, Ordering::Relaxed);
+            Ok(Box::new(FakeRecorder::new(opts, cbs)?))
+        });
+
+        let outcome = session.run(&cmd_rx, |_| {});
+        assert!(matches!(outcome, RecordingSessionOutcome::Completed { .. }));
+        assert_eq!(launches.load(Ordering::Relaxed), 2);
+        assert!(final_path.is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_fixed_duration_auto_stops_and_commits() {
+        let dir = temp_dir("fixed-dur");
+        let final_path = dir.join("short.mp4");
+        let mut cap = TaskSettingsCapture::default();
+        cap.screen_record_fixed_duration = true;
+        cap.screen_record_duration = 0.05;
+
+        let (_cmd_tx, cmd_rx) = mpsc::channel();
+        let config = RecordingSessionConfig {
+            final_output_path: final_path.clone(),
+            replace_existing: true,
+            capture: cap,
+            region: PixelRect::new(0, 0, 320, 240),
+            capture_window: None,
+            is_gif: false,
+            use_native: true,
+        };
+        let session = RecordingSession::new(config, |opts, cbs| {
+            Ok(Box::new(FakeRecorder::new(opts, cbs)?))
+        });
+
+        let outcome = session.run(&cmd_rx, |_| {});
+        assert!(matches!(outcome, RecordingSessionOutcome::Completed { .. }));
+        assert!(final_path.is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maybe_rename_recording_renames_on_different_stem() {
+        let dir = temp_dir("rename");
+        let orig = dir.join("clip.mp4");
+        std::fs::write(&orig, b"data").unwrap();
+        let renamed = maybe_rename_recording(orig.clone(), "renamed-clip");
+        assert_eq!(renamed, dir.join("renamed-clip.mp4"));
+        assert!(renamed.is_file());
+        assert!(!orig.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_countdown_wake_starts_immediately_and_abort_cancels_cleanly() {
+        let dir = temp_dir("countdown");
+        let final_path = dir.join("wake.mp4");
+        let mut cap = TaskSettingsCapture::default();
+        cap.screen_record_start_delay_enabled = true;
+        cap.screen_record_start_delay = 10.0;
+
+        // WakeGate skips the 10s countdown immediately, then Stop completes the recording.
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        cmd_tx.send(RunnerCommand::WakeGate).unwrap();
+        cmd_tx.send(RunnerCommand::Stop).unwrap();
+
+        let config = RecordingSessionConfig {
+            final_output_path: final_path.clone(),
+            replace_existing: true,
+            capture: cap.clone(),
+            region: PixelRect::new(0, 0, 320, 240),
+            capture_window: None,
+            is_gif: false,
+            use_native: true,
+        };
+        let mut saw_countdown = false;
+        let outcome = RecordingSession::new(config, |opts, cbs| {
+            Ok(Box::new(FakeRecorder::new(opts, cbs)?))
+        })
+        .run(&cmd_rx, |ev| {
+            if matches!(ev, RunnerEvent::Countdown(_)) {
+                saw_countdown = true;
+            }
+        });
+        assert!(saw_countdown);
+        assert!(matches!(outcome, RecordingSessionOutcome::Completed { .. }));
+        assert!(final_path.is_file());
+
+        // Aborting during countdown does not overwrite or leave temp files.
+        let aborted_path = dir.join("aborted.mp4");
+        let (cmd_tx2, cmd_rx2) = mpsc::channel();
+        cmd_tx2.send(RunnerCommand::Abort).unwrap();
+        let config2 = RecordingSessionConfig {
+            final_output_path: aborted_path.clone(),
+            replace_existing: false,
+            capture: cap,
+            region: PixelRect::new(0, 0, 320, 240),
+            capture_window: None,
+            is_gif: false,
+            use_native: true,
+        };
+        let outcome2 = RecordingSession::new(config2, |opts, cbs| {
+            Ok(Box::new(FakeRecorder::new(opts, cbs)?))
+        })
+        .run(&cmd_rx2, |_| {});
+        assert_eq!(outcome2, RecordingSessionOutcome::Aborted);
+        assert!(!aborted_path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

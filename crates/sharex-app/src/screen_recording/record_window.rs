@@ -1,0 +1,1242 @@
+//! Live screen recording control bar & 1px region border (`ScreenRecordWindow.axaml(.cs)`).
+
+use super::region_border::{
+    paint_dashed_rect, BorderAccent, BORDER_PIXELS, GOLDENROD, RECORDING_RED,
+};
+use crate::actions_toolbar::{self, Rect};
+use gpui::{
+    canvas, div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context,
+    CursorStyle, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions,
+};
+use sharex_icons::app as i;
+use sharex_l10n::{screen_capture as sc, tr};
+use sharex_record::PixelRect;
+use sharex_theme::Palette;
+use sharex_ui::cursor::size_all;
+use sharex_ui::tooltip::Tooltip;
+use sharex_ui::{hsla, icon, Theme};
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::{Duration, Instant};
+
+/// Layout constants matching `ScreenRecordWindow.axaml(.cs)` 1:1.
+pub const TOOLBAR_GAP_PIXELS: i32 = 3;
+pub const TIMER_WIDTH: f32 = 112.0;
+pub const ACTION_BUTTON_WIDTH: f32 = 86.0;
+pub const COMPACT_ACTION_BUTTON_WIDTH: f32 = 40.0;
+pub const ACTION_BUTTON_COUNT: usize = 4;
+pub const TOOLBAR_WIDTH: f32 = 461.0;
+pub const TOOLBAR_HEIGHT: f32 = 42.0;
+
+/// Platform hook invoked to exclude the recording control bar window from screen capture
+/// (`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` on Windows, `NSWindow.sharingType` on macOS).
+pub type ExcludeFromCaptureHook = Arc<dyn Fn(&mut Window, bool) + Send + Sync>;
+
+static EXCLUDE_HOOK: OnceLock<RwLock<Option<ExcludeFromCaptureHook>>> = OnceLock::new();
+
+/// Registers the OS-level window capture-exclusion hook (called by platform initialization or tests).
+pub fn set_exclude_from_capture_hook(hook: ExcludeFromCaptureHook) {
+    let lock = EXCLUDE_HOOK.get_or_init(|| RwLock::new(None));
+    if let Ok(mut guard) = lock.write() {
+        *guard = Some(hook);
+    }
+}
+
+/// Applies the registered capture-exclusion hook to `window` when `exclude` is true.
+pub fn apply_exclude_from_capture(window: &mut Window, exclude: bool) {
+    if let Some(lock) = EXCLUDE_HOOK.get()
+        && let Ok(guard) = lock.read()
+        && let Some(hook) = guard.as_ref()
+    {
+        hook(window, exclude);
+        return;
+    }
+    if exclude {
+        let handle = crate::platform::native_handle(window);
+        log::debug!("exclude_from_capture requested for window handle {handle} (no platform hook registered)");
+    }
+}
+
+/// High-level recording lifecycle status (`ScreenRecordingStatus`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScreenRecordingStatus {
+    #[default]
+    Waiting,
+    Working,
+    Recording,
+    Paused,
+    Stopped,
+    Aborted,
+}
+
+/// State transitions pushed from the recorder runner into the control window (`ScreenRecordState`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenRecordState {
+    Waiting,
+    BeforeStart,
+    AfterStart,
+    AfterRecordingStart,
+    RecordingEnd,
+    Encoding,
+}
+
+/// Side-effect commands emitted by [`RecordControlState`] for the active recording session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordControlAction {
+    /// Wake the countdown/waiting gate so recording starts immediately.
+    WakeGate,
+    /// Request a graceful stop of the active recorder.
+    Stop,
+    /// Pause the native in-process recorder without tearing down the encoder.
+    Pause,
+    /// Resume the native in-process recorder, optionally retargeting to a moved region.
+    Resume(Option<PixelRect>),
+    /// Abort and discard the active recording.
+    Abort,
+    /// Abort the active segment and restart recording from scratch.
+    Restart { stop_active: bool },
+}
+
+/// Computes the compact toolbar width matching `ScreenRecordWindow.CurrentToolbarWidth`.
+pub fn current_toolbar_width(show_timer: bool, show_button_labels: bool) -> f32 {
+    let timer = if show_timer { TIMER_WIDTH } else { 0.0 };
+    let label_reduction = if show_button_labels {
+        0.0
+    } else {
+        (ACTION_BUTTON_WIDTH - COMPACT_ACTION_BUTTON_WIDTH) * ACTION_BUTTON_COUNT as f32
+    };
+    TOOLBAR_WIDTH - TIMER_WIDTH + timer - label_reduction
+}
+
+/// Computes the displayed toolbar width, expanding back to `461.0` while the inline abort
+/// confirmation bar is visible (`ScreenRecordWindow.DisplayedToolbarWidth`).
+pub fn displayed_toolbar_width(
+    show_timer: bool,
+    show_button_labels: bool,
+    abort_confirmation_visible: bool,
+) -> f32 {
+    if abort_confirmation_visible {
+        TOOLBAR_WIDTH
+    } else {
+        current_toolbar_width(show_timer, show_button_labels)
+    }
+}
+
+/// Formats a recording duration as `mm:ss:ff` (centiseconds), matching `value.ToString("mm\\:ss\\:ff")`.
+pub fn format_timer(duration: Duration) -> String {
+    let total_cs = (duration.as_millis() / 10) as u64;
+    let cs = total_cs % 100;
+    let total_secs = total_cs / 100;
+    let secs = total_secs % 60;
+    let mins = (total_secs / 60) % 100;
+    format!("{mins:02}:{secs:02}:{cs:02}")
+}
+
+/// Pure geometry layout for `ScreenRecordWindow` (`ConfigureGeometry` in `ScreenRecordWindow.axaml.cs`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RecordWindowGeometry {
+    pub window_origin_px: (i32, i32),
+    pub window_width_logical: f32,
+    pub window_height_logical: f32,
+    pub frame_left_px: i32,
+    pub frame_top_px: i32,
+    pub frame_width_px: i32,
+    pub frame_height_px: i32,
+    pub toolbar_left_px: i32,
+    pub toolbar_top_px: i32,
+    pub toolbar_width_px: i32,
+    pub toolbar_height_px: i32,
+    pub toolbar_above: bool,
+    pub scale: f32,
+}
+
+impl RecordWindowGeometry {
+    pub fn compute(
+        region: PixelRect,
+        toolbar_logical_width: f32,
+        work_area: Option<Rect>,
+        scale: f32,
+    ) -> Self {
+        let scale = scale.max(0.5);
+        let frame_width_px = region.width as i32 + BORDER_PIXELS * 2;
+        let frame_height_px = region.height as i32 + BORDER_PIXELS * 2;
+        let toolbar_width_px = (toolbar_logical_width * scale).ceil() as i32;
+        let toolbar_height_px = (TOOLBAR_HEIGHT * scale).ceil() as i32;
+        let content_width_px = frame_width_px.max(toolbar_width_px);
+
+        let frame_left_px = (content_width_px - frame_width_px) / 2;
+        let toolbar_left_px = (content_width_px - toolbar_width_px) / 2;
+
+        let toolbar_above = match work_area {
+            Some(work) => {
+                let frame_top = region.y - BORDER_PIXELS;
+                let frame_bottom = frame_top + frame_height_px;
+                let fits_below =
+                    frame_bottom + TOOLBAR_GAP_PIXELS + toolbar_height_px <= work.y + work.height;
+                let fits_above = frame_top - TOOLBAR_GAP_PIXELS - toolbar_height_px >= work.y;
+                !fits_below && fits_above
+            }
+            None => false,
+        };
+
+        let frame_top_px = if toolbar_above {
+            toolbar_height_px + TOOLBAR_GAP_PIXELS
+        } else {
+            0
+        };
+        let toolbar_top_px = if toolbar_above {
+            0
+        } else {
+            frame_height_px + TOOLBAR_GAP_PIXELS
+        };
+
+        let window_origin_px = (
+            region.x - frame_left_px - BORDER_PIXELS,
+            region.y - frame_top_px - BORDER_PIXELS,
+        );
+        let window_width_logical = content_width_px as f32 / scale;
+        let window_height_logical =
+            (frame_height_px + TOOLBAR_GAP_PIXELS) as f32 / scale + TOOLBAR_HEIGHT;
+
+        Self {
+            window_origin_px,
+            window_width_logical,
+            window_height_logical,
+            frame_left_px,
+            frame_top_px,
+            frame_width_px,
+            frame_height_px,
+            toolbar_left_px,
+            toolbar_top_px,
+            toolbar_width_px,
+            toolbar_height_px,
+            toolbar_above,
+            scale,
+        }
+    }
+
+    /// Recomputes the capture region for a moved window origin (`ScreenRecordWindow.RecordingRegion`).
+    pub fn region_for_origin(&self, origin_px: (i32, i32), capture_size: (u32, u32)) -> PixelRect {
+        PixelRect::new(
+            origin_px.0 + self.frame_left_px + BORDER_PIXELS,
+            origin_px.1 + self.frame_top_px + BORDER_PIXELS,
+            capture_size.0,
+            capture_size.1,
+        )
+    }
+}
+
+/// Pure, window-independent state machine for `ScreenRecordWindow`.
+#[derive(Clone, Debug)]
+pub struct RecordControlState {
+    pub status: ScreenRecordingStatus,
+    pub recording_region: PixelRect,
+    pub capture_window: Option<u64>,
+    pub use_in_process_pause: bool,
+    pub exclude_from_capture: bool,
+    pub duration: Duration,
+    pub ask_confirmation_on_abort: bool,
+    pub abort_confirmation_visible: bool,
+    pub show_timer: bool,
+    pub show_button_labels: bool,
+    pub restart_requested: bool,
+    pub is_countdown: bool,
+    pub countdown: Duration,
+    pub elapsed_accumulated: Duration,
+    pub timer_started_at: Option<Instant>,
+    pub encoding_progress: Option<u8>,
+    pub encoding: bool,
+}
+
+impl RecordControlState {
+    pub fn new(region: PixelRect) -> Self {
+        Self {
+            status: ScreenRecordingStatus::Waiting,
+            recording_region: region,
+            capture_window: None,
+            use_in_process_pause: true,
+            exclude_from_capture: true,
+            duration: Duration::ZERO,
+            ask_confirmation_on_abort: false,
+            abort_confirmation_visible: false,
+            show_timer: true,
+            show_button_labels: true,
+            restart_requested: false,
+            is_countdown: false,
+            countdown: Duration::ZERO,
+            elapsed_accumulated: Duration::ZERO,
+            timer_started_at: None,
+            encoding_progress: None,
+            encoding: false,
+        }
+    }
+
+    pub fn displayed_toolbar_width(&self) -> f32 {
+        displayed_toolbar_width(
+            self.show_timer,
+            self.show_button_labels,
+            self.abort_confirmation_visible,
+        )
+    }
+
+    pub fn accent(&self) -> BorderAccent {
+        match self.status {
+            ScreenRecordingStatus::Recording => BorderAccent::Recording,
+            _ => BorderAccent::Waiting,
+        }
+    }
+
+    pub fn can_drag_region(&self) -> bool {
+        matches!(
+            self.status,
+            ScreenRecordingStatus::Waiting | ScreenRecordingStatus::Paused
+        ) && self.capture_window.is_none()
+    }
+
+    pub fn can_restart(&self) -> bool {
+        matches!(
+            self.status,
+            ScreenRecordingStatus::Recording | ScreenRecordingStatus::Paused
+        )
+    }
+
+    /// Attempts to move the recording region while waiting or paused, rejecting moves that would
+    /// place the capture region outside `screen_bounds` (`OnTimerPointerMoved`).
+    pub fn drag_region_to(&mut self, new_region: PixelRect, screen_bounds: PixelRect) -> bool {
+        if !self.can_drag_region() {
+            return false;
+        }
+        if new_region.width != self.recording_region.width
+            || new_region.height != self.recording_region.height
+        {
+            return false;
+        }
+        let inside = new_region.x >= screen_bounds.x
+            && new_region.y >= screen_bounds.y
+            && new_region.right() <= screen_bounds.right()
+            && new_region.bottom() <= screen_bounds.bottom();
+        if inside {
+            self.recording_region = new_region;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// `ScreenRecordWindow.StartStopRecording`.
+    pub fn start_stop(&mut self) -> Vec<RecordControlAction> {
+        match self.status {
+            ScreenRecordingStatus::Working => self.confirm_abort(),
+            ScreenRecordingStatus::Recording => {
+                self.status = ScreenRecordingStatus::Stopped;
+                self.stop_timer_at(Instant::now());
+                vec![RecordControlAction::Stop]
+            }
+            ScreenRecordingStatus::Paused => {
+                self.status = ScreenRecordingStatus::Stopped;
+                self.stop_timer_at(Instant::now());
+                let mut actions = Vec::new();
+                if self.use_in_process_pause {
+                    actions.push(RecordControlAction::Stop);
+                }
+                actions.push(RecordControlAction::WakeGate);
+                actions
+            }
+            _ => vec![RecordControlAction::WakeGate],
+        }
+    }
+
+    /// Explicit stop (`HotkeyType::StopScreenRecording`): stops recording even while waiting in countdown.
+    pub fn stop(&mut self) -> Vec<RecordControlAction> {
+        match self.status {
+            ScreenRecordingStatus::Waiting => {
+                self.status = ScreenRecordingStatus::Stopped;
+                self.stop_timer_at(Instant::now());
+                vec![RecordControlAction::Stop]
+            }
+            _ => self.start_stop(),
+        }
+    }
+
+    /// `ScreenRecordWindow.PauseResumeRecording`.
+    pub fn pause_resume(&mut self) -> Vec<RecordControlAction> {
+        match self.status {
+            ScreenRecordingStatus::Recording => {
+                self.status = ScreenRecordingStatus::Paused;
+                self.stop_timer_at(Instant::now());
+                if self.use_in_process_pause {
+                    vec![RecordControlAction::Pause]
+                } else {
+                    vec![RecordControlAction::Stop]
+                }
+            }
+            ScreenRecordingStatus::Paused if self.use_in_process_pause => {
+                self.status = ScreenRecordingStatus::Recording;
+                self.timer_started_at = Some(Instant::now());
+                let moved = self.capture_window.is_none().then_some(self.recording_region);
+                vec![RecordControlAction::Resume(moved)]
+            }
+            _ => vec![RecordControlAction::WakeGate],
+        }
+    }
+
+    /// `ScreenRecordWindow.RequestAbortRecording`: shows inline confirmation if configured,
+    /// otherwise aborts immediately.
+    pub fn request_abort(&mut self) -> Vec<RecordControlAction> {
+        if self.ask_confirmation_on_abort {
+            self.abort_confirmation_visible = true;
+            Vec::new()
+        } else {
+            self.confirm_abort()
+        }
+    }
+
+    pub fn cancel_abort(&mut self) {
+        self.abort_confirmation_visible = false;
+    }
+
+    /// `ScreenRecordWindow.AbortRecording`.
+    pub fn confirm_abort(&mut self) -> Vec<RecordControlAction> {
+        self.abort_confirmation_visible = false;
+        self.status = ScreenRecordingStatus::Aborted;
+        self.stop_timer_at(Instant::now());
+        vec![RecordControlAction::Abort, RecordControlAction::WakeGate]
+    }
+
+    /// `ScreenRecordWindow.RestartRecording`.
+    pub fn restart(&mut self) -> Vec<RecordControlAction> {
+        if !self.can_restart() {
+            return Vec::new();
+        }
+        let stop_active = self.status == ScreenRecordingStatus::Recording
+            || (self.use_in_process_pause && self.status == ScreenRecordingStatus::Paused);
+        self.restart_requested = true;
+        self.abort_confirmation_visible = false;
+        self.status = ScreenRecordingStatus::Waiting;
+        self.is_countdown = false;
+        self.countdown = Duration::ZERO;
+        self.elapsed_accumulated = Duration::ZERO;
+        self.timer_started_at = None;
+        vec![
+            RecordControlAction::Restart { stop_active },
+            RecordControlAction::WakeGate,
+        ]
+    }
+
+    pub fn consume_restart_request(&mut self) -> bool {
+        std::mem::take(&mut self.restart_requested)
+    }
+
+    pub fn start_countdown(&mut self, duration: Duration, now: Instant) {
+        self.is_countdown = true;
+        self.countdown = duration;
+        self.elapsed_accumulated = Duration::ZERO;
+        self.timer_started_at = Some(now);
+    }
+
+    pub fn start_recording_timer(&mut self, now: Instant) {
+        if self.is_countdown {
+            self.elapsed_accumulated = Duration::ZERO;
+            self.is_countdown = false;
+        }
+        if self.duration > Duration::ZERO {
+            self.is_countdown = true;
+            self.countdown = self.duration;
+        }
+        self.timer_started_at = Some(now);
+    }
+
+    pub fn stop_timer_at(&mut self, now: Instant) {
+        if let Some(started) = self.timer_started_at.take() {
+            self.elapsed_accumulated = self
+                .elapsed_accumulated
+                .saturating_add(now.saturating_duration_since(started));
+        }
+    }
+
+    pub fn displayed_duration(&self, now: Instant) -> Duration {
+        let elapsed = match self.timer_started_at {
+            Some(started) => self
+                .elapsed_accumulated
+                .saturating_add(now.saturating_duration_since(started)),
+            None => self.elapsed_accumulated,
+        };
+        if self.is_countdown {
+            self.countdown.saturating_sub(elapsed)
+        } else {
+            elapsed
+        }
+    }
+
+    pub fn change_state(&mut self, state: ScreenRecordState, now: Instant) {
+        self.abort_confirmation_visible = false;
+        match state {
+            ScreenRecordState::Waiting => {
+                self.status = ScreenRecordingStatus::Waiting;
+                self.encoding = false;
+                self.encoding_progress = None;
+            }
+            ScreenRecordState::BeforeStart => {}
+            ScreenRecordState::AfterStart => {
+                self.status = ScreenRecordingStatus::Working;
+            }
+            ScreenRecordState::AfterRecordingStart => {
+                self.status = ScreenRecordingStatus::Recording;
+                self.start_recording_timer(now);
+            }
+            ScreenRecordState::RecordingEnd => {
+                self.stop_timer_at(now);
+            }
+            ScreenRecordState::Encoding => {
+                self.encoding = true;
+                self.encoding_progress = Some(0);
+            }
+        }
+    }
+
+    pub fn set_encoding_progress(&mut self, progress: u8) {
+        self.encoding = true;
+        self.encoding_progress = Some(progress.min(100));
+    }
+}
+
+/// Callback invoked by `ScreenRecordWindow` when the user triggers a recording control action.
+pub type OnRecordActions = Box<dyn Fn(Vec<RecordControlAction>, &mut App)>;
+
+/// Live recording control bar & 1px region border window (`ScreenRecordWindow`).
+pub struct ScreenRecordWindow {
+    pub state: RecordControlState,
+    geometry: RecordWindowGeometry,
+    on_actions: OnRecordActions,
+    dragging: Option<DragSession>,
+    focus: FocusHandle,
+}
+
+#[derive(Clone, Copy)]
+struct DragSession {
+    pointer_origin_px: (i32, i32),
+    region_origin_px: (i32, i32),
+}
+
+impl ScreenRecordWindow {
+    /// Opens the live recording window around `state.recording_region`.
+    pub fn open(
+        state: RecordControlState,
+        activate: bool,
+        on_actions: OnRecordActions,
+        cx: &mut App,
+    ) -> anyhow::Result<WindowHandle<Self>> {
+        let screens = actions_toolbar::screens();
+        let screen = actions_toolbar::screen_at(
+            &screens,
+            (state.recording_region.x, state.recording_region.y),
+        );
+        let scale = screen.map_or(1.0, |s| s.scale);
+        let work = screen.map(|s| s.work);
+        let geometry = RecordWindowGeometry::compute(
+            state.recording_region,
+            state.displayed_toolbar_width(),
+            work,
+            scale,
+        );
+        let logical_size = size(
+            px(geometry.window_width_logical),
+            px(geometry.window_height_logical),
+        );
+        let (bounds, display_id) =
+            actions_toolbar::placement(geometry.window_origin_px, logical_size, cx)
+                .unwrap_or_else(|| {
+                    (
+                        Bounds::new(
+                            point(
+                                px(geometry.window_origin_px.0 as f32 / scale),
+                                px(geometry.window_origin_px.1 as f32 / scale),
+                            ),
+                            logical_size,
+                        ),
+                        None,
+                    )
+                });
+
+        let title = SharedString::from(tr(sc::ScreenRecordWindow_Title));
+        let exclude = state.exclude_from_capture;
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id,
+            titlebar: None,
+            focus: activate,
+            show: true,
+            kind: WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: WindowBackgroundAppearance::Transparent,
+            app_id: Some("ShareX".into()),
+            ..Default::default()
+        };
+
+        let handle = cx.open_window(options, move |window, cx| {
+            window.set_window_title(&title);
+            let w_px = (geometry.window_width_logical * scale).ceil() as i32;
+            let h_px = (geometry.window_height_logical * scale).ceil() as i32;
+            crate::platform::make_menu_popup(
+                window,
+                activate,
+                Some((
+                    geometry.window_origin_px.0,
+                    geometry.window_origin_px.1,
+                    w_px,
+                    h_px,
+                )),
+                cx,
+            );
+            apply_exclude_from_capture(window, exclude);
+
+            let view = cx.new(|cx| {
+                let focus = cx.focus_handle();
+                if activate {
+                    window.focus(&focus, cx);
+                }
+                // Refresh timer display at ~20 Hz (50 ms matching `_refreshTimer`).
+                cx.spawn(async move |this, cx| loop {
+                    cx.background_executor().timer(Duration::from_millis(50)).await;
+                    let alive = this.update(cx, |_, cx| cx.notify()).is_ok();
+                    if !alive {
+                        break;
+                    }
+                })
+                .detach();
+                ScreenRecordWindow {
+                    state,
+                    geometry,
+                    on_actions,
+                    dragging: None,
+                    focus,
+                }
+            });
+
+            let weak = view.downgrade();
+            window.on_window_should_close(cx, move |_, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if !matches!(
+                        this.state.status,
+                        ScreenRecordingStatus::Stopped | ScreenRecordingStatus::Aborted
+                    ) {
+                        let actions = this.state.confirm_abort();
+                        (this.on_actions)(actions, cx);
+                    }
+                });
+                true
+            });
+            view
+        })?;
+        Ok(handle)
+    }
+
+    pub fn start_stop(&mut self, cx: &mut Context<Self>) {
+        let actions = self.state.start_stop();
+        (self.on_actions)(actions, cx);
+        cx.notify();
+    }
+
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        let actions = self.state.stop();
+        (self.on_actions)(actions, cx);
+        cx.notify();
+    }
+
+    pub fn pause_resume(&mut self, cx: &mut Context<Self>) {
+        let actions = self.state.pause_resume();
+        (self.on_actions)(actions, cx);
+        cx.notify();
+    }
+
+    pub fn abort_immediately(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let actions = self.state.confirm_abort();
+        self.reconfigure_geometry(window, cx);
+        (self.on_actions)(actions, cx);
+        cx.notify();
+    }
+
+    pub fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let actions = self.state.restart();
+        self.reconfigure_geometry(window, cx);
+        (self.on_actions)(actions, cx);
+        cx.notify();
+    }
+
+    pub fn apply_state_change(
+        &mut self,
+        state: ScreenRecordState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.change_state(state, Instant::now());
+        if state == ScreenRecordState::Encoding {
+            crate::tray::set_tooltip(
+                &format!("ShareX - {}", tr(sc::ScreenRecordForm_StartRecording_Encoding___)),
+                cx,
+            );
+        }
+        self.reconfigure_geometry(window, cx);
+        cx.notify();
+    }
+
+    pub fn apply_countdown(&mut self, duration: Duration, cx: &mut Context<Self>) {
+        self.state.start_countdown(duration, Instant::now());
+        cx.notify();
+    }
+
+    pub fn apply_encoding_progress(&mut self, progress: u8, cx: &mut Context<Self>) {
+        self.state.set_encoding_progress(progress);
+        crate::tray::set_tooltip(
+            &format!(
+                "ShareX - {} {}%",
+                tr(sc::ScreenRecordForm_StartRecording_Encoding___),
+                progress.min(100)
+            ),
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn reconfigure_geometry(&mut self, window: &mut Window, cx: &mut App) {
+        let screens = actions_toolbar::screens();
+        let screen = actions_toolbar::screen_at(
+            &screens,
+            (self.state.recording_region.x, self.state.recording_region.y),
+        );
+        let scale = screen.map_or(window.scale_factor().max(0.5), |s| s.scale);
+        let work = screen.map(|s| s.work);
+        self.geometry = RecordWindowGeometry::compute(
+            self.state.recording_region,
+            self.state.displayed_toolbar_width(),
+            work,
+            scale,
+        );
+        let w_px = (self.geometry.window_width_logical * scale).ceil() as i32;
+        let h_px = (self.geometry.window_height_logical * scale).ceil() as i32;
+        crate::platform::set_window_rect(
+            window,
+            (
+                self.geometry.window_origin_px.0,
+                self.geometry.window_origin_px.1,
+                w_px,
+                h_px,
+            ),
+            cx,
+        );
+    }
+
+    fn virtual_screen_bounds() -> PixelRect {
+        let monitors = sharex_capture::monitors().unwrap_or_default();
+        monitors
+            .iter()
+            .map(|m| PixelRect::new(m.bounds.x, m.bounds.y, m.bounds.width, m.bounds.height))
+            .reduce(|a, b| {
+                let x = a.x.min(b.x);
+                let y = a.y.min(b.y);
+                let r = a.right().max(b.right());
+                let bot = a.bottom().max(b.bottom());
+                PixelRect::new(x, y, (r - x).max(0) as u32, (bot - y).max(0) as u32)
+            })
+            .unwrap_or(PixelRect::new(0, 0, 1920, 1080))
+    }
+
+    fn on_drag_start(&mut self, pos: gpui::Point<Pixels>, window: &Window) {
+        if !self.state.can_drag_region() {
+            return;
+        }
+        let scale = self.geometry.scale;
+        let pointer_px = sharex_capture::cursor_position().unwrap_or_else(|| {
+            let origin = crate::platform::window_rect(window)
+                .map(|r| (r.0, r.1))
+                .unwrap_or(self.geometry.window_origin_px);
+            (
+                origin.0 + (f32::from(pos.x) * scale).round() as i32,
+                origin.1 + (f32::from(pos.y) * scale).round() as i32,
+            )
+        });
+        self.dragging = Some(DragSession {
+            pointer_origin_px: pointer_px,
+            region_origin_px: (self.state.recording_region.x, self.state.recording_region.y),
+        });
+    }
+
+    fn on_drag_move(&mut self, pos: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.dragging else { return };
+        if !self.state.can_drag_region() {
+            self.dragging = None;
+            return;
+        }
+        let scale = self.geometry.scale;
+        let pointer_px = sharex_capture::cursor_position().unwrap_or_else(|| {
+            let origin = crate::platform::window_rect(window)
+                .map(|r| (r.0, r.1))
+                .unwrap_or(self.geometry.window_origin_px);
+            (
+                origin.0 + (f32::from(pos.x) * scale).round() as i32,
+                origin.1 + (f32::from(pos.y) * scale).round() as i32,
+            )
+        });
+        let dx = pointer_px.0 - drag.pointer_origin_px.0;
+        let dy = pointer_px.1 - drag.pointer_origin_px.1;
+        let candidate = PixelRect::new(
+            drag.region_origin_px.0 + dx,
+            drag.region_origin_px.1 + dy,
+            self.state.recording_region.width,
+            self.state.recording_region.height,
+        );
+        let bounds = Self::virtual_screen_bounds();
+        if self.state.drag_region_to(candidate, bounds) {
+            self.reconfigure_geometry(window, cx);
+            cx.notify();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn action_button(
+        &self,
+        id: &'static str,
+        icon_key: &'static str,
+        label: &'static str,
+        enabled: bool,
+        left_rounded: bool,
+        right_rounded: bool,
+        p: &Palette,
+    ) -> gpui::Stateful<gpui::Div> {
+        let show_labels = self.state.show_button_labels;
+        let width = if show_labels {
+            ACTION_BUTTON_WIDTH
+        } else {
+            COMPACT_ACTION_BUTTON_WIDTH
+        };
+        let hover = hsla(p.control_background_hover);
+        let fg = if enabled { p.text } else { p.text_disabled };
+        let icon_color = if enabled { p.accent_icon } else { p.text_disabled };
+        div()
+            .id(id)
+            .w(px(width))
+            .min_w(px(width))
+            .h(px(40.0))
+            .px(px(if show_labels { 8.0 } else { 0.0 }))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(7.0))
+            .when(left_rounded, |d| d.rounded_l(px(7.0)))
+            .when(right_rounded, |d| d.rounded_r(px(7.0)))
+            .bg(hsla(p.control_background))
+            .when(enabled, |d| d.cursor_pointer().hover(move |s| s.bg(hover)))
+            .when(!enabled, |d| d.bg(hsla(p.control_background_disabled)))
+            .text_color(hsla(fg))
+            .when(!show_labels, |d| {
+                d.tooltip(move |window, cx| Tooltip::view(label.into(), window, cx))
+            })
+            .child(icon(icon_key, 15.0, icon_color))
+            .when(show_labels, |d| d.child(div().whitespace_nowrap().child(label)))
+    }
+}
+
+impl Render for ScreenRecordWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        let scale = self.geometry.scale;
+
+        let frame_left = self.geometry.frame_left_px as f32 / scale;
+        let frame_top = self.geometry.frame_top_px as f32 / scale;
+        let frame_w = self.geometry.frame_width_px as f32 / scale;
+        let frame_h = self.geometry.frame_height_px as f32 / scale;
+
+        let toolbar_left = self.geometry.toolbar_left_px as f32 / scale;
+        let toolbar_top = self.geometry.toolbar_top_px as f32 / scale;
+        let toolbar_w = self.state.displayed_toolbar_width();
+
+        let accent = self.state.accent().color();
+        let border_layer = div()
+            .absolute()
+            .left(px(frame_left))
+            .top(px(frame_top))
+            .w(px(frame_w))
+            .h(px(frame_h))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+                        paint_dashed_rect(bounds, accent, window);
+                    },
+                )
+                .size_full(),
+            );
+
+        let toolbar_content: gpui::AnyElement = if self.state.encoding {
+            let pct = self.state.encoding_progress.unwrap_or(0);
+            div()
+                .size_full()
+                .px(px(12.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!(
+                            "{} {pct}%",
+                            tr(sc::ScreenRecordForm_StartRecording_Encoding___)
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .h(px(6.0))
+                        .rounded(px(3.0))
+                        .bg(hsla(p.control_background_disabled))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(pct as f32 / 100.0))
+                                .bg(hsla(p.accent_start)),
+                        ),
+                )
+                .into_any_element()
+        } else if self.state.abort_confirmation_visible {
+            let hover = hsla(p.control_background_hover);
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .gap(px(1.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .px(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(tr(sc::ScreenRecordWindow_Abort_this_recording)),
+                )
+                .child(
+                    div()
+                        .id("sr-win-cancel-abort")
+                        .w(px(ACTION_BUTTON_WIDTH))
+                        .h(px(40.0))
+                        .bg(hsla(p.control_background))
+                        .hover(move |s| s.bg(hover))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(tr(sc::ScreenRecordWindow_Cancel))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.state.cancel_abort();
+                            this.reconfigure_geometry(window, cx);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .id("sr-win-confirm-abort")
+                        .w(px(ACTION_BUTTON_WIDTH))
+                        .h(px(40.0))
+                        .rounded_r(px(7.0))
+                        .bg(hsla(p.control_background))
+                        .hover(move |s| s.bg(hover))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(tr(sc::ScreenRecordWindow_Abort))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.abort_immediately(window, cx);
+                        })),
+                )
+                .into_any_element()
+        } else {
+            let status = self.state.status;
+            let (start_label, start_icon) = match status {
+                ScreenRecordingStatus::Working
+                | ScreenRecordingStatus::Recording
+                | ScreenRecordingStatus::Paused => (tr(sc::ScreenRecordForm_Stop), i::STOP),
+                _ => (tr(sc::ScreenRecordWindow_Start), i::CIRCLE_PLAY),
+            };
+            let (pause_label, pause_icon) = match status {
+                ScreenRecordingStatus::Waiting | ScreenRecordingStatus::Paused => {
+                    (tr(sc::Resume), i::PLAY)
+                }
+                _ => (tr(sc::ScreenRecordWindow_Pause), i::PAUSE),
+            };
+            let dot_color = match status {
+                ScreenRecordingStatus::Recording => RECORDING_RED,
+                _ => GOLDENROD,
+            };
+            let timer_str = format_timer(self.state.displayed_duration(Instant::now()));
+            let can_drag = self.state.can_drag_region();
+            let timer_handle = self.state.show_timer.then(|| {
+                div()
+                    .id("sr-win-timer-drag")
+                    .w(px(TIMER_WIDTH))
+                    .h(px(40.0))
+                    .flex_none()
+                    .rounded_l(px(7.0))
+                    .bg(hsla(p.background_panel))
+                    .cursor(if can_drag { size_all() } else { CursorStyle::Arrow })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(9.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, e: &gpui::MouseDownEvent, window, _| {
+                            this.on_drag_start(e.position, window);
+                        }),
+                    )
+                    .child(div().size(px(8.0)).rounded_full().bg(hsla(dot_color)))
+                    .child(
+                        div()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(14.0))
+                            .child(timer_str),
+                    )
+            });
+
+            let can_restart = self.state.can_restart();
+            let start_left_rounded = !self.state.show_timer;
+
+            let mut row = div().size_full().flex().items_center();
+            if let Some(handle) = timer_handle {
+                row = row.child(handle);
+            }
+            row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(1.0))
+                    .child(
+                        self.action_button(
+                            "sr-win-start",
+                            start_icon,
+                            start_label,
+                            true,
+                            start_left_rounded,
+                            false,
+                            &p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.start_stop(cx))),
+                    )
+                    .child(
+                        self.action_button(
+                            "sr-win-pause",
+                            pause_icon,
+                            pause_label,
+                            true,
+                            false,
+                            false,
+                            &p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.pause_resume(cx))),
+                    )
+                    .child(
+                        self.action_button(
+                            "sr-win-restart",
+                            i::RESET,
+                            tr(sc::ScreenRecordWindow_Restart),
+                            can_restart,
+                            false,
+                            false,
+                            &p,
+                        )
+                        .when(can_restart, |d| {
+                            d.on_click(cx.listener(|this, _, window, cx| this.restart(window, cx)))
+                        }),
+                    )
+                    .child(
+                        self.action_button(
+                            "sr-win-abort",
+                            i::CLOSE,
+                            tr(sc::ScreenRecordWindow_Abort),
+                            true,
+                            false,
+                            true,
+                            &p,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let actions = this.state.request_abort();
+                            this.reconfigure_geometry(window, cx);
+                            if !actions.is_empty() {
+                                (this.on_actions)(actions, cx);
+                            }
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .into_any_element()
+        };
+
+        let toolbar = div()
+            .absolute()
+            .left(px(toolbar_left))
+            .top(px(toolbar_top))
+            .w(px(toolbar_w))
+            .h(px(TOOLBAR_HEIGHT))
+            .rounded(px(8.0))
+            .overflow_hidden()
+            .bg(hsla(p.background_toolbar))
+            .border_1()
+            .border_color(hsla(p.border))
+            .child(toolbar_content);
+
+        div()
+            .id("screen-record-window")
+            .track_focus(&self.focus)
+            .size_full()
+            .relative()
+            .font_family(theme.font_family)
+            .text_size(px(13.0))
+            .text_color(hsla(p.text))
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
+                if this.dragging.is_some() {
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        this.on_drag_move(e.position, window, cx);
+                    } else {
+                        this.dragging = None;
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.dragging = None;
+                }),
+            )
+            .when(!self.state.encoding, |d| d.child(border_layer))
+            .child(toolbar)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toolbar_width_calculations_match_avalonia_reference() {
+        assert_eq!(current_toolbar_width(true, true), 461.0);
+        assert_eq!(current_toolbar_width(false, true), 349.0);
+        assert_eq!(current_toolbar_width(true, false), 277.0);
+        assert_eq!(current_toolbar_width(false, false), 165.0);
+
+        // Abort confirmation always expands to full 461px width.
+        assert_eq!(displayed_toolbar_width(false, false, true), 461.0);
+        assert_eq!(displayed_toolbar_width(false, false, false), 165.0);
+    }
+
+    #[test]
+    fn geometry_places_toolbar_below_or_above_when_bottom_clipped() {
+        let work = Rect::new(0, 0, 1920, 1080);
+        let mid = RecordWindowGeometry::compute(
+            PixelRect::new(200, 200, 640, 360),
+            TOOLBAR_WIDTH,
+            Some(work),
+            1.0,
+        );
+        assert!(!mid.toolbar_above);
+        assert_eq!(mid.frame_top_px, 0);
+        assert_eq!(mid.toolbar_top_px, 362 + TOOLBAR_GAP_PIXELS);
+        assert_eq!(
+            mid.region_for_origin(mid.window_origin_px, (640, 360)),
+            PixelRect::new(200, 200, 640, 360)
+        );
+
+        let bottom = RecordWindowGeometry::compute(
+            PixelRect::new(200, 700, 640, 360),
+            TOOLBAR_WIDTH,
+            Some(work),
+            1.0,
+        );
+        assert!(bottom.toolbar_above);
+        assert_eq!(bottom.toolbar_top_px, 0);
+        assert_eq!(bottom.frame_top_px, 42 + TOOLBAR_GAP_PIXELS);
+        assert_eq!(
+            bottom.region_for_origin(bottom.window_origin_px, (640, 360)),
+            PixelRect::new(200, 700, 640, 360)
+        );
+    }
+
+    #[test]
+    fn control_state_handles_pause_drag_retarget_restart_and_abort_confirmation() {
+        let mut state = RecordControlState::new(PixelRect::new(100, 100, 640, 360));
+        state.ask_confirmation_on_abort = true;
+        let screen = PixelRect::new(0, 0, 1920, 1080);
+
+        let t0 = Instant::now();
+        state.change_state(ScreenRecordState::AfterRecordingStart, t0);
+        assert_eq!(state.status, ScreenRecordingStatus::Recording);
+        assert_eq!(state.accent(), BorderAccent::Recording);
+        assert!(!state.can_drag_region());
+
+        // Cannot drag while recording.
+        assert!(!state.drag_region_to(PixelRect::new(200, 200, 640, 360), screen));
+
+        // Pause allows dragging and retargeting on resume.
+        assert_eq!(state.pause_resume(), vec![RecordControlAction::Pause]);
+        assert_eq!(state.status, ScreenRecordingStatus::Paused);
+        assert!(state.can_drag_region());
+        assert!(state.drag_region_to(PixelRect::new(250, 180, 640, 360), screen));
+        // Dragging outside screen bounds is rejected.
+        assert!(!state.drag_region_to(PixelRect::new(1500, 180, 640, 360), screen));
+
+        assert_eq!(
+            state.pause_resume(),
+            vec![RecordControlAction::Resume(Some(PixelRect::new(250, 180, 640, 360)))]
+        );
+        assert_eq!(state.status, ScreenRecordingStatus::Recording);
+
+        // Requesting abort with confirmation shows the inline bar without aborting yet.
+        assert!(state.request_abort().is_empty());
+        assert!(state.abort_confirmation_visible);
+        assert_eq!(state.displayed_toolbar_width(), TOOLBAR_WIDTH);
+        state.cancel_abort();
+        assert!(!state.abort_confirmation_visible);
+
+        // Restart sets restart flag and returns to Waiting.
+        assert_eq!(
+            state.restart(),
+            vec![
+                RecordControlAction::Restart { stop_active: true },
+                RecordControlAction::WakeGate,
+            ]
+        );
+        assert_eq!(state.status, ScreenRecordingStatus::Waiting);
+        assert!(state.consume_restart_request());
+        assert!(!state.consume_restart_request());
+
+        // Confirming abort stops and marks Aborted.
+        assert_eq!(
+            state.confirm_abort(),
+            vec![RecordControlAction::Abort, RecordControlAction::WakeGate]
+        );
+        assert_eq!(state.status, ScreenRecordingStatus::Aborted);
+    }
+
+    #[test]
+    fn timer_formatting_and_fixed_duration_countdown() {
+        assert_eq!(format_timer(Duration::from_millis(0)), "00:00:00");
+        assert_eq!(format_timer(Duration::from_millis(65_430)), "01:05:43");
+
+        let mut state = RecordControlState::new(PixelRect::new(0, 0, 320, 240));
+        state.duration = Duration::from_secs(10);
+        let t0 = Instant::now();
+        state.start_recording_timer(t0);
+        assert!(state.is_countdown);
+        assert_eq!(
+            state.displayed_duration(t0 + Duration::from_secs(3)),
+            Duration::from_secs(7)
+        );
+        assert_eq!(
+            state.displayed_duration(t0 + Duration::from_secs(15)),
+            Duration::ZERO
+        );
+    }
+}

@@ -14,8 +14,7 @@
 //!
 //! A left press on the preview shows the image in the image viewer (`ImageViewerWindowIntegration.ShowImage`).
 //!
-//! Not ported: recordings, which open the window with their saved file and no image (`ScreenRecordManager`), wait for
-//! screen recording.
+//! Recordings open the window in file-only mode (`show_file`), with the already-saved file path and no in-memory image.
 
 use crate::state::AppState;
 use gpui::component::input::InputState;
@@ -386,12 +385,64 @@ pub fn show(
         window.set_window_title(&title);
         // `Topmost="True"`.
         crate::platform::set_topmost(window, true);
-        cx.new(|cx| AfterCaptureWindow::new(image, task, file_name, Box::new(completed), window, cx))
+        cx.new(|cx| AfterCaptureWindow::new(Some(image), None, task, file_name, Box::new(move |res, cx| {
+            if let Some((task, name)) = res {
+                completed(task, name, cx);
+            }
+        }), window, cx))
     });
     if let Err(e) = opened {
         // The reference continues without the window when it can't open (`completed(new AfterCaptureWindowResult(false, null))`
         // drops the capture).
         log::error!("opening the After capture window failed: {e:#}");
+    }
+}
+
+/// `AfterCaptureWindowIntegration.Show` for an already-saved recording or file (`file_path` set, no in-memory image).
+/// `completed` receives `Some((task, file_name))` when accepted, or `None` when cancelled/closed, so callers such as
+/// `ScreenRecordManager` can always release their active recording lock.
+pub fn show_file(
+    file_path: std::path::PathBuf,
+    _metadata: TaskMetadata,
+    task: TaskSettings,
+    completed: impl FnOnce(Option<(TaskSettings, String)>, &mut App) + 'static,
+    cx: &mut App,
+) {
+    let window_size = size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1));
+    let (bounds, display_id) = cursor_screen_placement(window_size, cx).unwrap_or_else(|| (Bounds::centered(None, window_size, cx), None));
+    let title = SharedString::from(tr(m::AfterCaptureWindow_Title));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id,
+        titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
+        window_min_size: Some(size(px(MIN_SIZE.0), px(MIN_SIZE.1))),
+        is_resizable: true,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let file_name = file_path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let preview_image = sharex_imaging::load_image(&file_path).ok().map(Arc::new);
+    let completed = Rc::new(std::cell::RefCell::new(Some(Box::new(completed) as Completed)));
+    let on_close = completed.clone();
+    let opened = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title);
+        crate::platform::set_topmost(window, true);
+        let view = cx.new(|cx| {
+            let cb = completed.borrow_mut().take().unwrap_or_else(|| Box::new(|_, _| {}));
+            AfterCaptureWindow::new(preview_image, Some(file_path), task, file_name, cb, window, cx)
+        });
+        let weak = view.downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            let _ = weak.update(cx, |v, cx| v.cancel_notify(cx));
+            true
+        });
+        view
+    });
+    if let Err(e) = opened {
+        log::error!("opening the After capture window for file failed: {e:#}");
+        if let Some(cb) = on_close.borrow_mut().take() {
+            cb(None, cx);
+        }
     }
 }
 
@@ -407,7 +458,7 @@ fn cursor_screen_placement(window_size: gpui::Size<Pixels>, cx: &App) -> Option<
     crate::actions_toolbar::placement(origin, window_size, cx)
 }
 
-type Completed = Box<dyn FnOnce(TaskSettings, String, &mut App)>;
+type Completed = Box<dyn FnOnce(Option<(TaskSettings, String)>, &mut App)>;
 
 /// The preview image: the source for Copy preview image and its texture.
 struct Preview {
@@ -417,6 +468,8 @@ struct Preview {
 
 pub struct AfterCaptureWindow {
     task: TaskSettings,
+    file_already_saved: bool,
+    empty_preview_text: String,
     goals: Vec<Goal>,
     goal: Goal,
     capture_options: Vec<(AfterCaptureTasks, bool)>,
@@ -425,7 +478,7 @@ pub struct AfterCaptureWindow {
     destination: Option<usize>,
     combo_open: bool,
     file_name: Entity<InputState>,
-    preview: Preview,
+    preview: Option<Preview>,
     completed: Option<Completed>,
     /// Where the image was drawn last, for the right click that opens its menu (`Image.ContextMenu`).
     image_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -435,18 +488,36 @@ pub struct AfterCaptureWindow {
 }
 
 impl AfterCaptureWindow {
-    fn new(image: Arc<image::RgbaImage>, task: TaskSettings, file_name: String, completed: Completed, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        image: Option<Arc<image::RgbaImage>>,
+        file_path: Option<std::path::PathBuf>,
+        task: TaskSettings,
+        file_name: String,
+        completed: Completed,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let file_already_saved = file_path.is_some();
+        let has_in_memory_image = !file_already_saved && image.is_some();
         let state = AppState::get(cx);
         let (destinations, destination) = destination_options(&task, &state.uploaders);
         // `SystemOptions.DisableUpload` and the setting, both in `disable_upload`.
         let can_upload = !state.config.disable_upload && !destinations.is_empty();
-        let goals = available_goals(true, can_upload);
+        let goals = available_goals(has_in_memory_image, can_upload);
         let goal = infer_goal(task.after_capture_job, &goals);
-        let mut bgra = (*image).clone();
-        for px in bgra.pixels_mut() {
-            px.0.swap(0, 2);
-        }
-        let preview = Preview { render: Arc::new(RenderImage::new([image::Frame::new(bgra)])), source: image };
+        let preview = image.map(|image| {
+            let mut bgra = (*image).clone();
+            for px in bgra.pixels_mut() {
+                px.0.swap(0, 2);
+            }
+            Preview { render: Arc::new(RenderImage::new([image::Frame::new(bgra)])), source: image }
+        });
+        let empty_preview_text = file_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| tr(m::AfterCaptureWindow_NoPreview).to_string());
         let input = cx.new(|cx| InputState::new(window, cx).default_value(file_name));
         // `OnOpened`: `Activate()`, then the file name box takes the focus with its text selected.
         let s = input.clone();
@@ -458,6 +529,8 @@ impl AfterCaptureWindow {
             });
         });
         Self {
+            file_already_saved,
+            empty_preview_text,
             goals,
             goal,
             capture_options: capture_options(task.after_capture_job),
@@ -476,13 +549,19 @@ impl AfterCaptureWindow {
         }
     }
 
+    fn cancel_notify(&mut self, cx: &mut Context<Self>) {
+        if let Some(completed) = self.completed.take() {
+            cx.defer(move |cx| completed(None, cx));
+        }
+    }
+
     /// `AcceptAndClose`: the window closes, then the task runs with the file name typed.
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(completed) = self.completed.take() else { return };
         let task = self.task.clone();
         let name = self.file_name.read(cx).value().to_string();
         window.remove_window();
-        cx.defer(move |cx| completed(task, name, cx));
+        cx.defer(move |cx| completed(Some((task, name)), cx));
     }
 
     fn on_continue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -495,18 +574,29 @@ impl AfterCaptureWindow {
             upload_checked |= *t;
         }
         let destination = self.destination.and_then(|i| self.destinations.get(i)).cloned();
-        let choices = Choices { goal: self.goal, capture_checked, upload_checked, destination: destination.as_ref(), file_already_saved: false };
+        let choices = Choices {
+            goal: self.goal,
+            capture_checked,
+            upload_checked,
+            destination: destination.as_ref(),
+            file_already_saved: self.file_already_saved,
+        };
         apply_continue(&mut self.task, &choices);
         self.accept(window, cx);
     }
 
     fn on_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_already_saved {
+            return;
+        }
         apply_copy(&mut self.task);
         self.accept(window, cx);
     }
 
     fn copy_preview(&self) {
-        if let Err(e) = sharex_core::clipboard::copy_image(&self.preview.source) {
+        if let Some(preview) = &self.preview
+            && let Err(e) = sharex_core::clipboard::copy_image(&preview.source)
+        {
             log::error!("{e:#}");
         }
     }
@@ -663,7 +753,7 @@ impl AfterCaptureWindow {
         for goal in self.goals.clone() {
             goals = goals.child(self.goal_option(goal, p, cx));
         }
-        let required = required_tasks(self.goal, false);
+        let required = required_tasks(self.goal, self.file_already_saved);
         let uploads = self.goal == Goal::CopyUrl;
         let mut content = div()
             .mx(px(8.0))
@@ -688,7 +778,7 @@ impl AfterCaptureWindow {
         let mut also = div().flex().flex_col();
         for (index, (task, checked)) in self.capture_options.iter().copied().enumerate() {
             // `IsVisible="{Binding IsAvailable}"`: a hidden extra keeps its check.
-            if !is_extra_available(task, self.goal, false) {
+            if !is_extra_available(task, self.goal, self.file_already_saved) {
                 continue;
             }
             let entity = cx.entity().downgrade();
@@ -738,9 +828,15 @@ impl AfterCaptureWindow {
 
     fn buttons(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity().downgrade();
-        let copy = IconButton::new("after-capture-copy", i::COPY).size(32.0).icon_size(15.0).tooltip(tr(m::AfterCaptureWindow_CopyImage)).on_click(move |_, window, cx| {
-            let _ = entity.update(cx, |this, cx| this.on_copy(window, cx));
-        });
+        let copy_enabled = !self.file_already_saved;
+        let copy = IconButton::new("after-capture-copy", i::COPY)
+            .size(32.0)
+            .icon_size(15.0)
+            .disabled(!copy_enabled)
+            .tooltip(tr(m::AfterCaptureWindow_CopyImage))
+            .on_click(move |_, window, cx| {
+                let _ = entity.update(cx, |this, cx| this.on_copy(window, cx));
+            });
         // `Button.compact`: MinWidth 96, Padding 14,5; ShareX's button style keeps it 40 high over `MinHeight="32"`.
         let compact = |b: gpui::Stateful<gpui::Div>| b.min_w(px(96.0)).px(px(14.0)).py(px(5.0));
         div()
@@ -759,14 +855,33 @@ impl AfterCaptureWindow {
             .child(
                 sharex_ui::a11y::name(compact(sharex_ui::dialog::button("after-capture-cancel", p)), tr(m::AfterCaptureWindow_Cancel))
                     .child(tr(m::AfterCaptureWindow_Cancel))
-                    .on_click(|_, window, _| window.remove_window())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.cancel_notify(cx);
+                        window.remove_window();
+                    }))
                     .map(|d| sharex_ui::focus::tab_stop(d, true, p)),
             )
     }
 
     fn preview_panel(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let render = self.preview.render.clone();
-        let (w, h) = (self.preview.source.width() as f32, self.preview.source.height() as f32);
+        let Some(preview) = &self.preview else {
+            return panel_card(p)
+                .id("after-capture-preview")
+                .flex_1()
+                .min_w_0()
+                .relative()
+                .overflow_hidden()
+                .child(sharex_ui::fields::empty_state(
+                    i::FILE_VIDEO,
+                    36.0,
+                    p.text_secondary,
+                    self.empty_preview_text.clone(),
+                    p,
+                ));
+        };
+        let render = preview.render.clone();
+        let (w, h) = (preview.source.width() as f32, preview.source.height() as f32);
+        let (pw, ph) = (preview.source.width(), preview.source.height());
         let drawn = self.image_bounds.clone();
         let surface = canvas(
             |_, _, _| (),
@@ -802,14 +917,16 @@ impl AfterCaptureWindow {
                     .bg(hsla(Rgba8::argb(0xCC202020)))
                     .text_size(px(12.0))
                     .text_color(hsla(Rgba8::rgb(0xFFFFFF)))
-                    .child(format!("{} × {}", self.preview.source.width(), self.preview.source.height())),
+                    .child(format!("{pw} × {ph}")),
             )
             // `OnPreviewPointerPressed`: a left press shows the image in the image viewer.
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    crate::image_viewer::show_image(this.preview.source.clone(), None, cx);
-                    cx.stop_propagation();
+                    if let Some(preview) = &this.preview {
+                        crate::image_viewer::show_image(preview.source.clone(), None, cx);
+                        cx.stop_propagation();
+                    }
                 }),
             )
             .on_mouse_down(
@@ -857,6 +974,7 @@ impl Render for AfterCaptureWindow {
                             this.combo_open = false;
                             cx.notify();
                         } else {
+                            this.cancel_notify(cx);
                             window.remove_window();
                         }
                     }
@@ -1095,5 +1213,26 @@ mod tests {
         let custom_file = options.iter().position(|o| o.file.as_deref() == Some("CustomFileUploader")).unwrap();
         assert_eq!(selected, Some(custom_file));
         assert_eq!(options[custom_file].label, "Custom [Local]");
+    }
+
+    #[test]
+    fn file_only_recording_handoff_drops_image_tasks_and_keeps_file_goals() {
+        use AfterCaptureTasks as T;
+        let goals = available_goals(false, true);
+        assert!(!goals.contains(&Goal::CopyImage));
+        assert!(goals.contains(&Goal::CopyFile));
+        assert!(goals.contains(&Goal::CopyUrl));
+
+        // Saved recordings skip SaveImageToFile when CopyFile is chosen, and drop image-only extras.
+        let mut task = TaskSettings::default();
+        let choices = Choices {
+            goal: Goal::CopyFile,
+            capture_checked: flags(&[T::AnnotateImage, T::ShowInExplorer]),
+            upload_checked: AfterUploadTasks::None,
+            destination: None,
+            file_already_saved: true,
+        };
+        apply_continue(&mut task, &choices);
+        assert_eq!(task.after_capture_job, flags(&[T::CopyFileToClipboard, T::ShowInExplorer]));
     }
 }
