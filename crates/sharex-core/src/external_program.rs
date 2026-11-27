@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct ExternalProgram {
+    #[serde(deserialize_with = "lenient_bool")]
     pub is_active: bool,
     #[serde(deserialize_with = "null_as_empty")]
     pub name: String,
@@ -20,14 +21,30 @@ pub struct ExternalProgram {
     pub output_extension: String,
     #[serde(deserialize_with = "null_as_empty")]
     pub extensions: String,
+    #[serde(deserialize_with = "lenient_bool")]
     pub hidden_window: bool,
+    #[serde(deserialize_with = "lenient_bool")]
     pub delete_input_file: bool,
     #[serde(flatten)]
     pub other: Map<String, Value>,
 }
 
+/// A string, with null or a value of another type read as empty (Json.NET would fail the whole file; the action is
+/// kept instead).
 fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+    Ok(match Value::deserialize(d)? {
+        Value::String(s) => s,
+        _ => String::new(),
+    })
+}
+
+/// A bool, also from `"true"` / `"false"`; anything else is false.
+fn lenient_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Bool(b) => b,
+        Value::String(s) => s.trim().eq_ignore_ascii_case("true"),
+        _ => false,
+    })
 }
 
 /// `CodeMenuEntryActions.input` and `output`, with their `$` prefix.
@@ -149,14 +166,14 @@ pub fn parse_args(pattern: &str, input: &str, output: &str) -> String {
 }
 
 /// How .NET splits `ProcessStartInfo.Arguments` into arguments where it has to (not on Windows, which passes the
-/// string as it is): whitespace separates them, double quotes group, a quote doubled inside quotes is a quote, and
+/// string as it is): spaces and tabs separate them, double quotes group, a quote doubled inside quotes is a quote, and
 /// backslashes escape a following quote (2n backslashes and a quote are n backslashes and a delimiter).
 pub fn split_arguments(arguments: &str) -> Vec<String> {
     let chars: Vec<char> = arguments.chars().collect();
     let mut args = Vec::new();
     let mut i = 0;
     while i < chars.len() {
-        while i < chars.len() && chars[i].is_whitespace() {
+        while i < chars.len() && matches!(chars[i], ' ' | '\t') {
             i += 1;
         }
         if i >= chars.len() {
@@ -164,7 +181,7 @@ pub fn split_arguments(arguments: &str) -> Vec<String> {
         }
         let mut current = String::new();
         let mut in_quotes = false;
-        while i < chars.len() && (in_quotes || !chars[i].is_whitespace()) {
+        while i < chars.len() && (in_quotes || !matches!(chars[i], ' ' | '\t')) {
             match chars[i] {
                 '\\' => {
                     let mut slashes = 0;
@@ -281,6 +298,7 @@ mod tests {
         assert_eq!(split_arguments(r#"say \"hi\""#), vec!["say", "\"hi\""]);
         assert_eq!(split_arguments(r#""a""b""#), vec!["a\"b"]);
         assert!(split_arguments("   ").is_empty());
+        assert_eq!(split_arguments("a\u{a0}b\nc d"), vec!["a\u{a0}b\nc", "d"]);
     }
 
     #[test]
@@ -288,10 +306,12 @@ mod tests {
         let json = serde_json::json!([
             { "IsActive": true, "Name": "Paint", "Path": "%windir%\\system32\\mspaint.exe", "Args": "\"$input\"",
               "OutputExtension": null, "Extensions": null, "HiddenWindow": false, "DeleteInputFile": false },
-            42
+            42,
+            { "IsActive": "true", "Name": "Typed oddly", "HiddenWindow": null, "Extensions": 5 }
         ]);
         let actions = from_json(&json);
-        assert_eq!(actions.len(), 1);
+        assert_eq!(actions.len(), 2);
+        assert!(actions[1].is_active && !actions[1].hidden_window && actions[1].extensions.is_empty());
         assert_eq!(actions[0].name, "Paint");
         assert!(actions[0].is_active && actions[0].output_extension.is_empty());
         let written = serde_json::to_value(&actions[0]).unwrap();

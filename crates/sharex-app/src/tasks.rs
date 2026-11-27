@@ -400,9 +400,14 @@ fn after_thumbnail(item: TaskItem, encoded: Option<sharex_imaging::Encoded>, del
         return after_actions(item, encoded, delete_path, metadata, task, cx);
     };
     list_task(&item, cx);
-    let work = cx.background_executor().spawn(async move { sharex_core::external_program::run_all(&actions, &input) });
+    // A thread of its own: an action may be a program that stays open until the user closes it, which must not hold
+    // one of the executor's few threads.
+    let (sender, receiver) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let _ = sender.send_blocking(sharex_core::external_program::run_all(&actions, &input));
+    });
     cx.spawn(async move |cx| {
-        let outcome = work.await;
+        let Ok(outcome) = receiver.recv().await else { return };
         cx.update(|cx| {
             if !still_listed(item.id, cx) {
                 return;
@@ -414,9 +419,9 @@ fn after_thumbnail(item: TaskItem, encoded: Option<sharex_imaging::Encoded>, del
                     // `LoadFileStream`: the task uploads the file the actions left, named with its extension.
                     Ok(bytes) => {
                         let format = image::ImageFormat::from_path(&path).ok().or(encoded.as_ref().map(|e| e.format)).unwrap_or(image::ImageFormat::Png);
-                        if let Some(ext) = path.extension() {
-                            item.file_name = Path::new(&item.file_name).with_extension(ext).to_string_lossy().into_owned();
-                        }
+                        // `ChangeFileNameExtension`: the new file's extension, or none when it has none.
+                        let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+                        item.file_name = Path::new(&item.file_name).with_extension(ext).to_string_lossy().into_owned();
                         let delete_path = delete_path.map(|_| path.clone());
                         item.file_path = Some(path);
                         after_actions(item, encoded.map(|_| sharex_imaging::Encoded { bytes, format }), delete_path, metadata, task, cx);

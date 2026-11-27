@@ -816,18 +816,17 @@ impl MainWindow {
             }
             Command::ClearTasks => super::clear_tasks(cx),
             Command::SwitchView => super::switch_task_view_mode(cx),
-            // After the key's event: the content viewer may open, or the upload may ask first in the active window.
-            // `ExternalProgram.RunAsync(filePath)` on the first selected task's file, off the UI thread.
+            // `ExternalProgram.RunAsync(filePath)` on the first selected task's file, on a thread of its own (the
+            // program may stay open until the user closes it).
             Command::RunAction(index) => {
                 let action = AppState::get(cx).default_task_settings().external_programs.and_then(|a| a.get(index).cloned());
                 if let (Some(action), Some(path)) = (action, tasks.first().and_then(|t| t.file_path.clone())) {
-                    cx.background_executor()
-                        .spawn(async move {
-                            action.run(&path.to_string_lossy());
-                        })
-                        .detach();
+                    std::thread::spawn(move || {
+                        action.run(&path.to_string_lossy());
+                    });
                 }
             }
+            // After the key's event: the content viewer may open, or the upload may ask first in the active window.
             Command::ClipboardUpload => cx.defer(|cx| {
                 let task = AppState::get(cx).default_task_settings();
                 crate::upload_dialogs::clipboard_upload_main_window(task, cx);
