@@ -27,6 +27,7 @@ const LIST_POPUP: &str = "BorderlessWindowList";
 /// `TaskHelpers.OpenBorderlessWindow`: the window, with the task's tools settings.
 pub fn show(task: &TaskSettings, cx: &mut App) {
     let settings = task.tools().borderless_window_settings;
+    let general = task.general();
     // Width 580 (MinWidth 520), the height of its content, not resizable, CenterScreen.
     let bounds = Bounds::centered(None, size(px(580.0), px(360.0)), cx);
     let title = SharedString::from(tr(t::BorderlessWindowWindow_ShareX_Borderless_Window));
@@ -50,7 +51,7 @@ pub fn show(task: &TaskSettings, cx: &mut App) {
                     cx.notify();
                 }
             });
-            let mut this = BorderlessWindow { settings, own, windows: Vec::new(), list_load: None, list_open: false, selected: None, title_box, error: String::new(), focus: cx.focus_handle(), _sub: sub };
+            let mut this = BorderlessWindow { settings, general, own, windows: Vec::new(), list_load: None, list_open: false, selected: None, title_box, error: String::new(), focus: cx.focus_handle(), _sub: sub };
             this.reload(window, cx);
             this
         })
@@ -67,10 +68,12 @@ pub fn toggle_active_window(task: &TaskSettings) {
         return;
     };
     let h = bw::foreground_window();
-    if h > 0
-        && let Err(e) = bw::manager().toggle(backend, h, task.tools().borderless_window_settings.exclude_taskbar_area)
-    {
-        log::error!("making the active window borderless failed: {e:#}");
+    if h > 0 {
+        match bw::manager().toggle(backend, h, task.tools().borderless_window_settings.exclude_taskbar_area) {
+            // `MakeActiveWindowBorderless`: the ActionCompleted sound after the toggle.
+            Ok(_) => crate::sound::play(sharex_core::NotificationSound::ActionCompleted, task),
+            Err(e) => log::error!("making the active window borderless failed: {e:#}"),
+        }
     }
 }
 
@@ -81,6 +84,8 @@ struct Item {
 
 pub struct BorderlessWindow {
     settings: BorderlessWindowSettings,
+    /// The job's general settings, for the sound after a toggle (`PlayNotificationSoundAsync(ActionCompleted, taskSettings)`).
+    general: sharex_core::settings::task::TaskSettingsGeneral,
     own: Handle,
     windows: Vec<Item>,
     list_load: Option<Task<()>>,
@@ -159,6 +164,7 @@ impl BorderlessWindow {
                 self.settings.window_title = if self.settings.remember_window_title { title } else { String::new() };
                 self.save(cx);
                 self.error.clear();
+                crate::sound::play_general(sharex_core::NotificationSound::ActionCompleted, &self.general);
                 if self.settings.auto_close_window {
                     window.remove_window();
                     return;

@@ -134,42 +134,37 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Uploads several files; more than 10 need a confirmation while `ShowMultiUploadWarning` is on.
+/// Uploads several files (`UploadManager.UploadFile(string[])`); more than 10 open the Upload files window first while
+/// `ShowMultiUploadWarning` is on (`IsUploadConfirmed`), and its "Don't show this message again." turns that off,
+/// whichever button closed it.
 pub fn upload_files(files: Vec<PathBuf>, task: TaskSettings, cx: &mut App) {
     if files.is_empty() {
         return;
     }
-    if files.len() > 10 && AppState::get(cx).config.show_multi_upload_warning {
-        let message = sharex_l10n::tr(sharex_l10n::main::MultiUploadConfirmationWindow_Message).replace("{0}", &files.len().to_string());
-        confirm(&message, cx, move |cx| {
-            for f in files {
-                upload_file(f, task.clone(), cx);
-            }
-        });
+    if crate::upload_confirmation_window::needs_multi_upload_confirmation(files.len(), AppState::get(cx).config.show_multi_upload_warning) {
+        let answer = crate::upload_confirmation_window::ask(crate::upload_confirmation_window::Kind::MultiUpload(files.len()), cx);
+        cx.spawn(async move |cx| {
+            let answer = answer.recv().await.unwrap_or_default();
+            cx.update(|cx| {
+                if answer.dont_show_again {
+                    let state = AppState::get_mut(cx);
+                    state.config.show_multi_upload_warning = false;
+                    state.save();
+                }
+                if answer.confirmed {
+                    for f in files {
+                        upload_file(f, task.clone(), cx);
+                    }
+                }
+            });
+        })
+        .detach();
         return;
     }
     for f in files {
         upload_file(f, task.clone(), cx);
     }
 }
-
-/// Asks a yes/no question in the active window, or the main window.
-fn confirm(message: &str, cx: &mut App, on_yes: impl FnOnce(&mut App) + 'static) {
-    let Some(window) = cx.active_window().or_else(|| cx.windows().into_iter().next()) else { return };
-    let message = message.to_string();
-    let upload_label = sharex_l10n::tr(sharex_l10n::main::MultiUploadConfirmationWindow_Upload);
-    let cancel_label = sharex_l10n::tr(sharex_l10n::main::MultiUploadConfirmationWindow_Cancel);
-    let answer = window.update(cx, |_, window, cx| window.prompt(gpui::PromptLevel::Warning, &message, None, &[upload_label, cancel_label], cx));
-    if let Ok(answer) = answer {
-        cx.spawn(async move |cx| {
-            if let Ok(0) = answer.await {
-                let _ = cx.update(on_yes);
-            }
-        })
-        .detach();
-    }
-}
-
 fn start_directory(cx: &App) -> PathBuf {
     let dir = PathBuf::from(&AppState::get(cx).config.file_upload_default_directory);
     if dir.is_dir() { dir } else { dirs::desktop_dir().unwrap_or_default() }
