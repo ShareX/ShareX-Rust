@@ -43,12 +43,8 @@ Canvas.Name # ImageEffect.Name: Json.NET leaves out the default empty name (Defa
 OAuth2Info.Proof # PKCE verifier C# keeps in the file for the life of the account: a secret, so Rust keeps it in `legacy_proof` (sealed in the secret store) and writes it back only to the legacy UploadersConfig.json, never to Rust's own settings
 TaskSettingsCapture.OCROptions # Capture tool options are not modelled yet; kept through `other`
 TaskSettingsCapture.ScrollingCaptureOptions # Capture tool options are not modelled yet; kept through `other`
-TaskSettingsTools.AIOptions # Tool options for tools that are not ported yet; kept through `other`
 TaskSettingsTools.BackgroundRemoverOptions # Tool options for tools that are not ported yet; kept through `other`
-TaskSettingsTools.BorderlessWindowSettings # Tool options for tools that are not ported yet; kept through `other`
-TaskSettingsTools.ColorPickerOptions # Tool options for tools that are not ported yet; kept through `other`
 TaskSettingsTools.IndexerSettings # Tool options for tools that are not ported yet; kept through `other`
-TaskSettingsTools.MouseHighlighterOptions # Tool options for tools that are not ported yet; kept through `other`
 TaskSettingsTools.VideoConverterOptions # Tool options for tools that are not ported yet; kept through `other`
 TaskSettingsTools.VideoThumbnailOptions # Tool options for tools that are not ported yet; kept through `other`
 

@@ -1787,9 +1787,12 @@ fn time_zone_options() -> (Vec<String>, Vec<SharedString>) {
 }
 
 fn time_zone_index(ids: &[String], tz: &name_parser::TimeZone) -> usize {
-    let target = tz.iana_id().unwrap_or_else(|| tz.id());
+    // The stored id when it is listed (a Windows id on Windows, an IANA id elsewhere), else a listed zone that
+    // resolves to the same IANA zone.
+    let target = tz.iana_id();
     ids.iter()
-        .position(|id| id == target)
+        .position(|id| id == tz.id())
+        .or_else(|| target.and_then(|t| ids.iter().position(|id| name_parser::TimeZone::parse(id).iana_id() == Some(t))))
         .or_else(|| ids.iter().position(|id| id == "UTC"))
         .unwrap_or(0)
 }
@@ -2040,8 +2043,10 @@ mod tests {
         let (ids, labels) = time_zone_options();
         assert_eq!(ids.len(), labels.len());
         assert_eq!(ids[time_zone_index(&ids, &name_parser::TimeZone::utc())], "UTC");
-        assert_eq!(ids[time_zone_index(&ids, &name_parser::TimeZone::from_id("Asia/Tokyo"))], "Asia/Tokyo");
-        assert_eq!(ids[time_zone_index(&ids, &name_parser::TimeZone::from_id("W. Europe Standard Time"))], "Europe/Berlin");
+        // Windows lists its own zones by Windows id, elsewhere the IANA zones are listed.
+        let pick = |windows: &'static str, iana: &'static str| if cfg!(windows) { windows } else { iana };
+        assert_eq!(ids[time_zone_index(&ids, &name_parser::TimeZone::from_id("Asia/Tokyo"))], pick("Tokyo Standard Time", "Asia/Tokyo"));
+        assert_eq!(ids[time_zone_index(&ids, &name_parser::TimeZone::from_id("W. Europe Standard Time"))], pick("W. Europe Standard Time", "Europe/Berlin"));
         assert_eq!(ids[time_zone_index(&ids, &name_parser::TimeZone::from_id("Mars/Phobos"))], "UTC");
     }
 
