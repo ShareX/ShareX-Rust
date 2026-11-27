@@ -6,6 +6,7 @@ workspace `Cargo.toml`.
 | Crate | Used for | Why this one |
 | --- | --- | --- |
 | `gpui-kit` (as `gpui`) | UI framework: windows, layout, GPU rendering (DirectX 11 on Windows, Metal on macOS, Vulkan via wgpu on Linux X11/Wayland), input, text. | Required by the project. Pinned exactly: GPUI Kit pins the GPUI snapshot it was built against. Its styled components are only used where they fit ShareX's look; ShareX controls are drawn with GPUI elements to match Avalonia 1:1. |
+| `rxing` | The QR code tool: encoding QR codes and scanning images for QR codes and barcodes. | A pure Rust port of ZXing, the library the C# app uses (`ZXing.Net`), so the generated matrices and what a scan finds match: same encoder, `TryHarder`, `TryInverted` and `DecodeMultiple`. Built without its `image` and `imageproc` features; the app hands it luminance. Apache-2.0. |
 | `tiny-skia` | Annotation and effect rendering, magnifier, the Stats window's Share picture. | A Rust port of Skia's rasterizer, the renderer Avalonia uses, so strokes, dashes and antialiasing look the same. Pure Rust, no system dependency. |
 | `resvg` | SVG icons and small vector previews. | The most complete Rust SVG renderer (masks, gradients, opacity used by the ShareX icon packs); built on tiny-skia. |
 | `cosmic-text` | Text in annotations (steps, text, speech balloons) and in the Stats window's Share picture. | Shaping (rustybuzz), font fallback and system font loading on all platforms, with swash rasterization into our own pixmaps for exports. |
