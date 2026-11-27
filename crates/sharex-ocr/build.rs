@@ -26,6 +26,10 @@ fn main() {
     };
     for model in MODELS {
         let target = profile_dir.join("Models").join(model);
+        // Copied again when the copies are deleted, not only when the originals change.
+        for file in FILES {
+            println!("cargo:rerun-if-changed={}", target.join(file).display());
+        }
         if let Err(e) = std::fs::create_dir_all(&target) {
             println!("cargo:warning=Models/{model} could not be created next to the executable: {e}");
             continue;

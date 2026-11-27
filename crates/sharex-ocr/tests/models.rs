@@ -26,6 +26,14 @@ fn reads_lines_and_paragraphs() {
 }
 
 #[test]
+fn engines_load_again_after_a_failed_load() {
+    // ONNX Runtime allows one environment per process; a failed engine and later ones share it.
+    assert!(OcrEngine::new(&std::env::temp_dir().join("sharex-ocr-no-models-here")).is_err());
+    drop(OcrEngine::new(&models_folder()).unwrap());
+    assert!(OcrEngine::new(&models_folder()).is_ok());
+}
+
+#[test]
 fn a_blank_image_has_no_text() {
     let image = image::RgbaImage::from_pixel(200, 100, image::Rgba([255, 255, 255, 255]));
     let mut engine = OcrEngine::new(&models_folder()).unwrap();
