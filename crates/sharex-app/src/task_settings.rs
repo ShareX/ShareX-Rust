@@ -1821,9 +1821,7 @@ fn number_control(
                 .pr(px(0.0))
                 .child(div().flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&state), name).text_center().disabled(!enabled), &state)))
                 .child(
-                    div()
-                        .h_full()
-                        .flex()
+                    sharex_ui::text_menu::keeps_press(div().h_full().flex())
                         .child(
                             div()
                                 .id(SharedString::from(format!("{key}-up")))

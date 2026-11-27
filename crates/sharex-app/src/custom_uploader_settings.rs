@@ -22,6 +22,7 @@ use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::tooltip::Tooltip;
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::custom::{syntax::Parser, CustomUploaderBody, CustomUploaderDestinationType as Dest, HttpMethod};
+use sharex_uploaders::http::ResponseInfo;
 use sharex_uploaders::{CustomUploaderItem, Interaction, Job, NoInteraction};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -219,7 +220,49 @@ enum Map {
 }
 
 enum Modal {
-    SyntaxTest { response: Entity<TextareaState>, syntax: Entity<InputState>, result: Entity<TextareaState>, _subs: Vec<Subscription> },
+    /// `info` is the response the URL syntax is parsed against; the Response text box holds its text.
+    SyntaxTest { info: ResponseInfo, response: Entity<TextareaState>, syntax: Entity<InputState>, result: Entity<TextareaState>, _subs: Vec<Subscription> },
+}
+
+/// The syntax test panel's layout (`IsSyntaxTestVisible` overlay): the card is at most 600 high; its `Grid` puts 12
+/// between the header, the scroll viewer and the Close button (`MinWidth="84"`); the scroll viewer's `StackPanel`
+/// puts 10 between the groups and keeps 4 from its right edge, and each group 4 between its label and its box.
+const SYNTAX_TEST_MAX_HEIGHT: f32 = 600.0;
+const SYNTAX_TEST_ROW_GAP: f32 = 12.0;
+const SYNTAX_TEST_GROUP_GAP: f32 = 10.0;
+const SYNTAX_TEST_LABEL_GAP: f32 = 4.0;
+const SYNTAX_TEST_SCROLL_MARGIN: f32 = 4.0;
+const SYNTAX_TEST_CLOSE_MIN_WIDTH: f32 = 84.0;
+
+/// The response the syntax test starts with (`OpenSyntaxTest`): the last test's (`LastResult.ResponseInfo`), or an
+/// example JSON response when no test has run or the last one got no response.
+fn syntax_test_response(last: Option<&ResponseInfo>) -> ResponseInfo {
+    match last {
+        Some(last) => ResponseInfo { bytes: Vec::new(), ..last.clone() },
+        None => ResponseInfo {
+            text: "{\n    \"status\": 200,\n    \"data\": {\n        \"link\": \"https:\\/\\/example.com\\/image.png\"\n    }\n}".into(),
+            url: "https://example.com/upload".into(),
+            ..Default::default()
+        },
+    }
+}
+
+/// The URL syntax the syntax test starts with: the uploader's URL, or the example response's link.
+fn syntax_test_expression(url: &str) -> String {
+    if url.is_empty() { "{json:data.link}".into() } else { url.into() }
+}
+
+/// What the syntax test shows for `expression` against `info` (`UpdateSyntaxTestResult`): nothing for no syntax, the
+/// parsed text, or the error under `Error:`.
+fn syntax_test_result(info: &ResponseInfo, expression: &str) -> String {
+    if expression.is_empty() {
+        return String::new();
+    }
+    let parser = Parser { file_name: "example.png".into(), response: Some(info.clone()), url_encode: true, ..Default::default() };
+    match parser.parse(expression) {
+        Ok(r) => r,
+        Err(e) => format!("{}\n{e}", tr(m::CustomUploaderSettingsWindow_Error)),
+    }
 }
 
 pub struct CustomUploaderSettings {
@@ -231,6 +274,8 @@ pub struct CustomUploaderSettings {
     open_combo: Option<Combo>,
     open_syntax_menu: Option<(SyntaxTarget, Entity<FlyoutMenu>)>,
     testing: bool,
+    /// The response of the last test (`LastResult.ResponseInfo`), for the syntax test.
+    last_response: Option<ResponseInfo>,
     modal: Option<Modal>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -282,6 +327,7 @@ pub fn open(cx: &mut App) {
                 open_combo: None,
                 open_syntax_menu: None,
                 testing: false,
+                last_response: None,
                 modal: None,
                 focus: sharex_ui::focus::initial_focus(window, cx),
                 _subs: vec![sub],
@@ -635,6 +681,7 @@ impl CustomUploaderSettings {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.testing = false;
+                this.last_response = result.response_info.clone();
                 this.status = tr(if result.is_error() { m::CustomUploaderSettingsWindow_TestFailed } else { m::CustomUploaderSettingsWindow_TestCompleted }).into();
                 crate::response_window::show(result, cx);
                 cx.notify();
@@ -646,8 +693,11 @@ impl CustomUploaderSettings {
     fn open_syntax_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_combo = None;
         self.open_syntax_menu = None;
-        let syntax_text = self.fields.as_ref().map(|f| f.url.read(cx).value().to_string()).unwrap_or_default();
-        let response = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx)));
+        let syntax_text = syntax_test_expression(&self.fields.as_ref().map(|f| f.url.read(cx).value().to_string()).unwrap_or_default());
+        let info = syntax_test_response(self.last_response.as_ref());
+        let response_text = info.text.clone();
+        // `TextWrapping="NoWrap"`, with a horizontal scroll bar.
+        let response = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false).default_value(response_text)));
         let syntax = cx.new(|cx| InputState::new(window, cx).default_value(syntax_text));
         // `IsReadOnly`, `AcceptsReturn`, `TextWrapping="Wrap"`.
         let result = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(true)));
@@ -663,24 +713,21 @@ impl CustomUploaderSettings {
                 this.update_syntax_test(window, cx);
             }
         }));
-        self.modal = Some(Modal::SyntaxTest { response, syntax, result, _subs: subs });
+        // The window focuses the URL syntax with the caret at its end.
+        syntax.update(cx, |s, cx| {
+            let end = s.value().len();
+            s.set_selected_range(end..end, cx);
+            s.focus(window, cx);
+        });
+        self.modal = Some(Modal::SyntaxTest { info, response, syntax, result, _subs: subs });
         self.update_syntax_test(window, cx);
     }
 
     fn update_syntax_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Modal::SyntaxTest { response, syntax, result, .. }) = &self.modal else { return };
-        let text = response.read(cx).value().to_string();
-        let expression = syntax.read(cx).value().to_string();
-        let parser = Parser {
-            response: Some(sharex_uploaders::http::ResponseInfo { status: 200, text, ..Default::default() }),
-            url_encode: true,
-            ..Default::default()
-        };
+        let Some(Modal::SyntaxTest { info, response, syntax, result, .. }) = &self.modal else { return };
+        let info = ResponseInfo { text: response.read(cx).value().to_string(), ..info.clone() };
+        let text = syntax_test_result(&info, &syntax.read(cx).value());
         let result = result.clone();
-        let text = match parser.parse(&expression) {
-            Ok(r) => r,
-            Err(e) => format!("{}\n{e}", tr(m::CustomUploaderSettingsWindow_Error)),
-        };
         // An edit that leaves the result as it was keeps its text (and a selection in it).
         if result.read(cx).value() != text.as_str() {
             result.update(cx, |s, cx| s.set_value(text, window, cx));
@@ -1242,7 +1289,7 @@ impl CustomUploaderSettings {
                                     .child(sharex_ui::a11y::name(compact("beautify", ButtonContent::Text, true, &p), tr(m::CustomUploaderSettingsWindow_Beautify)).child(tr(m::CustomUploaderSettingsWindow_Beautify)).on_click(cx.listener(|this, _, w, cx| this.format_data(true, w, cx))))
                                     .when(json, |d| d.child(sharex_ui::a11y::name(compact("minify", ButtonContent::Text, true, &p), tr(m::CustomUploaderSettingsWindow_Minify)).child(tr(m::CustomUploaderSettingsWindow_Minify)).on_click(cx.listener(|this, _, w, cx| this.format_data(false, w, cx))))),
                             )
-                            .child(text_box_for(&gpui::Focusable::focus_handle(&data_state, cx), true, &p).h(px(300.0)).items_start().py(px(4.0)).font_family("Cascadia Mono").child(sharex_ui::text_menu::textarea(Textarea::new(&data_state).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_RequestData)).h_full(), &data_state).variables(self.syntax_menu(SyntaxTarget::BodyData, cx)))),
+                            .child(text_box_for(&gpui::Focusable::focus_handle(&data_state, cx), true, &p).h(px(300.0)).items_start().px(px(3.0)).py(px(4.0)).font_family("Cascadia Mono").child(sharex_ui::text_menu::textarea(Textarea::new(&data_state).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_RequestData)).with_size(gpui::component::Size::XSmall).text_size(px(14.0)).line_height(px(14.0 * crate::response_window::CASCADIA_MONO_LINE_HEIGHT)).h_full(), &data_state).variables(self.syntax_menu(SyntaxTarget::BodyData, cx)))),
                     );
                 } else {
                     col = col.child(card(&p).p(px(32.0)).items_center().gap(px(8.0)).child(icon(i::FILE_CODE, 28.0, p.text_secondary)).child(field_label(tr(m::CustomUploaderSettingsWindow_NoAdditionalBodyFields), &p)));
@@ -1400,35 +1447,75 @@ impl CustomUploaderSettings {
                 .items_center()
                 .gap(px(9.0))
                 .child(icon(icon_key, 21.0, p.accent_icon))
-                .child(div().flex_1().text_size(px(19.0)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title.to_string())))
-                .child(sharex_ui::controls::IconButton::new("close-modal", i::CLOSE).size(32.0).icon_size(16.0).tooltip(tr(m::CustomUploaderSettingsWindow_Close)).on_click(move |e, w, cx| close(e, w, cx)))
+                // The title's `StackPanel` stretches to the row, so its text sits at the top of the 30px row.
+                .child(div().flex_1().self_start().text_size(px(19.0)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title.to_string())))
+                .child(sharex_ui::controls::IconButton::new("close-modal", i::CLOSE).size(32.0).height(30.0).icon_size(16.0).tooltip(tr(m::CustomUploaderSettingsWindow_Close)).on_click(move |e, w, cx| close(e, w, cx)))
         };
+        let close_button = cx.listener(|this, _, _, cx| {
+            this.modal = None;
+            this.open_syntax_menu = None;
+            cx.notify();
+        });
+        // A label with its box under it (`StackPanel Spacing="4"`).
+        let group = |label: &str, body: AnyElement| div().flex().flex_col().gap(px(SYNTAX_TEST_LABEL_GAP)).child(card_title(SharedString::from(label.to_string()), &p)).child(body);
+        // `TextBox.dense syntax-input` (padding 7,4) holding a multi-line box: the extra-small textarea pads its text 4
+        // left and right and 0 above and below, so 3 more makes the 7.
+        let text_area = |state: &Entity<TextareaState>, height: f32, cx: &App| {
+            text_box_for(&gpui::Focusable::focus_handle(state, cx), true, &p).h(px(height)).items_start().px(px(3.0)).py(px(4.0)).font_family("Cascadia Mono")
+        };
+        let mono = |t: Textarea| t.with_size(gpui::component::Size::XSmall).text_size(px(14.0)).line_height(px(14.0 * crate::response_window::CASCADIA_MONO_LINE_HEIGHT)).h_full();
         let content: AnyElement = match self.modal.as_ref()? {
+            // A `Grid` of the header, a `ScrollViewer` and the Close button (`RowSpacing="12"`); the scroll viewer's
+            // `StackPanel` (`Spacing="10"`, right margin 4) holds the three groups.
             Modal::SyntaxTest { response, syntax, result, .. } => div()
                 .flex()
                 .flex_col()
-                .gap(px(10.0))
+                .flex_1()
+                .min_h_0()
+                .gap(px(SYNTAX_TEST_ROW_GAP))
                 .child(header(i::FLASK, tr(m::CustomUploaderSettingsWindow_TestURLSyntax)))
-                .child(card_title(tr(m::CustomUploaderSettingsWindow_ResponseText), &p))
-                .child(text_box_for(&gpui::Focusable::focus_handle(response, cx), true, &p).h(px(230.0)).items_start().py(px(4.0)).font_family("Cascadia Mono").child(sharex_ui::text_menu::textarea(Textarea::new(response).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_ResponseText)).h_full(), response).variables(self.syntax_menu(SyntaxTarget::SyntaxTestResponse, cx))))
-                .child(card_title(tr(m::CustomUploaderSettingsWindow_URLSyntax), &p))
-                .child(self.syntax_dense(syntax, None, tr(m::CustomUploaderSettingsWindow_URLSyntax), SyntaxTarget::SyntaxTest, &p, cx))
-                .child(card_title(tr(m::CustomUploaderSettingsWindow_Result), &p))
-                // `TextBox.dense` (padding 7,4), 90 high and read-only: it takes the focus, with the focused border,
-                // and its text can be selected and copied. The extra-small textarea pads its text 4 left and right and 0
-                // above and below, so 3 more makes the 7; its text is 12, where the `TextBox`'s is 14 like the boxes above.
                 .child(
-                    text_box_for(&gpui::Focusable::focus_handle(result, cx), true, &p)
-                        .h(px(90.0))
-                        .items_start()
-                        .px(px(3.0))
-                        .py(px(4.0))
-                        .font_family("Cascadia Mono")
-                        .child(sharex_ui::text_menu::textarea(Textarea::new(result).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_Result)).readonly(true).with_size(gpui::component::Size::XSmall).text_size(px(14.0)).line_height(px(14.0 * crate::response_window::CASCADIA_MONO_LINE_HEIGHT)).h_full(), result).variables(self.syntax_menu(SyntaxTarget::SyntaxTestResult, cx))),
+                    div().id("syntax-test-scroll").flex_1().min_h_0().overflow_y_scroll().child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(SYNTAX_TEST_GROUP_GAP))
+                            .mr(px(SYNTAX_TEST_SCROLL_MARGIN))
+                            .child(group(
+                                tr(m::CustomUploaderSettingsWindow_ResponseText),
+                                text_area(response, 230.0, cx)
+                                    .child(sharex_ui::text_menu::textarea(mono(Textarea::new(response).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_ResponseText))), response).variables(self.syntax_menu(SyntaxTarget::SyntaxTestResponse, cx)))
+                                    .into_any_element(),
+                            ))
+                            // A plain `TextBox` with the output variables on a right-click: no menu button.
+                            .child(group(
+                                tr(m::CustomUploaderSettingsWindow_URLSyntax),
+                                dense(syntax, None, tr(m::CustomUploaderSettingsWindow_URLSyntax), Some(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(input(syntax), tr(m::CustomUploaderSettingsWindow_URLSyntax)), syntax).variables(self.syntax_menu(SyntaxTarget::SyntaxTest, cx))), &p, cx).into_any_element(),
+                            ))
+                            // 90 high and read-only: it takes the focus, with the focused border, and its text can be
+                            // selected and copied.
+                            .child(group(
+                                tr(m::CustomUploaderSettingsWindow_Result),
+                                text_area(result, 90.0, cx)
+                                    .child(sharex_ui::text_menu::textarea(mono(Textarea::new(result).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_Result)).readonly(true)), result).variables(self.syntax_menu(SyntaxTarget::SyntaxTestResult, cx)))
+                                    .into_any_element(),
+                            )),
+                    ),
+                )
+                // `Button.compact`, `MinWidth="84"`, right-aligned; ShareX's `Button` style makes it 40 high.
+                .child(
+                    div().flex().justify_end().child(
+                        compact("syntax-test-close", ButtonContent::Text, true, &p)
+                            .h(px(40.0))
+                            .min_w(px(SYNTAX_TEST_CLOSE_MIN_WIDTH))
+                            .child(tr(m::CustomUploaderSettingsWindow_Close))
+                            .on_click(move |e, w, cx| close_button(e, w, cx)),
+                    ),
                 )
                 .into_any_element(),
         };
-        let panel = card(&p).w(px(720.0)).p(px(16.0)).child(content);
+        // `Border.card`, 720 wide and at most 600 high, padding 16.
+        let panel = card(&p).w(px(720.0)).max_h(px(SYNTAX_TEST_MAX_HEIGHT)).p(px(16.0)).child(content);
         Some(sharex_ui::dialog::modal(panel, &p, |_, _| {}).into_any_element())
     }
 }
@@ -1590,6 +1677,37 @@ impl Render for CustomUploaderSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_syntax_test_starts_with_the_example_response_before_any_test() {
+        let info = syntax_test_response(None);
+        assert_eq!(info.url, "https://example.com/upload");
+        assert_eq!(syntax_test_result(&info, &syntax_test_expression("")), "https://example.com/image.png");
+    }
+
+    #[test]
+    fn the_syntax_test_starts_with_the_last_test_response() {
+        let last = ResponseInfo {
+            status: 201,
+            url: "http://127.0.0.1:9/short".into(),
+            headers: vec![("Location".into(), "https://x/y".into())],
+            text: "{\"url\":\"https://s.example/a\"}".into(),
+            bytes: b"{}".to_vec(),
+            ..Default::default()
+        };
+        let info = syntax_test_response(Some(&last));
+        assert_eq!((info.status, info.url.as_str(), info.text.as_str()), (201, "http://127.0.0.1:9/short", last.text.as_str()));
+        assert_eq!(syntax_test_result(&info, "{json:url}"), "https://s.example/a");
+        assert_eq!(syntax_test_result(&info, "{responseurl}"), "http://127.0.0.1:9/short");
+        assert_eq!(syntax_test_result(&info, "{header:Location}"), "https://x/y");
+    }
+
+    #[test]
+    fn the_syntax_test_parses_the_uploader_url_with_the_example_file_name() {
+        assert_eq!(syntax_test_expression("{json:url}"), "{json:url}");
+        assert_eq!(syntax_test_result(&syntax_test_response(None), "{filename}"), "example.png");
+        assert_eq!(syntax_test_result(&syntax_test_response(None), ""), "");
+    }
 
     // A syntax box's right-click menu (C#'s `AttachSyntaxMenu`) is the menu its button lists: each token with its
     // description beside it (D057).

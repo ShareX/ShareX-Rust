@@ -623,12 +623,10 @@ impl ImageResizerWindow {
             .child(
                 // `Padding="8,0"` on both sides of the text; the 2px for the caret are taken from the right side, as
                 // measured against the reference.
-                div().flex_1().min_w_0().mr(px(6.0)).flex().justify_center().child(div().w(px(text_width)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), tr(if is_width { s::ImageThumbnailerWindow_Width } else { s::ImageThumbnailerWindow_Height })), state))),
+                sharex_ui::text_menu::beside_text(div().flex_1().h_full().min_w_0().mr(px(6.0)).flex().items_center().justify_center()).child(div().w(px(text_width)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), tr(if is_width { s::ImageThumbnailerWindow_Width } else { s::ImageThumbnailerWindow_Height })), state))),
             )
             .child(
-                div()
-                    .h_full()
-                    .flex()
+                sharex_ui::text_menu::keeps_press(div().h_full().flex())
                     .child(spin("up", i::CHEVRON_UP, false).on_click(step(1)))
                     .child(spin("down", i::CHEVRON_DOWN, true).on_click(step(-1))),
             )
