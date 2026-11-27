@@ -570,9 +570,22 @@ pub fn open(
 )> {
     let (tx, rx) = async_channel::bounded(1);
     let draft = ScreenRecorderBarSettings::from_task_settings(task);
+    let mut initial_sources = Vec::new();
+    if native && !gif {
+        initial_sources.push(SourceState::new(SourceKind::SystemAudio));
+        initial_sources.push(SourceState::new(SourceKind::Microphone));
+    }
+    if native {
+        initial_sources.push(SourceState::new(SourceKind::Camera));
+    }
+    for s in &mut initial_sources {
+        s.refresh(&draft.capture);
+    }
+    let initial_error = validate_sources(&initial_sources, &draft.capture).map(str::to_string);
+
     let show_labels = draft.capture.screen_record_show_button_labels;
     let bar_width = estimated_bar_width(native, gif, show_labels);
-    let bar_height = 46.0;
+    let bar_height = estimated_bar_height(None, initial_error.is_some());
     let screens = actions_toolbar::screens();
     let screen = screen_for_region(&screens, region);
     let (scale, work) = screen.map_or(
@@ -616,22 +629,6 @@ pub fn open(
         window.set_window_title(&title);
         crate::platform::make_menu_popup(window, true, None, cx);
         let view = cx.new(|cx| {
-            let mut sources = Vec::new();
-            if native && !gif {
-                sources.push(SourceState::new(SourceKind::SystemAudio));
-                sources.push(SourceState::new(SourceKind::Microphone));
-            }
-            if native {
-                sources.push(SourceState::new(SourceKind::Camera));
-            }
-            {
-                let d = draft_rc.borrow();
-                for s in &mut sources {
-                    s.refresh(&d.capture);
-                }
-            }
-            let error_message =
-                validate_sources(&sources, &draft_rc.borrow().capture).map(str::to_string);
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
             let activation = cx.observe_window_activation(window, |this: &mut ScreenRecorderBarWindow, window, cx| {
@@ -645,13 +642,13 @@ pub fn open(
                 native,
                 region,
                 capture_window,
-                sources,
+                sources: initial_sources,
                 active_panel: None,
                 open_combo: None,
                 camera_tab: CameraTab::Overlay,
                 options_tab: OptionsTab::Recording,
                 highlighter_view: None,
-                error_message,
+                error_message: initial_error,
                 outline,
                 reply: Some(tx),
                 closed: false,
@@ -701,6 +698,17 @@ fn estimated_bar_width(native: bool, gif: bool, show_labels: bool) -> f32 {
     }
 }
 
+fn estimated_bar_height(active_panel: Option<ActivePanel>, has_error: bool) -> f32 {
+    let base = match active_panel {
+        None => 46.0,
+        Some(ActivePanel::SystemAudio | ActivePanel::Microphone) => 210.0,
+        Some(ActivePanel::Camera) => 460.0,
+        Some(ActivePanel::Highlighter) => 480.0,
+        Some(ActivePanel::Options) => 310.0,
+    };
+    if has_error { base + 30.0 } else { base }
+}
+
 impl ScreenRecorderBarWindow {
     /// Triggers recording from the Record button or a second press of the start hotkey
     /// (`ScreenRecorderBarWindow.RequestRecord`).
@@ -716,6 +724,7 @@ impl ScreenRecorderBarWindow {
             self.error_message = validate_sources(&self.sources, &d.capture).map(str::to_string);
         }
         if self.error_message.is_some() {
+            self.resize_for_panel(window, cx);
             cx.notify();
             return;
         }
@@ -806,19 +815,7 @@ impl ScreenRecorderBarWindow {
             Some(_) => 380.0,
             None => 0.0,
         });
-        let height = match self.active_panel {
-            None => {
-                if self.error_message.is_some() {
-                    76.0
-                } else {
-                    46.0
-                }
-            }
-            Some(ActivePanel::SystemAudio | ActivePanel::Microphone) => 210.0,
-            Some(ActivePanel::Camera) => 460.0,
-            Some(ActivePanel::Highlighter) => 480.0,
-            Some(ActivePanel::Options) => 310.0,
-        };
+        let height = estimated_bar_height(self.active_panel, self.error_message.is_some());
         let scale = window.scale_factor().max(0.5);
         match crate::platform::window_rect(window) {
             Some((x, y, _, _)) => {
@@ -841,12 +838,17 @@ impl ScreenRecorderBarWindow {
         }
     }
 
-    fn refresh_sources(&mut self, cx: &mut Context<Self>) {
+    fn refresh_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_error = self.error_message.is_some();
         let d = self.draft.borrow();
         for s in &mut self.sources {
             s.refresh(&d.capture);
         }
         self.error_message = validate_sources(&self.sources, &d.capture).map(str::to_string);
+        drop(d);
+        if had_error != self.error_message.is_some() {
+            self.resize_for_panel(window, cx);
+        }
         cx.notify();
     }
 
@@ -1014,8 +1016,8 @@ impl ScreenRecorderBarWindow {
             form::combo_box(combo_id, selected_name, 220.0, true, combo_open, p)
                 .w_full()
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.refresh_sources(cx);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.refresh_sources(window, cx);
                     this.open_combo = if this.open_combo == Some(combo_id) {
                         None
                     } else {
@@ -1053,7 +1055,7 @@ impl ScreenRecorderBarWindow {
                             d.hover(move |s| s.bg(hover)).text_color(hsla(p.text))
                         })
                         .child(choice.name.clone())
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             {
                                 let mut d = this.draft.borrow_mut();
                                 if let Some(src) = this.sources.get(source_index) {
@@ -1061,7 +1063,7 @@ impl ScreenRecorderBarWindow {
                                 }
                             }
                             this.open_combo = None;
-                            this.refresh_sources(cx);
+                            this.refresh_sources(window, cx);
                         })),
                 );
             }
@@ -1077,7 +1079,7 @@ impl ScreenRecorderBarWindow {
                 Tooltip::view(tr(m::ScreenRecorderBar_RefreshDevices).into(), window, cx)
             })
             .child(icon(i::REFRESH, 15.0, p.text))
-            .on_click(cx.listener(|this, _, _, cx| this.refresh_sources(cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.refresh_sources(window, cx)));
 
         let mut panel = div()
             .flex()
@@ -1834,7 +1836,8 @@ impl Render for ScreenRecorderBarWindow {
                             &p,
                         )
                         .when(interactive, |d| {
-                            d.on_click(cx.listener(move |this, _, _, cx| {
+                            d.on_click(cx.listener(move |this, _, window, cx| {
+                                let had_error = this.error_message.is_some();
                                 {
                                     let mut d = this.draft.borrow_mut();
                                     if let Some(src) = this.sources.get_mut(idx) {
@@ -1845,6 +1848,9 @@ impl Render for ScreenRecorderBarWindow {
                                     this.error_message =
                                         validate_sources(&this.sources, &d.capture)
                                             .map(str::to_string);
+                                }
+                                if had_error != this.error_message.is_some() {
+                                    this.resize_for_panel(window, cx);
                                 }
                                 cx.notify();
                             }))
@@ -2141,9 +2147,11 @@ mod tests {
     #[test]
     fn source_state_sorts_devices_preserves_disconnected_and_validates() {
         let mut src = SourceState::new(SourceKind::Microphone);
-        let mut cap = TaskSettingsCapture::default();
-        cap.screen_record_microphone = true;
-        cap.screen_record_microphone_device_id = "missing-id".into();
+        let mut cap = TaskSettingsCapture {
+            screen_record_microphone: true,
+            screen_record_microphone_device_id: "missing-id".into(),
+            ..TaskSettingsCapture::default()
+        };
 
         src.refresh_from(
             "missing-id",
@@ -2171,11 +2179,13 @@ mod tests {
 
     #[test]
     fn camera_preview_layout_places_overlay_in_chosen_corner() {
-        let mut cap = TaskSettingsCapture::default();
-        cap.screen_record_camera_position = CameraOverlayPosition::TopLeft;
-        cap.screen_record_camera_shape = CameraOverlayShape::Circle;
-        cap.screen_record_camera_width_percent = 25;
-        cap.screen_record_camera_margin = 20;
+        let cap = TaskSettingsCapture {
+            screen_record_camera_position: CameraOverlayPosition::TopLeft,
+            screen_record_camera_shape: CameraOverlayShape::Circle,
+            screen_record_camera_width_percent: 25,
+            screen_record_camera_margin: 20,
+            ..TaskSettingsCapture::default()
+        };
 
         let layout =
             CameraPreviewLayout::compute(&cap, PixelRect::new(0, 0, 1000, 500), (200.0, 100.0))
@@ -2184,6 +2194,13 @@ mod tests {
         assert!((layout.camera.2 - layout.camera.3).abs() < 0.01);
         assert!((layout.camera.0 - (layout.screen.0 + 4.0)).abs() < 0.01);
         assert!((layout.camera.1 - (layout.screen.1 + 4.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn estimated_bar_height_expands_for_error_banner() {
+        assert_eq!(estimated_bar_height(None, false), 46.0);
+        assert_eq!(estimated_bar_height(None, true), 76.0);
+        assert!(estimated_bar_height(Some(ActivePanel::Options), true) > estimated_bar_height(Some(ActivePanel::Options), false));
     }
 
     #[test]

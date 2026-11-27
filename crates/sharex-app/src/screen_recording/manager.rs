@@ -63,12 +63,13 @@ pub fn clamp_and_round_region(
     (width >= 2 && height >= 2).then_some(PixelRect::new(x, y, width, height))
 }
 
-/// Determines the output file extension matching `ScreenRecordManager.cs` lines 258-270.
+/// Determines the final output file extension for the recording.
+///
+/// Native mode writes `.gif` or `.mp4`; FFmpeg mode always uses `ffmpeg_options.extension()`
+/// (two-pass lossless intermediate files are managed internally by `FfmpegRecorder`).
 pub fn output_extension(use_native: bool, is_gif: bool, capture: &TaskSettingsCapture) -> &'static str {
-    if use_native && is_gif {
-        "gif"
-    } else if use_native || capture.screen_record_two_pass_encoding {
-        "mp4"
+    if use_native {
+        if is_gif { "gif" } else { "mp4" }
     } else {
         capture.ffmpeg_options.extension()
     }
@@ -958,7 +959,8 @@ fn launch_recording_window_and_runner(
 
     let mut control_state = RecordControlState::new(region);
     control_state.capture_window = capture_window;
-    control_state.use_in_process_pause = use_native;
+    // Both native and FFmpeg `RecorderBackend` implementations support in-process pause/resume.
+    control_state.use_in_process_pause = true;
     control_state.exclude_from_capture = use_native;
     control_state.ask_confirmation_on_abort = capture.screen_record_ask_confirmation_on_abort;
     control_state.show_timer = capture.screen_record_show_timer;
@@ -1350,8 +1352,16 @@ mod tests {
         cap.ffmpeg_options.video_codec = FFmpegVideoCodec::gif;
         assert!(!is_even_size_required(false, true, &cap.ffmpeg_options));
         assert_eq!(output_extension(false, true, &cap), "gif");
+        // Two-pass encoding keeps the final codec extension rather than forcing .mp4.
         cap.screen_record_two_pass_encoding = true;
-        assert_eq!(output_extension(false, true, &cap), "mp4");
+        assert_eq!(output_extension(false, true, &cap), "gif");
+
+        cap.ffmpeg_options.video_codec = FFmpegVideoCodec::libvpx_vp9;
+        assert_eq!(output_extension(false, false, &cap), "webm");
+        cap.ffmpeg_options.video_codec = FFmpegVideoCodec::libwebp;
+        assert_eq!(output_extension(false, false, &cap), "webp");
+        cap.ffmpeg_options.video_codec = FFmpegVideoCodec::apng;
+        assert_eq!(output_extension(false, false, &cap), "apng");
     }
 
     #[test]
@@ -1367,8 +1377,10 @@ mod tests {
         cmd_tx.send(RunnerCommand::Resume(Some(moved_region))).unwrap();
         cmd_tx.send(RunnerCommand::Stop).unwrap();
 
-        let mut cap = TaskSettingsCapture::default();
-        cap.screen_record_start_delay_enabled = false;
+        let cap = TaskSettingsCapture {
+            screen_record_start_delay_enabled: false,
+            ..TaskSettingsCapture::default()
+        };
         let config = RecordingSessionConfig {
             final_output_path: final_path.clone(),
             replace_existing: false,
@@ -1512,9 +1524,11 @@ mod tests {
     fn session_fixed_duration_auto_stops_and_commits() {
         let dir = temp_dir("fixed-dur");
         let final_path = dir.join("short.mp4");
-        let mut cap = TaskSettingsCapture::default();
-        cap.screen_record_fixed_duration = true;
-        cap.screen_record_duration = 0.05;
+        let cap = TaskSettingsCapture {
+            screen_record_fixed_duration: true,
+            screen_record_duration: 0.05,
+            ..TaskSettingsCapture::default()
+        };
 
         let (_cmd_tx, cmd_rx) = mpsc::channel();
         let config = RecordingSessionConfig {
@@ -1552,9 +1566,11 @@ mod tests {
     fn session_countdown_wake_starts_immediately_and_abort_cancels_cleanly() {
         let dir = temp_dir("countdown");
         let final_path = dir.join("wake.mp4");
-        let mut cap = TaskSettingsCapture::default();
-        cap.screen_record_start_delay_enabled = true;
-        cap.screen_record_start_delay = 10.0;
+        let cap = TaskSettingsCapture {
+            screen_record_start_delay_enabled: true,
+            screen_record_start_delay: 10.0,
+            ..TaskSettingsCapture::default()
+        };
 
         // WakeGate skips the 10s countdown immediately, then Stop completes the recording.
         let (cmd_tx, cmd_rx) = mpsc::channel();
