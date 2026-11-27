@@ -224,6 +224,8 @@ pub struct Slot {
     bounds: Option<Bounds<Pixels>>,
     /// The text box part of the frame the box is in ([`frame_region`]), if it is in one.
     frame: Option<Bounds<Pixels>>,
+    /// What of the window the box is drawn in (its scroll viewers' clip), where a press can reach it.
+    visible: Option<Bounds<Pixels>>,
     /// A left press in the frame outside the input whose drag hasn't reached the input yet.
     frame_drag: bool,
     /// A right press in the frame outside the input, whose release opens the flyout.
@@ -389,19 +391,25 @@ fn forward(entity: gpui::EntityId, events: Vec<PlatformInput>, window: &Window, 
     });
 }
 
-/// What carries a drag from the frame into the text, whose visible area is `text`, when the pointer is at `pointer`
-/// with `modifiers` held: a Shift press at the text's top left corner (clear of a scroll bar at its right or bottom)
-/// starts GPUI Kit's drag from the caret, and a move to the nearest point of the text to the pointer selects to there,
-/// as the moves after it do. The move carries the real modifiers, so Shift isn't left held.
-pub fn drag_start(text: Bounds<Pixels>, pointer: Point<Pixels>, modifiers: gpui::Modifiers) -> (MouseDownEvent, MouseMoveEvent) {
+/// What carries a drag from the frame into the text, whose area is `text`, when the pointer is at `pointer` with
+/// `modifiers` held and `visible` is what of the window the box is drawn in: a Shift press at the top left corner of
+/// what shows of the text (clear of a scroll bar at its right or bottom, and inside a scroll viewer that hides part of
+/// the box, where a press can reach the text) starts GPUI Kit's drag from the caret, and a move to the nearest point of
+/// the text to the pointer selects to there, as the moves after it do (they aren't hit-tested). The move carries the
+/// real modifiers, so Shift isn't left held. None when none of the text shows.
+pub fn drag_start(text: Bounds<Pixels>, visible: Bounds<Pixels>, pointer: Point<Pixels>, modifiers: gpui::Modifiers) -> Option<(MouseDownEvent, MouseMoveEvent)> {
+    let shown = text.intersect(&visible);
+    if shown.size.width <= px(0.0) || shown.size.height <= px(0.0) {
+        return None;
+    }
     let press = MouseDownEvent {
         button: MouseButton::Left,
-        position: point_in_text(text, text.origin),
+        position: point_in_text(shown, shown.origin),
         modifiers: gpui::Modifiers { shift: true, ..Default::default() },
         click_count: 1,
         first_mouse: false,
     };
-    (press, MouseMoveEvent { position: point_in_text(text, pointer), pressed_button: Some(MouseButton::Left), modifiers })
+    Some((press, MouseMoveEvent { position: point_in_text(text, pointer), pressed_button: Some(MouseButton::Left), modifiers }))
 }
 
 /// What a press in the frame outside the input does. A left press focuses the box and leaves its caret (a double or
@@ -665,6 +673,7 @@ impl Element for TextBoxMenu {
         slot.update(cx, |s, _| {
             s.bounds = Some(bounds);
             s.frame = frame;
+            s.visible = Some(window.content_mask().bounds);
         });
         let view = window.current_view();
         let layer = slot.read(cx).menu.clone().map(|(position, menu)| {
@@ -733,7 +742,8 @@ impl Element for TextBoxMenu {
                 return;
             }
             let Some(text) = (target.text_area)(cx).or(slot.read(cx).bounds) else { return };
-            let (press, to) = drag_start(text, e.position, e.modifiers);
+            let visible = slot.read(cx).visible.unwrap_or(text);
+            let Some((press, to)) = drag_start(text, visible, e.position, e.modifiers) else { return };
             forward(target.entity, vec![PlatformInput::MouseDown(press), PlatformInput::MouseMove(to)], window, cx);
         });
         // The release of a press in the frame outside the input, wherever it is (Avalonia's `TextBox` captures the
@@ -857,7 +867,8 @@ mod tests {
     #[test]
     fn a_drag_from_the_frame_selects_from_the_caret_to_the_nearest_point_of_the_text() {
         let held = gpui::Modifiers { control: true, ..Default::default() };
-        let (press, to) = drag_start(text(), point(px(320.0), px(95.0)), held);
+        let window = Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(600.0)));
+        let (press, to) = drag_start(text(), window, point(px(320.0), px(95.0)), held).unwrap();
         // Shift extends the selection from the caret instead of placing it; one click, so no word or line selection;
         // at the text's top left, clear of a scroll bar at its right or bottom edge.
         assert!(press.modifiers.shift && !press.modifiers.alt && !press.modifiers.control);
@@ -865,6 +876,20 @@ mod tests {
         // Out of the left padding, then down and right past the box: held inside the text, as `OnPointerMoved`
         // clamps the point to the presenter, with the modifiers really held.
         assert_eq!((to.position, to.pressed_button, to.modifiers), (point(px(290.5), px(78.5)), Some(MouseButton::Left), held));
+    }
+
+    #[test]
+    fn a_drag_from_a_box_partly_scrolled_out_of_view_starts_where_its_text_shows() {
+        // A multi-line box whose top 40px are above its scroll viewer's clip, which starts at y=100.
+        let text = Bounds::new(point(px(109.0), px(60.0)), size(px(182.0), px(200.0)));
+        let viewer = Bounds::new(point(px(0.0), px(100.0)), size(px(800.0), px(400.0)));
+        let (press, to) = drag_start(text, viewer, point(px(103.0), px(150.0)), gpui::Modifiers::default()).unwrap();
+        assert_eq!(press.position, point(px(109.0), px(100.0)));
+        assert!(viewer.contains(&press.position) && text.contains(&press.position));
+        assert_eq!(to.position, point(px(109.0), px(150.0)));
+        // Scrolled right out of view: no drag.
+        let gone = Bounds::new(point(px(0.0), px(300.0)), size(px(800.0), px(100.0)));
+        assert!(drag_start(text, gone, point(px(103.0), px(150.0)), gpui::Modifiers::default()).is_none());
     }
 
     #[test]
