@@ -157,6 +157,8 @@ impl QrCodeWindow {
         self.text.update(cx, |s, cx| s.set_value(text, window, cx));
         self.scanning = false;
         self.regenerate(cx);
+        // After every scan, found or not (`PlayNotificationSoundAsync(ActionCompleted)`).
+        crate::sound::play_default(sharex_core::NotificationSound::ActionCompleted, cx);
     }
 
     /// `ScanCaptureAsync`: the window hides for the capture (`Task.Delay(250)`), then comes back.
