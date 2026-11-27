@@ -19,6 +19,7 @@ use sharex_ui::fields::{by_value, combo, empty_state, input, text_box_for, water
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
 use sharex_ui::form::{check_box, combo_list};
 use sharex_ui::scroll_bar::ScrollBarExt;
+use sharex_ui::text_area::{text_area_box, VerticalContent};
 use sharex_ui::tooltip::Tooltip;
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::custom::{syntax::Parser, CustomUploaderBody, CustomUploaderDestinationType as Dest, HttpMethod};
@@ -409,7 +410,7 @@ impl CustomUploaderSettings {
         let headers = rows(&item.headers, window, cx);
         let arguments = rows(&item.arguments, window, cx);
         let data_text = item.data.clone();
-        let data = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).default_value(data_text)));
+        let data = cx.new(|cx| sharex_ui::scroll_bar::text_area(sharex_ui::text_area::centred(TextareaState::new(window, cx)).default_value(data_text)));
         subs.push(cx.subscribe(&data, |this: &mut Self, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 this.apply(cx);
@@ -1289,7 +1290,12 @@ impl CustomUploaderSettings {
                                     .child(sharex_ui::a11y::name(compact("beautify", ButtonContent::Text, true, &p), tr(m::CustomUploaderSettingsWindow_Beautify)).child(tr(m::CustomUploaderSettingsWindow_Beautify)).on_click(cx.listener(|this, _, w, cx| this.format_data(true, w, cx))))
                                     .when(json, |d| d.child(sharex_ui::a11y::name(compact("minify", ButtonContent::Text, true, &p), tr(m::CustomUploaderSettingsWindow_Minify)).child(tr(m::CustomUploaderSettingsWindow_Minify)).on_click(cx.listener(|this, _, w, cx| this.format_data(false, w, cx))))),
                             )
-                            .child(text_box_for(&gpui::Focusable::focus_handle(&data_state, cx), true, &p).h(px(300.0)).items_start().px(px(3.0)).py(px(4.0)).font_family("Cascadia Mono").child(sharex_ui::text_menu::textarea(Textarea::new(&data_state).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_RequestData)).with_size(gpui::component::Size::XSmall).text_size(px(14.0)).line_height(px(14.0 * crate::response_window::CASCADIA_MONO_LINE_HEIGHT)).h_full(), &data_state).variables(self.syntax_menu(SyntaxTarget::BodyData, cx)))),
+                            // No `VerticalContentAlignment`: ShareX's `TextBox` style centres the lines, and the box grows past its
+                            // `MinHeight` with them.
+                            .child({
+                                let text_area = sharex_ui::text_menu::textarea(Textarea::new(&data_state).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_RequestData)).with_size(gpui::component::Size::XSmall).text_size(px(14.0)).line_height(px(14.0 * crate::response_window::CASCADIA_MONO_LINE_HEIGHT)), &data_state).variables(self.syntax_menu(SyntaxTarget::BodyData, cx));
+                                text_area_box(&data_state, VerticalContent::Center, gpui::component::Size::XSmall, true, &p, text_area, cx).min_h(px(300.0)).px(px(3.0)).py(px(4.0)).font_family("Cascadia Mono")
+                            }),
                     );
                 } else {
                     col = col.child(card(&p).p(px(32.0)).items_center().gap(px(8.0)).child(icon(i::FILE_CODE, 28.0, p.text_secondary)).child(field_label(tr(m::CustomUploaderSettingsWindow_NoAdditionalBodyFields), &p)));
