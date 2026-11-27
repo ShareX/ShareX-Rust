@@ -150,6 +150,8 @@ pub enum Payload {
 /// (`Stop()`), and "Don't show this message again." sets the limit to 0. A downloaded file is not checked: the
 /// reference checks it once the download has finished, which happens on the upload's own thread here.
 pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
+    // The task is preparing, and can be stopped, from here on, also while a window below waits for an answer.
+    prepare(item_id, cx);
     let size = match &payload {
         Payload::Data(_, data) => Some(data.len() as u64),
         _ => None,
@@ -168,7 +170,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
                     state.config.show_large_file_size_warning = 0;
                     state.save();
                 }
-                if answer.confirmed {
+                if answer.confirmed && !stop_requested(item_id, cx) {
                     before_upload(item_id, payload, job, task, file_path, metadata, cx);
                 } else {
                     stop_before_upload(item_id, cx);
@@ -179,6 +181,24 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
         return;
     }
     before_upload(item_id, payload, job, task, file_path, metadata, cx);
+}
+
+/// `Status = TaskStatus.Preparing` with a stop flag, which the upload keeps using once it begins.
+fn prepare(item_id: u64, cx: &mut App) {
+    if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
+        t.status = TaskStatus::Preparing;
+        t.upload_cancel.get_or_insert_with(Default::default);
+    }
+    crate::main_window::refresh(cx);
+}
+
+/// Whether the task was stopped (`StopRequested`) while it waited for a window.
+fn stop_requested(item_id: u64, cx: &App) -> bool {
+    AppState::get(cx)
+        .tasks
+        .iter()
+        .find(|t| t.id == item_id)
+        .is_none_or(|t| t.upload_cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)))
 }
 
 /// A task stopped before its upload began (`WorkerTask.Stop` from `DoUploadJob`).
@@ -203,8 +223,13 @@ fn before_upload(item_id: u64, payload: Payload, job: TaskJob, task: TaskSetting
         Payload::Download { .. } => None,
     };
     let Some(data) = data.filter(|_| task.after_capture_job.contains(AfterCaptureTasks::ShowBeforeUploadWindow)) else {
-        return begin(item_id, payload, job, task, file_path, metadata, cx);
+        return begin(item_id, payload, job, task, file_path, metadata, None, cx);
     };
+    // `Status = TaskStatus.Working` ("Uploading...") before the window opens.
+    if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
+        t.status = TaskStatus::Working;
+    }
+    crate::main_window::refresh(cx);
     let (file_name, image) = AppState::get(cx).tasks.iter().find(|t| t.id == item_id).map(|t| (t.file_name.clone(), t.image.clone())).unwrap_or_default();
     // `Info.Metadata.Image`, else the task's image file (`LoadImage(FilePath)`).
     let image = image.or_else(|| {
@@ -215,7 +240,8 @@ fn before_upload(item_id: u64, payload: Payload, job: TaskJob, task: TaskSetting
     cx.spawn(async move |cx| {
         let picked = answer.recv().await.ok().flatten();
         cx.update(|cx| match picked {
-            Some(task) => begin(item_id, payload, job, task, file_path, metadata, cx),
+            _ if stop_requested(item_id, cx) => stop_before_upload(item_id, cx),
+            Some(window::Picked { task, target }) => begin(item_id, payload, job, task, file_path, metadata, target, cx),
             None => skip_upload(item_id, job, &task, metadata, cx),
         });
     })
@@ -234,8 +260,19 @@ fn skipped_upload_result() -> UploadResult {
     UploadResult { is_url_expected: false, ..Default::default() }
 }
 
-/// [`start`] once the data may be uploaded.
-fn begin(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
+/// [`start`] once the data may be uploaded. `explicit` is a destination the user picked for this upload, which wins
+/// over the routes.
+#[allow(clippy::too_many_arguments)]
+fn begin(
+    item_id: u64,
+    payload: Payload,
+    job: TaskJob,
+    task: TaskSettings,
+    file_path: Option<PathBuf>,
+    metadata: TaskMetadata,
+    explicit: Option<sharex_uploaders::RouteTarget>,
+    cx: &mut App,
+) {
     let kind = match &payload {
         Payload::Data(k, _) | Payload::Download { kind: k, .. } => *k,
         Payload::ShortenUrl(_) | Payload::ShareUrl(_) => DataKind::File,
@@ -271,7 +308,7 @@ fn begin(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, file_
             &routes,
             &task_route_overrides,
             &upload_settings.uploader_filters,
-            None,
+            explicit.as_ref(),
             kind,
             &file_name,
         );
@@ -326,7 +363,7 @@ fn begin(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, file_
                     Some(secrets.as_ref()),
                     &task_route_overrides,
                     &upload_settings.uploader_filters,
-                    None,
+                    explicit.as_ref(),
                     kind,
                     data,
                     &file_name,
@@ -360,7 +397,7 @@ fn begin(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, file_
                                 Some(secrets.as_ref()),
                                 &task_route_overrides,
                                 &upload_settings.uploader_filters,
-                                None,
+                                explicit.as_ref(),
                                 kind,
                                 Arc::from(data),
                                 &file_name,
@@ -622,7 +659,9 @@ fn finish(
         crate::main_window::refresh(cx);
         return;
     }
-    if succeeded && uploads(job) {
+    // `ThreadDoWork` runs `DoAfterUploadJobs` only for a result that expects a URL: not for a cancelled upload or a
+    // shared URL.
+    if succeeded && uploads(job) && result.is_url_expected {
         if after.contains(AfterUploadTasks::CopyURLToClipboard) {
             let text = if advanced.clipboard_content_format.is_empty() { url.clone() } else { parse_upload_info(&advanced.clipboard_content_format, &item, &result, elapsed) };
             if !text.is_empty() {

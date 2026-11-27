@@ -10,7 +10,8 @@
 //! checked destination, Cancel (Escape) or the close button leaves the task without an upload.
 //!
 //! Picking a destination changes this task's settings only (`Info.TaskSettings`, the task's own copy), and the prompt
-//! follows it. The window is 900 by 560 (at least 720 by 460), resizable, on top and centred on the screen.
+//! follows it. A destination the user picked here is also this upload's explicit destination, so it wins over the
+//! destination routes (which the reference doesn't have); the one the task already had leaves them in charge. The window is 900 by 560 (at least 720 by 460), resizable, on top and centred on the screen.
 
 use crate::state::AppState;
 use gpui::{
@@ -27,7 +28,7 @@ use sharex_ui::controls::ButtonContent;
 use sharex_ui::flyout::FlyoutMenu;
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{hsla, icon, Theme};
-use sharex_uploaders::UploadersConfig;
+use sharex_uploaders::{RouteTarget, UploaderService, UploadersConfig};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -105,6 +106,23 @@ impl DestinationOption {
         }
     }
 
+    /// The destination it stands for as an explicit choice for this upload: a built-in uploader, or the custom uploader
+    /// the label names. A URL shortener is not routed, so it has none.
+    pub fn route_target(&self, task: &TaskSettings, config: &UploadersConfig) -> Option<RouteTarget> {
+        if is_custom(self.name) {
+            let index = custom_index(self.list, task, config)?;
+            let item = config.custom_uploaders_list.get(index)?;
+            return Some(RouteTarget::CustomUploader { name: item.display_name(), index, destination_type: item.destination_type });
+        }
+        let service = match self.list {
+            List::Image => UploaderService::Image(self.name),
+            List::Text => UploaderService::Text(self.name),
+            List::File => UploaderService::File(self.name),
+            List::UrlShortener => return None,
+        };
+        Some(RouteTarget::BuiltIn(service))
+    }
+
     /// Whether the task uses it now (the `selected` of `CreateOption`).
     fn is_selected(&self, task: &TaskSettings) -> bool {
         match (self.data, self.list) {
@@ -153,23 +171,28 @@ fn is_valid(list: List, name: &str, config: &UploadersConfig) -> bool {
     }
 }
 
-/// `GetDestinationLabel`: "Custom [name]" for a custom destination with an uploader, from the task's own one when it
-/// overrides it (`BetweenOrDefault`), else the destination's name.
-fn label(list: List, name: &'static str, task: &TaskSettings, config: &UploadersConfig) -> String {
-    let fallback = list.destinations().describe(name).to_string();
-    if !is_custom(name) {
-        return fallback;
-    }
+/// The custom uploader a custom destination uses (`GetDestinationLabel`): the selected one, or the task's own one when it
+/// overrides it (`BetweenOrDefault`); none while nothing is selected or the index is out of the list.
+fn custom_index(list: List, task: &TaskSettings, config: &UploadersConfig) -> Option<usize> {
     let count = config.custom_uploaders_list.len() as i32;
     let mut index = custom_selected(list, config).unwrap_or(-1);
     if index < 0 {
-        return fallback;
+        return None;
     }
     if task.override_custom_uploader {
         let i = task.custom_uploader_index;
         index = if (0..count).contains(&i) { i } else { 0 };
     }
-    match usize::try_from(index).ok().and_then(|i| config.custom_uploaders_list.get(i)) {
+    usize::try_from(index).ok().filter(|i| *i < config.custom_uploaders_list.len())
+}
+
+/// `GetDestinationLabel`: "Custom [name]" for a custom destination with an uploader, else the destination's name.
+fn label(list: List, name: &'static str, task: &TaskSettings, config: &UploadersConfig) -> String {
+    let fallback = list.destinations().describe(name).to_string();
+    if !is_custom(name) {
+        return fallback;
+    }
+    match custom_index(list, task, config).and_then(|i| config.custom_uploaders_list.get(i)) {
         Some(item) => tr(m::BeforeUploadWindow_CustomUploader).replace("{0}", &item.display_name()),
         None => fallback,
     }
@@ -204,6 +227,13 @@ pub fn prompt(file_name: &str, destination: Option<&str>) -> String {
     }
 }
 
+/// What Upload answers: the task settings with the destination picked, and that destination as this upload's explicit
+/// one when the user picked another than the task had.
+pub struct Picked {
+    pub task: TaskSettings,
+    pub target: Option<RouteTarget>,
+}
+
 /// What the window shows of the task.
 pub struct Info {
     pub data: DataType,
@@ -214,9 +244,8 @@ pub struct Info {
 }
 
 /// `BeforeUploadWindowIntegration.Show`: opens the window for a task about to upload with `task`. The receiver gets
-/// the task settings with the destination picked when Upload is clicked, or `None` when the window closed otherwise
-/// (or could not open).
-pub fn ask(info: Info, task: TaskSettings, cx: &mut App) -> async_channel::Receiver<Option<TaskSettings>> {
+/// the pick when Upload is clicked, or `None` when the window closed otherwise (or could not open).
+pub fn ask(info: Info, task: TaskSettings, cx: &mut App) -> async_channel::Receiver<Option<Picked>> {
     let (reply, answer) = async_channel::bounded(1);
     let bounds = Bounds::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
     let title = SharedString::from(tr(m::BeforeUploadWindow_Title));
@@ -261,9 +290,11 @@ pub struct BeforeUploadWindow {
     file_name: String,
     options: Vec<DestinationOption>,
     selected: Option<usize>,
+    /// The destination the task had when the window opened.
+    initial: Option<usize>,
     preview: Option<Preview>,
     /// Until the window is answered.
-    reply: Option<async_channel::Sender<Option<TaskSettings>>>,
+    reply: Option<async_channel::Sender<Option<Picked>>>,
     /// Where the image was drawn last, for the right click that opens its menu (`Image.ContextMenu`).
     image_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     menu: Option<(Point<Pixels>, Entity<FlyoutMenu>)>,
@@ -272,7 +303,7 @@ pub struct BeforeUploadWindow {
 }
 
 impl BeforeUploadWindow {
-    fn new(info: Info, task: TaskSettings, reply: async_channel::Sender<Option<TaskSettings>>, cx: &mut Context<Self>) -> Self {
+    fn new(info: Info, task: TaskSettings, reply: async_channel::Sender<Option<Picked>>, cx: &mut Context<Self>) -> Self {
         // Gone without an answer (ShareX quits): no upload.
         cx.on_release(|v: &mut Self, _| v.reply(None)).detach();
         let options = destination_options(info.data, &task, &AppState::get(cx).uploaders);
@@ -289,6 +320,7 @@ impl BeforeUploadWindow {
             file_name: info.file_name,
             options,
             selected,
+            initial: selected,
             preview,
             reply: Some(reply),
             image_bounds: Rc::default(),
@@ -299,16 +331,17 @@ impl BeforeUploadWindow {
     }
 
     /// Hands the answer to the task that waits, once.
-    fn reply(&mut self, task: Option<TaskSettings>) {
+    fn reply(&mut self, picked: Option<Picked>) {
         if let Some(reply) = self.reply.take() {
-            let _ = reply.try_send(task);
+            let _ = reply.try_send(picked);
         }
     }
 
     /// `OnUploadClick`: `Accepted = true`.
-    fn upload(&mut self, window: &mut Window) {
+    fn upload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = picked_target(self.selected, self.initial, &self.options, &self.task, &AppState::get(cx).uploaders);
         let task = self.task.clone();
-        self.reply(Some(task));
+        self.reply(Some(Picked { task, target }));
         window.remove_window();
     }
 
@@ -528,8 +561,14 @@ impl BeforeUploadWindow {
             .justify_end()
             .gap(px(7.0))
             .child(compact("before-upload-cancel", ButtonContent::Text, tr(m::BeforeUploadWindow_Cancel)).on_click(cx.listener(|this, _, window, _| this.cancel(window))))
-            .child(compact("before-upload-upload", ButtonContent::Primary, tr(m::BeforeUploadWindow_Upload)).on_click(cx.listener(|this, _, window, _| this.upload(window))))
+            .child(compact("before-upload-upload", ButtonContent::Primary, tr(m::BeforeUploadWindow_Upload)).on_click(cx.listener(|this, _, window, cx| this.upload(window, cx))))
     }
+}
+
+/// The explicit destination of an upload: the picked one, when it is not the one the task had.
+fn picked_target(selected: Option<usize>, initial: Option<usize>, options: &[DestinationOption], task: &TaskSettings, config: &UploadersConfig) -> Option<RouteTarget> {
+    let index = selected.filter(|i| Some(*i) != initial)?;
+    options.get(index)?.route_target(task, config)
 }
 
 /// `Border.panel-card`: the panel background, a 1px border and radius 6.
@@ -556,7 +595,7 @@ impl Render for BeforeUploadWindow {
                     return;
                 }
                 match e.keystroke.key.as_str() {
-                    "enter" => this.upload(window),
+                    "enter" => this.upload(window, cx),
                     "escape" => {
                         if this.menu.take().is_some() {
                             cx.notify();
@@ -663,6 +702,23 @@ mod tests {
         let text = destination_options(DataType::Text, &task, &config);
         text.iter().find(|o| o.list == List::Text).unwrap().select(&mut task);
         assert_ne!(task.text_destination, "FileUploader");
+    }
+
+    #[test]
+    fn only_a_changed_pick_overrides_the_routes() {
+        let config = UploadersConfig::default();
+        let task = TaskSettings::default();
+        let options = destination_options(DataType::Image, &task, &config);
+        let imgur = options.iter().position(|o| o.name == "Imgur").unwrap();
+        let uguu = options.iter().position(|o| o.name == "Uguu").unwrap();
+        // Unchanged: the routes stay in charge.
+        assert_eq!(picked_target(Some(imgur), Some(imgur), &options, &task, &config), None);
+        // Another pick is this upload's explicit destination.
+        assert_eq!(picked_target(Some(uguu), Some(imgur), &options, &task, &config), Some(RouteTarget::BuiltIn(UploaderService::File("Uguu"))));
+        assert_eq!(picked_target(Some(imgur), None, &options, &task, &config), Some(RouteTarget::BuiltIn(UploaderService::Image("Imgur"))));
+        // A URL shortener is not routed.
+        let urls = destination_options(DataType::Url, &task, &config);
+        assert_eq!(urls[0].route_target(&task, &config), None);
     }
 
     #[test]
