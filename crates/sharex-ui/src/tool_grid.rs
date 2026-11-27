@@ -82,12 +82,13 @@ impl ToolGrid {
         self
     }
 
-    /// The frame: the submenu's, or the navigation flyout's (ShareX's border at `radius`).
+    /// The frame: the submenu's, or the navigation flyout's (ShareX's border at `radius`). Neither casts a shadow: the
+    /// C# `tool-grid-flyout` `FlyoutPresenter` has none (measured on screen, #567).
     fn frame(&self, p: &sharex_theme::Palette) -> crate::flyout::Chrome {
         if self.submenu {
             crate::flyout::chrome(false, 1, p)
         } else {
-            crate::flyout::Chrome { radius: self.radius, border: p.border, shadow: true }
+            crate::flyout::Chrome { radius: self.radius, border: p.border }
         }
     }
 
@@ -292,13 +293,6 @@ impl Render for ToolGrid {
             .border_color(hsla(frame.border))
             .rounded(px(frame.radius))
             .map(|g| crate::flyout::thickness_padding(g, d.tool_grid_padding))
-            .when(frame.shadow, |g| g.shadow(vec![gpui::BoxShadow {
-                color: hsla(sharex_theme::Rgba8::argb(0x40000000)),
-                offset: gpui::point(px(0.0), px(8.0)),
-                blur_radius: px(16.0),
-                spread_radius: px(0.0),
-                inset: false,
-            }]))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             // Taller than the window, it scrolls (keeping 4px from the window's edges).
             .max_h(window.viewport_size().height - px(8.0))
@@ -359,7 +353,7 @@ mod tests {
         for p in [sharex_theme::Palette::dark(), sharex_theme::Palette::light()] {
             // The navigation flyout keeps ShareX's `tool-grid-flyout` frame; in a menu item it is the submenu's.
             let nav = grid().frame(&p);
-            assert_eq!((nav.radius, nav.border, nav.shadow), (8.0, p.border, true));
+            assert_eq!(nav, crate::flyout::Chrome { radius: 8.0, border: p.border });
             assert_eq!(grid().in_submenu().frame(&p), crate::flyout::chrome(false, 1, &p));
         }
     }

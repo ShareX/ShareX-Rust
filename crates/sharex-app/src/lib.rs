@@ -77,6 +77,7 @@ pub mod upload_dialogs;
 pub mod update_check;
 pub mod upload_info;
 pub mod upload_jobs;
+pub mod watch_folders;
 pub mod tray;
 pub(crate) mod tray_menu;
 
@@ -634,6 +635,8 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
     // `MouseHighlighterManager.ActivateOnStartup` with the default task settings' options.
     let highlighter = AppState::get(cx).config.default_task_settings.tools().mouse_highlighter_options;
     mouse_highlighter::activate_on_startup(&highlighter, cx);
+    // `UpdateWatchFolders`.
+    watch_folders::start(cx);
     update_check::auto_check(cx);
     use_command_line_args(&options, cx);
     if AppState::get(cx).config.actions_toolbar_run_at_startup {
