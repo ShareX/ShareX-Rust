@@ -2866,7 +2866,7 @@ exit 0
                 .with_platform(CapturePlatform::LinuxWayland);
 
         recorder.start().unwrap();
-        recorder.push_raw_frame(&vec![0xAA; 4 * 4 * 4]).unwrap();
+        recorder.push_raw_frame(&[0xAA; 4 * 4 * 4]).unwrap();
         recorder.request_stop();
         let res = recorder.wait().unwrap();
         assert_eq!(res.output_path, out_path);
@@ -2895,7 +2895,7 @@ exit 0
         .with_ffmpeg_path(&fake_ffmpeg)
         .with_platform(CapturePlatform::LinuxWayland);
         aborted.start().unwrap();
-        aborted.push_raw_frame(&vec![0x55; 64]).unwrap();
+        aborted.push_raw_frame(&[0x55; 64]).unwrap();
         aborted.request_abort();
         assert!(aborted.wait().is_err());
         assert!(!aborted_path.exists());
