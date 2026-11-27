@@ -406,12 +406,13 @@ struct Highlight {
     gesture: Rgba8,
 }
 
-/// A menu level's frame: its corner radius, its border colour, and whether it casts a shadow.
+/// A menu level's frame: its corner radius and its border colour. No menu casts a shadow: neither ShareX's
+/// `ContextMenu` style nor Fluent's `ContextMenu` and `MenuFlyoutPresenter` templates set a `BoxShadow`, and the C#
+/// popups have no system drop shadow either (measured on screen around every kind of menu, #567).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Chrome {
     pub(crate) radius: f32,
     pub(crate) border: Rgba8,
-    pub(crate) shadow: bool,
 }
 
 /// `OverlayCornerRadius` in Fluent 12.1.6, the corner radius of `MenuFlyoutPresenter` and of a `MenuItem`'s popup.
@@ -419,14 +420,13 @@ const PRESENTER_RADIUS: f32 = 5.0;
 
 /// The frame of a menu level. ShareX styles only the `ContextMenu` itself (radius 6, `ShareX.Brush.Border`). A
 /// `MenuFlyout` and every submenu, a `ContextMenu`'s too (the `MenuItem` template's `PART_Popup` border), keep
-/// Fluent's presenter frame: `OverlayCornerRadius`, the `MenuFlyoutPresenterBorderBrush` border ([`presenter_border`])
-/// and no shadow. Measured on screen on the C# selectable text and scroll bar flyouts and on the Capture menu's Window
+/// Fluent's presenter frame: `OverlayCornerRadius` and the `MenuFlyoutPresenterBorderBrush` border ([`presenter_border`]). Measured on screen on the C# selectable text and scroll bar flyouts and on the Capture menu's Window
 /// submenu (#537).
 pub(crate) fn chrome(menu_flyout: bool, depth: usize, p: &Palette) -> Chrome {
     if menu_flyout || depth > 0 {
-        Chrome { radius: PRESENTER_RADIUS, border: presenter_border(p), shadow: false }
+        Chrome { radius: PRESENTER_RADIUS, border: presenter_border(p) }
     } else {
-        Chrome { radius: 6.0, border: p.border, shadow: true }
+        Chrome { radius: 6.0, border: p.border }
     }
 }
 
@@ -1102,15 +1102,6 @@ impl Render for FlyoutMenu {
             .border_color(hsla(chrome.border))
             .rounded(px(chrome.radius))
             .map(|m| thickness_padding(m, presenter))
-            .when(chrome.shadow, |m| {
-                m.shadow(vec![gpui::BoxShadow {
-                    color: hsla(sharex_theme::Rgba8::argb(0x40000000)),
-                    offset: gpui::point(px(0.0), px(8.0)),
-                    blur_radius: px(16.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }])
-            })
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(self.depth == 0 && self.shared.borrow().hold_focus.is_some(), |d| {
                 d.on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| this.pointer_moved(e.position, cx)))
@@ -1395,11 +1386,11 @@ mod tests {
         for p in [Palette::dark(), Palette::light()] {
             // A `ContextMenu` itself: ShareX's style.
             let context = chrome(false, 0, &p);
-            assert_eq!((context.radius, context.border), (6.0, p.border));
+            assert_eq!(context, Chrome { radius: 6.0, border: p.border });
             // A `MenuFlyout`, its submenus, and a `ContextMenu`'s submenus: `OverlayCornerRadius` 5, the transient
-            // border as measured on screen, no shadow.
+            // border as measured on screen.
             for (menu_flyout, depth) in [(true, 0), (true, 1), (false, 1), (false, 2)] {
-                assert_eq!(chrome(menu_flyout, depth, &p), Chrome { radius: 5.0, border: presenter_border(&p), shadow: false });
+                assert_eq!(chrome(menu_flyout, depth, &p), Chrome { radius: 5.0, border: presenter_border(&p) });
             }
         }
         assert_eq!(presenter_border(&Palette::dark()), Rgba8::rgb(0x1A1A1A));

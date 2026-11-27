@@ -3,13 +3,12 @@
 //! after upload tasks, and "Edit this menu...", Cancel and Escape drop the capture. A click outside the menu leaves it
 //! open ("Only explicit actions may dismiss a pending capture").
 //!
-//! The menu is in a small transparent popup window of its own, as large as the menu and its shadow, so a click beside
-//! it goes to whatever is under it, as beside the C# menu's popup (except on the transparent shadow margin, 16px at the
-//! sides, 8px above and 24px below, which belongs to the window).
+//! The menu is in a small popup window of its own, exactly as large as the menu (it casts no shadow, as the C#
+//! `ContextMenu` doesn't), so a click beside it goes to whatever is under it, as beside the C# menu's popup.
 
 use crate::state::AppState;
 use gpui::{
-    div, point, px, size, App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Pixels, Render, Styled,
+    div, point, px, App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Pixels, Render, Styled,
     Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
 };
 use sharex_core::settings::{QuickTaskInfo, TaskSettings};
@@ -19,9 +18,6 @@ use sharex_ui::flyout::{FlyoutEntry, FlyoutMenu};
 use sharex_ui::Theme;
 use std::cell::RefCell;
 use std::rc::Rc;
-
-/// The room around the menu for its shadow (offset 0,8 and blur 16), in logical pixels: left and right, top, bottom.
-const SHADOW: (f32, f32, f32) = (16.0, 8.0, 24.0);
 
 /// A row of the menu, in the order `ShowMenuCore` adds them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,8 +122,6 @@ impl Render for QuickTaskMenuWindow {
             .flex()
             .flex_col()
             .items_start()
-            .pl(px(SHADOW.0))
-            .pt(px(SHADOW.1))
             .child(self.menu.clone())
     }
 }
@@ -152,13 +146,8 @@ pub fn show(task: TaskSettings, continued: impl FnOnce(TaskSettings, &mut App) +
         // Continue's centre in the menu: past the 1px border, the menu padding and the 4px scroller margin.
         point(menu_size.width / 2.0, px(1.0 + d.menu_padding.top + 4.0 + d.menu_item_height / 2.0))
     };
-    let window_size = size(menu_size.width + px(2.0 * SHADOW.0), menu_size.height + px(SHADOW.1 + SHADOW.2));
-    let shadow = point(px(SHADOW.0), px(SHADOW.1));
     let place = place(menu_size, anchor, cx);
-    let bounds = place.as_ref().map_or_else(
-        || Bounds::centered(None, window_size, cx),
-        |p| Bounds::new(p.bounds.origin - shadow, window_size),
-    );
+    let bounds = place.as_ref().map_or_else(|| Bounds::centered(None, menu_size, cx), |p| Bounds::new(p.bounds.origin, menu_size));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
@@ -177,11 +166,7 @@ pub fn show(task: TaskSettings, continued: impl FnOnce(TaskSettings, &mut App) +
     let opened = cx.open_window(options, move |window, cx| {
         // A plain topmost popup, in front and active (`placementWindow.Activate()`), at the exact desktop pixels on
         // Windows; the menu window opens on its monitor, so this does not move it across monitors.
-        let rect = physical.map(|(x, y)| {
-            let scale = window.scale_factor();
-            let device = |v: f32| (v * scale).round() as i32;
-            (x - device(SHADOW.0), y - device(SHADOW.1), device(f32::from(window_size.width)), device(f32::from(window_size.height)))
-        });
+        let rect = physical.map(|origin| window_rect(origin, menu_size, window.scale_factor()));
         crate::platform::make_menu_popup(window, true, rect, cx);
         cx.new(|_| QuickTaskMenuWindow { menu })
     });
@@ -189,6 +174,14 @@ pub fn show(task: TaskSettings, continued: impl FnOnce(TaskSettings, &mut App) +
         // The capture is dropped, as when the C# menu's window closes without a choice.
         log::error!("opening the Quick task menu failed: {e:#}");
     }
+}
+
+/// The menu window's desktop rectangle (x, y, width, height): exactly the menu, from its top left corner `origin`,
+/// in device pixels at `scale`. The size rounds as [`place`] rounds it, so the window is the size the menu was placed
+/// with.
+fn window_rect(origin: (i32, i32), menu: gpui::Size<Pixels>, scale: f32) -> (i32, i32, i32, i32) {
+    let device = |v: Pixels| (f32::from(v) * scale).round() as i32;
+    (origin.0, origin.1, device(menu.width), device(menu.height))
 }
 
 /// Where the menu window opens: the menu's logical bounds and display, and its top left corner in desktop pixels.
@@ -283,6 +276,14 @@ mod tests {
         assert_eq!(menu_origin((-1900, 10), (300, 500), (150, 21), (-1920, 40, 1920, 1040)), (-1920, 40));
         // Taller than the work area: from its top.
         assert_eq!(menu_origin((500, 500), (300, 1200), (150, 21), work), (350, 0));
+    }
+
+    #[test]
+    fn the_window_is_exactly_the_menu() {
+        use gpui::size;
+        // No room for a shadow: the window starts at the menu's corner and is the menu's size, at any scale.
+        assert_eq!(window_rect((1353, 706), size(px(293.0), px(326.0)), 1.0), (1353, 706, 293, 326));
+        assert_eq!(window_rect((-1920, 40), size(px(293.0), px(326.0)), 1.5), (-1920, 40, 440, 489));
     }
 
     #[test]
