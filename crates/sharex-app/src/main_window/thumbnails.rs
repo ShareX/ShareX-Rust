@@ -571,6 +571,8 @@ impl MainWindow {
         self.thumbnails.columns = columns(width - 2.0 * LIST_MARGIN - sharex_ui::scroll_bar::reserved_width(&self.thumbnails.scroll, cx), tw, scale);
         let count = AppState::get(cx).tasks.len();
         let rows = count.div_ceil(self.thumbnails.columns);
+        // The cards drawn this frame are recorded again as they are painted.
+        self.combine.cards.borrow_mut().clear();
         let entity = cx.entity();
         let list = uniform_list("thumbnail-rows", rows, cx.processor(|this, range, window, cx| this.thumbnail_rows(range, window, cx)))
             .track_scroll(&self.thumbnails.scroll)
@@ -745,7 +747,9 @@ impl MainWindow {
                         .overflow_hidden()
                         .child(div().h_full().w(gpui::relative(fraction)).rounded(px(3.0)).bg(hsla(p.accent_start))),
                 )
-            });
+            })
+            // `IsCombineTarget`: the drop zones while another thumbnail's image is dragged over this one.
+            .children(self.combine_overlay(id, &p));
         if let Some(path) = task.file_path.clone().filter(|p| can_be_animated(p)) {
             let max_size = tw.max(th) * 2;
             preview = preview.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -783,6 +787,7 @@ impl MainWindow {
             .child(preview)
             .when(show_title && title_location == ThumbnailTitleLocation::Bottom, |d| d.child(title_row("title-bottom")))
             .when(keyboard_focused, |d| d.child(focus_adorner(&p)))
+            .child(self.card_bounds_recorder(id))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.press_task(id, &e.modifiers, e.position, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.right_press_task(id, window, cx)))
             .on_mouse_up(MouseButton::Right, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| this.release_task_right(e.position, window, cx)))

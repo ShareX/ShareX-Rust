@@ -12,11 +12,13 @@
 //! - macOS, X11 and Wayland: GPUI reads the drag in its own event loop (the `NSView`, XDND and the Wayland data device)
 //!   and offers files only, so [`register`] returns `false` there and the window keeps GPUI's file drops (#436).
 
+use gpui::{Pixels, Point};
+use std::cell::Cell;
 use std::io::Cursor;
 use std::path::PathBuf;
 
 /// What a drop target reports to its window.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum DropEvent {
     /// A drag the window takes (files, or text that is not empty) came over it (`DragEnter` with the copy effect).
     Enter(DropKind),
@@ -24,6 +26,29 @@ pub enum DropEvent {
     Leave,
     /// The drag was dropped on the window.
     Drop(DropData),
+    /// A file drag the window started itself ([`crate::file_drag`]) is over it, with the pointer in the window's
+    /// coordinates (`DragEnter` and `DragOver` while `_thumbnailDragSource` is set): the main window shows its combine
+    /// drop zones on the thumbnail under it. The window takes it only where it says so with [`accept_own_drag`].
+    OwnOver(Point<Pixels>),
+    /// The window's own file drag was dropped on it, at this point. What it carries is the window's own, so it is not
+    /// read; `Leave` comes instead when the drag is cancelled or leaves the window.
+    OwnDrop(Point<Pixels>),
+}
+
+thread_local! {
+    static ACCEPT_OWN_DRAG: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the window takes its own file drag where the pointer is now, from its last [`DropEvent::OwnOver`]: the
+/// cursor shows the copy effect then (`e.DragEffects = canCombine ? Copy : None`). It goes back to `false` once the drag
+/// leaves or drops.
+pub fn accept_own_drag(accept: bool) {
+    ACCEPT_OWN_DRAG.set(accept);
+}
+
+/// [`accept_own_drag`], for the platform's drop target.
+pub(crate) fn own_drag_accepted() -> bool {
+    ACCEPT_OWN_DRAG.get()
 }
 
 /// What a drag the window takes carries, for the main window's drop overlay (`UpdateDropOverlay`).
@@ -221,8 +246,9 @@ pub fn virtual_file_count(descriptor: &[u8]) -> usize {
 /// module docs). `on_event` runs on the UI thread, after the system's drag call has returned. Returns `false` when it
 /// cannot, and the window keeps GPUI's file drops (`on_drop::<ExternalPaths>`).
 ///
-/// A file drag that the window itself started ([`crate::file_drag`]) is not taken, as `UpdateDropOverlay` refuses it
-/// while `_thumbnailDragSource` is set.
+/// A file drag that the window itself started ([`crate::file_drag`]) is not taken as an upload, as `UpdateDropOverlay`
+/// refuses it while `_thumbnailDragSource` is set; the window hears of it with [`DropEvent::OwnOver`] and
+/// [`DropEvent::OwnDrop`] instead (Windows only, where the window can start one).
 pub fn register(window: &gpui::Window, cx: &mut gpui::App, on_event: impl Fn(DropEvent, &mut gpui::App) + 'static) -> bool {
     crate::sys::register_drop_target(window, cx, Box::new(on_event))
 }

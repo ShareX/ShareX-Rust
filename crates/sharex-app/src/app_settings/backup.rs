@@ -5,7 +5,7 @@
 use crate::message_box::{Buttons, DialogResult, Icon, MessageBox};
 use crate::settings_transfer as transfer;
 use crate::state::AppState;
-use gpui::{div, App, IntoElement, Window};
+use gpui::{div, px, App, IntoElement, ParentElement, Styled, Window};
 use sharex_core::settings::transfer::ARCHIVE_EXTENSION;
 use sharex_l10n::{main as m, tr};
 use sharex_ui::settings::{Card, Row};
@@ -48,16 +48,23 @@ pub fn card() -> Card {
         vec![
             Row::Hint(tr(m::ApplicationSettingsWindow_DoNotShareAnExportedBackupItCanContainPrivateInformationSuchAsAccountDetailsAndUploadHistory).into()),
             Row::Hint(tr(m::SettingsTransfer_SecretsNotIncluded).into()),
-            Row::check(
-                tr(m::ApplicationSettingsWindow_Settings),
-                |cx| options(cx).0,
-                |v, cx| cx.default_global::<ExportOptions>().settings = v,
-            ),
-            Row::check(
-                tr(m::ApplicationSettingsWindow_History),
-                |cx| options(cx).1,
-                |v, cx| cx.default_global::<ExportOptions>().history = v,
-            ),
+            // Settings and History side by side (`StackPanel Orientation="Horizontal" Spacing="8"`).
+            Row::Custom(Rc::new(|_window: &mut Window, cx: &mut App| {
+                let p = sharex_ui::Theme::get(cx).palette.clone();
+                let (settings, history) = options(cx);
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .child(sharex_ui::form::check_box("export-settings", tr(m::ApplicationSettingsWindow_Settings), settings, true, &p, |v, window, cx| {
+                        cx.default_global::<ExportOptions>().settings = v;
+                        window.refresh();
+                    }))
+                    .child(sharex_ui::form::check_box("export-history", tr(m::ApplicationSettingsWindow_History), history, true, &p, |v, window, cx| {
+                        cx.default_global::<ExportOptions>().history = v;
+                        window.refresh();
+                    }))
+                    .into_any_element()
+            })),
             Row::Buttons(vec![
                 (tr(m::ApplicationSettingsWindow_Export).into(), Rc::new(|_, cx| export(cx))),
                 (tr(m::ApplicationSettingsWindow_Import).into(), Rc::new(|_, cx| import(cx))),
