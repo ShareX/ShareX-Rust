@@ -19,6 +19,7 @@ touched. States: `not started`, `in progress`, `working`, `checked` (compared ag
 | Tools, task pipeline (`sharex-tools`, tool windows) | Fuzz | Pin to screen (TL-08) working on Windows, options window included; Hash checker (TL-21) checked on Windows; hotkey captures no longer hide the main window (#255) | Linux and macOS runs; the next `like-for-like` tool | 2026-11-24 |
 | Image Editor | Jaex | checked on Windows at 100%; all 230 image effects of the C# editor ported and checked against it with `scripts/effect-parity/check.sh`; favorites menu and panel transitions; screen readers see the emoji and font pickers' items (#477, compared with UI Automation on Windows); Image effects window (TL-19, #104): presets model, the 51 preset effects (compared with the C# app), the window, packager and Add image effects after capture (TP-10), compared with the C# window on Windows; Task settings' Effects page (TS-07) compared on Windows; Screen color picker (TL-02, also behind the color pickers' screen button) Color picker window (TL-01) and Image beautifier with Beautify image after capture (TL-09, TP-10) compared on Windows; Mouse highlighter (TL-05) and its Task settings page (TS-13) Image comparer (TL-15) Borderless window (TL-07), QR code (TL-20) and Analyze image (TL-23), also as after capture tasks (TP-13), and Image watermark (TL-16) compared on Windows | compare the effect panels with ShareX on screen; Linux and macOS | 2026-11-27 |
 | Screen tools: Ruler (TL-03) | Michael | working on Windows, compared with the C# app at 100% | run on Linux (X11, Wayland) and macOS; mixed DPI | 2026-11-23 |
+| Screen recording (`sharex-record`, Task settings page, FFmpeg options, setup/recording UI) | Michael | working: native Windows/Linux/macOS + FFmpeg CLI two-pass backends, adaptive GIF writer, `FFmpegOptionsWindow`, Task settings Screen recorder page, setup bar, live control bar & job pipeline (#44, #588–#593); live Hyprland Wayland smoke test passed | visual parity comparison on Windows, Linux and macOS | 2026-11-28 |
 | CI | Michael | `rust.yml` is the gate; the C# workflows run by hand only | branch protection on `rust` | 2026-11-20 |
 
 ## Completion by platform
@@ -31,11 +32,11 @@ you change FEATURES.md.
 
 | Platform | Verified | Built | Done | Partial | Not checked | Not started | Rows |
 |---|---|---|---|---|---|---|---|
-| Windows | 74% | 92% | 172 | 22 | 35 | 19 | 248 |
-| Linux | 2% | 91% | 0 | 9 | 214 | 23 | 246 |
-| macOS | 2% | 90% | 0 | 8 | 213 | 25 | 246 |
+| Windows | 74% | 93% | 172 | 22 | 37 | 17 | 248 |
+| Linux | 2% | 91% | 0 | 9 | 216 | 21 | 246 |
+| macOS | 2% | 91% | 0 | 8 | 215 | 23 | 246 |
 
-Counted on 2026-11-27. Linux has had the layer-shell overlays, toast and S3 upload checked by hand on Hyprland, but
+Counted on 2026-11-28. Linux has had the layer-shell overlays, toast, screen recording and S3 upload checked by hand on Hyprland, but
 FEATURES.md rows only move to Done once compared with the reference there, so those rows still read Not checked.
 
 The owners here are the proposal in `AGENTS.md` §3. Change them when the team does.

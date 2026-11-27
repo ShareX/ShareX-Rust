@@ -1014,6 +1014,7 @@ fn launch_recording_window_and_runner(
 
     let (ev_tx, ev_rx) = async_channel::unbounded::<RunnerEvent>();
     let ffmpeg_opts = capture.ffmpeg_options.clone();
+    let two_pass = capture.screen_record_two_pass_encoding;
     let config = RecordingSessionConfig {
         final_output_path: final_path,
         replace_existing,
@@ -1031,7 +1032,12 @@ fn launch_recording_window_and_runner(
                 if use_native {
                     sharex_record::create_native_recorder(opts, cbs)
                 } else {
-                    sharex_record::ffmpeg::create_ffmpeg_recorder(opts, ffmpeg_opts.clone(), cbs)
+                    sharex_record::ffmpeg::create_ffmpeg_recorder_with_two_pass(
+                        opts,
+                        ffmpeg_opts.clone(),
+                        two_pass,
+                        cbs,
+                    )
                 }
             });
             session.run(&cmd_rx, |ev| {
