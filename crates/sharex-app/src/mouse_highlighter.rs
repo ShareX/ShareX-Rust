@@ -55,7 +55,7 @@ impl Service {
     fn start(options: &MouseHighlighterOptions) -> anyhow::Result<Service> {
         let input = MouseInput::start()?;
         let highlighter = Highlighter::new(to_options(options), input.position());
-        let monitors = monitor_rects();
+        let monitors = monitor_rects()?;
         let overlays = monitors.iter().map(|m| Overlay::new(*m)).collect::<anyhow::Result<Vec<_>>>()?;
         Ok(Service { highlighter, input, overlays, monitors, start: Instant::now(), frames: 0 })
     }
@@ -84,8 +84,10 @@ impl Service {
         self.highlighter.tick(now);
         self.frames = self.frames.wrapping_add(1);
         if self.frames.is_multiple_of(MONITOR_CHECK_FRAMES) {
-            let monitors = monitor_rects();
-            if monitors != self.monitors {
+            // A failed check keeps the overlays as they are; the next one tries again.
+            if let Ok(monitors) = monitor_rects()
+                && monitors != self.monitors
+            {
                 // `OnScreensChanged`: an overlay per monitor again.
                 self.overlays.clear();
                 self.overlays = monitors.iter().map(|m| Overlay::new(*m)).collect::<anyhow::Result<Vec<_>>>()?;
@@ -100,8 +102,11 @@ impl Service {
     }
 }
 
-fn monitor_rects() -> Vec<Rect> {
-    sharex_capture::monitors().unwrap_or_default().iter().map(|m| Rect::new(m.bounds.x, m.bounds.y, m.bounds.width as i32, m.bounds.height as i32)).collect()
+/// The monitors in desktop pixels; an error when there are none to draw on.
+fn monitor_rects() -> anyhow::Result<Vec<Rect>> {
+    let rects: Vec<Rect> = sharex_capture::monitors()?.iter().map(|m| Rect::new(m.bounds.x, m.bounds.y, m.bounds.width as i32, m.bounds.height as i32)).collect();
+    anyhow::ensure!(!rects.is_empty(), "no monitors were found");
+    Ok(rects)
 }
 
 #[derive(Default)]
@@ -160,6 +165,8 @@ pub fn toggle(options: &MouseHighlighterOptions, cx: &mut App) {
 pub fn refresh_options(options: &MouseHighlighterOptions, cx: &mut App) {
     if let Some(service) = cx.default_global::<MouseHighlighterGlobal>().service.as_mut() {
         service.highlighter.update_options(to_options(options));
+        // `DiscardPendingEvents`: presses from before the change don't come back with the new options.
+        let _ = service.input.drain();
     }
 }
 

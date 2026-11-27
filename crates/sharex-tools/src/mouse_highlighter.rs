@@ -5,7 +5,7 @@
 //!
 //! Positions and sizes are in physical desktop pixels, as in the C# service.
 
-use sharex_imaging::effects::skia::blur_pixmap;
+use sharex_imaging::effects::skia::{blur_pixmap, blur_reach};
 
 pub use crate::sys::mouse_highlighter::{MouseInput, Overlay, RawButtonEvent, INPUT_CAPACITY};
 use tiny_skia::{Color, FillRule, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform};
@@ -174,6 +174,9 @@ impl Rect {
         Rect::new(center.0 - radius, center.1 - radius, radius * 2 + 1, radius * 2 + 1)
     }
 }
+
+/// `SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 3)` of a ripple's glow.
+const GLOW_SIGMA: f32 = 3.0;
 
 /// At most this many effects are kept (`_highlights.Count > 64`).
 const MAX_HIGHLIGHTS: usize = 64;
@@ -348,11 +351,15 @@ impl Highlighter {
                     pixmap.stroke_path(&path, &paint, &stroke, shift, None);
                 }
             } else {
-                // The glow: the filled circle through `SKMaskFilter.CreateBlur(Normal, 3)` at 30% of the ring.
-                if let Some(mut layer) = Pixmap::new(pixmap.width(), pixmap.height()) {
-                    fill_circle(&mut layer, c, radius, color, fade * o.ripple_intensity * 0.3, shift);
-                    blur_pixmap(&mut layer, 3.0, 3.0);
-                    pixmap.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                // The glow: the filled circle through `SKMaskFilter.CreateBlur(Normal, 3)` at 30% of the ring, blurred in
+                // a layer around the circle only (its radius and the blur's reach).
+                let half = radius.ceil() as i32 + blur_reach(GLOW_SIGMA) as i32 + 1;
+                if let Some(mut layer) = Pixmap::new((2 * half + 1) as u32, (2 * half + 1) as u32) {
+                    let (left, top) = (h.position.0 - half, h.position.1 - half);
+                    let local = Transform::from_translate(-left as f32, -top as f32);
+                    fill_circle(&mut layer, c, radius, color, fade * o.ripple_intensity * 0.3, local);
+                    blur_pixmap(&mut layer, GLOW_SIGMA, GLOW_SIGMA);
+                    pixmap.draw_pixmap(left - bounds.x, top - bounds.y, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
                 }
                 if let (Some(path), Some(paint)) = (PathBuilder::from_circle(c.0, c.1, radius), paint) {
                     pixmap.stroke_path(&path, &paint, &stroke, shift, None);
@@ -486,6 +493,23 @@ mod tests {
         assert!(close(mid.red(), 54) && close(mid.green(), 169) && close(mid.blue(), 225) && mid.alpha() == 166, "{mid:?}");
         let corner = pixmap.pixel(0, 0).unwrap();
         assert_eq!(corner.alpha(), 0);
+    }
+
+    #[test]
+    fn the_glow_is_the_same_wherever_the_effects_reach() {
+        // Two ripples far apart: the first one draws the same pixels as when it is alone.
+        let screen = Rect::new(0, 0, 3000, 2000);
+        let mut one = Highlighter::new(Options::default(), (100, 100));
+        one.press(Button::Primary, (100, 100), 0.0);
+        let mut two = one.clone();
+        two.press(Button::Secondary, (2500, 1500), 0.0);
+        let (b1, b2) = (one.effect_bounds(screen).unwrap(), two.effect_bounds(screen).unwrap());
+        let (p1, p2) = (one.render(b1, 400.0).unwrap(), two.render(b2, 400.0).unwrap());
+        for (x, y) in [(100, 100), (120, 100), (130, 100), (100, 135)] {
+            let a = p1.pixel((x - b1.x) as u32, (y - b1.y) as u32).unwrap();
+            let b = p2.pixel((x - b2.x) as u32, (y - b2.y) as u32).unwrap();
+            assert_eq!(a, b, "({x}, {y})");
+        }
     }
 
     #[test]
