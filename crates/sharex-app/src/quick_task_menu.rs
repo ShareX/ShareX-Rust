@@ -136,8 +136,9 @@ pub fn show(task: TaskSettings, continued: impl FnOnce(TaskSettings, &mut App) +
             crate::platform::hide_window_now(window);
             window.remove_window();
         })
-        // Bare `new Separator()`s, and `continueItem.Focus()`.
+        // Bare `new Separator()`s, and `continueItem.Focus()`. The window is exactly the menu, as the C# popup is.
         .plain_separators()
+        .in_own_window()
         .focused(0)
     });
     let menu_size = menu.read(cx).size(cx);
@@ -177,10 +178,10 @@ pub fn show(task: TaskSettings, continued: impl FnOnce(TaskSettings, &mut App) +
 }
 
 /// The menu window's desktop rectangle (x, y, width, height): exactly the menu, from its top left corner `origin`,
-/// in device pixels at `scale`. The size rounds as [`place`] rounds it, so the window is the size the menu was placed
-/// with.
+/// in device pixels at `scale`. The size rounds up, so the window is never a fraction of a pixel shorter than the
+/// menu, which would make the menu scroll ([`FlyoutMenu::in_own_window`]).
 fn window_rect(origin: (i32, i32), menu: gpui::Size<Pixels>, scale: f32) -> (i32, i32, i32, i32) {
-    let device = |v: Pixels| (f32::from(v) * scale).round() as i32;
+    let device = |v: Pixels| (f32::from(v) * scale).ceil() as i32;
     (origin.0, origin.1, device(menu.width), device(menu.height))
 }
 
@@ -284,6 +285,8 @@ mod tests {
         // No room for a shadow: the window starts at the menu's corner and is the menu's size, at any scale.
         assert_eq!(window_rect((1353, 706), size(px(293.0), px(326.0)), 1.0), (1353, 706, 293, 326));
         assert_eq!(window_rect((-1920, 40), size(px(293.0), px(326.0)), 1.5), (-1920, 40, 440, 489));
+        // A fraction of a pixel rounds up, so the menu never scrolls in its window (406.375 is 407, not 406).
+        assert_eq!(window_rect((0, 0), size(px(325.1), px(325.1)), 1.25), (0, 0, 407, 407));
     }
 
     #[test]

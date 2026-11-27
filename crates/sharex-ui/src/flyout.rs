@@ -291,6 +291,8 @@ pub struct FlyoutMenu {
     plain_separators: bool,
     /// A `MenuFlyout` rather than a `ContextMenu` ([`FlyoutMenu::menu_flyout`]).
     menu_flyout: bool,
+    /// The menu is the whole of a popup window of its own ([`FlyoutMenu::in_own_window`]).
+    own_window: bool,
     /// Where the menu was in the window in the last frame.
     bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The level: 0 for the menu itself, one more for each submenu.
@@ -470,6 +472,7 @@ impl FlyoutMenu {
             passive: false,
             plain_separators: false,
             menu_flyout: false,
+            own_window: false,
             bounds: Default::default(),
         }
     }
@@ -485,6 +488,19 @@ impl FlyoutMenu {
     pub fn plain_separators(mut self) -> Self {
         self.plain_separators = true;
         self
+    }
+
+    /// The menu is the whole of a popup window sized to it (the Quick task menu), as a C# `ContextMenu` is its own
+    /// popup: it may be as tall as the window, without the 4px it keeps from the edges of a window it is drawn in.
+    pub fn in_own_window(mut self) -> Self {
+        self.own_window = true;
+        self
+    }
+
+    /// How tall the menu may be in a window `viewport` tall before it scrolls: 4px short of the window's top and
+    /// bottom, or the whole window when it is the menu's own.
+    fn max_height(&self, viewport: Pixels) -> Pixels {
+        if self.own_window { viewport } else { viewport - px(8.0) }
     }
 
     /// Opens with item `index` focused and highlighted, as a menu whose item is focused from code (`item.Focus()`)
@@ -563,6 +579,7 @@ impl FlyoutMenu {
                     passive: false,
                     plain_separators: self.plain_separators,
                     menu_flyout: self.menu_flyout,
+                    own_window: false,
                     bounds: Default::default(),
                     depth,
                     shared: self.shared.clone(),
@@ -863,7 +880,7 @@ impl Render for FlyoutMenu {
         let presenter = style.padding(&d);
         let heights: Vec<f32> = entries.iter().map(|e| entry_height(e, style, &d)).collect();
         let extent = 8.0 + heights.iter().sum::<f32>();
-        let area = f32::from(window.viewport_size().height) - 8.0 - 2.0 - presenter.top - presenter.bottom;
+        let area = f32::from(self.max_height(window.viewport_size().height)) - 2.0 - presenter.top - presenter.bottom;
         if !self.drawn {
             self.drawn = true;
             // A submenu opened from the keyboard has its first row focused before it is laid out (see `row_top`).
@@ -1107,8 +1124,8 @@ impl Render for FlyoutMenu {
                 d.on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| this.pointer_moved(e.position, cx)))
             })
             // A menu taller than the window scrolls (the presenter's `ScrollViewer`, `FluentMenuScrollViewer`), keeping
-            // 4px from its edges.
-            .max_h(window.viewport_size().height - px(8.0))
+            // 4px from its edges ([`Self::max_height`]).
+            .max_h(self.max_height(window.viewport_size().height))
             .child({
                 let store = self.bounds.clone();
                 gpui::canvas(move |bounds, _, _| store.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0()
@@ -1379,6 +1396,14 @@ mod tests {
         assert_eq!(style.side_space(&d), 12.0);
         // Seven items and three separators make the 303px menu: the 1px border and the 4px scroller margin at each end.
         assert_eq!(2.0 + 8.0 + 7.0 * 38.0 + 3.0 * 9.0, 303.0);
+    }
+
+    #[test]
+    fn a_menu_in_its_own_window_may_fill_it() {
+        let menu = || FlyoutMenu::new("m", |_| Vec::new(), |_, _| {});
+        // Drawn in a window, it keeps 4px from the top and the bottom; in a window sized to it, it doesn't scroll.
+        assert_eq!(menu().max_height(px(326.0)), px(318.0));
+        assert_eq!(menu().in_own_window().max_height(px(326.0)), px(326.0));
     }
 
     #[test]
