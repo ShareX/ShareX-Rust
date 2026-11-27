@@ -10,6 +10,12 @@ use serde_json::{Map, Value};
 
 type Other = Map<String, Value>;
 
+/// `ExternalPrograms`: null is none, and an item that isn't an action is left out rather than failing the file.
+fn lenient_programs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<crate::external_program::ExternalProgram>>, D::Error> {
+    let value = Option::<Value>::deserialize(d)?;
+    Ok(value.filter(|v| v.is_array()).map(|v| crate::external_program::from_json(&v)))
+}
+
 named_enum! {
     pub enum RegionCaptureAction { None, CancelCapture, RemoveShapeCancelCapture, RemoveShape, SwapToolType, CaptureFullscreen, CaptureActiveMonitor, CaptureLastRegion, CaptureSelection }
 }
@@ -65,7 +71,8 @@ pub struct TaskSettings {
     pub use_default_upload_settings: bool,
     pub upload_settings: Option<TaskSettingsUpload>,
     pub use_default_actions: bool,
-    pub external_programs: Option<Value>,
+    #[serde(deserialize_with = "lenient_programs")]
+    pub external_programs: Option<Vec<crate::external_program::ExternalProgram>>,
     pub use_default_tools_settings: bool,
     pub tools_settings: Option<TaskSettingsTools>,
     pub use_default_advanced_settings: bool,
@@ -112,7 +119,7 @@ impl Default for TaskSettings {
             use_default_upload_settings: true,
             upload_settings: Some(TaskSettingsUpload::default()),
             use_default_actions: true,
-            external_programs: Some(Value::Array(Vec::new())),
+            external_programs: Some(Vec::new()),
             use_default_tools_settings: true,
             tools_settings: Some(TaskSettingsTools::default()),
             use_default_advanced_settings: true,
@@ -1165,6 +1172,71 @@ impl Default for ImageCombinerOptions {
     }
 }
 
+named_enum! {
+    /// `ShareX.Tools.AIProvider`.
+    pub enum AIProvider { OpenAI, Gemini, OpenRouter, OpenAILegacy }
+}
+
+/// Options for Analyze image (`ShareX.Tools.AIOptions`). The API keys are kept as typed: ShareX encrypts
+/// `JsonEncrypt` fields in `UploadersConfig.json` only, and these are in the task settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AIOptions {
+    #[serde(rename = "Provider")]
+    pub provider: AIProvider,
+    #[serde(rename = "OpenAIAPIKey", deserialize_with = "null_as_default")]
+    pub openai_api_key: String,
+    #[serde(rename = "OpenAIModel", deserialize_with = "null_as_default")]
+    pub openai_model: String,
+    #[serde(rename = "OpenAICustomURL", deserialize_with = "null_as_default")]
+    pub openai_custom_url: String,
+    #[serde(rename = "OpenAIReasoningEffort", deserialize_with = "null_as_default")]
+    pub openai_reasoning_effort: String,
+    #[serde(rename = "OpenAIVerbosity", deserialize_with = "null_as_default")]
+    pub openai_verbosity: String,
+    #[serde(rename = "GeminiAPIKey", deserialize_with = "null_as_default")]
+    pub gemini_api_key: String,
+    #[serde(rename = "GeminiModel", deserialize_with = "null_as_default")]
+    pub gemini_model: String,
+    #[serde(rename = "OpenRouterAPIKey", deserialize_with = "null_as_default")]
+    pub openrouter_api_key: String,
+    #[serde(rename = "OpenRouterModel", deserialize_with = "null_as_default")]
+    pub openrouter_model: String,
+    #[serde(rename = "Input", deserialize_with = "null_as_default")]
+    pub input: String,
+    #[serde(rename = "AutoStartRegion")]
+    pub auto_start_region: bool,
+    #[serde(rename = "AutoStartAnalyze")]
+    pub auto_start_analyze: bool,
+    #[serde(rename = "AutoCopyResult")]
+    pub auto_copy_result: bool,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for AIOptions {
+    fn default() -> Self {
+        Self {
+            provider: AIProvider::OpenAI,
+            openai_api_key: String::new(),
+            openai_model: "gpt-5-mini".into(),
+            openai_custom_url: String::new(),
+            openai_reasoning_effort: "minimal".into(),
+            openai_verbosity: "medium".into(),
+            gemini_api_key: String::new(),
+            gemini_model: "gemini-1.5-flash-latest".into(),
+            openrouter_api_key: String::new(),
+            openrouter_model: "google/gemini-flash-1.5".into(),
+            // `Localization.Strings.AIOptions_What_is_in_this_image`.
+            input: sharex_l10n::tr(sharex_l10n::tools::AIOptions_What_is_in_this_image).to_string(),
+            auto_start_region: true,
+            auto_start_analyze: true,
+            auto_copy_result: false,
+            other: Other::new(),
+        }
+    }
+}
+
 /// Tools section of `TaskSettings` (`TaskSettingsTools`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
@@ -1183,6 +1255,8 @@ pub struct TaskSettingsTools {
     pub borderless_window_settings: BorderlessWindowSettings,
     #[serde(deserialize_with = "null_as_default")]
     pub image_combiner_options: ImageCombinerOptions,
+    #[serde(rename = "AIOptions", deserialize_with = "null_as_default")]
+    pub ai_options: AIOptions,
     #[serde(flatten)]
     pub other: Other,
 }

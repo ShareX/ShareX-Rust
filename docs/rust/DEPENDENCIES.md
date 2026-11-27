@@ -27,6 +27,7 @@ workspace `Cargo.toml`.
 | `serde`, `serde_json` | Settings, compatible with ShareX's JSON files. | |
 | `uuid` | Annotation identities. | |
 | `roxmltree` | Reading RESX catalogs at build time; XMP packets in the Metadata viewer. | Small, read-only XML. |
+| `base64` (`sharex-tools`) | Analyze image: the image inside the AI providers' JSON requests. | The same crate and version `sharex-uploaders` already uses, so it adds no new code. |
 | `flate2` | The Metadata viewer's zlib-compressed PNG chunks (`zTXt`, `iTXt`, `iCCP`). | Already in the build through `png`, `tiff` and `ureq`, so it adds no new code. |
 | `dirs`, `chrono` | Default folders and file names. | |
 | `chrono-tz` | The custom time zone of the file naming patterns (`%y`, `%mo`, ... in the zone `TaskSettingsUpload.CustomTimeZone` names). | Embeds the IANA database, so the same zone ids resolve on Windows, macOS and Linux without system tz files; Windows ids from C#-written settings map through the CLDR table vendored in `crates/sharex-core/src/windows_time_zones.txt`. |
