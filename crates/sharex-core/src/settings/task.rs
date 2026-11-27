@@ -961,6 +961,22 @@ impl Default for TaskSettingsUpload {
     }
 }
 
+/// Options for the Color picker window (`ShareX.HelpersLib.ColorPickerOptions`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct ColorPickerOptions {
+    /// The palette shows the recent colors, else the standard ones.
+    pub recent_colors_selected: bool,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for ColorPickerOptions {
+    fn default() -> Self {
+        Self { recent_colors_selected: true, other: Other::new() }
+    }
+}
+
 /// Options for the Screen Color Picker (`ShareX.AvaloniaUI.Windows.ScreenColorPickerOptions`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
@@ -1074,6 +1090,8 @@ impl Default for ImageCombinerOptions {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct TaskSettingsTools {
+    #[serde(deserialize_with = "null_as_default")]
+    pub color_picker_options: ColorPickerOptions,
     #[serde(deserialize_with = "null_as_default")]
     pub screen_color_picker_options: ScreenColorPickerOptions,
     #[serde(deserialize_with = "null_as_default")]
@@ -1413,6 +1431,10 @@ mod image_capture_tools_tests {
         assert!(!defaults.image_editor_options().quick_crop);
         assert_eq!(defaults.image_editor_options().canvas_fill_color.to_hex_argb(), "#FF112233");
 
+        assert!(tools.color_picker_options.recent_colors_selected);
+        let standard: TaskSettingsTools = serde_json::from_str(r#"{"ColorPickerOptions":{"RecentColorsSelected":false}}"#).unwrap();
+        assert!(!standard.color_picker_options.recent_colors_selected);
+        assert_eq!(serde_json::to_value(&standard).unwrap()["ColorPickerOptions"]["RecentColorsSelected"], Value::Bool(false));
         // Null string properties in ScreenColorPickerOptions deserialize cleanly instead of failing.
         let null_picker: ScreenColorPickerOptions = serde_json::from_str(
             r#"{"Format": null, "FormatCtrl": null, "InfoText": null, "ShowMagnifier": false}"#,

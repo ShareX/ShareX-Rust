@@ -376,7 +376,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
         ToolCategory::new(
             tr(m::MainMenuBuilder_ToolCategoryScreen),
             vec![
-                t!(MainMenuBuilder_ColorPicker, i::PALETTE),
+                ToolEntry { action: Rc::new(job(HotkeyType::ColorPicker)), ..t!(MainMenuBuilder_ColorPicker, i::PALETTE) },
                 ruler,
                 t!(MainMenuBuilder_MouseHighlighter, i::MOUSE_HIGHLIGHTER),
                 pin_to_screen,

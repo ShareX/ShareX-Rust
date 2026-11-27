@@ -3,6 +3,7 @@
 //! not depend on this crate (R003 §6 rule 2).
 
 pub mod animated_gif_trimmer;
+pub mod color_picker;
 pub mod directory_indexer;
 pub mod hash_checker;
 pub mod icon_converter;
