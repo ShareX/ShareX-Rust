@@ -132,7 +132,6 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
     }
     let skipped = [
         AfterCaptureTasks::OpenInPhotoEditor,
-        AfterCaptureTasks::SendImageToPrinter,
         AfterCaptureTasks::DoOCR,
     ];
     for flag in skipped {
@@ -178,6 +177,11 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
     // `TaskHelpers.PinToScreen(Image.Copy(), TaskSettings)`: the task's Pin to screen options, placed by `Placement`.
     if jobs.contains(AfterCaptureTasks::PinToScreen) {
         crate::pin_to_screen::pin_image(image.clone(), &task, cx);
+    }
+
+    // `TaskHelpers.PrintImage(Image)`.
+    if jobs.contains(AfterCaptureTasks::SendImageToPrinter) {
+        crate::print::print_image(Arc::new(image.clone()), cx);
     }
 
     let image_settings = task.image();
