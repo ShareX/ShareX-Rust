@@ -391,6 +391,16 @@ pub fn has_focus(window: &Window) -> bool {
     RESTORE.with(|r| r.borrow().iter().any(|(menu, _)| menu.upgrade().is_some_and(|m| m.is_focused(window))))
 }
 
+/// The focus the menu that has it now gives back when it goes: what it took the focus from. The window's root takes
+/// the focus when the focused element goes from the window ([`crate::focus::initial_focus`]); a menu that has just
+/// closed went from the window before it is released (the release gives the focus back too, but only while nothing
+/// else took it), so the root gives it to this instead (#648: after Escape closed a text box's flyout, the keys went to
+/// the root, not to the box).
+pub fn focus_to_give_back(window: &Window, cx: &App) -> Option<FocusHandle> {
+    let focused = window.focused(cx)?;
+    RESTORE.with(|r| r.borrow().iter().find(|(menu, _)| *menu == focused).and_then(|(_, previous)| previous.as_ref()?.upgrade()))
+}
+
 /// The focus a menu taking it from `focused` gives back: what `focused` had, when it is a menu itself (one menu
 /// replacing another).
 fn focus_to_restore(focused: Option<FocusHandle>) -> Option<WeakFocusHandle> {

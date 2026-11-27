@@ -525,12 +525,17 @@ pub fn reveal(handle: &FocusHandle) -> impl IntoElement + use<> {
 
 /// A view's focus handle, focused: for a window's root, so that Tab has a window to start from (with nothing
 /// focused, GPUI dispatches keys to no element of the view). When the focused control goes from the window, the
-/// root takes the focus back, so Tab still works.
+/// root takes the focus back, so Tab still works; when a menu that had the focus goes, the focus goes back to what
+/// the menu took it from ([`crate::flyout::focus_to_give_back`]).
 pub fn initial_focus<T: 'static>(window: &mut Window, cx: &mut Context<T>) -> FocusHandle {
     let handle = cx.focus_handle();
     window.focus(&handle, cx);
     let root = handle.clone();
-    cx.on_focus_lost(window, move |_, window, cx| window.focus(&root, cx)).detach();
+    cx.on_focus_lost(window, move |_, window, cx| {
+        let target = crate::flyout::focus_to_give_back(window, cx).unwrap_or_else(|| root.clone());
+        window.focus(&target, cx)
+    })
+    .detach();
     handle
 }
 
