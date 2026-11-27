@@ -98,7 +98,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::NetworkMonitor => crate::network_monitor_window::show(cx),
         HotkeyType::MonitorTest => crate::monitor_test_window::show(cx),
         HotkeyType::ClipboardViewer => crate::clipboard_viewer_window::show(cx),
-        HotkeyType::HashCheck => crate::hash_checker_window::show(file_path, cx),
+        HotkeyType::HashCheck => crate::hash_checker_window::show(file_path, &task, cx),
         HotkeyType::Metadata => crate::metadata_window::show(file_path, cx),
         HotkeyType::StripMetadata => match file_path {
             Some(path) => strip_metadata(path, task.clone(), cx),
