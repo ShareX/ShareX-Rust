@@ -22,12 +22,17 @@ pub fn rounded_text(text: impl Into<SharedString>) -> RoundedText {
 }
 
 /// Avalonia's `LayoutHelper.RoundLayoutValueUp`: `value` (in logical pixels) rounded up to whole device pixels at
-/// `scale`. A width that is a whole number of device pixels stays: Avalonia cuts its doubles to 8 decimal places for
-/// that (`RoundTo8Digits`), which is finer than an `f32` holds, so this lets a thousandth of a device pixel through.
+/// `scale`. At 100% that is a plain ceiling, as in Avalonia. At other scales a width that is a whole number of device
+/// pixels stays: Avalonia cuts its doubles to 8 decimal places for that (`RoundTo8Digits`), which is finer than an
+/// `f32` holds, so this lets the `f32` noise of the multiplication (1e-4 of a device pixel, under one Inter font unit
+/// at 13px) through.
 fn round_layout_up(value: f32, scale: f32) -> f32 {
+    if scale == 1.0 {
+        return value.ceil();
+    }
     let device = value * scale;
     let whole = device.round();
-    let device = if (device - whole).abs() < 1e-3 { whole } else { device.ceil() };
+    let device = if (device - whole).abs() < 1e-4 { whole } else { device.ceil() };
     device / scale
 }
 
@@ -109,6 +114,8 @@ mod tests {
         assert_eq!(round_layout_up(29.65, 1.0), 30.0);
         assert_eq!(round_layout_up(31.08, 1.0), 32.0);
         assert_eq!(round_layout_up(30.0, 1.0), 30.0);
+        // At 100% any fraction rounds up, however small.
+        assert_eq!(round_layout_up(11.000_488, 1.0), 12.0);
         // At 150% a device pixel is 2/3 of a logical one: 29.1 is 43.65 device pixels, so 44, which is 29.33.
         assert!((round_layout_up(29.1, 1.5) - 44.0 / 1.5).abs() < 1e-4);
         // 125%: 29.65 is 37.06 device pixels, so 38 (30.4); GPUI's own whole logical pixel would be 30.
