@@ -826,6 +826,12 @@ impl FlyoutMenu {
         measure_menu(&(self.source)(cx), self.style(), self.trim_toggle, cx)
     }
 
+    /// This menu's height in device pixels as GPUI lays it out at `scale` ([`device_height`]), for a window sized to
+    /// the menu ([`FlyoutMenu::in_own_window`]).
+    pub fn device_height(&self, scale: f32, cx: &App) -> f32 {
+        device_height(&(self.source)(cx), self.style(), &Theme::get(cx).density, scale)
+    }
+
     /// Whether the submenu of row `index` opens to the left: when it does not fit right of this menu (or this menu
     /// already opened to the left) and it fits on the left.
     fn submenu_opens_left(&self, index: usize, child: &OpenSubmenu, window: &Window, cx: &App) -> bool {
@@ -889,7 +895,16 @@ impl Render for FlyoutMenu {
             }
         }
         let laid_out_max = (self.scroll.bounds().size.height > px(0.0)).then(|| f32::from(self.scroll.max_offset().y));
-        let buttons = scroll::Buttons::new(self.scrolled(), extent, area, self.buttons, laid_out_max);
+        // In a window sized to it, the menu fits when its rows do in device pixels: the logical sums above can be off
+        // by a pixel or two at a fractional scale, either way.
+        let scale = window.scale_factor();
+        let fits_own_window = self.own_window
+            && device_height(&entries, style, &d, scale) <= (f32::from(window.viewport_size().height) * scale).round();
+        let buttons = if fits_own_window {
+            scroll::Buttons::default()
+        } else {
+            scroll::Buttons::new(self.scrolled(), extent, area, self.buttons, laid_out_max)
+        };
         self.buttons = buttons;
         // A held button that goes (the end is reached) stops repeating, and its release is no click.
         if self.press.as_ref().is_some_and(|(dir, _)| !buttons.shows(*dir)) {
@@ -1257,15 +1272,34 @@ const FLYOUT_SEPARATOR_MARGIN: (f32, f32) = (6.0, 4.0);
 
 /// The height of a menu row: items, or separators.
 fn entry_height(entry: &FlyoutEntry, style: Style, d: &sharex_theme::Density) -> f32 {
+    entry_height_with(entry, style, d, &|v| v)
+}
+
+/// The height of a menu row with each length the row is drawn with passed through `len` (as authored in `render`).
+fn entry_height_with(entry: &FlyoutEntry, style: Style, d: &sharex_theme::Density, len: &dyn Fn(f32) -> f32) -> f32 {
     match entry {
-        FlyoutEntry::Separator if style.menu_flyout => 2.0 * FLYOUT_SEPARATOR_MARGIN.1 + 1.0,
-        FlyoutEntry::Separator if style.full => 2.0,
-        FlyoutEntry::Separator if style.plain_separators => 1.0,
-        FlyoutEntry::Separator => d.menu_separator_margin.top + 1.0 + d.menu_separator_margin.bottom,
-        _ if style.menu_flyout => 34.0 + 2.0 * FLYOUT_ITEM_MARGIN.1,
-        _ if style.full => 34.0,
-        _ => d.menu_item_height,
+        FlyoutEntry::Separator if style.menu_flyout => 2.0 * len(FLYOUT_SEPARATOR_MARGIN.1) + len(1.0),
+        FlyoutEntry::Separator if style.full => len(1.0) + len(1.0),
+        FlyoutEntry::Separator if style.plain_separators => len(1.0),
+        FlyoutEntry::Separator => len(d.menu_separator_margin.top) + len(1.0) + len(d.menu_separator_margin.bottom),
+        _ if style.menu_flyout => len(34.0) + 2.0 * len(FLYOUT_ITEM_MARGIN.1),
+        _ if style.full => len(34.0),
+        _ => len(d.menu_item_height),
     }
+}
+
+/// A menu's height in device pixels as GPUI lays it out at `scale`: GPUI rounds every authored length to whole device
+/// pixels on its own (half toward zero; a border to at least one), so this is the sum of the rounded lengths, which
+/// at a fractional scale can differ from the rounded sum by a pixel or two.
+fn device_height(entries: &[FlyoutEntry], style: Style, d: &sharex_theme::Density, scale: f32) -> f32 {
+    let len = |v: f32| {
+        let x = v * scale;
+        (x.abs() - 0.5).ceil().copysign(x)
+    };
+    let padding = style.padding(d);
+    let rows: f32 = entries.iter().map(|e| entry_height_with(e, style, d, &len)).sum();
+    // The border, the presenter's padding and the list's 4px scroller margins, then the rows.
+    2.0 * len(1.0).max(1.0) + len(padding.top) + len(padding.bottom) + 2.0 * len(4.0) + rows
 }
 
 
@@ -1396,6 +1430,22 @@ mod tests {
         assert_eq!(style.side_space(&d), 12.0);
         // Seven items and three separators make the 303px menu: the 1px border and the 4px scroller margin at each end.
         assert_eq!(2.0 + 8.0 + 7.0 * 38.0 + 3.0 * 9.0, 303.0);
+    }
+
+    #[test]
+    fn the_device_height_rounds_each_length_as_gpui_does() {
+        let d = sharex_theme::Density::default();
+        let entries = vec![FlyoutEntry::item("A", "", |_| {}), FlyoutEntry::Separator, FlyoutEntry::item("B", "", |_| {})];
+        let style = Style { plain_separators: true, ..Style::default() };
+        // At 100% it is the logical height.
+        let logical = 2.0 + d.menu_padding.top + d.menu_padding.bottom + 8.0 + 2.0 * d.menu_item_height + 1.0;
+        assert_eq!(device_height(&entries, style, &d, 1.0), logical);
+        // At 150%, each length on its own: 1px border and separator are 1.5 and round toward zero to 1, so the sum of
+        // the rounded lengths is less than the rounded sum.
+        let len = |v: f32| ((v * 1.5).abs() - 0.5).ceil();
+        let expected = 2.0 + len(d.menu_padding.top) + len(d.menu_padding.bottom) + 2.0 * 6.0 + 2.0 * len(d.menu_item_height) + 1.0;
+        assert_eq!(device_height(&entries, style, &d, 1.5), expected);
+        assert!(expected < (logical * 1.5).round());
     }
 
     #[test]
