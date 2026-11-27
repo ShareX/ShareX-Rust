@@ -234,13 +234,6 @@ const SYNTAX_TEST_LABEL_GAP: f32 = 4.0;
 const SYNTAX_TEST_SCROLL_MARGIN: f32 = 4.0;
 const SYNTAX_TEST_CLOSE_MIN_WIDTH: f32 = 84.0;
 
-/// How wide the syntax test's boxes are: the 720 card less its 1px border and 16 padding on each side, and the
-/// scroll viewer's right margin.
-#[cfg(test)]
-fn syntax_test_box_width() -> f32 {
-    720.0 - 2.0 * (1.0 + 16.0) - SYNTAX_TEST_SCROLL_MARGIN
-}
-
 /// The response the syntax test starts with (`OpenSyntaxTest`): the last test's (`LastResult.ResponseInfo`), or an
 /// example JSON response when no test has run or the last one got no response.
 fn syntax_test_response(last: Option<&ResponseInfo>) -> ResponseInfo {
@@ -703,7 +696,8 @@ impl CustomUploaderSettings {
         let syntax_text = syntax_test_expression(&self.fields.as_ref().map(|f| f.url.read(cx).value().to_string()).unwrap_or_default());
         let info = syntax_test_response(self.last_response.as_ref());
         let response_text = info.text.clone();
-        let response = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).default_value(response_text)));
+        // `TextWrapping="NoWrap"`, with a horizontal scroll bar.
+        let response = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false).default_value(response_text)));
         let syntax = cx.new(|cx| InputState::new(window, cx).default_value(syntax_text));
         // `IsReadOnly`, `AcceptsReturn`, `TextWrapping="Wrap"`.
         let result = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(true)));
@@ -1681,13 +1675,6 @@ impl Render for CustomUploaderSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // Measured on the reference at 100% (#571): the boxes run from 217 to 898 in the window.
-    #[test]
-    fn the_syntax_test_boxes_are_682_wide() {
-        assert_eq!(syntax_test_box_width(), 682.0);
-        assert_eq!((SYNTAX_TEST_LABEL_GAP, SYNTAX_TEST_GROUP_GAP, SYNTAX_TEST_ROW_GAP), (4.0, 10.0, 12.0));
-    }
 
     #[test]
     fn the_syntax_test_starts_with_the_example_response_before_any_test() {

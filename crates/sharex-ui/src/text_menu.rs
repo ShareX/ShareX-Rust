@@ -263,6 +263,9 @@ enum Part {
 #[derive(Clone)]
 pub struct Link {
     input: Bounds<Pixels>,
+    /// Whether a press is on the input but beside its text (GPUI Kit's own padding around the text), which the frame
+    /// takes before the input sees it.
+    beside: Rc<dyn Fn(&MouseDownEvent, &App) -> bool>,
     press: Rc<dyn Fn(Part, &MouseDownEvent, &mut Window, &mut App)>,
 }
 
@@ -277,7 +280,7 @@ pub fn keeps_press<E: InteractiveElement>(element: E) -> E {
 /// caret at the nearest point of the text ([`point_in_text`]), as a press on the text does, and a double or triple
 /// click selects as there.
 pub fn beside_text<E: InteractiveElement>(element: E) -> E {
-    element.on_mouse_down(MouseButton::Left, |_, _, _| PART.set(Part::Text)).on_mouse_down(MouseButton::Right, |_, _, _| PART.set(Part::Text))
+    element.on_mouse_down(MouseButton::Left, |_, _, _| PART.set(Part::Text))
 }
 
 /// The pointer target of a text box's frame (its border and padding), sending a press there to the input inside it.
@@ -339,15 +342,26 @@ impl Element for FrameTarget {
         if !self.enabled {
             return;
         }
-        window.on_mouse_event(|_: &MouseDownEvent, phase, _, _| {
-            if phase == DispatchPhase::Capture {
-                PART.set(Part::Frame);
+        // A press on the input beside its text is padding too, but the input handles it first: GPUI Kit's `Input`
+        // has a focus handle of its own around the text, which takes the focus from the editor, and a `Textarea`'s
+        // editor pads its text and places the caret for a press there. Taken here, before either, they skip it (both
+        // check `default_prevented`). A scroll bar over the text blocks this hitbox, so its presses stay its own.
+        let (hitbox, link) = state.clone();
+        window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+            if phase != DispatchPhase::Capture {
+                return;
+            }
+            PART.set(Part::Frame);
+            if FORWARDING.get().is_some() || !hitbox.is_hovered(window) {
+                return;
+            }
+            if link.borrow().as_ref().is_some_and(|link| (link.beside)(e, cx)) {
+                window.prevent_default();
             }
         });
         // In the bubble phase this runs after everything drawn over it in the frame (it is the frame's first child):
-        // anything focusable takes a press with `prevent_default`, other controls with `keeps_press`. The input's
-        // own frame (GPUI Kit's `Input` has a focus handle of its own around the text, which takes a press beside the
-        // text) is the box's padding too.
+        // anything focusable takes a press with `prevent_default`, other controls with `keeps_press`. A press on the
+        // input beside its text was taken above.
         let (hitbox, link) = state.clone();
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
             let part = PART.get();
@@ -363,26 +377,31 @@ impl Element for FrameTarget {
     }
 }
 
-/// Sends `event` to the window once the event being handled is done (the window's listeners are taken out while it
-/// dispatches one), as an event for the input whose state is `entity` alone.
-fn forward(entity: gpui::EntityId, event: PlatformInput, window: &Window, cx: &mut App) {
+/// Sends `events` to the window once the event being handled is done (the window's listeners are taken out while it
+/// dispatches one), as events for the input whose state is `entity` alone.
+fn forward(entity: gpui::EntityId, events: Vec<PlatformInput>, window: &Window, cx: &mut App) {
     window.defer(cx, move |window, cx| {
         FORWARDING.set(Some(entity));
-        window.dispatch_event(event, cx);
+        for event in events {
+            window.dispatch_event(event, cx);
+        }
         FORWARDING.set(None);
     });
 }
 
-/// The press that carries on a drag from the frame inside the text: a Shift press at the nearest point of the text
-/// to `pointer` selects from the caret to there, and starts GPUI Kit's own drag, which follows the moves after it.
-pub fn drag_press(text: Bounds<Pixels>, pointer: Point<Pixels>) -> MouseDownEvent {
-    MouseDownEvent {
+/// What carries a drag from the frame into the text, whose visible area is `text`, when the pointer is at `pointer`
+/// with `modifiers` held: a Shift press at the text's top left corner (clear of a scroll bar at its right or bottom)
+/// starts GPUI Kit's drag from the caret, and a move to the nearest point of the text to the pointer selects to there,
+/// as the moves after it do. The move carries the real modifiers, so Shift isn't left held.
+pub fn drag_start(text: Bounds<Pixels>, pointer: Point<Pixels>, modifiers: gpui::Modifiers) -> (MouseDownEvent, MouseMoveEvent) {
+    let press = MouseDownEvent {
         button: MouseButton::Left,
-        position: point_in_text(text, pointer),
+        position: point_in_text(text, text.origin),
         modifiers: gpui::Modifiers { shift: true, ..Default::default() },
         click_count: 1,
         first_mouse: false,
-    }
+    };
+    (press, MouseMoveEvent { position: point_in_text(text, pointer), pressed_button: Some(MouseButton::Left), modifiers })
 }
 
 /// What a press in the frame outside the input does. A left press focuses the box and leaves its caret (a double or
@@ -403,7 +422,7 @@ fn frame_press(slot: gpui::WeakEntity<Slot>, target: Target, input: Bounds<Pixel
             window.prevent_default();
             let text = (target.text_area)(cx).unwrap_or(input);
             let press = MouseDownEvent { position: point_in_text(text, e.position), ..e.clone() };
-            forward(target.entity, PlatformInput::MouseDown(press), window, cx);
+            forward(target.entity, vec![PlatformInput::MouseDown(press)], window, cx);
             return;
         }
         match e.button {
@@ -416,7 +435,11 @@ fn frame_press(slot: gpui::WeakEntity<Slot>, target: Target, input: Bounds<Pixel
             }
             MouseButton::Right => {
                 window.prevent_default();
-                let _ = slot.update(cx, |s, _| s.frame_menu = true);
+                // Nothing moved the caret, so there is nothing to put back when the flyout opens.
+                let _ = slot.update(cx, |s, _| {
+                    s.frame_menu = true;
+                    s.pressed = None;
+                });
             }
             _ => {}
         }
@@ -629,7 +652,14 @@ impl Element for TextBoxMenu {
             _ => None,
         });
         let frame = frame.map(|f| {
-            *f.link.borrow_mut() = Some(Link { input: bounds, press: frame_press(slot.downgrade(), self.target.clone(), bounds) });
+            let (target, input) = (self.target.clone(), bounds);
+            let beside = Rc::new(move |e: &MouseDownEvent, cx: &App| {
+                matches!(e.button, MouseButton::Left | MouseButton::Right)
+                    && input.contains(&e.position)
+                    && !(target.text_area)(cx).unwrap_or(input).contains(&e.position)
+                    && (target.snapshot)(cx).is_some_and(|now| !now.disabled)
+            });
+            *f.link.borrow_mut() = Some(Link { input: bounds, beside, press: frame_press(slot.downgrade(), self.target.clone(), bounds) });
             f.region
         });
         slot.update(cx, |s, _| {
@@ -703,7 +733,8 @@ impl Element for TextBoxMenu {
                 return;
             }
             let Some(text) = (target.text_area)(cx).or(slot.read(cx).bounds) else { return };
-            forward(target.entity, PlatformInput::MouseDown(drag_press(text, e.position)), window, cx);
+            let (press, to) = drag_start(text, e.position, e.modifiers);
+            forward(target.entity, vec![PlatformInput::MouseDown(press), PlatformInput::MouseMove(to)], window, cx);
         });
         // The release of a press in the frame outside the input, wherever it is (Avalonia's `TextBox` captures the
         // pointer on a press): a right one over the frame opens the flyout at the pointer.
@@ -825,13 +856,15 @@ mod tests {
 
     #[test]
     fn a_drag_from_the_frame_selects_from_the_caret_to_the_nearest_point_of_the_text() {
-        // Out of the left padding, then down and right past the box: held inside the text, as `OnPointerMoved`
-        // clamps the point to the presenter.
-        let press = drag_press(text(), point(px(320.0), px(95.0)));
-        assert_eq!(press.position, point(px(290.5), px(78.5)));
-        // Shift extends the selection from the caret instead of placing it; one click, so no word or line selection.
+        let held = gpui::Modifiers { control: true, ..Default::default() };
+        let (press, to) = drag_start(text(), point(px(320.0), px(95.0)), held);
+        // Shift extends the selection from the caret instead of placing it; one click, so no word or line selection;
+        // at the text's top left, clear of a scroll bar at its right or bottom edge.
         assert!(press.modifiers.shift && !press.modifiers.alt && !press.modifiers.control);
-        assert_eq!((press.button, press.click_count), (MouseButton::Left, 1));
+        assert_eq!((press.button, press.click_count, press.position), (MouseButton::Left, 1, point(px(109.0), px(61.0))));
+        // Out of the left padding, then down and right past the box: held inside the text, as `OnPointerMoved`
+        // clamps the point to the presenter, with the modifiers really held.
+        assert_eq!((to.position, to.pressed_button, to.modifiers), (point(px(290.5), px(78.5)), Some(MouseButton::Left), held));
     }
 
     #[test]
