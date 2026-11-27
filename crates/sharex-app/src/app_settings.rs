@@ -418,12 +418,15 @@ pub fn pages(cx: &App) -> Vec<Page> {
                                 std::rc::Rc::new(|_, cx| browse_folder(|v, cx| AppState::get_mut(cx).config.custom_screenshots_path = v, cx)),
                             )],
                         ),
+                        // `AttachFilenamePatternMenu`: each with the variables it can use.
                         Row::text(tr(m::ApplicationSettingsWindow_SubFolderPatternLabel), |cx| AppState::get(cx).config.save_image_sub_folder_pattern.clone(), |v, cx| {
                             AppState::get_mut(cx).config.save_image_sub_folder_pattern = v
-                        }),
+                        })
+                        .code_menu(sharex_ui::code_menu::filename(&["%t", "%pn", "%i", "%width", "%height", "%n"])),
                         Row::text(tr(m::ApplicationSettingsWindow_SubFolderPatternForWindowLabel), |cx| AppState::get(cx).config.save_image_sub_folder_pattern_window.clone(), |v, cx| {
                             AppState::get_mut(cx).config.save_image_sub_folder_pattern_window = v
-                        }),
+                        })
+                        .code_menu(sharex_ui::code_menu::filename(&["%i", "%n"])),
                         preview_with_open(screenshots),
                     ],
                 )

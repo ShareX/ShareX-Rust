@@ -21,6 +21,7 @@ use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr, Key};
 use sharex_theme::Rgba8;
 use sharex_ui::controls::{button_frame, color_swatch, disabled_foreground};
+use sharex_ui::code_menu;
 use sharex_ui::flyout::{FlyoutEntry, Toggle};
 use sharex_ui::form::{compact_button, frame_input, settings_text_box, settings_text_box_for, text_box_frame_for};
 use sharex_ui::scroll_bar::ScrollBarExt;
@@ -313,6 +314,7 @@ impl Pages {
                         get: Rc::new(move |cx| t.raw(cx).screenshots_folder),
                         set: Rc::new(move |v, cx| t.update(cx, |task, _| task.screenshots_folder = v)),
                         password: false,
+                        code_menu: None,
                     },
                 ],
             ));
@@ -839,9 +841,10 @@ impl Pages {
         cards.push(Card::new(
             s(m::TaskSettingsWindow_NamePatterns),
             vec![
-                self.text(m::TaskSettingsWindow_CaptureOrClipboardUpload, "UploadSettings.NameFormatPattern"),
+                // `NamePatternText`: each with the variables it can use (`AttachPatternMenu`).
+                self.text(m::TaskSettingsWindow_CaptureOrClipboardUpload, "UploadSettings.NameFormatPattern").code_menu(code_menu::filename(&["%n", "%t", "%pn"])),
                 preview(false),
-                self.text(m::TaskSettingsWindow_WindowCapture, "UploadSettings.NameFormatPatternActiveWindow"),
+                self.text(m::TaskSettingsWindow_WindowCapture, "UploadSettings.NameFormatPatternActiveWindow").code_menu(code_menu::filename(&["%n"])),
                 preview(true),
                 self.check(m::TaskSettingsWindow_UseNamePatternForFileUploads, "UploadSettings.FileUploadUseNamePattern", g),
                 self.check(m::TaskSettingsWindow_ReplaceURLProblematicCharactersWithUnderscores, "UploadSettings.FileUploadReplaceProblematicCharacters", g),

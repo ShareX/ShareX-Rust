@@ -1,0 +1,140 @@
+//! The variables a name pattern offers (`CodeMenuEntryFilename` in ShareX.HelpersLib), shared by every box that lists
+//! them: the name pattern boxes of Task settings and Application settings ([`crate::text_menu::TextBoxMenu::code_menu`])
+//! and the clipboard format editor's variables menu.
+
+use sharex_l10n::{helpers as h, Key};
+
+/// One variable (`CodeMenuEntry`): the text it inserts (`ToPrefixString`, `%` and its value), what it is, and the
+/// submenu it is in (none for `%n`, which sits at the root of a menu).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodeEntry {
+    pub pattern: &'static str,
+    pub description: Key,
+    pub category: Option<Key>,
+}
+
+const fn entry(pattern: &'static str, description: Key, category: Key) -> CodeEntry {
+    CodeEntry { pattern, description, category: Some(category) }
+}
+
+/// `CodeMenuEntryFilename`'s public static fields, in declaration order (the order C# reads them by reflection).
+pub const FILENAME: [CodeEntry; 37] = {
+    let window = h::ReplCodeMenuCategory_Window;
+    let date = h::ReplCodeMenuCategory_Date_and_Time;
+    let incremental = h::ReplCodeMenuCategory_Incremental;
+    let random = h::ReplCodeMenuCategory_Random;
+    let image = h::ReplCodeMenuCategory_Image;
+    let computer = h::ReplCodeMenuCategory_Computer;
+    [
+        entry("%t", h::ReplCodeMenuEntry_t_Title_of_active_window, window),
+        entry("%pn", h::ReplCodeMenuEntry_pn_Process_name_of_active_window, window),
+        entry("%y", h::ReplCodeMenuEntry_y_Current_year, date),
+        entry("%yy", h::ReplCodeMenuEntry_yy_Current_year__2_digits_, date),
+        entry("%mo", h::ReplCodeMenuEntry_mo_Current_month, date),
+        entry("%mon", h::ReplCodeMenuEntry_mon_Current_month_name__Local_language_, date),
+        entry("%mon2", h::ReplCodeMenuEntry_mon2_Current_month_name__English_, date),
+        entry("%w", h::ReplCodeMenuEntry_w_Current_week_name__Local_language_, date),
+        entry("%w2", h::ReplCodeMenuEntry_w2_Current_week_name__English_, date),
+        entry("%wy", h::ReplCodeMenuEntry_wy_Week_of_year, date),
+        entry("%d", h::ReplCodeMenuEntry_d_Current_day, date),
+        entry("%h", h::ReplCodeMenuEntry_h_Current_hour, date),
+        entry("%mi", h::ReplCodeMenuEntry_mi_Current_minute, date),
+        entry("%s", h::ReplCodeMenuEntry_s_Current_second, date),
+        entry("%ms", h::ReplCodeMenuEntry_ms_Current_millisecond, date),
+        entry("%pm", h::ReplCodeMenuEntry_pm_Gets_AM_PM, date),
+        entry("%unix", h::ReplCodeMenuEntry_unix_Unix_timestamp, date),
+        entry("%i", h::ReplCodeMenuEntry_i_Auto_increment_number, incremental),
+        entry("%ia", h::ReplCodeMenuEntry_ia_Auto_increment_alphanumeric, incremental),
+        entry("%iAa", h::ReplCodeMenuEntry_iAa_Auto_increment_alphanumeric_all, incremental),
+        entry("%ib", h::ReplCodeMenuEntry_ib_Auto_increment_base_alphanumeric, incremental),
+        entry("%ix", h::ReplCodeMenuEntry_ix_Auto_increment_hexadecimal, incremental),
+        entry("%rn", h::ReplCodeMenuEntry_rn_Random_number_0_to_9, random),
+        entry("%ra", h::ReplCodeMenuEntry_ra_Random_alphanumeric_char, random),
+        entry("%rna", h::RandomNonAmbiguousAlphanumericCharRepeatUsingN, random),
+        entry("%rx", h::ReplCodeMenuEntry_rx_Random_hexadecimal, random),
+        entry("%guid", h::ReplCodeMenuEntry_guid_Random_guid, random),
+        entry("%radjective", h::CodeMenuEntryFilename_RandomAdjective, random),
+        entry("%ranimal", h::CodeMenuEntryFilename_RandomAnimal, random),
+        entry("%remoji", h::RandomEmojiRepeatUsingN, random),
+        entry("%rf", h::ReplCodeMenuEntry_rf_Random_line_from_file, random),
+        entry("%width", h::ReplCodeMenuEntry_width_Gets_image_width, image),
+        entry("%height", h::ReplCodeMenuEntry_height_Gets_image_height, image),
+        entry("%un", h::ReplCodeMenuEntry_un_User_name, computer),
+        entry("%uln", h::ReplCodeMenuEntry_uln_User_login_name, computer),
+        entry("%cn", h::ReplCodeMenuEntry_cn_Computer_name, computer),
+        CodeEntry { pattern: "%n", description: h::ReplCodeMenuEntry_n_New_line, category: None },
+    ]
+};
+
+/// The variables of a name pattern box that leaves out `ignored` (`ignoredEntries`, given as patterns: `"%n"`).
+pub fn filename(ignored: &[&str]) -> Vec<CodeEntry> {
+    FILENAME.iter().copied().filter(|e| !ignored.contains(&e.pattern)).collect()
+}
+
+/// The entries grouped by category, each group where its first entry is (`GroupBy` keeps the order of first
+/// appearance): a category is a submenu, the entries without one sit at the root of the menu, in their place.
+pub fn groups(entries: &[CodeEntry]) -> Vec<(Option<Key>, Vec<CodeEntry>)> {
+    let mut groups: Vec<(Option<Key>, Vec<CodeEntry>)> = Vec::new();
+    for &e in entries {
+        match groups.iter_mut().find(|(c, _)| *c == e.category) {
+            Some((_, items)) => items.push(e),
+            None => groups.push((e.category, vec![e])),
+        }
+    }
+    groups
+}
+
+/// An entry's header: `"{pattern} - {description}"`.
+pub fn header(e: &CodeEntry) -> String {
+    format!("{} - {}", e.pattern, sharex_l10n::tr(e.description))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn categories(entries: &[CodeEntry]) -> Vec<Option<&'static str>> {
+        groups(entries).iter().map(|(c, _)| c.map(sharex_l10n::tr)).collect()
+    }
+
+    #[test]
+    fn every_variable_in_declaration_order() {
+        assert_eq!(FILENAME.len(), 37);
+        assert_eq!(FILENAME.first().map(|e| e.pattern), Some("%t"));
+        assert_eq!(FILENAME.last().map(|e| (e.pattern, e.category)), Some(("%n", None)));
+        let mut patterns: Vec<_> = FILENAME.iter().map(|e| e.pattern).collect();
+        patterns.sort_unstable();
+        patterns.dedup();
+        assert_eq!(patterns.len(), 37);
+    }
+
+    #[test]
+    fn the_categories_are_submenus_and_new_line_is_at_the_root() {
+        assert_eq!(
+            categories(&FILENAME),
+            [Some("Window"), Some("Date and time"), Some("Incremental"), Some("Random"), Some("Image"), Some("Computer"), None]
+        );
+        let all = groups(&FILENAME);
+        assert_eq!(all.iter().map(|(_, e)| e.len()).collect::<Vec<_>>(), [2, 15, 5, 9, 2, 3, 1]);
+    }
+
+    #[test]
+    fn the_headers_are_the_pattern_and_its_description() {
+        // As measured on the C# app's menus: the RESX values, not the key names.
+        assert_eq!(header(&FILENAME[2]), "%y - Year");
+        assert_eq!(header(&FILENAME[3]), "%yy - Year (2 digits)");
+        assert_eq!(header(&FILENAME[36]), "%n - New line");
+    }
+
+    #[test]
+    fn each_box_leaves_out_its_own_entries() {
+        // Task settings, File naming: the capture or clipboard pattern and the window capture pattern.
+        assert_eq!(categories(&filename(&["%n", "%t", "%pn"])), [Some("Date and time"), Some("Incremental"), Some("Random"), Some("Image"), Some("Computer")]);
+        assert_eq!(categories(&filename(&["%n"])).len(), 6);
+        // Application settings, Paths: the sub folder pattern loses Window, Image, `%i` and `%n`.
+        let sub = filename(&["%t", "%pn", "%i", "%width", "%height", "%n"]);
+        assert_eq!(categories(&sub), [Some("Date and time"), Some("Incremental"), Some("Random"), Some("Computer")]);
+        assert!(!sub.iter().any(|e| e.pattern == "%i") && sub.iter().any(|e| e.pattern == "%ia"));
+        assert_eq!(filename(&["%i", "%n"]).len(), 35);
+    }
+}

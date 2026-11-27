@@ -293,6 +293,8 @@ pub struct FlyoutMenu {
     menu_flyout: bool,
     /// The menu is the whole of a popup window of its own ([`FlyoutMenu::in_own_window`]).
     own_window: bool,
+    /// The menu never takes the keyboard focus ([`FlyoutMenu::unfocusable`]).
+    unfocusable: bool,
     /// Where the menu was in the window in the last frame.
     bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The level: 0 for the menu itself, one more for each submenu.
@@ -473,6 +475,7 @@ impl FlyoutMenu {
             plain_separators: false,
             menu_flyout: false,
             own_window: false,
+            unfocusable: false,
             bounds: Default::default(),
         }
     }
@@ -494,6 +497,13 @@ impl FlyoutMenu {
     /// popup: it may be as tall as the window, without the 4px it keeps from the edges of a window it is drawn in.
     pub fn in_own_window(mut self) -> Self {
         self.own_window = true;
+        self
+    }
+
+    /// A menu that never takes the keyboard focus, as a C# `ContextMenu` with `Focusable = false` (the name pattern
+    /// boxes' variables menus): the keys go on to the control that has the focus, and only the pointer works the menu.
+    pub fn unfocusable(mut self) -> Self {
+        self.unfocusable = true;
         self
     }
 
@@ -580,6 +590,7 @@ impl FlyoutMenu {
                     plain_separators: self.plain_separators,
                     menu_flyout: self.menu_flyout,
                     own_window: false,
+                    unfocusable: false,
                     bounds: Default::default(),
                     depth,
                     shared: self.shared.clone(),
@@ -615,7 +626,7 @@ impl FlyoutMenu {
     /// ([`crate::scroll_bar`]): a focus that moves mid-frame, after an element has reported the focus to screen
     /// readers, leaves two focused nodes in that frame.
     pub(crate) fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.depth > 0 || self.passive || self.focus.is_some() {
+        if self.depth > 0 || self.passive || self.unfocusable || self.focus.is_some() {
             return;
         }
         let handle = cx.focus_handle();
