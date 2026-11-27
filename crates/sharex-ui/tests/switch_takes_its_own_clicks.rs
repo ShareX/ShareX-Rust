@@ -38,7 +38,7 @@ fn every_switch_comes_from_the_form_builders() {
     assert!(files.len() > 50, "found only {} source files under {}", files.len(), crates.display());
     let mut found = Vec::new();
     for file in files {
-        let rel = file.strip_prefix(crates).unwrap().to_string_lossy().replace('\', "/");
+        let rel = file.strip_prefix(crates).unwrap().to_string_lossy().replace('\\', "/");
         if rel == "sharex-ui/src/form.rs" || rel == "sharex-ui/src/a11y.rs" {
             continue;
         }
