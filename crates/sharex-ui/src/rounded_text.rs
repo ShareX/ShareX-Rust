@@ -1,6 +1,6 @@
 //! One line of text laid out as Avalonia lays out the `AccessText` of a control's string content (#575): shaped with
 //! kerning, as HarfBuzz shapes it, and as wide as the text rounded up to whole device pixels, as Avalonia's layout
-//! rounding rounds every desired size up (`LayoutHelper.RoundLayoutValueUp`).
+//! rounding rounds every desired size up (`LayoutHelper.RoundLayoutSizeUp`), its height as well as its width.
 //!
 //! GPUI's own text element rounds up to whole logical pixels, which is the same at 100% and up to a device pixel
 //! wider at other scales, and on Windows it shapes without kerning (it hands DirectWrite its own list of features,
@@ -78,8 +78,11 @@ impl Element for RoundedText {
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
         let (line, line_height) = self.shape(window);
-        let width = round_layout_up(f32::from(line.width), window.scale_factor());
-        let style = Style { size: gpui::size(px(width).into(), line_height.into()), flex_shrink: 0.0, ..Style::default() };
+        // Avalonia rounds the whole desired size up (`LayoutHelper.RoundLayoutSizeUp`): Inter 13's 15.73 line is 16.
+        let scale = window.scale_factor();
+        let width = round_layout_up(f32::from(line.width), scale);
+        let height = round_layout_up(f32::from(line_height), scale);
+        let style = Style { size: gpui::size(px(width).into(), px(height).into()), flex_shrink: 0.0, ..Style::default() };
         (window.request_layout(style, [], cx), ())
     }
 

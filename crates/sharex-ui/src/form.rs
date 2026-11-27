@@ -548,7 +548,8 @@ pub fn switch_pill(on: bool, p: &Palette) -> gpui::Div {
 /// A `ToggleSwitch` (Fluent) with its header above: a 40x20 pill (1px border when off, the accent when on) with
 /// a 10px knob, in a 32px tall row. The header is its string content, an `AccessText` in Inter SemiBold 13 (ShareX's
 /// `ToggleSwitch` style), laid out as Avalonia does ([`crate::rounded_text`]); measured on the reference (#575),
-/// "Remember search text" is 142 wide.
+/// "Remember search text" is 142x54. Fluent's `ToggleSwitch` is left aligned, so in a column it is as wide as its
+/// header, not the column.
 pub fn toggle_switch(
     id: impl Into<ElementId>,
     header: impl Into<SharedString>,
@@ -559,11 +560,13 @@ pub fn toggle_switch(
     let pill = switch_pill(on, p);
     let header: SharedString = header.into();
     crate::a11y::switch(div().id(id), header.clone(), on)
+        .self_start()
         .flex()
         .flex_col()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(p.text))
-        .child(content_text(div().mb(px(4.0)).flex()).child(crate::rounded_text::rounded_text(header)))
+        // Fluent's `ToggleSwitchTopHeaderMargin` (0,0,0,6) under the 16px header: 54 high in all, as measured.
+        .child(content_text(div().mb(px(6.0)).flex()).child(crate::rounded_text::rounded_text(header)))
         .child(div().h(px(32.0)).flex().items_center().child(pill))
         .cursor_pointer()
         .on_click(move |_, w, cx| on_toggle(!on, w, cx))
