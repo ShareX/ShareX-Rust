@@ -13,7 +13,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("sharex-editor/src/text_box.rs", "Textarea::new(state)", "the Image Editor's on-canvas text, not in a text box frame"),
 ];
 
-const CONSTRUCTORS: &[&str] = &["Input::new(", "Textarea::new(", "fields::input(", "frame_input(", "text_input(input("];
+const CONSTRUCTORS: &[&str] = &["Input::new(", "Textarea::new(", "fields::input(", "widgets::input(", "frame_input(", "text_input(input("];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap().flatten() {

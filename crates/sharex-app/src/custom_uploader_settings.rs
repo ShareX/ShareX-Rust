@@ -90,12 +90,16 @@ enum SyntaxTarget {
     DeletionUrl,
     ErrorMessage,
     SyntaxTest,
+    /// The syntax test's Response text and Result boxes: `syntax-input` boxes in C#, with the input tokens menu on a
+    /// right-click and no button.
+    SyntaxTestResponse,
+    SyntaxTestResult,
 }
 
 impl SyntaxTarget {
     fn token_set(&self) -> SyntaxTokenSet {
         match self {
-            Self::RequestUrl | Self::ParameterValue(_) | Self::HeaderValue(_) | Self::ArgumentValue(_) | Self::FileFormName | Self::BodyData => SyntaxTokenSet::Input,
+            Self::RequestUrl | Self::ParameterValue(_) | Self::HeaderValue(_) | Self::ArgumentValue(_) | Self::FileFormName | Self::BodyData | Self::SyntaxTestResponse | Self::SyntaxTestResult => SyntaxTokenSet::Input,
             Self::ResultUrl | Self::ThumbnailUrl | Self::DeletionUrl | Self::ErrorMessage | Self::SyntaxTest => SyntaxTokenSet::Output,
         }
     }
@@ -113,6 +117,8 @@ impl SyntaxTarget {
             Self::DeletionUrl => "syntax-btn-deletion-url".into(),
             Self::ErrorMessage => "syntax-btn-error-message".into(),
             Self::SyntaxTest => "syntax-btn-syntax-test".into(),
+            Self::SyntaxTestResponse => "syntax-btn-syntax-test-response".into(),
+            Self::SyntaxTestResult => "syntax-btn-syntax-test-result".into(),
         }
     }
 }
@@ -739,6 +745,15 @@ impl CustomUploaderSettings {
                 replace_and_focus!(syntax);
                 self.update_syntax_test(window, cx);
             }
+            SyntaxTarget::SyntaxTestResponse => {
+                let Some(Modal::SyntaxTest { response, .. }) = &self.modal else { return };
+                replace_and_focus!(response);
+                self.update_syntax_test(window, cx);
+            }
+            SyntaxTarget::SyntaxTestResult => {
+                let Some(Modal::SyntaxTest { result, .. }) = &self.modal else { return };
+                replace_and_focus!(result);
+            }
             _ => {
                 let Some(f) = &self.fields else { return };
                 let state = match target {
@@ -751,7 +766,7 @@ impl CustomUploaderSettings {
                     SyntaxTarget::ThumbnailUrl => Some(&f.thumbnail_url),
                     SyntaxTarget::DeletionUrl => Some(&f.deletion_url),
                     SyntaxTarget::ErrorMessage => Some(&f.error_message),
-                    SyntaxTarget::BodyData | SyntaxTarget::SyntaxTest => None,
+                    SyntaxTarget::BodyData | SyntaxTarget::SyntaxTest | SyntaxTarget::SyntaxTestResponse | SyntaxTarget::SyntaxTestResult => None,
                 }
                 .cloned();
                 if let Some(state) = state {
@@ -1393,7 +1408,7 @@ impl CustomUploaderSettings {
                 .gap(px(10.0))
                 .child(header(i::FLASK, tr(m::CustomUploaderSettingsWindow_TestURLSyntax)))
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_ResponseText), &p))
-                .child(text_box_for(&gpui::Focusable::focus_handle(response, cx), true, &p).h(px(230.0)).items_start().py(px(4.0)).font_family("Cascadia Mono").child(sharex_ui::text_menu::textarea(Textarea::new(response).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_ResponseText)).h_full(), response)))
+                .child(text_box_for(&gpui::Focusable::focus_handle(response, cx), true, &p).h(px(230.0)).items_start().py(px(4.0)).font_family("Cascadia Mono").child(sharex_ui::text_menu::textarea(Textarea::new(response).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_ResponseText)).h_full(), response).variables(self.syntax_menu(SyntaxTarget::SyntaxTestResponse, cx))))
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_URLSyntax), &p))
                 .child(self.syntax_dense(syntax, None, tr(m::CustomUploaderSettingsWindow_URLSyntax), SyntaxTarget::SyntaxTest, &p, cx))
                 .child(card_title(tr(m::CustomUploaderSettingsWindow_Result), &p))
@@ -1407,7 +1422,7 @@ impl CustomUploaderSettings {
                         .px(px(3.0))
                         .py(px(4.0))
                         .font_family("Cascadia Mono")
-                        .child(sharex_ui::text_menu::textarea(Textarea::new(result).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_Result)).readonly(true).with_size(gpui::component::Size::XSmall).text_size(px(14.0)).line_height(px(14.0 * crate::response_window::CASCADIA_MONO_LINE_HEIGHT)).h_full(), result)),
+                        .child(sharex_ui::text_menu::textarea(Textarea::new(result).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_Result)).readonly(true).with_size(gpui::component::Size::XSmall).text_size(px(14.0)).line_height(px(14.0 * crate::response_window::CASCADIA_MONO_LINE_HEIGHT)).h_full(), result).variables(self.syntax_menu(SyntaxTarget::SyntaxTestResult, cx))),
                 )
                 .into_any_element(),
         };

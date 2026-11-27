@@ -303,7 +303,7 @@ impl HistoryView {
                             div()
                                 .flex()
                                 .gap(px(8.0))
-                                .child(sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(folder, cx), true, &p).flex_1().child(div().flex_1().relative().child(sharex_ui::a11y::text_input(crate::widgets::input(folder), tr(s::HistoryWindows_Folder_path))).children(crate::widgets::watermark(folder, tr(s::HistoryWindows_Folder_path), 0.0, cx))))
+                                .child(sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(folder, cx), true, &p).flex_1().child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(crate::widgets::input(folder), tr(s::HistoryWindows_Folder_path)), folder)).children(crate::widgets::watermark(folder, tr(s::HistoryWindows_Folder_path), 0.0, cx))))
                                 .child(text_button("browse", tr(s::HistoryWindows_Browse), true, &p).on_click(cx.listener(|this, _, _, cx| this.browse_import_folder(cx)))),
                         )
                         .child(
@@ -384,7 +384,7 @@ impl HistoryView {
                 };
                 let mut grid = div().flex().flex_col().gap(px(8.0));
                 for (i, field) in fields.iter().enumerate() {
-                    grid = grid.child(row(labels[i], sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(field, cx), true, &p).child(div().flex_1().child(sharex_ui::a11y::text_input(crate::widgets::input(field), labels[i]))).into_any_element()));
+                    grid = grid.child(row(labels[i], sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(field, cx), true, &p).child(div().flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(crate::widgets::input(field), labels[i]), field))).into_any_element()));
                     if i == 1 {
                         // The date is read-only.
                         grid = grid.child(row(tr(s::HistoryWindows_Date), text_box(&p).text_color(hsla(p.text_secondary)).child(date.clone()).into_any_element()));
@@ -431,7 +431,7 @@ impl HistoryView {
                     .gap(px(12.0))
                     .child(heading(title))
                     .child(div().font_weight(FontWeight::NORMAL).child(message.clone()))
-                    .children(input.as_ref().map(|i| sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(i, cx), true, &p).child(div().flex_1().child(crate::widgets::input(i)))))
+                    .children(input.as_ref().map(|i| sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(i, cx), true, &p).child(div().flex_1().child(sharex_ui::text_menu::input(crate::widgets::input(i), i)))))
                     .child(
                         buttons()
                             .child(text_button("prompt-confirm", *confirm, true, &p).on_click(cx.listener(|this, _, w, cx| this.confirm_prompt(w, cx))))
@@ -691,7 +691,7 @@ fn number_box(id: &'static str, name: &'static str, state: &Entity<InputState>, 
     text_box(p)
         .h(px(40.0))
         .pr_0()
-        .child(div().flex_1().child(sharex_ui::a11y::text_input(crate::widgets::input(state), name)))
+        .child(div().flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(crate::widgets::input(state), name), state)))
         .child(
             div()
                 .h_full()

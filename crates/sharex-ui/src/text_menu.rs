@@ -121,32 +121,47 @@ enum Origin {
 /// Builds the menu a box shows instead of Cut, Copy and Paste, given the window it opens in.
 type Variables = Rc<dyn Fn(gpui::AnyWindowHandle, &App) -> Vec<FlyoutEntry>>;
 
-/// What the wrapper needs from the text box's state, whichever kind it is.
+/// The caret and selection: the selected range, and whether the caret is at its start.
+type Selection = (Range<usize>, bool);
+
+/// A text box as it is now.
+#[derive(Clone, Default)]
+struct Snapshot {
+    state: BoxState,
+    disabled: bool,
+    selection: Selection,
+}
+
+/// What the wrapper needs from the text box's state, whichever kind it is. It holds the state weakly: the state keeps
+/// the `context_menu` builder that holds this.
 #[derive(Clone)]
 struct Target {
-    focus: Rc<dyn Fn(&App) -> FocusHandle>,
-    state: Rc<dyn Fn(&App) -> (BoxState, Range<usize>)>,
-    select: Rc<dyn Fn(Range<usize>, &mut App)>,
+    focus: Rc<dyn Fn(&App) -> Option<FocusHandle>>,
+    snapshot: Rc<dyn Fn(&App) -> Option<Snapshot>>,
+    select: Rc<dyn Fn(Selection, &mut App)>,
     keep_selection: Rc<dyn Fn(Option<FocusHandle>, &mut App)>,
     entity: gpui::EntityId,
 }
 
 impl Target {
     fn new<M: InputModeKind>(state: &Entity<InputBaseState<M>>) -> Self {
-        let (focus, read, select, keep) = (state.clone(), state.downgrade(), state.downgrade(), state.downgrade());
+        let (focus, read, select, keep) = (state.downgrade(), state.downgrade(), state.downgrade(), state.downgrade());
         Target {
-            // Strong, as the element holding it is drawn only while the box is.
-            focus: Rc::new(move |cx| focus.read(cx).focus_handle(cx)),
-            state: Rc::new(move |cx| {
-                read.upgrade().map_or_else(Default::default, |s| {
+            focus: Rc::new(move |cx| focus.upgrade().map(|s| s.read(cx).focus_handle(cx))),
+            snapshot: Rc::new(move |cx| {
+                read.upgrade().map(|s| {
                     let s = s.read(cx);
                     let range = s.selected_range();
                     let caps = s.context_menu_capabilities();
-                    (BoxState { readonly: caps.is_readonly(), password: caps.is_masked(), has_selection: !range.is_empty() }, range)
+                    Snapshot {
+                        state: BoxState { readonly: caps.is_readonly(), password: caps.is_masked(), has_selection: !range.is_empty() },
+                        disabled: caps.is_disabled(),
+                        selection: (range, s.is_selection_reversed()),
+                    }
                 })
             }),
-            select: Rc::new(move |range, cx| {
-                let _ = select.update(cx, |s, cx| s.set_selected_range(range, cx));
+            select: Rc::new(move |(range, reversed), cx| {
+                let _ = select.update(cx, |s, cx| s.set_selected_range_with_direction(range, reversed, cx));
             }),
             keep_selection: Rc::new(move |focus, cx| {
                 let _ = keep.update(cx, |s, cx| s.set_selection_focus(focus, cx));
@@ -160,7 +175,7 @@ impl Target {
 #[derive(Default)]
 pub struct Slot {
     menu: Option<(Point<Pixels>, Entity<FlyoutMenu>)>,
-    pressed: Option<Range<usize>>,
+    pressed: Option<Selection>,
     bounds: Option<Bounds<Pixels>>,
 }
 
@@ -222,11 +237,12 @@ impl IntoElement for TextBoxMenu {
 fn open(slot: &Entity<Slot>, target: &Target, variables: Option<&Variables>, origin: Origin, view: gpui::EntityId, window: &mut Window, cx: &mut App) {
     // A right-press moved the caret to the pointer, or collapsed a selection it was outside of; `TextBox` leaves both.
     if let Origin::Pointer(_) = origin
-        && let Some(range) = slot.update(cx, |s, _| s.pressed.take())
-        && (target.state)(cx).1 != range
+        && let Some(selection) = slot.update(cx, |s, _| s.pressed.take())
+        && (target.snapshot)(cx).is_some_and(|now| now.selection != selection)
     {
-        (target.select)(range, cx);
+        (target.select)(selection, cx);
     }
+    let (Some(now), Some(own)) = ((target.snapshot)(cx), (target.focus)(cx)) else { return };
     let close_slot = slot.downgrade();
     let on_close = move |_: &mut Window, cx: &mut App| {
         let _ = close_slot.update(cx, |s, _| s.menu = None);
@@ -239,13 +255,13 @@ fn open(slot: &Entity<Slot>, target: &Target, variables: Option<&Variables>, ori
             cx.new(|_| FlyoutMenu::context(id, move |cx| entries(handle, cx), on_close))
         }
         None => {
-            let (state, _) = (target.state)(cx);
+            let state = now.state;
             let mac = cx.platform_info().is_mac();
             let handle = window.window_handle();
             let entries: Vec<FlyoutEntry> = Command::ALL
                 .iter()
                 .map(|&command| {
-                    let focus = (target.focus)(cx);
+                    let focus = own.clone();
                     FlyoutEntry::item(command.label(), "", move |cx| run(command, focus.clone(), handle, cx))
                         .enabled(command.enabled(state))
                         .gesture(command.gesture(mac))
@@ -264,7 +280,6 @@ fn open(slot: &Entity<Slot>, target: &Target, variables: Option<&Variables>, ori
     // The menu takes the keyboard now, so the text box sees where the focus went and keeps its selection showing
     // while the menu has it (as `TextBox.OnLostFocus` keeps it while its flyout is open).
     menu.update(cx, |menu, cx| menu.take_focus(window, cx));
-    let own = (target.focus)(cx);
     let menu_focus = window.focused(cx).filter(|f| *f != own);
     (target.keep_selection)(menu_focus, cx);
     let position = match origin {
@@ -372,12 +387,8 @@ impl Element for TextBoxMenu {
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut Entity<Slot>, p: &mut Prepaint, window: &mut Window, cx: &mut App) {
-        if let Some(element) = &mut self.element {
-            element.paint(window, cx);
-        }
-        if let Some(layer) = &mut p.layer {
-            layer.paint(window, cx);
-        }
+        // The listeners go first, on this element's dispatch node: painting a child moves the active node into it,
+        // where the text box's focus path doesn't pass.
         let view = window.current_view();
         // Before the text box handles a right-press (it moves the caret there, or collapses a selection the press is
         // outside of), keep the caret and selection to put back when the flyout opens.
@@ -387,16 +398,20 @@ impl Element for TextBoxMenu {
             if phase != DispatchPhase::Capture || e.button != MouseButton::Right || !bounds.contains(&e.position) {
                 return;
             }
-            let range = (target.state)(cx).1;
+            let Some(now) = (target.snapshot)(cx) else { return };
             let _ = slot.update(cx, |s, _| {
                 if s.menu.is_none() {
-                    s.pressed = Some(range);
+                    s.pressed = Some(now.selection);
                 }
             });
         });
         let (slot, target, variables) = (p.slot.downgrade(), self.target.clone(), self.variables.clone());
         window.on_key_event(move |e: &KeyUpEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble || !opens_from_keyboard(&e.keystroke.key, &e.keystroke.modifiers, cx.platform_info().os == gpui::OperatingSystem::Windows) || !(target.focus)(cx).is_focused(window) {
+            if phase != DispatchPhase::Bubble || !opens_from_keyboard(&e.keystroke.key, &e.keystroke.modifiers, cx.platform_info().os == gpui::OperatingSystem::Windows) || !(target.focus)(cx).is_some_and(|f| f.is_focused(window)) {
+                return;
+            }
+            // A box disabled while it has the focus keeps it, but takes no input.
+            if (target.snapshot)(cx).is_none_or(|now| now.disabled) {
                 return;
             }
             let Some(slot) = slot.upgrade() else { return };
@@ -406,6 +421,12 @@ impl Element for TextBoxMenu {
             cx.stop_propagation();
             open(&slot, &target, variables.as_ref(), Origin::Keyboard, view, window, cx);
         });
+        if let Some(element) = &mut self.element {
+            element.paint(window, cx);
+        }
+        if let Some(layer) = &mut p.layer {
+            layer.paint(window, cx);
+        }
     }
 }
 
