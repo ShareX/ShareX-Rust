@@ -8081,6 +8081,7 @@ dependencies = [
  "sharex-image-effects",
  "sharex-imaging",
  "sharex-l10n",
+ "sharex-record",
  "sharex-region",
  "sharex-render",
  "sharex-session",
