@@ -10,6 +10,7 @@
 #                exception. Fix the struct and remove the entry.
 
 [rust-only]
+RegionCaptureOptions.ShowFPS # ShareX 21 key the Avalonia app dropped; Region Capture frame rate display (D055)
 
 [known-sc01-gap]
 

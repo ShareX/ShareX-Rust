@@ -141,4 +141,7 @@
   <data name="DestinationSettingsFtp_NotShown" xml:space="preserve">
     <value>Not shown here, edit as JSON: {0}</value>
   </data>
+  <data name="TaskSettingsWindow_ShowFPS" xml:space="preserve">
+    <value>Show FPS</value>
+  </data>
 </root>

@@ -140,6 +140,7 @@
         "MagnifierPixelCount": 15,
         "ShowCenterCrosshair": true,
         "ShowScreenCrosshair": false,
+        "ShowFPS": false,
         "ToolbarPosition": "0, 0"
       },
       "FFmpegOptions": {

@@ -346,6 +346,7 @@ pub fn region_options(rc: &sharex_core::settings::task::RegionCaptureOptions) ->
         magnifier_pixel_count: rc.magnifier_pixel_count.clamp(3, 35) as u32,
         show_center_crosshair: rc.show_center_crosshair,
         show_screen_crosshair: rc.show_screen_crosshair,
+        show_fps: rc.show_fps,
         toolbar_items: serde_json::from_value(rc.toolbar_items.clone()).unwrap_or_default(),
         compact_toolbar: rc.compact_toolbar,
         use_custom_toolbar_button_size: rc.use_custom_toolbar_button_size,
