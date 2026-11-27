@@ -623,7 +623,7 @@ impl ImageResizerWindow {
             .child(
                 // `Padding="8,0"` on both sides of the text; the 2px for the caret are taken from the right side, as
                 // measured against the reference.
-                div().flex_1().min_w_0().mr(px(6.0)).flex().justify_center().child(div().w(px(text_width)).child(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), tr(if is_width { s::ImageThumbnailerWindow_Width } else { s::ImageThumbnailerWindow_Height })))),
+                div().flex_1().min_w_0().mr(px(6.0)).flex().justify_center().child(div().w(px(text_width)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), tr(if is_width { s::ImageThumbnailerWindow_Width } else { s::ImageThumbnailerWindow_Height })), state))),
             )
             .child(
                 div()
@@ -965,7 +965,7 @@ impl ImageResizerWindow {
             // Hidden rows keep the Grid's `RowSpacing`: two more 10px gaps without the JPEG rows.
             .when(!is_jpeg, |d| d.child(div().h(px(10.0))))
             .child(row_label(tr(s::ImageThumbnailerWindow_File_name_template), p))
-            .child(fields::text_box_for(&gpui::Focusable::focus_handle(&self.file_name_input, cx), true, p).child(sharex_ui::a11y::text_input(fields::input(&self.file_name_input), tr(s::ImageThumbnailerWindow_File_name_template))))
+            .child(fields::text_box_for(&gpui::Focusable::focus_handle(&self.file_name_input, cx), true, p).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.file_name_input), tr(s::ImageThumbnailerWindow_File_name_template)), &self.file_name_input)))
             .child(
                 div()
                     .flex()

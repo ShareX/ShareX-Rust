@@ -4,6 +4,8 @@
 pub mod about_window;
 pub mod analyze_image_options;
 pub mod analyze_image_window;
+pub mod animated_gif_maker_window;
+pub mod before_upload_window;
 pub mod borderless_window_window;
 pub mod after_capture_window;
 pub mod after_upload_window;
@@ -67,16 +69,21 @@ pub mod screen_color_picker;
 pub mod start_screen;
 pub mod settings_transfer;
 pub(crate) mod startup;
+pub mod print;
+pub mod print_window;
+pub mod sound;
 pub mod state;
 mod sys;
 pub mod task_settings;
 pub mod theme;
 pub mod tasks;
 pub mod upload;
+pub mod upload_confirmation_window;
 pub mod upload_dialogs;
 pub mod update_check;
 pub mod upload_info;
 pub mod upload_jobs;
+pub mod watch_folders;
 pub mod tray;
 pub(crate) mod tray_menu;
 
@@ -513,8 +520,12 @@ fn use_command_line_args(options: &StartOptions, cx: &mut App) {
             }
         }
         if !options.files.is_empty() {
+            // `UploadManager.UploadFile(path)` for each: no Upload files window, however many there are; a folder
+            // still asks for its files.
             let task = AppState::get(cx).default_task_settings();
-            upload_jobs::upload_files(options.files.clone(), task, cx);
+            for file in &options.files {
+                upload_jobs::upload_file(file.clone(), task.clone(), cx);
+            }
         }
         return;
     }
@@ -546,7 +557,9 @@ fn use_command_line_args(options: &StartOptions, cx: &mut App) {
 
     if !files_to_upload.is_empty() {
         let task = explicit_task.unwrap_or_else(|| AppState::get(cx).default_task_settings());
-        upload_jobs::upload_files(files_to_upload, task, cx);
+        for file in files_to_upload {
+            upload_jobs::upload_file(file, task.clone(), cx);
+        }
     }
 }
 
@@ -634,6 +647,8 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
     // `MouseHighlighterManager.ActivateOnStartup` with the default task settings' options.
     let highlighter = AppState::get(cx).config.default_task_settings.tools().mouse_highlighter_options;
     mouse_highlighter::activate_on_startup(&highlighter, cx);
+    // `UpdateWatchFolders`.
+    watch_folders::start(cx);
     update_check::auto_check(cx);
     use_command_line_args(&options, cx);
     if AppState::get(cx).config.actions_toolbar_run_at_startup {

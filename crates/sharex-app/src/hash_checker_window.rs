@@ -24,8 +24,10 @@ use std::sync::Arc;
 const MATCH_COLOR: Rgba8 = Rgba8::rgb(0x36B37E);
 const DIFFER_COLOR: Rgba8 = Rgba8::rgb(0xE05252);
 
-/// `TaskHelpers.OpenHashCheck`: opens a Hash checker, which checks `file` right away when there is one.
-pub fn show(file: Option<PathBuf>, cx: &mut App) {
+/// `TaskHelpers.OpenHashCheck`: opens a Hash checker, which checks `file` right away when there is one. `task` is the
+/// job's task settings, whose sound plays after a hash.
+pub fn show(file: Option<PathBuf>, task: &sharex_core::settings::TaskSettings, cx: &mut App) {
+    let general = task.general();
     // Width 700 (also the minimum), the height of its content, CenterScreen.
     let bounds = Bounds::centered(None, size(px(700.0), px(420.0)), cx);
     let title = SharedString::from(tr(t::HashCheckerWindow_ShareX_Hash_Checker));
@@ -39,7 +41,7 @@ pub fn show(file: Option<PathBuf>, cx: &mut App) {
     };
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
-        let view = cx.new(|cx| HashCheckerWindow::new(file, window, cx));
+        let view = cx.new(|cx| HashCheckerWindow::new(file, general, window, cx));
         // `StartAutomaticallyAsync`.
         view.update(cx, |v, cx| v.check(window, cx));
         view
@@ -84,13 +86,15 @@ pub struct HashCheckerWindow {
     working: bool,
     progress: f64,
     stop: Arc<AtomicBool>,
+    /// The job's general settings, for the sound after a hash.
+    general: sharex_core::settings::task::TaskSettingsGeneral,
     _run: Option<Task<()>>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
 impl HashCheckerWindow {
-    fn new(file: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(file: Option<PathBuf>, general: sharex_core::settings::task::TaskSettingsGeneral, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let first_text = file.map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         let first = cx.new(|cx| InputState::new(window, cx).default_value(first_text));
         let second = cx.new(|cx| InputState::new(window, cx));
@@ -118,6 +122,7 @@ impl HashCheckerWindow {
             working: false,
             progress: 0.0,
             stop: Arc::new(AtomicBool::new(false)),
+            general,
             _run: None,
             focus: sharex_ui::focus::initial_focus(window, cx),
             _subscriptions: subscriptions,
@@ -207,6 +212,8 @@ impl HashCheckerWindow {
             Report::Finished => {
                 self.progress = 100.0;
                 self.working = false;
+                // A hash that completed (`_playNotificationSound`), with the job's task settings.
+                crate::sound::play_general(sharex_core::NotificationSound::ActionCompleted, &self.general);
             }
         }
         cx.notify();
@@ -329,7 +336,7 @@ fn text_box(state: &Entity<InputState>, name: &'static str, placeholder: &'stati
         frame = frame.bg(hsla(p.control_background_disabled));
     }
     sharex_ui::focus::skip_input(state, !enabled, cx);
-    let input = div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), name).disabled(!enabled).readonly(readonly));
+    let input = div().flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), name).disabled(!enabled).readonly(readonly), state));
     frame
         .child(if hash { input.font_family("Consolas").relative().top(px(-2.0)) } else { input })
         .children(fields::watermark(state, placeholder, 8.0, cx))

@@ -6,6 +6,7 @@ pub mod debug_log;
 pub mod destinations;
 pub mod drawing;
 pub mod enums;
+pub mod external_program;
 pub mod files;
 pub mod image_effects;
 pub mod input_key;
@@ -18,6 +19,7 @@ pub mod shell;
 pub mod sys;
 pub mod task_helpers;
 pub mod text;
+pub mod watch_folder;
 
 pub use enums::*;
 pub use input_key::{HotkeyInfo, InputKey};

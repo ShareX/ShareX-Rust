@@ -1151,7 +1151,7 @@ impl HistoryView {
                             .pl(px(11.0))
                             .pr(px(30.0))
                             .capture_key_down(cx.listener(Self::search_key))
-                            .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(crate::widgets::input(&self.search), tr(s::HistoryWindows_Search_file_names_and_tags))).children(watermark(&self.search, tr(s::HistoryWindows_Search_file_names_and_tags), 1.0, cx))),
+                            .child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(crate::widgets::input(&self.search), tr(s::HistoryWindows_Search_file_names_and_tags)), &self.search)).children(watermark(&self.search, tr(s::HistoryWindows_Search_file_names_and_tags), 1.0, cx))),
                     )
                     .child(div().absolute().right(px(12.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 14.0, p.text_secondary)))
                     .when(self.popup == Some(Popup::Search), |d| d.child(self.search_popup(cx))),
@@ -1377,11 +1377,15 @@ impl HistoryView {
         let p = Theme::get(cx).palette.clone();
         let a = &self.adv;
         let check = |id: &'static str, label: &'static str, checked: bool, cx: &mut Context<Self>, set: fn(&mut Self, bool)| {
+            // Plain `CheckBox`es with string content: ShareX's `CheckBox` style draws them in Inter SemiBold (#575).
+            // They have no margin (the helper's 1px is for the settings pages): Date range is 8 under the Host row.
             sharex_ui::form::check_box(id, label, checked, true, &p, by_value(cx, move |this, v: bool, _, cx| {
                 set(this, v);
                 this.schedule_filter(cx);
                 cx.notify();
             }))
+            .font_weight(FontWeight::SEMIBOLD)
+            .my(px(0.0))
         };
         let from_picker = self.date_picker(false, a.from, window, cx);
         let to_picker = self.date_picker(true, a.to, window, cx);
@@ -1430,7 +1434,7 @@ impl HistoryView {
             .w(px(host_width))
             .max_w_full()
             .pr_0()
-            .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(crate::widgets::input(&a.host), tr(s::HistoryWindows_Host))).children(watermark(&a.host, tr(s::HistoryWindows_All_hosts), 0.0, cx)))
+            .child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(crate::widgets::input(&a.host), tr(s::HistoryWindows_Host)), &a.host)).children(watermark(&a.host, tr(s::HistoryWindows_All_hosts), 0.0, cx)))
             .child(
                 div()
                     .id("host-drop")
@@ -1495,8 +1499,8 @@ impl HistoryView {
                             .on_click(cx.listener(|this, _, window, cx| this.reset_filters(window, cx))),
                     ),
             )
-            .child(sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(&a.filename, cx), true, &p).child(div().flex_1().relative().child(sharex_ui::a11y::text_input(crate::widgets::input(&a.filename), tr(s::HistoryWindows_File_name))).children(watermark(&a.filename, tr(s::HistoryWindows_File_name), 0.0, cx))))
-            .child(sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(&a.url, cx), true, &p).child(div().flex_1().relative().child(sharex_ui::a11y::text_input(crate::widgets::input(&a.url), tr(s::HistoryWindows_URL))).children(watermark(&a.url, tr(s::HistoryWindows_URL), 0.0, cx))))
+            .child(sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(&a.filename, cx), true, &p).child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(crate::widgets::input(&a.filename), tr(s::HistoryWindows_File_name)), &a.filename)).children(watermark(&a.filename, tr(s::HistoryWindows_File_name), 0.0, cx))))
+            .child(sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(&a.url, cx), true, &p).child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(crate::widgets::input(&a.url), tr(s::HistoryWindows_URL)), &a.url)).children(watermark(&a.url, tr(s::HistoryWindows_URL), 0.0, cx))))
             .child(
                 div()
                     .flex()
@@ -1552,7 +1556,8 @@ impl HistoryView {
                             .children(host_list)
                     }),
             )
-            .child(check("filter-date", tr(s::HistoryWindows_Date_range), a.filter_date, cx, |t, v| t.adv.filter_date = v))
+            // Fluent's `CheckBox` is left aligned, so it is as wide as its label (97 on the reference), not the panel.
+            .child(check("filter-date", tr(s::HistoryWindows_Date_range), a.filter_date, cx, |t, v| t.adv.filter_date = v).self_start())
             .child(from_picker)
             .child(to_picker)
     }

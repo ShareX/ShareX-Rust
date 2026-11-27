@@ -1200,10 +1200,10 @@ pub(crate) fn primary_button(id: &'static str, label: &'static str, radius: f32,
         .min_h(px(min_height))
         .px(px(pad_x))
         .py(px(pad_y))
-        // `FontWeight="SemiBold"` on the button's own text: the reference draws it with Inter Regular's widths
-        // (`fonts::INTER`), so the port draws Regular, as `form::check_box` does.
-        .font_weight(FontWeight::NORMAL)
-        .child(label)
+        // `FontWeight="SemiBold"` on the button's own text, its string content: Inter SemiBold, laid out as Avalonia
+        // does (#575; measured on the reference, Get started is 122 wide: 72 of text, 24 padding a side and the border).
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(sharex_ui::rounded_text::rounded_text(label))
 }
 
 #[cfg(test)]

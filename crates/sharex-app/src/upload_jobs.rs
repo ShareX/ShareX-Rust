@@ -74,6 +74,23 @@ pub fn upload_file(path: PathBuf, task: TaskSettings, cx: &mut App) {
     if !path.is_file() {
         return;
     }
+    // `UseAfterCaptureTasksDuringFileUpload`: the file jobs (actions, copy, open folder, analyze, QR) first.
+    if task.advanced().use_after_capture_tasks_during_file_upload {
+        let original = path.clone();
+        let is_image = find_data_type(&path, &task) == DataKind::Image;
+        crate::tasks::file_upload_jobs(path, task.clone(), is_image, cx, move |path, cx| {
+            if let Some(path) = path {
+                upload_existing_file(path, Some(original), task, cx);
+            }
+        });
+        return;
+    }
+    upload_existing_file(path, None, task, cx);
+}
+
+/// The upload of a file that exists. `original` is the file an action replaced: the task keeps its name with the new
+/// file's extension (`ChangeFileNameExtension`).
+fn upload_existing_file(path: PathBuf, original: Option<PathBuf>, task: TaskSettings, cx: &mut App) {
     let kind = find_data_type(&path, &task);
     let file_name = if task.upload().file_upload_use_name_pattern {
         let orig_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -82,7 +99,13 @@ pub fn upload_file(path: PathBuf, task: TaskSettings, cx: &mut App) {
         let ext = (!kept_ext.is_empty()).then_some(kept_ext);
         task_helpers::get_file_name(&mut state.config, &task, ext.as_deref(), &TaskMetadata::default())
     } else {
-        path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        match original.filter(|o| *o != path) {
+            Some(original) => {
+                let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+                original.file_name().map(|n| Path::new(n).with_extension(ext).to_string_lossy().into_owned()).unwrap_or_default()
+            }
+            None => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        }
     };
     let data = match std::fs::read(&path) {
         Ok(d) => Arc::<[u8]>::from(d),
@@ -111,42 +134,37 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Uploads several files; more than 10 need a confirmation while `ShowMultiUploadWarning` is on.
+/// Uploads several files (`UploadManager.UploadFile(string[])`); more than 10 open the Upload files window first while
+/// `ShowMultiUploadWarning` is on (`IsUploadConfirmed`), and its "Don't show this message again." turns that off,
+/// whichever button closed it.
 pub fn upload_files(files: Vec<PathBuf>, task: TaskSettings, cx: &mut App) {
     if files.is_empty() {
         return;
     }
-    if files.len() > 10 && AppState::get(cx).config.show_multi_upload_warning {
-        let message = sharex_l10n::tr(sharex_l10n::main::MultiUploadConfirmationWindow_Message).replace("{0}", &files.len().to_string());
-        confirm(&message, cx, move |cx| {
-            for f in files {
-                upload_file(f, task.clone(), cx);
-            }
-        });
+    if crate::upload_confirmation_window::needs_multi_upload_confirmation(files.len(), AppState::get(cx).config.show_multi_upload_warning) {
+        let answer = crate::upload_confirmation_window::ask(crate::upload_confirmation_window::Kind::MultiUpload(files.len()), cx);
+        cx.spawn(async move |cx| {
+            let answer = answer.recv().await.unwrap_or_default();
+            cx.update(|cx| {
+                if answer.dont_show_again {
+                    let state = AppState::get_mut(cx);
+                    state.config.show_multi_upload_warning = false;
+                    state.save();
+                }
+                if answer.confirmed {
+                    for f in files {
+                        upload_file(f, task.clone(), cx);
+                    }
+                }
+            });
+        })
+        .detach();
         return;
     }
     for f in files {
         upload_file(f, task.clone(), cx);
     }
 }
-
-/// Asks a yes/no question in the active window, or the main window.
-fn confirm(message: &str, cx: &mut App, on_yes: impl FnOnce(&mut App) + 'static) {
-    let Some(window) = cx.active_window().or_else(|| cx.windows().into_iter().next()) else { return };
-    let message = message.to_string();
-    let upload_label = sharex_l10n::tr(sharex_l10n::main::MultiUploadConfirmationWindow_Upload);
-    let cancel_label = sharex_l10n::tr(sharex_l10n::main::MultiUploadConfirmationWindow_Cancel);
-    let answer = window.update(cx, |_, window, cx| window.prompt(gpui::PromptLevel::Warning, &message, None, &[upload_label, cancel_label], cx));
-    if let Ok(answer) = answer {
-        cx.spawn(async move |cx| {
-            if let Ok(0) = answer.await {
-                let _ = cx.update(on_yes);
-            }
-        })
-        .detach();
-    }
-}
-
 fn start_directory(cx: &App) -> PathBuf {
     let dir = PathBuf::from(&AppState::get(cx).config.file_upload_default_directory);
     if dir.is_dir() { dir } else { dirs::desktop_dir().unwrap_or_default() }

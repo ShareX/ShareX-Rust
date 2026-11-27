@@ -491,7 +491,7 @@ impl ImageEffectsWindow {
                     .gap(px(8.0))
                     .child(color)
                     .child(div().flex_1().when_some(location, |d, state| {
-                        d.child(fields::text_box(p).flex().items_center().child(div().flex_1().child(sharex_ui::a11y::text_input(fields::input(&state), "%"))).child(div().pr(px(8.0)).child("%")))
+                        d.child(fields::text_box(p).flex().items_center().child(div().flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&state), "%"), &state))).child(div().pr(px(8.0)).child("%")))
                     }))
                     .child(
                         sharex_ui::a11y::name(dialog::button(SharedString::from(format!("effects-stop-remove-{index}")), p), tr(s::GradientOptionsPanel_Remove))
@@ -539,7 +539,7 @@ impl ImageEffectsWindow {
         let prop = editor.prop;
         let name = fx::prop_label(prop);
         let Some(effect) = self.model.effect() else { return div().into_any_element() };
-        let text_box = |state: &Entity<InputState>, label: &str| fields::text_box(p).flex_1().min_w_0().child(sharex_ui::a11y::text_input(fields::input(state), label.to_string()));
+        let text_box = |state: &Entity<InputState>, label: &str| fields::text_box(p).flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(state), label.to_string()), state));
         match prop.kind {
             PropKind::Bool => {
                 let on = effect.bool(prop.name);
@@ -613,7 +613,7 @@ impl ImageEffectsWindow {
                 fields::text_box(p)
                     .flex_1()
                     .pr(px(0.0))
-                    .child(div().flex_1().min_w_0().mr(px(6.0)).child(sharex_ui::a11y::text_input(fields::input(&editor.inputs[0]), name)))
+                    .child(div().flex_1().min_w_0().mr(px(6.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&editor.inputs[0]), name), &editor.inputs[0])))
                     .child(div().h_full().flex().child(spin("up", i::CHEVRON_UP, true, false)).child(spin("down", i::CHEVRON_DOWN, false, true)))
                     .into_any_element()
             }

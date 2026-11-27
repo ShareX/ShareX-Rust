@@ -8068,6 +8068,7 @@ dependencies = [
  "indexmap",
  "ksni",
  "log",
+ "notify",
  "notify-rust",
  "raw-window-handle",
  "serde_json",

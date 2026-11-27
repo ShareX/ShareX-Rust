@@ -674,13 +674,13 @@ impl Render for DisplayDiagnosticsWindow {
                                     .text_color(hsla(p.text))
                                     .child(
                                         // Cascadia Mono 12 lines are 14 apart in ShareX.
-                                        Textarea::new(&self.text)
+                                        sharex_ui::text_menu::textarea(Textarea::new(&self.text)
                                             .appearance(false)
                                             .readonly(true)
                                             .with_size(gpui::component::Size::XSmall)
                                             .text_size(px(12.0))
                                             .line_height(px(14.0))
-                                            .h_full(),
+                                            .h_full(), &self.text),
                                     ),
                             ),
                     )

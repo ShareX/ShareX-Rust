@@ -374,7 +374,10 @@ impl AnalyzeImageWindow {
                         this.set_result(ai::crlf(&text), window, cx);
                         this.elapsed = tr(t::AnalyzeImageViewModel_Time_ms).replace("{0:N0}", &thousands(started.elapsed().as_millis()));
                         if this.options.auto_copy_result && this.has_result() {
-                            this.copy_result();
+                            this.copy_result_text();
+                        }
+                        if this.has_result() {
+                            crate::sound::play(sharex_core::NotificationSound::ActionCompleted, &this.task);
                         }
                     }
                     Err(e) => {
@@ -389,11 +392,17 @@ impl AnalyzeImageWindow {
         .detach();
     }
 
-    /// `CopyResultAsync`. The ActionCompleted sound waits on #41.
+    /// `CopyResultAsync`: copies the result and plays the ActionCompleted sound.
     fn copy_result(&self) {
-        if self.has_result()
-            && let Err(e) = sharex_core::clipboard::copy_text(&self.result_text)
-        {
+        if self.has_result() {
+            self.copy_result_text();
+            crate::sound::play(sharex_core::NotificationSound::ActionCompleted, &self.task);
+        }
+    }
+
+    /// `CopyTextRequested(ResultText)`, which the automatic copy after an analysis does without a sound of its own.
+    fn copy_result_text(&self) {
+        if let Err(e) = sharex_core::clipboard::copy_text(&self.result_text) {
             log::error!("copying the analysis failed: {e:#}");
         }
     }
@@ -638,7 +647,7 @@ impl Render for AnalyzeImageWindow {
             .pl(px(0.0))
             .pt(px(0.0))
             .pb(px(4.0))
-            .child(div().size_full().relative().top(px(-3.0)).left(px(-2.0)).child(Textarea::new(&self.prompt).appearance(false).aria_label(tr(t::AnalyzeImageWindow_Prompt)).h_full()));
+            .child(div().size_full().relative().top(px(-3.0)).left(px(-2.0)).child(sharex_ui::text_menu::textarea(Textarea::new(&self.prompt).appearance(false).aria_label(tr(t::AnalyzeImageWindow_Prompt)).h_full(), &self.prompt)));
         let prompt_panel = tool_panel(&p)
             .flex_none()
             .flex()
@@ -671,7 +680,7 @@ impl Render for AnalyzeImageWindow {
                     .relative()
                     .top(px(-1.0))
                     .left(px(-2.0))
-                    .child(Textarea::new(&self.result).appearance(false).readonly(true).text_size(px(15.0)).line_height(px(18.0)).aria_label(tr(t::AnalyzeImageWindow_Result)).h_full()),
+                    .child(sharex_ui::text_menu::textarea(Textarea::new(&self.result).appearance(false).readonly(true).text_size(px(15.0)).line_height(px(18.0)).aria_label(tr(t::AnalyzeImageWindow_Result)).h_full(), &self.result)),
             );
         let error = (!self.error.is_empty()).then(|| {
             div().absolute().inset_0().flex().items_center().justify_center().child(

@@ -3,6 +3,7 @@
 //! not depend on this crate (R003 §6 rule 2).
 
 pub mod analyze_image;
+pub mod animated_gif_maker;
 pub mod animated_gif_trimmer;
 pub mod borderless_window;
 pub mod color_picker;

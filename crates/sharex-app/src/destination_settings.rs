@@ -1,7 +1,9 @@
-//! The Destination settings window (`R008 §3.6`, `ShareX/ShareX#8868`):
-//! - **Extension routes**: add, edit, search, remove, and live-test file extension overrides (`.png`, `.mp4`, `.md`, `.tar.gz`, ...).
+//! The Destination settings window (`R008 §3.6`, `ShareX/ShareX#8868`). Its tabs follow the order a destination is
+//! set up in:
+//! - **Destination instances**: create, duplicate, rename, narrow `accepts`, edit per-instance settings, remove with replacement.
 //! - **File type routes**: map premade (`Images`, `Videos`, `Audio`, `Text`, `Documents`, `Archives`, `Other files`) and user-defined custom file types to compatible destination instances.
-//! - **Instances & migration**: create, duplicate, rename, narrow `accepts`, edit per-instance settings JSON, remove with replacement, and preview/apply lossless migration from legacy `UploadersConfig.json` / `ApplicationConfig.json` / `HotkeysConfig.json`.
+//! - **Extension routes**: add, edit, search, remove, and live-test file extension overrides (`.png`, `.mp4`, `.md`, `.tar.gz`, ...).
+//! - **Migration**: preview/apply lossless migration from legacy `UploadersConfig.json` / `ApplicationConfig.json` / `HotkeysConfig.json`.
 //!
 //! All changes persist immediately to the sidecar `FileTypeRoutes.json` through [`sharex_uploaders::RouteStore`]
 //! under its cross-process lock, leaving legacy `UploadersConfig.json` strictly untouched.
@@ -45,11 +47,18 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(180);
 /// How long a pasted-code sign-in waits for the user to paste the code before it is dropped.
 const PASTE_CODE_TIMEOUT: Duration = Duration::from_secs(600);
 
-const TABS: [(&str, &str); 3] = [
-    ("Extension routes", i::FILTER),
+/// The tabs, in the order a destination is set up: add the instances, route file types to them, then override single
+/// extensions. Migration from the legacy settings is a one-off, so it has a tab of its own at the end.
+const TABS: [(&str, &str); 4] = [
+    ("Destination instances", i::SERVER),
     ("File type routes", i::DESTINATIONS),
-    ("Instances & migration", i::SERVER),
+    ("Extension routes", i::FILTER),
+    ("Migration", i::DOWNLOAD),
 ];
+pub const TAB_INSTANCES: usize = 0;
+pub const TAB_FILE_TYPE_ROUTES: usize = 1;
+pub const TAB_EXTENSION_ROUTES: usize = 2;
+pub const TAB_MIGRATION: usize = 3;
 
 /// One selectable target in the Extension Routes target picker.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,19 +104,19 @@ pub struct DestinationSettingsWindow {
     status: (StatusKind, String),
     focus: FocusHandle,
 
-    // Tab 0: Extension routes
+    // Extension routes tab
     ext_input: Entity<InputState>,
     ext_target_key: String,
     ext_search: Entity<InputState>,
     test_file_input: Entity<InputState>,
 
-    // Tab 1: File type routes & custom file types
+    // File type routes & custom file types tab
     add_route_ft_key: Option<String>,
     add_route_inst_id: Option<String>,
     custom_name_input: Entity<InputState>,
     custom_exts_input: Entity<InputState>,
 
-    // Tab 2: Instances & migration
+    // Destination instances and Migration tabs
     selected_instance_id: Option<String>,
     new_inst_name_input: Entity<InputState>,
     new_inst_uploader: String,
@@ -159,10 +168,10 @@ impl Global for OpenWindow {}
 
 /// Opens the Destination settings window, or activates it if already open.
 pub fn open(cx: &mut App) {
-    open_tab(0, cx);
+    open_tab(TAB_INSTANCES, cx);
 }
 
-/// Opens the Destination settings window directly on a specific tab (`0` = Extension routes, `1` = File type routes, `2` = Instances & migration).
+/// Opens the Destination settings window directly on a specific tab (one of the `TAB_*` constants).
 pub fn open_tab(tab: usize, cx: &mut App) {
     cx.default_global::<OpenWindow>();
     if let Some(handle) = cx.global::<OpenWindow>().0
@@ -643,7 +652,7 @@ impl DestinationSettingsWindow {
         .detach();
     }
 
-    // ---- Tab 0 actions: Extension routes ----
+    // ---- Extension routes tab actions ----
 
     fn save_extension_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw_exts = self.ext_input.read(cx).value().to_string();
@@ -692,7 +701,7 @@ impl DestinationSettingsWindow {
         }
     }
 
-    // ---- Tab 1 actions: File type routes & custom file types ----
+    // ---- File type routes tab actions ----
 
     fn update_destination_route(&mut self, ft: FileTypeRef, instance_id: String, cx: &mut Context<Self>) {
         let res = AppState::get(cx).routes.update(|table| {
@@ -727,7 +736,7 @@ impl DestinationSettingsWindow {
             return;
         };
         let Some(inst_id) = self.add_route_inst_id.clone() else {
-            self.set_status(StatusKind::Error, "Select a compatible destination instance (create one in Instances first if none exist).", cx);
+            self.set_status(StatusKind::Error, "Select a compatible destination instance (add one in the Destination instances tab first if none exist).", cx);
             return;
         };
         let Some(ft) = FileTypeRef::from_key(&ft_key) else {
@@ -781,7 +790,7 @@ impl DestinationSettingsWindow {
         }
     }
 
-    // ---- Tab 2 actions: Instances & migration ----
+    // ---- Destination instances and Migration tab actions ----
 
     fn add_instance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.new_inst_name_input.read(cx).value().to_string();
@@ -1248,6 +1257,8 @@ impl DestinationSettingsWindow {
                 let first_id = AppState::get(cx).routes.snapshot().instances.first().map(|i| i.id.clone());
                 self.migration_preview = Some(report.clone());
                 self.select_instance(first_id, window, cx);
+                // Show the instances the migration created: they are the next step in the setup order.
+                self.tab = TAB_INSTANCES;
                 self.set_status(
                     StatusKind::Success,
                     format!(
@@ -1287,7 +1298,7 @@ fn dense_input(state: &Entity<InputState>, mark: &'static str, name: &'static st
         .min_h(px(32.0))
         .h(px(32.0))
         .px(px(8.0))
-        .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(input(state), name)).children(watermark(state, mark, 0.0, cx)))
+        .child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(input(state), name), state)).children(watermark(state, mark, 0.0, cx)))
 }
 
 /// `Button.compact` (height 32, padding 10,4) holding a string, optionally primary; its text takes the colour of each
@@ -1495,7 +1506,7 @@ impl DestinationSettingsWindow {
                                     .pl(px(28.0))
                                     .child(div().absolute().left(px(8.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 14.0, p.text_secondary)))
                                     // Named after its watermark: it has no label (D034).
-                                    .child(div().flex_1().relative().child(sharex_ui::a11y::text_input(input(&self.ext_search), "Filter extensions or targets...")).children(watermark(&self.ext_search, "Filter extensions or targets...", 0.0, cx))),
+                                    .child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(input(&self.ext_search), "Filter extensions or targets..."), &self.ext_search)).children(watermark(&self.ext_search, "Filter extensions or targets...", 0.0, cx))),
                             ),
                     ),
             )
@@ -1795,7 +1806,7 @@ impl DestinationSettingsWindow {
                         i::DESTINATIONS,
                         24.0,
                         p.text_secondary,
-                        "No file type routes configured yet. Add instances in the 'Instances & migration' tab (or click Apply migration), then assign routes here.",
+                        "No file type routes configured yet. Add instances in the 'Destination instances' tab (or bring them in from the 'Migration' tab), then assign routes here.",
                         &p,
                     ))
                     .into_any_element()
@@ -2069,7 +2080,7 @@ impl DestinationSettingsWindow {
                                         .h_full()
                                         .relative()
                                         // Named after the label above it (D034).
-                                        .child(Textarea::new(&self.settings_json_input).appearance(false).aria_label("Per-instance uploader settings JSON (independent from other instances and UploadersConfig.json)"))
+                                        .child(sharex_ui::text_menu::textarea(Textarea::new(&self.settings_json_input).appearance(false).aria_label("Per-instance uploader settings JSON (independent from other instances and UploadersConfig.json)"), &self.settings_json_input))
                                         .children(textarea_watermark(&self.settings_json_input, "{ }", 0.0, 0.0, cx)),
                                 ),
                         )
@@ -2245,10 +2256,21 @@ impl DestinationSettingsWindow {
                 .justify_center()
                 .gap(px(8.0))
                 .child(icon(i::SERVER, 28.0, p.text_secondary))
-                .child(field_label("Select an instance on the left, add a new one, or migrate your legacy UploadersConfig below.", &p)),
+                .child(field_label("Select an instance on the left or add a new one. To bring in the destinations of your legacy ShareX settings, use the Migration tab.", &p)),
         };
 
-        // Bottom card: Legacy Migration
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .gap(px(10.0))
+            .child(sidebar)
+            .child(editor_card)
+            .into_any_element()
+    }
+
+    fn render_migration_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = Theme::get(cx).palette.clone();
         let mut mig_card = card(&p)
             .gap(px(6.0))
             .child(
@@ -2300,15 +2322,7 @@ impl DestinationSettingsWindow {
             );
         }
 
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(div().flex_1().min_h_0().flex().gap(px(10.0)).child(sidebar).child(editor_card))
-            .child(mig_card)
-            .into_any_element()
+        div().flex_1().min_h_0().flex().flex_col().gap(px(10.0)).child(mig_card).into_any_element()
     }
 }
 
@@ -2369,8 +2383,9 @@ impl Render for DestinationSettingsWindow {
         }
 
         let body = match self.tab {
-            0 => self.render_extension_routes_tab(&table, &uploaders, window, cx),
-            1 => self.render_file_type_routes_tab(&table, window, cx),
+            TAB_FILE_TYPE_ROUTES => self.render_file_type_routes_tab(&table, window, cx),
+            TAB_EXTENSION_ROUTES => self.render_extension_routes_tab(&table, &uploaders, window, cx),
+            TAB_MIGRATION => self.render_migration_tab(cx),
             _ => self.render_instances_tab(&table, window, cx),
         };
 
@@ -2430,7 +2445,7 @@ impl Render for DestinationSettingsWindow {
                             .flex()
                             .flex_col()
                             .child(div().text_size(px(18.0)).font_weight(FontWeight::SEMIBOLD).child(tr(m::MainMenuBuilder_DestinationSettings)))
-                            .child(field_label("Configure file extension routes, file type routing, and named destination instances.", &p)),
+                            .child(field_label("Add destination instances, route file types to them, then override single file extensions.", &p)),
                     )
                     .child(
                         sharex_ui::a11y::name(compact_btn("open-custom-uploaders", false, true, &p), "Custom uploaders...")

@@ -291,6 +291,8 @@ pub struct FlyoutMenu {
     plain_separators: bool,
     /// A `MenuFlyout` rather than a `ContextMenu` ([`FlyoutMenu::menu_flyout`]).
     menu_flyout: bool,
+    /// The menu is the whole of a popup window of its own ([`FlyoutMenu::in_own_window`]).
+    own_window: bool,
     /// Where the menu was in the window in the last frame.
     bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The level: 0 for the menu itself, one more for each submenu.
@@ -406,12 +408,13 @@ struct Highlight {
     gesture: Rgba8,
 }
 
-/// A menu level's frame: its corner radius, its border colour, and whether it casts a shadow.
+/// A menu level's frame: its corner radius and its border colour. No menu casts a shadow: neither ShareX's
+/// `ContextMenu` style nor Fluent's `ContextMenu` and `MenuFlyoutPresenter` templates set a `BoxShadow`, and the C#
+/// popups have no system drop shadow either (measured on screen around every kind of menu, #567).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Chrome {
     pub(crate) radius: f32,
     pub(crate) border: Rgba8,
-    pub(crate) shadow: bool,
 }
 
 /// `OverlayCornerRadius` in Fluent 12.1.6, the corner radius of `MenuFlyoutPresenter` and of a `MenuItem`'s popup.
@@ -419,14 +422,13 @@ const PRESENTER_RADIUS: f32 = 5.0;
 
 /// The frame of a menu level. ShareX styles only the `ContextMenu` itself (radius 6, `ShareX.Brush.Border`). A
 /// `MenuFlyout` and every submenu, a `ContextMenu`'s too (the `MenuItem` template's `PART_Popup` border), keep
-/// Fluent's presenter frame: `OverlayCornerRadius`, the `MenuFlyoutPresenterBorderBrush` border ([`presenter_border`])
-/// and no shadow. Measured on screen on the C# selectable text and scroll bar flyouts and on the Capture menu's Window
+/// Fluent's presenter frame: `OverlayCornerRadius` and the `MenuFlyoutPresenterBorderBrush` border ([`presenter_border`]). Measured on screen on the C# selectable text and scroll bar flyouts and on the Capture menu's Window
 /// submenu (#537).
 pub(crate) fn chrome(menu_flyout: bool, depth: usize, p: &Palette) -> Chrome {
     if menu_flyout || depth > 0 {
-        Chrome { radius: PRESENTER_RADIUS, border: presenter_border(p), shadow: false }
+        Chrome { radius: PRESENTER_RADIUS, border: presenter_border(p) }
     } else {
-        Chrome { radius: 6.0, border: p.border, shadow: true }
+        Chrome { radius: 6.0, border: p.border }
     }
 }
 
@@ -470,6 +472,7 @@ impl FlyoutMenu {
             passive: false,
             plain_separators: false,
             menu_flyout: false,
+            own_window: false,
             bounds: Default::default(),
         }
     }
@@ -485,6 +488,19 @@ impl FlyoutMenu {
     pub fn plain_separators(mut self) -> Self {
         self.plain_separators = true;
         self
+    }
+
+    /// The menu is the whole of a popup window sized to it (the Quick task menu), as a C# `ContextMenu` is its own
+    /// popup: it may be as tall as the window, without the 4px it keeps from the edges of a window it is drawn in.
+    pub fn in_own_window(mut self) -> Self {
+        self.own_window = true;
+        self
+    }
+
+    /// How tall the menu may be in a window `viewport` tall before it scrolls: 4px short of the window's top and
+    /// bottom, or the whole window when it is the menu's own.
+    fn max_height(&self, viewport: Pixels) -> Pixels {
+        if self.own_window { viewport } else { viewport - px(8.0) }
     }
 
     /// Opens with item `index` focused and highlighted, as a menu whose item is focused from code (`item.Focus()`)
@@ -563,6 +579,7 @@ impl FlyoutMenu {
                     passive: false,
                     plain_separators: self.plain_separators,
                     menu_flyout: self.menu_flyout,
+                    own_window: false,
                     bounds: Default::default(),
                     depth,
                     shared: self.shared.clone(),
@@ -809,6 +826,12 @@ impl FlyoutMenu {
         measure_menu(&(self.source)(cx), self.style(), self.trim_toggle, cx)
     }
 
+    /// This menu's height in device pixels as GPUI lays it out at `scale` ([`device_height`]), for a window sized to
+    /// the menu ([`FlyoutMenu::in_own_window`]).
+    pub fn device_height(&self, scale: f32, cx: &App) -> f32 {
+        device_height(&(self.source)(cx), self.style(), &Theme::get(cx).density, scale)
+    }
+
     /// Whether the submenu of row `index` opens to the left: when it does not fit right of this menu (or this menu
     /// already opened to the left) and it fits on the left.
     fn submenu_opens_left(&self, index: usize, child: &OpenSubmenu, window: &Window, cx: &App) -> bool {
@@ -863,7 +886,7 @@ impl Render for FlyoutMenu {
         let presenter = style.padding(&d);
         let heights: Vec<f32> = entries.iter().map(|e| entry_height(e, style, &d)).collect();
         let extent = 8.0 + heights.iter().sum::<f32>();
-        let area = f32::from(window.viewport_size().height) - 8.0 - 2.0 - presenter.top - presenter.bottom;
+        let area = f32::from(self.max_height(window.viewport_size().height)) - 2.0 - presenter.top - presenter.bottom;
         if !self.drawn {
             self.drawn = true;
             // A submenu opened from the keyboard has its first row focused before it is laid out (see `row_top`).
@@ -872,6 +895,13 @@ impl Render for FlyoutMenu {
             }
         }
         let laid_out_max = (self.scroll.bounds().size.height > px(0.0)).then(|| f32::from(self.scroll.max_offset().y));
+        // In a window sized to it, the list and the room for it in device pixels, which is how the window was sized:
+        // the logical sums above can be off by a pixel or two at a fractional scale, either way.
+        let (extent, area) = if self.own_window {
+            own_window_scroll_space(&entries, style, &d, window.scale_factor(), f32::from(window.viewport_size().height))
+        } else {
+            (extent, area)
+        };
         let buttons = scroll::Buttons::new(self.scrolled(), extent, area, self.buttons, laid_out_max);
         self.buttons = buttons;
         // A held button that goes (the end is reached) stops repeating, and its release is no click.
@@ -1102,22 +1132,13 @@ impl Render for FlyoutMenu {
             .border_color(hsla(chrome.border))
             .rounded(px(chrome.radius))
             .map(|m| thickness_padding(m, presenter))
-            .when(chrome.shadow, |m| {
-                m.shadow(vec![gpui::BoxShadow {
-                    color: hsla(sharex_theme::Rgba8::argb(0x40000000)),
-                    offset: gpui::point(px(0.0), px(8.0)),
-                    blur_radius: px(16.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }])
-            })
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(self.depth == 0 && self.shared.borrow().hold_focus.is_some(), |d| {
                 d.on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| this.pointer_moved(e.position, cx)))
             })
             // A menu taller than the window scrolls (the presenter's `ScrollViewer`, `FluentMenuScrollViewer`), keeping
-            // 4px from its edges.
-            .max_h(window.viewport_size().height - px(8.0))
+            // 4px from its edges ([`Self::max_height`]).
+            .max_h(self.max_height(window.viewport_size().height))
             .child({
                 let store = self.bounds.clone();
                 gpui::canvas(move |bounds, _, _| store.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0()
@@ -1249,15 +1270,52 @@ const FLYOUT_SEPARATOR_MARGIN: (f32, f32) = (6.0, 4.0);
 
 /// The height of a menu row: items, or separators.
 fn entry_height(entry: &FlyoutEntry, style: Style, d: &sharex_theme::Density) -> f32 {
+    entry_height_with(entry, style, d, &|v| v)
+}
+
+/// The height of a menu row with each length the row is drawn with passed through `len` (as authored in `render`).
+fn entry_height_with(entry: &FlyoutEntry, style: Style, d: &sharex_theme::Density, len: &dyn Fn(f32) -> f32) -> f32 {
     match entry {
-        FlyoutEntry::Separator if style.menu_flyout => 2.0 * FLYOUT_SEPARATOR_MARGIN.1 + 1.0,
-        FlyoutEntry::Separator if style.full => 2.0,
-        FlyoutEntry::Separator if style.plain_separators => 1.0,
-        FlyoutEntry::Separator => d.menu_separator_margin.top + 1.0 + d.menu_separator_margin.bottom,
-        _ if style.menu_flyout => 34.0 + 2.0 * FLYOUT_ITEM_MARGIN.1,
-        _ if style.full => 34.0,
-        _ => d.menu_item_height,
+        FlyoutEntry::Separator if style.menu_flyout => 2.0 * len(FLYOUT_SEPARATOR_MARGIN.1) + len(1.0),
+        FlyoutEntry::Separator if style.full => len(1.0) + len(1.0),
+        FlyoutEntry::Separator if style.plain_separators => len(1.0),
+        FlyoutEntry::Separator => len(d.menu_separator_margin.top) + len(1.0) + len(d.menu_separator_margin.bottom),
+        _ if style.menu_flyout => len(34.0) + 2.0 * len(FLYOUT_ITEM_MARGIN.1),
+        _ if style.full => len(34.0),
+        _ => len(d.menu_item_height),
     }
+}
+
+/// A menu's height in device pixels as GPUI lays it out at `scale`: GPUI rounds every authored length to whole device
+/// pixels on its own (half toward zero; a border to at least one), so this is the sum of the rounded lengths, which
+/// at a fractional scale can differ from the rounded sum by a pixel or two.
+fn device_height(entries: &[FlyoutEntry], style: Style, d: &sharex_theme::Density, scale: f32) -> f32 {
+    device_frame_height(style, d, scale) + device_list_height(entries, style, d, scale)
+}
+
+/// GPUI's rounding of an authored length to device pixels (`round_to_device_pixel`: half toward zero).
+fn device_len(v: f32, scale: f32) -> f32 {
+    let x = v * scale;
+    (x.abs() - 0.5).ceil().copysign(x)
+}
+
+/// The border and the presenter's padding, top and bottom, in device pixels ([`device_height`]).
+fn device_frame_height(style: Style, d: &sharex_theme::Density, scale: f32) -> f32 {
+    let padding = style.padding(d);
+    2.0 * device_len(1.0, scale).max(1.0) + device_len(padding.top, scale) + device_len(padding.bottom, scale)
+}
+
+/// For a menu that is its own window, `viewport` tall at `scale`: the list's height and the room the window leaves
+/// for it, measured in device pixels as the window was sized, in logical pixels for [`scroll::Buttons::new`].
+fn own_window_scroll_space(entries: &[FlyoutEntry], style: Style, d: &sharex_theme::Density, scale: f32, viewport: f32) -> (f32, f32) {
+    let view = (viewport * scale).round() - device_frame_height(style, d, scale);
+    (device_list_height(entries, style, d, scale) / scale, view / scale)
+}
+
+/// The scrolling list: its 4px scroller margins and the rows, in device pixels ([`device_height`]).
+fn device_list_height(entries: &[FlyoutEntry], style: Style, d: &sharex_theme::Density, scale: f32) -> f32 {
+    let len = |v: f32| device_len(v, scale);
+    2.0 * len(4.0) + entries.iter().map(|e| entry_height_with(e, style, d, &len)).sum::<f32>()
 }
 
 
@@ -1391,15 +1449,60 @@ mod tests {
     }
 
     #[test]
+    fn the_device_height_rounds_each_length_as_gpui_does() {
+        let d = sharex_theme::Density::default();
+        let entries = vec![FlyoutEntry::item("A", "", |_| {}), FlyoutEntry::Separator, FlyoutEntry::item("B", "", |_| {})];
+        let style = Style { plain_separators: true, ..Style::default() };
+        // At 100% it is the logical height.
+        let logical = 2.0 + d.menu_padding.top + d.menu_padding.bottom + 8.0 + 2.0 * d.menu_item_height + 1.0;
+        assert_eq!(device_height(&entries, style, &d, 1.0), logical);
+        // At 150%, each length on its own: 1px border and separator are 1.5 and round toward zero to 1, so the sum of
+        // the rounded lengths is less than the rounded sum.
+        let len = |v: f32| ((v * 1.5).abs() - 0.5).ceil();
+        let expected = 2.0 + len(d.menu_padding.top) + len(d.menu_padding.bottom) + 2.0 * 6.0 + 2.0 * len(d.menu_item_height) + 1.0;
+        assert_eq!(device_height(&entries, style, &d, 1.5), expected);
+        assert!(expected < (logical * 1.5).round());
+    }
+
+    #[test]
+    fn a_menu_in_its_own_window_may_fill_it() {
+        let menu = || FlyoutMenu::new("m", |_| Vec::new(), |_, _| {});
+        // Drawn in a window, it keeps 4px from the top and the bottom; in a window sized to it, it doesn't scroll.
+        assert_eq!(menu().max_height(px(326.0)), px(318.0));
+        assert_eq!(menu().in_own_window().max_height(px(326.0)), px(326.0));
+    }
+
+    #[test]
+    fn a_menu_in_its_own_window_scrolls_exactly_when_its_device_pixels_overflow() {
+        let d = sharex_theme::Density::default();
+        let style = Style { plain_separators: true, ..Style::default() };
+        let mut entries = Vec::new();
+        for _ in 0..12 {
+            entries.push(FlyoutEntry::item("A", "", |_| {}));
+            entries.push(FlyoutEntry::Separator);
+        }
+        for scale in [1.0, 1.25, 1.5, 1.75] {
+            let buttons = |viewport_dp: f32| {
+                let (extent, area) = own_window_scroll_space(&entries, style, &d, scale, viewport_dp / scale);
+                scroll::Buttons::new(0.0, extent, area, scroll::Buttons::default(), None)
+            };
+            // A window exactly the menu's device height shows no scroll buttons; one device pixel shorter, it does.
+            let fit = device_height(&entries, style, &d, scale);
+            assert_eq!(buttons(fit), scroll::Buttons::default(), "{scale}");
+            assert!(buttons(fit - 1.0).shows(scroll::Dir::Down), "{scale}");
+        }
+    }
+
+    #[test]
     fn menu_flyouts_and_submenus_have_the_fluent_presenter_frame() {
         for p in [Palette::dark(), Palette::light()] {
             // A `ContextMenu` itself: ShareX's style.
             let context = chrome(false, 0, &p);
-            assert_eq!((context.radius, context.border), (6.0, p.border));
+            assert_eq!(context, Chrome { radius: 6.0, border: p.border });
             // A `MenuFlyout`, its submenus, and a `ContextMenu`'s submenus: `OverlayCornerRadius` 5, the transient
-            // border as measured on screen, no shadow.
+            // border as measured on screen.
             for (menu_flyout, depth) in [(true, 0), (true, 1), (false, 1), (false, 2)] {
-                assert_eq!(chrome(menu_flyout, depth, &p), Chrome { radius: 5.0, border: presenter_border(&p), shadow: false });
+                assert_eq!(chrome(menu_flyout, depth, &p), Chrome { radius: 5.0, border: presenter_border(&p) });
             }
         }
         assert_eq!(presenter_border(&Palette::dark()), Rgba8::rgb(0x1A1A1A));

@@ -25,8 +25,10 @@ pub mod tool_grid;
 pub mod icon;
 pub mod menu;
 pub mod message_box;
+pub mod rounded_text;
 pub mod scroll_bar;
 pub mod selectable_text;
+pub mod text_menu;
 pub mod tooltip;
 pub mod vector;
 mod sys;
@@ -98,17 +100,22 @@ pub mod fonts {
     use gpui::App;
     use std::borrow::Cow;
 
-    /// Inter as `Avalonia.Fonts.Inter` ships it (the reference's default font), under the SIL Open Font License
-    /// (`assets/fonts/Inter-LICENSE.txt`). Only the Regular and Bold faces are named "Inter"; the package's Medium
-    /// and SemiBold faces are the families "Inter Medium" and "Inter SemiBold", which the reference never reaches.
-    /// It draws SemiBold Inter text with the Regular face and simulated bold, which keeps Regular's widths, so text
-    /// in this font asks for Regular where the reference asks for SemiBold (see `form::check_box`).
+    /// Inter as `Avalonia.Fonts.Inter` 12.1.6 ships it (the reference's default font, version 3.019), under the SIL
+    /// Open Font License (`assets/fonts/Inter-LICENSE.txt`). The reference reaches the Regular, SemiBold and Bold
+    /// faces: Avalonia files each face under its typographic family name as well (name ID 16, "Inter" in all of
+    /// them), so SemiBold text in Inter is drawn with the real SemiBold face, at its own widths (#575; the label of
+    /// a plain `CheckBox`, a `ToggleSwitch` header, a `Button.primary`). Thin, Light and Medium are never asked for.
     pub const INTER: &str = "Inter";
     /// Inter's line spacing relative to its size: (ascender 1984 + descender 494) / 2048.
     pub const INTER_LINE_HEIGHT: f32 = 2478.0 / 2048.0;
 
-    /// The font files of [`INTER`] (Regular and Bold), for text drawn outside GPUI (the Stats window's snapshot).
-    pub static FILES: [&[u8]; 2] =[include_bytes!("../assets/fonts/Inter-Regular.ttf"), include_bytes!("../assets/fonts/Inter-Bold.ttf")];
+    /// The font files of [`INTER`] (Regular, SemiBold and Bold), also for text drawn outside GPUI (the Stats
+    /// window's snapshot).
+    pub static FILES: [&[u8]; 3] = [
+        include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+        include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+        include_bytes!("../assets/fonts/Inter-Bold.ttf"),
+    ];
 
     struct Loaded;
     impl gpui::Global for Loaded {}

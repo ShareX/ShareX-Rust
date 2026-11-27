@@ -288,7 +288,7 @@ impl FileExistWindow {
             .hover(move |s| s.bg(hover))
             .font_weight(FontWeight::NORMAL)
             .child(sharex_ui::form::focused_text_box(&self.name.focus_handle(cx), true, p))
-            .child(div().flex_1().child(sharex_ui::a11y::text_input(sharex_ui::fields::input(&self.name), tr(m::FileExistWindow_NewFileName))))
+            .child(div().flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(sharex_ui::fields::input(&self.name), tr(m::FileExistWindow_NewFileName)), &self.name)))
     }
 
     /// A `Button.action-button` (height 52, padding 11,6): a 17px icon 10px before the title and, below it, the file
