@@ -34,6 +34,8 @@ use std::rc::Rc;
 mod actions;
 #[path = "task_settings_watch_folders.rs"]
 mod watch_folders_page;
+#[path = "task_settings_notification_buttons.rs"]
+mod notification_buttons;
 
 /// Which task settings the window edits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -318,7 +320,7 @@ impl Pages {
         Page { id: "task", level: 0, icon: i::KEYBOARD, title: s(m::TaskSettingsWindow_Task), cards }
     }
 
-    fn notifications_page(&self, ui: &Entity<TaskSettingsUiState>) -> Page {
+    fn notifications_page(&self, ui: &Entity<TaskSettingsUiState>, buttons: &Entity<notification_buttons::NotificationButtonsState>) -> Page {
         let g = Some("UseDefaultGeneralSettings");
         let mut cards: Vec<Card> = Vec::new();
         cards.push(Card::new(
@@ -349,6 +351,7 @@ impl Pages {
                 self.combo(m::TaskSettingsWindow_RightClickAction, "GeneralSettings.ToastWindowRightClickAction", "ToastClickAction", TOAST_ACTIONS, g),
                 self.combo(m::TaskSettingsWindow_MiddleClickAction, "GeneralSettings.ToastWindowMiddleClickAction", "ToastClickAction", TOAST_ACTIONS, g),
                 self.number(m::TaskSettingsWindow_NotificationButtonSize, "GeneralSettings.ToastWindowButtonSize", 16.0, 128.0),
+                self.notification_buttons_row(buttons, g),
                 self.check(m::TaskSettingsWindow_AutomaticallyHideOnScreenCapture, "GeneralSettings.ToastWindowAutoHide", g),
                 self.check(m::TaskSettingsWindow_DisableToastNotificationsOnFullscreen, "GeneralSettings.DisableNotificationsOnFullscreen", g),
             ],
@@ -2006,6 +2009,7 @@ fn pages(
     ui: &Entity<TaskSettingsUiState>,
     actions: &Entity<actions::ActionsState>,
     watch_folders: &Entity<watch_folders_page::WatchFoldersState>,
+    notification_buttons: &Entity<notification_buttons::NotificationButtonsState>,
     cx: &App,
 ) -> Vec<Page> {
     let p = Pages { t };
@@ -2019,7 +2023,7 @@ fn pages(
         pages.push(p.task_page());
     }
     pages.push(parent("general", i::SETTINGS, m::TaskSettingsWindow_General, p.override_card(m::TaskSettingsWindow_OverrideGeneralSettings, "UseDefaultGeneralSettings", None)));
-    pages.push(child(p.notifications_page(ui)));
+    pages.push(child(p.notifications_page(ui, notification_buttons)));
     pages.push(p.image_page(ui, cx));
     pages.push(child(p.image_effects_page()));
     pages.push(child(p.thumbnail_page()));
@@ -2059,11 +2063,12 @@ fn open(t: Target, cx: &mut App) {
     let ui_for_pages = ui_state.clone();
     let actions_state = cx.new(|_| actions::ActionsState::new());
     let watch_folders_state = cx.new(|_| watch_folders_page::WatchFoldersState::new());
+    let notification_buttons_state = cx.new(|_| notification_buttons::NotificationButtonsState::new());
     // `BuildActionsPage` → `AddDefaultExternalPrograms`: the image programs found on this system join the list.
     actions::add_default_programs(t, cx);
     match sharex_ui::settings::open_settings_window(
         &title,
-        move |cx| pages(t, &filters_editor, &ui_for_pages, &actions_state, &watch_folders_state, cx),
+        move |cx| pages(t, &filters_editor, &ui_for_pages, &actions_state, &watch_folders_state, &notification_buttons_state, cx),
         |cx| {
             crate::main_window::refresh(cx);
             // `UpdateWatchFolderState` and friends: watch what the settings ask for now.
