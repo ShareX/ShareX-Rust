@@ -20,6 +20,7 @@ pub mod metadata;
 pub mod monitor_test;
 pub mod mouse_highlighter;
 pub mod network_monitor;
+pub mod qr_code;
 pub mod ruler;
 pub mod screen_color_picker;
 
