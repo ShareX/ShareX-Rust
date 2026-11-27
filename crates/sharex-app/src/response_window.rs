@@ -691,6 +691,7 @@ fn editor_card(state: &Entity<TextareaState>, readonly: bool, p: &Palette) -> gp
         .font_family("Cascadia Mono")
         .text_size(px(12.0))
         .font_weight(FontWeight::NORMAL)
+        .child(sharex_ui::text_menu::frame(true))
         .child(focused_response_text(state.clone(), p))
         .child(sharex_ui::text_menu::textarea(Textarea::new(state).appearance(false).readonly(readonly).with_size(gpui::component::Size::XSmall).text_size(px(12.0)).line_height(px(12.0 * CASCADIA_MONO_LINE_HEIGHT)).h_full(), state))
 }

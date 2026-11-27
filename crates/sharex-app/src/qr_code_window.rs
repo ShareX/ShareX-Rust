@@ -304,7 +304,7 @@ impl QrCodeWindow {
             .h(px(40.0))
             .pr(px(0.0))
             .child(div().flex_1().min_w_0().child(sharex_ui::text_menu::input(fields::input(&self.size_box).text_center(), &self.size_box)))
-            .child(div().h_full().flex().child(spin(true, cx)).child(spin(false, cx)))
+            .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin(true, cx)).child(spin(false, cx)))
     }
 }
 

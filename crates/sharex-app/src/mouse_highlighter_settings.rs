@@ -313,7 +313,7 @@ impl MouseHighlighterSettings {
                 .h(px(40.0))
                 .pr(px(0.0))
                 .child(div().flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().text_center(), n.label()).disabled(!enabled), &state)))
-                .child(div().h_full().flex().child(spin(true, cx)).child(spin(false, cx))),
+                .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin(true, cx)).child(spin(false, cx))),
         )
     }
 

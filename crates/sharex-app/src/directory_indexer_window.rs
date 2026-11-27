@@ -689,16 +689,11 @@ impl DirectoryIndexerWindow {
             .pr(px(0.0))
             .relative()
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .mr(px(6.0))
-                    .flex()
-                    .justify_center()
+                sharex_ui::text_menu::beside_text(div().flex_1().h_full().min_w_0().mr(px(6.0)).flex().items_center().justify_center())
                     .child(div().w(px(text_width)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&self.depth_input).appearance(false).px_0(), tr(s::DirectoryIndexerWindow_Maximum_depth)), &self.depth_input))),
             )
             .children(fields::watermark(&self.depth_input, tr(s::DirectoryIndexerWindow_0_is_unlimited), 8.0, cx))
-            .child(div().h_full().flex().child(spin("up", i::CHEVRON_UP, 1, false)).child(spin("down", i::CHEVRON_DOWN, -1, true)))
+            .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", i::CHEVRON_UP, 1, false)).child(spin("down", i::CHEVRON_DOWN, -1, true)))
     }
 
     fn output_combo(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -836,6 +831,7 @@ impl DirectoryIndexerWindow {
                     .text_size(px(13.0))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(hsla(p.text))
+                    .child(sharex_ui::text_menu::frame(true))
                     .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(&self.output_view, cx), true, p))
                     .child(
                         sharex_ui::text_menu::textarea(Textarea::new(&self.output_view)

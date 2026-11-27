@@ -219,6 +219,7 @@ impl ErrorWindow {
             .font_family("Cascadia Mono")
             .text_size(px(12.0))
             .text_color(hsla(p.text))
+            .child(sharex_ui::text_menu::frame(true))
             .child(
                 // Cascadia Mono 12 lines are 14 apart in ShareX. Named after the error's title in the card above it
                 // (D034).

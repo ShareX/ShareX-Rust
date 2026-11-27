@@ -614,7 +614,7 @@ impl ImageEffectsWindow {
                     .flex_1()
                     .pr(px(0.0))
                     .child(div().flex_1().min_w_0().mr(px(6.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&editor.inputs[0]), name), &editor.inputs[0])))
-                    .child(div().h_full().flex().child(spin("up", i::CHEVRON_UP, true, false)).child(spin("down", i::CHEVRON_DOWN, false, true)))
+                    .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", i::CHEVRON_UP, true, false)).child(spin("down", i::CHEVRON_DOWN, false, true)))
                     .into_any_element()
             }
             PropKind::Point | PropKind::Size => {
