@@ -7,6 +7,7 @@ pub mod color_picker;
 pub mod directory_indexer;
 pub mod hash_checker;
 pub mod icon_converter;
+pub mod image_comparer;
 pub mod image_combiner;
 pub mod image_converter;
 pub mod image_resizer;

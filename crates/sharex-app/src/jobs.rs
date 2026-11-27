@@ -55,6 +55,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::ImageBeautifier => open_image_beautifier(file_path.clone(), task.clone(), cx),
         // `MouseHighlighterManager.Toggle` with the task's tools settings.
         HotkeyType::MouseHighlighter => crate::mouse_highlighter::toggle(&task.tools().mouse_highlighter_options, cx),
+        HotkeyType::ImageComparer => crate::image_comparer_window::show(cx),
         HotkeyType::ColorPicker => crate::color_picker_window::show(&task, cx),
         HotkeyType::ScreenColorPicker => crate::screen_color_picker::open(&task, cx),
         HotkeyType::ImageResizer => crate::image_resizer_window::show(Vec::new(), cx),
