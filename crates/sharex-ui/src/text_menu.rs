@@ -345,17 +345,20 @@ impl Element for FrameTarget {
             }
         });
         // In the bubble phase this runs after everything drawn over it in the frame (it is the frame's first child):
-        // the input and anything focusable take a press with `prevent_default`, other controls with `keeps_press`.
+        // anything focusable takes a press with `prevent_default`, other controls with `keeps_press`. The input's
+        // own frame (GPUI Kit's `Input` has a focus handle of its own around the text, which takes a press beside the
+        // text) is the box's padding too.
         let (hitbox, link) = state.clone();
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
             let part = PART.get();
-            if phase != DispatchPhase::Bubble || FORWARDING.get().is_some() || !hitbox.is_hovered(window) || window.default_prevented() || part == Part::Kept {
+            if phase != DispatchPhase::Bubble || FORWARDING.get().is_some() || !hitbox.is_hovered(window) || part == Part::Kept {
                 return;
             }
             let Some(link) = link.borrow().clone() else { return };
-            if !link.input.contains(&e.position) {
-                (link.press)(part, e, window, cx);
+            if !link.input.contains(&e.position) && window.default_prevented() {
+                return;
             }
+            (link.press)(part, e, window, cx);
         });
     }
 }
@@ -388,6 +391,10 @@ pub fn drag_press(text: Bounds<Pixels>, pointer: Point<Pixels>) -> MouseDownEven
 fn frame_press(slot: gpui::WeakEntity<Slot>, target: Target, input: Bounds<Pixels>) -> Rc<dyn Fn(Part, &MouseDownEvent, &mut Window, &mut App)> {
     Rc::new(move |part, e, window, cx| {
         if (target.snapshot)(cx).is_none_or(|now| now.disabled) {
+            return;
+        }
+        // A press on the text is GPUI Kit's.
+        if (target.text_area)(cx).unwrap_or(input).contains(&e.position) {
             return;
         }
         // Beside the text: a left press goes to the input at the nearest point of its text, as if it were on it. A

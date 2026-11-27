@@ -1451,8 +1451,9 @@ impl CustomUploaderSettings {
                 .items_center()
                 .gap(px(9.0))
                 .child(icon(icon_key, 21.0, p.accent_icon))
-                .child(div().flex_1().text_size(px(19.0)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title.to_string())))
-                .child(sharex_ui::controls::IconButton::new("close-modal", i::CLOSE).size(32.0).icon_size(16.0).tooltip(tr(m::CustomUploaderSettingsWindow_Close)).on_click(move |e, w, cx| close(e, w, cx)))
+                // The title's `StackPanel` stretches to the row, so its text sits at the top of the 30px row.
+                .child(div().flex_1().self_start().text_size(px(19.0)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title.to_string())))
+                .child(sharex_ui::controls::IconButton::new("close-modal", i::CLOSE).size(32.0).height(30.0).icon_size(16.0).tooltip(tr(m::CustomUploaderSettingsWindow_Close)).on_click(move |e, w, cx| close(e, w, cx)))
         };
         let close_button = cx.listener(|this, _, _, cx| {
             this.modal = None;
