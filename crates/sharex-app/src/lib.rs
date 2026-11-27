@@ -73,6 +73,7 @@ pub mod task_settings;
 pub mod theme;
 pub mod tasks;
 pub mod upload;
+pub mod upload_confirmation_window;
 pub mod upload_dialogs;
 pub mod update_check;
 pub mod upload_info;
@@ -514,8 +515,12 @@ fn use_command_line_args(options: &StartOptions, cx: &mut App) {
             }
         }
         if !options.files.is_empty() {
+            // `UploadManager.UploadFile(path)` for each: no Upload files window, however many there are; a folder
+            // still asks for its files.
             let task = AppState::get(cx).default_task_settings();
-            upload_jobs::upload_files(options.files.clone(), task, cx);
+            for file in &options.files {
+                upload_jobs::upload_file(file.clone(), task.clone(), cx);
+            }
         }
         return;
     }
@@ -547,7 +552,9 @@ fn use_command_line_args(options: &StartOptions, cx: &mut App) {
 
     if !files_to_upload.is_empty() {
         let task = explicit_task.unwrap_or_else(|| AppState::get(cx).default_task_settings());
-        upload_jobs::upload_files(files_to_upload, task, cx);
+        for file in files_to_upload {
+            upload_jobs::upload_file(file, task.clone(), cx);
+        }
     }
 }
 

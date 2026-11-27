@@ -145,7 +145,53 @@ pub enum Payload {
 /// Uploads the data of a task and finishes it (`DoUploadJob`). `job` is the task's `TaskJob`, and `file_path`
 /// the file the data came from (`Info.FilePath`): with the after capture `DeleteFile` task it is removed after a
 /// successful upload, and `deletes_file_after_upload` decides which jobs that is.
+///
+/// Data larger than `ShowLargeFileSizeWarning` MB opens the Large file upload window first; Cancel stops the task
+/// (`Stop()`), and "Don't show this message again." sets the limit to 0. A downloaded file is not checked: the
+/// reference checks it once the download has finished, which happens on the upload's own thread here.
 pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
+    let size = match &payload {
+        Payload::Data(_, data) => Some(data.len() as u64),
+        _ => None,
+    };
+    let config = &AppState::get(cx).config;
+    let limit = crate::upload_confirmation_window::large_file_limit(config.show_large_file_size_warning, config.binary_units);
+    if let (Some(size), Some(limit)) = (size, limit)
+        && size > limit
+    {
+        let answer = crate::upload_confirmation_window::ask(crate::upload_confirmation_window::Kind::LargeFile, cx);
+        cx.spawn(async move |cx| {
+            let answer = answer.recv().await.unwrap_or_default();
+            cx.update(|cx| {
+                if answer.dont_show_again {
+                    let state = AppState::get_mut(cx);
+                    state.config.show_large_file_size_warning = 0;
+                    state.save();
+                }
+                if answer.confirmed {
+                    begin(item_id, payload, job, task, file_path, metadata, cx);
+                } else {
+                    stop_before_upload(item_id, cx);
+                }
+            });
+        })
+        .detach();
+        return;
+    }
+    begin(item_id, payload, job, task, file_path, metadata, cx);
+}
+
+/// A task stopped before its upload began (`WorkerTask.Stop` from `DoUploadJob`).
+fn stop_before_upload(item_id: u64, cx: &mut App) {
+    if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
+        t.status = TaskStatus::Stopped;
+        t.upload_cancel = None;
+    }
+    crate::main_window::refresh(cx);
+}
+
+/// [`start`] once the data may be uploaded.
+fn begin(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
     let kind = match &payload {
         Payload::Data(k, _) | Payload::Download { kind: k, .. } => *k,
         Payload::ShortenUrl(_) | Payload::ShareUrl(_) => DataKind::File,
