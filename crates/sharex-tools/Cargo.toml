@@ -21,6 +21,8 @@ roxmltree = "0.20"
 # The Image watermark: drawing, rotation and text (the editor's text engine, with font fallback).
 tiny-skia.workspace = true
 sharex-imaging.workspace = true
+# The QR code tool: ZXing's encoder and multi-format reader (`BarcodeWriter`, `BarcodeReader.DecodeMultiple`).
+rxing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
