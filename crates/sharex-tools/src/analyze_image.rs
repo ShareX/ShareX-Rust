@@ -125,8 +125,9 @@ pub fn analyze_request(provider: Provider, s: &Settings, prompt: &str, default_p
     match provider {
         Provider::OpenAI => {
             let input = if prompt.is_empty() { default_prompt } else { prompt };
-            // gpt-5.x models take "none" where gpt-5 took "minimal".
-            let mut effort = s.openai_reasoning_effort.as_str();
+            // gpt-5.x models take "none" where gpt-5 took "minimal"; no effort is "minimal", no verbosity "medium".
+            let mut effort = if s.openai_reasoning_effort.is_empty() { "minimal" } else { s.openai_reasoning_effort.as_str() };
+            let verbosity = if s.openai_verbosity.is_empty() { "medium" } else { s.openai_verbosity.as_str() };
             if s.openai_model.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("gpt-5.")) && effort.eq_ignore_ascii_case("minimal") {
                 effort = "none";
             }
@@ -137,7 +138,7 @@ pub fn analyze_request(provider: Provider, s: &Settings, prompt: &str, default_p
                     { "type": "input_text", "text": input },
                     { "type": "input_image", "image_url": image },
                 ]}],
-                "text": { "verbosity": s.openai_verbosity },
+                "text": { "verbosity": verbosity },
                 "store": false,
             });
             Request { url: openai_url(&s.openai_custom_url, "/v1/responses"), headers: vec![bearer(&s.openai_api_key)], body: Some(body.to_string()) }
@@ -213,6 +214,25 @@ fn text_at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
     v.as_str()
 }
 
+/// C#'s `dynamic` walk to a text: a missing object or item on the way fails, a null text is empty.
+fn present_text(v: &Value, path: &[&str]) -> Result<String, AnswerError> {
+    let (last, parents) = path.split_last().ok_or(AnswerError::Invalid)?;
+    let mut node = v;
+    for key in parents {
+        node = match key.parse::<usize>() {
+            Ok(i) => node.get(i),
+            Err(_) => node.get(*key),
+        }
+        .filter(|n| !n.is_null())
+        .ok_or(AnswerError::Invalid)?;
+    }
+    match node.get(*last) {
+        Some(Value::String(s)) => Ok(s.clone()),
+        Some(Value::Null) | None if node.is_object() => Ok(String::new()),
+        _ => Err(AnswerError::Invalid),
+    }
+}
+
 /// The text of a provider's answer to [`analyze_request`]: OpenAI's first output with text (empty when none),
 /// OpenAI legacy's first choice (empty when none), Gemini's first candidate's first part, OpenRouter's first choice.
 pub fn parse_answer(provider: Provider, status: u16, reason: &str, body: &str) -> Result<String, AnswerError> {
@@ -229,8 +249,8 @@ pub fn parse_answer(provider: Provider, status: u16, reason: &str, body: &str) -
             Ok(outputs.iter().filter_map(|o| text_at(o, &["content", "0", "text"])).find(|t| !t.is_empty()).unwrap_or_default().to_string())
         }
         Provider::OpenAILegacy => Ok(text_at(&v, &["choices", "0", "message", "content"]).unwrap_or_default().to_string()),
-        Provider::Gemini => text_at(&v, &["candidates", "0", "content", "parts", "0", "text"]).map(str::to_string).ok_or(AnswerError::Invalid),
-        Provider::OpenRouter => text_at(&v, &["choices", "0", "message", "content"]).map(str::to_string).ok_or(AnswerError::Invalid),
+        Provider::Gemini => present_text(&v, &["candidates", "0", "content", "parts", "0", "text"]),
+        Provider::OpenRouter => present_text(&v, &["choices", "0", "message", "content"]),
     }
 }
 
@@ -398,6 +418,10 @@ mod tests {
         s.openai_model = "GPT-5.2".into();
         let v: Value = serde_json::from_str(analyze_request(Provider::OpenAI, &s, "hi", "", "x").body.as_deref().unwrap()).unwrap();
         assert_eq!(v["reasoning"]["effort"], "none");
+        s.openai_reasoning_effort = String::new();
+        s.openai_verbosity = String::new();
+        let v: Value = serde_json::from_str(analyze_request(Provider::OpenAI, &s, "hi", "", "x").body.as_deref().unwrap()).unwrap();
+        assert_eq!((v["reasoning"]["effort"].as_str(), v["text"]["verbosity"].as_str()), (Some("none"), Some("medium")));
         s.openai_reasoning_effort = "high".into();
         let v: Value = serde_json::from_str(analyze_request(Provider::OpenAI, &s, "hi", "", "x").body.as_deref().unwrap()).unwrap();
         assert_eq!(v["reasoning"]["effort"], "high");
@@ -433,6 +457,7 @@ mod tests {
         assert_eq!(parse_answer(Provider::Gemini, 200, "", r#"{"candidates":[{"content":{"parts":[{"text":"Sky"}]}}]}"#).unwrap(), "Sky");
         assert_eq!(parse_answer(Provider::Gemini, 400, "", "bad key"), Err(AnswerError::Api(Provider::Gemini, "bad key".into())));
         assert_eq!(parse_answer(Provider::OpenRouter, 200, "", r#"{"choices":[]}"#), Err(AnswerError::Invalid));
+        assert_eq!(parse_answer(Provider::OpenRouter, 200, "", r#"{"choices":[{"message":{"content":null}}]}"#).unwrap(), "");
     }
 
     #[test]

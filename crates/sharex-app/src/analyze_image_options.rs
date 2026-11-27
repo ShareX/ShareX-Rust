@@ -158,6 +158,15 @@ impl OptionsDialog {
         }
     }
 
+    /// The provider's model as typed or picked.
+    fn set_model(&mut self, value: String) {
+        match self.options.provider {
+            AIProvider::OpenAI | AIProvider::OpenAILegacy => self.options.openai_model = value,
+            AIProvider::Gemini => self.options.gemini_model = value,
+            AIProvider::OpenRouter => self.options.openrouter_model = value,
+        }
+    }
+
     fn is_openai(&self) -> bool {
         matches!(self.options.provider, AIProvider::OpenAI | AIProvider::OpenAILegacy)
     }
@@ -238,7 +247,7 @@ impl OptionsDialog {
         .detach();
     }
 
-    /// `Save`: everything but the prompt, which the window keeps.
+    /// `Save`: everything but the prompt, which the window keeps as it is at that moment.
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         (self.on_closed)(Some(self.options.clone()), cx);
         window.remove_window();
@@ -319,12 +328,13 @@ impl OptionsDialog {
         let items: Vec<SharedString> = models.iter().cloned().map(SharedString::from).collect();
         let select = {
             let (input, models) = (input.clone(), models.clone());
+            // `set_value` sends no change event, so the options take the model here.
             by_value(cx, move |this: &mut Self, i: usize, window, cx| {
                 if let Some(m) = models.get(i) {
                     input.update(cx, |s, cx| s.set_value(m.clone(), window, cx));
+                    this.set_model(m.clone());
                     cx.notify();
                 }
-                let _ = this;
             })
         };
         let keys = edit_combo::EditComboKeys {
@@ -367,6 +377,7 @@ impl OptionsDialog {
             let list = form::combo_list("analyze-model-list", items, selected, width, nav.read(cx).list(), p, by_value(cx, move |this: &mut Self, i: usize, window, cx| {
                 if let Some(m) = models_for_click.get(i) {
                     model_input.update(cx, |s, cx| s.set_value(m.clone(), window, cx));
+                    this.set_model(m.clone());
                 }
                 this.popup = None;
                 cx.notify();

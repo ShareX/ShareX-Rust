@@ -53,15 +53,34 @@ pub fn show(file: Option<PathBuf>, task: &TaskSettings, cx: &mut App) {
     }
 }
 
-/// The options of the task's tools settings (`ToolsSettingsReference.AIOptions`).
-pub(crate) fn stored_options(task: &TaskSettings) -> AIOptions {
-    task.tools().ai_options
+/// The hotkey whose own tools settings `task` uses, if any (`ToolsSettingsReference`).
+fn own_tools_hotkey(task: &TaskSettings, state: &AppState) -> Option<usize> {
+    if task.is_using_default_settings() || task.use_default_tools_settings {
+        return None;
+    }
+    state.hotkeys.hotkeys.iter().position(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_tools_settings)
 }
 
-/// Keeps changed options in the default task settings' tools settings, as the window and Tools edit them.
-pub(crate) fn store_options(options: &AIOptions, cx: &mut App) {
-    let tools = AppState::get_mut(cx).config.default_task_settings.tools_settings.get_or_insert_with(Default::default);
-    tools.ai_options = options.clone();
+/// `ToolsSettingsReference.AIOptions`: the options as they are now where the task keeps them, the hotkey's own tools
+/// settings or the default task settings. C# shares one object between every window that uses them, so each reads
+/// them here instead of keeping a copy.
+pub(crate) fn stored_options(task: &TaskSettings, cx: &App) -> AIOptions {
+    let state = AppState::get(cx);
+    match own_tools_hotkey(task, state) {
+        Some(i) => state.hotkeys.hotkeys[i].task_settings.tools().ai_options,
+        None => state.config.default_task_settings.tools().ai_options,
+    }
+}
+
+/// Changes the options where the task keeps them (see [`stored_options`]), only what `change` touches.
+pub(crate) fn update_options(task: &TaskSettings, cx: &mut App, change: impl FnOnce(&mut AIOptions)) {
+    let hotkey = own_tools_hotkey(task, AppState::get(cx));
+    let state = AppState::get_mut(cx);
+    let settings = match hotkey {
+        Some(i) => &mut state.hotkeys.hotkeys[i].task_settings,
+        None => &mut state.config.default_task_settings,
+    };
+    change(&mut settings.tools_settings.get_or_insert_with(Default::default).ai_options);
 }
 
 /// `AIOptions` as the requests take them.
@@ -93,12 +112,14 @@ pub(crate) fn provider(p: AIProvider) -> ai::Provider {
 pub(crate) fn send(request: &ai::Request, proxy: Option<sharex_uploaders::http::ProxySettings>) -> anyhow::Result<sharex_uploaders::http::ResponseInfo> {
     use sharex_uploaders::http::{Body, Method};
     let job = sharex_uploaders::Job { proxy, ..Default::default() };
+    // `HttpClient.Timeout`'s default: a server that never answers ends in an error after 100 seconds.
+    let timeout = Some(Duration::from_secs(100));
     match &request.body {
         Some(json) => {
             let body = Body::Bytes(json.clone().into_bytes(), Some("application/json; charset=utf-8".into()));
-            sharex_uploaders::http::send(&job, Method::Post, &request.url, &request.headers, body)
+            sharex_uploaders::http::send_with_timeout(&job, Method::Post, &request.url, &request.headers, body, timeout)
         }
-        None => sharex_uploaders::http::send(&job, Method::Get, &request.url, &request.headers, Body::None),
+        None => sharex_uploaders::http::send_with_timeout(&job, Method::Get, &request.url, &request.headers, Body::None, timeout),
     }
 }
 
@@ -153,15 +174,16 @@ pub struct AnalyzeImageWindow {
 
 impl AnalyzeImageWindow {
     fn new(file: Option<PathBuf>, task: TaskSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let options = stored_options(&task);
+        let options = stored_options(&task, cx);
         let prompt = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).default_value(options.input.clone())));
         let result = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx)));
         let subs = vec![
             // `OnPromptChanged`: the prompt is the options' `Input`.
             cx.subscribe(&prompt, |this: &mut Self, state, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
-                    this.options.input = state.read(cx).value().to_string();
-                    store_options(&this.options, cx);
+                    let input = state.read(cx).value().to_string();
+                    this.options.input = input.clone();
+                    update_options(&this.task, cx, |o| o.input = input);
                 }
             }),
         ];
@@ -209,7 +231,12 @@ impl AnalyzeImageWindow {
 
     /// `CanAnalyze`.
     fn can_analyze(&self) -> bool {
-        self.image.is_some() && self.has_key() && !self.busy
+        self.image.is_some() && self.has_key() && self.idle()
+    }
+
+    /// `IsIdle`; the window also waits for its options dialog, which only Windows can make modal.
+    fn idle(&self) -> bool {
+        !self.busy && !self.options_open
     }
 
     /// `ImageDescription`: the file's name, or "Captured region".
@@ -246,7 +273,7 @@ impl AnalyzeImageWindow {
     /// `CaptureRegionAsync`: the window is minimized for the capture (`Task.Delay(250)`), then restored and
     /// activated.
     fn capture_region(&mut self, analyze_after: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if !self.idle() {
             return;
         }
         window.minimize_window();
@@ -277,7 +304,7 @@ impl AnalyzeImageWindow {
 
     /// `SelectImageAsync`: the picked file, analyzed.
     fn select_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if !self.idle() {
             return;
         }
         let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(t::AnalyzeImageWindow_Select_image_dialog).into()) });
@@ -286,7 +313,8 @@ impl AnalyzeImageWindow {
                 && let Some(path) = paths.into_iter().next()
             {
                 let _ = this.update_in(cx, |this, window, cx| {
-                    if this.load_file(&path, cx) {
+                    // Nothing changes under an analysis that started while the picker was open.
+                    if this.idle() && this.load_file(&path, cx) {
                         this.analyze(window, cx);
                     }
                 });
@@ -303,6 +331,7 @@ impl AnalyzeImageWindow {
 
     /// `AnalyzeAsync`.
     fn analyze(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.options = stored_options(&self.task, cx);
         if !self.can_analyze() {
             if self.image.is_some() && !self.has_key() {
                 self.error = tr(t::AnalyzeImageViewModel_Configure_API_key).to_string();
@@ -371,20 +400,26 @@ impl AnalyzeImageWindow {
 
     /// `EditOptionsAsync`: the options dialog over this window, which takes no input while it is open.
     fn edit_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.options_open {
+        if !self.idle() {
             return;
         }
         let this = cx.entity().downgrade();
+        let task = self.task.clone();
         let opened = crate::analyze_image_options::show(
-            self.options.clone(),
+            stored_options(&self.task, cx),
             window,
             move |saved, cx| {
+                // `Save`: everything but `Input`, which stays as it is now.
+                if let Some(saved) = saved {
+                    update_options(&task, cx, |o| {
+                        let input = std::mem::take(&mut o.input);
+                        *o = saved;
+                        o.input = input;
+                    });
+                }
                 let _ = this.update(cx, |this, cx| {
                     this.options_open = false;
-                    if let Some(saved) = saved {
-                        this.options = saved;
-                        store_options(&this.options, cx);
-                    }
+                    this.options = stored_options(&this.task, cx);
                     cx.notify();
                 });
             },
@@ -400,13 +435,13 @@ impl AnalyzeImageWindow {
             // `OnSelectedPresetChanged`: the preset becomes the prompt.
             self.prompt.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
             self.options.input = text.to_string();
-            store_options(&self.options, cx);
+            update_options(&self.task, cx, |o| o.input = text.to_string());
         }
         cx.notify();
     }
 
     fn drop_files(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
-        if self.busy {
+        if !self.idle() {
             return;
         }
         if let Some(path) = paths.paths().first().filter(|p| p.is_file()).cloned() {
@@ -576,7 +611,9 @@ impl Render for AnalyzeImageWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
-        let idle = !self.busy;
+        // Options saved in another window count here too.
+        self.options = stored_options(&self.task, cx);
+        let idle = self.idle();
         let image_header = div()
             .mx(px(12.0))
             .mt(px(12.0))
