@@ -12,7 +12,6 @@ use sharex_core::task_helpers::TaskMetadata;
 use sharex_core::{AfterCaptureTasks, AfterUploadTasks, NotificationSound, TaskJob, TaskStatus};
 use sharex_uploaders::{DataKind, Destinations, Job, Progress, UploadResult, UploadersConfig};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -140,6 +139,9 @@ pub enum Payload {
     /// A file to download into `path` (`DownloadFromURL`), then upload when `upload` is set (`TaskJob.DownloadUpload`);
     /// without it the task ends with the saved file (`TaskJob.Download`).
     Download { url: String, path: std::path::PathBuf, kind: DataKind, upload: bool },
+    /// A download that failed before its upload (`DownloadFromURL` returned false): the task ends with this error, or
+    /// as stopped when it was cancelled.
+    DownloadFailed(String),
 }
 
 /// Uploads the data of a task and finishes it (`DoUploadJob`). `job` is the task's `TaskJob`, and `file_path`
@@ -147,11 +149,16 @@ pub enum Payload {
 /// successful upload, and `deletes_file_after_upload` decides which jobs that is.
 ///
 /// Data larger than `ShowLargeFileSizeWarning` MB opens the Large file upload window first; Cancel stops the task
-/// (`Stop()`), and "Don't show this message again." sets the limit to 0. A downloaded file is not checked: the
-/// reference checks it once the download has finished, which happens on the upload's own thread here.
+/// (`Stop()`), and "Don't show this message again." sets the limit to 0. A download that uploads finishes first, as
+/// `DownloadFromURL` runs before `DoUploadJob`, so the downloaded file gets the same check and Before upload window.
 pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
     // The task is preparing, and can be stopped, from here on, also while a window below waits for an answer.
     prepare(item_id, cx);
+    if downloads_first(&payload)
+        && let Payload::Download { url, path, kind, .. } = payload
+    {
+        return download_then_upload(item_id, url, path, kind, job, task, file_path, metadata, cx);
+    }
     let size = match &payload {
         Payload::Data(_, data) => Some(data.len() as u64),
         _ => None,
@@ -192,6 +199,55 @@ fn prepare(item_id: u64, cx: &mut App) {
     crate::main_window::refresh(cx);
 }
 
+/// A download that uploads (`TaskJob.DownloadUpload`) is downloaded before anything else, as `DoThreadJob` runs
+/// `DownloadFromURL` before `DoUploadJob`.
+fn downloads_first(payload: &Payload) -> bool {
+    matches!(payload, Payload::Download { upload: true, .. })
+}
+
+/// The data the Before upload window shows for a payload: none for a download that only saves, or one that failed.
+fn before_upload_data(payload: &Payload) -> Option<crate::before_upload_window::DataType> {
+    use crate::before_upload_window::DataType;
+    match payload {
+        Payload::Data(DataKind::Image, _) => Some(DataType::Image),
+        Payload::Data(DataKind::Text, _) => Some(DataType::Text),
+        Payload::Data(DataKind::File, _) => Some(DataType::File),
+        Payload::ShortenUrl(_) | Payload::ShareUrl(_) => Some(DataType::Url),
+        Payload::Download { .. } | Payload::DownloadFailed(_) => None,
+    }
+}
+
+/// `DownloadFromURL(upload: true)`: downloads the file while the task is "Downloading", then uploads what it downloaded
+/// through [`start`] as data, with the large file check and the Before upload window. A downloaded image becomes the
+/// task's thumbnail. A failed or stopped download ends the task there.
+#[allow(clippy::too_many_arguments)]
+fn download_then_upload(item_id: u64, url: String, path: PathBuf, kind: DataKind, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
+    let state = AppState::get(cx);
+    let cancel = state.tasks.iter().find(|t| t.id == item_id).and_then(|t| t.upload_cancel.clone()).unwrap_or_default();
+    let download_job = Job { progress: None, cancel, proxy: job_proxy(&state.config), known_hosts: None };
+    let work = cx.background_executor().spawn(async move {
+        let data = sharex_uploaders::http::download_file(&download_job, &url, &path).and_then(|_| Ok(std::fs::read(&path)?));
+        let image = data.as_ref().ok().filter(|_| kind == DataKind::Image).and_then(|d| image::load_from_memory(d).ok()).map(|i| Arc::new(i.to_rgba8()));
+        (data.map_err(|e| e.to_string()), image)
+    });
+    cx.spawn(async move |cx| {
+        let (data, image) = work.await;
+        cx.update(|cx| match data {
+            // `if (!StopRequested)` after `DoThreadJob`: a task stopped (or removed) while its file was read neither uploads
+            // nor opens a window.
+            Ok(_) if stop_requested(item_id, cx) => stop_before_upload(item_id, cx),
+            Ok(data) => {
+                if let (Some(image), Some(t)) = (image, AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id)) {
+                    t.image.get_or_insert(image);
+                }
+                start(item_id, Payload::Data(kind, Arc::from(data)), job, task, file_path, metadata, cx);
+            }
+            Err(error) => begin(item_id, Payload::DownloadFailed(error), job, task, file_path, metadata, None, cx),
+        });
+    })
+    .detach();
+}
+
 /// Whether the task was stopped (`StopRequested`) while it waited for a window.
 fn stop_requested(item_id: u64, cx: &App) -> bool {
     AppState::get(cx)
@@ -212,16 +268,10 @@ fn stop_before_upload(item_id: u64, cx: &mut App) {
 
 /// The Before upload window, when the After capture task "Show before upload window" is on (`DoUploadJob`): Upload
 /// uploads with the destination picked there, anything else leaves the task without an upload (`cancelUpload`, which
-/// completes it with `IsURLExpected = false`). A download is uploaded without it.
+/// completes it with `IsURLExpected = false`). A download that uploads reaches it as data, once downloaded.
 fn before_upload(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
-    use crate::before_upload_window::{self as window, DataType};
-    let data = match &payload {
-        Payload::Data(DataKind::Image, _) => Some(DataType::Image),
-        Payload::Data(DataKind::Text, _) => Some(DataType::Text),
-        Payload::Data(DataKind::File, _) => Some(DataType::File),
-        Payload::ShortenUrl(_) | Payload::ShareUrl(_) => Some(DataType::Url),
-        Payload::Download { .. } => None,
-    };
+    use crate::before_upload_window as window;
+    let data = before_upload_data(&payload);
     let Some(data) = data.filter(|_| task.after_capture_job.contains(AfterCaptureTasks::ShowBeforeUploadWindow)) else {
         return begin(item_id, payload, job, task, file_path, metadata, None, cx);
     };
@@ -275,11 +325,11 @@ fn begin(
 ) {
     let kind = match &payload {
         Payload::Data(k, _) | Payload::Download { kind: k, .. } => *k,
-        Payload::ShortenUrl(_) | Payload::ShareUrl(_) => DataKind::File,
+        Payload::ShortenUrl(_) | Payload::ShareUrl(_) | Payload::DownloadFailed(_) => DataKind::File,
     };
     let shorten_only = matches!(payload, Payload::ShortenUrl(_));
     let share_only = matches!(payload, Payload::ShareUrl(_));
-    let download_only = matches!(payload, Payload::Download { upload: false, .. });
+    let download_only = matches!(payload, Payload::Download { upload: false, .. } | Payload::DownloadFailed(_));
     // The file to delete after the upload, captured now with its fingerprint: the one the data came from, never
     // a path a Save with dialog writes into the task later, and only removed at the end if the file is still
     // this unchanged one.
@@ -331,10 +381,8 @@ fn begin(
         proxy,
         known_hosts: state.paths.sftp_known_hosts_file(),
     };
-    // `DownloadFromURL` runs while the task is `Preparing`, without progress; it is working once the upload starts
-    // (`DoUploadJob`).
-    let downloads = matches!(payload, Payload::Download { .. });
-    let uploading = Arc::new(AtomicBool::new(!downloads));
+    // `DownloadFromURL` runs while the task is `Preparing`, without progress; an upload is working (`DoUploadJob`).
+    let downloads = matches!(payload, Payload::Download { .. } | Payload::DownloadFailed(_));
     if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
         t.status = if downloads { TaskStatus::Preparing } else { TaskStatus::Working };
         t.upload_cancel = Some(cancel);
@@ -347,7 +395,6 @@ fn begin(
     let general = task.general();
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(crate::upload_dialogs::AppInteraction::new(cx));
     let secrets = AppState::get(cx).secrets.clone();
-    let uploading_set = uploading.clone();
     let work = cx.background_executor().spawn(async move {
         let started = std::time::Instant::now();
         // A downloaded image, for the task thumbnail.
@@ -374,42 +421,22 @@ fn begin(
             }
             Payload::ShortenUrl(url) => sharex_uploaders::UploadResult { url, ..Default::default() },
             Payload::ShareUrl(url) => sharex_uploaders::UploadResult { url, is_url_expected: false, ..Default::default() },
-            Payload::Download { url, path, kind, upload } => {
+            Payload::DownloadFailed(error) => download_failed(&error, job.is_cancelled()),
+            // A download that only saves (`TaskJob.Download`); one that uploads is downloaded in `download_then_upload`.
+            Payload::Download { url, path, kind, .. } => {
                 let download_job = Job { progress: None, ..job.clone() };
-                // The file is read back to upload it, or to show a downloaded image as the task's thumbnail.
-                let read_back = upload || kind == DataKind::Image;
+                // The file is read back to show a downloaded image as the task's thumbnail.
+                let read_back = kind == DataKind::Image;
                 let downloaded = sharex_uploaders::http::download_file(&download_job, &url, &path)
                     .and_then(|_| Ok(if read_back { std::fs::read(&path)? } else { Vec::new() }));
                 match downloaded {
                     Ok(data) => {
-                        if upload {
-                            uploading_set.store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
                         if kind == DataKind::Image {
                             downloaded_image = image::load_from_memory(&data).ok().map(|i| Arc::new(i.to_rgba8()));
                         }
-                        if upload {
-                            let r = sharex_uploaders::upload_routed_for_task_with_secrets(
-                                &job,
-                                &config,
-                                &destinations,
-                                &routes,
-                                Some(secrets.as_ref()),
-                                &task_route_overrides,
-                                &upload_settings.uploader_filters,
-                                explicit.as_ref(),
-                                kind,
-                                Arc::from(data),
-                                &file_name,
-                                &interaction,
-                            );
-                            routed = r.resolution;
-                            r.result
-                        } else {
-                            // `DownloadFromURL(upload: false)`: the task ends with the saved file, and no URL is
-                            // expected (`IsURLExpected = false`).
-                            UploadResult { is_url_expected: false, ..Default::default() }
-                        }
+                        // `DownloadFromURL(upload: false)`: the task ends with the saved file, and no URL is expected
+                        // (`IsURLExpected = false`).
+                        UploadResult { is_url_expected: false, ..Default::default() }
                     }
                     Err(e) => download_failed(&e.to_string(), job.is_cancelled()),
                 }
@@ -459,10 +486,6 @@ fn begin(
                 .update(|cx| {
                     let state = AppState::get_mut(cx);
                     let Some(t) = state.tasks.iter_mut().find(|t| t.id == item_id) else { return false };
-                    let started = t.status == TaskStatus::Preparing && uploading.load(std::sync::atomic::Ordering::Relaxed);
-                    if started {
-                        t.status = TaskStatus::Working;
-                    }
                     if t.status != TaskStatus::Working {
                         return t.status == TaskStatus::Preparing;
                     }
@@ -470,7 +493,7 @@ fn begin(
                     if moved {
                         t.progress = p;
                     }
-                    if started || moved {
+                    if moved {
                         crate::main_window::refresh(cx);
                     }
                     true
@@ -847,6 +870,20 @@ mod tests {
         // A downloaded file is not the capture's own file either.
         assert!(!deletes_file_after_upload(TaskJob::Download, &task));
         assert!(!deletes_file_after_upload(TaskJob::DownloadUpload, &task));
+    }
+
+    #[test]
+    fn a_download_that_uploads_is_downloaded_then_checked_like_other_data() {
+        use crate::before_upload_window::DataType;
+        let download = |upload| Payload::Download { url: "https://example.com/a.png".into(), path: PathBuf::from("a.png"), kind: DataKind::Image, upload };
+        assert!(downloads_first(&download(true)));
+        assert!(!downloads_first(&download(false)));
+        assert!(!downloads_first(&Payload::Data(DataKind::File, Arc::from(Vec::new()))));
+        // Once downloaded it is data, which the Before upload window shows; a download that only saves, or failed, is not.
+        assert_eq!(before_upload_data(&Payload::Data(DataKind::File, Arc::from(Vec::new()))), Some(DataType::File));
+        assert_eq!(before_upload_data(&Payload::Data(DataKind::Image, Arc::from(Vec::new()))), Some(DataType::Image));
+        assert_eq!(before_upload_data(&download(false)), None);
+        assert_eq!(before_upload_data(&Payload::DownloadFailed("404".into())), None);
     }
 
     #[test]

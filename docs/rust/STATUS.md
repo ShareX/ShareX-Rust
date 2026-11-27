@@ -32,7 +32,7 @@ you change FEATURES.md.
 
 | Platform | Verified | Built | Done | Partial | Not checked | Not started | Rows |
 |---|---|---|---|---|---|---|---|
-| Windows | 75% | 94% | 174 | 23 | 37 | 14 | 248 |
+| Windows | 75% | 94% | 175 | 22 | 37 | 14 | 248 |
 | Linux | 2% | 93% | 0 | 9 | 219 | 18 | 246 |
 | macOS | 2% | 92% | 0 | 8 | 218 | 20 | 246 |
 
