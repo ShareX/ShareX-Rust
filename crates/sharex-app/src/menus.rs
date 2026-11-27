@@ -407,7 +407,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
         ToolCategory::new(
             tr(m::MainMenuBuilder_ToolCategoryVideo),
             vec![
-                t!(MainMenuBuilder_AnimatedGifMaker, i::ANIMATED_GIF_MAKER),
+                ToolEntry { action: Rc::new(crate::animated_gif_maker_window::show), ..t!(MainMenuBuilder_AnimatedGifMaker, i::ANIMATED_GIF_MAKER) },
                 t!(MainMenuBuilder_AnimatedGifTrimmer, i::SCISSORS_FRAME),
                 t!(MainMenuBuilder_VideoConverter, i::VIDEO_CONVERTER),
                 t!(MainMenuBuilder_VideoPlayer, i::CIRCLE_PLAY),
