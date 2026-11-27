@@ -39,6 +39,11 @@ pub fn copy_text(text: &str) -> anyhow::Result<()> {
     with_clipboard(|c| c.set_text(text.to_string()))
 }
 
+/// `ClipboardHelpers.Clear`.
+pub fn clear() -> anyhow::Result<()> {
+    with_clipboard(|c| c.clear())
+}
+
 pub fn copy_files(paths: &[&Path]) -> anyhow::Result<()> {
     with_clipboard(|c| c.set().file_list(paths))
 }

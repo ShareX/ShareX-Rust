@@ -116,6 +116,11 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         },
         // `AnalyzeImage(filePath)` or `AnalyzeImage()`, with the task's tools settings.
         HotkeyType::AnalyzeImage => crate::analyze_image_window::show(file_path.clone(), &task, cx),
+        // `OCRImage(filePath)`, or `OCRImage()`: a region first.
+        HotkeyType::OCR => match file_path.clone() {
+            Some(path) => crate::ocr_window::ocr_file(path, task.clone(), cx),
+            None => crate::ocr_window::ocr_region(task.clone(), cx),
+        },
         HotkeyType::QRCodeDecodeFromScreen => crate::qr_code_window::show(crate::qr_code_window::Start::ScanScreen, cx),
         HotkeyType::QRCodeScanRegion => crate::qr_code_window::show(crate::qr_code_window::Start::ScanRegion, cx),
         HotkeyType::ColorPicker => crate::color_picker_window::show(&task, cx),

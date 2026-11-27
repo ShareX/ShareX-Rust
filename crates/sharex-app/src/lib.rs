@@ -57,6 +57,7 @@ pub mod mouse_highlighter;
 pub mod mouse_highlighter_settings;
 pub mod notification;
 pub mod network_monitor_window;
+pub mod ocr_window;
 pub mod pin_to_screen;
 pub mod pin_to_screen_options;
 pub(crate) mod platform;
