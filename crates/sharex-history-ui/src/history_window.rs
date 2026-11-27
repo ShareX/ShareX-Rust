@@ -1506,7 +1506,7 @@ impl HistoryView {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(check("filter-type", tr(s::HistoryWindows_Type), a.filter_type, cx, |t, v| t.adv.filter_type = v))
+                    .child(check("filter-type", tr(s::HistoryWindows_Type), a.filter_type, cx, |t, v| t.adv.filter_type = v).self_center())
                     .child(
                         div()
                             .relative()
@@ -1529,7 +1529,7 @@ impl HistoryView {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(check("filter-host", tr(s::HistoryWindows_Host), a.filter_host, cx, |t, v| t.adv.filter_host = v))
+                    .child(check("filter-host", tr(s::HistoryWindows_Host), a.filter_host, cx, |t, v| t.adv.filter_host = v).self_center())
                     .child({
                         // The `*` column: the box is as wide as it asks, up to this.
                         let store = self.host_box_width.clone();
