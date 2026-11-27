@@ -21,7 +21,7 @@ A build makes two executables, which ship together in one folder (the C# app's `
   sharex-native-messaging-host`). On Windows its build also puts `host-manifest-chrome.json` and
   `host-manifest-firefox.json` next to the executables; the Integration page registers those files with Chrome and
   Firefox, and they name the host by its file name. A release builds both (`cargo build --release -p sharex -p
-  sharex-native-messaging-host`) and ships the two executables, the two manifests and `ShareX_File_Icon.ico`.
+  sharex-native-messaging-host`) and ships the two executables, the two manifests, `ShareX_File_Icon.ico`, the OCR models in `Models/` (copied there by `sharex-ocr`'s build) and, on Windows, `DirectML.dll` (copied by `ort`, for the Background remover's GPU device).
 
 Without `-portable` (or `-sandbox`, which saves nothing) ShareX uses the real personal folder (`Documents/ShareX` or the
 path in `PersonalPath.cfg`) and writes its settings there on exit, like the C# ShareX: use `-portable` while developing.

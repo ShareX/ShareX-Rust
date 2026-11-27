@@ -7756,6 +7756,7 @@ dependencies = [
  "raw-window-handle",
  "serde_json",
  "sharex-annotate",
+ "sharex-background-remover",
  "sharex-capture",
  "sharex-core",
  "sharex-editor",
@@ -7778,6 +7779,18 @@ dependencies = [
  "tray-icon",
  "windows 0.62.2",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sharex-background-remover"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "image",
+ "log",
+ "ort",
+ "sharex-onnx",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -7917,6 +7930,15 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "image",
+ "ort",
+ "sharex-onnx",
+]
+
+[[package]]
+name = "sharex-onnx"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
  "ort",
 ]
 

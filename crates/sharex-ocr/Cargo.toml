@@ -9,3 +9,4 @@ license.workspace = true
 anyhow.workspace = true
 image.workspace = true
 ort.workspace = true
+sharex-onnx.workspace = true
