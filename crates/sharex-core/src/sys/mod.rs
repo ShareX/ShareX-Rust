@@ -47,6 +47,21 @@ pub fn system_time_zones() -> Option<Vec<SystemTimeZone>> {
     }
 }
 
+/// `Process.Start` with `UseShellExecute = false` and `CreateNoWindow = hidden`, then `WaitForExit`: runs `program`
+/// with the `arguments` command line and waits for it to end. Windows gets the arguments as they are; elsewhere
+/// they are split as .NET splits them ([`crate::external_program::split_arguments`]).
+pub fn run_program(program: &std::path::Path, arguments: &str, hidden: bool) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        windows::run_program(program, arguments, hidden)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hidden;
+        std::process::Command::new(program).args(crate::external_program::split_arguments(arguments)).status().map(|_| ())
+    }
+}
+
 /// Gives the finished file `from` the name `to` in one step, failing instead of replacing a file named `to`, like
 /// .NET's `File.Move`. Both paths must be in the same folder. Windows: `MoveFileExW` without
 /// `MOVEFILE_REPLACE_EXISTING`, which also works on FAT32 and exFAT. Elsewhere: a hard link, then `from` is
