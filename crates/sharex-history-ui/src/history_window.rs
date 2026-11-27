@@ -1554,7 +1554,8 @@ impl HistoryView {
                             .children(host_list)
                     }),
             )
-            .child(check("filter-date", tr(s::HistoryWindows_Date_range), a.filter_date, cx, |t, v| t.adv.filter_date = v))
+            // Fluent's `CheckBox` is left aligned, so it is as wide as its label (97 on the reference), not the panel.
+            .child(check("filter-date", tr(s::HistoryWindows_Date_range), a.filter_date, cx, |t, v| t.adv.filter_date = v).self_start())
             .child(from_picker)
             .child(to_picker)
     }
