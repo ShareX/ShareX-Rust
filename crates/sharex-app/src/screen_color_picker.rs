@@ -151,7 +151,8 @@ impl ScreenColorPicker {
         match std::mem::replace(&mut self.action, PointerAction::None) {
             PointerAction::None => {}
             PointerAction::Select { color, position } => {
-                self.complete(Some(PickResult { color, position, control: e.modifiers.control }), cx)
+                // Ctrl elsewhere, Cmd on macOS, where the system turns Ctrl+click into a right click.
+                self.complete(Some(PickResult { color, position, control: e.modifiers.secondary(cx) }), cx)
             }
             PointerAction::Cancel => self.complete(None, cx),
         }
@@ -341,12 +342,25 @@ pub fn pick(options: ScreenColorPickerOptions, cx: &mut App, done: impl FnOnce(O
         done(None, cx);
         return;
     }
+    cx.default_global::<PickerOpen>().0 = true;
     let done: Done = Box::new(done);
-    if let Err((e, done)) = try_open(options, done, cx) {
-        log::error!("screen color picker: {e:#}");
-        done(None, cx);
-    }
+    // The menu or popup that started the pick has just been closed and is still on screen until it repaints, so the
+    // copy is taken a moment later (C# waits 250ms before a pick from the Color picker window).
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(CAPTURE_DELAY).await;
+        let _ = cx.update(move |cx| {
+            if let Err((e, done)) = try_open(options, done, cx) {
+                log::error!("screen color picker: {e:#}");
+                cx.default_global::<PickerOpen>().0 = false;
+                done(None, cx);
+            }
+        });
+    })
+    .detach();
 }
+
+/// How long the screen copy waits for a closed menu or popup to go.
+const CAPTURE_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
 
 fn try_open(options: ScreenColorPickerOptions, done: Done, cx: &mut App) -> Result<(), (anyhow::Error, Done)> {
     let screenshot = match sharex_capture::capture_all() {
@@ -442,7 +456,6 @@ fn try_open(options: ScreenColorPickerOptions, done: Done, cx: &mut App) -> Resu
             }
         }
     }
-    cx.default_global::<PickerOpen>().0 = true;
     // A window closed by someone else (a compositor dropping a layer surface) cancels the pick.
     let watched = state.downgrade();
     let subscription = cx.on_window_closed(move |cx, id| {
