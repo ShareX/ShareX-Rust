@@ -8,9 +8,13 @@
 //! OLE calls the target on the UI thread while it pumps messages, where the app may be in use, so the target only
 //! reads the drag and queues an event; a task hands the events to the window's handler. GPUI revokes the target when
 //! the window is destroyed, which releases it and ends that task.
+//!
+//! The window's own file drag is the exception: its drag loop runs inside one of the app's tasks, so no other task runs
+//! until it returns, and a queued event would only arrive after the drop. Its events go to the handler at once, while
+//! the app is free (it is, between messages of that loop), else to the queue.
 
-use crate::drop_target::{text_from_utf16, virtual_file_count, BitmapFormat, DropBitmap, DropData, DropEvent, DropKind};
-use gpui::{App, Window, WindowId};
+use crate::drop_target::{own_drag_accepted, text_from_utf16, virtual_file_count, BitmapFormat, DropBitmap, DropData, DropEvent, DropKind};
+use gpui::{point, px, AnyWindowHandle, App, AppContext, AsyncApp, Pixels, Point, Window, WindowId};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -72,11 +76,20 @@ impl Queue {
     }
 }
 
+/// A window's drop event handler.
+type Handler = Rc<dyn Fn(DropEvent, &mut App)>;
+
 #[implement(IDropTarget)]
 struct DropTarget {
     queue: Rc<Queue>,
     /// The window the target is on, whose own file drags it does not take.
     window: WindowId,
+    /// Its native window, for the pointer's place in it.
+    hwnd: HWND,
+    /// The app and the window's handler, for the events of the window's own drag.
+    app: AsyncApp,
+    handle: AnyWindowHandle,
+    on_event: Handler,
     /// The drag over the window has files or text (`UpdateDragState`).
     supported: Cell<bool>,
 }
@@ -96,6 +109,35 @@ impl DropTarget {
     /// The drag is a file drag this window started (`_thumbnailDragSource` is set), which it does not take.
     fn own_drag(&self) -> bool {
         super::windows_drag::file_drag_source() == Some(self.window)
+    }
+
+    /// A point on the screen in the window's logical coordinates, as GPUI lays the window out.
+    fn client_point(&self, screen: &POINTL) -> Point<Pixels> {
+        let mut p = windows_sys::Win32::Foundation::POINT { x: screen.x, y: screen.y };
+        let dpi = unsafe {
+            windows_sys::Win32::Graphics::Gdi::ScreenToClient(self.hwnd.0, &mut p);
+            windows_sys::Win32::UI::HiDpi::GetDpiForWindow(self.hwnd.0)
+        };
+        let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
+        point(px(p.x as f32 / scale), px(p.y as f32 / scale))
+    }
+
+    /// Hands an event of the window's own drag to its handler now, or queues it while the app is in use.
+    fn deliver_now(&self, event: DropEvent) {
+        let mut app = self.app.clone();
+        let on_event = self.on_event.clone();
+        let now = event.clone();
+        // Deferred: the handler updates the window, which is taken while this runs; the defer runs right after, still
+        // inside this call.
+        if app.update_window(self.handle, move |_, _, cx| cx.defer(move |cx| on_event(now, cx))).is_err() {
+            self.queue.push(event);
+        }
+    }
+
+    /// The window's own drag over it: where the pointer is, and the copy effect where the window takes it.
+    fn own_over(&self, screen: &POINTL, effect: *mut DROPEFFECT) {
+        self.deliver_now(DropEvent::OwnOver(self.client_point(screen)));
+        unsafe { *effect = if own_drag_accepted() { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
     }
 }
 
@@ -323,8 +365,13 @@ fn read(data: &IDataObject) -> DropData {
 
 #[allow(non_snake_case)]
 impl IDropTarget_Impl for DropTarget_Impl {
-    fn DragEnter(&self, data: Ref<IDataObject>, _keys: MODIFIERKEYS_FLAGS, _point: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
-        let kind = if self.own_drag() { None } else { data.ok().ok().and_then(read_kind) };
+    fn DragEnter(&self, data: Ref<IDataObject>, _keys: MODIFIERKEYS_FLAGS, point: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+        if self.own_drag() {
+            self.supported.set(false);
+            self.own_over(point, effect);
+            return Ok(());
+        }
+        let kind = data.ok().ok().and_then(read_kind);
         self.supported.set(kind.is_some());
         if let Some(kind) = kind {
             self.queue.push(DropEvent::Enter(kind));
@@ -333,18 +380,34 @@ impl IDropTarget_Impl for DropTarget_Impl {
         Ok(())
     }
 
-    fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, _point: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+    fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, point: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+        if self.own_drag() {
+            self.own_over(point, effect);
+            return Ok(());
+        }
         unsafe { *effect = self.effect(*effect) };
         Ok(())
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
         self.supported.set(false);
-        self.queue.push(DropEvent::Leave);
+        crate::drop_target::accept_own_drag(false);
+        if self.own_drag() {
+            self.deliver_now(DropEvent::Leave);
+        } else {
+            self.queue.push(DropEvent::Leave);
+        }
         Ok(())
     }
 
-    fn Drop(&self, data: Ref<IDataObject>, _keys: MODIFIERKEYS_FLAGS, _point: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+    fn Drop(&self, data: Ref<IDataObject>, _keys: MODIFIERKEYS_FLAGS, point: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+        if self.own_drag() {
+            let accepted = own_drag_accepted();
+            crate::drop_target::accept_own_drag(false);
+            unsafe { *effect = if accepted { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
+            self.deliver_now(DropEvent::OwnDrop(self.client_point(point)));
+            return Ok(());
+        }
         let accepted = self.effect(unsafe { *effect });
         self.supported.set(false);
         let dropped =
@@ -363,7 +426,17 @@ pub fn register_drop_target(window: &Window, cx: &mut App, on_event: Box<dyn Fn(
     let RawWindowHandle::Win32(h) = handle.as_raw() else { return false };
     let hwnd = HWND(h.hwnd.get() as *mut std::ffi::c_void);
     let queue = Rc::new(Queue::default());
-    let target: IDropTarget = DropTarget { queue: queue.clone(), window: window.window_handle().window_id(), supported: Cell::new(false) }.into();
+    let on_event: Handler = Rc::from(on_event);
+    let target: IDropTarget = DropTarget {
+        queue: queue.clone(),
+        window: window.window_handle().window_id(),
+        hwnd,
+        app: cx.to_async(),
+        handle: window.window_handle(),
+        on_event: on_event.clone(),
+        supported: Cell::new(false),
+    }
+    .into();
     unsafe {
         // GPUI's target goes; OLE keeps a window's target until it is revoked, which GPUI does when it destroys it.
         let _ = RevokeDragDrop(hwnd);

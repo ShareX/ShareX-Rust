@@ -881,7 +881,7 @@ fn dense(state: &Entity<InputState>, mark: Option<&'static str>, name: &'static 
 
 /// `Button.compact` (height 30, padding 10,4) holding `content`, its text in the colour of each state.
 fn compact(id: impl Into<gpui::ElementId>, content: ButtonContent, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    text_button_frame(id, content, enabled, p)
+    sharex_ui::content_text(text_button_frame(id, content, enabled, p))
         .h(px(30.0))
         .px(px(10.0))
         .flex()

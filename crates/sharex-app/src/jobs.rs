@@ -637,7 +637,7 @@ fn editor_run_tasks(task: TaskSettings) -> sharex_editor::ImageAction {
 
 /// The services the app gives the image editor (`AnnotateImageModern`'s `ImageEditorCallbacks`): upload through the
 /// task, pin to screen, and new from screenshot (`RegionCaptureTasks.GetRegionImageAsync`, `CaptureFullscreen`).
-/// Print is left out until the app has it, so its button stays disabled.
+/// Print opens the Print window (`TaskHelpers.PrintImage`); it prints on Windows only.
 pub fn editor_services(task: &TaskSettings) -> sharex_editor::HostServices {
     let upload_task = task.clone();
     let pin_task = task.clone();
@@ -656,6 +656,7 @@ pub fn editor_services(task: &TaskSettings) -> sharex_editor::HostServices {
             });
             done(image, cx);
         })),
+        print: crate::sys::print::AVAILABLE.then(|| -> sharex_editor::ImageAction { std::rc::Rc::new(|image, cx| crate::print::print_image(std::sync::Arc::new(image), cx)) }),
         ..Default::default()
     }
 }

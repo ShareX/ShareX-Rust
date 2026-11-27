@@ -24,6 +24,8 @@ type Get<T> = Rc<dyn Fn(&App) -> T>;
 type Set<T> = Rc<dyn Fn(T, &mut App)>;
 type Action = Rc<dyn Fn(&mut Window, &mut App)>;
 type OnSelect = Rc<dyn Fn(&'static str, &mut App)>;
+/// A row's content, built on render.
+type Build = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
 /// One row of a card.
 pub enum Row {
@@ -45,7 +47,10 @@ pub enum Row {
     /// A row shown only while `visible` is true (`IsVisible` bindings).
     Visible { visible: Get<bool>, row: Box<Row> },
     /// Anything else, built on render.
-    Custom(Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>),
+    Custom(Build),
+    /// A label with anything built on render in the control column (`Row(label, control)` with a control the
+    /// other rows don't cover, such as a preview `TextBlock`).
+    LabeledCustom { label: SharedString, build: Build },
 }
 
 impl Row {
@@ -83,6 +88,11 @@ impl Row {
 
     pub fn hint(text: impl Into<SharedString>) -> Self {
         Row::Hint(text.into())
+    }
+
+    /// [`Row::LabeledCustom`].
+    pub fn labeled(label: impl Into<SharedString>, build: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
+        Row::LabeledCustom { label: label.into(), build: Rc::new(build) }
     }
 
     pub fn menu(
@@ -141,7 +151,7 @@ impl Row {
 
     fn label(&self) -> Option<&str> {
         match self {
-            Row::Check { label, .. } | Row::Number { label, .. } => Some(label),
+            Row::Check { label, .. } | Row::Number { label, .. } | Row::LabeledCustom { label, .. } => Some(label),
             Row::Combo { label, .. } | Row::Text { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.as_deref(),
             Row::Hint(t) => Some(t),
             Row::Visible { row, .. } => row.label(),
@@ -706,6 +716,7 @@ impl SettingsView {
             Row::Visible { row, .. } => self.row(key, row, label_width, window, cx),
             Row::Hint(text) => hint(text.clone(), &p).into_any_element(),
             Row::Custom(build) => build(window, cx),
+            Row::LabeledCustom { label, build } => labeled(&Some(label.clone()), build(window, cx)),
         }
     }
 }
