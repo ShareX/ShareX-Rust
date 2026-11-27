@@ -299,6 +299,15 @@ fn read_members(body: &str, out: &mut Vec<Member>) {
         }
         let Some((mods, ty, name)) = split_decl(head) else { return };
         let has = |m: &str| mods.iter().any(|x| x == m);
+        // CommunityToolkit's `[ObservableProperty] private T _name;` generates the public property `Name`.
+        if has_word(&attrs, "ObservableProperty") && !has("static") {
+            let bare = name.trim_start_matches("m_").trim_start_matches('_');
+            let mut chars = bare.chars();
+            if let Some(first) = chars.next() {
+                out.push(Member { name: first.to_uppercase().chain(chars).collect(), ty });
+            }
+            return;
+        }
         if !has("public") || has("static") || has("const") || has("readonly") || has("event") || has("abstract") {
             return;
         }

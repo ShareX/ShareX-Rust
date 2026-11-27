@@ -123,6 +123,18 @@ pub fn hit_test(regions: &[sharex_ocr::OcrTextRegion], layout: &Layout, point: (
     regions.iter().position(|r| r.bounds.contains(x, y))
 }
 
+/// `UpdateCursor`: a hand shows that the image can be dragged or that the region under the pointer can be clicked.
+/// While dragging, C# shows `SizeAll`; GPUI has no move cursor, so the closed hand shows instead (D060).
+pub fn cursor(dragging: bool, zoomed: bool, over_region: bool) -> gpui::CursorStyle {
+    if dragging {
+        gpui::CursorStyle::ClosedHand
+    } else if zoomed || over_region {
+        gpui::CursorStyle::PointingHand
+    } else {
+        gpui::CursorStyle::Arrow
+    }
+}
+
 /// `IsClickDistance`.
 pub fn is_click_distance(a: (f32, f32), b: (f32, f32)) -> bool {
     (a.0 - b.0).abs() <= CLICK_MOVE_TOLERANCE && (a.1 - b.1).abs() <= CLICK_MOVE_TOLERANCE
@@ -213,6 +225,14 @@ mod tests {
         assert!(scan_position(2.8 - 1e-4) < 1e-3);
         assert_eq!(scan_glow(10.0), 8.0);
         assert_eq!(scan_glow(1000.0), 56.0);
+    }
+
+    #[test]
+    fn dragging_the_preview_shows_the_closed_hand() {
+        assert_eq!(cursor(true, true, false), gpui::CursorStyle::ClosedHand);
+        assert_eq!(cursor(false, true, false), gpui::CursorStyle::PointingHand);
+        assert_eq!(cursor(false, false, true), gpui::CursorStyle::PointingHand);
+        assert_eq!(cursor(false, false, false), gpui::CursorStyle::Arrow);
     }
 
     #[test]

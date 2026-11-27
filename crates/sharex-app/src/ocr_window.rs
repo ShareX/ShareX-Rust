@@ -782,7 +782,7 @@ fn toolbar_button(id: &'static str, key: &'static str, label: &'static str, enab
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest))
         .when(enabled, |d| d.hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)))
-        .child(button_icon(key, 16.0, false, enabled, p))
+        .child(button_icon(key, 13.0, false, enabled, p))
         .child(label)
 }
 
@@ -794,7 +794,7 @@ fn icon_button(id: &'static str, key: &'static str, tip: &'static str, enabled: 
         .flex()
         .items_center()
         .justify_center()
-        .child(button_icon(key, 16.0, false, enabled, p))
+        .child(button_icon(key, 13.0, false, enabled, p))
         .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.into(), window, cx))
 }
 
@@ -803,8 +803,8 @@ fn text_icon_button(id: &'static str, key: &'static str, label: &'static str, en
     sharex_ui::a11y::name(dialog::button_for(id, ButtonContent::TextBlock, enabled, p), label)
         .gap(px(8.0))
         .text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest))
-        .child(button_icon(key, 16.0, false, enabled, p))
-        .child(label)
+        .child(button_icon(key, 13.0, false, enabled, p))
+        .child(div().text_size(px(12.0)).child(label))
 }
 
 fn sheet(p: &Palette) -> gpui::Div {
@@ -848,7 +848,7 @@ impl OcrWindow {
         })
         .enabled(enabled);
         let placeholder = if editor { tr(t::OCRWindow_Select_a_service) } else { "" };
-        let trigger = sharex_ui::a11y::name(fields::combo(id, selected.and_then(|i| names.get(i).cloned()), placeholder, enabled, p), tr(t::OCRWindow_Open_service)).when(enabled, |d| {
+        let trigger = sharex_ui::a11y::name(fields::combo(id, selected.and_then(|i| names.get(i).cloned()), placeholder, enabled, p), tr(t::OCRWindow_Open_service)).font_weight(FontWeight::SEMIBOLD).when(enabled, |d| {
             d.on_click(cx.listener(move |this, e, _, cx| {
                 if sharex_ui::dismiss::just_closed(id, e) {
                     return;
@@ -943,13 +943,7 @@ impl OcrWindow {
         .absolute()
         .inset_0();
 
-        let cursor = if self.pointer.drag.is_some() {
-            CursorStyle::ClosedHand
-        } else if self.view.zoom > 1.0 || self.pointer.hovered.is_some() {
-            CursorStyle::PointingHand
-        } else {
-            CursorStyle::Arrow
-        };
+        let cursor = preview::cursor(self.pointer.drag.is_some(), self.view.zoom > 1.0, self.pointer.hovered.is_some());
         let tooltip = self.pointer.tooltip_at.and_then(|at| {
             let text = if self.pointer.copied.is_some() { tr(t::OCRWindow_Copied_to_clipboard).to_string() } else { self.regions.get(self.pointer.hovered?)?.text.clone() };
             Some((at, text))
@@ -1024,11 +1018,12 @@ impl OcrWindow {
             .text_size(px(14.0))
             .font_weight(FontWeight::NORMAL)
             .text_color(hsla(p.text))
-            .pl(px(18.0))
-            .pr(px(18.0))
+            // `Padding="18,4,18,12"`; the text area's own inset (9 left, 7 down, measured) comes off it.
+            .pl(px(9.0))
+            .pr(px(9.0))
             .pt(px(4.0))
             .pb(px(12.0))
-            .child(sharex_ui::text_menu::textarea(Textarea::new(&self.text).appearance(false).disabled(!idle).aria_label(tr(t::OCRWindow_Result)).h_full(), &self.text))
+            .child(div().size_full().relative().top(px(-7.0)).child(sharex_ui::text_menu::textarea(Textarea::new(&self.text).appearance(false).text_size(px(15.0)).line_height(px(17.0)).disabled(!idle).aria_label(tr(t::OCRWindow_Result)).h_full(), &self.text)))
             .when(self.no_text_found, |d| {
                 d.child(
                     div()
@@ -1094,7 +1089,7 @@ impl OcrWindow {
         let copy_all = sharex_ui::a11y::name(dialog::button_for("ocr-copy-all", ButtonContent::Primary, can_use, p), tr(t::OCRWindow_Copy_all))
             .h(px(42.0))
             .gap(px(8.0))
-            .child(button_icon(i::COPY, 16.0, true, can_use, p))
+            .child(button_icon(i::COPY, 13.0, true, can_use, p))
             .child(tr(t::OCRWindow_Copy_all))
             .when(can_use, |d| d.on_click(cx.listener(|this, _, _, cx| this.copy_text(this.result_text(cx)))));
         sheet(p)
@@ -1154,9 +1149,15 @@ impl OcrWindow {
                     .items_center()
                     .gap(px(10.0))
                     .child(section_heading(tr(t::OCRWindow_Edit_services), p).flex_1())
-                    .child(text_icon_button("ocr-new-service", i::PLUS, tr(t::OCRWindow_New), true, p).on_click(cx.listener(|this, _, w, cx| this.new_service(w, cx))))
-                    .child(text_icon_button("ocr-remove-service", i::TRASH, tr(t::OCRWindow_Remove), has_service, p).when(has_service, |d| d.on_click(cx.listener(|this, _, w, cx| this.remove_service(w, cx)))))
-                    .child(text_icon_button("ocr-reset-services", i::RESET, tr(t::OCRWindow_Reset), true, p).on_click(cx.listener(|this, _, w, cx| this.reset_services(w, cx)))),
+                    .child(
+                        // `StackPanel Spacing="8"`.
+                        div()
+                            .flex()
+                            .gap(px(8.0))
+                            .child(text_icon_button("ocr-new-service", i::PLUS, tr(t::OCRWindow_New), true, p).on_click(cx.listener(|this, _, w, cx| this.new_service(w, cx))))
+                            .child(text_icon_button("ocr-remove-service", i::TRASH, tr(t::OCRWindow_Remove), has_service, p).when(has_service, |d| d.on_click(cx.listener(|this, _, w, cx| this.remove_service(w, cx)))))
+                            .child(text_icon_button("ocr-reset-services", i::RESET, tr(t::OCRWindow_Reset), true, p).on_click(cx.listener(|this, _, w, cx| this.reset_services(w, cx)))),
+                    ),
             )
             .child(div().flex().child(self.service_combo(true, p, window, cx)))
             .child(
@@ -1203,9 +1204,10 @@ impl OcrWindow {
 
 /// The tooltip's look ([`sharex_ui::tooltip::Tooltip`]), drawn by the window since it follows the pointer.
 fn tooltip_bubble(text: String, p: &Palette) -> gpui::Div {
+    // The control's tooltip inherits the window's 13px SemiBold (measured: "Copied to clipboard" is 116px wide).
     div()
-        .text_size(px(12.0))
-        .font_weight(FontWeight::NORMAL)
+        .text_size(px(13.0))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(p.text))
         .bg(hsla(p.background_popup))
         .border_1()
