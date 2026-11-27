@@ -895,16 +895,14 @@ impl Render for FlyoutMenu {
             }
         }
         let laid_out_max = (self.scroll.bounds().size.height > px(0.0)).then(|| f32::from(self.scroll.max_offset().y));
-        // In a window sized to it, the menu fits when its rows do in device pixels: the logical sums above can be off
-        // by a pixel or two at a fractional scale, either way.
-        let scale = window.scale_factor();
-        let fits_own_window = self.own_window
-            && device_height(&entries, style, &d, scale) <= (f32::from(window.viewport_size().height) * scale).round();
-        let buttons = if fits_own_window {
-            scroll::Buttons::default()
+        // In a window sized to it, the list and the room for it in device pixels, which is how the window was sized:
+        // the logical sums above can be off by a pixel or two at a fractional scale, either way.
+        let (extent, area) = if self.own_window {
+            own_window_scroll_space(&entries, style, &d, window.scale_factor(), f32::from(window.viewport_size().height))
         } else {
-            scroll::Buttons::new(self.scrolled(), extent, area, self.buttons, laid_out_max)
+            (extent, area)
         };
+        let buttons = scroll::Buttons::new(self.scrolled(), extent, area, self.buttons, laid_out_max);
         self.buttons = buttons;
         // A held button that goes (the end is reached) stops repeating, and its release is no click.
         if self.press.as_ref().is_some_and(|(dir, _)| !buttons.shows(*dir)) {
@@ -1292,14 +1290,32 @@ fn entry_height_with(entry: &FlyoutEntry, style: Style, d: &sharex_theme::Densit
 /// pixels on its own (half toward zero; a border to at least one), so this is the sum of the rounded lengths, which
 /// at a fractional scale can differ from the rounded sum by a pixel or two.
 fn device_height(entries: &[FlyoutEntry], style: Style, d: &sharex_theme::Density, scale: f32) -> f32 {
-    let len = |v: f32| {
-        let x = v * scale;
-        (x.abs() - 0.5).ceil().copysign(x)
-    };
+    device_frame_height(style, d, scale) + device_list_height(entries, style, d, scale)
+}
+
+/// GPUI's rounding of an authored length to device pixels (`round_to_device_pixel`: half toward zero).
+fn device_len(v: f32, scale: f32) -> f32 {
+    let x = v * scale;
+    (x.abs() - 0.5).ceil().copysign(x)
+}
+
+/// The border and the presenter's padding, top and bottom, in device pixels ([`device_height`]).
+fn device_frame_height(style: Style, d: &sharex_theme::Density, scale: f32) -> f32 {
     let padding = style.padding(d);
-    let rows: f32 = entries.iter().map(|e| entry_height_with(e, style, d, &len)).sum();
-    // The border, the presenter's padding and the list's 4px scroller margins, then the rows.
-    2.0 * len(1.0).max(1.0) + len(padding.top) + len(padding.bottom) + 2.0 * len(4.0) + rows
+    2.0 * device_len(1.0, scale).max(1.0) + device_len(padding.top, scale) + device_len(padding.bottom, scale)
+}
+
+/// For a menu that is its own window, `viewport` tall at `scale`: the list's height and the room the window leaves
+/// for it, measured in device pixels as the window was sized, in logical pixels for [`scroll::Buttons::new`].
+fn own_window_scroll_space(entries: &[FlyoutEntry], style: Style, d: &sharex_theme::Density, scale: f32, viewport: f32) -> (f32, f32) {
+    let view = (viewport * scale).round() - device_frame_height(style, d, scale);
+    (device_list_height(entries, style, d, scale) / scale, view / scale)
+}
+
+/// The scrolling list: its 4px scroller margins and the rows, in device pixels ([`device_height`]).
+fn device_list_height(entries: &[FlyoutEntry], style: Style, d: &sharex_theme::Density, scale: f32) -> f32 {
+    let len = |v: f32| device_len(v, scale);
+    2.0 * len(4.0) + entries.iter().map(|e| entry_height_with(e, style, d, &len)).sum::<f32>()
 }
 
 
@@ -1454,6 +1470,27 @@ mod tests {
         // Drawn in a window, it keeps 4px from the top and the bottom; in a window sized to it, it doesn't scroll.
         assert_eq!(menu().max_height(px(326.0)), px(318.0));
         assert_eq!(menu().in_own_window().max_height(px(326.0)), px(326.0));
+    }
+
+    #[test]
+    fn a_menu_in_its_own_window_scrolls_exactly_when_its_device_pixels_overflow() {
+        let d = sharex_theme::Density::default();
+        let style = Style { plain_separators: true, ..Style::default() };
+        let mut entries = Vec::new();
+        for _ in 0..12 {
+            entries.push(FlyoutEntry::item("A", "", |_| {}));
+            entries.push(FlyoutEntry::Separator);
+        }
+        for scale in [1.0, 1.25, 1.5, 1.75] {
+            let buttons = |viewport_dp: f32| {
+                let (extent, area) = own_window_scroll_space(&entries, style, &d, scale, viewport_dp / scale);
+                scroll::Buttons::new(0.0, extent, area, scroll::Buttons::default(), None)
+            };
+            // A window exactly the menu's device height shows no scroll buttons; one device pixel shorter, it does.
+            let fit = device_height(&entries, style, &d, scale);
+            assert_eq!(buttons(fit), scroll::Buttons::default(), "{scale}");
+            assert!(buttons(fit - 1.0).shows(scroll::Dir::Down), "{scale}");
+        }
     }
 
     #[test]

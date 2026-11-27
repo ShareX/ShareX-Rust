@@ -8,7 +8,7 @@
 
 use crate::state::AppState;
 use gpui::{
-    div, point, px, App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Pixels, Render, Styled,
+    div, point, px, size, App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Pixels, Render, Styled,
     Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
 };
 use sharex_core::settings::{QuickTaskInfo, TaskSettings};
@@ -148,7 +148,15 @@ pub fn show(task: TaskSettings, continued: impl FnOnce(TaskSettings, &mut App) +
         point(menu_size.width / 2.0, px(1.0 + d.menu_padding.top + 4.0 + d.menu_item_height / 2.0))
     };
     let place = place(&menu, menu_size, anchor, cx);
-    let bounds = place.as_ref().map_or_else(|| Bounds::centered(None, menu_size, cx), |p| p.bounds);
+    let bounds = place.as_ref().map_or_else(
+        || {
+            // Centred, no taller than the main display's usable area, where the menu scrolls.
+            let usable = cx.primary_display().map(|d| d.visible_bounds().size.height);
+            let height = usable.map_or(menu_size.height, |h| menu_size.height.min(h));
+            Bounds::centered(None, size(menu_size.width, height), cx)
+        },
+        |p| p.bounds,
+    );
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
@@ -283,7 +291,6 @@ mod tests {
 
     #[test]
     fn the_window_is_exactly_the_menu() {
-        use gpui::size;
         // No room for a shadow: the window is the menu's size, its height as GPUI lays the menu out.
         assert_eq!(window_size(size(px(293.0), px(326.0)), 326.0, 1.0, 1032), (293, 326));
         // At 150% the rounded rows can add up to less than the rounded logical height (489): the window follows them.
