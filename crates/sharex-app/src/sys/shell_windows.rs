@@ -176,24 +176,47 @@ mod tests {
     use super::*;
     use crate::integration::{browser_entry, file_type_entry, is_registered, Browser, set_registered, shell_menu_entry, AppLocation, FileType, ShellMenu};
 
-    /// A throwaway key under `HKEY_CURRENT_USER\Software`, deleted when dropped.
+    /// A throwaway key of its own directly under `HKEY_CURRENT_USER\Software`, deleted with everything in it when
+    /// dropped. There is no shared parent key: the tests run in parallel, here and in other checkouts on the same
+    /// machine, and deleting a shared parent while another test was creating its child under it made that create fail
+    /// (#573).
     struct Throwaway(CurrentUserRegistry);
 
     impl Throwaway {
         fn new(test: &str) -> Self {
             let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-            Throwaway(CurrentUserRegistry { prefix: format!(r"Software\ShareX-Rust-tests\{test}-{}-{nanos}", std::process::id()) })
+            Throwaway(CurrentUserRegistry { prefix: format!(r"Software\ShareX-Rust-test-{test}-{}-{nanos}", std::process::id()) })
         }
     }
 
     impl Drop for Throwaway {
         fn drop(&mut self) {
+            // `RegDeleteTreeW` with a subkey deletes that key itself too, so nothing is left behind.
             let prefix = std::mem::take(&mut self.0.prefix);
             let _ = CurrentUserRegistry::new().delete_tree(&prefix);
-            // The parent stays only while another test still uses it.
-            let parent = wide(r"Software\ShareX-Rust-tests");
-            unsafe { windows_sys::Win32::System::Registry::RegDeleteKeyW(HKEY_CURRENT_USER, parent.as_ptr()) };
         }
+    }
+
+    /// Whether `HKEY_CURRENT_USER\<path>` exists.
+    fn key_exists(path: &str) -> bool {
+        use windows_sys::Win32::System::Registry::{RegOpenKeyExW, KEY_READ};
+        let path = wide(path);
+        let mut key: HKEY = std::ptr::null_mut();
+        let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_READ, &mut key) };
+        if status == ERROR_SUCCESS {
+            unsafe { RegCloseKey(key) };
+        }
+        status == ERROR_SUCCESS
+    }
+
+    #[test]
+    fn a_throwaway_key_is_gone_after_its_test() {
+        let mut t = Throwaway::new("cleanup");
+        t.0.set_string(r"a\b", Some("x"), "y").unwrap();
+        let key = t.0.prefix.clone();
+        assert!(key_exists(&key), "{key} was not created");
+        drop(t);
+        assert!(!key_exists(&key), "{key} left behind");
     }
 
     #[test]
