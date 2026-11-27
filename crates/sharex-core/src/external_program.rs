@@ -243,6 +243,33 @@ pub fn run_all(actions: &[ExternalProgram], input: &Path) -> Result<Option<PathB
     Ok(modified.then_some(current))
 }
 
+/// `TaskHelpers.AddDefaultExternalPrograms`: the image programs ShareX offers when the system has them, each added
+/// once by name. `search` finds a program's path (`RegistryHelpers.SearchProgramPath`).
+pub fn add_default_programs(programs: &mut Vec<ExternalProgram>, search: impl Fn(&str) -> Option<String>) {
+    const DEFAULTS: [(&str, &str); 5] =
+        [("Paint", "mspaint.exe"), ("Paint.NET", "PaintDotNet.exe"), ("Adobe Photoshop", "Photoshop.exe"), ("IrfanView", "i_view32.exe"), ("XnView", "xnview.exe")];
+    for (name, file) in DEFAULTS {
+        if programs.iter().any(|p| p.name == name) {
+            continue;
+        }
+        if let Some(path) = search(file).filter(|p| !p.is_empty()) {
+            programs.push(ExternalProgram::new(name, &path));
+        }
+    }
+}
+
+/// `StringExtensions.ParseQuoteString`: the text between the first two quotes, or the trimmed text without quotes.
+pub fn parse_quote_string(text: &str) -> String {
+    let text = text.trim();
+    match text.find('"') {
+        Some(first) => {
+            let rest = &text[first + 1..];
+            rest.find('"').map_or(rest, |second| &rest[..second]).to_string()
+        }
+        None => text.to_string(),
+    }
+}
+
 /// `DeletePendingInputFile`: removes an input file a run left to delete.
 pub fn delete_pending_input(path: &Path) {
     if path.is_file() {
@@ -329,6 +356,18 @@ mod tests {
         assert_eq!(run_all(&[missing], &file), Ok(None));
         assert_eq!(run_all(&[], &dir.join("gone.png")), Ok(None));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_programs_are_added_once_when_found() {
+        let mut list = vec![ExternalProgram::new("Paint", "custom.exe")];
+        add_default_programs(&mut list, |file| (file != "xnview.exe").then(|| format!("C:\\Apps\\{file}")));
+        let names: Vec<&str> = list.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Paint", "Paint.NET", "Adobe Photoshop", "IrfanView"]);
+        assert_eq!(list[0].path, "custom.exe");
+        assert!(!list[1].is_active);
+        assert_eq!(parse_quote_string(r#" "C:\a b\x.exe" "%1""#), r"C:\a b\x.exe");
+        assert_eq!(parse_quote_string(" plain.exe "), "plain.exe");
     }
 
     #[test]
