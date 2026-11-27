@@ -12,7 +12,6 @@ use sharex_core::task_helpers::TaskMetadata;
 use sharex_core::{AfterCaptureTasks, AfterUploadTasks, NotificationSound, TaskJob, TaskStatus};
 use sharex_uploaders::{DataKind, Destinations, Job, Progress, UploadResult, UploadersConfig};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -234,6 +233,9 @@ fn download_then_upload(item_id: u64, url: String, path: PathBuf, kind: DataKind
     cx.spawn(async move |cx| {
         let (data, image) = work.await;
         cx.update(|cx| match data {
+            // `if (!StopRequested)` after `DoThreadJob`: a task stopped (or removed) while its file was read neither uploads
+            // nor opens a window.
+            Ok(_) if stop_requested(item_id, cx) => stop_before_upload(item_id, cx),
             Ok(data) => {
                 if let (Some(image), Some(t)) = (image, AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id)) {
                     t.image.get_or_insert(image);
@@ -379,10 +381,8 @@ fn begin(
         proxy,
         known_hosts: state.paths.sftp_known_hosts_file(),
     };
-    // `DownloadFromURL` runs while the task is `Preparing`, without progress; it is working once the upload starts
-    // (`DoUploadJob`).
+    // `DownloadFromURL` runs while the task is `Preparing`, without progress; an upload is working (`DoUploadJob`).
     let downloads = matches!(payload, Payload::Download { .. } | Payload::DownloadFailed(_));
-    let uploading = Arc::new(AtomicBool::new(!downloads));
     if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
         t.status = if downloads { TaskStatus::Preparing } else { TaskStatus::Working };
         t.upload_cancel = Some(cancel);
@@ -395,7 +395,6 @@ fn begin(
     let general = task.general();
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(crate::upload_dialogs::AppInteraction::new(cx));
     let secrets = AppState::get(cx).secrets.clone();
-    let uploading_set = uploading.clone();
     let work = cx.background_executor().spawn(async move {
         let started = std::time::Instant::now();
         // A downloaded image, for the task thumbnail.
@@ -423,42 +422,21 @@ fn begin(
             Payload::ShortenUrl(url) => sharex_uploaders::UploadResult { url, ..Default::default() },
             Payload::ShareUrl(url) => sharex_uploaders::UploadResult { url, is_url_expected: false, ..Default::default() },
             Payload::DownloadFailed(error) => download_failed(&error, job.is_cancelled()),
-            Payload::Download { url, path, kind, upload } => {
+            // A download that only saves (`TaskJob.Download`); one that uploads is downloaded in `download_then_upload`.
+            Payload::Download { url, path, kind, .. } => {
                 let download_job = Job { progress: None, ..job.clone() };
-                // The file is read back to upload it, or to show a downloaded image as the task's thumbnail.
-                let read_back = upload || kind == DataKind::Image;
+                // The file is read back to show a downloaded image as the task's thumbnail.
+                let read_back = kind == DataKind::Image;
                 let downloaded = sharex_uploaders::http::download_file(&download_job, &url, &path)
                     .and_then(|_| Ok(if read_back { std::fs::read(&path)? } else { Vec::new() }));
                 match downloaded {
                     Ok(data) => {
-                        if upload {
-                            uploading_set.store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
                         if kind == DataKind::Image {
                             downloaded_image = image::load_from_memory(&data).ok().map(|i| Arc::new(i.to_rgba8()));
                         }
-                        if upload {
-                            let r = sharex_uploaders::upload_routed_for_task_with_secrets(
-                                &job,
-                                &config,
-                                &destinations,
-                                &routes,
-                                Some(secrets.as_ref()),
-                                &task_route_overrides,
-                                &upload_settings.uploader_filters,
-                                explicit.as_ref(),
-                                kind,
-                                Arc::from(data),
-                                &file_name,
-                                &interaction,
-                            );
-                            routed = r.resolution;
-                            r.result
-                        } else {
-                            // `DownloadFromURL(upload: false)`: the task ends with the saved file, and no URL is
-                            // expected (`IsURLExpected = false`).
-                            UploadResult { is_url_expected: false, ..Default::default() }
-                        }
+                        // `DownloadFromURL(upload: false)`: the task ends with the saved file, and no URL is expected
+                        // (`IsURLExpected = false`).
+                        UploadResult { is_url_expected: false, ..Default::default() }
                     }
                     Err(e) => download_failed(&e.to_string(), job.is_cancelled()),
                 }
@@ -508,10 +486,6 @@ fn begin(
                 .update(|cx| {
                     let state = AppState::get_mut(cx);
                     let Some(t) = state.tasks.iter_mut().find(|t| t.id == item_id) else { return false };
-                    let started = t.status == TaskStatus::Preparing && uploading.load(std::sync::atomic::Ordering::Relaxed);
-                    if started {
-                        t.status = TaskStatus::Working;
-                    }
                     if t.status != TaskStatus::Working {
                         return t.status == TaskStatus::Preparing;
                     }
@@ -519,7 +493,7 @@ fn begin(
                     if moved {
                         t.progress = p;
                     }
-                    if started || moved {
+                    if moved {
                         crate::main_window::refresh(cx);
                     }
                     true
