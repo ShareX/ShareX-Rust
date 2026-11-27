@@ -114,10 +114,90 @@ impl RecordingRegionBorder {
     }
 }
 
+/// Matched monitor geometry and GPUI display ID for a screen recording overlay.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LayerMonitor {
+    pub bounds: PixelRect,
+    pub logical: (f32, f32, f32, f32),
+    pub scale: f32,
+    pub display_id: Option<gpui::DisplayId>,
+}
+
+/// Finds the monitor and matching GPUI display for `region`.
+pub(crate) fn match_layer_monitor(region: PixelRect, cx: &App) -> Option<LayerMonitor> {
+    let monitors = sharex_capture::monitors().ok()?;
+    if monitors.is_empty() {
+        return None;
+    }
+    let center = (
+        region.x + region.width as i32 / 2,
+        region.y + region.height as i32 / 2,
+    );
+    let idx = monitors
+        .iter()
+        .position(|m| m.bounds.contains(center.0, center.1))
+        .or_else(|| monitors.iter().position(|m| m.primary))
+        .unwrap_or(0);
+    let mon = &monitors[idx];
+    let displays = cx.displays();
+    let monitor_rects: Vec<(f32, f32, f32, f32)> = monitors.iter().map(|m| m.logical).collect();
+    let display_rects: Vec<(f32, f32, f32, f32)> = displays
+        .iter()
+        .map(|d| {
+            let b = d.bounds();
+            (
+                f32::from(b.origin.x),
+                f32::from(b.origin.y),
+                f32::from(b.size.width),
+                f32::from(b.size.height),
+            )
+        })
+        .collect();
+    let matched = sharex_region::match_displays(&monitor_rects, &display_rects);
+    let display_id = matched
+        .get(idx)
+        .and_then(|d| *d)
+        .map(|di| displays[di].id());
+    Some(LayerMonitor {
+        bounds: PixelRect::new(mon.bounds.x, mon.bounds.y, mon.bounds.width, mon.bounds.height),
+        logical: mon.logical,
+        scale: mon.scale_factor.max(0.5),
+        display_id,
+    })
+}
+
+/// Converts a physical desktop `region` (with 1px outer border) into monitor-local logical
+/// coordinates clamped within the monitor's logical bounds.
+pub fn monitor_local_border_rect(
+    region: PixelRect,
+    monitor_bounds: PixelRect,
+    monitor_logical: (f32, f32),
+    scale: f32,
+) -> Bounds<Pixels> {
+    let scale = scale.max(0.5);
+    let mon_w = monitor_bounds.width as i32;
+    let mon_h = monitor_bounds.height as i32;
+    let left_px = (region.x - BORDER_PIXELS - monitor_bounds.x).clamp(0, (mon_w - 2).max(0));
+    let top_px = (region.y - BORDER_PIXELS - monitor_bounds.y).clamp(0, (mon_h - 2).max(0));
+    let right_px =
+        (region.right() + BORDER_PIXELS - monitor_bounds.x).clamp(left_px + 2, mon_w.max(2));
+    let bottom_px =
+        (region.bottom() + BORDER_PIXELS - monitor_bounds.y).clamp(top_px + 2, mon_h.max(2));
+
+    let max_w = monitor_logical.0.max(2.0);
+    let max_h = monitor_logical.1.max(2.0);
+    let x = (left_px as f32 / scale).clamp(0.0, (max_w - 2.0).max(0.0));
+    let y = (top_px as f32 / scale).clamp(0.0, (max_h - 2.0).max(0.0));
+    let w = ((right_px - left_px) as f32 / scale).clamp(2.0, (max_w - x).max(2.0));
+    let h = ((bottom_px - top_px) as f32 / scale).clamp(2.0, (max_h - y).max(2.0));
+    Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+}
+
 /// Borderless transparent window that draws the region outline behind the pre-recording setup bar
 /// (`ScrollingCaptureRegionWindow` in `ScreenRecorderBarWindow.ShowRegion`).
 pub struct RegionOutlineWindow {
     accent: BorderAccent,
+    overlay_rect: Option<Bounds<Pixels>>,
 }
 
 impl RegionOutlineWindow {
@@ -128,6 +208,50 @@ impl RegionOutlineWindow {
         accent: BorderAccent,
         cx: &mut App,
     ) -> anyhow::Result<WindowHandle<Self>> {
+        let title = title.into();
+        if crate::sys::layer_record::use_layer_shell()
+            && let Some(lm) = match_layer_monitor(region, cx)
+            && let Some(kind) =
+                crate::sys::layer_record::fullscreen_overlay_kind("sharex-record-border", false)
+        {
+            let rect = monitor_local_border_rect(
+                region,
+                lm.bounds,
+                (lm.logical.2, lm.logical.3),
+                lm.scale,
+            );
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.0), px(0.0)),
+                    size(px(lm.logical.2.max(1.0)), px(lm.logical.3.max(1.0))),
+                ))),
+                display_id: lm.display_id,
+                titlebar: None,
+                focus: false,
+                show: true,
+                kind,
+                is_movable: false,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: WindowBackgroundAppearance::Transparent,
+                app_id: Some("ShareX".into()),
+                ..Default::default()
+            };
+            let title_layer = title.clone();
+            match cx.open_window(options, move |window, cx| {
+                window.set_window_title(&title_layer);
+                crate::sys::layer_record::set_input_region(window, Some(&[]));
+                cx.new(|_| Self {
+                    accent,
+                    overlay_rect: Some(rect),
+                })
+            }) {
+                Ok(handle) => return Ok(handle),
+                Err(e) if crate::sys::layer_record::unsupported(&e) => {}
+                Err(e) => return Err(e),
+            }
+        }
+
         let frame_x = region.x.saturating_sub(BORDER_PIXELS);
         let frame_y = region.y.saturating_sub(BORDER_PIXELS);
         let frame_w = region.width.saturating_add((BORDER_PIXELS * 2) as u32) as i32;
@@ -138,8 +262,12 @@ impl RegionOutlineWindow {
         let logical_size = size(px(frame_w as f32 / scale), px(frame_h as f32 / scale));
         let (bounds, display_id) =
             crate::actions_toolbar::placement((frame_x, frame_y), logical_size, cx)
-                .unwrap_or_else(|| (Bounds::new(point(px(frame_x as f32), px(frame_y as f32)), logical_size), None));
-        let title = title.into();
+                .unwrap_or_else(|| {
+                    (
+                        Bounds::new(point(px(frame_x as f32), px(frame_y as f32)), logical_size),
+                        None,
+                    )
+                });
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id,
@@ -162,7 +290,10 @@ impl RegionOutlineWindow {
                 Some((frame_x, frame_y, frame_w, frame_h)),
                 cx,
             );
-            cx.new(|_| Self { accent })
+            cx.new(|_| Self {
+                accent,
+                overlay_rect: None,
+            })
         })?;
         Ok(handle)
     }
@@ -177,9 +308,21 @@ impl RegionOutlineWindow {
 
 impl Render for RegionOutlineWindow {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .child(RecordingRegionBorder::new(self.accent).into_element())
+        if let Some(rect) = self.overlay_rect {
+            div().relative().size_full().child(
+                div()
+                    .absolute()
+                    .left(rect.origin.x)
+                    .top(rect.origin.y)
+                    .w(rect.size.width)
+                    .h(rect.size.height)
+                    .child(RecordingRegionBorder::new(self.accent).into_element()),
+            )
+        } else {
+            div()
+                .size_full()
+                .child(RecordingRegionBorder::new(self.accent).into_element())
+        }
     }
 }
 
@@ -206,5 +349,47 @@ mod tests {
     fn border_accent_colors_match_reference() {
         assert_eq!(BorderAccent::Waiting.color(), GOLDENROD);
         assert_eq!(BorderAccent::Recording.color(), RECORDING_RED);
+    }
+
+    #[test]
+    fn monitor_local_border_rect_handles_fullscreen_and_secondary_monitors() {
+        // Fullscreen 3840x2160 at 1.25x clamps cleanly to monitor's 3072x1728 logical bounds.
+        let full = monitor_local_border_rect(
+            PixelRect::new(0, 0, 3840, 2160),
+            PixelRect::new(0, 0, 3840, 2160),
+            (3072.0, 1728.0),
+            1.25,
+        );
+        assert_eq!(
+            full,
+            Bounds::new(point(px(0.0), px(0.0)), size(px(3072.0), px(1728.0)))
+        );
+
+        // Sub-region on primary monitor expands by 1px on each edge.
+        let sub = monitor_local_border_rect(
+            PixelRect::new(100, 200, 640, 360),
+            PixelRect::new(0, 0, 3840, 2160),
+            (3072.0, 1728.0),
+            1.25,
+        );
+        assert_eq!(
+            sub,
+            Bounds::new(
+                point(px(99.0 / 1.25), px(199.0 / 1.25)),
+                size(px(642.0 / 1.25), px(362.0 / 1.25))
+            )
+        );
+
+        // Second monitor offset to x=3840 maps into monitor-local coordinates starting at x=0.
+        let second = monitor_local_border_rect(
+            PixelRect::new(3940, 100, 400, 300),
+            PixelRect::new(3840, 0, 1920, 1080),
+            (1920.0, 1080.0),
+            1.0,
+        );
+        assert_eq!(
+            second,
+            Bounds::new(point(px(99.0), px(99.0)), size(px(402.0), px(302.0)))
+        );
     }
 }
