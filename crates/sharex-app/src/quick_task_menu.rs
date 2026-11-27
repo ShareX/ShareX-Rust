@@ -3,13 +3,12 @@
 //! after upload tasks, and "Edit this menu...", Cancel and Escape drop the capture. A click outside the menu leaves it
 //! open ("Only explicit actions may dismiss a pending capture").
 //!
-//! The menu is in a small transparent popup window of its own, as large as the menu and its shadow, so a click beside
-//! it goes to whatever is under it, as beside the C# menu's popup (except on the transparent shadow margin, 16px at the
-//! sides, 8px above and 24px below, which belongs to the window).
+//! The menu is in a small popup window of its own, exactly as large as the menu (it casts no shadow, as the C#
+//! `ContextMenu` doesn't), so a click beside it goes to whatever is under it, as beside the C# menu's popup.
 
 use crate::state::AppState;
 use gpui::{
-    div, point, px, size, App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Pixels, Render, Styled,
+    div, point, px, App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Pixels, Render, Styled,
     Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
 };
 use sharex_core::settings::{QuickTaskInfo, TaskSettings};
@@ -19,9 +18,6 @@ use sharex_ui::flyout::{FlyoutEntry, FlyoutMenu};
 use sharex_ui::Theme;
 use std::cell::RefCell;
 use std::rc::Rc;
-
-/// The room around the menu for its shadow (offset 0,8 and blur 16), in logical pixels: left and right, top, bottom.
-const SHADOW: (f32, f32, f32) = (16.0, 8.0, 24.0);
 
 /// A row of the menu, in the order `ShowMenuCore` adds them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,8 +122,6 @@ impl Render for QuickTaskMenuWindow {
             .flex()
             .flex_col()
             .items_start()
-            .pl(px(SHADOW.0))
-            .pt(px(SHADOW.1))
             .child(self.menu.clone())
     }
 }
@@ -142,8 +136,9 @@ pub fn show(task: TaskSettings, continued: impl FnOnce(TaskSettings, &mut App) +
             crate::platform::hide_window_now(window);
             window.remove_window();
         })
-        // Bare `new Separator()`s, and `continueItem.Focus()`.
+        // Bare `new Separator()`s, and `continueItem.Focus()`. The window is exactly the menu, as the C# popup is.
         .plain_separators()
+        .in_own_window()
         .focused(0)
     });
     let menu_size = menu.read(cx).size(cx);
@@ -152,13 +147,9 @@ pub fn show(task: TaskSettings, continued: impl FnOnce(TaskSettings, &mut App) +
         // Continue's centre in the menu: past the 1px border, the menu padding and the 4px scroller margin.
         point(menu_size.width / 2.0, px(1.0 + d.menu_padding.top + 4.0 + d.menu_item_height / 2.0))
     };
-    let window_size = size(menu_size.width + px(2.0 * SHADOW.0), menu_size.height + px(SHADOW.1 + SHADOW.2));
-    let shadow = point(px(SHADOW.0), px(SHADOW.1));
-    let place = place(menu_size, anchor, cx);
-    let bounds = place.as_ref().map_or_else(
-        || Bounds::centered(None, window_size, cx),
-        |p| Bounds::new(p.bounds.origin - shadow, window_size),
-    );
+    let place = place(&menu, menu_size, anchor, cx);
+    // Centred, `Bounds::centered` keeps it within the main display's usable area, where the menu scrolls.
+    let bounds = place.as_ref().map_or_else(|| Bounds::centered(None, menu_size, cx), |p| p.bounds);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
@@ -173,15 +164,10 @@ pub fn show(task: TaskSettings, continued: impl FnOnce(TaskSettings, &mut App) +
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
-    let physical = place.map(|p| p.physical);
+    let rect = place.map(|p| p.rect);
     let opened = cx.open_window(options, move |window, cx| {
         // A plain topmost popup, in front and active (`placementWindow.Activate()`), at the exact desktop pixels on
         // Windows; the menu window opens on its monitor, so this does not move it across monitors.
-        let rect = physical.map(|(x, y)| {
-            let scale = window.scale_factor();
-            let device = |v: f32| (v * scale).round() as i32;
-            (x - device(SHADOW.0), y - device(SHADOW.1), device(f32::from(window_size.width)), device(f32::from(window_size.height)))
-        });
         crate::platform::make_menu_popup(window, true, rect, cx);
         cx.new(|_| QuickTaskMenuWindow { menu })
     });
@@ -191,23 +177,34 @@ pub fn show(task: TaskSettings, continued: impl FnOnce(TaskSettings, &mut App) +
     }
 }
 
-/// Where the menu window opens: the menu's logical bounds and display, and its top left corner in desktop pixels.
-/// None where the pointer or the monitors cannot be read (Wayland), where it opens centred.
+/// The menu window's size in device pixels at `scale`: exactly the menu (it casts no shadow). The height is the
+/// menu's as GPUI lays it out (`device_height`, each length rounded on its own), so the window neither cuts off the
+/// menu's bottom nor leaves a gap under it, and at most the work area's `work_height`, where the menu scrolls; the
+/// width, which follows the text, rounds up.
+fn window_size(menu: gpui::Size<Pixels>, device_height: f32, scale: f32, work_height: i32) -> (i32, i32) {
+    ((f32::from(menu.width) * scale).ceil() as i32, (device_height as i32).min(work_height))
+}
+
+/// Where the menu window opens: the menu's logical bounds and display, and its desktop rectangle (x, y, width,
+/// height) in device pixels. None where the pointer or the monitors cannot be read (Wayland), where it opens centred.
 struct Place {
     bounds: Bounds<Pixels>,
     display: Option<gpui::DisplayId>,
-    physical: (i32, i32),
+    rect: (i32, i32, i32, i32),
 }
 
-fn place(menu: gpui::Size<Pixels>, anchor: gpui::Point<Pixels>, cx: &App) -> Option<Place> {
+fn place(menu: &Entity<FlyoutMenu>, size: gpui::Size<Pixels>, anchor: gpui::Point<Pixels>, cx: &App) -> Option<Place> {
     let cursor = sharex_capture::cursor_position()?;
     let screens = crate::actions_toolbar::screens();
     let screen = crate::actions_toolbar::screen_at(&screens, cursor)?;
     let device = |v: Pixels| (f32::from(v) * screen.scale).round() as i32;
     let work = (screen.work.x, screen.work.y, screen.work.width, screen.work.height);
-    let physical = menu_origin(cursor, (device(menu.width), device(menu.height)), (device(anchor.x), device(anchor.y)), work);
-    let (bounds, display) = crate::actions_toolbar::placement(physical, menu, cx)?;
-    Some(Place { bounds, display, physical })
+    // The window's own size places it, so it slides into the work area exactly.
+    let (width, height) = window_size(size, menu.read(cx).device_height(screen.scale, cx), screen.scale, screen.work.height);
+    let (x, y) = menu_origin(cursor, (width, height), (device(anchor.x), device(anchor.y)), work);
+    let logical = gpui::size(size.width, px(height as f32 / screen.scale));
+    let (bounds, display) = crate::actions_toolbar::placement((x, y), logical, cx)?;
+    Some(Place { bounds, display, rect: (x, y, width, height) })
 }
 
 #[cfg(test)]
@@ -283,6 +280,19 @@ mod tests {
         assert_eq!(menu_origin((-1900, 10), (300, 500), (150, 21), (-1920, 40, 1920, 1040)), (-1920, 40));
         // Taller than the work area: from its top.
         assert_eq!(menu_origin((500, 500), (300, 1200), (150, 21), work), (350, 0));
+    }
+
+    #[test]
+    fn the_window_is_exactly_the_menu() {
+        use gpui::size;
+        // No room for a shadow: the window is the menu's size, its height as GPUI lays the menu out.
+        assert_eq!(window_size(size(px(293.0), px(326.0)), 326.0, 1.0, 1032), (293, 326));
+        // At 150% the rounded rows can add up to less than the rounded logical height (489): the window follows them.
+        assert_eq!(window_size(size(px(293.0), px(326.0)), 486.0, 1.5, 1032), (440, 486));
+        // The width rounds up (366.25 is 367), so the text never runs past the window's edge.
+        assert_eq!(window_size(size(px(293.0), px(326.0)), 407.0, 1.25, 1032), (367, 407));
+        // Taller than the work area, the window stops at it and the menu scrolls inside.
+        assert_eq!(window_size(size(px(293.0), px(900.0)), 1350.0, 1.5, 1000), (440, 1000));
     }
 
     #[test]
