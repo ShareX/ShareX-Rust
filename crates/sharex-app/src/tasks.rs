@@ -134,7 +134,6 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         AfterCaptureTasks::OpenInPhotoEditor,
         AfterCaptureTasks::SendImageToPrinter,
         AfterCaptureTasks::DoOCR,
-        AfterCaptureTasks::ShowBeforeUploadWindow,
     ];
     for flag in skipped {
         if jobs.contains(flag) {
