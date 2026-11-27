@@ -53,6 +53,9 @@ fn main() {
         if has("cursor") {
             options.cursor = sharex_capture::cursor_image(None);
         }
+        if has("fps") {
+            options.show_fps = true;
+        }
         if has("compact") {
             options.compact_toolbar = true;
         }

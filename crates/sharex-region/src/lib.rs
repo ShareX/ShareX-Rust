@@ -5,6 +5,7 @@
 //! One borderless, topmost window covers each monitor. All windows render the same [`RegionCapture`] entity,
 //! which works in image pixels of the composed virtual screen; each window maps its own monitor's slice.
 
+mod fps;
 mod magnifier;
 pub mod overlay;
 mod paint;
@@ -88,6 +89,8 @@ pub struct RegionOptions {
     pub magnifier_pixel_count: u32,
     pub show_center_crosshair: bool,
     pub show_screen_crosshair: bool,
+    /// `ShowFPS`: each window redraws every frame and shows its frames per second in its top right corner.
+    pub show_fps: bool,
     /// `ToolbarItems`: Region Capture's own toolbar layout. Empty means the default layout.
     pub toolbar_items: Vec<ToolbarItemOptions>,
     /// `CompactToolbar`: small flat buttons and tight spacing, as in ShareX 21.
@@ -135,6 +138,7 @@ impl Default for RegionOptions {
             magnifier_pixel_count: 15,
             show_center_crosshair: true,
             show_screen_crosshair: false,
+            show_fps: false,
             toolbar_items: Vec::new(),
             compact_toolbar: false,
             use_custom_toolbar_button_size: false,
@@ -235,6 +239,8 @@ struct Slot {
     stale: Vec<Arc<RenderImage>>,
     /// Where the main toolbar was laid out in this window, while it is shown.
     toolbar_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// Counts this window's frames while `ShowFPS` is on.
+    fps: fps::FpsCounter,
 }
 
 /// The state shared by all Region Capture windows.
@@ -1608,6 +1614,17 @@ impl Render for RegionCapture {
             let y = y.clamp(0.0, (f32::from(monitor_size.height) - h).max(0.0));
             hud = hud.child(div().absolute().left(px(x)).top(px(y)).child(info_panel(text, &p)));
         }
+        if self.options.show_fps {
+            // Redraws every frame, so the count is how fast Region Capture can draw, up to the display's rate.
+            window.request_animation_frame();
+            let fps = self.slots.get_mut(&window.window_handle().window_id()).and_then(|slot| {
+                slot.fps.tick(std::time::Instant::now());
+                slot.fps.fps()
+            });
+            if let Some(fps) = fps {
+                hud = hud.child(div().absolute().top(px(10.0)).right(px(10.0)).child(info_panel(format!("FPS: {fps}"), &p)));
+            }
+        }
 
         let show_toolbar = monitor_index == self.toolbar_monitor() && self.color_pick.is_none() && !self.toolbar_hidden && self.options.enable_annotations;
         let toolbar = show_toolbar.then(|| {
@@ -2109,7 +2126,7 @@ fn start_with(
         };
         let any: AnyWindowHandle = handle.into();
         state.update(cx, |s, _| {
-            s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layers: AnnotationLayers::default(), layer_dirty: true, dim: None, stale: Vec::new(), toolbar_bounds: Default::default() });
+            s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layers: AnnotationLayers::default(), layer_dirty: true, dim: None, stale: Vec::new(), toolbar_bounds: Default::default(), fps: Default::default() });
         });
     }
     // A compositor can close one overlay by itself (layer surface `closed`: monitor unplugged, session locked).

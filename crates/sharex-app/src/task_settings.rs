@@ -717,6 +717,7 @@ impl Pages {
                         self.number(m::TaskSettingsWindow_MagnifierPixelCount, r("MagnifierPixelCount"), 3.0, 35.0),
                         self.check(m::TaskSettingsWindow_ShowCenterCrosshair, r("ShowCenterCrosshair"), g),
                         self.check(m::TaskSettingsWindow_ShowScreenWideCrosshair, r("ShowScreenCrosshair"), g),
+                        self.check(m::TaskSettingsWindow_ShowFPS, r("ShowFPS"), g),
                     ],
                 ),
             ],

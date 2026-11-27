@@ -806,6 +806,10 @@ pub struct RegionCaptureOptions {
     pub magnifier_pixel_count: i32,
     pub show_center_crosshair: bool,
     pub show_screen_crosshair: bool,
+    /// `ShowFPS`: the frames per second in the top right corner of the screen (ShareX 21 had it; the Avalonia app
+    /// does not).
+    #[serde(rename = "ShowFPS")]
+    pub show_fps: bool,
     pub toolbar_position: DPoint,
     #[serde(flatten)]
     pub other: Other,
@@ -839,6 +843,7 @@ impl Default for RegionCaptureOptions {
             magnifier_pixel_count: 15,
             show_center_crosshair: true,
             show_screen_crosshair: false,
+            show_fps: false,
             toolbar_position: DPoint::default(),
             other: Other::new(),
         }
@@ -1490,6 +1495,15 @@ mod image_capture_tools_tests {
         assert_eq!(serde_json::from_value::<ImageCombinerOptions>(written).unwrap(), o);
         let tools: TaskSettingsTools = serde_json::from_str(r#"{ "ImageCombinerOptions": null }"#).unwrap();
         assert_eq!(tools.image_combiner_options, defaults);
+    }
+
+    #[test]
+    fn region_capture_show_fps_reads_and_writes_the_sharex_key() {
+        assert!(!RegionCaptureOptions::default().show_fps);
+        let rc: RegionCaptureOptions = serde_json::from_value(serde_json::json!({ "ShowFPS": true })).unwrap();
+        assert!(rc.show_fps);
+        assert!(!rc.other.contains_key("ShowFPS"));
+        assert_eq!(serde_json::to_value(&rc).unwrap()["ShowFPS"], true);
     }
 
     #[test]
