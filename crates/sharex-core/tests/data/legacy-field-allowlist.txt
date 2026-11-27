@@ -45,10 +45,7 @@ TaskSettingsCapture.OCROptions # Capture tool options are not modelled yet; kept
 TaskSettingsCapture.ScrollingCaptureOptions # Capture tool options are not modelled yet; kept through `other`
 TaskSettingsTools.AIOptions # Tool options for tools that are not ported yet; kept through `other`
 TaskSettingsTools.BackgroundRemoverOptions # Tool options for tools that are not ported yet; kept through `other`
-TaskSettingsTools.BorderlessWindowSettings # Tool options for tools that are not ported yet; kept through `other`
-TaskSettingsTools.ColorPickerOptions # Tool options for tools that are not ported yet; kept through `other`
 TaskSettingsTools.IndexerSettings # Tool options for tools that are not ported yet; kept through `other`
-TaskSettingsTools.MouseHighlighterOptions # Tool options for tools that are not ported yet; kept through `other`
 TaskSettingsTools.VideoConverterOptions # Tool options for tools that are not ported yet; kept through `other`
 TaskSettingsTools.VideoThumbnailOptions # Tool options for tools that are not ported yet; kept through `other`
 

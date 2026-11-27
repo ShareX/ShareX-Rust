@@ -236,6 +236,9 @@
     "ExternalPrograms": [],
     "UseDefaultToolsSettings": true,
     "ToolsSettings": {
+      "ColorPickerOptions": {
+        "RecentColorsSelected": true
+      },
       "ScreenColorPickerOptions": {
         "Format": "$HEX",
         "FormatCtrl": "$r255, $g255, $b255",
@@ -358,6 +361,33 @@
         "BorderSize": 2,
         "BorderColor": "100, 149, 237",
         "MinimizeSize": "100, 100"
+      },
+      "MouseHighlighterOptions": {
+        "AutoActivate": false,
+        "Mode": "Ripple",
+        "HighlightPrimaryClicks": true,
+        "PrimaryColor": "166, 54, 169, 225",
+        "ShowPrimaryReleaseCrosshairs": false,
+        "HighlightSecondaryClicks": true,
+        "SecondaryColor": "166, 89, 184, 106",
+        "ShowSecondaryReleaseCrosshairs": false,
+        "HighlightMiddleClicks": true,
+        "MiddleColor": "166, 242, 193, 78",
+        "ShowMiddleReleaseCrosshairs": false,
+        "AlwaysColor": "0, 255, 255, 255",
+        "Radius": 20,
+        "FadeDelay": 500,
+        "FadeDuration": 250,
+        "RippleSize": 60,
+        "RippleIntensity": 0.7,
+        "RippleDuration": 500,
+        "FollowCursorWhileHeld": true
+      },
+      "BorderlessWindowSettings": {
+        "RememberWindowTitle": true,
+        "WindowTitle": "",
+        "AutoCloseWindow": false,
+        "ExcludeTaskbarArea": false
       },
       "ImageCombinerOptions": {
         "Orientation": "Vertical",
