@@ -23,6 +23,30 @@ pub fn system_option_string(name: &str) -> Option<String> {
     }
 }
 
+/// A time zone the system lists (`TimeZoneInfo` from `GetSystemTimeZones`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SystemTimeZone {
+    /// `Id`: the Windows id, such as `"Tokyo Standard Time"`.
+    pub id: String,
+    /// `DisplayName`, such as `"(UTC+09:00) Osaka, Sapporo, Tokyo"`.
+    pub display_name: String,
+    /// `BaseUtcOffset` in minutes.
+    pub base_utc_offset_minutes: i32,
+}
+
+/// The system's own time zones where it has a list .NET reads (Windows' registry); `None` elsewhere, where the
+/// caller lists the IANA zones as .NET does from the time zone database.
+pub fn system_time_zones() -> Option<Vec<SystemTimeZone>> {
+    #[cfg(windows)]
+    {
+        windows::system_time_zones()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Gives the finished file `from` the name `to` in one step, failing instead of replacing a file named `to`, like
 /// .NET's `File.Move`. Both paths must be in the same folder. Windows: `MoveFileExW` without
 /// `MOVEFILE_REPLACE_EXISTING`, which also works on FAT32 and exFAT. Elsewhere: a hard link, then `from` is

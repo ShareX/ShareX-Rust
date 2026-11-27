@@ -181,9 +181,24 @@ impl TimeZone {
         Self::parse(id)
     }
 
-    /// Selectable `(id, display_label)` time zone entries from `chrono_tz::TZ_VARIANTS`,
-    /// sorted by standard UTC offset ascending then zone id.
+    /// `TimeZoneInfo.GetSystemTimeZones` as `(id, display name)`: on Windows the system's zones by their Windows
+    /// ids, sorted by base offset and then by display name ordinally, as .NET sorts them ("(UTC) Coordinated
+    /// Universal Time" for `UTC`); elsewhere the IANA zones of `chrono_tz`, sorted by standard offset and then id.
     pub fn system_time_zones() -> Vec<(String, String)> {
+        static ZONES: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+        ZONES
+            .get_or_init(|| {
+                match crate::sys::system_time_zones().filter(|z| !z.is_empty()) {
+                    Some(zones) => sorted_system_zones(zones),
+                    None => Self::iana_time_zones(),
+                }
+            })
+            .clone()
+    }
+
+    /// The IANA zones of `chrono_tz` as `(id, "(UTC+hh:mm) id")`, sorted by standard UTC offset and then id: the
+    /// list where the system has none of its own.
+    pub fn iana_time_zones() -> Vec<(String, String)> {
         static ZONES: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
         ZONES
             .get_or_init(|| {
@@ -247,6 +262,12 @@ impl Default for TimeZone {
     fn default() -> Self {
         Self::utc()
     }
+}
+
+/// .NET's order for `GetSystemTimeZones`: `BaseUtcOffset`, then `string.CompareOrdinal` of `DisplayName`.
+fn sorted_system_zones(mut zones: Vec<crate::sys::SystemTimeZone>) -> Vec<(String, String)> {
+    zones.sort_by(|a, b| a.base_utc_offset_minutes.cmp(&b.base_utc_offset_minutes).then_with(|| a.display_name.encode_utf16().cmp(b.display_name.encode_utf16())));
+    zones.into_iter().map(|z| (z.id, z.display_name)).collect()
 }
 
 /// Windows time zone ids to their primary IANA zone (CLDR `windowsZones.xml`, territory 001), as .NET uses to
@@ -1209,6 +1230,26 @@ fn hostname() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_zones_sort_by_offset_then_display_name() {
+        let z = |id: &str, name: &str, offset: i32| crate::sys::SystemTimeZone { id: id.into(), display_name: name.into(), base_utc_offset_minutes: offset };
+        let sorted = sorted_system_zones(vec![
+            z("Tokyo Standard Time", "(UTC+09:00) Osaka, Sapporo, Tokyo", 540),
+            z("UTC", "(UTC) Coordinated Universal Time", 0),
+            z("GMT Standard Time", "(UTC+00:00) Dublin, Edinburgh, Lisbon, London", 0),
+            z("Dateline Standard Time", "(UTC-12:00) International Date Line West", -720),
+        ]);
+        let ids: Vec<&str> = sorted.iter().map(|(id, _)| id.as_str()).collect();
+        // Ordinally ')' (41) comes before '+' (43), so "(UTC)" comes before "(UTC+00:00)".
+        assert_eq!(ids, ["Dateline Standard Time", "UTC", "GMT Standard Time", "Tokyo Standard Time"]);
+        // Windows lists its own zones, UTC among them under its .NET name.
+        if cfg!(windows) {
+            assert!(TimeZone::system_time_zones().contains(&("UTC".into(), "(UTC) Coordinated Universal Time".into())));
+        }
+        // A Windows id still resolves for the file names.
+        assert_eq!(TimeZone::from_id("Tokyo Standard Time").iana_id(), Some("Asia/Tokyo"));
+    }
     use chrono::TimeZone as _;
     #[test]
     fn date_and_random() {
@@ -1621,7 +1662,7 @@ mod tests {
 
     #[test]
     fn system_time_zones_lists_and_resolves() {
-        let zones = TimeZone::system_time_zones();
+        let zones = TimeZone::iana_time_zones();
         assert_eq!(zones.len(), chrono_tz::TZ_VARIANTS.len());
         assert!(zones.contains(&("UTC".into(), "(UTC+00:00) UTC".into())));
         assert!(zones.contains(&("Asia/Tokyo".into(), "(UTC+09:00) Asia/Tokyo".into())));

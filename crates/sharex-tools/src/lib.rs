@@ -2,6 +2,7 @@
 //! plain results, so the window can be built on top of it and the behaviour is tested without one. Hot-path crates do
 //! not depend on this crate (R003 §6 rule 2).
 
+pub mod analyze_image;
 pub mod animated_gif_trimmer;
 pub mod borderless_window;
 pub mod color_picker;

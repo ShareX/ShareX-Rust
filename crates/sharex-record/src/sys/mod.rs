@@ -4,7 +4,10 @@
 //! Windows (#589), Linux (#590), and macOS (#591) can be implemented independently.
 
 #[cfg(target_os = "windows")]
-mod windows;
+pub mod windows;
+#[cfg(all(test, not(target_os = "windows")))]
+#[path = "windows/layout.rs"]
+mod windows_layout;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
