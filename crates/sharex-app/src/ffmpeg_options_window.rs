@@ -1154,9 +1154,12 @@ impl FfmpegOptionsWindow {
             .items_center()
             .child(
                 div().flex_1().min_w_0().mr(px(4.0)).child(
-                    sharex_ui::a11y::text_input(
-                        Input::new(&state).appearance(false).px_0(),
-                        field.label(),
+                    sharex_ui::text_menu::input(
+                        sharex_ui::a11y::text_input(
+                            Input::new(&state).appearance(false).px_0(),
+                            field.label(),
+                        ),
+                        &state,
                     ),
                 ),
             )
@@ -1339,13 +1342,16 @@ impl FfmpegOptionsWindow {
                                 .w_full()
                                 .child(
                                     div().flex_1().min_w_0().child(
-                                        sharex_ui::a11y::text_input(
-                                            Input::new(&self.cli_path_input)
-                                                .appearance(false)
-                                                .px_0(),
-                                            tr(sc::FFmpegOptionsWindow_Path_to_ffmpeg),
-                                        )
-                                        .readonly(!override_cli),
+                                        sharex_ui::text_menu::input(
+                                            sharex_ui::a11y::text_input(
+                                                Input::new(&self.cli_path_input)
+                                                    .appearance(false)
+                                                    .px_0(),
+                                                tr(sc::FFmpegOptionsWindow_Path_to_ffmpeg),
+                                            )
+                                            .readonly(!override_cli),
+                                            &self.cli_path_input,
+                                        ),
                                     ),
                                 )
                                 .when(!override_cli, |d| d.child(fields::disabled_input_cover())),
@@ -2175,9 +2181,12 @@ impl FfmpegOptionsWindow {
                 fields::text_box_for(&user_args_focus, true, p)
                     .w_full()
                     .child(
-                        div().flex_1().min_w_0().child(sharex_ui::a11y::text_input(
-                            Input::new(&self.user_args_input).appearance(false).px_0(),
-                            tr(sc::FFmpegOptionsWindow_Additional_arguments),
+                        div().flex_1().min_w_0().child(sharex_ui::text_menu::input(
+                            sharex_ui::a11y::text_input(
+                                Input::new(&self.user_args_input).appearance(false).px_0(),
+                                tr(sc::FFmpegOptionsWindow_Additional_arguments),
+                            ),
+                            &self.user_args_input,
                         )),
                     ),
             );
@@ -2226,13 +2235,14 @@ impl FfmpegOptionsWindow {
                     .text_size(px(13.0))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(hsla(p.text))
-                    .child(
+                    .child(sharex_ui::text_menu::textarea(
                         Textarea::new(&self.command_input)
                             .appearance(false)
                             .aria_label(tr(sc::FFmpegOptionsWindow_FFmpeg_command))
                             .readonly(!use_custom)
                             .h_full(),
-                    ),
+                        &self.command_input,
+                    )),
             );
 
         div()
