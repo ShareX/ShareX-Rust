@@ -37,4 +37,9 @@ mod other {
     pub fn set_opacity(_handle: Handle, _alpha: u8) -> anyhow::Result<()> {
         anyhow::bail!("changing other windows is not supported on this platform")
     }
+
+    /// ShareX reads the foreground window with user32 only.
+    pub fn is_active_window_fullscreen() -> bool {
+        false
+    }
 }

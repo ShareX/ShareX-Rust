@@ -92,6 +92,21 @@ pub fn set_top_most(handle: Handle, top_most: bool) -> anyhow::Result<()> {
 }
 
 /// `WindowInfo.Opacity` setter: layered with this alpha below 255, not layered at 255.
+/// `CaptureHelpers.IsActiveWindowFullscreen`: whether the foreground window covers its monitor (always `false` where
+/// ShareX can't tell, outside Windows).
+pub fn is_active_window_fullscreen() -> bool {
+    crate::sys::inspect_window::is_active_window_fullscreen()
+}
+
+/// The test of `IsActiveWindowFullscreen`: a window that isn't the desktop (`Progman`, `WorkerW`) and whose rectangle
+/// contains its monitor's (`Rectangle.Contains`).
+pub fn covers_monitor(class_name: &str, window: Rect, monitor: Rect) -> bool {
+    if ["Progman", "WorkerW"].iter().any(|c| c.eq_ignore_ascii_case(class_name)) {
+        return false;
+    }
+    window.x <= monitor.x && monitor.x + monitor.width <= window.x + window.width && window.y <= monitor.y && monitor.y + monitor.height <= window.y + window.height
+}
+
 pub fn set_opacity(handle: Handle, alpha: u8) -> anyhow::Result<()> {
     crate::sys::inspect_window::set_opacity(handle, alpha)
 }
@@ -194,6 +209,16 @@ pub fn format_window_styles(value: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_covering_its_monitor_is_fullscreen_unless_it_is_the_desktop() {
+        let monitor = Rect { x: 0, y: 0, width: 1920, height: 1080 };
+        assert!(covers_monitor("UnityWndClass", monitor, monitor));
+        assert!(covers_monitor("Chrome_WidgetWin_1", Rect { x: -8, y: -8, width: 1936, height: 1096 }, monitor));
+        assert!(!covers_monitor("Notepad", Rect { x: 0, y: 0, width: 1920, height: 1040 }, monitor));
+        assert!(!covers_monitor("WorkerW", monitor, monitor));
+        assert!(!covers_monitor("progman", monitor, monitor));
+    }
 
     #[test]
     fn style_names_follow_dotnet_flags_formatting() {
