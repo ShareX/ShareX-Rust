@@ -1,6 +1,9 @@
 //! The Task settings window (`TaskSettingsWindow`, pages from `TaskSettingsPageBuilder`), for the default task
 //! settings or a hotkey's own. A hotkey's sections show the default values, disabled, until "Override" is checked.
 
+#[path = "task_settings_screen_recorder.rs"]
+mod screen_recorder;
+
 use crate::destination_menu_model::{destinations_overridden, set_destinations_overridden};
 use crate::menus::{destination_entries, DestinationBinding, DestinationTarget};
 use crate::state::AppState;
@@ -176,6 +179,7 @@ impl Pages {
                         ui.update(cx, |u, _| {
                             u.inputs.clear();
                             u.canvas_color_open = false;
+                            u.screen_recorder.close_combo();
                         });
                     }
                 },
@@ -1562,6 +1566,10 @@ struct TaskSettingsUiState {
     canvas_color_open: bool,
     /// The Mouse highlighter page's settings, made the first time the page shows.
     mouse_highlighter: Option<Entity<crate::mouse_highlighter_settings::MouseHighlighterSettings>>,
+    /// Cached capture devices and dropdown state for the Screen recorder page.
+    screen_recorder: screen_recorder::ScreenRecorderUiState,
+    /// Weak handle to the owning `SettingsView` for cross-page navigation buttons.
+    settings_view: Option<gpui::WeakEntity<sharex_ui::settings::SettingsView>>,
 }
 
 impl TaskSettingsUiState {
@@ -1570,6 +1578,8 @@ impl TaskSettingsUiState {
             inputs: HashMap::new(),
             canvas_color_open: false,
             mouse_highlighter: None,
+            screen_recorder: screen_recorder::ScreenRecorderUiState::new(),
+            settings_view: None,
         }
     }
 }
@@ -1610,23 +1620,34 @@ fn format_number_input(v: f64, is_float: bool) -> String {
 
 type GetNumber = Rc<dyn Fn(&App) -> f64>;
 type SetNumber = Rc<dyn Fn(f64, &mut App)>;
+type StepNumber = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 #[derive(Clone, Copy)]
 struct NumberSpec {
     min: f64,
     max: f64,
     step: f64,
+    width: f32,
     is_float: bool,
     enabled: bool,
 }
 
 impl NumberSpec {
     const fn int(min: f64, max: f64) -> Self {
-        Self { min, max, step: 1.0, is_float: false, enabled: true }
+        Self { min, max, step: 1.0, width: 130.0, is_float: false, enabled: true }
+    }
+
+    const fn int_step(min: f64, max: f64, step: f64) -> Self {
+        Self { min, max, step, width: 130.0, is_float: false, enabled: true }
     }
 
     const fn float(min: f64, max: f64, step: f64) -> Self {
-        Self { min, max, step, is_float: true, enabled: true }
+        Self { min, max, step, width: 130.0, is_float: true, enabled: true }
+    }
+
+    const fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
     }
 
     const fn enabled(mut self, enabled: bool) -> Self {
@@ -1676,43 +1697,57 @@ fn number_control(
         }
     };
     let icon_fg = if enabled { p.text } else { disabled_foreground(&p) };
+    let on_step: StepNumber = {
+        let (up, down) = (Rc::new(step_btn(spec.step)), Rc::new(step_btn(-spec.step)));
+        Rc::new(move |increment, window, cx| {
+            if !enabled {
+                return;
+            }
+            let click = gpui::ClickEvent::default();
+            if increment { up(&click, window, cx) } else { down(&click, window, cx) }
+        })
+    };
+    let spin = sharex_ui::a11y::RangeA11y::new(name, current, spec.min, spec.max, spec.step);
     sharex_ui::focus::skip_input(&state, !enabled, cx);
-    settings_text_box(enabled, &p, &Theme::get(cx).density)
-        .w(px(130.0))
-        .h(px(Theme::get(cx).density.settings_number_box_height))
-        .pr(px(0.0))
-        .child(div().flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&state), name).text_center().disabled(!enabled), &state)))
+    spin.apply(div().id(SharedString::from(format!("{key}-number"))), gpui::Role::SpinButton, on_step)
         .child(
-            div()
-                .h_full()
-                .flex()
+            settings_text_box(enabled, &p, &Theme::get(cx).density)
+                .w(px(spec.width))
+                .h(px(Theme::get(cx).density.settings_number_box_height))
+                .pr(px(0.0))
+                .child(div().flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&state), name).text_center().disabled(!enabled), &state)))
                 .child(
                     div()
-                        .id(SharedString::from(format!("{key}-up")))
-                        .w(px(34.0))
                         .h_full()
-                        .border_l_1()
-                        .border_color(hsla(p.border))
                         .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon(i::CHEVRON_UP, 16.0, icon_fg))
-                        .when(enabled, |d| d.hover(|s| s.bg(hsla(p.control_background_hover))).on_click(step_btn(spec.step))),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("{key}-down")))
-                        .w(px(34.0))
-                        .h_full()
-                        .border_l_1()
-                        .border_color(hsla(p.border))
-                        .rounded_tr(px(4.0))
-                        .rounded_br(px(4.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon(i::CHEVRON_DOWN, 16.0, icon_fg))
-                        .when(enabled, |d| d.hover(|s| s.bg(hsla(p.control_background_hover))).on_click(step_btn(-spec.step))),
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("{key}-up")))
+                                .w(px(34.0))
+                                .h_full()
+                                .border_l_1()
+                                .border_color(hsla(p.border))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon(i::CHEVRON_UP, 16.0, icon_fg))
+                                .when(enabled, |d| d.hover(|s| s.bg(hsla(p.control_background_hover))).on_click(step_btn(spec.step))),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("{key}-down")))
+                                .w(px(34.0))
+                                .h_full()
+                                .border_l_1()
+                                .border_color(hsla(p.border))
+                                .rounded_tr(px(4.0))
+                                .rounded_br(px(4.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon(i::CHEVRON_DOWN, 16.0, icon_fg))
+                                .when(enabled, |d| d.hover(|s| s.bg(hsla(p.control_background_hover))).on_click(step_btn(-spec.step))),
+                        ),
                 ),
         )
         .into_any_element()
@@ -1752,9 +1787,12 @@ fn time_zone_options() -> (Vec<String>, Vec<SharedString>) {
 }
 
 fn time_zone_index(ids: &[String], tz: &name_parser::TimeZone) -> usize {
-    let target = tz.iana_id().unwrap_or_else(|| tz.id());
+    // The stored id when it is listed (a Windows id on Windows, an IANA id elsewhere), else a listed zone that
+    // resolves to the same IANA zone.
+    let target = tz.iana_id();
     ids.iter()
-        .position(|id| id == target)
+        .position(|id| id == tz.id())
+        .or_else(|| target.and_then(|t| ids.iter().position(|id| name_parser::TimeZone::parse(id).iana_id() == Some(t))))
         .or_else(|| ids.iter().position(|id| id == "UTC"))
         .unwrap_or(0)
 }
@@ -1906,6 +1944,7 @@ fn pages(t: Target, filters_editor: &Entity<UploaderFiltersEditorState>, ui: &En
     pages.push(child(p.thumbnail_page()));
     pages.push(p.capture_page(ui));
     pages.push(child(p.region_page()));
+    pages.push(child(p.screen_recorder_page(ui, cx)));
     pages.push(p.upload_page(cx));
     pages.push(child(p.file_naming_page()));
     pages.push(child(p.clipboard_page()));
@@ -1934,9 +1973,10 @@ fn open(t: Target, cx: &mut App) {
     };
     let filters_editor = cx.new(|_| UploaderFiltersEditorState::new());
     let ui_state = cx.new(|_| TaskSettingsUiState::new());
+    let ui_for_pages = ui_state.clone();
     match sharex_ui::settings::open_settings_window(
         &title,
-        move |cx| pages(t, &filters_editor, &ui_state, cx),
+        move |cx| pages(t, &filters_editor, &ui_for_pages, cx),
         |cx| {
             crate::main_window::refresh(cx);
             cx.refresh_windows();
@@ -1944,7 +1984,19 @@ fn open(t: Target, cx: &mut App) {
         cx,
     ) {
         Ok(handle) => {
+            let ui_for_view = ui_state.clone();
             let _ = handle.update(cx, |view, window, cx| {
+                let weak_view = cx.entity().downgrade();
+                ui_for_view.update(cx, |u, _| u.settings_view = Some(weak_view));
+                let ui_select = ui_for_view.clone();
+                view.on_select = Some(Rc::new(move |id, cx| {
+                    ui_select.update(cx, |u, _| {
+                        u.screen_recorder.close_combo();
+                        if id == "capture-screen-recorder" {
+                            u.screen_recorder.refresh_all();
+                        }
+                    });
+                }));
                 view.section_title_top = 1.0;
                 // The caption's close button and Escape.
                 view.on_close(window, cx, |_, cx| {
@@ -1991,8 +2043,10 @@ mod tests {
         let (ids, labels) = time_zone_options();
         assert_eq!(ids.len(), labels.len());
         assert_eq!(ids[time_zone_index(&ids, &name_parser::TimeZone::utc())], "UTC");
-        assert_eq!(ids[time_zone_index(&ids, &name_parser::TimeZone::from_id("Asia/Tokyo"))], "Asia/Tokyo");
-        assert_eq!(ids[time_zone_index(&ids, &name_parser::TimeZone::from_id("W. Europe Standard Time"))], "Europe/Berlin");
+        // Windows lists its own zones by Windows id, elsewhere the IANA zones are listed.
+        let pick = |windows: &'static str, iana: &'static str| if cfg!(windows) { windows } else { iana };
+        assert_eq!(ids[time_zone_index(&ids, &name_parser::TimeZone::from_id("Asia/Tokyo"))], pick("Tokyo Standard Time", "Asia/Tokyo"));
+        assert_eq!(ids[time_zone_index(&ids, &name_parser::TimeZone::from_id("W. Europe Standard Time"))], pick("W. Europe Standard Time", "Europe/Berlin"));
         assert_eq!(ids[time_zone_index(&ids, &name_parser::TimeZone::from_id("Mars/Phobos"))], "UTC");
     }
 

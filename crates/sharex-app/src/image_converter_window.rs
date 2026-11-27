@@ -97,6 +97,8 @@ pub fn slider_value(value: f32) -> u8 {
 /// The preview: the image, its size in pixels, and `PreviewSizeText`.
 struct Preview {
     image: Arc<RenderImage>,
+    /// The decoded preview, for the image viewer.
+    source: Arc<image::RgbaImage>,
     width: u32,
     height: u32,
 }
@@ -320,8 +322,8 @@ impl ImageConverterWindow {
                     }
                     let image = image::load_from_memory(&preview.data)?.into_rgba8();
                     let (w, h) = image.dimensions();
-                    let image = sharex_editor::surface::render_image(&image, 0, 0, w, h);
-                    Ok((Some(Preview { image, width: w, height: h }), size))
+                    let render = sharex_editor::surface::render_image(&image, 0, 0, w, h);
+                    Ok((Some(Preview { image: render, source: Arc::new(image), width: w, height: h }), size))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -844,6 +846,20 @@ impl ImageConverterWindow {
         }
         if let Some(preview) = &self.preview {
             let (image, w, h) = (preview.image.clone(), preview.width as f32, preview.height as f32);
+            let source = preview.source.clone();
+            // `OnPreviewPointerPressed`: the preview in the image viewer, named after the previewed file (`Cursor="Hand"`).
+            let name = Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned());
+            body = body.child(
+                div()
+                    .id("convert-preview-viewer")
+                    .absolute()
+                    .top(px(12.0))
+                    .left(px(12.0))
+                    .right(px(12.0))
+                    .bottom(px(12.0))
+                    .cursor_pointer()
+                    .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| crate::image_viewer::show_image(source.clone(), name.clone(), cx)),
+            );
             body = body.child(
                 canvas(
                     |_, _, _| (),

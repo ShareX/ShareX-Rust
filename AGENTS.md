@@ -79,6 +79,21 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
 9. **Numbers are measured or estimated, and says which** (R002 P5, P6). Do not write a performance claim without one.
 10. **Nobody waits on a person who is away.** If you are blocked on a decision, write down the choice you made and why in
     the PR, build it so it is easy to change, and carry on. The lead can reverse it.
+11. **Run the deployed app, not a temporary build** (Michael, 27 Nov 2026). When you build ShareX to run it on a
+    person's machine (to try a change, take a screenshot, or hand it over), update the copy that is already deployed
+    there and run that copy. Do not leave a second ShareX running from `target/`, where it fights the deployed one for
+    the hotkeys, the tray icon and the settings folder, and the person keeps using the old build.
+    - Use the machine's own rebuild script when it has one. On the Windows ARM64 laptop that is
+      `sharex-build-arm64.cmd`, on `PATH`: run it instead of `cargo run`.
+    - Otherwise do it by hand: build release (`cargo build --release -p sharex -p sharex-native-messaging-host`), find
+      the deployed folder from the running process (Windows: `(Get-Process sharex).Path`; Linux and macOS:
+      `readlink /proc/<pid>/exe` or `ps -o comm= -p <pid>`), stop that process (and `sharex-native-messaging-host`),
+      copy the new executables and the files that ship with them (section "Build and run" in
+      `docs/rust/DEVELOPMENT.md`) over the deployed ones, and start the deployed executable with the arguments it was
+      using.
+    - If no copy is deployed on that machine, say so and ask where it should go before installing one. Never overwrite
+      the C# ShareX.
+    - Say in your reply which path you overwrote and that the new build is the one running.
 
 ## 3. Who owns what (proposal, to confirm)
 

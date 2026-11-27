@@ -23,6 +23,45 @@ pub fn system_option_string(name: &str) -> Option<String> {
     }
 }
 
+/// A time zone the system lists (`TimeZoneInfo` from `GetSystemTimeZones`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SystemTimeZone {
+    /// `Id`: the Windows id, such as `"Tokyo Standard Time"`.
+    pub id: String,
+    /// `DisplayName`, such as `"(UTC+09:00) Osaka, Sapporo, Tokyo"`.
+    pub display_name: String,
+    /// `BaseUtcOffset` in minutes.
+    pub base_utc_offset_minutes: i32,
+}
+
+/// The system's own time zones where it has a list .NET reads (Windows' registry); `None` elsewhere, where the
+/// caller lists the IANA zones as .NET does from the time zone database.
+pub fn system_time_zones() -> Option<Vec<SystemTimeZone>> {
+    #[cfg(windows)]
+    {
+        windows::system_time_zones()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// `Process.Start` with `UseShellExecute = false` and `CreateNoWindow = hidden`, then `WaitForExit`: runs `program`
+/// with the `arguments` command line and waits for it to end. Windows gets the arguments as they are; elsewhere
+/// they are split as .NET splits them ([`crate::external_program::split_arguments`]).
+pub fn run_program(program: &std::path::Path, arguments: &str, hidden: bool) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        windows::run_program(program, arguments, hidden)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hidden;
+        std::process::Command::new(program).args(crate::external_program::split_arguments(arguments)).status().map(|_| ())
+    }
+}
+
 /// Gives the finished file `from` the name `to` in one step, failing instead of replacing a file named `to`, like
 /// .NET's `File.Move`. Both paths must be in the same folder. Windows: `MoveFileExW` without
 /// `MOVEFILE_REPLACE_EXISTING`, which also works on FAT32 and exFAT. Elsewhere: a hard link, then `from` is

@@ -134,9 +134,6 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         AfterCaptureTasks::OpenInPhotoEditor,
         AfterCaptureTasks::PinToScreen,
         AfterCaptureTasks::SendImageToPrinter,
-        AfterCaptureTasks::PerformActions,
-        AfterCaptureTasks::AnalyzeImage,
-        AfterCaptureTasks::ScanQRCode,
         AfterCaptureTasks::DoOCR,
         AfterCaptureTasks::ShowBeforeUploadWindow,
     ];
@@ -181,11 +178,7 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
     }
 
     let image_settings = task.image();
-    let uploads = jobs.contains(AfterCaptureTasks::UploadImageToHost);
-    let saves = uploads
-        || jobs.contains(AfterCaptureTasks::SaveImageToFile)
-        || jobs.contains(AfterCaptureTasks::SaveImageToFileWithDialog)
-        || jobs.contains(AfterCaptureTasks::SaveThumbnailImageToFile);
+    let saves = encodes_image(jobs);
     let mut encoded = None;
     if saves {
         let auto_jpeg = (image_settings.image_auto_use_jpeg && image_settings.image_format != ImageFormat::JPEG)
@@ -202,7 +195,7 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         None => task_helpers::get_file_name(&mut state.config, &task, Some(extension), &metadata),
     };
 
-    let target = (encoded.is_some() && jobs.contains(AfterCaptureTasks::SaveImageToFile)).then(|| {
+    let target = (encoded.is_some() && saves_to_screenshots_folder(jobs)).then(|| {
         let folder = task_helpers::get_screenshots_folder(&state.paths, &state.config, &task, &metadata);
         task_helpers::handle_exists_file(folder.join(&item.file_name), image_settings.file_exist_action)
     });
@@ -231,6 +224,24 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         }
         Some(ExistingFile::Cancel) | None => after_image_saved(item, encoded, metadata, task, cx),
     }
+}
+
+/// Whether the task encodes the image (`PrepareImage`): to save it, upload it, or hand its file to Analyze image.
+fn encodes_image(jobs: AfterCaptureTasks) -> bool {
+    [
+        AfterCaptureTasks::UploadImageToHost,
+        AfterCaptureTasks::SaveImageToFile,
+        AfterCaptureTasks::SaveImageToFileWithDialog,
+        AfterCaptureTasks::SaveThumbnailImageToFile,
+        AfterCaptureTasks::AnalyzeImage,
+    ]
+    .into_iter()
+    .any(|t| jobs.contains(t))
+}
+
+/// Whether the image is saved in the screenshots folder: `SaveImageToFile`, and `AnalyzeImage`, which opens that file.
+fn saves_to_screenshots_folder(jobs: AfterCaptureTasks) -> bool {
+    jobs.contains(AfterCaptureTasks::SaveImageToFile) || jobs.contains(AfterCaptureTasks::AnalyzeImage)
 }
 
 /// Lists the task in the main window while it waits for a window (File exists, Save with dialog), or updates its row.
@@ -379,8 +390,61 @@ fn finish_capture_task(mut item: TaskItem, encoded: Option<sharex_imaging::Encod
     }
 }
 
-/// The file jobs (`DoFileJobs`), then the upload, or the history and the notification when nothing is uploaded.
-fn after_thumbnail(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+/// `DoFileJobs`' Perform actions: the task's active actions run on its file off the UI thread while it is listed as
+/// working; a changed file becomes the task's file (and what it uploads), and a result file that doesn't exist stops
+/// the task. Then the rest of the file jobs ([`after_actions`]).
+fn after_thumbnail(item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+    let actions: Vec<sharex_core::external_program::ExternalProgram> = task.external_programs.clone().unwrap_or_default().into_iter().filter(|a| a.is_active).collect();
+    let input = item.file_path.clone().filter(|p| p.is_file());
+    let Some(input) = input.filter(|_| task.after_capture_job.contains(AfterCaptureTasks::PerformActions) && !actions.is_empty()) else {
+        return after_actions(item, encoded, delete_path, metadata, task, cx);
+    };
+    list_task(&item, cx);
+    // A thread of its own: an action may be a program that stays open until the user closes it, which must not hold
+    // one of the executor's few threads.
+    let (sender, receiver) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let _ = sender.send_blocking(sharex_core::external_program::run_all(&actions, &input));
+    });
+    cx.spawn(async move |cx| {
+        let Ok(outcome) = receiver.recv().await else { return };
+        cx.update(|cx| {
+            if !still_listed(item.id, cx) {
+                return;
+            }
+            let mut item = item;
+            match outcome {
+                Ok(None) => after_actions(item, encoded, delete_path, metadata, task, cx),
+                Ok(Some(path)) => match std::fs::read(&path) {
+                    // `LoadFileStream`: the task uploads the file the actions left, named with its extension.
+                    Ok(bytes) => {
+                        let format = image::ImageFormat::from_path(&path).ok().or(encoded.as_ref().map(|e| e.format)).unwrap_or(image::ImageFormat::Png);
+                        // `ChangeFileNameExtension`: the new file's extension, or none when it has none.
+                        let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+                        item.file_name = Path::new(&item.file_name).with_extension(ext).to_string_lossy().into_owned();
+                        let delete_path = delete_path.map(|_| path.clone());
+                        item.file_path = Some(path);
+                        after_actions(item, encoded.map(|_| sharex_imaging::Encoded { bytes, format }), delete_path, metadata, task, cx);
+                    }
+                    Err(e) => stop_task(item, &format!("{e:#}"), cx),
+                },
+                Err(missing) => stop_task(item, &format!("Action result file does not exist: \"{}\"", missing.display()), cx),
+            }
+        });
+    })
+    .detach();
+}
+
+/// `StopRequested`: the task ends stopped, without uploading or reaching the history.
+fn stop_task(mut item: TaskItem, reason: &str, cx: &mut App) {
+    log::warn!("task stopped: {reason}");
+    item.status = TaskStatus::Stopped;
+    list_task(&item, cx);
+}
+
+/// The rest of the file jobs (`DoFileJobs`), then the upload, or the history and the notification when nothing is
+/// uploaded.
+fn after_actions(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
     let jobs = task.after_capture_job;
     let uploads = jobs.contains(AfterCaptureTasks::UploadImageToHost);
     if let Some(path) = item.file_path.clone() {
@@ -393,6 +457,14 @@ fn after_thumbnail(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>,
         }
         if jobs.contains(AfterCaptureTasks::ShowInExplorer) {
             show_in_explorer(&path);
+        }
+        // `TaskHelpers.AnalyzeImage(FilePath, TaskSettings)`.
+        if jobs.contains(AfterCaptureTasks::AnalyzeImage) {
+            crate::analyze_image_window::show(Some(path.clone()), &task, cx);
+        }
+        // `TaskHelpers.OpenQRCodeScanFromImageFile(FilePath)`.
+        if jobs.contains(AfterCaptureTasks::ScanQRCode) {
+            crate::qr_code_window::show(crate::qr_code_window::Start::ImageFile(path.clone()), cx);
         }
     }
 
@@ -549,6 +621,16 @@ pub fn add_to_history_with_tags(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn analyze_image_saves_the_capture_for_its_window() {
+        let analyze = AfterCaptureTasks::AnalyzeImage;
+        assert!(encodes_image(analyze) && saves_to_screenshots_folder(analyze));
+        // The QR code scan reads the task's file, so on its own nothing is saved, as in `DoAfterCaptureJobs`.
+        assert!(!encodes_image(AfterCaptureTasks::ScanQRCode));
+        assert!(encodes_image(AfterCaptureTasks::UploadImageToHost) && !saves_to_screenshots_folder(AfterCaptureTasks::UploadImageToHost));
+        assert!(saves_to_screenshots_folder(AfterCaptureTasks::SaveImageToFile));
+    }
     use std::cell::{Cell, RefCell};
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};

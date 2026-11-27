@@ -2,6 +2,8 @@
 //! tasks.
 
 pub mod about_window;
+pub mod analyze_image_options;
+pub mod analyze_image_window;
 pub mod borderless_window_window;
 pub mod after_capture_window;
 pub mod after_upload_window;
