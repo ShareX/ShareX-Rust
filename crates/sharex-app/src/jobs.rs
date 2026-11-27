@@ -63,6 +63,8 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
             Some(path) => crate::qr_code_window::show(crate::qr_code_window::Start::ImageFile(path), cx),
             None => crate::qr_code_window::open(cx),
         },
+        // `AnalyzeImage(filePath)` or `AnalyzeImage()`, with the task's tools settings.
+        HotkeyType::AnalyzeImage => crate::analyze_image_window::show(file_path.clone(), &task, cx),
         HotkeyType::QRCodeDecodeFromScreen => crate::qr_code_window::show(crate::qr_code_window::Start::ScanScreen, cx),
         HotkeyType::QRCodeScanRegion => crate::qr_code_window::show(crate::qr_code_window::Start::ScanRegion, cx),
         HotkeyType::ColorPicker => crate::color_picker_window::show(&task, cx),
@@ -676,19 +678,26 @@ pub fn select_region(task: &TaskSettings, done: Box<dyn FnOnce(Option<(image::Rg
         options.cursor = sharex_capture::cursor_image(Some(&screenshot));
     }
     let task = task.clone();
-    let done = std::cell::RefCell::new(Some(done));
+    let done = std::rc::Rc::new(std::cell::RefCell::new(Some(done)));
+    let finish = done.clone();
     let result = sharex_region::start(screenshot, options, task.image_editor_options(), cx, move |result, options, cx| {
         save_region_options(&task, options, cx);
         let selection = match result {
             sharex_region::RegionResult::Captured { image, rect, .. } => Some((image, (rect.x, rect.y))),
             _ => None,
         };
-        if let Some(done) = done.borrow_mut().take() {
+        let done = finish.borrow_mut().take();
+        if let Some(done) = done {
             done(selection, cx);
         }
     });
     if let Err(e) = result {
         log::error!("region capture failed: {e:#}");
+        // The caller still hears that nothing was captured (a window hidden for the capture comes back).
+        let done = done.borrow_mut().take();
+        if let Some(done) = done {
+            done(None, cx);
+        }
     }
 }
 
