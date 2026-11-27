@@ -172,7 +172,8 @@ pub fn read_package<R: Read + Seek>(reader: R) -> Result<ImportPackage, Transfer
         if entry.is_dir() {
             continue;
         }
-        let Some(known) = known_name(entry.name()) else { continue };
+        let name = entry.name().map_err(|e| TransferError::NotAnArchive(e.to_string()))?;
+        let Some(known) = known_name(&name) else { continue };
         if known == HISTORY_NAME {
             if package.has_history {
                 return Err(TransferError::DuplicateEntry(known.to_string()));
@@ -214,7 +215,7 @@ pub fn read_package<R: Read + Seek>(reader: R) -> Result<ImportPackage, Transfer
 /// [`MAX_UNCOMPRESSED_SIZE`] and the size its header declares; `None` when the archive has no such entry.
 pub fn read_entry_bytes(path: &Path, name: &str) -> Result<Option<Vec<u8>>, TransferError> {
     let mut archive = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(path)?)).map_err(|e| TransferError::NotAnArchive(e.to_string()))?;
-    let Some(index) = (0..archive.len()).find(|&i| archive.name_for_index(i).is_some_and(|n| n == name)) else { return Ok(None) };
+    let Some(index) = (0..archive.len()).find(|&i| archive.name_for_index(i).is_some_and(|n| n.is_ok_and(|n| n == name))) else { return Ok(None) };
     let mut entry = archive.by_index(index).map_err(|e| TransferError::Damaged { name: name.to_string(), reason: e.to_string() })?;
     let declared = entry.size();
     if declared > MAX_UNCOMPRESSED_SIZE {

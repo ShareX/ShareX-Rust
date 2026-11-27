@@ -14,7 +14,7 @@ log.workspace = true
 dirs.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
-zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
 sharex-l10n.workspace = true
 fastrand = "2"
 uuid.workspace = true

@@ -77,7 +77,7 @@ fn extract_within(package: &Path, destination: &Path, limit: u64) -> std::io::Re
     let mut config = None;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(std::io::Error::other)?;
-        let name = entry.name().replace('\\', "/");
+        let name = entry.name().map_err(std::io::Error::other)?.replace('\\', "/");
         let file_name = name.rsplit('/').next().unwrap_or("").to_string();
         if sharex_core::files::is_image_file(Path::new(&file_name)) {
             // Only plain relative names: no root, no drive, no `..` (`fullPath.StartsWith(destination)`).
