@@ -167,7 +167,10 @@ impl MoveTool {
         let doc = host.document_mut().unwrap();
         if self.guide_index >= 0 {
             let i = self.guide_index as usize;
-            let g = doc.guides[i];
+            let Some(&g) = doc.guides.get(i) else {
+                self.guide_index = -1;
+                return;
+            };
             let outside = g.position < 0.0 || g.position > (if g.horizontal { doc.height() } else { doc.width() }) as f32;
             if outside {
                 doc.guides.remove(i);
@@ -309,12 +312,17 @@ impl Tool for MoveTool {
         }
         let Some(doc) = host.document_mut() else { return };
         if self.guide_index >= 0 {
-            let g = &mut doc.guides[self.guide_index as usize];
+            // An undo may have taken the guide away (C# throws here).
+            let Some(g) = doc.guides.get_mut(self.guide_index as usize) else {
+                self.guide_index = -1;
+                self.moving = false;
+                return;
+            };
             g.position = (if g.horizontal { input.doc.y } else { input.doc.x }).round_ties_even();
             host.invalidate_overlay();
             return;
         }
-        if self.layers.is_empty() || doc.layers_generation() != self.layers_generation {
+        if self.layers.is_empty() {
             return;
         }
         let mut delta = input.doc - self.start;
@@ -324,6 +332,11 @@ impl Tool for MoveTool {
         delta = Point::new(delta.x.round_ties_even(), delta.y.round_ties_even());
         let step = delta - self.applied;
         if step.x == 0.0 && step.y == 0.0 {
+            return;
+        }
+        if doc.layers_generation() != self.layers_generation {
+            // The layers an undo replaced: C# moves its detached ones, which shows nothing but still counts.
+            self.applied = delta;
             return;
         }
         let before = union_bounds(doc, &self.layers);

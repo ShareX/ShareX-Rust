@@ -1382,4 +1382,14 @@ fn an_undo_abandons_a_transform_and_stops_a_move() {
     manager.pointer_move(&mut host, &at(18.0, 10.0));
     manager.pointer_up(&mut host, &at(18.0, 10.0));
     assert_eq!(offset(&host), PointI::new(0, 0));
+    // C# still records the move it made on the layers the undo replaced.
+    assert_eq!(host.document.as_ref().unwrap().history().current().unwrap().name, "Move");
+    // An undo that takes away the guide being dragged ends the drag.
+    let doc = host.document.as_mut().unwrap();
+    doc.guides.push(Guide { horizontal: false, position: 10.0 });
+    manager.pointer_down(&mut host, &at(10.0, 5.0));
+    host.document.as_mut().unwrap().guides.clear();
+    manager.pointer_move(&mut host, &at(12.0, 5.0));
+    manager.pointer_up(&mut host, &at(12.0, 5.0));
+    assert!(host.document.as_ref().unwrap().guides.is_empty());
 }
