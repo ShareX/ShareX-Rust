@@ -48,8 +48,10 @@ pub enum Row {
     /// `Button.compact`s in a row ([`Row::button`], [`Row::buttons`]).
     Buttons { buttons: Vec<(SharedString, Action)>, enabled: Option<Get<bool>> },
     /// A text box with buttons after it (`Grid ColumnDefinitions="*,Auto,Auto"`), like a path with Browse and Open.
-    /// The box follows the value when a button changes it.
-    TextButtons { get: Get<String>, set: Set<String>, buttons: Vec<(SharedString, Action)> },
+    /// The box follows the value when a button changes it. `spacing`: the grid's `ColumnSpacing` (8 unless
+    /// [`Row::column_spacing`] sets it). `height`: the box's height when the grid's row is taller than the box
+    /// ([`Row::box_height`]).
+    TextButtons { get: Get<String>, set: Set<String>, buttons: Vec<(SharedString, Action)>, spacing: f32, height: Option<f32>, enabled: Option<Get<bool>> },
     Hint(SharedString),
     /// A button showing the current value that opens a menu (`TaskMenu`, `TaskFlagsMenu`, `DestinationMenu`).
     Menu { label: Option<SharedString>, icon: Get<&'static str>, text: Get<SharedString>, menu: Rc<dyn Fn(&App) -> Vec<crate::flyout::FlyoutEntry>>, min_width: f32, enabled: Option<Get<bool>> },
@@ -132,7 +134,24 @@ impl Row {
     }
 
     pub fn text_buttons(get: impl Fn(&App) -> String + 'static, set: impl Fn(String, &mut App) + 'static, buttons: Vec<(SharedString, Action)>) -> Self {
-        Row::TextButtons { get: Rc::new(get), set: Rc::new(set), buttons }
+        Row::TextButtons { get: Rc::new(get), set: Rc::new(set), buttons, spacing: 8.0, height: None, enabled: None }
+    }
+
+    /// The space between a [`Row::TextButtons`] box and its buttons (the grid's `ColumnSpacing`).
+    pub fn column_spacing(self, spacing: f32) -> Self {
+        match self {
+            Row::TextButtons { get, set, buttons, height, enabled, .. } => Row::TextButtons { get, set, buttons, spacing, height, enabled },
+            r => r,
+        }
+    }
+
+    /// The height of a [`Row::TextButtons`] box, which stretches to the grid's row: 40 where the window leaves its
+    /// buttons the global `Button` style's `Height` of 40 (Task settings' `InputWithButton`), with the button centred.
+    pub fn box_height(self, height: f32) -> Self {
+        match self {
+            Row::TextButtons { get, set, buttons, spacing, enabled, .. } => Row::TextButtons { get, set, buttons, spacing, height: Some(height), enabled },
+            r => r,
+        }
     }
 
     pub fn hint(text: impl Into<SharedString>) -> Self {
@@ -180,7 +199,7 @@ impl Row {
     /// Enables the row only while `enabled` is true (`IsEnabled` bindings, and `EnabledCard`, which disables a card's
     /// controls while a hotkey inherits its section). It replaces any condition the row had, so give the whole one.
     /// A disabled row keeps its label's colour: an Avalonia `TextBlock` has no disabled look. Rows built on render
-    /// ([`Row::Custom`], [`Row::LabeledCustom`], [`Row::Color`], [`Row::TextButtons`], [`Row::Hint`]) are left as they are.
+    /// ([`Row::Custom`], [`Row::LabeledCustom`], [`Row::Color`], [`Row::Hint`]) are left as they are.
     pub fn enabled_when(self, enabled: impl Fn(&App) -> bool + 'static) -> Self {
         self.with_enabled(Rc::new(enabled))
     }
@@ -195,6 +214,7 @@ impl Row {
             Row::TextArea { label, get, set, min_height, .. } => Row::TextArea { label, get, set, min_height, enabled: e },
             Row::Number { label, min, max, step, single, get, set, suffix, .. } => Row::Number { label, min, max, step, single, get, set, suffix, enabled: e },
             Row::Buttons { buttons, .. } => Row::Buttons { buttons, enabled: e },
+            Row::TextButtons { get, set, buttons, spacing, height, .. } => Row::TextButtons { get, set, buttons, spacing, height, enabled: e },
             Row::Visible { visible, row } => Row::Visible { visible, row: Box::new(row.with_enabled(enabled)) },
             Row::Searched { texts, row } => Row::Searched { texts, row: Box::new(row.with_enabled(enabled)) },
             r => r,
@@ -436,6 +456,10 @@ pub struct SettingsView {
     /// The page the list's keyboard is on, when it isn't the selected one: a press on a parent's chevron focuses that
     /// parent without selecting it, and the arrow keys go on from there.
     nav_focus: Option<&'static str>,
+    /// Whether the list's focus came from a press on a page's row or chevron, which in Avalonia leaves the focus inside
+    /// the item rather than on it: the first Left or keypad - on an expanded parent then only focuses it
+    /// ([`settings_nav::still_pressed`]). A key that moves to an item, or the list losing the focus, ends it.
+    nav_pressed: bool,
     /// The page list's focus handle ([`crate::focus::list_focus`]), from the last render.
     nav_handle: Option<FocusHandle>,
     /// The page the list scrolls to on its next render, once the rows it shows are known.
@@ -542,6 +566,7 @@ impl SettingsView {
             search_pick: None,
             collapsed: HashSet::new(),
             nav_focus: None,
+            nav_pressed: false,
             nav_handle: None,
             reveal: None,
             closing: None,
@@ -978,8 +1003,9 @@ impl SettingsView {
                 }
                 row.into_any_element()
             }
-            Row::TextButtons { get, set, buttons } => {
+            Row::TextButtons { get, set, buttons, spacing, height, enabled } => {
                 let value = get(cx);
+                let enabled = enabled.as_ref().is_none_or(|e| e(cx));
                 let state = self.input(&key, value.clone(), set.clone(), get.clone(), false, None, window, cx);
                 // A button (Browse) changed the value: show it. Only a change of the stored value counts, so text
                 // being composed in the box (IME) is left alone. The value is already stored, and `set_value` sends
@@ -991,10 +1017,13 @@ impl SettingsView {
                         state.update(cx, |s, cx| s.set_value(value, window, cx));
                     }
                 }
-                let mut row = div().flex().items_center().gap(px(8.0)).child(settings_text_box_for(&state.focus_handle(cx), true, &p, &d).min_w(px(300.0)).flex_1().child(crate::text_menu::input(frame_input(&state), &state)).child(reveal_input(&state, cx)));
+                // A disabled box takes no input and no pointer, and Tab passes it by, as a disabled button does.
+                crate::focus::skip_input(&state, !enabled, cx);
+                let input = crate::text_menu::input(frame_input(&state).disabled(!enabled), &state);
+                let mut row = div().flex().items_center().gap(px(*spacing)).child(settings_text_box_for(&state.focus_handle(cx), enabled, &p, &d).min_w(px(300.0)).flex_1().when_some(*height, |b, h| b.h(px(h))).child(input).child(reveal_input(&state, cx)));
                 for (i, (label, action)) in buttons.iter().enumerate() {
                     let action = action.clone();
-                    row = row.child(settings_button(SharedString::from(format!("{key}-{i}")), label.clone(), &p, &d, move |w, cx| action(w, cx)));
+                    row = row.child(button(SharedString::from(format!("{key}-{i}")), label.clone(), enabled, &p, &d, move |w, cx| action(w, cx)));
                 }
                 row.into_any_element()
             }
@@ -1228,6 +1257,7 @@ impl Render for SettingsView {
         // chevron press focused before the list lost the focus.
         if !focus.is_focused(window) {
             self.nav_focus = None;
+            self.nav_pressed = false;
         }
         if let Some(n) = self.reveal.take().and_then(|id| visible.iter().position(|pg| pg.id == id)) {
             crate::focus::keyed_scroll("settings-nav", window, cx).scroll_to_item(n);
@@ -1242,7 +1272,10 @@ impl Render for SettingsView {
         let select = {
             let ids = ids.clone();
             move |n: usize, _: &mut Window, cx: &mut App| {
-                let _ = view.update(cx, |v, cx| v.select(ids[n], cx));
+                let _ = view.update(cx, |v, cx| {
+                    v.nav_pressed = false;
+                    v.select(ids[n], cx);
+                });
             }
         };
         let tree_keys = {
@@ -1259,22 +1292,27 @@ impl Render for SettingsView {
                 let Some(row) = current else { return };
                 // The numeric keypad's operators by their own names, as Avalonia tells `Key.Add` from `Key.OemPlus`.
                 let key = crate::sys::keypad_operator(&e.keystroke.key).unwrap_or(e.keystroke.key.as_str());
-                let action = settings_nav::tree_key(key, &levels, rows[row], |p| !collapsed.contains(page_ids[p]));
-                let _ = view.update(cx, |v, cx| match action {
-                    TreeKey::Collapse(p) => v.set_expanded(page_ids[p], false, window, cx),
-                    TreeKey::Expand(p) => v.set_expanded(page_ids[p], true, window, cx),
-                    TreeKey::Focus(p) => {
-                        v.select(page_ids[p], cx);
-                        crate::focus::moved_by_keyboard(window, cx);
-                    }
-                    TreeKey::Down => {
-                        if let Some(&p) = rows.get(row + 1) {
+                let action = view.update(cx, |v, cx| {
+                    let action = settings_nav::tree_key(key, &levels, rows[row], v.nav_pressed, |p| !collapsed.contains(page_ids[p]));
+                    v.nav_pressed = settings_nav::still_pressed(v.nav_pressed, action);
+                    match action {
+                        TreeKey::Collapse(p) => v.set_expanded(page_ids[p], false, window, cx),
+                        TreeKey::Expand(p) => v.set_expanded(page_ids[p], true, window, cx),
+                        TreeKey::Focus(p) => {
                             v.select(page_ids[p], cx);
                             crate::focus::moved_by_keyboard(window, cx);
                         }
+                        TreeKey::Down => {
+                            if let Some(&p) = rows.get(row + 1) {
+                                v.select(page_ids[p], cx);
+                                crate::focus::moved_by_keyboard(window, cx);
+                            }
+                        }
+                        TreeKey::None => {}
                     }
-                    TreeKey::None => {}
+                    action
                 });
+                let Ok(action) = action else { return };
                 if action != TreeKey::None {
                     cx.stop_propagation();
                 }
@@ -1354,8 +1392,10 @@ impl Render for SettingsView {
                                         .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                                             window.prevent_default();
                                             crate::focus::list_clicked(&focus, n, current, window, cx);
+                                            crate::focus::moved_without_adorner(window, cx);
                                             let _ = view.update(cx, |v, cx| {
                                                 v.nav_focus = Some(id);
+                                                v.nav_pressed = true;
                                                 cx.notify();
                                             });
                                         })
@@ -1368,6 +1408,18 @@ impl Render for SettingsView {
                     .child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
                     .when(ring && keyboard, |d| d.child(crate::combo::focus_ring(&p)))
+                    // A left press on the row leaves the focus inside the item ([`SettingsView::nav_pressed`]), which
+                    // ends the item's adorner, even on the item the keyboard was on (`NavigationMethod.Pointer`). One on
+                    // the chevron does the same itself, having prevented the default.
+                    .map(|d| {
+                        let view = cx.entity().downgrade();
+                        d.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                            if !window.default_prevented() {
+                                crate::focus::moved_without_adorner(window, cx);
+                                let _ = view.update(cx, |v, _| v.nav_pressed = true);
+                            }
+                        })
+                    })
                     // A double-click on the header toggles a parent (`OnHeaderDoubleTapped`), after the first press
                     // selected it.
                     .when(is_parent, |d| {

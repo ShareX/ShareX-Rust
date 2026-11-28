@@ -152,8 +152,9 @@ const RANDOM_EFFECTS: [&str; 10] = [
 
 #[test]
 fn the_random_effects_are_the_known_ones() {
-    // Run each effect twice at both sets of values: exactly the listed ones give other pixels, so an effect that
-    // becomes random fails here instead of leaving the comparison.
+    // Run each effect at both sets of values: exactly the listed ones give other pixels, so an effect that becomes
+    // random fails here instead of leaving the comparison. A random effect can draw the same pixels twice on this
+    // small image (Fake Hair now and then), so it gets four more runs to differ from the first.
     let source = pixmap(0, W, H);
     let mut random = Vec::new();
     for t in LibraryType::all() {
@@ -162,7 +163,8 @@ fn the_random_effects_are_the_known_ones() {
         alternate(&mut alt);
         let differs = [def.defaults(), alt].iter().any(|values| {
             let run = || library_effects::premultiply(&def.apply(&library_effects::unpremultiply(&source), values));
-            run().data() != run().data()
+            let first = run();
+            (0..4).any(|_| run().data() != first.data())
         });
         if differs {
             random.push(t.id);

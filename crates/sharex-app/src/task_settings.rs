@@ -364,8 +364,17 @@ impl Pages {
                     Row::check(tr(m::TaskSettingsWindow_OverrideScreenshotsFolder), move |cx| t.raw(cx).override_screenshots_folder, move |v, cx| {
                         t.update(cx, |task, _| task.override_screenshots_folder = v)
                     }),
-                    Row::bare_text(move |cx| t.raw(cx).screenshots_folder, move |v, cx| t.update(cx, |task, _| task.screenshots_folder = v))
-                        .enabled_when(move |cx| t.raw(cx).override_screenshots_folder),
+                    // `InputWithButton(folderText, browseFolder)`: the box (`TextBox.form-control`, no variables menu)
+                    // stretches across and to the row's 40px height, and "Browse..." (`Button.compact`) sits 6 to its
+                    // right, centred; both are enabled with the override (`BindEnabled`).
+                    Row::text_buttons(
+                        move |cx| t.raw(cx).screenshots_folder,
+                        move |v, cx| t.update(cx, |task, _| task.screenshots_folder = v),
+                        vec![(s(m::TaskSettingsWindow_BrowseWithEllipsis), Rc::new(move |_: &mut Window, cx: &mut App| browse_screenshots_folder(t, cx)) as Rc<dyn Fn(&mut Window, &mut App)>)],
+                    )
+                    .column_spacing(6.0)
+                    .box_height(40.0)
+                    .enabled_when(move |cx| screenshots_folder_enabled(&t.raw(cx))),
                 ],
             ));
         }
@@ -1769,6 +1778,31 @@ impl TaskSettingsUiState {
     }
 }
 
+/// Whether a hotkey's screenshots folder box and its "Browse..." are enabled: while "Override screenshots folder" is
+/// on (`BindEnabled(folderText, folderOverride)`, `BindEnabled(browseFolder, folderOverride)`).
+fn screenshots_folder_enabled(task: &TaskSettings) -> bool {
+    task.override_screenshots_folder
+}
+
+/// "Browse..." of a hotkey's screenshots folder: picks a folder (`PickFolderAsync(ChooseScreenshotsFolder)`, which
+/// gives no start folder, so the picker opens where the system's picker does, not at the box's folder). The picker
+/// opens over the settings window, the active window when the button is clicked. A folder picked goes in the box; a
+/// cancelled picker changes nothing.
+fn browse_screenshots_folder(t: Target, cx: &mut App) {
+    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(tr(m::TaskSettingsWindow_ChooseScreenshotsFolder).into()) });
+    cx.spawn(async move |cx| {
+        if let Ok(Ok(Some(paths))) = receiver.await
+            && let Some(path) = paths.into_iter().next()
+        {
+            cx.update(|cx| {
+                t.update(cx, |task, _| task.screenshots_folder = path.to_string_lossy().into_owned());
+                cx.refresh_windows();
+            });
+        }
+    })
+    .detach();
+}
+
 /// "..." of a custom sound: picks the WAV file (`PickFileAsync(ChooseAudioFile, WaveAudio, "*.wav")`; GPUI's file
 /// dialog has no file type filter).
 fn browse_sound(t: Target, file_path: &'static str, cx: &mut App) {
@@ -2355,6 +2389,29 @@ pub fn open_for_hotkey(index: usize, cx: &mut App) {
 mod tests {
     use super::*;
     use chrono::TimeZone as _;
+
+    #[test]
+    fn a_hotkeys_screenshots_folder_has_a_browse_button_enabled_with_its_override() {
+        let page = Pages { t: Target::Hotkey(0) }.task_page();
+        let card = page.cards.iter().find(|c| c.title.as_deref() == Some(tr(m::TaskSettingsWindow_ScreenshotsFolder))).expect("the Screenshots folder card");
+        match &card.rows[1] {
+            Row::TextButtons { buttons, spacing, height, enabled, .. } => {
+                let labels: Vec<&str> = buttons.iter().map(|(l, _)| l.as_ref()).collect();
+                assert_eq!(labels, ["Browse..."]);
+                // `ColumnSpacing = 6`, and enabled by a condition rather than always.
+                assert_eq!((*spacing, *height), (6.0, Some(40.0)));
+                assert!(enabled.is_some());
+            }
+            _ => panic!("the folder row is a text box with buttons"),
+        }
+        let mut task = TaskSettings::default();
+        assert!(!screenshots_folder_enabled(&task));
+        task.override_screenshots_folder = true;
+        assert!(screenshots_folder_enabled(&task));
+        // The default task settings have no Screenshots folder card.
+        let page = Pages { t: Target::Default }.task_page();
+        assert!(!page.cards.iter().any(|c| c.title.as_deref() == Some(tr(m::TaskSettingsWindow_ScreenshotsFolder))));
+    }
 
     /// The text rows of `page` with a code menu: each row's label and its entries.
     fn code_menus(page: &Page) -> Vec<(String, Vec<code_menu::CodeEntry>)> {

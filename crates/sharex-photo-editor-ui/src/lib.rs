@@ -9,6 +9,8 @@
 
 pub mod commands;
 pub mod controls;
+pub mod dialogs;
+mod file_commands;
 pub mod display;
 mod doc_commands;
 pub mod documents;

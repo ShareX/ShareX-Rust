@@ -3,17 +3,22 @@
 //! back as an [`Overlay`] list, and its options bar as a list of [`ToolOption`]s; the window draws both.
 
 mod annotation;
+mod artboard;
 mod auto_selection;
 mod brush;
+mod crop;
 mod paint;
 mod retouch;
 mod stamp;
 mod fill;
+mod frame;
 mod lasso;
 mod manager;
 mod navigation;
+mod ruler;
 mod sampling;
 mod selection;
+mod slice;
 pub mod view;
 
 use std::any::Any;
@@ -21,6 +26,7 @@ use std::any::Any;
 use tiny_skia::Pixmap;
 
 pub use annotation::{CountTool, NoteTool};
+pub use artboard::ArtboardTool;
 pub use brush::{
     AdjustmentBrushKind, AdjustmentBrushTool, BrushBase, BrushKind, BrushKindBrush, BrushTool, ColorReplacementKind, ColorReplacementTool, MixerBrushTool, MixerKind,
     PaintSurface, PaintTarget, Painting, PencilKind, PencilTool, picker_size_text,
@@ -32,13 +38,17 @@ pub use paint::{
 };
 pub use retouch::{ContentAwareMoveTool, PatchTool, RedEyeTool, SelectionDrag};
 pub use stamp::{CloneStampKind, CloneStampTool, HealType, HealingBrushKind, HealingBrushTool, PatternStampKind, PatternStampTool, SpotHealingKind, SpotHealingTool};
+pub use crop::{CropTool, PerspectiveCropTool};
 pub use fill::{GradientTool, MagicEraserTool, PaintBucketTool};
+pub use frame::FrameTool;
 pub use auto_selection::{MagicWandTool, ObjectSelectionTool, QuickSelectionTool, SelectionBrushTool};
 pub use lasso::{LassoTool, MagneticLassoTool, PolygonalLassoTool};
 pub use selection::{MarqueeStyle, MarqueeTool, SELECTION_MODES, SelectionBase, SingleLineMarqueeTool, selection_mode_tip};
 pub use manager::{ToolGroup, ToolManager, default_layout, shortcut};
 pub use navigation::{HandTool, RotateViewTool, ZoomTool};
+pub use ruler::RulerTool;
 pub use sampling::{ColorSamplerTool, EyedropperTool};
+pub use slice::{SliceSelectTool, SliceTool};
 pub use view::{DocumentView, ScreenPoint};
 
 use crate::blend::LayerBlendMode;
@@ -47,6 +57,7 @@ pub(crate) use crate::document::format1;
 use crate::document::PhotoDocument;
 use crate::geometry::{Point, PointI, Rect, RectI};
 use crate::imaging::SelectionMode;
+use crate::resample::ResampleMethod;
 use crate::resources::{BrushPreset, GradientDefinition, PatternDefinition};
 
 /// Every tool (`ToolId`), in the C# order.
@@ -265,7 +276,7 @@ pub struct TextPrompt {
 }
 
 /// An editor command a tool runs from its options bar (`EditorCommands`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EditorCommand {
     /// Select > Select and Mask...
     SelectAndMask,
@@ -273,6 +284,12 @@ pub enum EditorCommand {
     SelectSubject,
     /// The gradient editor, for the host's gradient (the Gradient tool's Edit... button).
     EditGradient,
+    /// `EditorCommands.RotateCanvasOrLayer` (the Ruler's Straighten Layer): the whole canvas by `degrees` when
+    /// `canvas`, else the active layer through the Free Transform tool's `ApplyImmediate` about its bounds' center,
+    /// recorded as "Straighten Layer".
+    RotateCanvasOrLayer { degrees: f32, canvas: bool },
+    /// File > Place into Frame... (the Frame tool's Place Image... button): pick an image for the active frame.
+    PlaceIntoFrame,
 }
 
 /// The result of a [`BusyJob`].
@@ -296,6 +313,8 @@ pub trait EditorHost {
     /// The document for writing. Tools edit its masks in place between events (the Selection Brush), so the window
     /// should not keep clones of them across pointer events, or each edit copies the whole mask.
     fn document_mut(&mut self) -> Option<&mut PhotoDocument>;
+    /// The view. The window keeps its `document_width` and `document_height` equal to the document's after each
+    /// event, as C#'s view reads them from the document.
     fn view(&self) -> Option<&DocumentView>;
     fn view_mut(&mut self) -> Option<&mut DocumentView>;
     /// The flattened image of all visible layers the canvas shows (`View.Composite`), when it has one.
@@ -334,6 +353,35 @@ pub trait EditorHost {
     fn start_timer(&mut self, tool: ToolId, interval_ms: u32);
     fn stop_timer(&mut self, tool: ToolId);
     fn run_busy(&mut self, job: BusyJob);
+    /// The editor settings the tools read and write (`Host.Settings`).
+    fn settings(&self) -> ToolSettings;
+    fn set_settings(&mut self, settings: ToolSettings);
+}
+
+/// The editor settings tools use (`EditorSettings`' `ShowGuides`, `LockGuides`, `MoveAutoSelect`,
+/// `MoveAutoSelectGroups`, `MoveShowTransformControls` and `DefaultResample`). The window keeps them with its other
+/// settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToolSettings {
+    pub show_guides: bool,
+    pub lock_guides: bool,
+    pub move_auto_select: bool,
+    pub move_auto_select_groups: bool,
+    pub move_show_transform_controls: bool,
+    pub default_resample: ResampleMethod,
+}
+
+impl Default for ToolSettings {
+    fn default() -> Self {
+        Self {
+            show_guides: true,
+            lock_guides: false,
+            move_auto_select: false,
+            move_auto_select_groups: false,
+            move_show_transform_controls: true,
+            default_resample: ResampleMethod::Bicubic,
+        }
+    }
 }
 
 /// A pen for the overlay's outlines. The window draws each line or outline with a halo under it first, black or
@@ -350,6 +398,8 @@ pub enum OverlayPen {
     White,
     /// White, dashed 4 on 4 off, starting at the view's marching ants phase (`Ants`).
     Ants(f64),
+    /// A solid pen of a colour and width (`new Pen(brush, width)`).
+    Solid { color: Color, width: f64 },
 }
 
 /// One thing a tool draws over the canvas, in screen coordinates (`OverlayContext`'s calls).
@@ -368,6 +418,8 @@ pub enum OverlayItem {
     Ring { center: ScreenPoint, radius: f64, color: Color, width: f64 },
     /// A plain stroked open polyline (`DrawGeometry` with a pen only).
     Polyline { points: Vec<ScreenPoint>, color: Color, width: f64 },
+    /// Closed figures filled even-odd with no outline (`DrawGeometry` with a brush only), as the Crop tool's shade.
+    Area { figures: Vec<Vec<ScreenPoint>>, color: Color },
 }
 
 /// A fill for overlay shapes.
@@ -557,12 +609,12 @@ pub trait Tool: Any {
         0.0
     }
     /// Whether an interaction is under way that Enter or Escape finishes.
-    fn has_pending_operation(&self) -> bool {
+    fn has_pending_operation(&self, _host: &dyn EditorHost) -> bool {
         false
     }
     fn activate(&mut self, _host: &mut dyn EditorHost) {}
     fn deactivate(&mut self, host: &mut dyn EditorHost) {
-        if self.has_pending_operation() {
+        if self.has_pending_operation(host) {
             self.commit(host);
         }
     }
@@ -597,15 +649,46 @@ pub trait Tool: Any {
 
 /// `ToolBase.KeyDown`: Enter commits and Escape cancels a pending operation.
 pub fn base_key_down<T: Tool + ?Sized>(tool: &mut T, host: &mut dyn EditorHost, key: Key) -> bool {
-    if key == Key::Enter && tool.has_pending_operation() {
+    if key == Key::Enter && tool.has_pending_operation(host) {
         tool.commit(host);
         return true;
     }
-    if key == Key::Escape && tool.has_pending_operation() {
+    if key == Key::Escape && tool.has_pending_operation(host) {
         tool.cancel(host);
         return true;
     }
     false
+}
+
+/// `View.FitOnScreen()` after the canvas changed size. C#'s view reads the document's size; this one keeps a copy,
+/// which the window brings up to date after each event, so a tool that fits the view right after resizing the canvas
+/// updates it first.
+pub(crate) fn fit_view(host: &mut dyn EditorHost) {
+    let Some((w, h)) = host.document().map(|d| (d.width(), d.height())) else { return };
+    if let Some(view) = host.view_mut() {
+        (view.document_width, view.document_height) = (w, h);
+        view.fit_on_screen();
+    }
+}
+
+/// `SKPath.AddPoly(points, true).Contains(x, y)`: whether a point is inside a closed polygon, by the non-zero rule.
+/// A point on the outline is inside, as Skia counts it.
+pub(crate) fn polygon_contains(points: &[Point], p: Point) -> bool {
+    let mut winding = 0;
+    for (i, &a) in points.iter().enumerate() {
+        let b = points[(i + 1) % points.len()];
+        let cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+        if cross == 0.0 && p.x >= a.x.min(b.x) && p.x <= a.x.max(b.x) && p.y >= a.y.min(b.y) && p.y <= a.y.max(b.y) {
+            return true;
+        }
+        if (a.y <= p.y) != (b.y <= p.y) {
+            let x = a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y);
+            if x > p.x {
+                winding += if b.y > a.y { 1 } else { -1 };
+            }
+        }
+    }
+    winding != 0
 }
 
 /// `ToolBase.PushHistory`: records a history state and refreshes the panels.
@@ -721,7 +804,16 @@ pub(crate) fn format_args(template: &str, args: &[&str]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::dotnet_fixed;
+    use super::{dotnet_fixed, polygon_contains};
+    use crate::geometry::Point;
+
+    #[test]
+    fn polygons_contain_their_outline() {
+        let square = [Point::new(0.0, 0.0), Point::new(10.0, 0.0), Point::new(10.0, 10.0), Point::new(0.0, 10.0)];
+        for (x, y, inside) in [(5.0, 5.0, true), (0.0, 5.0, true), (10.0, 5.0, true), (5.0, 10.0, true), (10.0, 10.0, true), (10.5, 5.0, false), (5.0, -0.5, false)] {
+            assert_eq!(polygon_contains(&square, Point::new(x, y)), inside, "{x}, {y}");
+        }
+    }
 
     #[test]
     fn floats_format_as_dotnet_custom_formats() {

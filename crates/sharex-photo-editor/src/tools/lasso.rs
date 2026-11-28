@@ -138,7 +138,7 @@ impl Tool for PolygonalLassoTool {
     fn cursor(&self) -> ToolCursor {
         ToolCursor::Precise
     }
-    fn has_pending_operation(&self) -> bool {
+    fn has_pending_operation(&self, _host: &dyn EditorHost) -> bool {
         !self.points.is_empty()
     }
 
@@ -283,7 +283,7 @@ impl Tool for MagneticLassoTool {
     fn cursor(&self) -> ToolCursor {
         ToolCursor::Precise
     }
-    fn has_pending_operation(&self) -> bool {
+    fn has_pending_operation(&self, _host: &dyn EditorHost) -> bool {
         self.active
     }
 

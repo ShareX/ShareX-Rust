@@ -1,0 +1,397 @@
+//! The editor's own dialogs (`UI/Dialogs/DialogBuilder.cs`): small modal windows in the editor's theme, owned by the
+//! editor window, which takes no input while one is open. `ConfirmAsync` asks a question with up to three answers,
+//! `ShowMessageAsync` says something, and `ShowAsync` puts a form between the title bar and OK and Cancel.
+//!
+//! Each opens after the current update over its owner, centred on it and as tall as its content, and calls back once
+//! with the answer when it closes, however it closes (the window's close button and Escape cancel).
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    div, px, AnyElement, AnyView, AnyWindowHandle, App, AppContext, Bounds, Context, FocusHandle, FontWeight, Global, IntoElement, KeyDownEvent,
+    ParentElement, Render, SharedString, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions,
+};
+use gpui::{InteractiveElement, StatefulInteractiveElement};
+use sharex_l10n::{photo_editor as s, tr};
+use sharex_theme::photo_editor::colors as c;
+use sharex_ui::native;
+use sharex_ui::size_to_content::{fit_window, measure, Fit, Placement};
+use sharex_ui::{hsla, Theme};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+type OnClosed = Box<dyn FnOnce(Option<bool>, &mut App)>;
+/// Makes a form's view in the dialog's own window (its inputs belong to that window: focus, the caret).
+type Build = Box<dyn FnOnce(&mut Window, &mut App) -> AnyView>;
+
+/// The editor dialogs open now, by their owner: the owner takes no input meanwhile, also where the system doesn't
+/// disable it (Linux, macOS).
+#[derive(Default)]
+struct OpenDialogs(Vec<(AnyWindowHandle, AnyWindowHandle)>);
+
+impl Global for OpenDialogs {}
+
+/// Whether an editor dialog over `owner` is open.
+pub fn blocks(owner: AnyWindowHandle, cx: &App) -> bool {
+    cx.try_global::<OpenDialogs>().is_some_and(|d| d.0.iter().any(|(o, _)| *o == owner))
+}
+
+/// Over a window with an editor dialog open: a layer that takes every press and brings the dialog to the front, as a
+/// press on a disabled owner does on Windows.
+pub fn owner_blocker(owner: AnyWindowHandle, cx: &App) -> Option<AnyElement> {
+    let dialog = cx.try_global::<OpenDialogs>()?.0.iter().find(|(o, _)| *o == owner)?.1;
+    Some(
+        div()
+            .id("pe-dialog-owner-blocker")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
+                cx.defer(move |cx| {
+                    let _ = dialog.update(cx, |_, w, _| w.activate_window());
+                });
+            })
+            .into_any_element(),
+    )
+}
+
+fn forget(dialog: AnyWindowHandle, cx: &mut App) {
+    if cx.has_global::<OpenDialogs>() {
+        cx.global_mut::<OpenDialogs>().0.retain(|(_, w)| *w != dialog);
+    }
+}
+
+/// What the dialog shows.
+enum Body {
+    /// `ConfirmAsync`: the text, then Yes (the default), No and, when shown, Cancel.
+    Confirm { text: String, yes: String, no: String, cancel: bool },
+    /// `ShowMessageAsync`: the text and OK, which also cancels.
+    Message { text: String },
+    /// `ShowAsync`: the form, then OK (the default) and Cancel.
+    Form { content: AnyView, ok: String },
+}
+
+/// A dialog's body before its window is open (a form is made in that window).
+enum Spec {
+    Ready(Body),
+    Form { build: Build, ok: String },
+}
+
+impl Spec {
+    fn body(self, window: &mut Window, cx: &mut App) -> Body {
+        match self {
+            Spec::Ready(body) => body,
+            Spec::Form { build, ok } => Body::Form { content: build(window, cx), ok },
+        }
+    }
+}
+
+impl Body {
+    /// The buttons, left to right: the text, whether it's the primary (default) one, and the answer it gives.
+    fn buttons(&self) -> Vec<(String, bool, Option<bool>)> {
+        match self {
+            Body::Confirm { yes, no, cancel, .. } => {
+                let mut b = vec![(yes.clone(), true, Some(true)), (no.clone(), false, Some(false))];
+                if *cancel {
+                    b.push((tr(s::DialogBuilder_Cancel).to_string(), false, None));
+                }
+                b
+            }
+            Body::Message { .. } => vec![(tr(s::DialogBuilder_OK).to_string(), true, Some(true))],
+            Body::Form { ok, .. } => vec![(ok.clone(), true, Some(true)), (tr(s::DialogBuilder_Cancel).to_string(), false, None)],
+        }
+    }
+}
+
+/// `ConfirmAsync`: `Some(true)` for Yes, `Some(false)` for No, `None` for Cancel or the window closed.
+pub fn confirm(owner: AnyWindowHandle, title: String, text: String, yes: Option<String>, no: Option<String>, cancel: bool, on_closed: impl FnOnce(Option<bool>, &mut App) + 'static, cx: &mut App) {
+    let body = Body::Confirm {
+        text,
+        yes: yes.unwrap_or_else(|| tr(s::DialogBuilder_Yes).to_string()),
+        no: no.unwrap_or_else(|| tr(s::DialogBuilder_No).to_string()),
+        cancel,
+    };
+    open(owner, title, 460.0, Spec::Ready(body), Box::new(on_closed), cx);
+}
+
+/// `ShowMessageAsync`.
+pub fn message(owner: AnyWindowHandle, title: String, text: String, on_closed: impl FnOnce(&mut App) + 'static, cx: &mut App) {
+    open(owner, title, 440.0, Spec::Ready(Body::Message { text }), Box::new(move |_, cx| on_closed(cx)), cx);
+}
+
+/// `ShowAsync`: the form `build` makes (in the dialog's window), `width` wide, with OK (`ok`, else "OK") and Cancel;
+/// `true` when OK was pressed.
+pub fn show(
+    owner: AnyWindowHandle,
+    title: String,
+    build: impl FnOnce(&mut Window, &mut App) -> AnyView + 'static,
+    width: f32,
+    ok: Option<String>,
+    on_closed: impl FnOnce(bool, &mut App) + 'static,
+    cx: &mut App,
+) {
+    let spec = Spec::Form { build: Box::new(build), ok: ok.unwrap_or_else(|| tr(s::DialogBuilder_OK).to_string()) };
+    open(owner, title, width, spec, Box::new(move |answer, cx| on_closed(answer == Some(true), cx)), cx);
+}
+
+/// `CreateWindow` + `ShowDialog(owner)`, after the current update.
+fn open(owner: AnyWindowHandle, title: String, width: f32, body: Spec, on_closed: OnClosed, cx: &mut App) {
+    cx.defer(move |cx| {
+        let pending = Rc::new(RefCell::new(Some((body, on_closed))));
+        let for_owner = pending.clone();
+        let _ = owner.update(cx, |_, window, cx| {
+            if let Some((body, on_closed)) = for_owner.borrow_mut().take() {
+                open_over(window, title, width, body, on_closed, cx);
+            }
+        });
+        // The owner went: nothing to ask.
+        if let Some((_, on_closed)) = pending.borrow_mut().take() {
+            on_closed(None, cx);
+        }
+    });
+}
+
+fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_closed: OnClosed, cx: &mut App) {
+    let owner_handle = owner.window_handle();
+    let platform = native::owner(owner);
+    let owner_native = native::native_handle(owner);
+    let owner_rect = native::window_rect(owner);
+    let display = owner.display(cx).map(|d| d.id());
+    let bounds = Bounds::centered(display, gpui::size(px(width), px(140.0)), cx);
+    let caption = SharedString::from(title);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id: display,
+        titlebar: Some(TitlebarOptions { title: Some(caption.clone()), appears_transparent: false, traffic_light_position: None }),
+        // `CanResize = false` for a dialog sized to its content.
+        is_resizable: false,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let pending: Rc<RefCell<Option<OnClosed>>> = Rc::new(RefCell::new(Some(on_closed)));
+    let for_window = pending.clone();
+    let opened = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&caption);
+        // `ShowInTaskbar = false`, owned by the editor.
+        if let Some(platform) = platform {
+            native::set_owner(window, platform);
+        }
+        native::hide_from_taskbar(native::native_handle(window));
+        let on_closed = for_window.borrow_mut().take();
+        let body = body.body(window, cx);
+        let view = cx.new(|cx| DialogView::new(body, owner_handle, owner_rect, on_closed, cx));
+        view.update(cx, |v, cx| v.root = Some(sharex_ui::focus::initial_focus(window, cx)));
+        let weak = view.downgrade();
+        window.on_window_should_close(cx, move |_, cx| weak.update(cx, |v, cx| v.closing(cx)).unwrap_or(true));
+        view
+    });
+    let handle = match opened {
+        Ok(handle) => handle,
+        Err(e) => {
+            log::error!("opening the Photo editor's dialog failed: {e:#}");
+            // After the owner's update, which this runs inside, so that the owner can be reached.
+            if let Some(on_closed) = pending.borrow_mut().take() {
+                cx.defer(move |cx| on_closed(None, cx));
+            }
+            return;
+        }
+    };
+    // `ShowDialog(owner)`: the owner takes no input until the dialog closes.
+    if native::set_window_enabled(owner_native, false) {
+        let _ = handle.update(cx, |v, _, _| v.disabled_owner = Some(owner_native));
+    }
+    let dialog: AnyWindowHandle = handle.into();
+    let _ = handle.update(cx, |v, _, _| v.window = Some(dialog));
+    cx.default_global::<OpenDialogs>().0.push((owner_handle, dialog));
+}
+
+/// A dialog window's view.
+pub struct DialogView {
+    body: Body,
+    on_closed: Option<OnClosed>,
+    owner: AnyWindowHandle,
+    owner_rect: Option<(i32, i32, i32, i32)>,
+    /// The owner's native handle while this dialog keeps it disabled.
+    disabled_owner: Option<isize>,
+    root: Option<FocusHandle>,
+    /// This dialog's window, in [`OpenDialogs`] while it's open.
+    window: Option<AnyWindowHandle>,
+    fit: Rc<RefCell<Fit>>,
+    height: Rc<Cell<f32>>,
+}
+
+impl DialogView {
+    fn new(body: Body, owner: AnyWindowHandle, owner_rect: Option<(i32, i32, i32, i32)>, on_closed: Option<OnClosed>, cx: &mut Context<Self>) -> Self {
+        // Gone without an answer (ShareX quits): the owner takes input again and the caller still hears.
+        cx.on_release(|view, cx| {
+            view.release_owner();
+            if let Some(dialog) = view.window.take() {
+                forget(dialog, cx);
+            }
+            if let Some(on_closed) = view.on_closed.take() {
+                cx.defer(move |cx| on_closed(None, cx));
+            }
+        })
+        .detach();
+        DialogView { body, on_closed, owner, owner_rect, disabled_owner: None, root: None, window: None, fit: Rc::default(), height: Rc::default() }
+    }
+
+    fn release_owner(&mut self) {
+        if let Some(native) = self.disabled_owner.take() {
+            native::set_window_enabled(native, true);
+        }
+    }
+
+    /// Records the answer, frees the owner, closes the window and calls back after this event, the owner active
+    /// again first: what the answer starts (the system's save dialog) belongs to the active window, and this one is
+    /// only taken down later.
+    fn answer(&mut self, answer: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(on_closed) = self.on_closed.take() else { return };
+        self.hand_back(on_closed, answer, cx);
+        window.remove_window();
+    }
+
+    fn hand_back(&mut self, on_closed: OnClosed, answer: Option<bool>, cx: &mut Context<Self>) {
+        self.release_owner();
+        if let Some(dialog) = self.window.take() {
+            forget(dialog, cx);
+        }
+        let owner = self.owner;
+        let _ = owner.update(cx, |_, w, _| w.activate_window());
+        cx.defer(move |cx| on_closed(answer, cx));
+    }
+
+    /// The window's close button: as Cancel (`ConfirmAsync` and `ShowAsync` give no answer then).
+    fn closing(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(on_closed) = self.on_closed.take() {
+            self.hand_back(on_closed, None, cx);
+        }
+        true
+    }
+
+    /// The default button's answer.
+    fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = self.body.buttons().iter().find(|b| b.1).map(|b| b.2).unwrap_or(None);
+        self.answer(answer, window, cx);
+    }
+
+    /// Enter presses the default button (`IsDefault`) unless a focused button takes it; Escape cancels (`IsCancel`,
+    /// and `ShowAsync`'s own Escape).
+    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = &e.keystroke.modifiers;
+        if m.control || m.alt || m.platform {
+            return;
+        }
+        match e.keystroke.key.as_str() {
+            "enter" => {
+                cx.stop_propagation();
+                self.accept(window, cx);
+            }
+            "escape" => {
+                cx.stop_propagation();
+                // `ShowMessageAsync`'s OK is also the cancel button.
+                let answer = if matches!(self.body, Body::Message { .. }) { Some(true) } else { None };
+                self.answer(answer, window, cx);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A dialog button (`Button.primary` / `Button.secondary`): a pill 30 high (radius 15), 16,3 padding, at least 80 wide,
+/// SemiBold text; the primary one in the accent with its border and foreground, the secondary one outlined 2px in
+/// #8F8F8F (#C8C8C8 under the pointer).
+pub fn pill_button(id: impl Into<gpui::ElementId>, text: String, primary: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
+    let theme = Theme::get(cx);
+    let p = sharex_theme::photo_editor::palette(&theme.palette);
+    let base = div()
+        .id(id)
+        .min_w(px(80.0))
+        .min_h(px(30.0))
+        .px(px(16.0))
+        .py(px(3.0))
+        .rounded(px(15.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap();
+    if primary {
+        base.bg(sharex_ui::accent_gradient(&p))
+            .border_1()
+            .border_color(hsla(p.accent_border))
+            .text_color(hsla(p.accent_foreground))
+            .hover(|s| s.bg(hsla(p.accent_start)))
+            .child(text)
+    } else {
+        base.border_2().border_color(hsla(c::SECONDARY_BORDER)).text_color(hsla(c::TEXT)).hover(|s| s.border_color(hsla(c::SECONDARY_BORDER_HOVER))).child(text)
+    }
+}
+
+impl Render for DialogView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let p = sharex_theme::photo_editor::palette(&theme.palette);
+        let line_height = theme.line_height;
+        let (height, fit) = (self.height.clone(), self.fit.clone());
+        let placement = Placement::CenterOwner(self.owner_rect);
+        let buttons = self.body.buttons().into_iter().enumerate().map(|(i, (text, primary, answer))| {
+            let button = pill_button(("pe-dialog-button", i), text, primary, cx).on_click(cx.listener(move |v, _, window, cx| v.answer(answer, window, cx)));
+            sharex_ui::focus::tab_stop(button, true, &p)
+        });
+        let buttons = div().flex().justify_end().gap(px(8.0)).children(buttons);
+        // `ConfirmAsync` and `ShowMessageAsync`: Margin 16, the text wrapping, then the buttons, 14 or 12 apart.
+        // `ShowAsync`: a DockPanel with Margin 16, the buttons docked at the bottom 12 below the form.
+        let content = match &self.body {
+            Body::Confirm { text, .. } => div().p(px(16.0)).flex().flex_col().gap(px(14.0)).child(div().child(text.clone())).child(buttons),
+            Body::Message { text } => div().p(px(16.0)).flex().flex_col().gap(px(12.0)).child(div().child(text.clone())).child(buttons),
+            Body::Form { content, .. } => div().p(px(16.0)).flex().flex_col().child(content.clone()).child(buttons.mt(px(12.0))),
+        };
+        let _ = window;
+        sharex_ui::focus::tab_navigation(div().id("pe-dialog"))
+            .when_some(self.root.clone(), |d, root| d.track_focus(&root))
+            .size_full()
+            .bg(hsla(c::CHROME))
+            .font_family(theme.font_family)
+            .text_size(px(12.0))
+            .line_height(gpui::relative(line_height))
+            .text_color(hsla(c::TEXT))
+            .on_key_down(cx.listener(|v, e: &KeyDownEvent, window, cx| v.key_down(e, window, cx)))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .child(measure(self.height.clone()))
+                    .child(content)
+                    .child(
+                        gpui::canvas(
+                            move |_, window, _| {
+                                let h = height.get();
+                                let fit = fit.clone();
+                                if h > 0.0 && fit.borrow().needs(h, window) {
+                                    window.on_next_frame(move |window, cx| fit_window(&fit, h, placement, window, cx));
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirm_has_yes_no_and_cancel_with_yes_the_default() {
+        let body = Body::Confirm { text: String::new(), yes: "Save".into(), no: "Don't Save".into(), cancel: true };
+        let b = body.buttons();
+        assert_eq!(b.iter().map(|b| (b.1, b.2)).collect::<Vec<_>>(), vec![(true, Some(true)), (false, Some(false)), (false, None)]);
+        let without = Body::Confirm { text: String::new(), yes: "Yes".into(), no: "No".into(), cancel: false };
+        assert_eq!(without.buttons().len(), 2);
+    }
+}

@@ -216,7 +216,7 @@ impl PixelEditorWindow {
             .when_some(self.options_bar.preset_menu.clone(), |d, menu| {
                 d.child(div().absolute().top(px(30.0)).left_0().child(deferred(anchored().snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
             });
-        let built: Vec<AnyElement> = items.into_iter().enumerate().map(|(i, item)| self.option_element(i, item, accent, cx)).collect();
+        let built: Vec<AnyElement> = items.into_iter().enumerate().map(|(i, item)| self.option_element(i, item, accent, window, cx)).collect();
         let left = div()
             .id("px-options-left")
             .flex_1()
@@ -249,20 +249,25 @@ impl PixelEditorWindow {
     }
 
     /// One option.
-    fn option_element(&mut self, i: usize, item: Item, accent: sharex_theme::Rgba8, cx: &mut Context<Self>) -> AnyElement {
+    fn option_element(&mut self, i: usize, item: Item, accent: sharex_theme::Rgba8, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match item {
             Item::Label(text) => div().whitespace_nowrap().text_color(hsla(c::TEXT_DIM)).child(text).into_any_element(),
             Item::Separator => controls::vsep().into_any_element(),
             Item::Number { label, min, max, suffix, .. } => {
                 let width = if max >= 1000 || min < 0 { 60.0 } else { 46.0 };
                 let input = self.options_bar.inputs.get(i).and_then(|n| n.as_ref()).map(|n| n.state.clone());
+                // The editor theme's text field: the accent outline while the box has the keyboard.
+                let frame = match &input {
+                    Some(state) => controls::field(&state.read(cx).focus_handle(cx), window, cx),
+                    None => div(),
+                };
                 div()
                     .flex()
                     .items_center()
                     .gap(px(6.0))
                     .child(div().whitespace_nowrap().child(label.clone()))
                     // The box is 22 high (`MinHeight = 22`); the input keeps to it.
-                    .child(controls::field(("px-option-number", i)).w(px(width)).h(px(22.0)).flex().items_center().px(px(5.0)).overflow_hidden()
+                    .child(frame.id(("px-option-number", i)).flex_none().w(px(width)).h(px(22.0)).overflow_hidden()
                         // The box under the pointer spins only while it has the keyboard, as Avalonia's spinner does;
                         // otherwise the wheel goes on.
                         .on_scroll(cx.listener(move |v, e: &gpui::ScrollEvent, window, cx| {

@@ -537,7 +537,7 @@ impl<K: BrushKind> Tool for Painting<K> {
         self.base.hover = None;
         self.base.last_stroke_end = None;
         self.base.stop_timer(host, self.kind.id());
-        if self.has_pending_operation() {
+        if self.has_pending_operation(host) {
             self.commit(host);
         }
     }

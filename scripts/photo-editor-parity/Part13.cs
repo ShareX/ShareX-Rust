@@ -194,6 +194,25 @@ static class Part13
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Patch; options; selrect 6 7 16 15; down 140 115 - 1 1; move 170 130 - 1 1; up 170 130 - 1 1; option patch 1 i:1; down 140 115 - 1 1; move 120 100 - 1 1; up 120 100 - 1 1; option transparent 2 b:1; down 135 110 - 1 1; move 180 150 - 1 1; up 180 150 - 1 1; down 100 80 S 1 1; move 110 80 S 1 1; move 110 90 S 1 1; up 110 90 S 1 1",
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool ContentAwareMove; options; selrect 6 7 14 13; down 135 112 - 1 1; move 175 140 - 1 1; up 175 140 - 1 1; option extend 1 i:1; option structure 3 n:6; down 175 140 - 1 1; move 145 150 - 1 1; up 145 150 - 1 1",
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool RedEye; options; down 180 100 - 1 1; move 220 130 - 1 1; up 220 130 - 1 1; option pupil 1 n:80; option darken 5 n:90; down 200 120 - 1 1; up 200 120 - 1 1; down 100 80 - 1 1; up 100 80 - 1 1",
+        // Crop.
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Crop; options; dumptool; down 100 76 - 1 1; move 136 104 - 1 1; up 136 104 - 1 1; dumptool; dumpdoc; down 176 132 - 1 1; move 186 136 - 1 1; up 186 136 - 1 1; dumptool; options; key Enter -; dumptool; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Crop; down 236 120 - 1 1; move 236 142 - 1 1; up 236 142 - 1 1; dumptool; option ratio 1 i:3; down 224 168 - 1 1; dumptool; option ratiowidth 3 n:3; option swap 4 click; options; down 210 170 - 1 1; move 196 152 - 1 1; up 196 152 - 1 1; dumptool; key Enter -; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Crop; down 396 292 - 1 1; move 296 222 A 1 1; up 296 222 A 1 1; dumptool; key Escape -; dumptool; down 396 292 - 1 1; move 456 252 - 1 1; up 456 252 - 1 1; dumptool; option clear 7 click; option delete 10 b:0; option thirds 9 b:0; down 222 120 S 1 1; move 206 112 S 1 1; up 206 112 S 1 1; dumptool; down 197 153 - 2 1; dumpdoc; dumptool",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Crop; down 396 292 - 1 1; move 397 293 - 1 1; up 397 293 - 1 1; dumptool; option ratio 1 i:1; options; down 116 92 - 1 1; move 156 122 - 1 1; up 156 122 - 1 1; dumptool; option cancel 12 click; dumptool; down 116 92 - 1 1; move 156 122 - 1 1; up 156 122 - 1 1; option commit 13 click; dumpdoc",
+        // Perspective Crop.
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool PerspectiveCrop; options; down 116 92 - 1 1; move 196 152 - 1 1; up 196 152 - 1 1; dumptool; down 196 152 - 1 1; move 208 164 - 1 1; up 208 164 - 1 1; dumptool; down 156 122 - 1 1; move 160 124 - 1 1; up 160 124 - 1 1; dumptool; key Enter -; dumptool; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool PerspectiveCrop; down 116 92 - 1 1; move 120 96 - 1 1; up 120 96 - 1 1; dumptool; option grid 0 b:0; options; down 106 82 - 1 1; move 176 132 S 1 1; up 176 132 S 1 1; dumptool; down 136 112 - 2 1; dumpdoc; down 106 82 - 1 1; move 176 132 - 1 1; up 176 132 - 1 1; key Escape -; dumptool; option commit 2 click; dumpdoc",
+        // Slice and Slice Select.
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Slice; options; down 104 80 - 1 1; move 156 112 - 1 1; up 156 112 - 1 1; dumpdoc; down 106 82 - 1 1; move 110 84 - 1 1; up 110 84 - 1 1; option fixedwidth 1 n:5; option fixedheight 4 n:4; down 176 152 - 1 1; up 176 152 - 1 1; down 216 162 - 1 1; up 216 162 - 1 1; dumpdoc; guide v 10; guide h 6.5; guide v 10; guide v 20.75; option fromguides 6 click; dumpdoc; option clear 7 click; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Slice; down 104 80 - 1 1; move 156 112 - 1 1; up 156 112 - 1 1; down 166 122 - 1 1; move 216 162 - 1 1; up 216 162 - 1 1; tool SliceSelect; options; down 126 92 - 2 1; answer Renamed; dumpdoc; down 126 92 - 1 1; dumptool; options; move 134 96 - 1 1; up 134 96 - 1 1; dumpdoc; down 164 116 - 1 1; move 176 124 - 1 1; up 176 124 - 1 1; dumpdoc; down 164 116 - 1 1; move 136 92 - 1 1; up 136 92 - 1 1; dumpdoc; option url 3 t:https://example.com; dumpdoc; option divide 4 click; answer 2X3; dumptool; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Slice; down 104 80 - 1 1; move 156 112 - 1 1; up 156 112 - 1 1; tool SliceSelect; down 126 92 - 1 1; up 126 92 - 1 1; option divide 4 click; answer 0x2; dumpdoc; option divide 4 click; answer 3; dumpdoc; option divide 4 click; cancel; down 126 92 - 2 1; cancel; dumpdoc; key Delete -; dumptool; dumpdoc; down 97 73 - 1 1; options; key Delete -",
+        // Ruler.
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Ruler; options; down 116 92 - 1 1; move 196 132 - 1 1; move 196 162 S 1 1; up 196 162 S 1 1; options; dumptool; down 197 161 - 1 1; move 216 172 - 1 1; up 216 172 - 1 1; dumptool; down 117 93 - 1 1; move 106 102 S 1 1; up 106 102 S 1 1; options; option scale 2 b:1; options; option clear 4 click; dumptool; options",
+        // Frame.
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; layer 1 10 8 5 4; tool Frame; options; down 104 80 - 1 1; move 156 112 - 1 1; up 156 112 - 1 1; dumpdoc; option ellipse 1 click; options; down 176 92 - 1 1; move 216 152 S 1 1; up 216 152 S 1 1; dumpdoc; down 166 92 - 1 1; move 168 94 - 1 1; up 168 94 - 1 1; dumpdoc; select 1; down 100 76 - 1 1; move 196 162 C 1 1; up 196 162 C 1 1; dumpdoc; down 126 92 - 1 1; up 126 92 - 1 1; dumpdoc; option clearcontent 4 click; dumpdoc; option clearcontent 4 click; option rectangle 0 click; options",
+        // Artboard.
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Artboard; options; down 104 80 - 1 1; move 156 112 - 1 1; up 156 112 - 1 1; dumpdoc; down 126 76 - 1 1; move 142 84 - 1 1; up 142 84 - 1 1; dumpdoc; down 106 82 - 1 1; up 107 83 - 1 1; dumpdoc; option add 3 click; dumpdoc; option size 1 i:6; options; down 116 92 - 1 1; up 116 92 - 1 1; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; layer 1 6 6 20 16; tool Artboard; down 56 32 - 1 1; move 136 112 S 1 1; up 136 112 S 1 1; dumpdoc; select 0; layer 2 4 4 26 2; down 186 132 - 1 1; move 226 172 - 1 1; up 226 172 - 1 1; dumpdoc",
     ];
 
     /// <summary>The manager's cases, over every C# tool.</summary>
@@ -245,7 +264,16 @@ static class Part13
         for (int n = 0; n < Scenarios.Length; n++)
         {
             cases.Append($"tools {n}|{Scenarios[n]}\n");
-            RunTools(n, Scenarios[n], sb, masks, layers);
+            try
+            {
+                RunTools(n, Scenarios[n], sb, masks, layers);
+            }
+            catch (Exception e)
+            {
+                // Keep what ran, to see where the case went wrong.
+                File.WriteAllText(Path.Combine(output, "tools.txt"), sb.ToString().ReplaceLineEndings("\n"));
+                throw new InvalidOperationException($"tools case {n}", e);
+            }
         }
         for (int n = 0; n < ManagerScenarios.Length; n++)
         {
@@ -403,8 +431,38 @@ static class Part13
                         extra = "options " + string.Join(" / ", Flatten(builder.Root).Select(f => f.Text));
                         break;
                     }
-                case "answer": host.Prompt = null; host.Pending!.SetResult(raw.Trim()[7..]); break;
-                case "cancel": host.Prompt = null; host.Pending!.SetResult(null); break;
+                case "guide": host.Document!.Guides.Add(new Guide(a[1] == "h", float.Parse(a[2], CultureInfo.InvariantCulture))); continue;
+                case "layer":
+                    {
+                        // A pattern layer of a size at an offset, added above the active one.
+                        PhotoDocument doc = host.Document!;
+                        doc.AddLayer(Raster($"Layer {doc.AllLayers.Count()}", int.Parse(a[1]), int.Parse(a[2]), int.Parse(a[3]), int.Parse(a[4]), int.Parse(a[5])));
+                        continue;
+                    }
+                case "select": host.Document!.ActiveLayer = host.Document.AllLayers.ElementAt(int.Parse(a[1])); continue;
+                case "dumpdoc":
+                    {
+                        PhotoDocument doc = host.Document!;
+                        string slices = string.Join(";", doc.Slices.Select(s => $"{s.Bounds.Left},{s.Bounds.Top},{s.Bounds.Right},{s.Bounds.Bottom},{Q(s.Name)},{Q(s.Url)},{(s.UserSlice ? 1 : 0)}"));
+                        string guides = string.Join(";", doc.Guides.Select(g => (g.Horizontal ? "h" : "v") + Bits(g.Position)));
+                        extra = $"doc={doc.Width}x{doc.Height} pending={(tool!.HasPendingOperation ? 1 : 0)} slices=[{slices}] guides=[{guides}] tree={Tree(doc.Root)} active={Q(doc.ActiveLayer?.Name)}";
+                        break;
+                    }
+                case "dumptool":
+                    {
+                        static object? F(object o, string name) => o.GetType().GetField(name, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(o);
+                        extra = tool switch
+                        {
+                            CropTool crop => $"crop {Bits(((SKPoint)F(crop, "_center")!).X, ((SKPoint)F(crop, "_center")!).Y)} {Bits(((SKSize)F(crop, "_size")!).Width, ((SKSize)F(crop, "_size")!).Height)} {Bits((float)F(crop, "_angle")!)} active={((bool)F(crop, "_active")! ? 1 : 0)} pending={(crop.HasPendingOperation ? 1 : 0)}",
+                            PerspectiveCropTool p => "quad " + (F(p, "_quad") is SKPoint[] q ? string.Join(" ", q.Select(c => Bits(c.X, c.Y))) : "-") + $" pending={(p.HasPendingOperation ? 1 : 0)}",
+                            RulerTool r => $"ruler {(F(r, "_a") is SKPoint pa ? Bits(pa.X, pa.Y) : "-")} {(F(r, "_b") is SKPoint pb ? Bits(pb.X, pb.Y) : "-")} {Bits(r.Angle)} {Bits(r.Length)}",
+                            SliceSelectTool s => $"selected={(s.Selected is SliceItem item ? host.Document!.Slices.IndexOf(item) : -1)}",
+                            _ => throw new InvalidOperationException(raw)
+                        };
+                        break;
+                    }
+                case "answer": host.Prompt = null; (host.Pending ?? throw new InvalidOperationException($"{n}.{step} {raw}: no prompt")).SetResult(raw.Trim()[7..]); break;
+                case "cancel": host.Prompt = null; (host.Pending ?? throw new InvalidOperationException($"{n}.{step} {raw}: no prompt")).SetResult(null); break;
             }
             PhotoDocument d0 = host.Document!;
             sb.Append($"tools {n}.{step++} {raw.Trim()}: cursor={tool?.Cursor.ToString() ?? "-"} view={D(view.Zoom)},{D(view.Rotation)},{D(view.Pan.X)},{D(view.Pan.Y)}");
@@ -442,6 +500,17 @@ static class Part13
             sb.Append('\n');
         }
     }
+
+    /// <summary>The layer tree for `dumpdoc`: each layer's name and kind, with what the geometry tools change.</summary>
+    static string Tree(GroupLayer group) => "[" + string.Join(",", group.Children.Select(Describe)) + "]";
+
+    static string Describe(Layer layer) => Q(layer.Name) + ":" + layer switch
+    {
+        RasterLayer r => $"raster:{Hash(Rgba(r.Surface.Bitmap))}@{r.Offset.X},{r.Offset.Y},{r.Surface.Width}x{r.Surface.Height}",
+        GroupLayer g => $"group:{(g.ArtboardBounds is SKRectI b ? $"{b.Left},{b.Top},{b.Right},{b.Bottom}" : "-")}:{Hex(g.ArtboardBackground)}:{g.BlendMode}:{Tree(g)}",
+        FrameLayer f => $"frame:{Bits(f.Frame.Left, f.Frame.Top, f.Frame.Right, f.Frame.Bottom)}:{(f.Ellipse ? 1 : 0)}:{(f.Content is PixelSurface c ? Hash(Rgba(c.Bitmap)) + "@" + c.Width + "x" + c.Height : "-")}:{Bits(f.ContentRect.Left, f.ContentRect.Top, f.ContentRect.Right, f.ContentRect.Bottom)}",
+        _ => layer.Kind.ToString()
+    };
 
     static void RunManager(int n, string script, StringBuilder sb)
     {
@@ -582,6 +651,28 @@ static class Part13Bench
             t.PointerDown(at(400, 400, 0));
             for (int i = 1; i <= 100; i++) t.PointerMove(at(400 + i * 8, 400 + i * 3, 0));
             t.PointerUp(at(1200, 700, 0));
+        });
+        Tool("crop to 1760 x 990", ToolId.Crop, (t, at) =>
+        {
+            t.PointerDown(at(2, 2, 0)); t.PointerMove(at(160, 90, 0)); t.PointerUp(at(160, 90, 0)); t.Commit();
+        });
+        Tool("crop rotated 5 degrees", ToolId.Crop, (t, at) =>
+        {
+            t.PointerDown(at(1930, 540, 0)); t.PointerMove(at(1930, 708, 0)); t.PointerUp(at(1930, 708, 0)); t.Commit();
+        });
+        Tool("perspective crop", ToolId.PerspectiveCrop, (t, at) =>
+        {
+            t.PointerDown(at(100, 100, 0)); t.PointerMove(at(1800, 1000, 0)); t.PointerUp(at(1800, 1000, 0));
+            t.PointerDown(at(1800, 100, 0)); t.PointerMove(at(1700, 150, 0)); t.PointerUp(at(1700, 150, 0));
+            t.Commit();
+        });
+        Tool("frame from the layer", ToolId.Frame, (t, at) =>
+        {
+            t.PointerDown(at(100, 100, KeyModifiers.Control)); t.PointerMove(at(1800, 1000, KeyModifiers.Control)); t.PointerUp(at(1800, 1000, KeyModifiers.Control));
+        });
+        Tool("artboard around the layer", ToolId.Artboard, (t, at) =>
+        {
+            t.PointerDown(at(0, 0, 0)); t.PointerMove(at(1920, 1080, 0)); t.PointerUp(at(1920, 1080, 0));
         });
     }
 }
