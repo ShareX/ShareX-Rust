@@ -61,6 +61,26 @@ pub(crate) enum Reported {
     FullScreen,
 }
 
+/// GPUI's `WindowBounds` with its rectangle turned into a [`Rect`].
+pub(crate) enum ReportedBounds {
+    Windowed(Rect),
+    Maximized(Rect),
+    Fullscreen,
+}
+
+impl Reported {
+    /// What the window reports. X11 says a full screen window is `Windowed` at its full screen geometry, so the full
+    /// screen state comes first.
+    pub fn of(bounds: ReportedBounds, full_screen: bool) -> Reported {
+        match bounds {
+            _ if full_screen => Reported::FullScreen,
+            ReportedBounds::Windowed(r) => Reported::Windowed(r),
+            ReportedBounds::Maximized(r) => Reported::Maximized(r),
+            ReportedBounds::Fullscreen => Reported::FullScreen,
+        }
+    }
+}
+
 /// What [`PixelEditorWindow::save_settings`] needs of the window, sampled whenever its bounds change and when it closes
 /// or ShareX quits (`QueueWindowPlacementSave`, `SaveNormalWindowPlacement`). It takes the normal placement from what
 /// each backend reports exactly:
@@ -217,11 +237,12 @@ impl PixelEditorWindow {
 
     pub(crate) fn track_placement(&mut self, window: &Window) {
         let rect = |b: Bounds<gpui::Pixels>| (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
-        let reported = match window.window_bounds() {
-            WindowBounds::Windowed(b) => Reported::Windowed(rect(b)),
-            WindowBounds::Maximized(b) => Reported::Maximized(rect(b)),
-            WindowBounds::Fullscreen(_) => Reported::FullScreen,
+        let bounds = match window.window_bounds() {
+            WindowBounds::Windowed(b) => ReportedBounds::Windowed(rect(b)),
+            WindowBounds::Maximized(b) => ReportedBounds::Maximized(rect(b)),
+            WindowBounds::Fullscreen(_) => ReportedBounds::Fullscreen,
         };
+        let reported = Reported::of(bounds, window.is_fullscreen());
         self.placement.update(rect(window.bounds()), reported, window.scale_factor(), window.is_maximized());
     }
 
@@ -498,6 +519,14 @@ mod tests {
         m.update(a, Windowed(a), 2.0, false);
         m.update(big, Windowed(big), 2.0, true);
         assert_eq!(saved(&m), state(a, true));
+
+        // X11: full screen is reported as windowed at the full screen geometry; the state wins.
+        let mut f = super::Tracked::default();
+        f.update(b, Windowed(b), 1.0, false);
+        let full = (0.0, 0.0, 2560.0, 1440.0);
+        f.update(full, super::Reported::of(super::ReportedBounds::Windowed(full), true), 1.0, false);
+        assert_eq!(saved(&f), state(b, false));
+        assert!(f.full_screen);
 
         // X11: a maximized window reports its current bounds; the last normal placement stays.
         let mut x = super::Tracked::default();
