@@ -29,6 +29,11 @@ pub(crate) fn par_chunks_mut<T: Send>(items: &mut [T], chunk: usize, f: impl Fn(
     run_chunks(items, chunk, items.len(), f);
 }
 
+/// [`par_chunks_mut`] where the work is not the number of items, such as a narrow area of full image rows.
+pub(crate) fn par_chunks_mut_with_work<T: Send>(items: &mut [T], chunk: usize, work: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+    run_chunks(items, chunk, work, f);
+}
+
 fn run_chunks<T: Send>(items: &mut [T], chunk: usize, work: usize, f: impl Fn(usize, &mut [T]) + Sync) {
     let chunk = chunk.max(1);
     let chunks = items.len().div_ceil(chunk);

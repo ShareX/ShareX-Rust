@@ -12,7 +12,7 @@ use crate::adjustment::{AdjustmentKind, AdjustmentSettings};
 use crate::color::{self, Color};
 use crate::geometry::{Point, RectI};
 use crate::imaging::color_math::{self as cm, clamp, max_nan, min_nan};
-use crate::imaging::{color_match, flood_fill, hdr_toning, par_chunks_mut};
+use crate::imaging::{color_match, flood_fill, hdr_toning, par_chunks_mut_with_work};
 use crate::resources::{FOREGROUND_TO_BACKGROUND, GradientDefinition};
 
 /// A colour function (`Adjustments.PixelFunction`): straight red, green and blue in, adjusted ones out.
@@ -26,7 +26,9 @@ pub type Weight<'a> = &'a (dyn Fn(i32, i32) -> f32 + Sync);
 pub fn apply(settings: &AdjustmentSettings, pixmap: &mut Pixmap, area: RectI, weight: Option<Weight>) {
     if settings.kind == AdjustmentKind::HdrToning {
         let area = RectI::intersection(area, RectI::new(0, 0, pixmap.width() as i32, pixmap.height() as i32));
-        if !area.is_empty() {
+        // C# goes on for an inverted area (`SKRectI.IsEmpty` is only the zero rectangle) and throws allocating a
+        // negative size; nothing is the safe answer.
+        if area.width() > 0 && area.height() > 0 {
             hdr_toning::apply(settings, pixmap, area, weight);
         }
         return;
@@ -39,13 +41,15 @@ pub fn apply(settings: &AdjustmentSettings, pixmap: &mut Pixmap, area: RectI, we
 pub fn apply_function(function: &(dyn Fn(f32, f32, f32) -> (f32, f32, f32) + Sync), pixmap: &mut Pixmap, area: RectI, weight: Option<Weight>) {
     let width = pixmap.width() as i32;
     let area = RectI::intersection(area, RectI::new(0, 0, width, pixmap.height() as i32));
-    if area.is_empty() {
+    // An inverted area does nothing, as the C# loops over it do.
+    if area.width() <= 0 || area.height() <= 0 {
         return;
     }
     let stride = width as usize * 4;
     let rows = &mut pixmap.data_mut()[area.top as usize * stride..area.bottom as usize * stride];
     let per_chunk = rows_per_chunk(area.height());
-    par_chunks_mut(rows, stride * per_chunk, |start, chunk| {
+    let work = area.width() as usize * area.height() as usize;
+    par_chunks_mut_with_work(rows, stride * per_chunk, work, |start, chunk| {
         for (k, row) in chunk.chunks_exact_mut(stride).enumerate() {
             let y = area.top + (start / stride + k) as i32;
             for x in area.left..area.right {
@@ -446,10 +450,10 @@ pub fn histogram(pixmap: &Pixmap, area: Option<RectI>) -> [[i32; 256]; 4] {
     let mut result = [[0i32; 256]; 4];
     let (w, h) = (pixmap.width() as i32, pixmap.height() as i32);
     let r = RectI::intersection(area.unwrap_or(RectI::new(0, 0, w, h)), RectI::new(0, 0, w, h));
-    let step = (((r.width() as f64 * r.height() as f64 / 1_000_000.0).sqrt() as i32).max(1)) as usize;
-    if r.is_empty() {
+    if r.width() <= 0 || r.height() <= 0 {
         return result;
     }
+    let step = (((r.width() as f64 * r.height() as f64 / 1_000_000.0).sqrt() as i32).max(1)) as usize;
     for y in (r.top..r.bottom).step_by(step) {
         for x in (r.left..r.right).step_by(step) {
             let i = (y * w + x) as usize * 4;

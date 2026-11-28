@@ -115,6 +115,13 @@ fn produced(cases: &[(String, AdjustmentSettings)]) -> (HashMap<String, Pixmap>,
         adjustments::apply(&h, &mut big, RectI::new(0, 0, 1600, 1300), None);
         images.insert(format!("hdr/large/{preset}"), image_ops::crop(&big, RectI::from_xywh(700, 600, 48, 40)));
     }
+    for name in ["hue/shift", "hdr/preset0"] {
+        // An inverted area does nothing. C# throws for HDR Toning there, so its golden is the untouched image.
+        let settings = &cases.iter().find(|(n, _)| n == name).unwrap().1;
+        let mut image = pixmap(0, SIZE, SIZE);
+        adjustments::apply(settings, &mut image, RectI::new(1, 9, 6, 2), None);
+        images.insert(format!("apply/{name}/inverted"), image);
+    }
     let mut image = pixmap(0, SIZE, SIZE);
     adjustments::equalize(&mut image, full, None);
     images.insert("equalize/all".into(), image);
@@ -268,7 +275,7 @@ fn adjustment_values_match_csharp() {
         }
         writeln!(s, "measure {kind}: {} weighted {}", stats(color_match::measure(&image, None)), stats(color_match::measure(&image, Some(&weight)))).unwrap();
     }
-    let big = pixmap(1, 1300, 900);
+    let big = pixmap(1, 2100, 1950);
     writeln!(s, "histogram big: {}", histogram_text(&adjustments::histogram(&big, None))).unwrap();
     writeln!(s, "measure big: {}", stats(color_match::measure(&big, None))).unwrap();
     let empty = Pixmap::new(3, 3).unwrap();

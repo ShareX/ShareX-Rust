@@ -180,6 +180,13 @@ static class Part8
             Adjustments.Apply(h, big, new SKRectI(0, 0, 1600, 1300));
             w.Add($"hdr/large/{preset}", ImageOps.Crop(big, SKRectI.Create(700, 600, 48, 40)));
         }
+        foreach ((string name, AdjustmentSettings settings, _) in cases.Where(c => c.Name is "hue/shift" or "hdr/preset0"))
+        {
+            // An inverted area: C# loops over nothing.
+            using SKBitmap image = Surface(0).Bitmap.Copy();
+            if (settings.Kind != AdjustmentKind.HdrToning) Adjustments.Apply(settings, image, new SKRectI(1, 9, 6, 2));
+            w.Add($"apply/{name}/inverted", image);
+        }
         using (SKBitmap image = Surface(0).Bitmap.Copy())
         {
             Adjustments.Equalize(image, new SKRectI(0, 0, Size, Size));
@@ -210,7 +217,8 @@ static class Part8
             sb.Append($"measure {kind}: {Stat(st)} weighted {Stat(weightedSt)}\n");
         }
         {
-            using SKBitmap big = Surface(1, 1300, 900).Bitmap;
+            // Big enough that Histogram (above a million pixels) and Measure (above 400,000) sample every second pixel.
+            using SKBitmap big = Surface(1, 2100, 1950).Bitmap;
             sb.Append($"histogram big: {string.Join(" ", Adjustments.Histogram(big).Select(c => string.Join(",", c)))}\n");
             ColorMatch.Statistics v = ColorMatch.Measure(big)!.Value;
             sb.Append($"measure big: {Bits(v.MeanL, v.MeanA, v.MeanB, v.DeviationL, v.DeviationA, v.DeviationB)}\n");

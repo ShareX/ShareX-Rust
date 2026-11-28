@@ -10,7 +10,7 @@ use crate::color;
 use crate::geometry::{Point, RectI};
 use crate::imaging::adjustments::{self, Weight, rows_per_chunk};
 use crate::imaging::color_math::{self as cm, clamp, max_nan};
-use crate::imaging::{par_chunks_mut, par_map};
+use crate::imaging::{par_chunks_mut, par_chunks_mut_with_work, par_map};
 
 /// HDR Toning's methods (`HdrMethod`), by their number in the settings (`method`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -126,9 +126,12 @@ fn log_luminance(r: f32, g: f32, b: f32) -> f32 {
 }
 
 fn apply_local_adaptation(s: &AdjustmentSettings, pixmap: &mut Pixmap, area: RectI, weight: Option<Weight>) {
-    let (width, height) = (area.width() as usize, area.height() as usize);
+    let (width, height) = (area.width().max(0) as usize, area.height().max(0) as usize);
     let (left, top) = (area.left, area.top);
     let pw = pixmap.width() as usize;
+    if width == 0 || height == 0 {
+        return;
+    }
     let mut log = vec![0f32; width * height];
     let mut sum = 0f64;
     let mut count = 0i64;
@@ -176,7 +179,7 @@ fn apply_local_adaptation(s: &AdjustmentSettings, pixmap: &mut Pixmap, area: Rec
     let stride = pw * 4;
     let rows = &mut pixmap.data_mut()[top as usize * stride..(top as usize + height) * stride];
     let per_chunk = rows_per_chunk(height as i32);
-    par_chunks_mut(rows, stride * per_chunk, |start, chunk| {
+    par_chunks_mut_with_work(rows, stride * per_chunk, width * height, |start, chunk| {
         for (k, row) in chunk.chunks_exact_mut(stride).enumerate() {
             let y = start / stride + k;
             for x in 0..width {
