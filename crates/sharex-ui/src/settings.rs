@@ -417,8 +417,8 @@ pub struct SettingsView {
     /// The value of each `Row::Number` box, by row key.
     numbers: HashMap<String, Rc<RefCell<NumberBox>>>,
     focus: FocusHandle,
-    /// The page's scroll position, which a control focused with Tab is brought into view in.
-    page_scroll: gpui::ScrollHandle,
+    /// Each page's scroll position ([`PageScrolls`]), which a control focused with Tab is brought into view in.
+    page_scrolls: PageScrolls,
     _search_subscription: Subscription,
     on_change: Rc<dyn Fn(&mut App)>,
     /// Top margin of section titles: 4 in Application settings, 1 in Task settings.
@@ -448,6 +448,22 @@ pub struct SettingsView {
 }
 
 type Closing = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
+
+/// The scroll position of each page of a settings window. Every C# page is a `ScrollViewer` of its own, made with the
+/// window and hidden while another page shows (`TaskSettingsWindow.SelectPage`, the `IsVisible` bindings of
+/// `ApplicationSettingsWindow`), so a page opens at the top the first time it shows, and where it was left when it
+/// shows again, until the window closes. When the search hides cards, the page is shorter and its offset is clamped to
+/// it, and it stays there when they come back, as the `ScrollViewer` coerces its offset: GPUI clamps the handle's offset
+/// the same way when it lays the page out.
+#[derive(Default)]
+struct PageScrolls(HashMap<&'static str, gpui::ScrollHandle>);
+
+impl PageScrolls {
+    /// The scroll position of the page `id`: at the top the first time.
+    fn page(&mut self, id: &'static str) -> gpui::ScrollHandle {
+        self.0.entry(id).or_insert_with(gpui::ScrollHandle::new).clone()
+    }
+}
 
 impl SettingsView {
     /// Runs `closing` when the window is asked to close, by its caption's close button, the system or Escape; the
@@ -517,7 +533,7 @@ impl SettingsView {
             synced: HashMap::new(),
             numbers: HashMap::new(),
             focus: crate::focus::initial_focus(window, cx),
-            page_scroll: gpui::ScrollHandle::new(),
+            page_scrolls: PageScrolls::default(),
             _search_subscription: sub,
             on_change: Rc::new(on_change),
             section_title_top: 4.0,
@@ -1474,6 +1490,13 @@ impl Render for SettingsView {
         self.synced.retain(|k, _| k.starts_with(&prefix));
         self.numbers.retain(|k, _| k.starts_with(&prefix));
 
+        let page_scroll = self.page_scrolls.page(self.selected);
+        // The bar keeps its state (a drag, the space an always-expanded bar took) for each page, as each C# page has its
+        // own `ScrollViewer`, and lays the page out again when the space it kept for an always-expanded bar is wrong
+        // (shown for the first time, or shown again after a resize while it was hidden).
+        let page_bar = crate::scroll_bar::vertical(&page_scroll)
+            .id(SharedString::from(format!("settings-page-bar-{}", self.selected)))
+            .reserved_in_layout(crate::scroll_bar::reserved_width(&page_scroll, cx) > 0.0);
         let entity = cx.entity();
         // The window's focus, before Tab moves it to a control, needs a node of its own.
         crate::a11y::focus_container(div().id("settings"))
@@ -1510,7 +1533,7 @@ impl Render for SettingsView {
                 }))
             })
             .child(sidebar)
-            .child(crate::focus::scroll_viewer(div(), &self.page_scroll).id("settings-page").flex_1().h_full().overflow_y_scroll().track_scroll(&self.page_scroll).child(content).vertical_scroll_bar(&self.page_scroll, cx))
+            .child(crate::focus::scroll_viewer(div(), &page_scroll).id("settings-page").flex_1().h_full().overflow_y_scroll().track_scroll(&page_scroll).child(content).map(|d| crate::scroll_bar::reserve(d, &page_scroll, cx)).child(page_bar))
             // A message box over the window, where the system does not disable it: the window takes no clicks.
             .children(crate::message_box::owner_blocker(window.window_handle(), cx))
     }
@@ -1695,6 +1718,22 @@ mod tests {
         // At 175% each 1px margin is 2 device pixels, so a last child's gap to the next parent is 6, not 5.25 rounded.
         let (child_bottom, parent_top) = (tree_item_margins(1, Some(0), 1.75).1, tree_item_margins(0, None, 1.75).0);
         assert_eq!(((child_bottom + parent_top) * 1.75).round(), 6.0);
+    }
+
+    #[test]
+    fn each_page_keeps_its_own_scroll_position_while_the_window_is_open() {
+        let mut scrolls = PageScrolls::default();
+        // Region capture, scrolled down.
+        scrolls.page("region").set_offset(gpui::point(px(0.0), px(-900.0)));
+        // Advanced, the first time: at the top, not where Region capture was left.
+        assert_eq!(scrolls.page("advanced").offset(), gpui::point(px(0.0), px(0.0)));
+        scrolls.page("advanced").set_offset(gpui::point(px(0.0), px(-120.0)));
+        // Back to Region capture: where it was left. Then Advanced again: where that was left.
+        assert_eq!(scrolls.page("region").offset().y, px(-900.0));
+        assert_eq!(scrolls.page("advanced").offset().y, px(-120.0));
+        // A window opened again starts every page at the top.
+        let mut reopened = PageScrolls::default();
+        assert_eq!(reopened.page("region").offset().y, px(0.0));
     }
 
     #[test]
