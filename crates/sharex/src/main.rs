@@ -180,6 +180,7 @@ fn main() {
     // `PersonalPathManager.Initialize` runs once, before the single instance check; the app shows its errors.
     let mut startup = None;
     let mut forwarded_errors = None;
+    let mut _error_box_lock = None;
     let listener = match &command {
         Command::App(options) => {
             let detected = sharex_core::AppPaths::detect_startup(&raw_args);
@@ -191,11 +192,16 @@ fn main() {
                 }
                 // Forwarded: the running instance has the arguments. Only start the UI when there are errors to show;
                 // this is the hotkey path, so a launch without them exits as before.
-                None if sharex_app::forwarded_launch_needs_window(&detected) => {
-                    forwarded_errors = Some(detected);
-                    None
-                }
-                None => return,
+                // One box at a time across launches: a launch that finds another launch's box open exits (D050).
+                None => match forwarded_box(sharex_app::forwarded_launch_needs_window(&detected), || claim_error_box(&detected.paths)) {
+                    Some(lock) => {
+                        // Held while the boxes are open: dropped when the app returns, after the last one closed.
+                        _error_box_lock = lock;
+                        forwarded_errors = Some(detected);
+                        None
+                    }
+                    None => return,
+                },
             }
         }
         Command::ImageEditor(_) => None,
@@ -286,15 +292,13 @@ fn claim_single_instance(paths: &sharex_core::AppPaths, options: &sharex_app::St
     if options.commands.iter().any(|c| c.is_command && (c.check_command("multi") || c.check_command("m"))) {
         return Some(None);
     }
-    let user = sys::user_id();
-    let dir = match sys::default_dir() {
-        Ok(dir) => dir,
+    let location = match instance_location(paths) {
+        Ok(location) => location,
         Err(e) => {
             log::warn!("single instance is off: {e}");
             return Some(None);
         }
     };
-    let location = single_instance::Location { dir, key: single_instance::instance_key(&user, &paths.personal_folder, paths.sandbox) };
     // The arguments as typed (`--region` is the one alias `parse_args` maps), with the files relative to this folder made
     // absolute: the running instance works in another folder.
     // The data folder flags only chose the channel; the running instance already has its folder (and refuses them).
@@ -316,6 +320,38 @@ fn claim_single_instance(paths: &sharex_core::AppPaths, options: &sharex_app::St
         Err(single_instance::Error::Failed(e)) => {
             eprintln!("sharex: {e}");
             std::process::exit(1);
+        }
+    }
+}
+
+/// Where the single instance channel of this data folder lives.
+fn instance_location(paths: &sharex_core::AppPaths) -> std::io::Result<single_instance::Location> {
+    let dir = sys::default_dir()?;
+    Ok(single_instance::Location { dir, key: single_instance::instance_key(&sys::user_id(), &paths.personal_folder, paths.sandbox) })
+}
+
+/// Takes the lock of the forwarded launches' error box for this data folder ([`single_instance::try_claim_box`]).
+fn claim_error_box(paths: &sharex_core::AppPaths) -> std::io::Result<Option<std::fs::File>> {
+    single_instance::try_claim_box(&single_instance::box_lock_path(&instance_location(paths)?))
+}
+
+/// What a launch that forwarded its arguments does next (D050). `None`: exit, either because there is no personal folder
+/// error to show or because another launch's error box is open (`claim` found its lock taken), so repeated key presses
+/// do not stack boxes. `Some(lock)`: show the boxes, holding `lock` until they close; a lock that cannot be made at all
+/// (`claim` failed) shows them without one, as before the lock.
+fn forwarded_box(needs_window: bool, claim: impl FnOnce() -> std::io::Result<Option<std::fs::File>>) -> Option<Option<std::fs::File>> {
+    if !needs_window {
+        return None;
+    }
+    match claim() {
+        Ok(Some(lock)) => Some(Some(lock)),
+        Ok(None) => {
+            log::info!("another launch is showing the startup errors");
+            None
+        }
+        Err(e) => {
+            log::warn!("the startup error box lock is unavailable: {e}");
+            Some(None)
         }
     }
 }
@@ -533,6 +569,26 @@ mod tests {
         assert!(!sharex_app::forwarded_launch_needs_window(&startup));
         startup.errors.push(sharex_core::paths::StartupError::Migration { error: "boom".into() });
         assert!(sharex_app::forwarded_launch_needs_window(&startup));
+    }
+
+    #[test]
+    fn a_forwarded_launch_shows_the_error_box_only_when_no_other_launch_shows_it() {
+        let dir = single_instance::test_dir("fwdbox");
+        std::fs::create_dir_all(dir.path()).unwrap();
+        let path = dir.path().join("k.box.lock");
+        // No errors: exit without even looking at the lock.
+        assert!(forwarded_box(false, || panic!("no lock is taken without errors")).is_none());
+        // The first launch with errors takes the lock and keeps it while its box is open.
+        let first = forwarded_box(true, || single_instance::try_claim_box(&path)).expect("shows the box");
+        assert!(first.is_some(), "holds the lock");
+        // The next launch finds it open and exits after forwarding.
+        assert!(forwarded_box(true, || single_instance::try_claim_box(&path)).is_none());
+        // Once the box closed (the lock dropped, as when its process ends), the next launch shows it again.
+        drop(first);
+        assert!(forwarded_box(true, || single_instance::try_claim_box(&path)).is_some_and(|lock| lock.is_some()));
+        // A lock that cannot be made does not hide the errors.
+        let failed = forwarded_box(true, || Err(std::io::Error::other("no folder"))).expect("shows the box");
+        assert!(failed.is_none());
     }
 
     #[test]
