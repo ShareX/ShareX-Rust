@@ -315,8 +315,7 @@ pub(super) fn update_capture(
 }
 
 pub(super) fn clamp_float_seconds(value: f64, min: f64, max: f64) -> f32 {
-    let clamped = value.clamp(min, max);
-    ((clamped * 100.0).round() / 100.0) as f32
+    value.clamp(min, max) as f32
 }
 
 fn target_hotkey_index(t: Target) -> Option<usize> {
@@ -643,7 +642,7 @@ impl Pages {
                     "sr-video-bitrate",
                     |_| NumberSpec::int_step(100.0, 200000.0, 100.0).width(160.0),
                     |c| c.screen_record_video_bitrate as f64,
-                    |c, v| c.screen_record_video_bitrate = v.round().clamp(100.0, 200000.0) as i32,
+                    |c, v| c.screen_record_video_bitrate = v.trunc().clamp(100.0, 200000.0) as i32,
                     |e| e.native_controls,
                 ),
                 capture_check(
@@ -714,7 +713,7 @@ impl Pages {
                     "sr-camera-fps",
                     |_| NumberSpec::int(1.0, 60.0),
                     |c| c.screen_record_camera_fps as f64,
-                    |c, v| c.screen_record_camera_fps = v.round().clamp(1.0, 60.0) as i32,
+                    |c, v| c.screen_record_camera_fps = v.trunc().clamp(1.0, 60.0) as i32,
                     |e| e.camera_controls,
                 ),
                 Row::combo(
@@ -763,7 +762,7 @@ impl Pages {
                     "sr-camera-width",
                     |_| NumberSpec::int(5.0, 50.0),
                     |c| c.screen_record_camera_width_percent as f64,
-                    |c, v| c.screen_record_camera_width_percent = v.round().clamp(5.0, 50.0) as i32,
+                    |c, v| c.screen_record_camera_width_percent = v.trunc().clamp(5.0, 50.0) as i32,
                     |e| e.camera_controls,
                 ),
                 capture_number_row(
@@ -773,7 +772,7 @@ impl Pages {
                     "sr-camera-margin",
                     |_| NumberSpec::int(0.0, 1000.0),
                     |c| c.screen_record_camera_margin as f64,
-                    |c, v| c.screen_record_camera_margin = v.round().clamp(0.0, 1000.0) as i32,
+                    |c, v| c.screen_record_camera_margin = v.trunc().clamp(0.0, 1000.0) as i32,
                     |e| e.camera_controls,
                 ),
             ],
@@ -815,7 +814,7 @@ impl Pages {
                     "sr-fps",
                     |_| NumberSpec::int(1.0, 120.0),
                     |c| c.screen_record_fps as f64,
-                    |c, v| c.screen_record_fps = v.round().clamp(1.0, 120.0) as i32,
+                    |c, v| c.screen_record_fps = v.trunc().clamp(1.0, 120.0) as i32,
                     |e| e.recording_controls,
                 ),
                 capture_number_row(
@@ -825,7 +824,7 @@ impl Pages {
                     "sr-gif-fps",
                     |cx| NumberSpec::int(1.0, gif_fps_max(AppState::get(cx).config.dev_mode) as f64),
                     |c| c.gif_fps as f64,
-                    |c, v| c.gif_fps = v.round().clamp(1.0, 60.0) as i32,
+                    |c, v| c.gif_fps = v.trunc().clamp(1.0, 60.0) as i32,
                     |e| e.recording_controls,
                 ),
                 capture_check(
@@ -869,7 +868,7 @@ impl Pages {
                     ui,
                     m::TaskSettingsWindow_StartDelaySeconds,
                     "sr-start-delay",
-                    |_| NumberSpec::float(0.0, 3600.0, 0.1),
+                    |_| NumberSpec::float(0.0, 3600.0, 0.1).single(),
                     |c| c.screen_record_start_delay as f64,
                     |c, v| c.screen_record_start_delay = clamp_float_seconds(v, 0.0, 3600.0),
                     |e| e.start_delay_seconds,
@@ -886,7 +885,7 @@ impl Pages {
                     ui,
                     m::TaskSettingsWindow_DurationSeconds,
                     "sr-duration",
-                    |_| NumberSpec::float(0.0, 86400.0, 0.1),
+                    |_| NumberSpec::float(0.0, 86400.0, 0.1).single(),
                     |c| c.screen_record_duration as f64,
                     |c, v| c.screen_record_duration = clamp_float_seconds(v, 0.0, 86400.0),
                     |e| e.duration_seconds,
@@ -1229,6 +1228,8 @@ mod tests {
 
         assert_eq!(clamp_float_seconds(-5.0, 0.0, 3600.0), 0.0);
         assert_eq!(clamp_float_seconds(0.1 + 0.2, 0.0, 3600.0), 0.3);
+        // A typed value keeps its digits (`(float)value`): 0.125 isn't stored as 0.13.
+        assert_eq!(clamp_float_seconds(0.125, 0.0, 3600.0), 0.125);
         assert_eq!(clamp_float_seconds(99999.0, 0.0, 86400.0), 86400.0);
 
         assert_eq!(target_hotkey_index(Target::Default), None);
