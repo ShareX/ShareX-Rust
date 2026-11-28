@@ -21,6 +21,8 @@ mod rulers;
 pub mod settings_file;
 pub mod start;
 mod start_screen;
+mod tool_input;
+mod tool_overlays;
 mod window;
 
 pub use window::PixelEditorWindow;

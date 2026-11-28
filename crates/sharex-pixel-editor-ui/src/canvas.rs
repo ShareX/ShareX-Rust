@@ -22,6 +22,7 @@ use sharex_ui::hairline::line;
 use sharex_ui::hsla;
 
 use crate::overlays::{self, Overlays};
+use crate::tool_overlays;
 use crate::picture::{self, Checker, Picture, Placement, Updated};
 use crate::window::PixelEditorWindow;
 
@@ -122,6 +123,15 @@ pub(crate) struct CanvasState {
     fit: Option<(u64, u64, (f64, f64))>,
     /// Where the rulers mark the pointer, in sprite pixels (`_rulerTop.SetMarker(px + 0.5)`).
     pub marker: Option<(f64, f64)>,
+    /// The pointer on the canvas, for the Move tool's guide cursor.
+    pub pointer: Option<(f64, f64)>,
+    /// A stroke of the active tool is in progress (`_toolDown`), with the right button (`_toolRight`).
+    pub tool_down: bool,
+    pub tool_right: bool,
+    /// The pixel under the pointer (`_hoverPixel`), where the brush preview shows.
+    pub hover_pixel: (i32, i32),
+    /// The Spray tool's timer while its button is held.
+    pub tool_timer: Option<gpui::Task<()>>,
 }
 
 /// Lines of a grid (`DrawGrid`): the x of each vertical line and the y of each horizontal one (canvas coordinates, on
@@ -169,6 +179,10 @@ pub(crate) struct Frame {
     tiles: Vec<PlacedTile>,
     pixel_grid: Option<GridLines>,
     overlays: Overlays,
+    /// The active tool's overlays and the brush preview, with the view's zoom and pan for the preview.
+    tool: Vec<tool_overlays::Placed>,
+    preview: Option<tool_overlays::Preview>,
+    view: (f64, (f64, f64)),
 }
 
 /// What `Render` draws over the sprite for `view`: the grid, the active tilemap layer's cells, the frame round the
@@ -275,8 +289,35 @@ impl PixelEditorWindow {
             (h * if repeat.1 { 3.0 } else { 1.0 }) as f32,
         );
         let overlays = overlays_of(view, settings, viewport, accent);
-        let frame = Frame { area, tiles: self.canvas.images.placed_tiles(), pixel_grid, overlays };
+        let (tool, preview) = self.tool_frame(zoom, pan);
+        let frame = Frame { area, tiles: self.canvas.images.placed_tiles(), pixel_grid, overlays, tool, preview, view: (zoom, pan) };
         (Some(frame), std::mem::take(&mut self.canvas.images.stale))
+    }
+
+    /// The active tool's overlays (`Tools.Active.DrawOverlay`) and the brush preview: shown while the pointer is over
+    /// the canvas, not panning, and the tool has a tip (`DrawBrushPreview`).
+    fn tool_frame(&self, zoom: f64, pan: (f64, f64)) -> (Vec<tool_overlays::Placed>, Option<tool_overlays::Preview>) {
+        let Some(view) = self.editor.view() else { return (Vec::new(), None) };
+        let mut items = Vec::new();
+        self.tools.active().overlay(&self.editor, &mut items);
+        let placed = tool_overlays::place(&items, &view.sprite.slices, zoom, pan);
+        let settings = &self.editor.settings;
+        let preview = if self.canvas.hovering && !self.canvas.space_held && !self.is_panning() && settings.show_brush_preview {
+            self.tools.active().preview_tip(&self.editor).map(|tip| {
+                let mirror = (
+                    matches!(settings.symmetry, SymmetryMode::Horizontal | SymmetryMode::Both),
+                    matches!(settings.symmetry, SymmetryMode::Vertical | SymmetryMode::Both),
+                );
+                let paint = self.tools.active_id().is_paint() && settings.symmetry != SymmetryMode::None;
+                tool_overlays::Preview {
+                    edges: tool_overlays::tip_edges(&tip),
+                    at: tool_overlays::preview_places(self.canvas.hover_pixel, paint, mirror, (view.axis_x2, view.axis_y2)),
+                }
+            })
+        } else {
+            None
+        };
+        (placed, preview)
     }
 
     /// A point in the window as canvas coordinates (`e.GetPosition(_editor.Canvas)`).
@@ -285,17 +326,15 @@ impl PixelEditorWindow {
         ((f32::from(at.x) - g.x) as f64, (f32::from(at.y) - g.y) as f64)
     }
 
-    /// The canvas's cursor (`UpdateCursor`): the hand while Space is held or a pan is in progress. The tools' own
-    /// cursors come with the tools.
-    pub(crate) fn canvas_cursor(&self) -> CursorStyle {
-        if self.canvas.space_held || self.canvas.pan_last.is_some() { CursorStyle::OpenHand } else { CursorStyle::Arrow }
+    pub(crate) fn is_panning(&self) -> bool {
+        self.canvas.pan_last.is_some()
     }
 
-    /// The cursor over the whole window while the pointer is captured: the hand during a pan, a ruler's resize cursor
-    /// while a guide is dragged out of it (`e.Pointer.Capture`).
+    /// The cursor over the whole window while the pointer is captured (`e.Pointer.Capture`): the canvas's during a
+    /// pan or a stroke, a guide's resize cursor while one is dragged.
     pub(crate) fn captured_cursor(&self) -> Option<CursorStyle> {
-        if self.canvas.pan_last.is_some() {
-            return Some(CursorStyle::OpenHand);
+        if self.is_panning() || self.canvas.tool_down {
+            return Some(self.canvas_cursor());
         }
         self.ruler_drag.map(|d| if d.vertical { CursorStyle::ResizeLeftRight } else { CursorStyle::ResizeUpDown })
     }
@@ -308,26 +347,28 @@ impl PixelEditorWindow {
         }
     }
 
-    /// `OnPointerPressed`: the middle button, or the left one with Space held, starts a pan.
-    fn canvas_press(&mut self, button: MouseButton, at: (f64, f64), window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// `OnPointerPressed`: the middle button, or the left one with Space held, starts a pan; the left and right
+    /// buttons go to the tool.
+    fn canvas_press(&mut self, e: &MouseDownEvent, at: (f64, f64), window: &mut Window, cx: &mut Context<Self>) -> bool {
         window.focus(&self.focus, cx);
         if self.editor.view().is_none() {
             return false;
         }
-        if button == MouseButton::Middle || (self.canvas.space_held && button == MouseButton::Left) {
+        if e.button == MouseButton::Middle || (self.canvas.space_held && e.button == MouseButton::Left) {
             self.canvas.pan_last = Some(at);
             cx.notify();
             return true;
         }
-        false
+        self.tool_press(e.button, at, e.click_count, e.modifiers, cx)
     }
 
     /// `OnPointerMoved`: moves a pan in progress, or updates the pointer's readout (`UpdateCursorStatus`).
-    fn canvas_move(&mut self, at: (f64, f64), over: bool, cx: &mut Context<Self>) {
+    fn canvas_move(&mut self, at: (f64, f64), over: bool, m: gpui::Modifiers, cx: &mut Context<Self>) {
         // A ruler holds the pointer while a guide is dragged out of it; the canvas hears nothing (`Pointer.Capture`).
         if self.ruler_drag.is_some() {
             return;
         }
+        self.canvas.pointer = over.then_some(at);
         let Some(view) = self.editor.view_mut() else { return };
         if let Some(last) = self.canvas.pan_last {
             view.pan_by(at.0 - last.0, at.1 - last.1);
@@ -335,7 +376,8 @@ impl PixelEditorWindow {
             cx.notify();
             return;
         }
-        if !over {
+        // A stroke keeps the pointer outside the canvas (`Pointer.Capture`).
+        if !over && !self.canvas.tool_down {
             self.canvas_pointer_left(cx);
             return;
         }
@@ -347,8 +389,8 @@ impl PixelEditorWindow {
         if info != self.canvas.cursor_info || marker != self.canvas.marker {
             self.canvas.cursor_info = info;
             self.canvas.marker = marker;
-            cx.notify();
         }
+        self.tool_move(at, m, cx);
     }
 
     /// `OnPointerExited`.
@@ -361,11 +403,13 @@ impl PixelEditorWindow {
         }
     }
 
-    /// `OnPointerReleased`: ends a pan.
-    fn canvas_release(&mut self, cx: &mut Context<Self>) {
+    /// `OnPointerReleased`: ends a pan, or the tool's stroke.
+    fn canvas_release(&mut self, e: &MouseUpEvent, at: (f64, f64), cx: &mut Context<Self>) {
         if self.canvas.pan_last.take().is_some() {
             cx.notify();
+            return;
         }
+        self.tool_release(e.button, at, e.modifiers, cx);
     }
 
     /// `OnPointerWheelChanged`: Alt changes the brush size, Shift pans sideways 48 per notch, the wheel zooms a level
@@ -469,6 +513,10 @@ pub(crate) fn element(
                     }
                     let size = (f32::from(bounds.size.width) as f64, f32::from(bounds.size.height) as f64);
                     overlays::paint(window, origin, size, &f.overlays);
+                    tool_overlays::paint(window, origin, &f.tool);
+                    if let Some(preview) = &f.preview {
+                        tool_overlays::paint_preview(window, origin, preview, f.view.0, f.view.1, size);
+                    }
                 }
             });
             if let Some(captured) = captured {
@@ -481,7 +529,7 @@ pub(crate) fn element(
             let (o, h) = (owner.clone(), hitbox.clone());
             window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
                 // A pan goes on outside the canvas: the move and release listeners are the window's.
-                if phase == DispatchPhase::Bubble && h.is_hovered(window) && o.update(cx, |v, cx| v.canvas_press(e.button, at(e.position), window, cx)) {
+                if phase == DispatchPhase::Bubble && h.is_hovered(window) && o.update(cx, |v, cx| v.canvas_press(e, at(e.position), window, cx)) {
                     cx.stop_propagation();
                 }
             });
@@ -489,13 +537,13 @@ pub(crate) fn element(
             window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble {
                     let over = h.is_hovered(window);
-                    o.update(cx, |v, cx| v.canvas_move(at(e.position), over, cx));
+                    o.update(cx, |v, cx| v.canvas_move(at(e.position), over, e.modifiers, cx));
                 }
             });
             let o = owner.clone();
-            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
                 if phase == DispatchPhase::Bubble {
-                    o.update(cx, |v, cx| v.canvas_release(cx));
+                    o.update(cx, |v, cx| v.canvas_release(e, at(e.position), cx));
                 }
             });
             let (o, h) = (owner, hitbox);

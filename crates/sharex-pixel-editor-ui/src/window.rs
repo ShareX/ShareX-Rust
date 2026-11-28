@@ -59,8 +59,10 @@ pub struct PixelEditorWindow {
     status_override: Option<String>,
     /// The status bar's zoom box (`_zoomBox`): Enter zooms to the percentage typed.
     zoom_box: Entity<InputState>,
-    /// A guide being dragged out of a ruler (`Ruler._dragging`).
+    /// A guide being dragged out of a ruler (`Ruler._dragging`) or by the Move tool (`CanvasView._guideDrag`).
     pub(crate) ruler_drag: Option<crate::rulers::GuideDrag>,
+    /// The painting tool Alt switched away from, to go back to when it is let go (`_springReturn`).
+    pub(crate) spring_return: Option<sharex_pixel_editor::tools::ToolId>,
 }
 
 /// Where Windows puts a minimized window, in device pixels (no other system puts a window there).
@@ -207,6 +209,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             status_override: None,
             zoom_box: zoom_box.clone(),
             ruler_drag: None,
+            spring_return: None,
         });
         view.update(cx, |v, cx| {
             v.track_placement(window);
@@ -622,12 +625,31 @@ impl PixelEditorWindow {
         div().id("px-tabs").flex_none().h(px(m::TAB_STRIP_HEIGHT)).bg(hsla(c::TAB_STRIP)).flex().overflow_x_scroll().children(tabs)
     }
 
-    /// `OnKeyDownTunnel`'s Space: held, the left button pans. Typing in a text box keeps it.
+    /// `OnKeyDownTunnel`: Space held makes the left button pan, then the tools' keys (`tool_key`). Typing in a text
+    /// box keeps its keys.
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if e.keystroke.key == "space" && !self.zoom_box.read(cx).focus_handle(cx).is_focused(window) {
+        if self.zoom_box.read(cx).focus_handle(cx).is_focused(window) {
+            return;
+        }
+        if e.keystroke.key == "space" {
             self.set_space_held(true, cx);
             cx.stop_propagation();
+            return;
         }
+        if self.tool_key(&e.keystroke, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// `OnKeyDownTunnel` and `OnKeyUpTunnel` for Alt, which GPUI reports as a change of modifiers.
+    fn modifiers_changed(&mut self, e: &gpui::ModifiersChangedEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.alt_changed(e.modifiers.alt, cx);
+    }
+
+    /// `TogglePanels` (Tab): hides or shows everything round the canvas.
+    pub(crate) fn toggle_panels(&mut self, cx: &mut Context<Self>) {
+        self.panels_hidden = !self.panels_hidden;
+        cx.notify();
     }
 
     /// `OnKeyUpTunnel`'s Space.
@@ -737,6 +759,7 @@ impl Render for PixelEditorWindow {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
+            .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_drop(cx.listener(Self::drop_files))
             .size_full()
             .flex()
