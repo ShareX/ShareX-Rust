@@ -372,6 +372,8 @@ impl VideoThumbnailerWindow {
         cx.notify();
         let options = tool_options(&self.options);
         let open_directory = self.options.open_directory;
+        let upload = self.options.upload_thumbnails;
+        let task = self.task.clone();
         let ffmpeg = self.ffmpeg.clone();
         let (tx, rx) = async_channel::unbounded::<(u32, u32)>();
         let (summary, video_details, audio_details) = (tr(h::VideoInfo_Summary).to_owned(), tr(h::VideoInfo_Video_details).to_owned(), tr(h::VideoInfo_Audio_details).to_owned());
@@ -391,20 +393,28 @@ impl VideoThumbnailerWindow {
         .detach();
         cx.spawn(async move |this, cx| {
             let result = work.await;
+            // The folder opens and the thumbnails upload even when the window was closed meanwhile, as C#'s
+            // thumbnailer and task callback do.
+            if let Ok(Some(list)) = &result
+                && !list.is_empty()
+            {
+                // `OpenDirectory`: the folder with the first image selected.
+                if open_directory {
+                    sharex_core::shell::show_in_explorer(&list[0].path);
+                }
+                if upload {
+                    let paths: Vec<PathBuf> = list.iter().map(|t| t.path.clone()).collect();
+                    let _ = cx.update(|cx| {
+                        for path in paths {
+                            crate::upload_jobs::upload_file(path, task.clone(), cx);
+                        }
+                    });
+                }
+            }
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Ok(Some(list)) if !list.is_empty() => {
-                        // `OpenDirectory`: the folder with the first image selected.
-                        if open_directory {
-                            sharex_core::shell::show_in_explorer(&list[0].path);
-                        }
-                        if this.options.upload_thumbnails {
-                            for thumb in list {
-                                crate::upload_jobs::upload_file(thumb.path, this.task.clone(), cx);
-                            }
-                        }
-                    }
+                    Ok(Some(list)) if !list.is_empty() => {}
                     Ok(_) => this.error = tr(t::VideoThumbnailerViewModel_No_thumbnails).to_owned(),
                     Err(e) => {
                         log::warn!("creating video thumbnails failed: {e:#}");

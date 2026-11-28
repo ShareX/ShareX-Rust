@@ -26,8 +26,16 @@ fn parse_timestamp(s: &str) -> Option<Duration> {
     let mut parts = s.split(':');
     let h: u64 = parts.next()?.parse().ok()?;
     let m: u64 = parts.next()?.parse().ok()?;
-    let sec: f64 = parts.next()?.parse().ok()?;
-    parts.next().is_none().then(|| Duration::from_secs(h * 3600 + m * 60) + Duration::from_secs_f64(sec))
+    // `\d{2}\.\d{2}`: digits and a point only, so no sign, `inf` or `nan` reaches the conversion.
+    let sec_text = parts.next()?;
+    if !sec_text.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    let sec: f64 = sec_text.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(Duration::from_secs(h * 3600 + m * 60) + Duration::try_from_secs_f64(sec).ok()?)
 }
 
 /// The digits at the start of `s`.
@@ -264,6 +272,13 @@ pub fn take_thumbnails(
         let end = std::time::Instant::now() + Duration::from_secs(30);
         while child.try_wait()?.is_none() && std::time::Instant::now() < end {
             std::thread::sleep(Duration::from_millis(20));
+        }
+        // A frame FFmpeg has not finished in 30 s is not waited for (C# leaves the process running); it is stopped so
+        // a half-written image is not taken.
+        if child.try_wait()?.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(&path);
         }
         if path.is_file() {
             frames.push(Thumbnail { path, timestamp: Some(Duration::from_secs(t)) });
