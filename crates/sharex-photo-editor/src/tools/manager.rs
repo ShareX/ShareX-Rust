@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use super::{EditorHost, Key, Modifiers, Tool, ToolId};
 use super::{
+    AdjustmentBrushKind, ArtHistoryBrushTool, BackgroundEraserTool, BlurKind, BrushKindBrush, ColorReplacementTool, DodgeBurnTool, EraserTool,
+    HistoryBrushKind, MixerKind, Painting, PencilTool, SharpenKind, SmudgeTool, SpongeTool,
     ColorSamplerTool, CountTool, EyedropperTool, GradientTool, HandTool, MagicEraserTool, PaintBucketTool, LassoTool, MagicWandTool, MagneticLassoTool, MarqueeTool, NoteTool, ObjectSelectionTool,
     PolygonalLassoTool, QuickSelectionTool, RotateViewTool, SelectionBrushTool, SingleLineMarqueeTool, ZoomTool,
 };
@@ -96,6 +98,21 @@ fn create_all(host: &dyn EditorHost) -> Vec<Box<dyn Tool>> {
         Box::new(QuickSelectionTool::default()),
         Box::new(MagicWandTool::default()),
         Box::new(SelectionBrushTool::default()),
+        Box::new(Painting::new(BrushKindBrush)),
+        Box::new(PencilTool::pencil()),
+        Box::new(ColorReplacementTool::color_replacement()),
+        Box::new(Painting::new(MixerKind::default())),
+        Box::new(Painting::new(AdjustmentBrushKind::default())),
+        Box::new(Painting::new(HistoryBrushKind)),
+        Box::new(ArtHistoryBrushTool::art_history_brush()),
+        Box::new(EraserTool::eraser()),
+        Box::new(BackgroundEraserTool::background_eraser()),
+        Box::new(Painting::new(BlurKind::default())),
+        Box::new(Painting::new(SharpenKind::default())),
+        Box::new(SmudgeTool::smudge()),
+        Box::new(DodgeBurnTool::dodge_burn(true)),
+        Box::new(DodgeBurnTool::dodge_burn(false)),
+        Box::new(SpongeTool::sponge()),
         Box::new(EyedropperTool::default()),
         Box::new(GradientTool::default()),
         Box::new(PaintBucketTool::default()),
@@ -303,6 +320,13 @@ impl ToolManager {
 
     pub fn key_up(&mut self, host: &mut dyn EditorHost, key: Key, modifiers: Modifiers) -> bool {
         self.active_mut().key_up(host, key, modifiers)
+    }
+
+    /// A tick of the timer a tool started with [`EditorHost::start_timer`].
+    pub fn timer_tick(&mut self, host: &mut dyn EditorHost, tool: ToolId) {
+        if let Some(t) = self.tools.get_mut(&tool) {
+            t.timer_tick(host);
+        }
     }
 
     /// Hands a finished [`super::BusyJob`]'s result back to the tool that started it.

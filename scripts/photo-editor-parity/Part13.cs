@@ -10,6 +10,8 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.VisualTree;
+using Avalonia.LogicalTree;
 using ShareX.Icons;
 using ShareX.PhotoEditor.Core;
 using ShareX.PhotoEditor.Imaging;
@@ -38,7 +40,7 @@ static class Part13
         public GradientDefinition Gradient { get; set; } = GradientDefinition.CreateDefault(SKColors.Black, SKColors.White);
         public PatternDefinition? Pattern { get; set; }
         public List<PatternDefinition> Patterns { get; } = [new PatternDefinition("Test", Surface(1, 7, 5).Bitmap)];
-        public List<BrushPreset> BrushPresets { get; } = [];
+        public List<BrushPreset> BrushPresets { get; } = BrushPreset.CreateDefaults();
         public ToolManager Tools { get; set; } = null!;
         public Window Window => null!;
         public int Canvas, Overlay, Panels, Options, Messages;
@@ -100,6 +102,11 @@ static class Part13
                     break;
                 case TextBox box:
                     list.Add((c, $"textbox {Q(box.Text)} {D(box.Width)}"));
+                    break;
+                case Button b when b.Content is StackPanel picker:
+                    // The brush picker: its tip preview and size.
+                    string size = picker.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault()?.Text ?? "-";
+                    list.Add((c, $"brush {size} tip={tip}"));
                     break;
                 case Button b when b.Content is IconView icon:
                     list.Add((c, $"icon {icon.Icon} tip={tip} active={(b.Classes.Contains("checked") ? 1 : 0)}"));
@@ -167,6 +174,19 @@ static class Part13
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; fg #ff3080c0; tool PaintBucket; options; down 101 77 - 1 1; option tolerance 9 n:80; option contiguous 12 b:0; down 141 101 - 1 1; option fill 1 i:1; options; option opacity 6 n:40; option blend 4 i:3; down 161 121 - 1 1; selrect 2 2 14 10; option antialias 12 b:0; down 110 90 - 1 1; down 5 5 - 1 1",
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool PaintBucket; lockpixels; down 101 77 - 1 1; unlock; hide; down 101 77 - 1 1; show; option alllayers 13 b:1; down 101 77 - 1 1",
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool MagicEraser; options; background; down 101 77 - 1 1; option tolerance 1 n:90; option opacity 7 n:50; down 141 101 - 1 1; option contiguous 4 b:0; selrect 0 0 16 12; down 161 121 - 1 1; option antialias 3 b:0; down 105 81 - 1 1; lockpixels; down 105 81 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; fg #ffd02040; tool Brush; options; down 100 80 - 1 1; move 104 82 - 1 1; move 140 100 - 1 1; move 180 140 - 1 1; up 180 140 - 1 1; down 120 150 S 1 1; up 120 150 S 1 1; brushpreset 1; options; brushsize 6; brushhardness 40; option opacity 5 n:55; option flow 9 n:70; option smoothing 14 n:0; down 110 90 - 1 1; move 200 100 - 1 1; up 200 100 - 1 1; key OemOpenBrackets -; key OemCloseBrackets S; key D5 -; key D0 -; options",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Brush; quickmask 1; down 100 80 - 1 1; move 160 120 - 1 1; up 160 120 - 1 1; quickmask 0; addmask; down 150 90 - 1 1; move 200 100 - 1 1; up 200 100 - 1 1; channel; down 120 140 - 1 1; move 180 150 - 1 1; up 180 150 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Brush; option airbrush 12 click; options; down 140 110 - 1 1; tick; tick; move 141 111 - 1 1; tick; up 141 111 - 1 1; tick",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; fg #ff10e060; bg #ff2020ff; tool Pencil; options; option autoerase 13 b:1; down 100 80 - 1 1; move 160 80 - 1 1; up 160 80 - 1 1; down 120 80 - 1 1; move 120 140 - 1 1; up 120 140 - 1 1; brushsize 3; down 150 150 - 1 1; up 150 150 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; fg #ff20c0e0; tool ColorReplacement; options; down 110 90 - 1 1; move 180 140 - 1 1; up 180 140 - 1 1; option replacemode 2 i:0; option sampling 4 i:1; option tolerance 6 n:80; down 200 100 - 1 1; move 130 150 - 1 1; up 130 150 - 1 1; addmask; down 120 120 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; fg #ffe09020; tool MixerBrush; options; down 110 90 - 1 1; move 180 140 - 1 1; up 180 140 - 1 1; option wet 3 n:90; option mix 11 n:20; down 200 100 - 1 1; move 130 150 - 1 1; up 130 150 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool AdjustmentBrush; options; down 110 90 - 1 1; move 180 140 - 1 1; up 180 140 - 1 1; down 150 120 A 1 1; move 160 125 A 1 1; up 160 125 A 1 1; option adjustment 2 i:2; option amount 4 n:-1.5; down 120 100 - 1 1; up 120 100 - 1 1; option newlayer 14 b:1; down 125 100 - 1 1; up 125 100 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; bg #ff2020ff; tool Eraser; options; down 110 90 - 1 1; move 180 140 - 1 1; up 180 140 - 1 1; locktransparency; down 200 100 - 1 1; move 130 150 - 1 1; up 130 150 - 1 1; option erasemode 2 i:2; down 120 80 - 1 1; move 150 80 - 1 1; up 150 80 - 1 1; option erasemode 2 i:1; down 100 150 A 1 1; move 200 150 A 1 1; up 200 150 A 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; bg #ff808080; tool BackgroundEraser; background; options; down 110 90 - 1 1; move 180 140 - 1 1; up 180 140 - 1 1; option sampling 2 i:2; option limits 4 i:1; option protect 9 b:1; down 200 100 - 1 1; move 130 150 - 1 1; up 130 150 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Blur; options; down 110 90 - 1 1; move 180 140 - 1 1; up 180 140 - 1 1; tool Sharpen; options; option protect 5 b:0; down 200 100 - 1 1; move 130 150 - 1 1; up 130 150 - 1 1; fg #ff3060f0; tool Smudge; options; down 120 80 - 1 1; move 170 120 - 1 1; up 170 120 - 1 1; option finger 5 b:1; down 140 140 - 1 1; move 200 150 - 1 1; up 200 150 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Dodge; options; down 110 90 - 1 1; move 180 140 - 1 1; up 180 140 - 1 1; option range 2 i:0; down 120 100 A 1 1; move 160 120 A 1 1; up 160 120 A 1 1; tool Burn; option protect 8 b:0; down 200 100 - 1 1; move 130 150 - 1 1; up 130 150 - 1 1; tool Sponge; options; option saturate 2 i:1; down 120 80 - 1 1; move 170 120 - 1 1; up 170 120 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; fg #ffffffff; tool Brush; brushsize 60; down 160 120 - 1 1; up 160 120 - 1 1; tool HistoryBrush; options; down 110 90 - 1 1; move 180 140 - 1 1; up 180 140 - 1 1; tool Eraser; down 150 100 A 1 1; move 190 110 A 1 1; up 190 110 A 1 1; nosource; tool HistoryBrush; down 160 120 - 1 1; tool ArtHistoryBrush; options; down 160 120 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Brush; lockpixels; down 110 90 - 1 1; tool Blur; down 110 90 - 1 1; unlock; hide; tool Brush; down 110 90 - 1 1; show; addmask; tool Smudge; down 110 90 - 1 1",
     ];
 
     /// <summary>The manager's cases, over every C# tool.</summary>
@@ -299,6 +319,32 @@ static class Part13
                     host.Document.EditingMask = true;
                     continue;
                 case "fg": host.Foreground = SKColor.Parse(a[1]); continue;
+                case "bg": host.Background = SKColor.Parse(a[1]); continue;
+                case "locktransparency": ((RasterLayer)host.Document!.ActiveLayer!).LockTransparency = true; continue;
+                case "nosource": host.Document!.History.Source = null; continue;
+                case "channel":
+                    host.Document!.Channels.Add(new AlphaChannel("Alpha 1", Mask(1, host.Document.Width, host.Document.Height)));
+                    host.Document.ActiveChannel = host.Document.Channels[^1];
+                    continue;
+                case "brushpreset":
+                    {
+                        // A preset from the picker's flyout, as its click does.
+                        BrushPreset preset = host.BrushPresets[int.Parse(a[1])];
+                        BrushToolBase brush = (BrushToolBase)tool!;
+                        brush.Tip = preset.Clone();
+                        brush.Size = preset.Size;
+                        host.RefreshOptions();
+                        break;
+                    }
+                case "brushsize": ((BrushToolBase)tool!).Size = float.Parse(a[1], CultureInfo.InvariantCulture); host.InvalidateOverlay(); break;
+                case "brushhardness": ((BrushToolBase)tool!).Tip.Hardness = (float)(double.Parse(a[1], CultureInfo.InvariantCulture) / 100); break;
+                case "tick":
+                    {
+                        var timer = typeof(BrushToolBase).GetField("_airbrushTimer", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(tool);
+                        timer?.GetType().GetMethod("FireTick", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(timer, null);
+                        extra = "timer=" + (timer == null ? 0 : 1);
+                        break;
+                    }
                 case "selrect":
                     host.Document!.SetSelection(MaskOps.FromRect(new SKRectI(int.Parse(a[1]), int.Parse(a[2]), int.Parse(a[3]), int.Parse(a[4])), host.Document.Width, host.Document.Height));
                     continue;
@@ -368,17 +414,21 @@ static class Part13
             lastSelection = selection;
             sb.Append($" sel={selection} busy={Q(host.Busy)}");
             // The active layer's pixels and mask by their hashes; each new one is in tools_layers.bin too.
-            if (d0.ActiveLayer is RasterLayer raster)
+            if (d0.ActiveLayer is Layer active)
             {
-                using SKBitmap pixels = raster.Surface.Bitmap.Copy();
-                string layer = Hash(Rgba(pixels)) + "@" + raster.Offset.X + "," + raster.Offset.Y + "," + pixels.Width + "x" + pixels.Height;
-                // Only the layers a tool changed.
-                if (lastLayer != null && layer != lastLayer) layers.Add($"layer/{n}.{step - 1}", pixels);
-                lastLayer = layer;
-                string mask = raster.Mask == null ? "-" : Hash(MaskBytes(raster.Mask));
-                if (raster.Mask != null && mask != lastMask) masks.Add($"lmask/{n}.{step - 1}", raster.Mask.Width, raster.Mask.Height, MaskBytes(raster.Mask));
+                string layer = "-";
+                if (active is RasterLayer raster)
+                {
+                    using SKBitmap pixels = raster.Surface.Bitmap.Copy();
+                    layer = Hash(Rgba(pixels)) + "@" + raster.Offset.X + "," + raster.Offset.Y + "," + pixels.Width + "x" + pixels.Height;
+                    // Only the layers a tool changed.
+                    if (lastLayer != null && layer != lastLayer) layers.Add($"layer/{n}.{step - 1}", pixels);
+                    lastLayer = layer;
+                }
+                string mask = active.Mask == null ? "-" : Hash(MaskBytes(active.Mask));
+                if (active.Mask != null && mask != lastMask) masks.Add($"lmask/{n}.{step - 1}", active.Mask.Width, active.Mask.Height, MaskBytes(active.Mask));
                 lastMask = mask;
-                sb.Append($" layer={Q(raster.Name)}:{layer} lmask={mask} bgl={(raster.IsBackground ? 1 : 0)}");
+                sb.Append($" layer={Q(active.Name)}:{layer} lmask={mask} bgl={(active.IsBackground ? 1 : 0)} layers={d0.Root.Children.Count}");
             }
             sb.Append($" prompt={(host.Prompt is var (t, l, i, m) ? $"{Q(t)},{Q(l)},{Q(i)},{(m ? 1 : 0)}" : "-")}");
             if (extra != null) sb.Append(' ').Append(extra);
@@ -492,6 +542,18 @@ static class Part13Bench
         });
         Tool("paint bucket click", ToolId.PaintBucket, (t, at) => t.PointerDown(at(500, 300, 0)));
         Tool("magic eraser click", ToolId.MagicEraser, (t, at) => t.PointerDown(at(500, 300, 0)));
+        void Stroke(ToolBase t, Func<float, float, KeyModifiers, ToolInput> at, float size)
+        {
+            ((BrushToolBase)t).Size = size;
+            t.PointerDown(at(200, 300, 0));
+            for (int i = 1; i <= 40; i++) t.PointerMove(at(200 + i * 35, 300 + MathF.Sin(i * 0.3f) * 200, 0));
+            t.PointerUp(at(1600, 300, 0));
+        }
+        Tool("brush, 100 px, 40 points", ToolId.Brush, (t, at) => Stroke(t, at, 100));
+        Tool("eraser, 60 px, 40 points", ToolId.Eraser, (t, at) => Stroke(t, at, 60));
+        Tool("blur, 60 px, 40 points", ToolId.Blur, (t, at) => Stroke(t, at, 60));
+        Tool("dodge, 60 px, 40 points", ToolId.Dodge, (t, at) => Stroke(t, at, 60));
+        Tool("history brush, 60 px, 40 points", ToolId.HistoryBrush, (t, at) => Stroke(t, at, 60));
         Tool("selection brush, 100 steps", ToolId.SelectionBrush, (t, at) =>
         {
             t.PointerDown(at(400, 400, 0));
