@@ -217,7 +217,7 @@ static class Part8
             sb.Append($"measure {kind}: {Stat(st)} weighted {Stat(weightedSt)}\n");
         }
         {
-            // Big enough that Histogram (above a million pixels) and Measure (above 400,000) sample every second pixel.
+            // Big enough that Histogram samples every second pixel (above a million pixels) and Measure every third (above 400,000).
             using SKBitmap big = Surface(1, 2100, 1950).Bitmap;
             sb.Append($"histogram big: {string.Join(" ", Adjustments.Histogram(big).Select(c => string.Join(",", c)))}\n");
             ColorMatch.Statistics v = ColorMatch.Measure(big)!.Value;

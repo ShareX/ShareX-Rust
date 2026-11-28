@@ -77,6 +77,15 @@ impl Surface {
         Arc::as_ptr(&self.0) as usize
     }
 
+    /// A weak reference to the pixels, which tells this surface apart from any later one without keeping it alive.
+    pub(crate) fn downgrade(&self) -> std::sync::Weak<Pixmap> {
+        Arc::downgrade(&self.0)
+    }
+
+    pub(crate) fn is(&self, weak: &std::sync::Weak<Pixmap>) -> bool {
+        std::ptr::eq(Arc::as_ptr(&self.0), weak.as_ptr())
+    }
+
     /// Bytes the pixels take (`RowBytes * Height`).
     pub fn byte_size(&self) -> u64 {
         self.0.data().len() as u64
