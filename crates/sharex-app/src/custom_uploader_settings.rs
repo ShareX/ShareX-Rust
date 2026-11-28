@@ -908,8 +908,7 @@ impl CustomUploaderSettings {
         let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
         let active = sharex_ui::focus::keyboard_item(filtered.iter().position(|(i, _, _)| self.selected == Some(*i)), filtered.len());
         let rows: Vec<usize> = filtered.iter().map(|(i, _, _)| *i).collect();
-        let keys: Vec<String> = rows.iter().map(|i| i.to_string()).collect();
-        let pointer = sharex_ui::list_item::pointer("uploader-list", &keys.iter().map(String::as_str).collect::<Vec<_>>(), window, cx);
+        let pointer = sharex_ui::list_item::pointer("uploader-list", |k| k.parse().is_ok_and(|i: usize| rows.contains(&i)), window, cx);
         let scroll = sharex_ui::focus::keyed_scroll("uploader-list", window, cx);
         let view = cx.entity().downgrade();
         let to = scroll.clone();
@@ -1552,8 +1551,7 @@ impl Render for CustomUploaderSettings {
                     });
                 };
                 let tabs = sharex_ui::a11y::list_box(div().id("uploader-sections"), SECTIONS.len());
-                let keys: Vec<String> = (0..SECTIONS.len()).map(|n| n.to_string()).collect();
-                let pointer = sharex_ui::list_item::pointer("uploader-sections", &keys.iter().map(String::as_str).collect::<Vec<_>>(), window, cx);
+                let pointer = sharex_ui::list_item::pointer("uploader-sections", |k| k.parse().is_ok_and(|n: usize| n < SECTIONS.len()), window, cx);
                 let mut tabs = sharex_ui::focus::list_keys(tabs, &focus, SECTIONS.len(), active, sharex_ui::focus::ListKind::Horizontal, select).flex().gap(px(3.0)).child(sharex_ui::list_item::exit_tracker(&pointer));
                 for (n, (_, icon_key)) in SECTIONS.iter().enumerate() {
                     let selected = self.section == n;

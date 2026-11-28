@@ -24,12 +24,12 @@ pub struct ListPointer {
 }
 
 impl ListPointer {
-    /// Forgets items that are no longer listed: one dropped from the list while the pointer was over it never hears
+    /// Forgets items that are no longer `listed`: one dropped from the list while the pointer was over it never hears
     /// the pointer leave. Returns whether anything changed.
-    pub fn retain(&mut self, listed: &[&str]) -> bool {
+    pub fn retain(&mut self, listed: impl Fn(&str) -> bool) -> bool {
         let mut changed = false;
         for key in [&mut self.over, &mut self.held] {
-            if key.as_ref().is_some_and(|k| !listed.contains(&k.as_ref())) {
+            if key.as_ref().is_some_and(|k| !listed(k.as_ref())) {
                 *key = None;
                 changed = true;
             }
@@ -38,9 +38,10 @@ impl ListPointer {
     }
 }
 
-/// The pointer state of the list `list`, whose items are `listed` this frame, kept across frames. A press ends when the
-/// window is deactivated, as the press's pointer capture does in Avalonia.
-pub fn pointer(list: &str, listed: &[&str], window: &mut Window, cx: &mut App) -> Entity<ListPointer> {
+/// The pointer state of the list `list`, kept across frames; `listed` says whether a key is in the list this frame (all
+/// of it, not only the rows drawn). A press ends when the window is deactivated, as the press's pointer capture does
+/// in Avalonia.
+pub fn pointer(list: &str, listed: impl Fn(&str) -> bool, window: &mut Window, cx: &mut App) -> Entity<ListPointer> {
     let state = window.use_keyed_state(SharedString::from(format!("{list}-pointer")), cx, |_, _| ListPointer::default());
     let inactive = !window.is_window_active();
     state.update(cx, |s, _| {
@@ -114,8 +115,13 @@ pub fn hover_fill<E: StatefulInteractiveElement + Styled>(
     track(element, key, state)
 }
 
+/// Whether the pointer is over the item `key` this frame, for a list that draws the look on a part of the item.
+pub fn is_pointer_over(key: &str, state: &Entity<ListPointer>, window: &Window, cx: &App) -> bool {
+    pointer_state(key, &drawn(state, window, cx)).0
+}
+
 /// Tracks the pointer over `element`, the item `key`, and a left press on it, in `state`.
-fn track<E: StatefulInteractiveElement>(element: E, key: SharedString, state: &Entity<ListPointer>) -> E {
+pub fn track<E: StatefulInteractiveElement>(element: E, key: SharedString, state: &Entity<ListPointer>) -> E {
     let (hover, down, up, out) = (state.clone(), state.clone(), state.clone(), state.clone());
     let (k_hover, k_down) = (key.clone(), key);
     element
@@ -219,11 +225,11 @@ mod tests {
     fn an_item_dropped_from_the_list_is_forgotten() {
         // The pointer was over "c" when a search hid it; it comes back with the pointer elsewhere.
         let mut p = at(Some("c"), None);
-        assert!(!p.retain(&["a", "b", "c"]));
-        assert!(p.retain(&["a"]));
+        assert!(!p.retain(|k| ["a", "b", "c"].contains(&k)));
+        assert!(p.retain(|k| k == "a"));
         assert_eq!(p, at(None, None));
         let mut p = at(Some("a"), Some("b"));
-        assert!(p.retain(&["a"]));
+        assert!(p.retain(|k| k == "a"));
         assert_eq!(p, at(Some("a"), None));
     }
 }
