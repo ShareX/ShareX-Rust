@@ -340,6 +340,9 @@ pub struct SettingsView {
     pub section_title_top: f32,
     /// Runs when a page is picked in the navigation, with its id (`SelectedNavigationItem`'s setter).
     pub on_select: Option<OnSelect>,
+    /// The page a pick of each page selects, when it isn't that page (`TaskSettingsViewModel.SelectedNavigationItem`
+    /// selects the default task's General and Upload's first child). The list's keyboard stays on the page picked.
+    pub redirect: Option<Rc<dyn Fn(&'static str) -> &'static str>>,
     /// The page a search picked, and the search: it stays listed while the search is the same, as the C# window
     /// matches a search once, even if the hook changed the text that matched (`SettingsSearch.Apply`).
     search_pick: Option<(String, &'static str)>,
@@ -350,6 +353,8 @@ pub struct SettingsView {
     nav_focus: Option<&'static str>,
     /// The page list's focus handle ([`crate::focus::list_focus`]), from the last render.
     nav_handle: Option<FocusHandle>,
+    /// The page the list scrolls to on its next render, once the rows it shows are known.
+    reveal: Option<&'static str>,
     /// What closing the window runs first (set with [`SettingsView::on_close`]): the caption's close button and
     /// Escape both go through it.
     closing: Option<Closing>,
@@ -421,10 +426,12 @@ impl SettingsView {
             on_change: Rc::new(on_change),
             section_title_top: 4.0,
             on_select: None,
+            redirect: None,
             search_pick: None,
             collapsed: HashSet::new(),
             nav_focus: None,
             nav_handle: None,
+            reveal: None,
             closing: None,
         }
     }
@@ -487,18 +494,30 @@ impl SettingsView {
     }
 
     pub fn select(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        self.selected = id;
-        self.nav_focus = None;
+        let target = self.redirect.as_ref().map_or(id, |r| r(id));
+        let changed = target != self.selected;
+        // A page listed by the search when it's picked stays listed as a searched one does, whatever the hook changes.
+        // One the search doesn't list (a link to another page) is filtered as usual.
+        let search = self.search.read(cx).value().to_string();
+        let query = search.trim().to_string();
+        let listed = {
+            let pages = (self.pages)(cx);
+            let (_, listed) = self.listed(&pages, &search);
+            pages.iter().position(|p| p.id == target).is_some_and(|i| listed[i])
+        };
+        self.search_pick = (!query.is_empty() && listed).then_some((query, target));
+        self.selected = target;
+        self.nav_focus = (target != id).then_some(id);
+        self.reveal = Some(id);
         self.open_combo = None;
         self.close_color_picker(cx);
-        // A page clicked during a search stays listed as a searched one does, whatever the hook changes.
-        let query = self.search.read(cx).value().trim().to_string();
-        self.search_pick = (!query.is_empty()).then_some((query, id));
         if let Some(on_select) = self.on_select.clone() {
-            on_select(id, cx);
+            on_select(target, cx);
         }
-        // A new selected page filters the list again, as the C# list does.
-        self.expand_for_search(cx);
+        // A new selected page filters the list again, as the C# list does (`SelectedItem` changed).
+        if changed {
+            self.expand_for_search(cx);
+        }
         cx.notify();
     }
 
@@ -1033,10 +1052,12 @@ impl Render for SettingsView {
         let search = self.search.read(cx).value().to_string();
         let query = search.trim().to_string();
         let mut pages = (self.pages)(cx);
-        let (levels, mut listed) = self.listed(&pages, &search);
-        // The selected page isn't listed: the first listed page without children is picked, else the first listed.
+        let (mut levels, mut listed) = self.listed(&pages, &search);
+        // The selected page isn't listed: the first listed page without children is picked, else the first listed. With
+        // nothing listed, nothing is selected and no page shows (`SelectedItem` is null).
         if let Some(i) = settings_nav::pick(&levels, &listed, pages.iter().position(|pg| pg.id == self.selected)) {
             let id = pages[i].id;
+            let id = self.redirect.as_ref().map_or(id, |r| r(id));
             self.selected = id;
             self.nav_focus = None;
             self.search_pick = Some((query.clone(), id));
@@ -1044,8 +1065,12 @@ impl Render for SettingsView {
             if let Some(on_select) = self.on_select.clone() {
                 on_select(id, cx);
                 pages = (self.pages)(cx);
-                listed = self.listed(&pages, &search).1;
+                (levels, listed) = self.listed(&pages, &search);
             }
+        } else if !listed.iter().any(|l| *l) {
+            self.selected = "";
+            self.nav_focus = None;
+            self.search_pick = None;
         }
         // The rows: listed pages whose parents are expanded.
         let rows = settings_nav::rows(&levels, &listed, |p| !self.collapsed.contains(pages[p].id));
@@ -1058,6 +1083,14 @@ impl Render for SettingsView {
         // Right and Enter collapse, expand and move as `TreeViewItem.OnKeyDown` does ([`settings_nav::tree_key`]).
         let focus = crate::focus::list_focus("settings-nav", window, cx);
         self.nav_handle = Some(focus.clone());
+        // Tab back into the list goes to the selected page (`TreeView` re-enters on `SelectedItem`), not to the page a
+        // chevron press focused before the list lost the focus.
+        if !focus.is_focused(window) {
+            self.nav_focus = None;
+        }
+        if let Some(n) = self.reveal.take().and_then(|id| visible.iter().position(|pg| pg.id == id)) {
+            crate::focus::keyed_scroll("settings-nav", window, cx).scroll_to_item(n);
+        }
         let scroll = crate::focus::keyed_scroll("settings-nav", window, cx);
         let ring = crate::focus::keyboard_focused(&focus, window, cx);
         // The keyboard is on the page a chevron press focused, else on the selected page.
@@ -1065,17 +1098,15 @@ impl Render for SettingsView {
         let ids: Vec<&'static str> = visible.iter().map(|pg| pg.id).collect();
         let pointer = crate::list_item::pointer("settings-nav", |k| ids.contains(&k), window, cx);
         let view = cx.entity().downgrade();
-        let to = scroll.clone();
         let select = {
             let ids = ids.clone();
             move |n: usize, _: &mut Window, cx: &mut App| {
-                to.scroll_to_item(n);
                 let _ = view.update(cx, |v, cx| v.select(ids[n], cx));
             }
         };
         let tree_keys = {
             let view = cx.entity().downgrade();
-            let (levels, rows, to) = (levels.clone(), rows.clone(), scroll.clone());
+            let (levels, rows) = (levels.clone(), rows.clone());
             let page_ids: Vec<&'static str> = pages.iter().map(|pg| pg.id).collect();
             let collapsed = self.collapsed.clone();
             move |e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App| {
@@ -1091,15 +1122,11 @@ impl Render for SettingsView {
                     TreeKey::Collapse(p) => v.set_expanded(page_ids[p], false, window, cx),
                     TreeKey::Expand(p) => v.set_expanded(page_ids[p], true, window, cx),
                     TreeKey::Focus(p) => {
-                        if let Some(n) = rows.iter().position(|&r| r == p) {
-                            to.scroll_to_item(n);
-                        }
                         v.select(page_ids[p], cx);
                         crate::focus::moved_by_keyboard(window, cx);
                     }
                     TreeKey::Down => {
                         if let Some(&p) = rows.get(row + 1) {
-                            to.scroll_to_item(row + 1);
                             v.select(page_ids[p], cx);
                             crate::focus::moved_by_keyboard(window, cx);
                         }
