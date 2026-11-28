@@ -123,7 +123,7 @@ impl PixelEditorWindow {
             self.show_message(tr(s::Message_CouldNotSave).replace("{0}", &name).replace("{1}", &format!("{e:#}")), window, cx);
             return false;
         }
-        if let Some(view) = self.editor.views_mut().get_mut(index) {
+        if let Some(view) = self.editor.view_by_id_mut(view_id) {
             view.sprite.file_path = Some(path.clone());
             view.sprite.history_mut().mark_saved();
         }
