@@ -111,6 +111,8 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
             Some(ref path) => annotate_image_from_file_with_options(path, Some(task.clone()), task.image_editor_options(), cx),
             None => open_image_editor(cx),
         },
+        // `OpenPhotoEditor(filePath, safeTaskSettings)`.
+        HotkeyType::PhotoEditor => crate::photo_editor::open(file_path.clone().into_iter().collect(), None, Some(task.clone()), cx),
         HotkeyType::ClassicRuler => classic_ruler(&task, cx),
         HotkeyType::OpenHistory => crate::history::open_history(cx),
         HotkeyType::Ruler => crate::ruler::open(cx),
@@ -885,18 +887,22 @@ pub fn editor_services(task: &TaskSettings) -> sharex_editor::HostServices {
         upload: Some(std::rc::Rc::new(move |image, cx| crate::upload_jobs::process_image_upload(image, upload_task.clone(), cx))),
         pin: Some(std::rc::Rc::new(move |image, cx| crate::pin_to_screen::pin_image(image, &pin_task, cx))),
         capture_region: Some(std::rc::Rc::new(move |done, cx| capture_region_image(&region_task, done, cx))),
-        capture_fullscreen: Some(std::rc::Rc::new(move |done, cx| {
-            let image = capture_screen(&fullscreen_task).map_err(|e| log::error!("capture failed: {e:#}")).ok().map(|mut s| {
-                if fullscreen_task.capture().show_cursor {
-                    draw_cursor(&mut s);
-                }
-                s.image
-            });
-            done(image, cx);
-        })),
+        capture_fullscreen: Some(std::rc::Rc::new(move |done, cx| capture_fullscreen_image(&fullscreen_task, done, cx))),
         print: crate::sys::print::AVAILABLE.then(|| -> sharex_editor::ImageAction { std::rc::Rc::new(|image, cx| crate::print::print_image(std::sync::Arc::new(image), cx)) }),
         ..Default::default()
     }
+}
+
+/// A full screen screenshot for the editors (`GetScreenshot(taskSettings).CaptureFullscreen()`), with the cursor when
+/// the task shows it.
+pub(crate) fn capture_fullscreen_image(task: &TaskSettings, done: Box<dyn FnOnce(Option<image::RgbaImage>, &mut App)>, cx: &mut App) {
+    let image = capture_screen(task).map_err(|e| log::error!("capture failed: {e:#}")).ok().map(|mut s| {
+        if task.capture().show_cursor {
+            draw_cursor(&mut s);
+        }
+        s.image
+    });
+    done(image, cx);
 }
 
 /// A region screenshot for the editor (`GetRegionImageAsync`): Region Capture with the task's options, handing back the

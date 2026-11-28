@@ -8,6 +8,7 @@ pub mod accent;
 pub mod choice;
 pub mod density;
 pub mod known_colors;
+pub mod photo_editor;
 pub use known_colors::KNOWN_COLORS;
 
 pub use accent::AccentPalette;
@@ -92,6 +93,8 @@ pub enum ThemeKind {
 pub struct Palette {
     pub kind: ThemeKind,
 
+    /// The accent color the accent colors below were derived from (`ApplyAccentColor`'s `accentColor`).
+    pub accent: Rgba8,
     pub accent_start: Rgba8,
     pub accent_end: Rgba8,
     pub accent_foreground: Rgba8,
@@ -190,6 +193,7 @@ impl Palette {
     /// Replaces the accent colors with the ones derived from `accent` for this theme's surfaces.
     pub fn with_accent(mut self, accent: Rgba8) -> Palette {
         let a = AccentPalette::new(accent, &self.accent_surfaces()).expect("a palette always has surfaces");
+        self.accent = accent;
         self.accent_start = a.fill_start;
         self.accent_end = a.fill_end;
         self.accent_foreground = a.on_fill;
@@ -207,6 +211,7 @@ impl Palette {
         let accent = DEFAULT_ACCENT;
         Palette {
             kind: ThemeKind::Dark,
+            accent,
             accent_start: accent,
             accent_end: accent,
             accent_foreground: accent,
@@ -256,6 +261,7 @@ impl Palette {
         let accent = DEFAULT_ACCENT;
         Palette {
             kind: ThemeKind::Light,
+            accent,
             accent_start: accent,
             accent_end: accent,
             accent_foreground: accent,
