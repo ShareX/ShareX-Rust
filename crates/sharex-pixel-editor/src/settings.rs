@@ -170,6 +170,9 @@ fn ordinal_upper(text: &str) -> String {
             if let Some(title) = iota_subscript_upper(c) {
                 return title;
             }
+            if newer_than_dotnet_casing(c) {
+                return c;
+            }
             let mut upper = c.to_uppercase();
             match (upper.next(), upper.next()) {
                 (Some(u), None) if c.is_ascii() || !u.is_ascii() => u,
@@ -177,6 +180,14 @@ fn ordinal_upper(text: &str) -> String {
             }
         })
         .collect()
+}
+
+/// Small letters whose upper-case pair Rust's Unicode tables have and .NET 11's ordinal casing table doesn't yet
+/// (case pairs added in Unicode 16): .NET keeps them apart from their capitals. Measured by comparing every letter
+/// [`ordinal_upper`] folds with `string.Equals(.., OrdinalIgnoreCase)` on .NET 11.0.100: these 33 differ, and .NET folds
+/// nothing this doesn't. A newer Rust may add more; the test names two of them.
+fn newer_than_dotnet_casing(c: char) -> bool {
+    matches!(c as u32, 0x019B | 0x0264 | 0x1C8A | 0xA7CD | 0xA7CF | 0xA7D3 | 0xA7D5 | 0xA7DB | 0x16EBB..=0x16ED3)
 }
 
 /// The simple upper case of the Greek small letters with a subscript iota (`UnicodeData.txt`), whose full upper case
@@ -566,5 +577,11 @@ mod tests {
         s.add_recent_file("\u{1F88}.png");
         assert_eq!(s.recent_files[0], "\u{1F88}.png");
         assert_ne!(s.recent_files[1], "\u{1F80}.png");
+        // Letters whose case pair .NET 11 doesn't know stay apart from their capitals, as there.
+        s.add_recent_file("\u{0264}.png");
+        s.add_recent_file("\u{A7CB}.png");
+        s.add_recent_file("\u{1C8A}.png");
+        s.add_recent_file("\u{1C89}.png");
+        assert_eq!(&s.recent_files[..4], ["\u{1C89}.png", "\u{1C8A}.png", "\u{A7CB}.png", "\u{0264}.png"]);
     }
 }
