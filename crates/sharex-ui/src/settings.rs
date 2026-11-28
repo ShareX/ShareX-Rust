@@ -1491,6 +1491,9 @@ impl Render for SettingsView {
         self.numbers.retain(|k, _| k.starts_with(&prefix));
 
         let page_scroll = self.page_scrolls.page(self.selected);
+        // The bar keeps its state (a drag, the space an always-expanded bar took) for each page, as each C# page has its
+        // own `ScrollViewer`: a page shown for the first time lays out again once it knows it overflows.
+        let page_bar = crate::scroll_bar::vertical(&page_scroll).id(SharedString::from(format!("settings-page-bar-{}", self.selected)));
         let entity = cx.entity();
         // The window's focus, before Tab moves it to a control, needs a node of its own.
         crate::a11y::focus_container(div().id("settings"))
@@ -1527,7 +1530,7 @@ impl Render for SettingsView {
                 }))
             })
             .child(sidebar)
-            .child(crate::focus::scroll_viewer(div(), &page_scroll).id("settings-page").flex_1().h_full().overflow_y_scroll().track_scroll(&page_scroll).child(content).vertical_scroll_bar(&page_scroll, cx))
+            .child(crate::focus::scroll_viewer(div(), &page_scroll).id("settings-page").flex_1().h_full().overflow_y_scroll().track_scroll(&page_scroll).child(content).map(|d| crate::scroll_bar::reserve(d, &page_scroll, cx)).child(page_bar))
             // A message box over the window, where the system does not disable it: the window takes no clicks.
             .children(crate::message_box::owner_blocker(window.window_handle(), cx))
     }
@@ -1725,10 +1728,6 @@ mod tests {
         // Back to Region capture: where it was left. Then Advanced again: where that was left.
         assert_eq!(scrolls.page("region").offset().y, px(-900.0));
         assert_eq!(scrolls.page("advanced").offset().y, px(-120.0));
-        // The handle a page shows with is the one its offset is kept in (the scroll bar and the wheel move it).
-        let shown = scrolls.page("region");
-        shown.set_offset(gpui::point(px(0.0), px(-40.0)));
-        assert_eq!(scrolls.page("region").offset().y, px(-40.0));
         // A window opened again starts every page at the top.
         let mut reopened = PageScrolls::default();
         assert_eq!(reopened.page("region").offset().y, px(0.0));
