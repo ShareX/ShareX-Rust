@@ -52,6 +52,7 @@ Part6.Write(output);
 Part7.Write(output);
 Part8.Write(output);
 Part9.Write(output);
+Part10.Write(output);
 Console.WriteLine($"wrote {output}");
 
 static class Cases
