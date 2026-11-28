@@ -357,11 +357,44 @@ fn transparent_window(handle: u64, task: &TaskSettings) -> Option<image::RgbaIma
     if !c.capture_transparent || c.capture_client_area {
         return None;
     }
-    let options = sharex_capture::TransparentOptions { shadow: c.capture_shadow, shadow_offset: c.capture_shadow_offset, cursor: c.show_cursor };
+    let options = sharex_capture::TransparentOptions {
+        shadow: c.capture_shadow,
+        shadow_offset: c.capture_shadow_offset,
+        cursor: c.show_cursor,
+        auto_hide_taskbar: c.capture_auto_hide_taskbar,
+    };
     sharex_capture::capture_window_transparent(handle, &options).unwrap_or_else(|e| {
         log::warn!("transparent window capture failed: {e:#}");
         None
     })
+}
+
+/// `Screenshot.CaptureWindow`: the window's rectangle out of the screenshot, or, when Auto hide taskbar is on and the
+/// taskbar overlaps it, captured again with the taskbar hidden (with the cursor and the HDR correction as the task
+/// says).
+fn window_image(rect: PixelRect, task: &TaskSettings, screenshot: &Screenshot) -> Option<image::RgbaImage> {
+    let c = task.capture();
+    // `RemoveOutsideScreenArea`: only the part on the screen, as the crop below.
+    let screen = PixelRect { x: screenshot.origin.0, y: screenshot.origin.1, width: screenshot.image.width(), height: screenshot.image.height() };
+    if c.capture_auto_hide_taskbar
+        && let Some(rect) = rect.intersect(&screen)
+    {
+        let taskbar = sharex_capture::TaskbarHidden::over(rect);
+        if taskbar.hidden() {
+            let mut image = sharex_capture::capture_rect(rect).map_err(|e| log::warn!("window capture failed: {e:#}")).ok()?;
+            drop(taskbar);
+            if c.hdr_screenshot_color_correction {
+                sharex_capture::correct_hdr(&mut image, (rect.x, rect.y));
+            }
+            if c.show_cursor
+                && let Some((cursor, (x, y))) = sharex_capture::cursor_image(None)
+            {
+                image::imageops::overlay(&mut image, &cursor, (x - rect.x) as i64, (y - rect.y) as i64);
+            }
+            return Some(image);
+        }
+    }
+    screenshot.crop(rect)
 }
 
 fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
@@ -404,7 +437,7 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
         CaptureKind::Window(handle) => {
             let Some((window, client)) = sharex_capture::window_by_handle(handle) else { return };
             let rect = if task.capture().capture_client_area { client } else { window.bounds };
-            let image = transparent_window(handle, &task).or_else(|| screenshot.crop(rect));
+            let image = transparent_window(handle, &task).or_else(|| window_image(rect, &task, &screenshot));
             let meta = TaskMetadata { window_title: Some(window.title), process_name: Some(window.app_name), ..Default::default() };
             finish(image, meta, task, cx);
         }
@@ -415,7 +448,7 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
         CaptureKind::ActiveWindow => {
             let Some((window, client)) = sharex_capture::active_window() else { return };
             let rect = if task.capture().capture_client_area { client } else { window.bounds };
-            let image = transparent_window(window.handle, &task).or_else(|| screenshot.crop(rect));
+            let image = transparent_window(window.handle, &task).or_else(|| window_image(rect, &task, &screenshot));
             let meta = TaskMetadata { window_title: Some(window.title), process_name: Some(window.app_name), ..Default::default() };
             finish(image, meta, task, cx);
         }
