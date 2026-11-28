@@ -462,8 +462,9 @@ impl ImageCombinerWindow {
             .child(
                 sharex_ui::a11y::name(sharex_ui::dialog::button_for("combine-add", sharex_ui::controls::ButtonContent::TextBlock, true, p), tr(s::ImageCombinerWindow_Add))
                     .gap(px(8.0))
-                    .child(sharex_ui::controls::button_icon(i::PLUS, 12.0, false, true, p))
-                    .child(text_block(tr(s::ImageCombinerWindow_Add), cx))
+                    // The icon at the button's font size, and a `TextBlock` at Normal weight, as the C# button draws them.
+                    .child(sharex_ui::controls::button_icon(i::PLUS, 13.0, false, true, p))
+                    .child(text_block(tr(s::ImageCombinerWindow_Add), cx).font_weight(FontWeight::NORMAL))
                     .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
             )
             .child(self.icon_button("combine-remove", i::TRASH, can_remove, p, |this, window, cx| this.remove(window, cx), cx))

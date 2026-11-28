@@ -8,21 +8,26 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    App, AppContext, Bounds, Context, FocusHandle, Focusable, FontWeight, ImageSource, InteractiveElement, IntoElement, ParentElement, Render,
-    RenderImage, SharedString, StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowHandle, WindowOptions,
-    div, img, prelude::FluentBuilder, px, relative, size,
+    App, AppContext, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, ImageSource, InteractiveElement, IntoElement,
+    KeyDownEvent, KeyUpEvent, MouseButton, ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, TitlebarOptions,
+    Window, WindowBounds, WindowControlArea, WindowHandle, WindowOptions, div, img, prelude::FluentBuilder, px, relative, size,
 };
 use sharex_icons::pixel_editor as icons;
 use sharex_l10n::{pixel_editor as s, tr};
 use sharex_photo_editor_ui::chrome::{self, caption_button};
 use sharex_photo_editor_ui::layout as placement;
 use sharex_pixel_editor::editor::Editor;
+use sharex_pixel_editor::settings::equals_ignore_case;
 use sharex_pixel_editor::tools::ToolManager;
+use sharex_pixel_editor::{import, palettes};
 use sharex_theme::photo_editor::{colors as c, metrics as m};
-use sharex_theme::pixel_editor::metrics as pm;
+use sharex_theme::pixel_editor::{colors as pc, metrics as pm};
 use sharex_ui::{Theme, hsla, icon};
 
+use crate::canvas::{self, CanvasState};
+use crate::documents;
 use crate::layout;
 use crate::settings_file::SettingsFile;
 use crate::start_screen;
@@ -42,9 +47,17 @@ pub struct PixelEditorWindow {
     placement: Tracked,
     /// The title last given to the system's window (`UpdateTitle`).
     native_title: String,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     title_icon: Option<(u32, Option<Arc<RenderImage>>)>,
     pub(crate) start: start_screen::StartState,
+    /// Whether the start screen showed in the last frame: `ApplyVisibility` reads the recent files again each time it
+    /// comes back.
+    start_shown: bool,
+    pub(crate) canvas: CanvasState,
+    /// A message shown in the status bar instead of the tool's hint (`_statusOverride`).
+    status_override: Option<String>,
+    /// The status bar's zoom box (`_zoomBox`): Enter zooms to the percentage typed.
+    zoom_box: Entity<InputState>,
 }
 
 /// Where Windows puts a minimized window, in device pixels (no other system puts a window there).
@@ -174,6 +187,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
     cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         let SettingsFile { editor: settings, window_state } = file;
+        let zoom_box = cx.new(|cx| InputState::new(window, cx));
         let view = cx.new(|cx| PixelEditorWindow {
             services,
             window_state,
@@ -185,12 +199,15 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             focus: cx.focus_handle(),
             title_icon: None,
             start: Default::default(),
+            start_shown: false,
+            canvas: Default::default(),
+            status_override: None,
+            zoom_box: zoom_box.clone(),
         });
-        // `ApplyVisibility` refreshes the start screen as it first shows.
         view.update(cx, |v, cx| {
-            v.refresh_start_screen();
             v.track_placement(window);
             cx.observe_window_bounds(window, |v, window, _| v.track_placement(window)).detach();
+            cx.subscribe_in(&zoom_box, window, |v, _, e: &InputEvent, window, cx| v.zoom_box_event(e, window, cx)).detach();
         });
         let focus = view.read(cx).focus.clone();
         window.focus(&focus, cx);
@@ -212,9 +229,92 @@ impl PixelEditorWindow {
         window.activate_window();
     }
 
-    /// `EditorCommands.OpenFile`. Sprites open with the canvas (#125, part 3).
-    pub(crate) fn open_file(&mut self, path: &Path, _window: &mut Window, _cx: &mut Context<Self>) {
-        log::warn!("Pixel editor: opening {} is not ported yet", path.display());
+    /// `EditorCommands.OpenFile`: shows the sprite when that file is open already (compared without case), else loads
+    /// it, gives an image its own colours as the palette when it has 256 or fewer, and remembers it as a recent file.
+    pub(crate) fn open_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let text = path.to_string_lossy().into_owned();
+        let open = self.editor.views().iter().position(|v| v.sprite.file_path.as_deref().is_some_and(|p| equals_ignore_case(&p.to_string_lossy(), &text)));
+        if let Some(index) = open {
+            self.activate_view(index, cx);
+            return;
+        }
+        match import::load(path, tr(s::Layer_DefaultName)) {
+            Ok(mut sprite) => {
+                if sprite.palette.is_empty() {
+                    // `PixelLayers.SelectMany(l => l.Cels).Select(c => c.Buffer).Distinct()`.
+                    let mut buffers: Vec<&Arc<sharex_pixel_editor::PixelBuffer>> = Vec::new();
+                    for layer in sprite.pixel_layer_ids() {
+                        for frame in 0..sprite.frame_count() {
+                            if let Some(b) = sprite.get_buffer(layer, frame)
+                                && !buffers.iter().any(|seen| Arc::ptr_eq(seen, b))
+                            {
+                                buffers.push(b);
+                            }
+                        }
+                    }
+                    let colors = palettes::from_images(buffers.into_iter().map(|b| b.as_ref()), 257);
+                    if (1..=256).contains(&colors.len()) {
+                        sprite.palette = colors;
+                    }
+                }
+                self.tools.open_sprite(&mut self.editor, sprite, None);
+                self.status_override = None;
+                self.editor.settings.add_recent_file(&text);
+                cx.notify();
+            }
+            Err(e) => {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                self.show_message(tr(s::Message_CouldNotOpen).replace("{0}", &name).replace("{1}", &format!("{e:#}")), window, cx);
+            }
+        }
+    }
+
+    /// `ShowMessage`: a message box over the window, titled with the editor's name. The Photo editor's own dialogs
+    /// (`DialogBuilder`) come with the dialogs (#125, part 8); until then this is ShareX's message box.
+    pub(crate) fn show_message(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        use sharex_ui::message_box::{Buttons, MessageBox, show_over};
+        let mb = MessageBox::new(text, tr(s::Window_Name).to_string(), Buttons::Ok);
+        show_over(Some(window.window_handle()), mb, |_, _, _| {}, cx);
+    }
+
+    /// `ActivateView`.
+    pub(crate) fn activate_view(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.editor.active_index() == Some(index) {
+            return;
+        }
+        self.tools.activate_view(&mut self.editor, Some(index));
+        self.status_override = None;
+        cx.notify();
+    }
+
+    /// `CloseViewAsync`. A sprite with unsaved changes stays open: asking to save it comes with saving (#125, part 3b);
+    /// until then nothing can change a sprite, so none has any.
+    pub(crate) fn close_view(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(view) = self.editor.views().get(index) else { return };
+        if view.sprite.is_dirty() {
+            log::warn!("Pixel editor: {} has unsaved changes, and saving is not ported yet", view.sprite.display_name());
+            return;
+        }
+        self.tools.close_view(&mut self.editor, index);
+        cx.notify();
+    }
+
+    /// The zoom box (`_zoomBox.KeyDown`): Enter zooms to the percentage typed around the canvas's centre and gives the
+    /// focus back to the canvas.
+    fn zoom_box_event(&mut self, e: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(e, InputEvent::PressEnter { .. }) {
+            return;
+        }
+        let typed = self.zoom_box.read(cx).value().to_string();
+        if let Some(view) = self.editor.view_mut()
+            && let Some(percent) = documents::parse_percent(&typed)
+            && percent > 0.0
+        {
+            let center = view.viewport_center();
+            view.zoom_to(percent / 100.0, center);
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     /// Runs a menu, start screen or tool command (`Execute`). The commands come with part 5 of #125.
@@ -222,11 +322,10 @@ impl PixelEditorWindow {
         log::warn!("Pixel editor: the {command} command is not ported yet");
     }
 
-    /// A start screen template: a new sprite of that size (`OpenSprite(sprite, History_New)`). It opens in the editor
-    /// state now and is drawn once the canvas is ported.
+    /// A start screen template: a new sprite of that size (`OpenSprite(sprite, History_New)`).
     pub(crate) fn open_template(&mut self, template: (i32, i32), _window: &mut Window, cx: &mut Context<Self>) {
         self.tools.open_sprite(&mut self.editor, crate::start::template_sprite(template), Some(tr(s::History_New)));
-        log::warn!("Pixel editor: a {}x{} sprite is open but the canvas is not ported yet", template.0, template.1);
+        self.status_override = None;
         cx.notify();
     }
 
@@ -403,15 +502,121 @@ fn menu_bar() -> impl IntoElement {
     }))
 }
 
-/// The status bar: the zoom box, the sprite's size and the pointer's position on the left, the status text filling
-/// the rest; all empty while no sprite is open (`RefreshStatus`).
-fn status_bar() -> impl IntoElement {
-    div()
-        .flex_none()
-        .mt(px(m::STATUS_MARGIN_TOP))
-        .h(px(m::STATUS_HEIGHT))
-        .bg(hsla(c::CHROME))
-        .child(div().mx(px(m::STATUS_MARGIN_X)).h_full().flex().items_center().text_size(px(m::SMALL_FONT_SIZE)).text_color(hsla(c::TEXT_DIM)))
+impl PixelEditorWindow {
+    /// The status bar: the zoom box, the sprite's size and frame and the pointer's readout on the left, the status
+    /// text (a message, or the tool's hint) filling the rest; all empty while no sprite is open (`RefreshStatus`).
+    fn status_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let content = self.editor.view().map(|view| (documents::zoom_text(view.zoom()), documents::sprite_info(view)));
+        let bar = div().mx(px(m::STATUS_MARGIN_X)).h_full().flex().items_center().text_size(px(m::SMALL_FONT_SIZE)).text_color(hsla(c::TEXT_DIM));
+        let bar = match content {
+            None => bar,
+            Some((zoom, info)) => {
+                // `if (!_zoomBox.IsFocused) _zoomBox.Text = ...`: what is being typed stays.
+                let typing = self.zoom_box.read(cx).focus_handle(cx).is_focused(window);
+                if !typing && self.zoom_box.read(cx).value() != zoom.as_str() {
+                    self.zoom_box.update(cx, |s, cx| s.set_value(zoom, window, cx));
+                }
+                let status = self.status_override.clone().unwrap_or_else(|| tr(self.tools.active_id().hint()).to_owned());
+                bar.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(pm::STATUS_SPACING))
+                        .child(
+                            div()
+                                .w(px(pm::ZOOM_BOX_WIDTH))
+                                .h(px(pm::ZOOM_BOX_HEIGHT))
+                                .flex()
+                                .items_center()
+                                .px(px(pm::ZOOM_BOX_PADDING_X))
+                                .text_color(hsla(c::TEXT))
+                                .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&self.zoom_box).appearance(false).px_0().text_size(px(m::SMALL_FONT_SIZE)), tr(s::Tool_Zoom)), &self.zoom_box)),
+                        )
+                        .child(div().mx(px(pm::STATUS_INFO_MARGIN_X)).whitespace_nowrap().child(info))
+                        .child(div().mx(px(pm::STATUS_INFO_MARGIN_X)).min_w(px(pm::CURSOR_INFO_MIN_WIDTH)).whitespace_nowrap().child(self.canvas.cursor_info.clone())),
+                )
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(status))
+            }
+        };
+        div().flex_none().mt(px(m::STATUS_MARGIN_TOP)).h(px(m::STATUS_HEIGHT)).bg(hsla(c::CHROME)).child(bar)
+    }
+
+    /// The document tabs (`RefreshTabs`): each sprite's name and zoom, the active one lighter with an accent line on
+    /// top. Pressing a tab shows its sprite, the middle button or its close button closes it.
+    fn tabs(&self, accent: sharex_theme::Rgba8, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let active = self.editor.active_index();
+        let tabs: Vec<_> = self
+            .editor
+            .views()
+            .iter()
+            .enumerate()
+            .map(|(i, view)| {
+                let is_active = active == Some(i);
+                let tip = view.sprite.file_path.as_ref().map_or_else(|| view.sprite.title.clone(), |p| p.to_string_lossy().into_owned());
+                let close = sharex_ui::a11y::button(div().id(("px-tab-close", i)), tr(s::Command_Close))
+                    .flex_none()
+                    .size(px(pm::TAB_CLOSE_SIZE))
+                    .rounded(px(3.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(if is_active { 1.0 } else { pm::TAB_CLOSE_INACTIVE_OPACITY })
+                    .hover(|s| s.bg(hsla(c::HOVER)))
+                    .active(|s| s.bg(hsla(c::PRESSED)))
+                    .tooltip(chrome::tooltip(tr(s::Command_Close).to_owned()))
+                    // The button takes its own press, so the tab under it isn't shown first.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |v, _, _, cx| v.close_view(i, cx)))
+                    .child(icon(icons::CLOSE, pm::TAB_CLOSE_ICON_SIZE, c::TEXT));
+                div()
+                    .id(("px-tab", i))
+                    .flex_none()
+                    .h(px(m::TAB_STRIP_HEIGHT))
+                    .pl(px(pm::TAB_PADDING_LEFT))
+                    .pr(px(pm::TAB_PADDING_RIGHT))
+                    .mr(px(pm::TAB_GAP))
+                    .bg(hsla(if is_active { c::CHROME } else { pc::TAB_INACTIVE }))
+                    .when(is_active, |d| d.border_t(px(pm::TAB_ACCENT)).border_color(hsla(accent)))
+                    .flex()
+                    .items_center()
+                    .gap(px(pm::TAB_SPACING))
+                    .cursor_pointer()
+                    .tooltip(chrome::tooltip(tip))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, _, cx| v.close_view(i, cx)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| v.activate_view(i, cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |v, _, _, cx| v.activate_view(i, cx)))
+                    .child(div().whitespace_nowrap().text_color(hsla(if is_active { c::WHITE } else { pc::DIM_BRUSH })).child(documents::tab_text(view)))
+                    .child(close)
+            })
+            .collect();
+        div().id("px-tabs").flex_none().h(px(m::TAB_STRIP_HEIGHT)).bg(hsla(c::TAB_STRIP)).flex().overflow_x_scroll().children(tabs)
+    }
+
+    /// `OnKeyDownTunnel`'s Space: held, the left button pans. Typing in a text box keeps it.
+    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.keystroke.key == "space" && !self.zoom_box.read(cx).focus_handle(cx).is_focused(window) {
+            self.set_space_held(true, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// `OnKeyUpTunnel`'s Space.
+    fn key_up(&mut self, e: &KeyUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if e.keystroke.key == "space" && self.canvas.space_held {
+            self.set_space_held(false, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// `OnDrop`: opens the files dropped on the window that the editor reads.
+    fn drop_files(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        for path in paths.paths() {
+            if import::is_supported(path) {
+                self.open_file(path, window, cx);
+            }
+        }
+    }
 }
 
 /// The toolbar's width (`ToolbarControl.ApplyColumns`): two 34px columns plus 8, or one column wide enough for the
@@ -429,13 +634,31 @@ impl Render for PixelEditorWindow {
         let full_screen = window.is_fullscreen();
         let vis = layout::visibility(&self.editor.settings, self.panels_hidden, full_screen, self.editor.sprite().is_some());
         let scale = window.scale_factor();
-        let canvas_area = div().flex_1().min_h_0().relative().when(vis.start_screen, |d| d.child(start_screen::render(self, scale, cx)));
+        let accent = sharex_theme::photo_editor::palette(&theme.palette).accent_border;
+        // Windows sends no pointer exit when the pointer leaves the window from over the canvas.
+        if sharex_ui::pointer_left_window(window) {
+            self.canvas_pointer_left(cx);
+        }
+        // `ApplyVisibility`: the start screen reads the recent files again as it shows.
+        if vis.start_screen && !self.start_shown {
+            self.refresh_start_screen();
+        }
+        self.start_shown = vis.start_screen;
+        let (frame, stale) = self.canvas_frame(scale);
+        let canvas = canvas::element(cx.entity(), frame, self.canvas.geometry.clone(), stale, self.canvas_cursor(), self.is_panning());
+        // The canvas under the start screen (`canvasStack`), so it has its size when a sprite opens.
+        let canvas_area = div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .child(div().absolute().inset_0().child(canvas))
+            .when(vis.start_screen, |d| d.child(div().absolute().inset_0().child(start_screen::render(self, scale, cx))));
         let center = div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
-            .when(vis.tabs, |d| d.child(div().flex_none().h(px(m::TAB_STRIP_HEIGHT)).bg(hsla(c::DEEP))))
+            .when(vis.tabs, |d| d.child(self.tabs(accent, cx)))
             .child(canvas_area)
             .when(vis.timeline, |d| {
                 d.child(div().flex_none().h(px(pm::SPLITTER_SIZE)).bg(hsla(c::GUTTER))).child(div().flex_none().h(px(vis.timeline_height as f32)).bg(hsla(c::CHROME)))
@@ -451,9 +674,13 @@ impl Render for PixelEditorWindow {
             .when(vis.dock, |d| {
                 d.child(div().flex_none().w(px(pm::SPLITTER_SIZE)).bg(hsla(c::GUTTER))).child(div().flex_none().w(px(vis.dock_width as f32)).bg(hsla(c::CHROME)))
             });
+        let status_bar = self.status_bar(window, cx);
         div()
             .id("pixel-editor")
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(Self::key_up))
+            .on_drop(cx.listener(Self::drop_files))
             .size_full()
             .flex()
             .flex_col()
@@ -466,7 +693,7 @@ impl Render for PixelEditorWindow {
             .when(vis.title_bar, |d| d.child(self.title_bar(window, cx)))
             .when(vis.options, |d| d.child(div().flex_none().h(px(m::OPTIONS_HEIGHT)).mb(px(m::OPTIONS_MARGIN_BOTTOM)).bg(hsla(c::CHROME))))
             .child(body)
-            .child(status_bar())
+            .child(status_bar)
     }
 }
 

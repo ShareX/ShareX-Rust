@@ -1,0 +1,716 @@
+//! The Photo editor's tools (`Tools/`), without a window: each tool is a state machine over pointer and key events,
+//! working on the document through an [`EditorHost`] the window provides. What a tool draws over the canvas comes
+//! back as an [`Overlay`] list, and its options bar as a list of [`ToolOption`]s; the window draws both.
+
+mod annotation;
+mod auto_selection;
+mod fill;
+mod lasso;
+mod manager;
+mod navigation;
+mod sampling;
+mod selection;
+pub mod view;
+
+use std::any::Any;
+
+use tiny_skia::Pixmap;
+
+pub use annotation::{CountTool, NoteTool};
+pub use fill::{GradientTool, MagicEraserTool, PaintBucketTool};
+pub use auto_selection::{MagicWandTool, ObjectSelectionTool, QuickSelectionTool, SelectionBrushTool};
+pub use lasso::{LassoTool, MagneticLassoTool, PolygonalLassoTool};
+pub use selection::{MarqueeStyle, MarqueeTool, SELECTION_MODES, SelectionBase, SingleLineMarqueeTool, selection_mode_tip};
+pub use manager::{ToolGroup, ToolManager, default_layout, shortcut};
+pub use navigation::{HandTool, RotateViewTool, ZoomTool};
+pub use sampling::{ColorSamplerTool, EyedropperTool};
+pub use view::{DocumentView, ScreenPoint};
+
+use crate::blend::LayerBlendMode;
+use crate::color::Color;
+pub(crate) use crate::document::format1;
+use crate::document::PhotoDocument;
+use crate::geometry::{Point, PointI, Rect, RectI};
+use crate::imaging::SelectionMode;
+use crate::resources::{BrushPreset, GradientDefinition, PatternDefinition};
+
+/// Every tool (`ToolId`), in the C# order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ToolId {
+    Move,
+    Artboard,
+    RectangularMarquee,
+    EllipticalMarquee,
+    SingleRowMarquee,
+    SingleColumnMarquee,
+    Lasso,
+    PolygonalLasso,
+    MagneticLasso,
+    ObjectSelection,
+    QuickSelection,
+    MagicWand,
+    SelectionBrush,
+    Crop,
+    PerspectiveCrop,
+    Slice,
+    SliceSelect,
+    Frame,
+    Eyedropper,
+    ColorSampler,
+    Ruler,
+    Note,
+    Count,
+    SpotHealingBrush,
+    HealingBrush,
+    Patch,
+    ContentAwareMove,
+    RedEye,
+    Remove,
+    Brush,
+    Pencil,
+    ColorReplacement,
+    MixerBrush,
+    AdjustmentBrush,
+    CloneStamp,
+    PatternStamp,
+    HistoryBrush,
+    ArtHistoryBrush,
+    Eraser,
+    BackgroundEraser,
+    MagicEraser,
+    Gradient,
+    PaintBucket,
+    Blur,
+    Sharpen,
+    Smudge,
+    Dodge,
+    Burn,
+    Sponge,
+    Pen,
+    FreeformPen,
+    CurvaturePen,
+    AddAnchorPoint,
+    DeleteAnchorPoint,
+    ConvertPoint,
+    HorizontalType,
+    VerticalType,
+    HorizontalTypeMask,
+    VerticalTypeMask,
+    PathSelection,
+    DirectSelection,
+    Rectangle,
+    Ellipse,
+    Triangle,
+    Polygon,
+    Line,
+    CustomShape,
+    Hand,
+    RotateView,
+    Zoom,
+    FreeTransform,
+}
+
+impl ToolId {
+    /// Every id, in declaration order.
+    pub const ALL: [ToolId; 71] = {
+        use ToolId::*;
+        [
+            Move, Artboard, RectangularMarquee, EllipticalMarquee, SingleRowMarquee, SingleColumnMarquee, Lasso, PolygonalLasso, MagneticLasso,
+            ObjectSelection, QuickSelection, MagicWand, SelectionBrush, Crop, PerspectiveCrop, Slice, SliceSelect, Frame, Eyedropper,
+            ColorSampler, Ruler, Note, Count, SpotHealingBrush, HealingBrush, Patch, ContentAwareMove, RedEye, Remove, Brush, Pencil,
+            ColorReplacement, MixerBrush, AdjustmentBrush, CloneStamp, PatternStamp, HistoryBrush, ArtHistoryBrush, Eraser,
+            BackgroundEraser, MagicEraser, Gradient, PaintBucket, Blur, Sharpen, Smudge, Dodge, Burn, Sponge, Pen, FreeformPen,
+            CurvaturePen, AddAnchorPoint, DeleteAnchorPoint, ConvertPoint, HorizontalType, VerticalType, HorizontalTypeMask,
+            VerticalTypeMask, PathSelection, DirectSelection, Rectangle, Ellipse, Triangle, Polygon, Line, CustomShape, Hand,
+            RotateView, Zoom, FreeTransform,
+        ]
+    };
+
+    /// The C# enum name, as a saved toolbar layout stores it (`ToolId.ToString()`).
+    pub fn name(self) -> String {
+        format!("{self:?}")
+    }
+
+    /// `Enum.TryParse` of a saved name (exact, case-sensitive).
+    pub fn parse(name: &str) -> Option<ToolId> {
+        ToolId::ALL.into_iter().find(|id| id.name() == name)
+    }
+}
+
+/// The pointer shape a tool wants over the canvas (`ToolCursor`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ToolCursor {
+    Arrow,
+    #[default]
+    Crosshair,
+    Precise,
+    Move,
+    Hand,
+    Grab,
+    ZoomIn,
+    ZoomOut,
+    Text,
+    Brush,
+    Eyedropper,
+    Pen,
+    Bucket,
+    NotAllowed,
+    SizeAll,
+    Rotate,
+}
+
+/// Keyboard modifiers (`KeyModifiers`; Meta is Command on macOS).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    pub meta: bool,
+}
+
+/// The keys tools and tool shortcuts react to (Avalonia's `Key`, the ones C# uses).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Key {
+    /// A letter, `'A'` to `'Z'`.
+    Letter(char),
+    /// A digit on the main keyboard, 0 to 9.
+    Digit(u8),
+    Back,
+    Delete,
+    Enter,
+    Escape,
+    Left,
+    Right,
+    Up,
+    Down,
+    /// `[`
+    OpenBracket,
+    /// `]`
+    CloseBracket,
+    Other,
+}
+
+/// The pointer as a tool sees it (`ToolInput`): in document and screen coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToolInput {
+    pub doc: Point,
+    pub screen: ScreenPoint,
+    pub pressure: f32,
+    pub left_button: bool,
+    pub right_button: bool,
+    pub is_pressed: bool,
+    pub modifiers: Modifiers,
+    pub click_count: i32,
+}
+
+impl Default for ToolInput {
+    fn default() -> Self {
+        Self {
+            doc: Point::default(),
+            screen: ScreenPoint::default(),
+            pressure: 1.0,
+            left_button: false,
+            right_button: false,
+            is_pressed: false,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }
+    }
+}
+
+impl ToolInput {
+    pub fn shift(&self) -> bool {
+        self.modifiers.shift
+    }
+
+    pub fn ctrl(&self) -> bool {
+        self.modifiers.control
+    }
+
+    pub fn alt(&self) -> bool {
+        self.modifiers.alt
+    }
+
+    /// The document pixel under the pointer (`DocPixel`).
+    pub fn doc_pixel(&self) -> PointI {
+        PointI::new(self.doc.x.floor() as i32, self.doc.y.floor() as i32)
+    }
+}
+
+/// A question for the user that a tool waits on (`PromptTextAsync`). The window shows it and hands the answer, or
+/// `None` when cancelled, to [`ToolManager::answer_prompt`]. Like C#'s dialog it must be modal: the tool remembers
+/// what it asked about (a note's index), which canvas input in between could change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextPrompt {
+    pub tool: ToolId,
+    pub title: String,
+    pub label: String,
+    pub initial: String,
+    pub multiline: bool,
+}
+
+/// An editor command a tool runs from its options bar (`EditorCommands`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EditorCommand {
+    /// Select > Select and Mask...
+    SelectAndMask,
+    /// Select > Subject.
+    SelectSubject,
+    /// The gradient editor, for the host's gradient (the Gradient tool's Edit... button).
+    EditGradient,
+}
+
+/// The result of a [`BusyJob`].
+pub type BusyResult = Box<dyn Any + Send>;
+
+/// A [`BusyJob`]'s work: it gets a progress callback (0..1).
+pub type BusyWork = Box<dyn FnOnce(&mut dyn FnMut(f32)) -> BusyResult + Send>;
+
+/// Slow work a tool hands to the window (`RunBusyAsync`): the window runs `work` off the UI thread under a busy
+/// indicator with `message`, reporting 0..1 progress, then hands the result to [`ToolManager::busy_finished`]. Like
+/// C#'s busy overlay it is modal.
+pub struct BusyJob {
+    pub tool: ToolId,
+    pub message: String,
+    pub work: BusyWork,
+}
+
+/// What the editor gives its tools (`IEditorHost`). The window implements it; tests use a plain struct.
+pub trait EditorHost {
+    fn document(&self) -> Option<&PhotoDocument>;
+    /// The document for writing. Tools edit its masks in place between events (the Selection Brush), so the window
+    /// should not keep clones of them across pointer events, or each edit copies the whole mask.
+    fn document_mut(&mut self) -> Option<&mut PhotoDocument>;
+    fn view(&self) -> Option<&DocumentView>;
+    fn view_mut(&mut self) -> Option<&mut DocumentView>;
+    /// The flattened image of all visible layers the canvas shows (`View.Composite`), when it has one.
+    fn composite(&self) -> Option<&Pixmap>;
+    fn foreground(&self) -> Color;
+    fn set_foreground(&mut self, color: Color);
+    fn background(&self) -> Color;
+    fn set_background(&mut self, color: Color);
+    /// Re-composites part of the document (`None`: all of it) and repaints the canvas.
+    fn invalidate_canvas(&mut self, area: Option<RectI>);
+    /// Repaints the tool overlay without re-compositing.
+    fn invalidate_overlay(&mut self);
+    fn refresh_panels(&mut self);
+    /// Rebuilds the options bar from [`Tool::options`].
+    fn refresh_options(&mut self);
+    fn set_status(&mut self, text: Option<String>);
+    /// A flattened copy of the active layer, or of all visible layers, at document size (`GetSampleImage`).
+    fn sample_image(&self, all_layers: bool) -> Pixmap;
+    fn show_message(&mut self, text: String);
+    /// Asks the user for text; the answer comes back through [`ToolManager::answer_prompt`].
+    fn prompt_text(&mut self, prompt: TextPrompt);
+    /// The signed-in user's name, a new note's author (`Environment.UserName`).
+    fn user_name(&self) -> String;
+    fn run_command(&mut self, command: EditorCommand);
+    /// The gradient the Gradient tool and gradient fills start from (`Gradient`), resolved with the current colours
+    /// (`ResolveColors`), as C#'s window returns it: the dynamic presets follow the foreground and background.
+    fn gradient(&self) -> GradientDefinition;
+    fn set_gradient(&mut self, gradient: GradientDefinition);
+    /// The pattern the Paint Bucket and pattern fills use (`Pattern`), and the patterns to choose from.
+    fn pattern(&self) -> Option<PatternDefinition>;
+    fn set_pattern(&mut self, pattern: Option<PatternDefinition>);
+    fn patterns(&self) -> &[PatternDefinition];
+    fn run_busy(&mut self, job: BusyJob);
+}
+
+/// A pen for the overlay's outlines. The window draws each line or outline with a halo under it first, black or
+/// white to contrast with the pen, as `OverlayContext` does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OverlayPen {
+    /// `LightPen`: white, dashed 4 on 4 off (the default).
+    Light,
+    /// `DarkPen`: black at 200 alpha.
+    Dark,
+    /// `AccentPen`: the accent colour.
+    Accent,
+    /// A plain white pen (`Circle`'s default).
+    White,
+    /// White, dashed 4 on 4 off, starting at the view's marching ants phase (`Ants`).
+    Ants(f64),
+}
+
+/// One thing a tool draws over the canvas, in screen coordinates (`OverlayContext`'s calls).
+#[derive(Clone, Debug, PartialEq)]
+pub enum OverlayItem {
+    /// `Line`: the halo, offset half a unit, then the pen.
+    Line { from: ScreenPoint, to: ScreenPoint, pen: OverlayPen },
+    /// `Handle`: a square of `size`, white or accent filled, with a halo outline.
+    Handle { center: ScreenPoint, filled: bool, size: f64 },
+    /// `Circle`: a halo ring one unit larger, filled with `fill`, then the pen's ring.
+    Circle { center: ScreenPoint, radius: f64, pen: OverlayPen, fill: Option<OverlayFill> },
+    /// `Text`: a label at `at` plus the offset, on a rounded box (default dark grey at 200 alpha); on a given fill the
+    /// text takes whichever colour reads on it.
+    Text { at: ScreenPoint, text: String, offset: ScreenPoint, background: Option<OverlayFill> },
+    /// A plain stroked ring (`DrawEllipse` with no fill).
+    Ring { center: ScreenPoint, radius: f64, color: Color, width: f64 },
+    /// A plain stroked open polyline (`DrawGeometry` with a pen only).
+    Polyline { points: Vec<ScreenPoint>, color: Color, width: f64 },
+}
+
+/// A fill for overlay shapes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OverlayFill {
+    Accent,
+    Color(Color),
+}
+
+/// What a tool draws over the canvas this frame, built by [`Tool::draw_overlay`] (`OverlayContext`).
+pub struct Overlay<'a> {
+    pub view: &'a DocumentView,
+    pub items: Vec<OverlayItem>,
+}
+
+impl<'a> Overlay<'a> {
+    pub fn new(view: &'a DocumentView) -> Self {
+        Self { view, items: Vec::new() }
+    }
+
+    pub fn zoom(&self) -> f64 {
+        self.view.zoom
+    }
+
+    pub fn to_screen(&self, p: Point) -> ScreenPoint {
+        self.view.doc_to_screen(p)
+    }
+
+    /// A screen distance in document pixels (`DocLength`).
+    pub fn doc_length(&self, screen: f64) -> f32 {
+        (screen / self.view.zoom) as f32
+    }
+
+    pub fn line(&mut self, a: Point, b: Point, pen: OverlayPen) {
+        let (from, to) = (self.to_screen(a), self.to_screen(b));
+        self.items.push(OverlayItem::Line { from, to, pen });
+    }
+
+    pub fn polygon(&mut self, points: &[Point], closed: bool, pen: OverlayPen) {
+        if points.len() < 2 {
+            return;
+        }
+        for w in points.windows(2) {
+            self.line(w[0], w[1], pen);
+        }
+        if closed {
+            self.line(points[points.len() - 1], points[0], pen);
+        }
+    }
+
+    pub fn rect(&mut self, r: Rect, pen: OverlayPen) {
+        let corners = [Point::new(r.left, r.top), Point::new(r.right, r.top), Point::new(r.right, r.bottom), Point::new(r.left, r.bottom)];
+        self.polygon(&corners, true, pen);
+    }
+
+    /// `Ellipse`: 72 straight segments.
+    pub fn ellipse(&mut self, r: Rect, pen: OverlayPen) {
+        let points: Vec<Point> = (0..72)
+            .map(|i| {
+                let a = i as f32 / 72.0 * std::f32::consts::PI * 2.0;
+                Point::new(r.mid_x() + a.cos() * r.width() / 2.0, r.mid_y() + a.sin() * r.height() / 2.0)
+            })
+            .collect();
+        self.polygon(&points, true, pen);
+    }
+
+    pub fn handle(&mut self, p: Point, filled: bool, size: f64) {
+        let center = self.to_screen(p);
+        self.items.push(OverlayItem::Handle { center, filled, size });
+    }
+
+    pub fn circle(&mut self, center: Point, radius: f64, pen: OverlayPen, fill: Option<OverlayFill>) {
+        let center = self.to_screen(center);
+        self.items.push(OverlayItem::Circle { center, radius, pen, fill });
+    }
+
+    /// `Text` with C#'s default offset of 8, 8.
+    pub fn text(&mut self, at: Point, text: String, background: Option<OverlayFill>) {
+        let at = self.to_screen(at);
+        self.items.push(OverlayItem::Text { at, text, offset: ScreenPoint::new(8.0, 8.0), background });
+    }
+
+    pub fn ants(&mut self, points: &[Point], closed: bool) {
+        let pen = OverlayPen::Ants(self.view.ants_phase);
+        self.polygon(points, closed, pen);
+    }
+}
+
+/// One control of a tool's options bar (`OptionsBuilder`'s calls). `id` names the setting for
+/// [`Tool::set_option`]; labels are already translated.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ToolOption {
+    Label { text: String, tooltip: Option<String> },
+    Separator,
+    /// `Number`: a numeric box with a scrubby label, and a slider flyout when `max - min <= 5000`.
+    Number {
+        id: &'static str,
+        label: String,
+        min: f64,
+        max: f64,
+        value: f64,
+        format: &'static str,
+        suffix: Option<String>,
+        increment: f64,
+        width: f64,
+        tooltip: Option<String>,
+        /// Whether the box takes input (C# sets `IsEnabled` on the box only).
+        enabled: bool,
+    },
+    /// `Combo` (and `EnumCombo`, `BlendMode`): the items' texts; the value set is the chosen index.
+    Combo { id: &'static str, label: Option<String>, items: Vec<String>, selected: usize, width: f64, tooltip: Option<String> },
+    Check { id: &'static str, text: String, value: bool, tooltip: Option<String> },
+    Button { id: &'static str, text: String, tooltip: Option<String> },
+    /// `IconButton`: `icon` is the icon key (`sharex_icons::photo_editor`, as in `PhotoEditorIcons`).
+    IconButton { id: &'static str, icon: &'static str, tooltip: String, active: bool },
+    Text { id: &'static str, label: Option<String>, value: String, width: f64 },
+    /// `ColorButton`: `none` when the colour is switched off (with `allow_none`).
+    ColorButton { id: &'static str, tooltip: String, value: Color, allow_none: bool, none: bool },
+    SelectionMode { id: &'static str, value: SelectionMode },
+    BrushPicker { id: &'static str, preset: BrushPreset, size: f32 },
+}
+
+/// A value the options bar hands back to [`Tool::set_option`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum OptionValue {
+    Number(f64),
+    Index(usize),
+    Bool(bool),
+    Text(String),
+    /// A colour, or `None` for "no colour".
+    Color(Option<Color>),
+    Blend(LayerBlendMode),
+    Selection(SelectionMode),
+    Brush(BrushPreset),
+    /// A button was clicked.
+    Click,
+}
+
+impl ToolOption {
+    /// `Number` with C#'s defaults for the increment (1) and the width (50).
+    pub fn number(id: &'static str, label: String, min: f64, max: f64, value: f64, format: &'static str, suffix: Option<String>) -> ToolOption {
+        ToolOption::Number { id, label, min, max, value: value.clamp(min, max), format, suffix, increment: 1.0, width: 50.0, tooltip: None, enabled: true }
+    }
+
+    /// A number box's step (`increment`).
+    pub fn with_increment(mut self, step: f64) -> ToolOption {
+        if let ToolOption::Number { increment, .. } = &mut self {
+            *increment = step;
+        }
+        self
+    }
+
+    /// A number box's width.
+    pub fn with_width(mut self, w: f64) -> ToolOption {
+        if let ToolOption::Number { width, .. } = &mut self {
+            *width = w;
+        }
+        self
+    }
+
+    /// A number box that takes input or not (`IsEnabled`).
+    pub fn with_enabled(mut self, on: bool) -> ToolOption {
+        if let ToolOption::Number { enabled, .. } = &mut self {
+            *enabled = on;
+        }
+        self
+    }
+
+    pub fn button(id: &'static str, text: impl Into<String>) -> ToolOption {
+        ToolOption::Button { id, text: text.into(), tooltip: None }
+    }
+}
+
+/// A toolbar tool (`ToolBase`). Every call gets the host, so a tool holds only its own state.
+pub trait Tool: Any {
+    fn id(&self) -> ToolId;
+    fn name(&self) -> &'static str;
+    /// The short description in tooltips and the status bar.
+    fn hint(&self) -> &'static str {
+        ""
+    }
+    fn cursor(&self) -> ToolCursor {
+        ToolCursor::Crosshair
+    }
+    /// The brush outline's diameter in document pixels, or 0 for none.
+    fn brush_outline_size(&self) -> f32 {
+        0.0
+    }
+    /// Whether an interaction is under way that Enter or Escape finishes.
+    fn has_pending_operation(&self) -> bool {
+        false
+    }
+    fn activate(&mut self, _host: &mut dyn EditorHost) {}
+    fn deactivate(&mut self, host: &mut dyn EditorHost) {
+        if self.has_pending_operation() {
+            self.commit(host);
+        }
+    }
+    fn pointer_down(&mut self, _host: &mut dyn EditorHost, _input: &ToolInput) {}
+    fn pointer_move(&mut self, _host: &mut dyn EditorHost, _input: &ToolInput) {}
+    fn pointer_up(&mut self, _host: &mut dyn EditorHost, _input: &ToolInput) {}
+    /// Handles a key; true when used. The default commits on Enter and cancels on Escape while pending.
+    fn key_down(&mut self, host: &mut dyn EditorHost, key: Key, _modifiers: Modifiers) -> bool {
+        base_key_down(self, host, key)
+    }
+    fn key_up(&mut self, _host: &mut dyn EditorHost, _key: Key, _modifiers: Modifiers) -> bool {
+        false
+    }
+    fn commit(&mut self, _host: &mut dyn EditorHost) {}
+    fn cancel(&mut self, _host: &mut dyn EditorHost) {}
+    fn draw_overlay(&self, _host: &dyn EditorHost, _overlay: &mut Overlay) {}
+    /// The options bar (`BuildOptions`).
+    fn options(&self, _host: &dyn EditorHost) -> Vec<ToolOption> {
+        Vec::new()
+    }
+    /// A change made in the options bar.
+    fn set_option(&mut self, _host: &mut dyn EditorHost, _id: &str, _value: OptionValue) {}
+    /// The answer to a [`TextPrompt`] this tool asked (`None`: cancelled).
+    fn prompt_answered(&mut self, _host: &mut dyn EditorHost, _answer: Option<String>) {}
+    /// The result of a [`BusyJob`] this tool started.
+    fn busy_finished(&mut self, _host: &mut dyn EditorHost, _result: BusyResult) {}
+    fn as_any(&self) -> &dyn Any;
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+}
+
+/// `ToolBase.KeyDown`: Enter commits and Escape cancels a pending operation.
+pub fn base_key_down<T: Tool + ?Sized>(tool: &mut T, host: &mut dyn EditorHost, key: Key) -> bool {
+    if key == Key::Enter && tool.has_pending_operation() {
+        tool.commit(host);
+        return true;
+    }
+    if key == Key::Escape && tool.has_pending_operation() {
+        tool.cancel(host);
+        return true;
+    }
+    false
+}
+
+/// `ToolBase.PushHistory`: records a history state and refreshes the panels.
+pub fn push_history(host: &mut dyn EditorHost, name: &str) {
+    let Some(doc) = host.document_mut() else { return };
+    doc.commit(name);
+    host.refresh_panels();
+}
+
+/// `ToolBase.RequireEditableLayer`: the active layer when it is a visible raster layer whose pixels can be edited;
+/// otherwise a message saying why the tool cannot be used, and `None`.
+pub fn require_editable_layer(host: &mut dyn EditorHost, tool_name: &str) -> Option<crate::layer::LayerId> {
+    let doc = host.document()?;
+    let id = doc.active_layer?;
+    let layer = doc.find_layer(id)?;
+    let (raster, editable, visible) = (layer.is_raster(), layer.can_edit_pixels(), doc.is_effectively_visible(id));
+    if raster && editable && visible {
+        return Some(id);
+    }
+    let key = if raster && !editable {
+        sharex_l10n::photo_editor::ToolBase_CannotUseLocked
+    } else if raster && !visible {
+        sharex_l10n::photo_editor::ToolBase_CannotUseHidden
+    } else {
+        sharex_l10n::photo_editor::ToolBase_CannotUseNotPixelLayer
+    };
+    host.show_message(format1(sharex_l10n::tr(key), tool_name));
+    None
+}
+
+/// `ToolBase.Constrain45`: a drag held to 45 degree steps (Shift).
+pub fn constrain_45(start: Point, end: Point) -> Point {
+    let d = Point::new(end.x - start.x, end.y - start.y);
+    let angle = d.y.atan2(d.x);
+    let snapped = (angle / (std::f32::consts::PI / 4.0)).round_ties_even() * (std::f32::consts::PI / 4.0);
+    let length = (d.x * d.x + d.y * d.y).sqrt();
+    Point::new(start.x + snapped.cos() * length, start.y + snapped.sin() * length)
+}
+
+/// `ToolBase.DragRect`: the rectangle of a drag, square with Shift and from the centre with Alt.
+pub fn drag_rect(start: Point, end: Point, square: bool, from_center: bool) -> Rect {
+    let (mut dx, mut dy) = (end.x - start.x, end.y - start.y);
+    if square {
+        let size = crate::imaging::color_math::max_nan(dx.abs(), dy.abs());
+        // `MathF.Sign`: -1, 0 or 1.
+        let sign = |v: f32| if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 };
+        dx = sign(if dx == 0.0 { 1.0 } else { dx }) * size;
+        dy = sign(if dy == 0.0 { 1.0 } else { dy }) * size;
+    }
+    if from_center {
+        return Rect::new(start.x - dx.abs(), start.y - dy.abs(), start.x + dx.abs(), start.y + dy.abs());
+    }
+    let (x2, y2) = (start.x + dx, start.y + dy);
+    Rect::new(min_nan(start.x, x2), min_nan(start.y, y2), crate::imaging::color_math::max_nan(start.x, x2), crate::imaging::color_math::max_nan(start.y, y2))
+}
+
+fn min_nan(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() { f32::NAN } else { a.min(b) }
+}
+
+/// A float in a .NET custom format of `decimals` places (`{0:0}`, `{0:0.0}`): .NET first rounds a float to 7
+/// significant digits, then rounds those half away from zero.
+pub(crate) fn dotnet_fixed(v: f32, decimals: usize) -> String {
+    if !v.is_finite() {
+        return crate::imaging::filters::dotnet_float(v);
+    }
+    // The 7 significant digits as an integer `n`, worth n x 10^(exponent - 6).
+    let sci = format!("{:.6e}", v.abs());
+    let (mantissa, exponent) = sci.split_once('e').unwrap();
+    let exponent: i32 = exponent.parse().unwrap();
+    let n: u128 = mantissa.replace('.', "").parse().unwrap();
+    // Scaled by 10^decimals and rounded half away from zero.
+    let p = exponent - 6 + decimals as i32;
+    let r = if p >= 0 {
+        n * 10u128.pow(p as u32)
+    } else if p < -30 {
+        0
+    } else {
+        let q = 10u128.pow((-p) as u32);
+        n / q + u128::from(n % q * 2 >= q)
+    };
+    let digits = format!("{r:0>width$}", width = decimals + 1);
+    let (whole, fraction) = digits.split_at(digits.len() - decimals);
+    let sign = if v.is_sign_negative() { "-" } else { "" };
+    if decimals == 0 { format!("{sign}{whole}") } else { format!("{sign}{whole}.{fraction}") }
+}
+
+/// The C# `string.Format` of a catalog string: each `{n}` or `{n:format}` replaced by `args[n]`, already formatted.
+pub(crate) fn format_args(template: &str, args: &[&str]) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let Some(end) = rest[start..].find('}') else { break };
+        let inner = &rest[start + 1..start + end];
+        let index: Option<usize> = inner.split(':').next().and_then(|n| n.parse().ok());
+        match index.and_then(|i| args.get(i)) {
+            Some(arg) => out.push_str(arg),
+            None => out.push_str(&rest[start..=start + end]),
+        }
+        rest = &rest[start + end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dotnet_fixed;
+
+    #[test]
+    fn floats_format_as_dotnet_custom_formats() {
+        for (v, d, s) in [
+            (0.0, 0, "0"),
+            (2.5, 0, "3"),
+            (-2.5, 0, "-3"),
+            (0.4, 0, "0"),
+            (-0.4, 0, "-0"),
+            (9.96, 1, "10.0"),
+            (123.45, 1, "123.5"),
+            (0.05, 1, "0.1"),
+            (1234567.9, 0, "1234568"),
+            (99.95, 1, "100.0"),
+            (45.0, 1, "45.0"),
+            (0.001, 1, "0.0"),
+        ] {
+            assert_eq!(dotnet_fixed(v, d), s, "{v} to {d}");
+        }
+    }
+}

@@ -47,6 +47,20 @@ pub(crate) fn drag_rectangle() -> (f32, f32) {
     }
 }
 
+/// How many lines and characters GPUI scrolls per wheel notch ([`crate::wheel`]): the system's settings on Windows
+/// (`SPI_GETWHEELSCROLLLINES`, `SPI_GETWHEELSCROLLCHARS`), which GPUI multiplies a notch by; elsewhere GPUI reports a
+/// notch as one line.
+pub(crate) fn wheel_amounts() -> (f32, f32) {
+    #[cfg(windows)]
+    {
+        windows_drag::wheel_amounts()
+    }
+    #[cfg(not(windows))]
+    {
+        (1.0, 1.0)
+    }
+}
+
 /// Whether the pointer has left `window` without a `MouseExitEvent`. GPUI on Windows only clears its hovered flag on
 /// `WM_MOUSELEAVE`; X11, Wayland and macOS send the event (and on macOS `is_window_hovered` means active, so it can't
 /// be used there).

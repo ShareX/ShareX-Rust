@@ -1,0 +1,172 @@
+//! Times what the first tools do per event on a 1920 x 1080 document, as `scripts/photo-editor-parity`'s
+//! `bench tools` mode does in C#: `cargo run --release -p sharex-photo-editor --example bench_tools`.
+
+use std::time::Instant;
+
+use sharex_photo_editor::imaging::image_ops;
+use sharex_photo_editor::tiny_skia::Pixmap;
+use sharex_photo_editor::tools::*;
+use sharex_photo_editor::{Color, Layer, PhotoDocument, Point, PointI, RectI, Surface, color, compositor};
+
+/// A host that does nothing but hold the document and its view.
+struct BenchHost {
+    document: Option<PhotoDocument>,
+    view: Option<DocumentView>,
+}
+
+impl EditorHost for BenchHost {
+    fn document(&self) -> Option<&PhotoDocument> {
+        self.document.as_ref()
+    }
+    fn document_mut(&mut self) -> Option<&mut PhotoDocument> {
+        self.document.as_mut()
+    }
+    fn view(&self) -> Option<&DocumentView> {
+        self.view.as_ref()
+    }
+    fn view_mut(&mut self) -> Option<&mut DocumentView> {
+        self.view.as_mut()
+    }
+    fn composite(&self) -> Option<&Pixmap> {
+        None
+    }
+    fn foreground(&self) -> Color {
+        Color::BLACK
+    }
+    fn set_foreground(&mut self, _: Color) {}
+    fn background(&self) -> Color {
+        Color::WHITE
+    }
+    fn set_background(&mut self, _: Color) {}
+    fn invalidate_canvas(&mut self, _: Option<RectI>) {}
+    fn invalidate_overlay(&mut self) {}
+    fn refresh_panels(&mut self) {}
+    fn refresh_options(&mut self) {}
+    fn set_status(&mut self, _: Option<String>) {}
+    fn sample_image(&self, _: bool) -> Pixmap {
+        compositor::flatten(self.document.as_ref().unwrap())
+    }
+    fn show_message(&mut self, _: String) {}
+    fn prompt_text(&mut self, _: TextPrompt) {}
+    fn user_name(&self) -> String {
+        String::new()
+    }
+    fn run_command(&mut self, _: EditorCommand) {}
+    fn gradient(&self) -> sharex_photo_editor::resources::GradientDefinition {
+        sharex_photo_editor::resources::GradientDefinition::two_color(Color::BLACK, Color::WHITE, sharex_photo_editor::resources::FOREGROUND_TO_BACKGROUND)
+    }
+    fn set_gradient(&mut self, _: sharex_photo_editor::resources::GradientDefinition) {}
+    fn pattern(&self) -> Option<sharex_photo_editor::resources::PatternDefinition> {
+        None
+    }
+    fn set_pattern(&mut self, _: Option<sharex_photo_editor::resources::PatternDefinition>) {}
+    fn patterns(&self) -> &[sharex_photo_editor::resources::PatternDefinition] {
+        &[]
+    }
+    fn run_busy(&mut self, _: BusyJob) {}
+}
+
+/// Times a tool's events on a fresh 1920 x 1080 document at 100%, best of `runs` after one warm-up.
+fn tool(image: &Pixmap, name: &str, id: ToolId, runs: usize, run: &dyn Fn(&mut dyn Tool, &mut dyn EditorHost)) {
+    let mut best = f64::MAX;
+    for r in 0..=runs {
+        let mut doc = PhotoDocument::with_options(W, H, 72.0, false, None);
+        let root = doc.root().id();
+        let layer = Layer::raster("Base", Surface::from_pixmap(image.clone()), PointI::new(0, 0));
+        let layer_id = layer.id();
+        doc.add_to_group(root, layer, None);
+        doc.active_layer = Some(layer_id);
+        doc.init_history("Open");
+        let mut view = DocumentView::new(W, H);
+        (view.viewport_width, view.viewport_height) = (W as f64, H as f64);
+        let mut host = BenchHost { document: Some(doc), view: Some(view) };
+        let mut manager = ToolManager::new(&host);
+        let start = Instant::now();
+        run(manager.get_mut(id).unwrap(), &mut host);
+        if r > 0 {
+            best = best.min(start.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    println!("{name}: {best:.1} ms");
+}
+
+fn at(x: f32, y: f32) -> ToolInput {
+    ToolInput { doc: Point::new(x, y), screen: ScreenPoint::new(x as f64, y as f64), left_button: true, is_pressed: true, ..ToolInput::default() }
+}
+
+const W: i32 = 1920;
+const H: i32 = 1080;
+
+fn pattern(x: i32, y: i32) -> u32 {
+    let a = [255, 255, 200, 128, 64, 0][((x / 3 + y / 5) % 6) as usize];
+    let (r, g, b) = (x * 255 / (W - 1), y * 255 / (H - 1), ((x ^ y) * 16) & 255);
+    let p = |c: i32| ((c * a + 127) / 255) as u32;
+    ((a as u32) << 24) | (p(r) << 16) | (p(g) << 8) | p(b)
+}
+
+fn main() {
+    let mut image = Pixmap::new(W as u32, H as u32).unwrap();
+    for (i, px) in image.data_mut().chunks_exact_mut(4).enumerate() {
+        color::store(px, pattern(i as i32 % W, i as i32 / W));
+    }
+    for size in [1, 11, 101] {
+        let start = Instant::now();
+        let mut c = None;
+        for i in 0..1000 {
+            c = Some(image_ops::sample_average(&image, 900 + i % 50, 500 + i % 30, size));
+        }
+        println!("eyedropper sample {size} x {size}, 1000 times: {:.1} ms ({:?})", start.elapsed().as_secs_f64() * 1000.0, c.unwrap());
+    }
+    let mut view = DocumentView::new(W, H);
+    (view.viewport_width, view.viewport_height, view.render_scaling, view.zoom, view.rotation) = (1600.0, 900.0, 1.25, 0.37, 90.0);
+    let start = Instant::now();
+    let mut sum = 0.0;
+    for i in 0..100000 {
+        sum += view.screen_to_doc(ScreenPoint::new((i % 1600) as f64, (i % 900) as f64)).x as f64;
+    }
+    println!("view screen to document, 100000 points: {:.1} ms ({sum:.0})", start.elapsed().as_secs_f64() * 1000.0);
+
+    let drag = |t: &mut dyn Tool, h: &mut dyn EditorHost| {
+        t.pointer_down(h, &at(300.0, 200.0));
+        t.pointer_move(h, &at(1100.0, 800.0));
+        t.pointer_up(h, &at(1100.0, 800.0));
+    };
+    tool(&image, "rectangular marquee, 800 x 600", ToolId::RectangularMarquee, 3, &drag);
+    tool(&image, "elliptical marquee, 800 x 600", ToolId::EllipticalMarquee, 3, &drag);
+    tool(&image, "lasso, 200 points", ToolId::Lasso, 3, &|t, h| {
+        t.pointer_down(h, &at(960.0, 140.0));
+        for i in 1..200 {
+            let a = i as f32 * std::f32::consts::PI / 100.0;
+            t.pointer_move(h, &at(960.0 + a.sin() * 600.0, 540.0 - a.cos() * 400.0));
+        }
+        t.pointer_up(h, &at(960.0, 140.0));
+    });
+    tool(&image, "magic wand click", ToolId::MagicWand, 3, &|t, h| t.pointer_down(h, &at(500.0, 300.0)));
+    tool(&image, "quick selection, 10 steps", ToolId::QuickSelection, 1, &|t, h| {
+        t.pointer_down(h, &at(600.0, 500.0));
+        for i in 1..=10 {
+            t.pointer_move(h, &at(600.0 + i as f32 * 10.0, 500.0));
+        }
+        t.pointer_up(h, &at(700.0, 500.0));
+    });
+    tool(&image, "gradient, linear", ToolId::Gradient, 3, &|t, h| {
+        t.pointer_down(h, &at(200.0, 300.0));
+        t.pointer_move(h, &at(1700.0, 800.0));
+        t.pointer_up(h, &at(1700.0, 800.0));
+    });
+    tool(&image, "gradient, diamond", ToolId::Gradient, 3, &|t, h| {
+        t.as_any_mut().downcast_mut::<GradientTool>().unwrap().gradient_type = sharex_photo_editor::resources::GradientType::Diamond;
+        t.pointer_down(h, &at(960.0, 540.0));
+        t.pointer_move(h, &at(1300.0, 700.0));
+        t.pointer_up(h, &at(1300.0, 700.0));
+    });
+    tool(&image, "paint bucket click", ToolId::PaintBucket, 3, &|t, h| t.pointer_down(h, &at(500.0, 300.0)));
+    tool(&image, "magic eraser click", ToolId::MagicEraser, 3, &|t, h| t.pointer_down(h, &at(500.0, 300.0)));
+    tool(&image, "selection brush, 100 steps", ToolId::SelectionBrush, 3, &|t, h| {
+        t.pointer_down(h, &at(400.0, 400.0));
+        for i in 1..=100 {
+            t.pointer_move(h, &at(400.0 + i as f32 * 8.0, 400.0 + i as f32 * 3.0));
+        }
+        t.pointer_up(h, &at(1200.0, 700.0));
+    });
+}

@@ -1,0 +1,753 @@
+//! The tool framework and the first tools against C# (`scripts/photo-editor-parity/Part13.cs`): every scripted
+//! scenario in `tools_cases.txt` runs here as it ran there, through a host like C#'s `TestHost`, and the state after
+//! each step, the options bar included, is compared with `tools.txt`.
+
+mod common;
+
+use std::any::Any;
+use std::collections::HashMap;
+use std::fmt::Write;
+
+use common::*;
+use sharex_photo_editor::color::Color;
+use sharex_photo_editor::tiny_skia::Pixmap;
+use sharex_photo_editor::tools::*;
+use sharex_photo_editor::imaging::mask_ops;
+use sharex_photo_editor::resources::{FOREGROUND_TO_BACKGROUND, GradientDefinition, PatternDefinition};
+use sharex_photo_editor::{LayerContent, PhotoDocument, Point, RectI, compositor};
+
+fn d(v: f64) -> String {
+    format!("d{:016x}", v.to_bits())
+}
+
+fn q(s: Option<&str>) -> String {
+    match s {
+        None => "-".into(),
+        Some(s) => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")),
+    }
+}
+
+fn hex(c: Color) -> String {
+    format!("{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a)
+}
+
+/// `(decimal)value` then back to double. .NET 11 converts a double to decimal with up to 29 digits, so the value
+/// comes back unchanged.
+fn through_decimal(v: f64) -> f64 {
+    v
+}
+
+/// C#'s `TestHost`.
+struct TestHost {
+    document: Option<PhotoDocument>,
+    view: Option<DocumentView>,
+    foreground: Color,
+    background: Color,
+    canvas: i32,
+    overlay: i32,
+    panels: i32,
+    options: i32,
+    messages: i32,
+    status: Option<String>,
+    last_message: Option<String>,
+    prompt: Option<TextPrompt>,
+    busy: Option<String>,
+    /// A finished busy job, handed to the manager after the event.
+    pending: Option<(ToolId, BusyResult)>,
+    commands: Vec<EditorCommand>,
+    gradient: GradientDefinition,
+    pattern: Option<PatternDefinition>,
+    patterns: Vec<PatternDefinition>,
+}
+
+impl TestHost {
+    fn new() -> Self {
+        Self {
+            document: None,
+            view: None,
+            foreground: Color::BLACK,
+            background: Color::WHITE,
+            canvas: 0,
+            overlay: 0,
+            panels: 0,
+            options: 0,
+            messages: 0,
+            status: None,
+            last_message: None,
+            prompt: None,
+            busy: None,
+            pending: None,
+            commands: Vec::new(),
+            gradient: GradientDefinition::two_color(Color::BLACK, Color::WHITE, FOREGROUND_TO_BACKGROUND),
+            pattern: None,
+            patterns: vec![PatternDefinition { name: "Test".into(), tile: std::sync::Arc::new(pixmap(1, 7, 5)) }],
+        }
+    }
+}
+
+impl EditorHost for TestHost {
+    fn document(&self) -> Option<&PhotoDocument> {
+        self.document.as_ref()
+    }
+    fn document_mut(&mut self) -> Option<&mut PhotoDocument> {
+        self.document.as_mut()
+    }
+    fn view(&self) -> Option<&DocumentView> {
+        self.view.as_ref()
+    }
+    fn view_mut(&mut self) -> Option<&mut DocumentView> {
+        self.view.as_mut()
+    }
+    fn composite(&self) -> Option<&Pixmap> {
+        // C#'s view has no composite outside a window either.
+        None
+    }
+    fn foreground(&self) -> Color {
+        self.foreground
+    }
+    fn set_foreground(&mut self, color: Color) {
+        self.foreground = color;
+    }
+    fn background(&self) -> Color {
+        self.background
+    }
+    fn set_background(&mut self, color: Color) {
+        self.background = color;
+    }
+    fn invalidate_canvas(&mut self, _area: Option<sharex_photo_editor::RectI>) {
+        self.canvas += 1;
+    }
+    fn invalidate_overlay(&mut self) {
+        self.overlay += 1;
+    }
+    fn refresh_panels(&mut self) {
+        self.panels += 1;
+    }
+    fn refresh_options(&mut self) {
+        self.options += 1;
+    }
+    fn set_status(&mut self, text: Option<String>) {
+        self.status = text;
+    }
+    fn sample_image(&self, _all_layers: bool) -> Pixmap {
+        compositor::flatten(self.document.as_ref().unwrap())
+    }
+    fn show_message(&mut self, text: String) {
+        self.messages += 1;
+        self.last_message = Some(text);
+    }
+    fn prompt_text(&mut self, prompt: TextPrompt) {
+        self.prompt = Some(prompt);
+    }
+    fn user_name(&self) -> String {
+        "Tester".into()
+    }
+    fn run_command(&mut self, command: EditorCommand) {
+        self.commands.push(command);
+    }
+    fn gradient(&self) -> GradientDefinition {
+        self.gradient.clone()
+    }
+    fn set_gradient(&mut self, gradient: GradientDefinition) {
+        self.gradient = gradient;
+    }
+    fn pattern(&self) -> Option<PatternDefinition> {
+        self.pattern.clone()
+    }
+    fn set_pattern(&mut self, pattern: Option<PatternDefinition>) {
+        self.pattern = pattern;
+    }
+    fn patterns(&self) -> &[PatternDefinition] {
+        &self.patterns
+    }
+    /// Run at once, as C#'s `TestHost` does.
+    fn run_busy(&mut self, job: BusyJob) {
+        self.busy = Some(job.message);
+        let result = (job.work)(&mut |_| {});
+        self.pending = Some((job.tool, result));
+    }
+}
+
+/// The options bar flattened as `Part13.Flatten` flattens the C# controls: each control with the option it came
+/// from, and the value a click on it sets when that is not a plain click.
+fn flatten(options: &[ToolOption]) -> Vec<(&'static str, String, Option<OptionValue>)> {
+    let tip = |t: &Option<String>| format!("tip={}", q(t.as_deref()));
+    let mut out = Vec::new();
+    for o in options {
+        let mut push = |id: &'static str, text: String| out.push((id, text, None));
+        match o {
+            ToolOption::Label { text, tooltip } => push("", format!("text {} {}", q(Some(text)), tip(tooltip))),
+            ToolOption::Separator => push("", "separator".into()),
+            ToolOption::Number { id, label, min, max, value, format, suffix, increment, width, tooltip, enabled } => {
+                if !label.is_empty() {
+                    push(id, format!("text {} {}", q(Some(label)), tip(tooltip)));
+                }
+                let v = through_decimal(value.clamp(*min, *max));
+                let disabled = if *enabled { "" } else { " disabled" };
+                push(id, format!("number {} {} {} {format} {} {} {}{disabled}", d(*min), d(*max), d(v), d(*increment), d(*width), tip(tooltip)));
+                if let Some(s) = suffix {
+                    push(id, format!("suffix {} tip=-", q(Some(s))));
+                }
+                if max - min <= 5000.0 {
+                    push(id, "icon photo-editor/chevron-down tip=- active=0".into());
+                }
+            }
+            ToolOption::Combo { id, label, items, selected, width, tooltip } => {
+                if let Some(l) = label {
+                    push(id, format!("text {} tip=-", q(Some(l))));
+                }
+                push(id, format!("combo {} {selected} [{}] {}", d(*width), items.join("|"), tip(tooltip)));
+            }
+            ToolOption::Check { id, text, value, tooltip } => push(id, format!("check {} {} {}", q(Some(text)), *value as i32, tip(tooltip))),
+            ToolOption::Button { id, text, tooltip } => push(id, format!("button {} {}", q(Some(text)), tip(tooltip))),
+            ToolOption::IconButton { id, icon, tooltip, active } => push(id, format!("icon {icon} tip={} active={}", q(Some(tooltip)), *active as i32)),
+            ToolOption::Text { id, label, value, width } => {
+                if let Some(l) = label {
+                    push(id, format!("text {} tip=-", q(Some(l))));
+                }
+                push(id, format!("textbox {} {}", q(Some(value)), d(*width)));
+            }
+            ToolOption::ColorButton { id, tooltip, value, none, .. } => {
+                push(id, format!("color {} tip={}", if *none { "none".into() } else { hex(*value) }, q(Some(tooltip))))
+            }
+            ToolOption::SelectionMode { id, value } => {
+                for (mode, icon) in SELECTION_MODES {
+                    let text = format!("icon {icon} tip={} active={}", q(Some(selection_mode_tip(mode))), (mode == *value) as i32);
+                    out.push((id, text, Some(OptionValue::Selection(mode))));
+                }
+            }
+            other => panic!("not flattened yet: {other:?}"),
+        }
+    }
+    out
+}
+
+/// The value an option shows now, to skip a change the C# control would not report.
+fn current(options: &[ToolOption], id: &str) -> Option<OptionValue> {
+    options.iter().find_map(|o| match o {
+        ToolOption::Number { id: i, value, min, max, .. } if *i == id => Some(OptionValue::Number(through_decimal(value.clamp(*min, *max)))),
+        ToolOption::Combo { id: i, selected, .. } if *i == id => Some(OptionValue::Index(*selected)),
+        ToolOption::Check { id: i, value, .. } if *i == id => Some(OptionValue::Bool(*value)),
+        ToolOption::Text { id: i, value, .. } if *i == id => Some(OptionValue::Text(value.clone())),
+        _ => None,
+    })
+}
+
+fn mods(m: &str) -> Modifiers {
+    Modifiers { shift: m.contains('S'), control: m.contains('C'), alt: m.contains('A'), meta: false }
+}
+
+fn key(name: &str) -> Key {
+    match name {
+        "Escape" => Key::Escape,
+        "Enter" => Key::Enter,
+        "Back" => Key::Back,
+        "Delete" => Key::Delete,
+        "OemOpenBrackets" => Key::OpenBracket,
+        "OemCloseBrackets" => Key::CloseBracket,
+        l if l.len() == 1 => Key::Letter(l.chars().next().unwrap()),
+        other => panic!("key {other}"),
+    }
+}
+
+fn num(s: &str) -> f64 {
+    s.parse().unwrap()
+}
+
+fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<String, Vec<u8>>, layers: &mut HashMap<String, Vec<u8>>) {
+    let mut last_selection = "-".to_string();
+    let (mut last_layer, mut last_mask): (Option<String>, String) = (None, "-".to_string());
+    let mut host = TestHost::new();
+    let mut manager = ToolManager::new(&host);
+    let mut tool: Option<ToolId> = None;
+    let mut step = 0;
+    for raw in script.split(';') {
+        let raw = raw.trim();
+        let a: Vec<&str> = raw.split(' ').collect();
+        let mut extra: Option<String> = None;
+        match a[0] {
+            "doc" => {
+                let (w, h) = (a[1].parse().unwrap(), a[2].parse().unwrap());
+                let mut doc = PhotoDocument::with_options(w, h, 72.0, false, None);
+                doc.title = "Test".into();
+                let root = doc.root().id();
+                let layer = raster_at("Base", 0, w, h, 0, 0);
+                let id = layer.id();
+                doc.add_to_group(root, layer, None);
+                doc.active_layer = Some(id);
+                doc.init_history("Open");
+                host.view = Some(DocumentView::new(w, h));
+                host.document = Some(doc);
+                continue;
+            }
+            "viewport" => {
+                let v = host.view.as_mut().unwrap();
+                (v.viewport_width, v.viewport_height, v.render_scaling) = (num(a[1]), num(a[2]), num(a[3]));
+                continue;
+            }
+            "tool" => {
+                tool = Some(ToolId::parse(a[1]).unwrap());
+                continue;
+            }
+            "lockpixels" | "unlock" | "hide" | "show" | "background" | "addmask" => {
+                let doc = host.document.as_mut().unwrap();
+                let (w, h) = (doc.width(), doc.height());
+                let id = doc.active_layer.unwrap();
+                let layer = doc.find_layer_mut(id).unwrap();
+                match a[0] {
+                    "lockpixels" => layer.lock_pixels = true,
+                    "unlock" => layer.lock_pixels = false,
+                    "hide" => layer.visible = false,
+                    "show" => layer.visible = true,
+                    "background" => {
+                        layer.is_background = true;
+                        layer.name = sharex_l10n::tr(sharex_l10n::photo_editor::LayerNames_Background).into();
+                    }
+                    _ => {
+                        layer.mask = Some(mask_sized(0, w, h));
+                        doc.editing_mask = true;
+                    }
+                }
+                continue;
+            }
+            "quickmask" => {
+                host.document.as_mut().unwrap().quick_mask = a[1] == "1";
+                continue;
+            }
+            "fg" => {
+                let v = u32::from_str_radix(&a[1][1..], 16).unwrap();
+                host.foreground = Color::rgba((v >> 16) as u8, (v >> 8) as u8, v as u8, (v >> 24) as u8);
+                continue;
+            }
+            "selrect" => {
+                let doc = host.document.as_mut().unwrap();
+                let r = RectI::new(a[1].parse().unwrap(), a[2].parse().unwrap(), a[3].parse().unwrap(), a[4].parse().unwrap());
+                let (w, h) = (doc.width(), doc.height());
+                doc.set_selection(Some(mask_ops::from_rect(r, w, h)));
+                continue;
+            }
+            "view" => {
+                let v = host.view.as_mut().unwrap();
+                (v.zoom, v.rotation) = (num(a[1]), num(a[2]));
+                v.pan = ScreenPoint::new(num(a[3]), num(a[4]));
+            }
+            "fit" => host.view.as_mut().unwrap().fit_on_screen(),
+            "initial" => host.view.as_mut().unwrap().fit_initial(),
+            "fill" => host.view.as_mut().unwrap().fill_screen(),
+            "actual" => host.view.as_mut().unwrap().actual_pixels(),
+            "zoomstep" => host.view.as_mut().unwrap().zoom_step(a[1] == "1", ScreenPoint::new(num(a[2]), num(a[3]))),
+            "zoomat" => host.view.as_mut().unwrap().zoom_at(num(a[1]), ScreenPoint::new(num(a[2]), num(a[3]))),
+            "dumpview" => {
+                let view = host.view.as_ref().unwrap();
+                let mut v = String::new();
+                for (x, y) in [(0.0, 0.0), (12.5, 7.25), (view.document_width as f32, view.document_height as f32), (-3.0, 100.0)] {
+                    let s = view.doc_to_screen(Point::new(x, y));
+                    let back = view.screen_to_doc(s);
+                    write!(v, " {},{}>{},{}", d(s.x), d(s.y), bits(back.x), bits(back.y)).unwrap();
+                }
+                let p = view.screen_to_doc(ScreenPoint::new(100.5, 33.25));
+                extra = Some(format!("points{v} screen {},{}", bits(p.x), bits(p.y)));
+            }
+            "down" | "move" | "up" => {
+                let screen = ScreenPoint::new(num(a[1]), num(a[2]));
+                let input = ToolInput {
+                    doc: host.view.as_ref().unwrap().screen_to_doc(screen),
+                    screen,
+                    modifiers: mods(a[3]),
+                    click_count: a[4].parse().unwrap(),
+                    left_button: a[5] == "1",
+                    is_pressed: a[0] != "up" && a[5] == "1",
+                    ..ToolInput::default()
+                };
+                let t = manager.get_mut(tool.unwrap()).unwrap();
+                match a[0] {
+                    "down" => t.pointer_down(&mut host, &input),
+                    "move" => t.pointer_move(&mut host, &input),
+                    _ => t.pointer_up(&mut host, &input),
+                }
+            }
+            "key" => {
+                let used = manager.get_mut(tool.unwrap()).unwrap().key_down(&mut host, key(a[1]), mods(a[2]));
+                extra = Some(format!("used={}", used as i32));
+            }
+            "option" => {
+                let t = manager.get_mut(tool.unwrap()).unwrap();
+                let options = t.options(&host);
+                let flat = flatten(&options);
+                let index: usize = a[2].parse().unwrap();
+                assert_eq!(flat[index].0, a[1], "{raw}: control {index} is {}", flat[index].1);
+                let value = match a[3] {
+                    "click" => flat[index].2.clone().unwrap_or(OptionValue::Click),
+                    v => match &v[..2] {
+                        "n:" => OptionValue::Number(num(&v[2..])),
+                        "b:" => OptionValue::Bool(&v[2..] == "1"),
+                        "i:" => OptionValue::Index(v[2..].parse().unwrap()),
+                        "t:" => OptionValue::Text(v[2..].to_string()),
+                        other => panic!("value {other}"),
+                    },
+                };
+                // A box set to the value it shows reports no change.
+                if matches!(value, OptionValue::Click | OptionValue::Selection(_)) || current(&options, a[1]) != Some(value.clone()) {
+                    t.set_option(&mut host, a[1], value);
+                }
+            }
+            "options" => {
+                let options = manager.get(tool.unwrap()).unwrap().options(&host);
+                extra = Some(format!("options {}", flatten(&options).into_iter().map(|(_, t, _)| t).collect::<Vec<_>>().join(" / ")));
+            }
+            "answer" => {
+                host.prompt = None;
+                manager.answer_prompt(&mut host, tool.unwrap(), Some(raw[7..].to_string()));
+            }
+            "cancel" => {
+                host.prompt = None;
+                manager.answer_prompt(&mut host, tool.unwrap(), None);
+            }
+            other => panic!("step {other}"),
+        }
+        if let Some((t, result)) = host.pending.take() {
+            manager.busy_finished(&mut host, t, result);
+        }
+        let view = host.view.as_ref().unwrap();
+        let doc = host.document.as_ref().unwrap();
+        let cursor = tool.map_or("-".to_string(), |t| format!("{:?}", manager.get(t).unwrap().cursor()));
+        write!(out, "tools {n}.{step} {raw}: cursor={cursor} view={},{},{},{}", d(view.zoom), d(view.rotation), d(view.pan.x), d(view.pan.y)).unwrap();
+        step += 1;
+        write!(out, " fg={} bg={} status={} msg={}:{}", hex(host.foreground), hex(host.background), q(host.status.as_deref()), host.messages, q(host.last_message.as_deref())).unwrap();
+        write!(out, " counts={},{},{},{}", host.canvas, host.overlay, host.panels, host.options).unwrap();
+        let samplers: Vec<String> = doc.samplers.iter().map(|s| bits_all(&[s.position.x, s.position.y])).collect();
+        write!(out, " samplers=[{}]", samplers.join(";")).unwrap();
+        let marks: Vec<String> = doc.counts.iter().map(|c| format!("{},{}", bits_all(&[c.position.x, c.position.y]), c.group)).collect();
+        write!(out, " marks=[{}] active={}", marks.join(";"), doc.active_count_group).unwrap();
+        let groups: Vec<String> = doc.count_groups.iter().map(|g| format!("{},{},{},{}", q(Some(&g.name)), hex(g.color), bits(g.marker_size), bits(g.label_size))).collect();
+        write!(out, " groups=[{}]", groups.join(";")).unwrap();
+        let notes: Vec<String> = doc
+            .notes
+            .iter()
+            .map(|o| format!("{},{},{},{}", bits_all(&[o.position.x, o.position.y]), q(Some(&o.author)), q(Some(&o.text)), hex(o.color)))
+            .collect();
+        write!(out, " notes=[{}]", notes.join(";")).unwrap();
+        let history = doc.history();
+        write!(out, " history={}:{}:{}", history.entries().len(), history.index(), q(history.current().map(|e| e.name.as_str()))).unwrap();
+        let selection = doc.selection().map_or("-".to_string(), |m| hash(m.data()));
+        if let Some(m) = doc.selection()
+            && selection != last_selection
+        {
+            masks.insert(format!("tools/{n}.{}", step - 1), m.data().to_vec());
+        }
+        last_selection = selection.clone();
+        write!(out, " sel={selection} busy={}", q(host.busy.as_deref())).unwrap();
+        // The active layer's pixels and mask; each one a tool changed is in tools_layers.bin and tools_masks.bin.
+        if let Some(layer) = doc.active_layer.and_then(|id| doc.find_layer(id))
+            && let LayerContent::Raster(raster) = &layer.content
+        {
+            let pixels = raster.surface.pixmap();
+            let id = format!("{}@{},{},{}x{}", hash(pixels.data()), raster.offset.x, raster.offset.y, pixels.width(), pixels.height());
+            if last_layer.as_ref().is_some_and(|l| *l != id) {
+                layers.insert(format!("layer/{n}.{}", step - 1), pixels.data().to_vec());
+            }
+            last_layer = Some(id.clone());
+            let mask = layer.mask.as_ref().map_or("-".to_string(), |m| hash(m.data()));
+            if let Some(m) = &layer.mask
+                && mask != last_mask
+            {
+                masks.insert(format!("lmask/{n}.{}", step - 1), m.data().to_vec());
+            }
+            last_mask = mask.clone();
+            write!(out, " layer={}:{id} lmask={mask} bgl={}", q(Some(&layer.name)), layer.is_background as i32).unwrap();
+        }
+        let prompt = host.prompt.as_ref().map_or("-".to_string(), |p| format!("{},{},{},{}", q(Some(&p.title)), q(Some(&p.label)), q(Some(&p.initial)), p.multiline as i32));
+        write!(out, " prompt={prompt}").unwrap();
+        if let Some(e) = extra {
+            write!(out, " {e}").unwrap();
+        }
+        out.push('\n');
+    }
+}
+
+/// A stand-in for a tool not ported yet, with C#'s name, for the manager's cases.
+struct StubTool {
+    id: ToolId,
+    name: &'static str,
+}
+
+impl Tool for StubTool {
+    fn id(&self) -> ToolId {
+        self.id
+    }
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// C#'s tool names, from the `tool` lines.
+fn csharp_names(golden: &str) -> Vec<(ToolId, String)> {
+    golden
+        .lines()
+        .filter_map(|l| l.strip_prefix("tool "))
+        .map(|l| {
+            let (id, rest) = l.split_once(' ').unwrap();
+            let name = rest.strip_prefix("name=\"").unwrap().split('"').next().unwrap().to_string();
+            (ToolId::parse(id).unwrap(), name)
+        })
+        .collect()
+}
+
+fn run_manager(n: usize, script: &str, names: &[(ToolId, String)], out: &mut String) {
+    let mut host = TestHost::new();
+    host.document = Some(PhotoDocument::with_options(32, 24, 72.0, false, None));
+    host.view = Some(DocumentView::new(32, 24));
+    let tools: Vec<Box<dyn Tool>> =
+        names.iter().map(|(id, name)| Box::new(StubTool { id: *id, name: Box::leak(name.clone().into_boxed_str()) }) as Box<dyn Tool>).collect();
+    let mut manager = ToolManager::with_tools(tools);
+    let mut step = 0;
+    for raw in script.split(';') {
+        let raw = raw.trim();
+        let a: Vec<&str> = raw.split(' ').collect();
+        match a[0] {
+            "select" => {
+                manager.select(&mut host, ToolId::parse(a[1]).unwrap());
+            }
+            "shortcut" => {
+                let used = manager.handle_shortcut(&mut host, key(a[1]), mods(a[2]));
+                writeln!(out, "manager {n}.{step} {raw}: used={}", used as i32).unwrap();
+                step += 1;
+            }
+            "layout" => {
+                let (groups, hidden) = raw[7..].split_once('|').unwrap();
+                let toolbar: Vec<Vec<String>> =
+                    if groups.trim().is_empty() { Vec::new() } else { groups.trim().split('/').map(|g| g.split(',').map(String::from).collect()).collect() };
+                let hidden: Vec<String> = if hidden.trim().is_empty() { Vec::new() } else { hidden.trim().split(',').map(String::from).collect() };
+                manager.apply_layout(&toolbar, &hidden);
+            }
+            "dump" => {
+                let groups: Vec<String> = manager
+                    .groups()
+                    .iter()
+                    .map(|g| format!("[{}:{:?}:{}]", q(Some(&g.name)), g.current, g.tools.iter().map(|t| format!("{t:?}")).collect::<Vec<_>>().join(",")))
+                    .collect();
+                let previous = manager.previous().map_or("-".to_string(), |p| format!("{p:?}"));
+                writeln!(out, "manager {n}.{step} dump: active={:?} previous={previous} groups={}", manager.active_id(), groups.join(" ")).unwrap();
+                step += 1;
+            }
+            other => panic!("step {other}"),
+        }
+    }
+}
+
+#[test]
+fn tools_match_csharp() {
+    let golden = read_text("tools.txt");
+    let names = csharp_names(&golden);
+    assert_eq!(names.len(), ToolId::ALL.len(), "every tool");
+    let mut out = String::new();
+
+    // Names, hints, cursors and shortcuts: the ported tools in full, the shortcuts of every tool.
+    let host = TestHost::new();
+    let manager = ToolManager::new(&host);
+    for (id, name) in &names {
+        let line = golden.lines().find(|l| l.starts_with(&format!("tool {id:?} "))).unwrap();
+        let key = shortcut(*id).map_or("-".to_string(), |c| c.to_string());
+        match manager.get(*id) {
+            Some(t) => {
+                writeln!(out, "tool {id:?} name={} hint={} cursor={:?} shortcut={key}", q(Some(t.name())), q(Some(t.hint())), t.cursor()).unwrap();
+            }
+            None => {
+                assert!(line.starts_with(&format!("tool {id:?} name={}", q(Some(name)))));
+                assert!(line.ends_with(&format!(" shortcut={key}")), "{line}");
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+
+    for (x0, y0, x1, y1) in [(10f32, 10f32, 30f32, 25f32), (30.0, 25.0, 10.0, 10.0), (5.5, 5.0, 5.5, 9.0), (0.0, 0.0, -7.0, 3.0), (1.0, 2.0, 1.0, 2.0)] {
+        for (square, center) in [(false, false), (true, false), (false, true), (true, true)] {
+            let r = drag_rect(Point::new(x0, y0), Point::new(x1, y1), square, center);
+            writeln!(out, "dragrect {} {}{}: {}", bits_all(&[x0, y0, x1, y1]), square as i32, center as i32, bits_all(&[r.left, r.top, r.right, r.bottom])).unwrap();
+        }
+        let c = constrain_45(Point::new(x0, y0), Point::new(x1, y1));
+        writeln!(out, "constrain {}: {}", bits_all(&[x0, y0, x1, y1]), bits_all(&[c.x, c.y])).unwrap();
+    }
+
+    let mut masks = HashMap::new();
+    let mut layers = HashMap::new();
+    for line in read_text("tools_cases.txt").lines() {
+        let (head, script) = line.split_once('|').unwrap();
+        let (kind, n) = head.split_once(' ').unwrap();
+        let n: usize = n.parse().unwrap();
+        if kind == "tools" {
+            run_tools(n, script, &mut out, &mut masks, &mut layers);
+        } else {
+            run_manager(n, script, &names, &mut out);
+        }
+    }
+
+    // The selections: exact, or within what tiny-skia's path fill allows (#765).
+    let goldens = read_pixels("tools_masks.bin");
+    let mut report = String::new();
+    let mut close_masks = std::collections::HashSet::new();
+    for (name, g) in &goldens {
+        let actual = masks.get(name).unwrap_or_else(|| panic!("no Rust selection at {name}"));
+        let diff = diff(actual, &g.rgba);
+        if diff.max == 0 {
+            continue;
+        }
+        writeln!(report, "{name}: max {} in {} values", diff.max, diff.channels).unwrap();
+        let (max, count) = mask_tolerance(name);
+        assert!(diff.max <= max && diff.channels <= count, "{name}: max {} in {} values, allowed {max} in {count}", diff.max, diff.channels);
+        close_masks.insert(name.clone());
+    }
+    assert_eq!(goldens.len(), masks.len(), "selections");
+    // The layers the tools changed: exact, or within the gradients' tolerance.
+    let layer_goldens = read_pixels("tools_layers.bin");
+    for (name, g) in &layer_goldens {
+        let actual = layers.get(name).unwrap_or_else(|| panic!("no Rust layer at {name}"));
+        let diff = diff(actual, &g.rgba);
+        if diff.max == 0 {
+            continue;
+        }
+        writeln!(report, "{name}: max {} in {} values", diff.max, diff.channels).unwrap();
+        let (max, count) = layer_tolerance(name);
+        assert!(diff.max <= max && diff.channels <= count, "{name}: max {} in {} values, allowed {max} in {count}", diff.max, diff.channels);
+        close_masks.insert(name.clone());
+    }
+    assert_eq!(layer_goldens.len(), layers.len(), "layers");
+    println!("tools_masks.bin: {} of {} exact
+{report}", goldens.len() - close_masks.len(), goldens.len());
+
+    let (actual, expected): (Vec<&str>, Vec<&str>) = (out.lines().collect(), golden.lines().collect());
+    let mut inexact = 0;
+    for (a, e) in actual.iter().zip(&expected) {
+        if a == e || same_but_selection(a, e) {
+            continue;
+        }
+        // Windows is bit-exact. Elsewhere the C library's sin, cos and atan2 can round a view's matrix a bit apart,
+        // which moves points by far less than a pixel.
+        assert!(!cfg!(windows) && close(a, e), "
+  left: {a}
+ right: {e}");
+        inexact += 1;
+    }
+    println!("{inexact} lines within rounding of C#");
+    assert_eq!(actual.len(), expected.len());
+}
+
+/// The text with its `f`/`d` hex floats taken out, and their values.
+fn floats(line: &str) -> (String, Vec<f64>) {
+    let (mut skeleton, mut values, mut rest) = (String::new(), Vec::new(), line);
+    while let Some(i) = rest.find(['f', 'd']) {
+        let (kind, after) = (rest.as_bytes()[i], &rest[i + 1..]);
+        let n = if kind == b'f' { 8 } else { 16 };
+        let hex = after.get(..n).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        let boundary = after.as_bytes().get(n).is_none_or(|b| !b.is_ascii_alphanumeric()) && (i == 0 || !rest.as_bytes()[i - 1].is_ascii_alphanumeric());
+        match hex {
+            Some(h) if boundary => {
+                skeleton.push_str(&rest[..i]);
+                skeleton.push('#');
+                let bits = u64::from_str_radix(h, 16).unwrap();
+                values.push(if kind == b'f' { f32::from_bits(bits as u32) as f64 } else { f64::from_bits(bits) });
+                rest = &after[n..];
+            }
+            _ => {
+                skeleton.push_str(&rest[..=i]);
+                rest = after;
+            }
+        }
+    }
+    skeleton.push_str(rest);
+    (skeleton, values)
+}
+
+/// The same apart from floats within 1e-9 of each other, or 1e-6 relative.
+fn close(a: &str, e: &str) -> bool {
+    let ((sa, va), (se, ve)) = (floats(a), floats(e));
+    sa == se && va.len() == ve.len() && va.iter().zip(&ve).all(|(x, y)| (x - y).abs() <= 1e-9 || (x - y).abs() <= 1e-6 * y.abs())
+}
+
+/// What the tools draw over the canvas.
+#[test]
+fn overlays() {
+    let mut host = TestHost::new();
+    host.document = Some(PhotoDocument::with_options(32, 24, 72.0, false, None));
+    let mut view = DocumentView::new(32, 24);
+    view.zoom = 4.0;
+    host.view = Some(view);
+    let mut manager = ToolManager::new(&host);
+
+    // The Zoom tool's rectangle, with scrubby zoom off: four light lines.
+    let zoom = manager.get_as_mut::<ZoomTool>().unwrap();
+    zoom.scrubby_zoom = false;
+    let press = ToolInput { screen: ScreenPoint::new(300.0, 200.0), left_button: true, ..ToolInput::default() };
+    zoom.pointer_down(&mut host, &press);
+    zoom.pointer_move(&mut host, &ToolInput { screen: ScreenPoint::new(420.0, 290.0), ..press });
+    let view = host.view.clone().unwrap();
+    let mut overlay = Overlay::new(&view);
+    manager.get(ToolId::Zoom).unwrap().draw_overlay(&host, &mut overlay);
+    assert_eq!(overlay.items.len(), 4);
+    assert!(overlay.items.iter().all(|i| matches!(i, OverlayItem::Line { pen: OverlayPen::Light, .. })));
+    let OverlayItem::Line { from, .. } = &overlay.items[0] else { unreachable!() };
+    assert!((from.x - 300.0).abs() < 1e-3 && (from.y - 200.0).abs() < 1e-3, "{from:?}");
+
+    // The Eyedropper's ring while dragging: a grey band and two 41-point half rings.
+    let eyedropper = manager.get_mut(ToolId::Eyedropper).unwrap();
+    let doc_point = view.screen_to_doc(ScreenPoint::new(400.0, 300.0));
+    eyedropper.pointer_down(&mut host, &ToolInput { doc: doc_point, screen: ScreenPoint::new(400.0, 300.0), left_button: true, ..ToolInput::default() });
+    let mut overlay = Overlay::new(&view);
+    manager.get(ToolId::Eyedropper).unwrap().draw_overlay(&host, &mut overlay);
+    assert_eq!(overlay.items.len(), 3);
+    assert!(matches!(overlay.items[0], OverlayItem::Ring { radius: 46.0, width: 22.0, .. }));
+    let OverlayItem::Polyline { points, width, color } = &overlay.items[2] else { panic!() };
+    // The bottom half is the colour being replaced, read after the pick, as C# reads it.
+    let f = host.foreground;
+    assert_eq!((points.len(), *width, *color), (41, 18.0, Color::rgb(f.r, f.g, f.b)));
+}
+
+/// The largest level difference and the number of differing values allowed in a selection, as measured: tiny-skia
+/// fills antialiased paths (ellipses, lassos) a few levels apart from Skia (#765).
+fn mask_tolerance(name: &str) -> (u8, usize) {
+    // A gradient written into the quick mask or a layer mask (see `layer_tolerance`).
+    if in_gradient_scenario(name) {
+        return (2, 200);
+    }
+    (1, 4)
+}
+
+/// Whether a golden comes from a Gradient tool scenario.
+fn in_gradient_scenario(name: &str) -> bool {
+    let n: usize = name.split('/').nth(1).and_then(|s| s.split('.').next()).and_then(|s| s.parse().ok()).unwrap();
+    read_text("tools_cases.txt").lines().any(|l| l.starts_with(&format!("tools {n}|")) && l.contains("tool Gradient;"))
+}
+
+/// The largest level difference and the number of differing values allowed in a layer a tool changed, as measured:
+/// C# dithers Skia's gradient shaders and tiny-skia draws the radial ones, so gradients land a level apart here and
+/// there. The rest is exact.
+fn layer_tolerance(name: &str) -> (u8, usize) {
+    if in_gradient_scenario(name) { (1, 400) } else { (0, 0) }
+}
+
+/// The same lines apart from the selection's hash (its mask is compared on its own).
+fn same_but_selection(a: &str, e: &str) -> bool {
+    let strip = |l: &str| {
+        let mut l = l.to_string();
+        for key in [" sel=", " lmask=", ":"] {
+            let mut from = 0;
+            while let Some(found) = l[from..].find(key) {
+                let i = from + found + key.len();
+                let hex = l.get(i..i + 16).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
+                if hex.is_some() && (key != ":" || l[i + 16..].starts_with('@')) {
+                    l.replace_range(i..i + 16, "#");
+                }
+                from = i;
+            }
+        }
+        l
+    };
+    strip(a) == strip(e)
+}
