@@ -31,9 +31,10 @@ pub(crate) fn can_overwrite(sprite: &Sprite) -> bool {
 /// The name the save picker suggests: the file's name with its own extension when it can be saved over, else as a
 /// project.
 pub(crate) fn suggested_name(sprite: &Sprite, overwrite: bool) -> String {
+    // `Path.GetFileNameWithoutExtension(path ?? sprite.Title)`.
     let stem = match sprite.file_path.as_deref() {
         Some(p) => p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        None => sprite.title.clone(),
+        None => Path::new(&sprite.title).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
     };
     let extension = match sprite.file_path.as_deref().and_then(Path::extension) {
         Some(e) if overwrite => format!(".{}", e.to_string_lossy()),
@@ -56,9 +57,14 @@ pub(crate) fn write(sprite: &Sprite, path: &Path) -> anyhow::Result<()> {
 }
 
 impl PixelEditorWindow {
-    /// `SaveAsync`: saves the active sprite over its file when it can, else asks where (`saveAs` always asks).
+    /// `SaveAsync`: saves the active sprite over its file when it can, else asks where (`saveAs` always asks). The
+    /// sprite is the one active when it starts, whatever is shown when the picker returns.
     pub(crate) fn save_active(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>, then: Then) {
         self.editor.commit_floating();
+        let Some(view_id) = self.editor.view().map(|v| v.id()) else {
+            then(self, false, window, cx);
+            return;
+        };
         let Some(sprite) = self.editor.sprite() else {
             then(self, false, window, cx);
             return;
@@ -67,7 +73,7 @@ impl PixelEditorWindow {
         if !save_as && overwrite
             && let Some(path) = sprite.file_path.clone()
         {
-            let saved = self.save_to(path, window, cx);
+            let saved = self.save_to(view_id, path, window, cx);
             then(self, saved, window, cx);
             return;
         }
@@ -100,7 +106,7 @@ impl PixelEditorWindow {
             }
             let _ = this.update_in(cx, |v, window, cx| {
                 let saved = match chosen {
-                    Some(path) => v.save_to(path, window, cx),
+                    Some(path) => v.save_to(view_id, path, window, cx),
                     None => false,
                 };
                 then(v, saved, window, cx);
@@ -109,17 +115,17 @@ impl PixelEditorWindow {
         .detach();
     }
 
-    /// The rest of `SaveAsync`: writes the file, then marks the sprite saved under that path and remembers it.
-    fn save_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(sprite) = self.editor.sprite() else { return false };
-        if let Err(e) = write(sprite, &path) {
+    /// The rest of `SaveAsync`: writes the view's sprite, then marks it saved under that path and remembers it.
+    fn save_to(&mut self, view_id: u64, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(index) = self.editor.views().iter().position(|v| v.id() == view_id) else { return false };
+        if let Err(e) = write(&self.editor.views()[index].sprite, &path) {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             self.show_message(tr(s::Message_CouldNotSave).replace("{0}", &name).replace("{1}", &format!("{e:#}")), window, cx);
             return false;
         }
-        if let Some(sprite) = self.editor.sprite_mut() {
-            sprite.file_path = Some(path.clone());
-            sprite.history_mut().mark_saved();
+        if let Some(view) = self.editor.views_mut().get_mut(index) {
+            view.sprite.file_path = Some(path.clone());
+            view.sprite.history_mut().mark_saved();
         }
         self.editor.settings.add_recent_file(&path.to_string_lossy());
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -149,7 +155,9 @@ impl PixelEditorWindow {
             mb,
             move |result, _, cx| {
                 let _ = handle.update(cx, |v, window, cx| match result {
-                    DialogResult::Yes => v.save_active(
+                    // The sprite asked about, whichever was shown meanwhile.
+                    DialogResult::Yes => v.save_view(
+                        view_id,
                         false,
                         window,
                         cx,
@@ -169,6 +177,17 @@ impl PixelEditorWindow {
             },
             cx,
         );
+    }
+
+    /// Saves a view's sprite: shows it, then `SaveAsync`.
+    fn save_view(&mut self, view_id: u64, save_as: bool, window: &mut Window, cx: &mut Context<Self>, then: Then) {
+        match self.editor.views().iter().position(|v| v.id() == view_id) {
+            Some(index) => {
+                self.activate_view(index, cx);
+                self.save_active(save_as, window, cx, then);
+            }
+            None => then(self, false, window, cx),
+        }
     }
 
     /// Closes a view without asking.
@@ -238,5 +257,8 @@ mod tests {
         assert_eq!(suggested_name(&sprite(Some("dir/a.png")), true), "a.png");
         assert_eq!(suggested_name(&sprite(Some("dir/a.bmp")), false), "a.sxpixel");
         assert_eq!(suggested_name(&sprite(None), false), "t.sxpixel");
+        let mut titled = sprite(None);
+        titled.title = "frame.png".into();
+        assert_eq!(suggested_name(&titled, false), "frame.sxpixel");
     }
 }

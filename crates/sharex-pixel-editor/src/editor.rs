@@ -141,6 +141,11 @@ impl Editor {
         &self.views
     }
 
+    /// Every view, to change: a save marks the sprite it saved, active or not.
+    pub fn views_mut(&mut self) -> &mut [SpriteView] {
+        &mut self.views
+    }
+
     pub fn active_index(&self) -> Option<usize> {
         self.active
     }

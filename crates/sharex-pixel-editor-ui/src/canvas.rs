@@ -393,12 +393,15 @@ impl PixelEditorWindow {
         self.tool_move(at, m, cx);
     }
 
-    /// A move that arrives without the stroke's button held: GPUI lets go of the pointer on any release, so the
-    /// stroke's own release can be missed outside the window; the stroke ends where the pointer is now.
+    /// A move that arrives with no button held: GPUI lets go of the pointer on any release, so the stroke's own
+    /// release can be missed outside the window; the stroke ends where the pointer is now. GPUI reports one pressed
+    /// button only (Windows and X11 the first of left, middle, right), so any button reported means the stroke may
+    /// still be held. Wayland's backend forgets the pressed button on any release, so there another button's click
+    /// during a stroke ends it.
     pub(crate) fn missed_release(&mut self, at: (f64, f64), pressed: Option<MouseButton>, m: gpui::Modifiers, cx: &mut Context<Self>) {
         let button = if self.canvas.tool_right { MouseButton::Right } else { MouseButton::Left };
         // During a pan the middle button is the one held; the pan's end cancels the stroke instead.
-        if self.canvas.tool_down && !self.is_panning() && pressed != Some(button) {
+        if self.canvas.tool_down && !self.is_panning() && pressed.is_none() {
             self.tool_release(button, at, m, cx);
         }
     }

@@ -64,7 +64,8 @@ impl PixelEditorWindow {
     /// tool's double-click first, and otherwise the press starts the tool's stroke (one at a time). Returns whether the
     /// canvas took the press.
     pub(crate) fn tool_press(&mut self, button: MouseButton, at: (f64, f64), clicks: usize, m: gpui::Modifiers, cx: &mut Context<Self>) -> bool {
-        if self.canvas.tool_down || !matches!(button, MouseButton::Left | MouseButton::Right) {
+        // A ruler holds the pointer while a guide is dragged out of it.
+        if self.canvas.tool_down || self.ruler_drag.is_some() || !matches!(button, MouseButton::Left | MouseButton::Right) {
             return false;
         }
         if button == MouseButton::Left
@@ -119,6 +120,11 @@ impl PixelEditorWindow {
             self.tools.active_mut().up(&mut self.editor, p);
         }
         self.after_tool(cx);
+    }
+
+    /// Whether the canvas or a ruler holds the pointer (`Pointer.Capture`): presses elsewhere then do nothing.
+    pub(crate) fn pointer_captured(&self) -> bool {
+        self.canvas.tool_down || self.ruler_drag.is_some() || self.is_panning()
     }
 
     /// `AbortTool`: ends a stroke without committing it.

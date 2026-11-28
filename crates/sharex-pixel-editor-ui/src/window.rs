@@ -330,8 +330,11 @@ impl PixelEditorWindow {
         }
     }
 
-    /// A tab's close button or middle click (`CloseViewAsync`).
+    /// A tab's close button or middle click (`CloseViewAsync`); nothing while the canvas holds the pointer.
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pointer_captured() {
+            return;
+        }
         if let Some(id) = self.editor.views().get(index).map(|v| v.id()) {
             self.close_view_asking(id, window, cx, Box::new(|_, _, _, _| {}));
         }
@@ -405,6 +408,10 @@ impl PixelEditorWindow {
     /// `OnClosing`: asks about each sprite with unsaved changes first (the window stays open while it asks), then
     /// saves the settings.
     fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // A question is open already (the owner of a modal box doesn't close).
+        if sharex_ui::message_box::blocks(window.window_handle(), cx) {
+            return false;
+        }
         self.editor.commit_floating();
         if !self.closing_confirmed && self.editor.views().iter().any(|v| v.sprite.is_dirty()) {
             self.close_window_asking(window, cx);
@@ -627,8 +634,8 @@ impl PixelEditorWindow {
                     .cursor_pointer()
                     .tooltip(chrome::tooltip(tip))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, window, cx| v.close_tab(i, window, cx)))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| v.activate_view(i, cx)))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |v, _, _, cx| v.activate_view(i, cx)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| v.press_tab(i, cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |v, _, _, cx| v.press_tab(i, cx)))
                     .child(div().whitespace_nowrap().text_color(hsla(if is_active { c::WHITE } else { pc::DIM_BRUSH })).child(documents::tab_text(view)))
                     .child(close)
             })
@@ -636,10 +643,18 @@ impl PixelEditorWindow {
         div().id("px-tabs").flex_none().h(px(m::TAB_STRIP_HEIGHT)).bg(hsla(c::TAB_STRIP)).flex().overflow_x_scroll().children(tabs)
     }
 
+    /// A press on a tab shows its sprite, unless the canvas holds the pointer.
+    fn press_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.pointer_captured() {
+            self.activate_view(index, cx);
+        }
+    }
+
     /// `OnKeyDownTunnel`: Space held makes the left button pan, then the tools' keys (`tool_key`). Typing in a text
     /// box keeps its keys.
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.zoom_box.read(cx).focus_handle(cx).is_focused(window) {
+        // A message box over the window takes the keys (`ShowDialog` disables its owner).
+        if self.zoom_box.read(cx).focus_handle(cx).is_focused(window) || sharex_ui::message_box::blocks(window.window_handle(), cx) {
             return;
         }
         if e.keystroke.key == "space" {
@@ -790,10 +805,13 @@ impl Render for PixelEditorWindow {
             .line_height(relative(line_height))
             .font_weight(FontWeight::NORMAL)
             .text_color(hsla(c::TEXT))
+            .relative()
             .when(vis.title_bar, |d| d.child(self.title_bar(window, cx)))
             .when(vis.options, |d| d.child(div().flex_none().h(px(m::OPTIONS_HEIGHT)).mb(px(m::OPTIONS_MARGIN_BOTTOM)).bg(hsla(c::CHROME))))
             .child(body)
             .child(status_bar)
+            // Where the system can't disable the window under a message box, a layer takes its clicks.
+            .children(sharex_ui::message_box::owner_blocker(window.window_handle(), cx))
     }
 }
 
