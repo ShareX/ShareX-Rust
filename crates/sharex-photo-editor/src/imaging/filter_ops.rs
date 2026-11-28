@@ -624,7 +624,7 @@ pub fn crystallize(source: &Pixmap, size: i32, seed: i32) -> Pixmap {
 
 /// `SkUnPreMultiply::PMColorToColor`, which `SKBitmap.GetPixel` returns: each channel scaled by Skia's table for the
 /// alpha, rounded.
-fn skia_unpremultiply(p: u32) -> Color {
+pub(crate) fn skia_unpremultiply(p: u32) -> Color {
     let a = p >> 24;
     if a == 0 {
         return Color::rgba(0, 0, 0, 0);

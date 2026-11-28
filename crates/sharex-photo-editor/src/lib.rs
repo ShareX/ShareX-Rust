@@ -61,7 +61,7 @@ pub use adjustment::{AdjustmentKind, AdjustmentSettings, ColorLut};
 pub use kinds::{AdjustmentContent, FillContent, FillKind, FrameContent, SmartFilter, SmartFilterRecipe, SmartObjectContent};
 pub use layer::{GroupContent, Layer, LayerContent, LayerId, LayerKind, RasterContent};
 pub use resample::{ResampleMethod, Sampling};
-pub use resources::{GradientDefinition, GradientStop, GradientType, PatternDefinition};
+pub use resources::{BrushPreset, BrushTipShape, GradientDefinition, GradientStop, GradientType, PatternDefinition};
 pub use style::LayerStyle;
 pub use transforms::CanvasAnchor;
 pub use shape::{ShapeContent, StrokeCap, StrokeJoin, StrokePosition};
