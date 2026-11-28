@@ -24,8 +24,8 @@
 use crate::fields::text_box_for;
 use gpui::component::input::TextareaState;
 use gpui::{
-    div, px, App, Bounds, Div, Element, ElementId, Entity, Focusable as _, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, ParentElement as _, Pixels, Style, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px, App, Bounds, Div, Element, ElementId, Entity, Focusable as _, GlobalElementId,
+    InspectorElementId, IntoElement, LayoutId, ParentElement as _, Pixels, Style, Styled as _, Window,
 };
 use sharex_theme::Palette;
 
@@ -53,7 +53,8 @@ pub fn centred(state: TextareaState) -> TextareaState {
 /// - [`VerticalContent::Center`]: make `state` with [`centred`], give the text area no height, and the box a
 ///   `min_h` (no `h`): the lines sit in the middle, and the box grows with them past its minimum height. `size` is
 ///   the text area's GPUI Kit size, whose editor padding at the left and right of the text is padding too, so a
-///   press above or below it there focuses the box and leaves the caret as a press in the box's padding does.
+///   press above or below it there focuses the box and leaves the caret as a press in the box's padding does. Use
+///   `Size::XSmall`, which pads no editor above or below the text, and put the box's padding on the frame.
 pub fn text_area_box(
     state: &Entity<TextareaState>,
     alignment: VerticalContent,
@@ -70,7 +71,7 @@ pub fn text_area_box(
             let inset = size.input_px();
             // Above and below the text: the room a press places the caret from, at the nearest point of the text.
             // They are the text area's siblings, so a press on the text area (its editor padding too) isn't theirs.
-            let room = move || crate::text_menu::beside_text(div().flex_1().flex_basis(px(0.0)).mx(inset).cursor_text());
+            let room = move || crate::text_menu::beside_text(div().flex_1().flex_basis(px(0.0)).mx(inset).when(enabled, |d| d.cursor_text()));
             frame
                 .child(div().flex_1().min_w_0().self_stretch().flex().flex_col().child(room()).child(div().flex_none().w_full().child(text_area)).child(room()))
                 .child(CaretReveal { state: state.clone() })
@@ -78,10 +79,13 @@ pub fn text_area_box(
     }
 }
 
-/// Where a text box's caret is, and how long its text is: a caret that moves (typing moves it too) comes into view.
+/// Where a text box's caret is, what is selected and how long its text is: a caret that moves (typing moves it too,
+/// and Enter over a selected character moves it to the next line without changing its offset or the length) comes
+/// into view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Caret {
     offset: usize,
+    selection: (usize, usize),
     len: usize,
 }
 
@@ -132,14 +136,19 @@ impl Element for CaretReveal {
     fn prepaint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
         let Some(id) = id else { return };
         let state = self.state.read(cx);
-        let now = Caret { offset: state.cursor(), len: state.text().len() };
+        let selection = state.selected_range();
+        let now = Caret { offset: state.cursor(), selection: (selection.start, selection.end), len: state.text().len() };
         let focused = state.focus_handle(cx).is_focused(window);
         let last = window.with_element_state::<Option<Caret>, _>(id, |last, _| (last.flatten(), Some(now)));
         if !reveals(last, now, focused) {
             return;
         }
         let state = self.state.read(cx);
-        if let (Some(caret), Some(text_area)) = (state.range_to_bounds(&(now.offset..now.offset)), state.text_bounds()) {
+        // The text area's own bounds (`text_bounds` moves with a horizontal scroll).
+        let text_area = state.input_bounds();
+        if let Some(caret) = state.range_to_bounds(&(now.offset..now.offset))
+            && text_area.size.width > px(0.0)
+        {
             crate::focus::bring_into_view(caret_line(caret, text_area), window);
         }
     }
@@ -154,7 +163,7 @@ mod tests {
 
     #[test]
     fn the_caret_comes_into_view_when_it_moves_in_a_focused_box() {
-        let at = |offset, len| Caret { offset, len };
+        let at = |offset, len| Caret { offset, selection: (offset, offset), len };
         // Typing moves the caret and lengthens the text.
         assert!(reveals(Some(at(3, 10)), at(4, 11), true));
         // An arrow key moves the caret only.
@@ -166,6 +175,9 @@ mod tests {
         // A box without the focus, or the first frame it is drawn in, moves nothing.
         assert!(!reveals(Some(at(3, 10)), at(4, 11), false));
         assert!(!reveals(None, at(4, 11), true));
+        // Enter over a selected character: the caret goes to the next line, at the same offset in a text as long.
+        let selected = Caret { offset: 4, selection: (3, 4), len: 10 };
+        assert!(reveals(Some(selected), at(4, 10), true));
     }
 
     #[test]

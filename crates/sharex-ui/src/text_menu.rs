@@ -563,7 +563,9 @@ fn open(slot: &Entity<Slot>, target: &Target, variables: Option<&Variables>, ori
         Origin::Pointer(position) => position,
         Origin::Keyboard => {
             let width = menu.read(cx).size(cx).width;
-            slot.read(cx).bounds.map_or_else(|| window.mouse_position(), |b| keyboard_position(b, width))
+            // Against the box: its frame when it has one (a centred text area is shorter than its box).
+            let s = slot.read(cx);
+            s.frame.or(s.bounds).map_or_else(|| window.mouse_position(), |b| keyboard_position(b, width))
         }
     };
     slot.update(cx, |s, _| s.menu = Some((position, menu)));
