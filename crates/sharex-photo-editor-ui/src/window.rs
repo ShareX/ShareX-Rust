@@ -528,19 +528,23 @@ impl PhotoEditorWindow {
         self.update_zoomed(window);
     }
 
-    /// From 200% Avalonia draws the document's pixels as squares (`BitmapInterpolationMode.None`), which GPUI's
-    /// linear sampling can't, so the visible part is made on the CPU at device size whenever the view or the pixels
-    /// change.
+    /// `Render`'s interpolation modes: from 200% Avalonia draws the document's pixels as squares (`None`), below 100%
+    /// it samples between mipmap levels (`HighQuality`); GPUI's images are only ever sampled linearly without mipmaps,
+    /// which matches `LowQuality` (100% to 200%) only. Outside that range the visible part is made on the CPU at device
+    /// size whenever the view or the pixels change, and drawn one to one.
     fn update_zoomed(&mut self, window: &mut Window) {
         let g = self.canvas.get();
-        let wanted = self.active.filter(|&i| self.docs[i].view.zoom >= 2.0 && g.width > 0.0 && g.height > 0.0);
+        let wanted = self.active.filter(|&i| {
+            let zoom = self.docs[i].view.zoom;
+            (zoom >= 2.0 || zoom < 1.0) && g.width > 0.0 && g.height > 0.0
+        });
         let Some(i) = wanted else {
             if let Some((_, _, image)) = self.zoomed.take() {
                 let _ = window.drop_image(image);
             }
             return;
         };
-        let entry = &self.docs[i];
+        let entry = &mut self.docs[i];
         let key = ZoomedKey { doc: i, revision: entry.display.revision(), view: entry.view.clone(), canvas: g };
         if self.zoomed.as_ref().is_some_and(|(k, _, _)| *k == key) {
             return;
@@ -553,9 +557,15 @@ impl PhotoEditorWindow {
         let x1 = ((l + w).min(g.width as f64) * scale).ceil() as i32;
         let y1 = ((t + h).min(g.height as f64) * scale).ceil() as i32;
         let rect = (x0, y0, (x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32);
-        let inverse = entry.view.doc_to_screen().invert();
+        let m = entry.view.doc_to_screen();
         let options = crate::display::DisplayOptions::of(&entry.doc, true);
-        let image = inverse.and_then(|m| entry.display.nearest_image(&options, |x, y| m.transform((x / scale, y / scale)), rect));
+        let image = if entry.view.zoom >= 2.0 {
+            m.invert().and_then(|inv| entry.display.nearest_image(&options, |x, y| inv.transform((x / scale, y / scale)), rect))
+        } else {
+            let s = scale as f32;
+            let skia = [m.m11 as f32 * s, m.m21 as f32 * s, m.m31 as f32 * s, m.m12 as f32 * s, m.m22 as f32 * s, m.m32 as f32 * s, 0.0, 0.0, 1.0];
+            entry.display.downscaled_image(&options, skia, rect)
+        };
         if let Some((_, _, old)) = self.zoomed.take() {
             let _ = window.drop_image(old);
         }

@@ -106,13 +106,36 @@ impl Sampling {
 /// Draws `source` through `matrix` onto `target` with Source Over, as `SKCanvas.SetMatrix(matrix)` then
 /// `DrawImage(image, 0, 0, sampling, paint)` with the paint's antialiasing.
 pub fn draw_image(target: &mut Pixmap, source: &Pixmap, matrix: &Matrix, sampling: Sampling, anti_alias: bool) {
+    draw_image_with(target, source, matrix, sampling, anti_alias, None);
+}
+
+/// The mipmap levels of an image (`SkMipmap`), built once for drawing it many times at different scales with
+/// [`draw_image_with_mipmaps`] (a window redrawing the same image as it pans).
+#[derive(Clone, Debug, Default)]
+pub struct Mipmaps {
+    levels: Vec<Level>,
+}
+
+impl Mipmaps {
+    /// `SkMipmap::Build` for a colour image.
+    pub fn build(source: &Pixmap) -> Self {
+        Mipmaps { levels: build_mips(Src { w: source.width() as i32, h: source.height() as i32, ch: 4, data: source.data() }) }
+    }
+}
+
+/// [`draw_image`] with [`Sampling::LinearMipmap`], from mipmap levels built beforehand from `source`.
+pub fn draw_image_with_mipmaps(target: &mut Pixmap, source: &Pixmap, mipmaps: &Mipmaps, matrix: &Matrix, anti_alias: bool) {
+    draw_image_with(target, source, matrix, Sampling::LinearMipmap, anti_alias, Some(&mipmaps.levels));
+}
+
+fn draw_image_with(target: &mut Pixmap, source: &Pixmap, matrix: &Matrix, sampling: Sampling, anti_alias: bool, mipmaps: Option<&[Level]>) {
     let src = Src { w: source.width() as i32, h: source.height() as i32, ch: 4, data: source.data() };
     if let Some((x, y)) = sprite_offset(matrix, src.w, src.h, sampling, anti_alias) {
         skia::draw(target, source, x, y, skia::SkBlend::SrcOver, 255);
         return;
     }
     let (w, h) = (target.width() as i32, target.height() as i32);
-    for_each_tile(target.data_mut(), w, h, 4, matrix, src.w, src.h, |dst, m| draw(dst, src, m, sampling, anti_alias));
+    for_each_tile(target.data_mut(), w, h, 4, matrix, src.w, src.h, |dst, m| draw(dst, src, m, sampling, anti_alias, mipmaps));
 }
 
 /// `draw_image` for alpha masks. Skia never copies an alpha-only image as a sprite, so these always go through the
@@ -120,7 +143,7 @@ pub fn draw_image(target: &mut Pixmap, source: &Pixmap, matrix: &Matrix, samplin
 pub fn draw_mask(target: &mut MaskData, source: &MaskData, matrix: &Matrix, sampling: Sampling, anti_alias: bool) {
     let src = Src { w: source.width(), h: source.height(), ch: 1, data: source.data() };
     let (w, h) = (target.width(), target.height());
-    for_each_tile(target.data_mut(), w, h, 1, matrix, src.w, src.h, |dst, m| draw(dst, src, m, sampling, anti_alias));
+    for_each_tile(target.data_mut(), w, h, 1, matrix, src.w, src.h, |dst, m| draw(dst, src, m, sampling, anti_alias, None));
 }
 
 /// Clears the pixels of a mask an aliased path fill of the `width` x `height` rectangle mapped by `matrix` covers
@@ -236,6 +259,7 @@ impl Dst<'_> {
 }
 
 /// A mipmap level (`SkMipmap::Level`), in the base image's channel layout.
+#[derive(Clone, Debug, Default)]
 struct Level {
     w: i32,
     h: i32,
@@ -271,7 +295,7 @@ fn sprite_offset(m: &Matrix, w: i32, h: i32, sampling: Sampling, aa: bool) -> Op
     (isrc == idst).then_some((ix, iy))
 }
 
-fn draw(dst: &mut Dst, src: Src, m: &Matrix, sampling: Sampling, aa: bool) {
+fn draw(dst: &mut Dst, src: Src, m: &Matrix, sampling: Sampling, aa: bool, mipmaps: Option<&[Level]>) {
     if src.w <= 0 || src.h <= 0 || !m.values.iter().all(|v| v.is_finite()) {
         return;
     }
@@ -298,7 +322,7 @@ fn draw(dst: &mut Dst, src: Src, m: &Matrix, sampling: Sampling, aa: bool) {
             }, store_highp)
         }
         Sampling::LinearMipmap => {
-            let mips = MipChoice::new(src, &inv);
+            let mips = MipChoice::new(src, &inv, mipmaps);
             for_each(dst, &cov, |x, y| mips.sample(src, x, y), store_highp)
         }
         _ => for_each(dst, &cov, |x, y| {
@@ -473,24 +497,28 @@ fn build_mips(src: Src) -> Vec<Level> {
 }
 
 /// `SkMipmapAccessor` for linear mipmaps: the level above the wanted size, and the one below with its weight.
-struct MipChoice {
-    mips: Vec<Level>,
+struct MipChoice<'a> {
+    mips: std::borrow::Cow<'a, [Level]>,
     upper: Option<usize>,
     lower: Option<(usize, f32)>,
     upper_inv: Matrix,
     lower_scale: (f32, f32),
 }
 
-impl MipChoice {
-    fn new(src: Src, inv: &Matrix) -> Self {
-        let none = MipChoice { mips: Vec::new(), upper: None, lower: None, upper_inv: *inv, lower_scale: (1.0, 1.0) };
+impl<'a> MipChoice<'a> {
+    /// The levels to sample for `inv`, from `prebuilt` (built from `src`) when given, else built here.
+    fn new(src: Src, inv: &Matrix, prebuilt: Option<&'a [Level]>) -> Self {
+        let none = MipChoice { mips: std::borrow::Cow::Borrowed(&[]), upper: None, lower: None, upper_inv: *inv, lower_scale: (1.0, 1.0) };
         let level = Self::level(inv);
         if level <= 0.0 {
             return none;
         }
         let num = level.floor() as usize;
         let weight = level - num as f32;
-        let mips = build_mips(src);
+        let mips = match prebuilt {
+            Some(levels) => std::borrow::Cow::Borrowed(levels),
+            None => std::borrow::Cow::Owned(build_mips(src)),
+        };
         let upper = if num > 0 {
             if num > mips.len() {
                 return none;

@@ -50,6 +50,24 @@ fn main() {
             sharex_photo_editor::compositor::render(&entry.doc, &mut target, bounds);
             composite.push(t.elapsed().as_secs_f64() * 1000.0);
         }
+        // The view below 100% (`HighQuality`): the visible document at fit zoom in an 1100 x 780 canvas, made on the CPU.
+        let zoom = ((1100.0 - 40.0) / w as f32).min((780.0 - 40.0) / h as f32);
+        let (dw, dh) = ((w as f32 * zoom).round() as u32, (h as f32 * zoom).round() as u32);
+        let mut first = Vec::new();
+        let mut pan = Vec::new();
+        for _ in 0..5 {
+            // After a change: the mipmaps are built again. Then a pan: only sampled.
+            entry.display.mark_dirty(Some(RectI::new(10, 10, 20, 20)), bounds);
+            entry.update_display();
+            let options = sharex_photo_editor_ui::display::DisplayOptions::of(&entry.doc, true);
+            let t = Instant::now();
+            let _ = entry.display.downscaled_image(&options, [zoom, 0.0, 0.0, 0.0, zoom, 0.0, 0.0, 0.0, 1.0], (0, 0, dw, dh));
+            first.push(t.elapsed().as_secs_f64() * 1000.0);
+            let t = Instant::now();
+            let _ = entry.display.downscaled_image(&options, [zoom, 0.0, 3.0, 0.0, zoom, 0.0, 0.0, 0.0, 1.0], (0, 0, dw, dh));
+            pan.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        println!("{w} x {h}: the view at {:.0}% ({dw} x {dh}): {:.1} ms after a change, {:.1} ms to pan (medians of 5)", zoom * 100.0, median(first), median(pan));
         println!(
             "{w} x {h}: brush dab {:.2} ms (median of 15), full redraw {:.1} ms (median of 5), of which compositing {:.1} ms",
             median(small),

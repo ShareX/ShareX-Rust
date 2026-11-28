@@ -26,8 +26,11 @@ pub struct Display {
     tiles: Vec<Tile>,
     /// Images replaced since the last paint, for the window to drop from the GPU atlas.
     stale: Vec<Arc<RenderImage>>,
-    /// Counts the changes to what the display shows, for pictures made from it (the zoomed-in view).
+    /// Counts the changes to what the display shows, for pictures made from it (the zoomed views).
     revision: u64,
+    /// The display's mipmap levels for the view below 100%, with the revision they were built at and the overlaid
+    /// display when it isn't the plain composite. Built once per change, so panning only samples them.
+    mipmaps: Option<(u64, Option<Pixmap>, sharex_photo_editor::resample::Mipmaps)>,
 }
 
 /// What `CopyToDisplay` overlays on the composite.
@@ -120,6 +123,55 @@ impl Display {
         self.revision
     }
 
+    /// The display as Avalonia draws it below 100% (`BitmapInterpolationMode.HighQuality`: Skia's linear sampling
+    /// between mipmap levels), through `doc_to_device` (document to canvas device pixels, in Skia's matrix layout),
+    /// for `rect` (x, y, width, height in canvas device pixels). The core's resampler draws it as Skia does.
+    pub fn downscaled_image(&mut self, options: &DisplayOptions, doc_to_device: [f32; 9], rect: (i32, i32, u32, u32)) -> Option<Arc<RenderImage>> {
+        let (x0, y0, w, h) = rect;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        if self.mipmaps.as_ref().is_none_or(|(revision, _, _)| *revision != self.revision) {
+            let composite = self.composite.as_ref()?;
+            let plain = options.channel == ChannelView::Composite && options.quick_mask.is_none() && !options.quick_mask_empty && options.visible_channel.is_none();
+            let overlaid = (!plain).then(|| {
+                let mut copy = composite.clone();
+                let width = copy.width() as i32;
+                for (i, px) in copy.data_mut().chunks_exact_mut(4).enumerate() {
+                    let (x, y) = (i as i32 % width, i as i32 / width);
+                    color::store(px, display_pixel(color::load(px), x, y, options));
+                }
+                copy
+            });
+            let mipmaps = sharex_photo_editor::resample::Mipmaps::build(overlaid.as_ref().unwrap_or(composite));
+            self.mipmaps = Some((self.revision, overlaid, mipmaps));
+        }
+        let (_, overlaid, mipmaps) = self.mipmaps.as_ref()?;
+        let source = overlaid.as_ref().or(self.composite.as_ref())?;
+        // Each device pixel is sampled on its own, so bands of rows drawn on separate threads give the same picture.
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 16) as u32;
+        let band = h.div_ceil(threads).max(16);
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        std::thread::scope(|scope| {
+            for (i, chunk) in out.chunks_mut((w * band * 4) as usize).enumerate() {
+                let top = i as u32 * band;
+                let rows = (chunk.len() / (w as usize * 4)) as u32;
+                scope.spawn(move || {
+                    let Some(mut target) = Pixmap::new(w, rows) else { return };
+                    let mut m = doc_to_device;
+                    m[2] -= x0 as f32;
+                    m[5] -= (y0 + top as i32) as f32;
+                    sharex_photo_editor::resample::draw_image_with_mipmaps(&mut target, source, mipmaps, &sharex_photo_editor::Matrix::new(m), true);
+                    for (src, dst) in target.data().chunks_exact(4).zip(chunk.chunks_exact_mut(4)) {
+                        dst.copy_from_slice(&straight_bgra(color::load(src)));
+                    }
+                });
+            }
+        });
+        let buffer = image::RgbaImage::from_raw(w, h, out)?;
+        Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
+    }
+
     /// The display as Avalonia draws it from 200% (`BitmapInterpolationMode.None`): each device pixel of `rect`
     /// (x, y, width, height in device pixels of the canvas) takes the document pixel under its centre, through
     /// `screen_to_doc` (canvas device pixels to document coordinates). GPUI's images are always sampled linearly, so this
@@ -163,6 +215,7 @@ impl Display {
         let mut all = self.take_stale();
         all.extend(self.tiles.drain(..).map(|t| t.image));
         self.composite = None;
+        self.mipmaps = None;
         all
     }
 }
@@ -315,6 +368,24 @@ mod tests {
         assert_eq!(d.revision(), before + 1);
         // Outside the document stays transparent; nothing to draw for an empty rectangle.
         assert!(d.nearest_image(&options, |x, y| (x - 100.0, y), (0, 0, 0, 5)).is_none());
+    }
+
+    #[test]
+    fn the_downscaled_view_is_skias_mipmapped_draw() {
+        let (w, h) = (97u32, 61u32);
+        let image = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba([(x * 7 % 256) as u8, (y * 11 % 256) as u8, ((x ^ y) % 256) as u8, if (x + y) % 5 == 0 { 100 } else { 255 }]));
+        let doc = crate::documents::from_image(&image, "t", None);
+        let mut d = Display::default();
+        d.mark_dirty(None, doc.bounds());
+        let options = DisplayOptions::of(&doc, true);
+        d.update(&doc, &options);
+        let m = [0.37, 0.0, 1.25, 0.0, 0.37, 0.5, 0.0, 0.0, 1.0];
+        let rect = (0, 0, 37, 24);
+        let banded = d.downscaled_image(&options, m, rect).unwrap();
+        let mut direct = Pixmap::new(37, 24).unwrap();
+        sharex_photo_editor::resample::draw_image(&mut direct, d.composite().unwrap(), &sharex_photo_editor::Matrix::new(m), sharex_photo_editor::Sampling::LinearMipmap, true);
+        let expected: Vec<u8> = direct.data().chunks_exact(4).flat_map(|p| straight_bgra(color::load(p))).collect();
+        assert_eq!(banded.as_bytes(0).unwrap(), expected.as_slice());
     }
 
     #[test]
