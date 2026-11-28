@@ -23,6 +23,10 @@ pub const MAX_ANIMATION_BYTES: u64 = codec::MAX_DECODE_BYTES;
 
 const NOT_ENOUGH_MEMORY: &str = "not enough memory to open the image";
 
+/// What each frame of an animation takes beyond its pixels (its buffer, cel, image entry and frame entry), counted
+/// against [`MAX_ANIMATION_BYTES`] so many tiny frames are bounded too.
+const FRAME_OVERHEAD: u64 = 256;
+
 /// `SpriteFile.IsSupported`: a project or one of [`IMAGE_EXTENSIONS`], by the extension (any case).
 pub fn is_supported(path: &Path) -> bool {
     let extension = extension_of(path);
@@ -145,7 +149,7 @@ fn gif_animation(bytes: &[u8], title: &str, layer_name: &str, max_bytes: u64) ->
     for frame in decoder.into_frames() {
         // The canvas the decoder keeps, the frame it decodes and the canvas it hands out, and this frame's copy.
         probe(canvas_bytes * 4)?;
-        total += canvas_bytes;
+        total += canvas_bytes + FRAME_OVERHEAD;
         if total > max_bytes {
             bail!("the animation is too large to open");
         }
@@ -239,7 +243,9 @@ fn webp_frames(file: &[u8]) -> Result<Option<(i32, i32, Vec<WebpFrame<'_>>)>> {
     if file.len() < 12 || &file[..4] != b"RIFF" || &file[8..12] != b"WEBP" {
         return Ok(None);
     }
-    let mut chunks = riff_chunks(&file[12..]);
+    // The chunks the RIFF size covers; bytes after it are not part of the file.
+    let riff_end = (u32::from_le_bytes([file[4], file[5], file[6], file[7]]) as usize).saturating_add(8).min(file.len());
+    let mut chunks = riff_chunks(&file[12..riff_end]);
     let Some((kind, vp8x)) = chunks.next() else { return Ok(None) };
     if kind != b"VP8X" || vp8x.len() < 10 || vp8x[0] & 0x02 == 0 {
         return Ok(None);
@@ -326,7 +332,7 @@ fn compose_webp(width: i32, height: i32, frames: &[WebpFrame], count: usize, max
     let mut composed = Vec::new();
     let mut disposed: Option<RectI> = None;
     for frame in frames.iter().take(count) {
-        if (composed.len() as u64 + 1) * pixels as u64 * 4 > max_bytes {
+        if (composed.len() as u64 + 1) * (pixels as u64 * 4 + FRAME_OVERHEAD) > max_bytes {
             bail!("the animation is too large to open");
         }
         let Ok(Some(image)) = codec::decode_with(&webp_frame_still(frame)?, false, codec::Premultiply::Straight) else { break };
@@ -510,7 +516,7 @@ mod tests {
     fn an_animation_too_large_for_the_limit_is_an_error() {
         // 256 x 256 frames are 256 KiB each: five do not fit in 1 MiB, so opening stops with an error before the fifth.
         let file = animated_webp(256, 5);
-        assert_eq!(load_animation(&file, "a", "Layer 1", 5 << 18).unwrap().unwrap().frame_count(), 5);
+        assert_eq!(load_animation(&file, "a", "Layer 1", 5 * ((1 << 18) + FRAME_OVERHEAD)).unwrap().unwrap().frame_count(), 5);
         let error = load_animation(&file, "a", "Layer 1", 1 << 20).unwrap_err();
         assert!(format!("{error:#}").contains("too large"), "{error:#}");
     }

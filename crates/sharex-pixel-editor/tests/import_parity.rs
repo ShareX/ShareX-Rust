@@ -145,3 +145,13 @@ fn a_spacing_that_cancels_the_cell_ends() {
     let sprite = import::from_sheet(&sheet, 2, 3, 0, -5, false, "Sheet", "Cells", 100);
     assert_eq!(sprite.frame_count(), 5);
 }
+
+#[test]
+fn a_jpeg_cut_short_does_not_open() {
+    // The JPEG decoder hands back garbage for rows it never read, so a JPEG without its end marker does not open (D070).
+    let bytes = std::fs::read(golden_dir("import").join("plain.jpg")).unwrap();
+    assert!(import::load_image_bytes(&bytes, ".jpg", "plain", "Layer 1").is_ok());
+    for cut in [bytes.len() - 2, bytes.len() * 2 / 3] {
+        assert!(import::load_image_bytes(&bytes[..cut], ".jpg", "plain", "Layer 1").is_err(), "cut at {cut}");
+    }
+}

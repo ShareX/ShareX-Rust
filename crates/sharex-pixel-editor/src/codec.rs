@@ -393,6 +393,10 @@ pub(crate) fn decode_with(bytes: &[u8], orient: bool, premultiply: Premultiply) 
         }
         Err(_) => return Ok(None),
     }
+    // The JPEG decoder hands back whatever it has when the data ends early; such a file does not open (D070).
+    if format == image::ImageFormat::Jpeg && !jpeg_complete(bytes) {
+        return Ok(None);
+    }
     let mut pixels = to_argb(&raw, color, w as usize * h as usize)?;
     drop(raw);
     match premultiply {
@@ -402,6 +406,14 @@ pub(crate) fn decode_with(bytes: &[u8], orient: bool, premultiply: Premultiply) 
         Premultiply::AsSkia => pixels.iter_mut().for_each(|p| *p = skia_premultiply_round_trip(*p)),
     }
     Ok(Some(oriented(PixelBuffer::from_pixels(w as i32, h as i32, pixels), orientation)?))
+}
+
+/// Whether a JPEG ends with its end-of-image marker after its last scan. Entropy-coded data stuffs a zero after every
+/// 0xFF, so neither marker can appear inside it; an EXIF thumbnail's markers come before the image's scans.
+fn jpeg_complete(bytes: &[u8]) -> bool {
+    let last_scan = bytes.windows(2).rposition(|w| w == [0xFF, 0xDA]);
+    let end = bytes.windows(2).rposition(|w| w == [0xFF, 0xD9]);
+    matches!((last_scan, end), (Some(scan), Some(end)) if end > scan)
 }
 
 /// Whether a PNG is interlaced (Adam7): the IHDR's last byte.
@@ -438,9 +450,9 @@ pub(crate) fn webp_orientation(file: &[u8]) -> image::metadata::Orientation {
     exif.and_then(exif_orientation).and_then(Orientation::from_exif).unwrap_or(Orientation::NoTransforms)
 }
 
-/// The orientation tag (0x0112) of IFD0 in EXIF data (a TIFF header, after an optional `Exif\0\0`).
-fn exif_orientation(exif: &[u8]) -> Option<u8> {
-    let tiff = exif.strip_prefix(b"Exif\0\0").unwrap_or(exif);
+/// The orientation tag (0x0112) of IFD0 in a WebP's EXIF data, which starts with its TIFF header (Skia does not read
+/// it after an `Exif\0\0` prefix).
+fn exif_orientation(tiff: &[u8]) -> Option<u8> {
     let big = match tiff.get(..2)? {
         b"MM" => true,
         b"II" => false,
