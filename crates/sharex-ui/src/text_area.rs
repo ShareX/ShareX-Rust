@@ -95,6 +95,9 @@ pub fn centred(state: TextareaState, cx: &mut Context<TextareaState>) -> Textare
 ///   the text area's GPUI Kit size, whose editor padding at the left and right of the text is padding too, so a
 ///   press above or below it there focuses the box and leaves the caret as a press in the box's padding does. Use
 ///   `Size::XSmall`, which pads no editor above or below the text, and put the box's padding on the frame.
+///   The text area is clipped at the text's edges (inside that editor padding), and so are the hitboxes the
+///   [`crate::text_menu`] wrapper adds; a right press anywhere in the box still opens its menu through the frame, but a
+///   code menu's open on a left release counts only presses on the lines.
 pub fn text_area_box(
     state: &Entity<TextareaState>,
     alignment: VerticalContent,
