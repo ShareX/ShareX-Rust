@@ -35,6 +35,8 @@ sharex-image-effects = { path = "crates/sharex-image-effects" }
 sharex-ocr = { path = "crates/sharex-ocr" }
 sharex-onnx = { path = "crates/sharex-onnx" }
 sharex-background-remover = { path = "crates/sharex-background-remover" }
+sharex-photo-editor = { path = "crates/sharex-photo-editor" }
+sharex-pixel-editor = { path = "crates/sharex-pixel-editor" }
 
 # Imaging.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico", "tiff"] }

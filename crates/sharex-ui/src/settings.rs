@@ -8,6 +8,7 @@ use crate::color_picker::{ColorPicker, ColorPickerEvent};
 use crate::combo::{self, ComboKeys};
 use crate::escape::Escape;
 use crate::scroll_bar::ScrollBarExt;
+use crate::code_menu::CodeEntry;
 use crate::form::{check_box, combo_box, combo_list, compact_button, frame_input, hint, section_title, settings_text_box, settings_text_box_for, text_box_frame_for};
 use crate::{hsla, icon, Theme};
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -32,7 +33,8 @@ pub enum Row {
     Check { label: SharedString, get: Get<bool>, set: Set<bool>, enabled: Option<Get<bool>> },
     /// `min_width` is `ComboBox.form-control`'s 250 unless the combo box sets its own `MinWidth`.
     Combo { label: Option<SharedString>, options: Vec<SharedString>, get: Get<usize>, set: Set<usize>, enabled: Option<Get<bool>>, min_width: f32 },
-    Text { label: Option<SharedString>, get: Get<String>, set: Set<String>, password: bool },
+    /// `code_menu`: the box's variables menu ([`Row::code_menu`]).
+    Text { label: Option<SharedString>, get: Get<String>, set: Set<String>, password: bool, code_menu: Option<Vec<CodeEntry>> },
     Number { label: SharedString, min: f64, max: f64, get: Get<f64>, set: Set<f64>, suffix: Option<SharedString> },
     Buttons(Vec<(SharedString, Action)>),
     /// A text box with buttons after it (`Grid ColumnDefinitions="*,Auto,Auto"`), like a path with Browse and Open.
@@ -71,7 +73,7 @@ impl Row {
     }
 
     pub fn text(label: impl Into<SharedString>, get: impl Fn(&App) -> String + 'static, set: impl Fn(String, &mut App) + 'static) -> Self {
-        Row::Text { label: Some(label.into()), get: Rc::new(get), set: Rc::new(set), password: false }
+        Row::Text { label: Some(label.into()), get: Rc::new(get), set: Rc::new(set), password: false, code_menu: None }
     }
 
     pub fn number(label: impl Into<SharedString>, min: f64, max: f64, get: impl Fn(&App) -> f64 + 'static, set: impl Fn(f64, &mut App) + 'static) -> Self {
@@ -133,7 +135,16 @@ impl Row {
 
     pub fn password(self) -> Self {
         match self {
-            Row::Text { label, get, set, .. } => Row::Text { label, get, set, password: true },
+            Row::Text { label, get, set, code_menu, .. } => Row::Text { label, get, set, password: true, code_menu },
+            r => r,
+        }
+    }
+
+    /// Gives a text box a code menu of `entries` ([`crate::text_menu::TextBoxMenu::code_menu`]): a name pattern box's
+    /// variables, which open when the box gets the focus or is clicked.
+    pub fn code_menu(self, entries: Vec<CodeEntry>) -> Self {
+        match self {
+            Row::Text { label, get, set, password, .. } => Row::Text { label, get, set, password, code_menu: Some(entries) },
             r => r,
         }
     }
@@ -489,10 +500,14 @@ impl SettingsView {
                 }
                 labeled(label, wrapper.into_any_element())
             }
-            Row::Text { label, get, set, password } => {
+            Row::Text { label, get, set, password, code_menu } => {
                 let value = get(cx);
                 let state = self.input(&key, value, set.clone(), *password, window, cx);
                 let input = crate::text_menu::input(crate::a11y::text_input(frame_input(&state), row.control_name()), &state);
+                let input = match code_menu {
+                    Some(entries) => input.code_menu(entries.clone()),
+                    None => input,
+                };
                 let control = settings_text_box_for(&state.focus_handle(cx), true, &p, &d).min_w(px(300.0)).flex_1().child(input).child(reveal_input(&state, cx)).into_any_element();
                 labeled(label, div().flex_1().flex().child(control).into_any_element())
             }
