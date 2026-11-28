@@ -531,7 +531,7 @@ impl PixelEditorWindow {
                                 .items_center()
                                 .px(px(pm::ZOOM_BOX_PADDING_X))
                                 .text_color(hsla(c::TEXT))
-                                .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&self.zoom_box).appearance(false).px_0(), tr(s::Tool_Zoom)), &self.zoom_box)),
+                                .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&self.zoom_box).appearance(false).px_0().text_size(px(m::SMALL_FONT_SIZE)), tr(s::Tool_Zoom)), &self.zoom_box)),
                         )
                         .child(div().mx(px(pm::STATUS_INFO_MARGIN_X)).whitespace_nowrap().child(info))
                         .child(div().mx(px(pm::STATUS_INFO_MARGIN_X)).min_w(px(pm::CURSOR_INFO_MIN_WIDTH)).whitespace_nowrap().child(self.canvas.cursor_info.clone())),
