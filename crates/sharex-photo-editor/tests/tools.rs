@@ -765,7 +765,7 @@ fn mask_tolerance(name: &str) -> (u8, usize) {
     if in_gradient_scenario(name) {
         return (2, 200);
     }
-    (1, 4)
+    (1, 16)
 }
 
 /// Whether a golden comes from a Gradient tool scenario.

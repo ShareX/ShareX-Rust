@@ -19,13 +19,15 @@ use crate::vector::FillType;
 fn shifted(source: &Pixmap, dx: i32, dy: i32) -> Pixmap {
     let (w, h) = (source.width() as i32, source.height() as i32);
     let mut result = crate::surface::new_pixmap(w, h);
-    for y in 0..h {
-        for x in 0..w {
-            let p = image_ops::get_pixel(source, x - dx, y - dy);
-            if p != 0 {
-                let i = ((y * w + x) * 4) as usize;
-                color::store(&mut result.data_mut()[i..i + 4], p);
-            }
+    // The columns that land inside, copied a row at a time.
+    let (x0, x1) = (dx.max(0), (w + dx).min(w));
+    if x0 < x1 {
+        let stride = w as usize * 4;
+        let (src, dst) = (source.data(), result.data_mut());
+        for y in dy.max(0)..(h + dy).min(h) {
+            let (from, to) = ((y - dy) as usize * stride + (x0 - dx) as usize * 4, y as usize * stride + x0 as usize * 4);
+            let len = (x1 - x0) as usize * 4;
+            dst[to..to + len].copy_from_slice(&src[from..from + len]);
         }
     }
     result
@@ -132,7 +134,7 @@ fn to_layer_space(mask: &Mask, size: (i32, i32), offset: PointI, dx: i32, dy: i3
 }
 
 /// The layer's pixels made to cover the document, for writing, with its offset.
-fn layer_pixels<'a>(host: &'a mut dyn EditorHost, layer: LayerId) -> Option<(&'a mut Pixmap, PointI)> {
+fn layer_pixels(host: &mut dyn EditorHost, layer: LayerId) -> Option<(&mut Pixmap, PointI)> {
     let doc = host.document_mut()?;
     let bounds = doc.bounds();
     let raster = doc.raster_mut(layer)?;
