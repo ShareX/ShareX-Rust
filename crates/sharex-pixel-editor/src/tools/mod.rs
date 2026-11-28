@@ -171,6 +171,26 @@ impl ToolId {
         }
     }
 
+    /// Whether the tool paints (`is PaintToolBase`): Alt switches it to the Eyedropper while held, and its brush
+    /// preview is mirrored by the symmetry axes.
+    pub fn is_paint(self) -> bool {
+        matches!(
+            self,
+            ToolId::Pencil
+                | ToolId::Eraser
+                | ToolId::Spray
+                | ToolId::Shade
+                | ToolId::ColorReplace
+                | ToolId::Bucket
+                | ToolId::Gradient
+                | ToolId::Line
+                | ToolId::Curve
+                | ToolId::Rectangle
+                | ToolId::Ellipse
+                | ToolId::Contour
+        )
+    }
+
     /// The letter that selects the tool; tools sharing a letter take turns.
     pub fn shortcut(self) -> char {
         match self {

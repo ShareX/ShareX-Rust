@@ -55,12 +55,16 @@ pub struct PixelEditorWindow {
     /// comes back.
     start_shown: bool,
     pub(crate) canvas: CanvasState,
-    /// A message shown in the status bar instead of the tool's hint (`_statusOverride`).
-    status_override: Option<String>,
+    /// Every sprite with unsaved changes has been asked about, so closing goes ahead (`_closingConfirmed`).
+    pub(crate) closing_confirmed: bool,
+    /// Alt was down at the last change of modifiers, so only its press and release switch tools.
+    alt_held: bool,
     /// The status bar's zoom box (`_zoomBox`): Enter zooms to the percentage typed.
     zoom_box: Entity<InputState>,
-    /// A guide being dragged out of a ruler (`Ruler._dragging`).
+    /// A guide being dragged out of a ruler (`Ruler._dragging`) or by the Move tool (`CanvasView._guideDrag`).
     pub(crate) ruler_drag: Option<crate::rulers::GuideDrag>,
+    /// The painting tool Alt switched away from, to go back to when it is let go (`_springReturn`).
+    pub(crate) spring_return: Option<sharex_pixel_editor::tools::ToolId>,
 }
 
 /// Where Windows puts a minimized window, in device pixels (no other system puts a window there).
@@ -204,9 +208,11 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             start: Default::default(),
             start_shown: false,
             canvas: Default::default(),
-            status_override: None,
+            closing_confirmed: false,
+            alt_held: false,
             zoom_box: zoom_box.clone(),
             ruler_drag: None,
+            spring_return: None,
         });
         view.update(cx, |v, cx| {
             v.track_placement(window);
@@ -272,7 +278,7 @@ impl PixelEditorWindow {
                     }
                 }
                 self.tools.open_sprite(&mut self.editor, sprite, None);
-                self.status_override = None;
+                self.editor.set_status(None);
                 self.editor.settings.add_recent_file(&text);
                 cx.notify();
             }
@@ -291,9 +297,9 @@ impl PixelEditorWindow {
         show_over(Some(window.window_handle()), mb, |_, _, _| {}, cx);
     }
 
-    /// `SetStatus`: a message in the status bar; `None` goes back to the tool's hint.
+    /// `SetStatus`: a message in the status bar; `None` goes back to the tool's hint. The tools set it too.
     pub(crate) fn set_status(&mut self, text: Option<String>) {
-        self.status_override = text;
+        self.editor.set_status(text);
     }
 
     /// The ants timer's tick: moves the active sprite's selection outline along.
@@ -312,20 +318,26 @@ impl PixelEditorWindow {
             return;
         }
         self.tools.activate_view(&mut self.editor, Some(index));
-        self.status_override = None;
+        self.editor.set_status(None);
         cx.notify();
     }
 
-    /// `CloseViewAsync`. A sprite with unsaved changes stays open: asking to save it comes with saving (#125, part 3b);
-    /// until then nothing can change a sprite, so none has any.
+    /// Closes a view without asking; [`Self::close_view_asking`] asks first when it has unsaved changes.
     pub(crate) fn close_view(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(view) = self.editor.views().get(index) else { return };
-        if view.sprite.is_dirty() {
-            log::warn!("Pixel editor: {} has unsaved changes, and saving is not ported yet", view.sprite.display_name());
+        if index < self.editor.views().len() {
+            self.tools.close_view(&mut self.editor, index);
+            cx.notify();
+        }
+    }
+
+    /// A tab's close button or middle click (`CloseViewAsync`); nothing while the canvas holds the pointer.
+    fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pointer_captured() {
             return;
         }
-        self.tools.close_view(&mut self.editor, index);
-        cx.notify();
+        if let Some(id) = self.editor.views().get(index).map(|v| v.id()) {
+            self.close_view_asking(id, window, cx, Box::new(|_, _, _, _| {}));
+        }
     }
 
     /// The zoom box (`_zoomBox.KeyDown`): Enter zooms to the percentage typed around the canvas's centre and gives the
@@ -354,7 +366,7 @@ impl PixelEditorWindow {
     /// A start screen template: a new sprite of that size (`OpenSprite(sprite, History_New)`).
     pub(crate) fn open_template(&mut self, template: (i32, i32), _window: &mut Window, cx: &mut Context<Self>) {
         self.tools.open_sprite(&mut self.editor, crate::start::template_sprite(template), Some(tr(s::History_New)));
-        self.status_override = None;
+        self.editor.set_status(None);
         cx.notify();
     }
 
@@ -393,9 +405,18 @@ impl PixelEditorWindow {
         }
     }
 
-    /// `OnClosing`: saves the settings. Asking about unsaved sprites comes with the documents (part 3).
+    /// `OnClosing`: asks about each sprite with unsaved changes first (the window stays open while it asks), then
+    /// saves the settings.
     fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // A question is open already (the owner of a modal box doesn't close).
+        if sharex_ui::message_box::blocks(window.window_handle(), cx) {
+            return false;
+        }
         self.editor.commit_floating();
+        if !self.closing_confirmed && self.editor.views().iter().any(|v| v.sprite.is_dirty()) {
+            self.close_window_asking(window, cx);
+            return false;
+        }
         self.track_placement(window);
         self.save_settings();
         if let Some(handle) = window.window_handle().downcast::<PixelEditorWindow>() {
@@ -405,7 +426,7 @@ impl PixelEditorWindow {
     }
 
     /// The caption's close button: closes as the system's close does.
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing(window, cx) {
             window.remove_window();
         }
@@ -545,7 +566,7 @@ impl PixelEditorWindow {
                 if !typing && self.zoom_box.read(cx).value() != zoom.as_str() {
                     self.zoom_box.update(cx, |s, cx| s.set_value(zoom, window, cx));
                 }
-                let status = self.status_override.clone().unwrap_or_else(|| tr(self.tools.active_id().hint()).to_owned());
+                let status = self.editor.status().map(str::to_owned).unwrap_or_else(|| tr(self.tools.active_id().hint()).to_owned());
                 bar.child(
                     div()
                         .flex_none()
@@ -596,7 +617,7 @@ impl PixelEditorWindow {
                     .tooltip(chrome::tooltip(tr(s::Command_Close).to_owned()))
                     // The button takes its own press, so the tab under it isn't shown first.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |v, _, _, cx| v.close_view(i, cx)))
+                    .on_click(cx.listener(move |v, _, window, cx| v.close_tab(i, window, cx)))
                     .child(icon(icons::CLOSE, pm::TAB_CLOSE_ICON_SIZE, c::TEXT));
                 div()
                     .id(("px-tab", i))
@@ -612,9 +633,9 @@ impl PixelEditorWindow {
                     .gap(px(pm::TAB_SPACING))
                     .cursor_pointer()
                     .tooltip(chrome::tooltip(tip))
-                    .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, _, cx| v.close_view(i, cx)))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| v.activate_view(i, cx)))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |v, _, _, cx| v.activate_view(i, cx)))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, window, cx| v.close_tab(i, window, cx)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| v.press_tab(i, cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |v, _, _, cx| v.press_tab(i, cx)))
                     .child(div().whitespace_nowrap().text_color(hsla(if is_active { c::WHITE } else { pc::DIM_BRUSH })).child(documents::tab_text(view)))
                     .child(close)
             })
@@ -622,12 +643,48 @@ impl PixelEditorWindow {
         div().id("px-tabs").flex_none().h(px(m::TAB_STRIP_HEIGHT)).bg(hsla(c::TAB_STRIP)).flex().overflow_x_scroll().children(tabs)
     }
 
-    /// `OnKeyDownTunnel`'s Space: held, the left button pans. Typing in a text box keeps it.
+    /// A press on a tab shows its sprite, unless the canvas holds the pointer.
+    fn press_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.pointer_captured() {
+            self.activate_view(index, cx);
+        }
+    }
+
+    /// `OnKeyDownTunnel`: Space held makes the left button pan, then the tools' keys (`tool_key`). Typing in a text
+    /// box keeps its keys.
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if e.keystroke.key == "space" && !self.zoom_box.read(cx).focus_handle(cx).is_focused(window) {
+        // A message box over the window takes the keys (`ShowDialog` disables its owner).
+        if self.zoom_box.read(cx).focus_handle(cx).is_focused(window) || sharex_ui::message_box::blocks(window.window_handle(), cx) {
+            return;
+        }
+        if e.keystroke.key == "space" {
             self.set_space_held(true, cx);
             cx.stop_propagation();
+            return;
         }
+        if self.tool_key(&e.keystroke, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// `OnKeyDownTunnel` and `OnKeyUpTunnel` for Alt, which GPUI reports as a change of modifiers: only Alt going
+    /// down (outside a text box) or up switches tools, not Shift or Ctrl changing while it is held.
+    fn modifiers_changed(&mut self, e: &gpui::ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let alt = e.modifiers.alt;
+        if alt == self.alt_held {
+            return;
+        }
+        self.alt_held = alt;
+        if alt && self.zoom_box.read(cx).focus_handle(cx).is_focused(window) {
+            return;
+        }
+        self.alt_changed(alt, cx);
+    }
+
+    /// `TogglePanels` (Tab): hides or shows everything round the canvas.
+    pub(crate) fn toggle_panels(&mut self, cx: &mut Context<Self>) {
+        self.panels_hidden = !self.panels_hidden;
+        cx.notify();
     }
 
     /// `OnKeyUpTunnel`'s Space.
@@ -737,6 +794,7 @@ impl Render for PixelEditorWindow {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
+            .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_drop(cx.listener(Self::drop_files))
             .size_full()
             .flex()
@@ -747,10 +805,13 @@ impl Render for PixelEditorWindow {
             .line_height(relative(line_height))
             .font_weight(FontWeight::NORMAL)
             .text_color(hsla(c::TEXT))
+            .relative()
             .when(vis.title_bar, |d| d.child(self.title_bar(window, cx)))
             .when(vis.options, |d| d.child(div().flex_none().h(px(m::OPTIONS_HEIGHT)).mb(px(m::OPTIONS_MARGIN_BOTTOM)).bg(hsla(c::CHROME))))
             .child(body)
             .child(status_bar)
+            // Where the system can't disable the window under a message box, a layer takes its clicks.
+            .children(sharex_ui::message_box::owner_blocker(window.window_handle(), cx))
     }
 }
 
