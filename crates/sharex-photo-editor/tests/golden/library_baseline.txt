@@ -106,7 +106,6 @@ effect/lava_molten_border/alternate 1 44
 effect/light_leak/defaults 2 510
 effect/light_leak/alternate 2 522
 effect/macos_window/defaults 22 440
-effect/macos_window/alternate 114 233
 effect/marble_border/alternate 1 10
 effect/matrix_digital_rain/defaults 1 20
 effect/matrix_digital_rain/alternate 1 65

@@ -174,15 +174,18 @@ fn the_random_effects_are_the_known_ones() {
 
 /// The runs that draw text, and the Windows font each draws it in: their baseline holds only where that font is
 /// installed.
-const FONT_RUNS: [(&str, &str); 7] = [
+const FONT_RUNS: [(&str, &str); 6] = [
     ("draw_text/defaults", "Arial"),
     ("text_watermark/defaults", "Arial"),
     ("ascii_art/defaults", "Consolas"),
     ("ascii_art/alternate", "Consolas"),
-    ("macos_window/alternate", "Segoe UI"),
     ("polaroid_frame/alternate", "Segoe Script"),
     ("windows11_window/alternate", "Segoe UI"),
 ];
+
+/// The macOS frame's title is drawn in the text renderer's default face (`""`), whichever family the machine's font
+/// setup gives, so its pixels are not compared anywhere; its size is.
+const UNFIXED_FONT_RUNS: [&str; 1] = ["macos_window/alternate"];
 
 /// Every effect run on the test image through a library recipe, as `Part10.Write` does; also the sizes.
 fn effect_runs() -> (HashMap<String, Pixmap>, String) {
@@ -253,11 +256,7 @@ fn effects_through_library_recipes_match_csharp() {
     let base = if writing { HashMap::new() } else { baseline() };
     use sharex_photo_editor::font::Font;
     let missing_font = |run: &str| {
-        // The macOS frame asks for San Francisco first and falls back to Segoe UI, which its baseline was drawn in.
-        if run == "macos_window/alternate" && Font::family_exists("San Francisco") {
-            return true;
-        }
-        FONT_RUNS.iter().find(|(r, _)| *r == run).is_some_and(|(_, font)| !Font::family_exists(font))
+        UNFIXED_FONT_RUNS.contains(&run) || FONT_RUNS.iter().find(|(r, _)| *r == run).is_some_and(|(_, font)| !Font::family_exists(font))
     };
     let (mut exact, mut total, mut worse) = (0, 0, Vec::new());
     for (name, g) in goldens.iter().filter(|(n, _)| n.starts_with("effect/")) {
@@ -267,7 +266,7 @@ fn effects_through_library_recipes_match_csharp() {
             continue;
         }
         if missing_font(run) {
-            println!("skipping {run}: its font is not installed");
+            println!("skipping {run}: its font is not installed, or not fixed");
             continue;
         }
         total += 1;
