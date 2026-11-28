@@ -51,7 +51,8 @@ pub struct PhotoEditorServices {
     pub default_folder: Option<PathBuf>,
     /// The ShareX icon at a size in device pixels, for the title bar (the C# window loads `ShareXResources.IconBytes`).
     pub title_icon: Option<Rc<dyn Fn(u32) -> Option<Arc<RenderImage>>>>,
-    /// The display the host's main window is on (`DesktopServices.PlaceOnMainWindowScreen`).
+    /// The display the window opens on (`DesktopServices.PlaceOnMainWindowScreen`: the main window's while it is
+    /// visible, else the one under the pointer); `None` leaves it to the saved position or the system.
     pub display: Option<gpui::DisplayId>,
 }
 
@@ -108,11 +109,6 @@ pub fn show_task(services: PhotoEditorServices, image: image::RgbaImage, title: 
             }
         }
     }
-}
-
-/// Whether the shared Photo editor window is open.
-pub fn is_open(cx: &App) -> bool {
-    cx.try_global::<SharedWindow>().is_some_and(|w| w.0.is_some())
 }
 
 fn window_closed(handle: WindowHandle<PhotoEditorWindow>, cx: &mut App) {

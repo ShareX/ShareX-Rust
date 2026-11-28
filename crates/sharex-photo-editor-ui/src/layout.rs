@@ -58,13 +58,16 @@ pub struct Placement {
     /// `None` centres the window on its screen (`WindowStartupLocation.CenterScreen`).
     pub origin: Option<(f32, f32)>,
     pub maximized: bool,
+    /// The screen it opens on, by index into the screens given; `None` for the system's choice (the primary).
+    pub screen: Option<usize>,
 }
 
-/// `ApplySavedWindowState`: the remembered size, the remembered position when it is on one of `screens`
-/// (`Screens.ScreenFromPoint`), and maximized; the 1500 by 920 default otherwise.
-pub fn saved_placement(settings: &EditorSettings, screens: &[(f32, f32, f32, f32)]) -> Placement {
+/// `ApplySavedWindowState` then `DesktopServices.PlaceOnScreen(window, target)`: the remembered size and maximized
+/// state; the remembered position only when it is on `target` (on any connected screen without a target), else the
+/// window is centred on `target`. The 1500 by 920 default size without a remembered one.
+pub fn saved_placement(settings: &EditorSettings, screens: &[(f32, f32, f32, f32)], target: Option<usize>) -> Placement {
     use sharex_theme::photo_editor::metrics::{WINDOW_HEIGHT, WINDOW_WIDTH};
-    let mut p = Placement { width: WINDOW_WIDTH, height: WINDOW_HEIGHT, origin: None, maximized: false };
+    let mut p = Placement { width: WINDOW_WIDTH, height: WINDOW_HEIGHT, origin: None, maximized: false, screen: target };
     if !settings.remember_window_state {
         return p;
     }
@@ -75,8 +78,10 @@ pub fn saved_placement(settings: &EditorSettings, screens: &[(f32, f32, f32, f32
     }
     if !saved.location.empty() {
         let (x, y) = (saved.location.x as f32, saved.location.y as f32);
-        if screens.iter().any(|&(sx, sy, sw, sh)| x >= sx && y >= sy && x < sx + sw && y < sy + sh) {
+        let saved_screen = screens.iter().position(|&(sx, sy, sw, sh)| x >= sx && y >= sy && x < sx + sw && y < sy + sh);
+        if saved_screen.is_some() && (target.is_none() || saved_screen == target) {
             p.origin = Some((x, y));
+            p.screen = saved_screen;
         }
     }
     p.maximized = saved.is_maximized;
@@ -145,15 +150,22 @@ mod tests {
 
     #[test]
     fn saved_placement_uses_what_is_remembered_and_on_screen() {
-        let screens = [(0.0, 0.0, 2560.0, 1440.0)];
+        let screens = [(0.0, 0.0, 2560.0, 1440.0), (2560.0, 0.0, 1920.0, 1080.0)];
         let mut s = EditorSettings::default();
-        assert_eq!(saved_placement(&s, &screens), Placement { width: 1500.0, height: 920.0, origin: None, maximized: false });
+        assert_eq!(saved_placement(&s, &screens, None), Placement { width: 1500.0, height: 920.0, origin: None, maximized: false, screen: None });
         s.window_state = WindowState { location: DrawingPoint::new(100, 50), size: DrawingSize::new(1200, 800), is_maximized: true };
-        assert_eq!(saved_placement(&s, &screens), Placement { width: 1200.0, height: 800.0, origin: Some((100.0, 50.0)), maximized: true });
-        s.window_state.location = DrawingPoint::new(4000, 50);
-        assert_eq!(saved_placement(&s, &screens).origin, None);
+        assert_eq!(saved_placement(&s, &screens, None), Placement { width: 1200.0, height: 800.0, origin: Some((100.0, 50.0)), maximized: true, screen: Some(0) });
+        // On the screen it opens on, the saved position stays; on another one the window is centred there.
+        assert_eq!(saved_placement(&s, &screens, Some(0)).origin, Some((100.0, 50.0)));
+        let elsewhere = saved_placement(&s, &screens, Some(1));
+        assert_eq!((elsewhere.origin, elsewhere.screen, elsewhere.width), (None, Some(1), 1200.0));
+        // A position on the second screen opens there.
+        s.window_state.location = DrawingPoint::new(2600, 50);
+        assert_eq!(saved_placement(&s, &screens, None).screen, Some(1));
+        s.window_state.location = DrawingPoint::new(9000, 50);
+        assert_eq!(saved_placement(&s, &screens, None).origin, None);
         s.remember_window_state = false;
-        assert_eq!(saved_placement(&s, &screens), Placement { width: 1500.0, height: 920.0, origin: None, maximized: false });
+        assert_eq!(saved_placement(&s, &screens, Some(1)), Placement { width: 1500.0, height: 920.0, origin: None, maximized: false, screen: Some(1) });
     }
 
     #[test]

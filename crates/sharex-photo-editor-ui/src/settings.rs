@@ -11,6 +11,17 @@ fn nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(d: 
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
+/// A list of strings: `null` reads as empty, and a `null` entry is left out (C# keeps it, and every use of these
+/// lists skips it).
+fn strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Ok(Option::<Vec<Option<String>>>::deserialize(d)?.unwrap_or_default().into_iter().flatten().collect())
+}
+
+/// `Shortcuts`: a `null` gesture means no shortcut, as an empty one does (`GetGesture`'s `IsNullOrWhiteSpace`).
+fn shortcuts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
+    Ok(Option::<BTreeMap<String, Option<String>>>::deserialize(d)?.unwrap_or_default().into_iter().map(|(k, v)| (k, v.unwrap_or_default())).collect())
+}
+
 /// `Panels ??= []` and `Panels.RemoveAll(p => p == null)`.
 fn panel_groups<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<PanelGroupLayout>, D::Error> {
     Ok(Option::<Vec<Option<PanelGroupLayout>>>::deserialize(d)?.unwrap_or_default().into_iter().flatten().collect())
@@ -20,7 +31,7 @@ fn panel_groups<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<PanelGroup
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct ToolbarGroupLayout {
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "strings")]
     pub tools: Vec<String>,
 }
 
@@ -28,7 +39,7 @@ pub struct ToolbarGroupLayout {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct PanelGroupLayout {
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "strings")]
     pub panels: Vec<String>,
     pub selected: Option<String>,
     pub collapsed: bool,
@@ -92,8 +103,9 @@ pub struct WindowState {
     pub is_maximized: bool,
 }
 
-/// `ResampleMethod`, under the names the settings file stores.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// `ResampleMethod`, under the names the settings file stores. Read as `JsonStringEnumConverter` reads it: the name
+/// in any case, or the number.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub enum Resample {
     NearestNeighbor,
     Bilinear,
@@ -102,6 +114,27 @@ pub enum Resample {
     BicubicSmoother,
     BicubicSharper,
     Lanczos,
+}
+
+impl Resample {
+    const ALL: [Resample; 6] = [Resample::NearestNeighbor, Resample::Bilinear, Resample::Bicubic, Resample::BicubicSmoother, Resample::BicubicSharper, Resample::Lanczos];
+    const NAMES: [&'static str; 6] = ["NearestNeighbor", "Bilinear", "Bicubic", "BicubicSmoother", "BicubicSharper", "Lanczos"];
+}
+
+impl<'de> Deserialize<'de> for Resample {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        match serde_json::Value::deserialize(d)? {
+            serde_json::Value::String(s) => {
+                let s = s.trim();
+                Resample::NAMES.iter().position(|n| n.eq_ignore_ascii_case(s)).map(|i| Resample::ALL[i]).ok_or_else(|| D::Error::custom(format!("unknown ResampleMethod {s:?}")))
+            }
+            serde_json::Value::Number(n) => {
+                n.as_u64().and_then(|n| usize::try_from(n).ok()).and_then(|n| Resample::ALL.get(n).copied()).ok_or_else(|| D::Error::custom(format!("unknown ResampleMethod {n}")))
+            }
+            other => Err(D::Error::custom(format!("unexpected ResampleMethod {other}"))),
+        }
+    }
 }
 
 impl From<Resample> for sharex_photo_editor::ResampleMethod {
@@ -151,20 +184,20 @@ pub struct EditorSettings {
     #[serde(deserialize_with = "nullable")]
     pub background: String,
     pub default_resample: Resample,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "strings")]
     pub recent_files: Vec<String>,
     /// Shows the recent files on the start screen as tiles instead of a list.
     pub recent_tiles: bool,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "strings")]
     pub swatches: Vec<String>,
     /// Command id to key gesture (`"edit.undo"` = `"Ctrl+Z"`). Missing entries use the defaults.
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "shortcuts")]
     pub shortcuts: BTreeMap<String, String>,
     /// A customized toolbar; empty means the default layout.
     #[serde(deserialize_with = "nullable")]
     pub toolbar: Vec<ToolbarGroupLayout>,
     /// Tools removed from the toolbar through Edit Toolbar.
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "strings")]
     pub hidden_tools: Vec<String>,
     #[serde(deserialize_with = "panel_groups")]
     pub panels: Vec<PanelGroupLayout>,
@@ -345,6 +378,12 @@ mod tests {
         assert!(nulls.recent_files.is_empty());
         assert_eq!(nulls.panels, vec![PanelGroupLayout::default()]);
         assert_eq!(nulls.export_format, ".png");
+        let lenient = EditorSettings::parse(br#"{"DefaultResample":"lanczos","RecentFiles":["a.png",null],"Shortcuts":{"edit.undo":null}}"#).unwrap();
+        assert_eq!(lenient.default_resample, Resample::Lanczos);
+        assert_eq!(lenient.recent_files, vec!["a.png".to_string()]);
+        assert_eq!(lenient.shortcuts.get("edit.undo").map(String::as_str), Some(""));
+        assert_eq!(EditorSettings::parse(br#"{"DefaultResample":1}"#).unwrap().default_resample, Resample::Bilinear);
+        assert!(EditorSettings::parse(br#"{"DefaultResample":"Box"}"#).is_err());
         let dir = std::env::temp_dir().join(format!("pe-settings-{}", std::process::id()));
         let path = dir.join("PhotoEditor.json");
         std::fs::create_dir_all(&dir).unwrap();

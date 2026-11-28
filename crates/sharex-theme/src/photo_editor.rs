@@ -3,7 +3,7 @@
 //! literal colors its styles and windows use, [`metrics`] the sizes, and [`palette`] re-points the shared
 //! `ShareX.*` resources as the theme file does, so the shared controls drawn inside the editor follow it.
 
-use crate::{Palette, Rgba8, ThemeKind};
+use crate::{Palette, ThemeKind};
 
 /// The `PE.Color.*` keys, then the literal colors of the theme's styles and of the window's parts.
 pub mod colors {
@@ -130,17 +130,13 @@ pub fn palette(app: &Palette) -> Palette {
     p
 }
 
-/// The accent fill under the editor's hovered menu items and primary buttons, for code that draws one color.
-pub fn accent(app: &Palette) -> Rgba8 {
-    app.accent_start
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_editor_stays_dark_with_the_apps_accent_fills() {
+        use crate::Rgba8;
         let accent = Rgba8::rgb(0xE81123);
         let light = Palette::with_kind_and_accent(ThemeKind::Light, accent);
         let p = palette(&light);

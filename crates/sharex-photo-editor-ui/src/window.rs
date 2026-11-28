@@ -33,6 +33,7 @@ pub struct PhotoEditorWindow {
     focus: FocusHandle,
     title_icon: Option<(u32, Option<Arc<RenderImage>>)>,
     pub(crate) thumbnails: start_screen::Thumbnails,
+    pub(crate) recent: start_screen::RecentList,
 }
 
 /// The `ToolTip` style of `PhotoEditorTheme.axaml`: light and compact.
@@ -56,19 +57,23 @@ pub(crate) fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mu
 /// Opens a Photo editor window where its settings say (`ApplySavedWindowState`), or centred on the host's screen.
 pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &mut App) -> anyhow::Result<WindowHandle<PhotoEditorWindow>> {
     let settings = EditorSettings::load(services.settings_file_path.as_deref());
-    let screens: Vec<(f32, f32, f32, f32)> = cx
-        .displays()
+    let displays = cx.displays();
+    let screens: Vec<(f32, f32, f32, f32)> = displays
         .iter()
         .map(|d| {
             let b = d.bounds();
             (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
         })
         .collect();
-    let placement = layout::saved_placement(&settings, &screens);
+    let target = services.display.and_then(|id| displays.iter().position(|d| d.id() == id));
+    let placement = layout::saved_placement(&settings, &screens, target);
+    // GPUI checks the bounds against the display it is given (the primary without one), so the window always gets the
+    // display it opens on.
+    let display_id = placement.screen.map(|i| displays[i].id());
     let window_size = size(px(placement.width), px(placement.height));
     let bounds = match placement.origin {
         Some((x, y)) => Bounds { origin: gpui::point(px(x), px(y)), size: window_size },
-        None => Bounds::centered(services.display, window_size, cx),
+        None => Bounds::centered(display_id, window_size, cx),
     };
     let title = SharedString::from(tr(s::PhotoEditorWindow_WindowTitle));
     let options = WindowOptions {
@@ -76,7 +81,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
         titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: true, traffic_light_position: None }),
         window_min_size: Some(size(px(m::WINDOW_MIN_WIDTH), px(m::WINDOW_MIN_HEIGHT))),
         app_id: Some("ShareX".into()),
-        display_id: if placement.origin.is_none() { services.display } else { None },
+        display_id,
         ..Default::default()
     };
     cx.open_window(options, move |window, cx| {
@@ -90,7 +95,10 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             focus: cx.focus_handle(),
             title_icon: None,
             thumbnails: Default::default(),
+            recent: Default::default(),
         });
+        // `ApplyVisibility` refreshes the start screen as it first shows.
+        view.update(cx, |v, _| v.refresh_start_screen());
         let focus = view.read(cx).focus.clone();
         window.focus(&focus, cx);
         let v = view.clone();
@@ -130,6 +138,11 @@ impl PhotoEditorWindow {
     /// do nothing.
     pub(crate) fn execute(&mut self, command: &str, _window: &mut Window, _cx: &mut Context<Self>) {
         log::warn!("Photo editor: the {command} command is not ported yet");
+    }
+
+    /// `RefreshStartScreen`: reads the recent files again.
+    pub(crate) fn refresh_start_screen(&mut self) {
+        self.recent = start_screen::RecentList::read(&self.settings.recent_files);
     }
 
     /// `SaveSettings`: the window's placement, then the file.

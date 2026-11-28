@@ -22,6 +22,20 @@ pub fn shown_recent_files(recent: &[String], exists: impl Fn(&Path) -> bool) -> 
     recent.iter().map(PathBuf::from).filter(|p| exists(p)).take(SHOWN_RECENT_FILES).collect()
 }
 
+/// The recent files the start screen shows and their dates, read when it is refreshed (`Refresh`), not each frame.
+#[derive(Default)]
+pub struct RecentList(Vec<(PathBuf, String)>);
+
+impl RecentList {
+    /// `Refresh`: the first twelve recent files that exist, with their last write times.
+    pub fn read(recent: &[String]) -> Self {
+        RecentList(shown_recent_files(recent, Path::is_file).into_iter().map(|p| {
+            let date = modified(&p);
+            (p, date)
+        }).collect())
+    }
+}
+
 /// Whether `LoadThumbnail` decodes a thumbnail for the file: PNG, JPEG, BMP, GIF and WebP only.
 pub fn has_thumbnail(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).is_some_and(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "gif" | "webp"))
@@ -181,7 +195,7 @@ fn clickable(id: (&'static str, usize), path: &Path, cx: &mut Context<PhotoEdito
         }))
 }
 
-fn recent_row(i: usize, path: &Path, view: &mut PhotoEditorWindow, cx: &mut Context<PhotoEditorWindow>) -> impl IntoElement {
+fn recent_row(i: usize, path: &Path, date: String, view: &mut PhotoEditorWindow, cx: &mut Context<PhotoEditorWindow>) -> impl IntoElement {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let folder = path.parent().map(|d| d.display().to_string()).unwrap_or_default();
     let thumb = thumbnail(view, path, 112, cx);
@@ -201,11 +215,11 @@ fn recent_row(i: usize, path: &Path, view: &mut PhotoEditorWindow, cx: &mut Cont
                     .child(div().text_color(hsla(c::WHITE)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
                     .child(div().text_size(px(11.0)).text_color(hsla(c::TEXT_DIM)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(folder)),
             )
-            .child(div().flex_none().ml(px(12.0)).mr(px(4.0)).text_size(px(11.0)).text_color(hsla(c::TEXT_DIM)).child(modified(path))),
+            .child(div().flex_none().ml(px(12.0)).mr(px(4.0)).text_size(px(11.0)).text_color(hsla(c::TEXT_DIM)).child(date)),
     )
 }
 
-fn recent_tile(i: usize, path: &Path, view: &mut PhotoEditorWindow, cx: &mut Context<PhotoEditorWindow>) -> impl IntoElement {
+fn recent_tile(i: usize, path: &Path, date: String, view: &mut PhotoEditorWindow, cx: &mut Context<PhotoEditorWindow>) -> impl IntoElement {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let thumb = thumbnail(view, path, 304, cx);
     clickable(("pe-recent", i), path, cx).mr(px(8.0)).mb(px(8.0)).child(
@@ -216,14 +230,14 @@ fn recent_tile(i: usize, path: &Path, view: &mut PhotoEditorWindow, cx: &mut Con
             .gap(px(4.0))
             .child(thumb_box(thumb, 152.0, 104.0))
             .child(div().text_color(hsla(c::WHITE)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
-            .child(div().text_size(px(11.0)).text_color(hsla(c::TEXT_DIM)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(modified(path))),
+            .child(div().text_size(px(11.0)).text_color(hsla(c::TEXT_DIM)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(date)),
     )
 }
 
 pub(crate) fn render(view: &mut PhotoEditorWindow, cx: &mut Context<PhotoEditorWindow>) -> impl IntoElement {
     let tiles = view.settings.recent_tiles;
     let any_recent = !view.settings.recent_files.is_empty();
-    let files = shown_recent_files(&view.settings.recent_files, Path::is_file);
+    let files = std::mem::take(&mut view.recent.0);
 
     let divider = || div().h(px(1.0)).bg(hsla(c::START_DIVIDER));
     let actions = div()
@@ -262,6 +276,7 @@ pub(crate) fn render(view: &mut PhotoEditorWindow, cx: &mut Context<PhotoEditorW
     .on_click(cx.listener(|v, _, window, cx| {
         v.settings.recent_tiles = !v.settings.recent_tiles;
         v.save_settings(window);
+        v.refresh_start_screen();
         cx.notify();
     }));
     let clear = header_button("pe-start-clear", icons::TRASH, tr(s::StartScreen_ClearRecentFiles), any_recent).when(any_recent, |d| {
@@ -269,6 +284,7 @@ pub(crate) fn render(view: &mut PhotoEditorWindow, cx: &mut Context<PhotoEditorW
         d.on_click(cx.listener(|v, _, window, cx| {
             v.settings.recent_files.clear();
             v.save_settings(window);
+            v.refresh_start_screen();
             cx.notify();
         }))
     });
@@ -282,8 +298,12 @@ pub(crate) fn render(view: &mut PhotoEditorWindow, cx: &mut Context<PhotoEditorW
     let list: Vec<gpui::AnyElement> = files
         .iter()
         .enumerate()
-        .map(|(i, path)| if tiles { recent_tile(i, path, view, cx).into_any_element() } else { recent_row(i, path, view, cx).into_any_element() })
+        .map(|(i, (path, date))| {
+            if tiles { recent_tile(i, path, date.clone(), view, cx).into_any_element() } else { recent_row(i, path, date.clone(), view, cx).into_any_element() }
+        })
         .collect();
+    let is_empty = files.is_empty();
+    view.recent.0 = files;
     let recent = div()
         .flex_1()
         .min_w_0()
@@ -292,8 +312,8 @@ pub(crate) fn render(view: &mut PhotoEditorWindow, cx: &mut Context<PhotoEditorW
         .gap(px(6.0))
         .child(header)
         .child(divider())
-        .when(files.is_empty(), |d| d.child(div().my(px(8.0)).text_color(hsla(c::TEXT_DIM)).child(tr(s::StartScreen_NoRecentFiles))))
-        .when(!files.is_empty(), |d| {
+        .when(is_empty, |d| d.child(div().my(px(8.0)).text_color(hsla(c::TEXT_DIM)).child(tr(s::StartScreen_NoRecentFiles))))
+        .when(!is_empty, |d| {
             let panel = if tiles { div().flex().flex_wrap() } else { div().flex().flex_col().gap(px(2.0)) };
             d.child(div().id("pe-start-recent").max_h(px(460.0)).overflow_y_scroll().child(panel.children(list)))
         });

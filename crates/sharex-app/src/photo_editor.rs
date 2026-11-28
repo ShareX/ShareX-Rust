@@ -33,21 +33,36 @@ fn services(task: &TaskSettings, cx: &mut App) -> PhotoEditorServices {
         capture_region: Some(Rc::new(move |done, cx| crate::jobs::capture_region_image(&region_task, done, cx))),
         capture_fullscreen: Some(Rc::new(move |done, cx| crate::jobs::capture_fullscreen_image(&fullscreen_task, done, cx))),
         title_icon: Some(Rc::new(crate::main_window::app_icon)),
-        display: crate::main_window::display(cx),
+        display: target_display(cx),
     }
+}
+
+/// `PlaceOnMainWindowScreen`: the main window's display while it is shown, else the one under the pointer.
+fn target_display(cx: &mut App) -> Option<gpui::DisplayId> {
+    crate::main_window::visible_display(cx).or_else(|| {
+        let cursor = sharex_capture::cursor_position()?;
+        crate::actions_toolbar::placement(cursor, gpui::size(gpui::px(1.0), gpui::px(1.0)), cx).and_then(|(_, display)| display)
+    })
 }
 
 /// `TaskHelpers.OpenPhotoEditor(filePaths, image, taskSettings)`: the editor with the files (and the image, titled
 /// "Screenshot"), run with `task` or the default task settings.
+/// Deferred, as `Show` posts to the UI thread: the Tools menu and the task menu run inside the main window's update,
+/// where its display can't be read.
 pub fn open(files: Vec<PathBuf>, image: Option<image::RgbaImage>, task: Option<TaskSettings>, cx: &mut App) {
-    let task = task.unwrap_or_else(|| AppState::get(cx).default_task_settings());
-    let services = services(&task, cx);
-    sharex_photo_editor_ui::show(services, files, image.map(|i| (i, Some("Screenshot".to_string()))), cx);
+    cx.defer(move |cx| {
+        let task = task.unwrap_or_else(|| AppState::get(cx).default_task_settings());
+        let services = services(&task, cx);
+        sharex_photo_editor_ui::show(services, files, image.map(|i| (i, Some("Screenshot".to_string()))), cx);
+    });
 }
 
 /// `TaskHelpers.OpenPhotoEditorTask`: the image in a window of its own; `done` gets the edited image when it closes,
 /// or `None`, and the task then goes on with the image it had.
 pub fn open_task(image: image::RgbaImage, task: &TaskSettings, done: impl FnOnce(Option<image::RgbaImage>, &mut App) + 'static, cx: &mut App) {
-    let services = services(task, cx);
-    sharex_photo_editor_ui::show_task(services, image, Some("Screenshot".to_string()), Box::new(done), cx);
+    let task = task.clone();
+    cx.defer(move |cx| {
+        let services = services(&task, cx);
+        sharex_photo_editor_ui::show_task(services, image, Some("Screenshot".to_string()), Box::new(done), cx);
+    });
 }
