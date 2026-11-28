@@ -140,7 +140,8 @@ pub struct HistoryView {
     drag: Option<Drag>,
     /// A press on a row or card that may become a drag of the selected files out of the window (HI-04).
     pub(crate) file_drag: sharex_ui::file_drag::Gesture,
-    /// The row under the pointer and the row a left press is held on, by item id (#697); set at each render.
+    /// The row under the pointer and the row a left press is held on, by row as the row elements' ids are (#697); set at
+    /// each render.
     pointer: Option<gpui::Entity<sharex_ui::list_item::ListPointer>>,
     filter_task: Option<Task<()>>,
     suppress_filter: bool,
@@ -1301,7 +1302,7 @@ impl HistoryView {
                         .when(selected, |d| d.bg(accent_gradient(&p)))
                         // `Control.Background.Hover` under the pointer, which a held press keeps (#697).
                         .map(|d| match &self.pointer {
-                            Some(pointer) => sharex_ui::list_item::hover_fill(d, item.id.to_string().into(), (!selected).then_some(p.control_background_hover), pointer, window, cx),
+                            Some(pointer) => sharex_ui::list_item::hover_fill(d, row.to_string().into(), (!selected).then_some(p.control_background_hover), pointer, window, cx),
                             None => d,
                         })
                         .child(line)
@@ -1727,8 +1728,8 @@ impl Render for HistoryView {
         for img in self.stale_images.drain(..) {
             let _ = window.drop_image(img);
         }
-        let (items, filtered) = (&self.items, &self.filtered);
-        self.pointer = Some(sharex_ui::list_item::pointer("history-list", |k| filtered.iter().any(|&i| items[i].id.to_string() == k), window, cx));
+        let rows = self.filtered.len();
+        self.pointer = Some(sharex_ui::list_item::pointer("history-list", |k| k.parse().is_ok_and(|r: usize| r < rows), window, cx));
         // The suggestions close when the search box loses the keyboard (`AutoCompleteBox.OnLostFocus`).
         if self.popup == Some(Popup::Search) && !self.search.read(cx).focus_handle(cx).is_focused(window) {
             self.popup = None;

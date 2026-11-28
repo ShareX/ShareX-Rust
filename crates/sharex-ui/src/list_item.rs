@@ -5,7 +5,8 @@
 //! pointer until it is released: while it is held no other item shows the pointer over it, and a `TreeViewItem` dragged
 //! off shows its rest look. GPUI's `hover()` drops after any key press until the pointer moves, `active()` stays on
 //! wherever the pointer goes, and `hover()` follows the pointer during a press, so both are tracked here instead, by
-//! each item's key (a filter can drop items or move them).
+//! each item's key (a filter can drop items or move them). The key must follow the item element's id: GPUI keeps an
+//! element's hover state under its id, so a key that moves while the id stays would light the wrong item.
 
 use gpui::{
     canvas, App, Context, DispatchPhase, Entity, HoverListenerMode, IntoElement, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
@@ -145,8 +146,8 @@ pub fn track<E: StatefulInteractiveElement>(element: E, key: SharedString, state
         .on_mouse_up_out(MouseButton::Left, move |_, _, cx| out.update(cx, |s, cx| set_held(s, None, cx)))
 }
 
-/// An empty element that notes in `state` when the pointer leaves the window, until it moves or presses in it again. Put
-/// it in the list, once.
+/// An empty element that notes in `state` when the pointer leaves the window, until it moves or presses in it again, and
+/// ends a held press when the pointer moves without the button. Put it in the list, once.
 pub fn exit_tracker(state: &Entity<ListPointer>) -> impl IntoElement {
     let state = state.clone();
     canvas(
@@ -166,9 +167,14 @@ pub fn exit_tracker(state: &Entity<ListPointer>) -> impl IntoElement {
                     mark(true, &exit, cx);
                 }
             });
-            window.on_mouse_event(move |_: &MouseMoveEvent, phase, _, cx| {
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture {
                     mark(false, &moved, cx);
+                    // A press whose release GPUI never got (a file dragged out of the window ends in the system's drag
+                    // loop) is over once the pointer moves without the button.
+                    if e.pressed_button != Some(MouseButton::Left) {
+                        moved.update(cx, |s, cx| set_held(s, None, cx));
+                    }
                 }
             });
             window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
