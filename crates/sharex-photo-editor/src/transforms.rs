@@ -282,7 +282,13 @@ fn transform_raster_keeping_overflow(
     let mut target = if opaque.is_empty() {
         RectI::new(0, 0, width, height)
     } else {
-        RectI::new(mapped.left.floor() as i32 - 1, mapped.top.floor() as i32 - 1, mapped.right.ceil() as i32 + 1, mapped.bottom.ceil() as i32 + 1)
+        // C# converts saturating and adds unchecked.
+        RectI::new(
+            (mapped.left.floor() as i32).wrapping_sub(1),
+            (mapped.top.floor() as i32).wrapping_sub(1),
+            (mapped.right.ceil() as i32).wrapping_add(1),
+            (mapped.bottom.ceil() as i32).wrapping_add(1),
+        )
     };
     // Keep a bounded margin around the canvas so huge scale factors cannot exhaust memory.
     target.intersect(RectI::new(-width, -height, width * 2, height * 2));

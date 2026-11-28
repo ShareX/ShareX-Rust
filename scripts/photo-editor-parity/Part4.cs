@@ -187,7 +187,7 @@ static class Part4
         using (SKBitmap wide = Surface(1, 8300, 3).Bitmap)
         {
             w.Add("tile/seam", ImageOps.Transform(wide, new SKMatrix(1, 0, 5.5f, 0, 1.3f, 1.25f, 0, 0, 1), 16400, 6, ResampleMethod.Bilinear));
-            w.Add("tile/seam_perspective", ImageOps.Transform(wide, new SKMatrix(1, 0, 5, 0, 1, 1, 0.00001f, 0, 1), 16400, 6, ResampleMethod.NearestNeighbor));
+            w.Add("tile/seam_perspective", ImageOps.Transform(wide, new SKMatrix(1, 0, 5, 0, 1, 1, 0.000001f, 0, 1), 16400, 6, ResampleMethod.NearestNeighbor));
         }
         // Text through a perspective crop (Arial, so the comparison runs where the font is installed).
         using (PhotoDocument textDoc = new(96, 48, 72, createBackground: false) { Title = "Test" })
