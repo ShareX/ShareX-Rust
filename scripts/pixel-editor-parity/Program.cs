@@ -21,6 +21,9 @@ Golden[] files =
     DrawScenarios.RasterChecks(),
     DrawScenarios.PainterChecks(),
     DrawScenarios.EffectChecks(),
+    OpsScenarios.OpsChecks(),
+    OpsScenarios.TilemapChecks(),
+    OpsScenarios.FontChecks(),
 ];
 foreach (Golden file in files)
 {
