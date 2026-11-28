@@ -11,7 +11,8 @@ set -e
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="$ROOT/target/photo-editor-ref/bin"
 EXE="$OUT/PhotoEditorRef"; [ -f "$EXE.exe" ] && EXE="$EXE.exe"
-dotnet build "$ROOT/scripts/photo-editor-parity/PhotoEditorRef.csproj" -c Release -o "$OUT" -v q >/dev/null
+mkdir -p "$OUT"
+dotnet build "$ROOT/scripts/photo-editor-parity/PhotoEditorRef.csproj" -c Release -o "$OUT" -v q > "$OUT/build.log" 2>&1 || { cat "$OUT/build.log"; exit 1; }
 EXE="$OUT/PhotoEditorRef"; [ -f "$EXE.exe" ] && EXE="$EXE.exe"
 if [ "${1:-}" = bench ]; then
     echo "C#:";   "$EXE" . bench
