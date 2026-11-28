@@ -19,7 +19,43 @@ public static class ExportScenarios
         sprites.Add(("colors", Sprite.FromBuffer(rng.Buffer(24, 20), "Colors", "Layer 1")));
         // A few colours, with ties.
         sprites.Add(("coarse", Sprite.FromBuffer(rng.Buffer(9, 7, true), "Coarse", "Layer 1")));
+        // Frames whose visible pixels differ in size and place, for trimming and packing (written by TrimSprite).
+        sprites.Add(("trim", SpriteFile.LoadProject(Path.Combine(goldenFolder, "export", "trim" + SpriteFile.ProjectExtension))));
         return sprites;
+    }
+
+    /// <summary>Saves the trim sprite as a project, so the Rust tests open the same one: blocks of different sizes and
+    /// places, an empty frame, sizes that tie, and a block repeated elsewhere (equal once trimmed).</summary>
+    public static void TrimSprite(string goldenFolder)
+    {
+        Rng rng = new(31);
+        Sprite sprite = new(16, 12) { Title = "Trim" };
+        GroupLayer root = new();
+        PixelLayer layer = new() { Name = "Layer 1" };
+        (int X, int Y, int W, int H)?[] blocks = [(1, 1, 4, 3), null, (6, 2, 5, 4), (0, 5, 4, 5), (9, 0, 5, 4), (2, 6, 3, 4), (11, 8, 4, 3)];
+        PixelBuffer? first = null;
+        List<FrameInfo> frames = [];
+        foreach ((int X, int Y, int W, int H)? block in blocks)
+        {
+            if (block is not (int x, int y, int w, int h))
+            {
+                layer.Cels.Add(null);
+            }
+            else
+            {
+                PixelBuffer buffer = new(16, 12);
+                for (int j = 0; j < h; j++)
+                    for (int i = 0; i < w; i++)
+                        buffer[x + i, y + j] = first != null && w == 4 && h == 3 ? first[1 + i, 1 + j] : rng.Color() | 0xFF000000;
+                first ??= buffer;
+                layer.Cels.Add(new Cel(new CelImage(buffer)));
+            }
+            frames.Add(new FrameInfo { Duration = 50 + frames.Count * 10 });
+        }
+        layer.Parent = root;
+        root.Children.Add(layer);
+        sprite.Adopt(root, frames, []);
+        SpriteFile.SaveProject(sprite, Path.Combine(goldenFolder, "export", "trim" + SpriteFile.ProjectExtension));
     }
 
     /// <summary>A buffer as its size and the 64-bit FNV-1a hash of its pixels (little-endian), for images too large to
@@ -35,6 +71,8 @@ public static class ExportScenarios
             }
         return $"{b.Width}x{b.Height}:{hash:X16}";
     }
+
+    public static readonly string[] SequenceNames = [".png", "walk.", "walk.cycle.png", "walk", "WALK.PNG"];
 
     public static List<int> AllFrames(Sprite sprite) => [.. Enumerable.Range(0, sprite.Frames.Count)];
 
@@ -70,6 +108,7 @@ public static class ExportScenarios
         Golden g = new("export");
         string files = Path.Combine(goldenFolder, "export");
         Directory.CreateDirectory(files);
+        TrimSprite(goldenFolder);
         string temp = Path.Combine(Path.GetTempPath(), "pixel-editor-export-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(temp);
         try
@@ -131,6 +170,9 @@ public static class ExportScenarios
             ExportOptions once = new() { Frames = [3, 0, 0, 5], Loop = false, Scale = 2 };
             SpriteFile.ExportGif(framesSprite, Path.Combine(files, "frames.once.gif"), once);
             SpriteFile.ExportApng(framesSprite, Path.Combine(files, "frames.once.apng.png"), once);
+            // A large frame of noise with more than 255 colours: the LZW dictionary fills and restarts many times.
+            Sprite noise = Sprite.FromBuffer(new Rng(37).Buffer(160, 120), "Noise", "Layer 1");
+            SpriteFile.ExportGif(noise, Path.Combine(files, "noise.gif"), new ExportOptions { Frames = [0] });
             g.Add("render", render);
             g.Add("plans", plans);
             g.Add("sheets", sheets);
@@ -145,6 +187,21 @@ public static class ExportScenarios
                 sequences[count.ToString(System.Globalization.CultureInfo.InvariantCulture)] = new JsonArray([.. written.Select(f => (JsonNode)Path.GetFileName(f))]);
             }
             g.Add("sequences", sequences);
+
+            // How .NET splits names: a name that is all extension, one ending in a dot, two dots, none.
+            JsonObject names = [];
+            foreach (string file in SequenceNames)
+            {
+                string folder = Path.Combine(temp, "names" + names.Count);
+                Directory.CreateDirectory(folder);
+                List<string> written = SpriteFile.ExportSequence(framesSprite, Path.Combine(folder, file), new ExportOptions { Frames = [0, 1] });
+                names[file] = new JsonObject
+                {
+                    ["sequence"] = new JsonArray([.. written.Select(f => (JsonNode)Path.GetFileName(f))]),
+                    ["json"] = Path.GetFileName(Path.ChangeExtension(Path.Combine(folder, file), ".json")),
+                };
+            }
+            g.Add("names", names);
         }
         finally
         {

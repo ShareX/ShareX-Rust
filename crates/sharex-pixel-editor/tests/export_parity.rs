@@ -30,6 +30,7 @@ fn sprites() -> Vec<(&'static str, Sprite)> {
     let mut rng = Rng::new(29);
     sprites.push(("colors", Sprite::from_buffer(rng.buffer(24, 20, false), "Colors", "Layer 1")));
     sprites.push(("coarse", Sprite::from_buffer(rng.buffer(9, 7, true), "Coarse", "Layer 1")));
+    sprites.push(("trim", project::load_project(&golden_dir("export").join("trim.sxpixel")).expect("trim project")));
     sprites
 }
 
@@ -103,7 +104,7 @@ fn frames_render_as_in_csharp() {
         variants.push(("no-top", ExportOptions { layer_filter: Some(&not_top), ..ExportOptions::default() }));
         let mut frames = Map::new();
         for (variant, options) in &variants {
-            let rendered = all_frames(&sprite).into_iter().map(|f| buffer(&export::render_frame(&sprite, f, options))).collect();
+            let rendered = all_frames(&sprite).into_iter().map(|f| buffer(&export::render_frame(&sprite, f, options).unwrap())).collect();
             frames.insert((*variant).to_owned(), Value::Array(rendered));
         }
         render.insert(name.to_owned(), Value::Object(frames));
@@ -112,8 +113,8 @@ fn frames_render_as_in_csharp() {
         let mut sprite_plans = Map::new();
         let mut sprite_sheets = Map::new();
         for (option, options) in sheet_options(&frames) {
-            let plan = export::plan_sheet(&sprite, &options);
-            let (sheet, cells) = export::render_sheet(&sprite, &options);
+            let plan = export::plan_sheet(&sprite, &options).unwrap();
+            let (sheet, cells) = export::render_sheet(&sprite, &options).unwrap();
             assert_eq!(cells, plan.cells, "{name} {option}: render_sheet's cells");
             sprite_plans.insert(
                 option.to_owned(),
@@ -149,6 +150,19 @@ fn frames_render_as_in_csharp() {
         sequences.insert(count.to_string(), Value::Array(names));
     }
     g.check("sequences", Value::Object(sequences));
+
+    // .NET's way of splitting names, for sequences and the sheet's JSON.
+    let mut names = Map::new();
+    for file in [".png", "walk.", "walk.cycle.png", "walk", "WALK.PNG"] {
+        let folder = Path::new("out");
+        let sequence = export::sequence_paths(&folder.join(file), 2)
+            .iter()
+            .map(|p| Value::String(p.file_name().unwrap().to_string_lossy().into_owned()))
+            .collect();
+        let json = export::sheet_json_path(&folder.join(file));
+        names.insert(file.to_owned(), json!({ "sequence": Value::Array(sequence), "json": json.file_name().unwrap().to_string_lossy() }));
+    }
+    g.check("names", Value::Object(names));
     g.finish();
 }
 
@@ -165,12 +179,17 @@ fn gifs_match_csharp_byte_for_byte() {
         assert!(gif == read_golden(&format!("{name}.gif")), "{name}.gif differs");
 
         let mut still = Vec::new();
-        export::to_indexed(&export::render_frame(&sprite, 0, &ExportOptions::default())).unwrap().save_gif(&mut still).unwrap();
+        export::to_indexed(&export::render_frame(&sprite, 0, &ExportOptions::default()).unwrap()).unwrap().save_gif(&mut still).unwrap();
         assert!(still == read_golden(&format!("{name}.still.gif")), "{name}.still.gif differs");
     }
     let sprite = sprites().into_iter().find(|(n, _)| *n == "frames").unwrap().1;
     let once = ExportOptions { frames: &[3, 0, 0, 5], looping: false, scale: 2, ..ExportOptions::default() };
     assert!(export::write_gif(&sprite, Vec::new(), &once, None).unwrap() == read_golden("frames.once.gif"), "frames.once.gif differs");
+
+    // A large frame of noise with more than 255 colours, so the LZW dictionary fills and restarts many times.
+    let noise = Sprite::from_buffer(Rng::new(37).buffer(160, 120, false), "Noise", "Layer 1");
+    let one = ExportOptions { frames: &[0], ..ExportOptions::default() };
+    assert!(export::write_gif(&noise, Vec::new(), &one, None).unwrap() == read_golden("noise.gif"), "noise.gif differs");
 }
 
 /// A PNG's chunks, with the zlib data of `IDAT` and `fdAT` inflated (an `fdAT` keeps its sequence number first).
@@ -257,7 +276,7 @@ fn means(rgb: &[u8]) -> [f64; 3] {
 #[test]
 fn jpeg_and_webp_frames_match_csharp() {
     for (name, sprite) in sprites() {
-        let frame = export::render_frame(&sprite, 0, &ExportOptions::default());
+        let frame = export::render_frame(&sprite, 0, &ExportOptions::default()).unwrap();
         // JPEG, quality 95, flattened on white. C#'s encoder subsamples the colour 4:2:0 and this one keeps it whole
         // (D065), so on these noisy frames single pixels differ a lot; each stays close to the frame here, and the
         // colours average out the same as C#'s.
@@ -289,7 +308,7 @@ fn exported_files_are_written() {
     assert_eq!(files.len(), frames.len());
     for (file, &f) in files.iter().zip(&frames) {
         let decoded = rgba(&std::fs::read(file).unwrap());
-        assert_eq!(codec::from_rgba(decoded.width(), decoded.height(), decoded.as_raw()), export::render_frame(&sprite, f, &options));
+        assert_eq!(codec::from_rgba(decoded.width(), decoded.height(), decoded.as_raw()), export::render_frame(&sprite, f, &options).unwrap());
     }
 
     export::export_sheet(&sprite, &folder.join("sheet.png"), &options).unwrap();
@@ -311,4 +330,37 @@ fn exported_files_are_written() {
     export::export_apng(&sprite, &folder.join("anim.png"), &options, Some(&mut |p| progress.push(p))).unwrap();
     assert_eq!(progress.last().copied(), Some(1.0));
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn bad_frames_and_sizes_are_errors() {
+    let sprite = sprites().into_iter().find(|(n, _)| *n == "frames").unwrap().1;
+    // C# throws reading the duration of a frame that does not exist (GIF, APNG and the sheet's JSON).
+    let missing = ExportOptions { frames: &[0, 99], ..ExportOptions::default() };
+    assert!(export::write_gif(&sprite, Vec::new(), &missing, None).is_err());
+    assert!(export::write_apng(&sprite, Vec::new(), &missing, None).is_err());
+    let (sheet, cells) = export::render_sheet(&sprite, &missing).unwrap();
+    assert!(export::sheet_json(&sprite, &missing, "sheet.png", &sheet, &cells).is_err());
+    let negative = ExportOptions { frames: &[-1], ..ExportOptions::default() };
+    assert!(export::write_gif(&sprite, Vec::new(), &negative, None).is_err());
+
+    // A scale of 0 or below is 1, as in C#.
+    let frames = [0, 1];
+    for scale in [0, -3] {
+        let options = ExportOptions { frames: &frames, scale, ..ExportOptions::default() };
+        let one = ExportOptions { frames: &frames, ..ExportOptions::default() };
+        assert_eq!(export::render_frame(&sprite, 0, &options).unwrap(), export::render_frame(&sprite, 0, &one).unwrap());
+        assert_eq!(export::plan_sheet(&sprite, &options).unwrap(), export::plan_sheet(&sprite, &one).unwrap());
+    }
+
+    // An export too large for a buffer is an error, not an abort: 6 x 4 at a scale past what fits.
+    let huge = ExportOptions { frames: &frames, scale: 1 << 15, ..ExportOptions::default() };
+    assert!(export::render_frame(&sprite, 0, &huge).is_err());
+    assert!(export::write_apng(&sprite, Vec::new(), &huge, None).is_err());
+    assert!(export::plan_sheet(&sprite, &huge).is_err());
+    let overflow = ExportOptions { frames: &frames, scale: i32::MAX, ..ExportOptions::default() };
+    assert!(export::render_frame(&sprite, 0, &overflow).is_err());
+    // A sheet whose layout is too wide for a buffer.
+    let wide = ExportOptions { frames: &frames, spacing: i32::MAX / 2, ..ExportOptions::default() };
+    assert!(export::render_sheet(&sprite, &wide).is_err());
 }

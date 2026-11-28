@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use crate::argb;
@@ -71,9 +71,53 @@ impl Default for ExportOptions<'_> {
     }
 }
 
-/// The extension of `path` as `Path.GetExtension` gives it: with its dot, or empty.
+/// The file name of `path` split as .NET splits it: `GetFileNameWithoutExtension` and `GetExtension`. The extension
+/// runs from the last dot, with the dot, so `.png` is all extension; a name ending in a dot has none and loses the dot.
+fn split_name(path: &Path) -> (String, String) {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match name.rfind('.') {
+        Some(i) if i + 1 == name.len() => (name[..i].to_owned(), String::new()),
+        Some(i) => (name[..i].to_owned(), name[i..].to_owned()),
+        None => (name, String::new()),
+    }
+}
+
+/// `Path.GetExtension`.
 fn extension_of(path: &Path) -> String {
-    path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default()
+    split_name(path).1
+}
+
+/// `Path.ChangeExtension(path, extension)`, with `extension` starting with its dot.
+fn change_extension(path: &Path, extension: &str) -> PathBuf {
+    path.with_file_name(format!("{}{extension}", split_name(path).0))
+}
+
+/// The size of a frame exported at `scale` (below 1 counts as 1), or an error when it cannot be one buffer. C# fails
+/// such an export with an exception the window shows.
+fn scaled_size(sprite: &Sprite, scale: i32) -> Result<(i32, i32)> {
+    let scale = scale.max(1);
+    match (sprite.width().checked_mul(scale), sprite.height().checked_mul(scale)) {
+        (Some(w), Some(h)) if i64::from(w) * i64::from(h) <= i64::from(i32::MAX) => Ok((w, h)),
+        _ => bail!("the export is too large ({} x {} at {scale}x)", sprite.width(), sprite.height()),
+    }
+}
+
+/// Checks that `count` buffers of `pixels` pixels can be had now (reserved and released), so that an export too large
+/// for the memory is an error rather than an abort.
+fn probe_pixels(pixels: i64, count: i64) -> Result<()> {
+    let len = usize::try_from(pixels.saturating_mul(count)).ok().context("the export is too large")?;
+    let mut probe: Vec<u32> = Vec::new();
+    probe.try_reserve_exact(len).ok().context("not enough memory to export the image")?;
+    Ok(())
+}
+
+/// C# reads `sprite.Frames[frame]` for the GIF and APNG durations and the sheet's JSON, which throws for a frame that
+/// does not exist.
+fn check_frames(sprite: &Sprite, frames: &[i32]) -> Result<()> {
+    if let Some(frame) = frames.iter().find(|&&f| f < 0 || f >= sprite.frame_count()) {
+        bail!("frame {frame} does not exist");
+    }
+    Ok(())
 }
 
 /// `EncodeImage`: the image as PNG, or as JPEG (flattened on white, at `quality` from 1 to 100) or WebP when the
@@ -120,24 +164,27 @@ fn mul_div255_round(a: i32, b: i32) -> i32 {
     (product + (product >> 8)) >> 8
 }
 
-/// `RenderFrame`: a frame flattened as it is exported, enlarged by the scale.
-pub fn render_frame(sprite: &Sprite, frame: i32, options: &ExportOptions) -> PixelBuffer {
+/// `RenderFrame`: a frame flattened as it is exported, enlarged by the scale. An error when the enlarged frame cannot
+/// be one buffer or the memory cannot hold it.
+pub fn render_frame(sprite: &Sprite, frame: i32, options: &ExportOptions) -> Result<PixelBuffer> {
+    let (width, height) = scaled_size(sprite, options.scale)?;
+    // The frame, and the enlarged frame with the scaler's passes.
+    probe_pixels(i64::from(width) * i64::from(height), 3)?;
     let flat = compositor::flatten(sprite, frame, false, options.layer_filter);
     if options.scale <= 1 {
-        return flat;
+        return Ok(flat);
     }
-    let (width, height) = (sprite.width() * options.scale, sprite.height() * options.scale);
-    if options.smooth_scale {
+    Ok(if options.smooth_scale {
         effects::resize(&flat, width, height, ResizeMethod::PixelArtScale)
     } else {
         flat.scale_nearest(width, height)
-    }
+    })
 }
 
 /// `ExportImage`: one frame as the image format the path's extension names (GIF through the palette writer).
 pub fn export_image(sprite: &Sprite, path: &Path, frame: i32, options: &ExportOptions, quality: i32) -> Result<()> {
     let extension = extension_of(path).to_lowercase();
-    let image = render_frame(sprite, frame, options);
+    let image = render_frame(sprite, frame, options)?;
     let bytes = if extension == ".gif" {
         let mut gif = Vec::new();
         to_indexed(&image)?.save_gif(&mut gif)?;
@@ -175,9 +222,10 @@ pub fn write_gif<W: Write>(
     options: &ExportOptions,
     mut progress: Option<&mut dyn FnMut(f32)>,
 ) -> Result<W> {
+    check_frames(sprite, options.frames)?;
     let mut gif = AnimatedGif::new(out, 0, options.looping);
     for (i, &frame) in options.frames.iter().enumerate() {
-        let image = to_indexed(&render_frame(sprite, frame, options))?;
+        let image = to_indexed(&render_frame(sprite, frame, options)?)?;
         gif.add_frame(&image, frame_duration(sprite, frame), 0, 0, true, Some(0))?;
         if let Some(report) = progress.as_deref_mut() {
             report((i + 1) as f32 / options.frames.len() as f32);
@@ -196,8 +244,9 @@ pub fn export_gif(sprite: &Sprite, path: &Path, options: &ExportOptions, progres
     Ok(())
 }
 
+/// The duration of a frame [`check_frames`] has checked.
 fn frame_duration(sprite: &Sprite, frame: i32) -> i32 {
-    sprite.frames.get(frame as usize).map_or(100, |f| f.duration)
+    sprite.frames[frame as usize].duration
 }
 
 /// `ExportApng` into a writer: an animated PNG, which keeps full colour and alpha. Every frame covers the whole image
@@ -208,8 +257,8 @@ pub fn write_apng<W: Write>(
     options: &ExportOptions,
     mut progress: Option<&mut dyn FnMut(f32)>,
 ) -> Result<W> {
-    let scale = options.scale.max(1);
-    let (width, height) = (sprite.width() * scale, sprite.height() * scale);
+    check_frames(sprite, options.frames)?;
+    let (width, height) = scaled_size(sprite, options.scale)?;
     out.write_all(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])?;
     let mut header = [0u8; 13];
     header[0..4].copy_from_slice(&width.to_be_bytes());
@@ -223,7 +272,7 @@ pub fn write_apng<W: Write>(
     write_chunk(&mut out, b"acTL", &control)?;
     let mut sequence = 0i32;
     for (i, &frame) in options.frames.iter().enumerate() {
-        let image = render_frame(sprite, frame, options);
+        let image = render_frame(sprite, frame, options)?;
         let mut frame_control = [0u8; 26];
         frame_control[0..4].copy_from_slice(&sequence.to_be_bytes());
         sequence += 1;
@@ -291,8 +340,7 @@ fn write_chunk(out: &mut impl Write, kind: &[u8; 4], data: &[u8]) -> Result<()> 
 /// The numbered files `ExportSequence` writes next to `path`: `name_01.png` and on, with at least two digits.
 pub fn sequence_paths(path: &Path, count: usize) -> Vec<PathBuf> {
     let directory = path.parent().unwrap_or(Path::new(""));
-    let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let extension = extension_of(path);
+    let (name, extension) = split_name(path);
     let digits = count.to_string().len().max(2);
     (0..count).map(|i| directory.join(format!("{name}_{:0digits$}{extension}", i + 1))).collect()
 }
@@ -302,7 +350,7 @@ pub fn export_sequence(sprite: &Sprite, path: &Path, options: &ExportOptions) ->
     let extension = extension_of(path);
     let files = sequence_paths(path, options.frames.len());
     for (file, &frame) in files.iter().zip(options.frames) {
-        let bytes = encode_image(&render_frame(sprite, frame, options), &extension, 95)?;
+        let bytes = encode_image(&render_frame(sprite, frame, options)?, &extension, 95)?;
         std::fs::write(file, bytes).with_context(|| format!("writing {}", file.display()))?;
     }
     Ok(files)
@@ -328,15 +376,14 @@ pub struct SheetCell {
     pub source_height: i32,
 }
 
-/// `PlanSheet`.
-pub fn plan_sheet(sprite: &Sprite, options: &ExportOptions) -> SheetPlan {
-    let scale = options.scale.max(1);
-    let (full_w, full_h) = (sprite.width() * scale, sprite.height() * scale);
+/// `PlanSheet`. An error when a frame or the sheet is too large to be one buffer.
+pub fn plan_sheet(sprite: &Sprite, options: &ExportOptions) -> Result<SheetPlan> {
+    let (full_w, full_h) = scaled_size(sprite, options.scale)?;
     let mut plan = SheetPlan::default();
     let mut image_of = Vec::with_capacity(options.frames.len());
     let mut sources = Vec::with_capacity(options.frames.len());
     for &frame in options.frames {
-        let mut image = render_frame(sprite, frame, options);
+        let mut image = render_frame(sprite, frame, options)?;
         let mut source = RectI::from_xywh(0, 0, full_w, full_h);
         if options.trim {
             source = image.content_bounds().unwrap_or(RectI::from_xywh(0, 0, 1, 1));
@@ -350,15 +397,18 @@ pub fn plan_sheet(sprite: &Sprite, options: &ExportOptions) -> SheetPlan {
         image_of.push(index);
         sources.push(source);
     }
-    let count = plan.images.len().max(1) as i32;
-    let (padding, spacing) = (options.padding, options.spacing);
+    // Worked out in 64 bits, so a sheet too large for a buffer is an error rather than an overflow.
+    let fit = |v: i64| i32::try_from(v).ok().context("the sprite sheet is too large");
+    let count = plan.images.len().max(1) as i64;
+    let (padding, spacing) = (i64::from(options.padding), i64::from(options.spacing));
+    let (width, height);
     if options.layout == SheetLayout::Packed {
         // Shelf packing: tallest images first, filling rows up to a width that keeps the sheet roughly square.
-        let area: i64 = plan.images.iter().map(|i| i64::from(i.width() + spacing) * i64::from(i.height() + spacing)).sum();
+        let area: i64 = plan.images.iter().map(|i| (i64::from(i.width()) + spacing) * (i64::from(i.height()) + spacing)).sum();
         let widest = plan.images.iter().map(PixelBuffer::width).max().unwrap_or(1);
-        let row_width = widest.max((area as f64).sqrt().ceil() as i32);
+        let row_width = i64::from(widest.max((area as f64).sqrt().ceil() as i32));
         let mut positions = vec![PointI::new(0, 0); plan.images.len()];
-        let (mut x, mut y, mut shelf, mut used_w) = (0, 0, 0, 0);
+        let (mut x, mut y, mut shelf, mut used_w) = (0i64, 0i64, 0i64, 0i64);
         let mut order: Vec<usize> = (0..plan.images.len()).collect();
         // LINQ's OrderByDescending then ThenByDescending is a stable sort.
         order.sort_by(|&a, &b| {
@@ -366,36 +416,37 @@ pub fn plan_sheet(sprite: &Sprite, options: &ExportOptions) -> SheetPlan {
             b.height().cmp(&a.height()).then(b.width().cmp(&a.width()))
         });
         for i in order {
-            let image = &plan.images[i];
-            if x > 0 && x + image.width() > row_width {
+            let (w, h) = (i64::from(plan.images[i].width()), i64::from(plan.images[i].height()));
+            if x > 0 && x + w > row_width {
                 y += shelf + spacing;
                 x = 0;
                 shelf = 0;
             }
-            positions[i] = PointI::new(padding + x, padding + y);
-            x += image.width() + spacing;
+            positions[i] = PointI::new(fit(padding + x)?, fit(padding + y)?);
+            x += w + spacing;
             used_w = used_w.max(x - spacing);
-            shelf = shelf.max(image.height());
+            shelf = shelf.max(h);
         }
         plan.positions = positions;
-        plan.width = padding * 2 + used_w.max(1);
-        plan.height = padding * 2 + (y + shelf).max(1);
+        width = padding * 2 + used_w.max(1);
+        height = padding * 2 + (y + shelf).max(1);
     } else {
         let trimmed = options.trim && !plan.images.is_empty();
-        let cell_w = if trimmed { plan.images.iter().map(PixelBuffer::width).max().unwrap_or(0) } else { full_w };
-        let cell_h = if trimmed { plan.images.iter().map(PixelBuffer::height).max().unwrap_or(0) } else { full_h };
+        let cell_w = i64::from(if trimmed { plan.images.iter().map(PixelBuffer::width).max().unwrap_or(0) } else { full_w });
+        let cell_h = i64::from(if trimmed { plan.images.iter().map(PixelBuffer::height).max().unwrap_or(0) } else { full_h });
         let columns = match options.layout {
             SheetLayout::Horizontal => count,
             SheetLayout::Vertical => 1,
-            _ => options.columns.clamp(1, count),
+            _ => i64::from(options.columns).clamp(1, count),
         };
         let rows = (count + columns - 1) / columns;
-        for i in 0..plan.images.len() as i32 {
-            plan.positions.push(PointI::new(padding + i % columns * (cell_w + spacing), padding + i / columns * (cell_h + spacing)));
+        for i in 0..plan.images.len() as i64 {
+            plan.positions.push(PointI::new(fit(padding + i % columns * (cell_w + spacing))?, fit(padding + i / columns * (cell_h + spacing))?));
         }
-        plan.width = padding * 2 + columns * cell_w + (columns - 1) * spacing;
-        plan.height = padding * 2 + rows * cell_h + (rows - 1) * spacing;
+        width = padding * 2 + columns * cell_w + (columns - 1) * spacing;
+        height = padding * 2 + rows * cell_h + (rows - 1) * spacing;
     }
+    (plan.width, plan.height) = (fit(width)?, fit(height)?);
     for (&index, &source) in image_of.iter().zip(&sources) {
         let (image, at) = (&plan.images[index], plan.positions[index]);
         plan.cells.push(SheetCell {
@@ -405,17 +456,23 @@ pub fn plan_sheet(sprite: &Sprite, options: &ExportOptions) -> SheetPlan {
             source_height: full_h,
         });
     }
-    plan
+    Ok(plan)
 }
 
-/// `RenderSheet`: the frames laid out on one image, and where each went.
-pub fn render_sheet(sprite: &Sprite, options: &ExportOptions) -> (PixelBuffer, Vec<SheetCell>) {
-    let plan = plan_sheet(sprite, options);
-    let mut sheet = PixelBuffer::new(plan.width.max(1), plan.height.max(1));
+/// `RenderSheet`: the frames laid out on one image, and where each went. An error when the sheet is too large to be
+/// one buffer or the memory cannot hold it.
+pub fn render_sheet(sprite: &Sprite, options: &ExportOptions) -> Result<(PixelBuffer, Vec<SheetCell>)> {
+    let plan = plan_sheet(sprite, options)?;
+    let (width, height) = (plan.width.max(1), plan.height.max(1));
+    if i64::from(width) * i64::from(height) > i64::from(i32::MAX) {
+        bail!("the sprite sheet is too large ({width} x {height})");
+    }
+    probe_pixels(i64::from(width) * i64::from(height), 1)?;
+    let mut sheet = PixelBuffer::new(width, height);
     for (image, at) in plan.images.iter().zip(&plan.positions) {
         sheet.blit(image, at.x, at.y, false, 255);
     }
-    (sheet, plan.cells)
+    Ok((sheet, plan.cells))
 }
 
 #[derive(Serialize)]
@@ -503,8 +560,10 @@ struct JsonSheet {
 /// The JSON `ExportSheet` writes beside a sheet named `image_name` (with extension): each frame's rectangle, trim and
 /// duration, and the sprite's tags and slices at the sheet's scale.
 pub fn sheet_json(sprite: &Sprite, options: &ExportOptions, image_name: &str, sheet: &PixelBuffer, cells: &[SheetCell]) -> Result<String> {
+    check_frames(sprite, options.frames)?;
+    anyhow::ensure!(cells.len() <= options.frames.len(), "a sheet cell for a frame not in the options");
     let scale = options.scale.max(1);
-    let name = Path::new(image_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = split_name(Path::new(image_name)).0;
     let scaled = |r: RectI| JsonRect { x: r.left * scale, y: r.top * scale, w: r.width() * scale, h: r.height() * scale };
     let metadata = JsonSheet {
         frames: cells
@@ -556,15 +615,20 @@ pub fn sheet_json(sprite: &Sprite, options: &ExportOptions, image_name: &str, sh
     Ok(serde_json::to_string_pretty(&metadata)?)
 }
 
+/// Where `ExportSheet` writes the JSON for a sheet at `path`: `Path.ChangeExtension(path, ".json")`.
+pub fn sheet_json_path(path: &Path) -> PathBuf {
+    change_extension(path, ".json")
+}
+
 /// `ExportSheet`: the sheet image, and beside it (same name, `.json`) its metadata unless that is turned off.
 pub fn export_sheet(sprite: &Sprite, path: &Path, options: &ExportOptions) -> Result<()> {
-    let (sheet, cells) = render_sheet(sprite, options);
+    let (sheet, cells) = render_sheet(sprite, options)?;
     std::fs::write(path, encode_image(&sheet, &extension_of(path), 95)?).with_context(|| format!("writing {}", path.display()))?;
     if !options.write_metadata {
         return Ok(());
     }
     let image_name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let json = sheet_json(sprite, options, &image_name, &sheet, &cells)?;
-    let json_path = path.with_extension("json");
+    let json_path = sheet_json_path(path);
     std::fs::write(&json_path, json).with_context(|| format!("writing {}", json_path.display()))
 }
