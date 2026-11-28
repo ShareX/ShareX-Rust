@@ -1,0 +1,269 @@
+//! Flattens a layer tree into pixels (`Core/Compositor.cs`): blend modes, opacity and fill opacity, masks, clipping
+//! masks, groups (isolated and pass-through) and artboards.
+//!
+//! The C# compositor draws with Skia where Skia has the blend mode and with the CPU maths of [`crate::blend`]
+//! otherwise; this one draws the same calls with tiny-skia, a port of Skia's raster pipeline, so the Skia paths give
+//! the same pixels to within rounding (the parity tests measure it).
+
+use tiny_skia::{Pixmap, Rect as SkRect, Transform};
+
+use crate::blend::{self, LayerBlendMode};
+use crate::color::{self, round_byte};
+use crate::skia::{self, SkBlend};
+use crate::document::PhotoDocument;
+use crate::geometry::RectI;
+use crate::layer::{GroupContent, Layer, LayerContent};
+use crate::surface::{Mask, copy_into, new_pixmap};
+
+/// What is being rendered: the document size and the document area the target covers (`RenderContext`).
+#[derive(Clone, Copy, Debug)]
+pub struct RenderContext {
+    pub document_width: i32,
+    pub document_height: i32,
+    pub area: RectI,
+}
+
+/// Renders the document into a document-sized target, touching only `area` (`Compositor.Render`).
+pub fn render(document: &PhotoDocument, target: &mut Pixmap, mut area: RectI) {
+    area.intersect(document.bounds());
+    area.intersect(RectI::new(0, 0, target.width() as i32, target.height() as i32));
+    if area.is_empty() {
+        return;
+    }
+    let context = RenderContext { document_width: document.width(), document_height: document.height(), area };
+    let mut accumulator = new_pixmap(area.width(), area.height());
+    let children: Vec<&Layer> = document.root().children().iter().collect();
+    render_children(&children, &mut accumulator, &context);
+    // Clear the area and copy the result in (clip, Clear, then draw with Src).
+    for y in area.top..area.bottom {
+        let w = target.width() as usize;
+        let i = (y as usize * w + area.left as usize) * 4;
+        target.data_mut()[i..i + area.width() as usize * 4].fill(0);
+    }
+    copy_into(target, &accumulator, area.left, area.top);
+}
+
+/// The whole document flattened (`Compositor.Flatten`).
+pub fn flatten(document: &PhotoDocument) -> Pixmap {
+    let mut result = new_pixmap(document.width(), document.height());
+    render(document, &mut result, document.bounds());
+    result
+}
+
+/// A set of layers, bottom to top, rendered as if they were the only content of the document
+/// (`Compositor.RenderLayers`).
+pub fn render_layers(document: &PhotoDocument, layers: &[&Layer]) -> Pixmap {
+    let mut result = new_pixmap(document.width(), document.height());
+    let context = RenderContext { document_width: document.width(), document_height: document.height(), area: document.bounds() };
+    render_children(layers, &mut result, &context);
+    result
+}
+
+/// One layer with its mask, at document size, ignoring the layer's own visibility (`Compositor.RenderLayer`).
+pub fn render_layer(document: &PhotoDocument, layer: &Layer, apply_mask: bool) -> Pixmap {
+    let context = RenderContext { document_width: document.width(), document_height: document.height(), area: document.bounds() };
+    render_layer_content(layer, &context, apply_mask)
+}
+
+/// The paint alpha byte C# draws with: `(byte)Math.Round(alpha * 255)`.
+fn paint_alpha(alpha: f32) -> u8 {
+    round_byte(alpha * 255.0)
+}
+
+fn draw(target: &mut Pixmap, source: &Pixmap, x: i32, y: i32, mode: SkBlend, alpha: u8) {
+    skia::draw(target, source, x, y, mode, alpha);
+}
+
+fn render_children(children: &[&Layer], accumulator: &mut Pixmap, context: &RenderContext) {
+    let mut i = 0;
+    while i < children.len() {
+        let layer = children[i];
+
+        let mut clipped: Vec<&Layer> = Vec::new();
+        let mut j = i + 1;
+        while j < children.len() && children[j].is_clipped && !layer.is_clipped {
+            clipped.push(children[j]);
+            j += 1;
+        }
+
+        if !layer.visible {
+            i = j;
+            continue;
+        }
+
+        if let LayerContent::Group(group) = &layer.content
+            && layer.blend_mode == LayerBlendMode::PassThrough
+            && !group.is_artboard()
+            && clipped.is_empty()
+        {
+            render_pass_through(layer, group, accumulator, context);
+            i += 1;
+            continue;
+        }
+
+        if clipped.is_empty() && try_draw_raster_direct(layer, accumulator, context) {
+            i += 1;
+            continue;
+        }
+
+        let mut content = render_layer_content(layer, context, true);
+        if !clipped.is_empty() {
+            render_clipped_run(&clipped, &mut content, context);
+            i = j - 1;
+        }
+        let mode = if layer.blend_mode == LayerBlendMode::PassThrough { LayerBlendMode::Normal } else { layer.blend_mode };
+        composite(accumulator, &content, mode, layer.opacity);
+        i += 1;
+    }
+}
+
+/// Plain pixel layers (no mask and a mode Skia has) are drawn straight onto the accumulator, which saves a
+/// document-sized bitmap per layer (`TryDrawRasterDirect`).
+fn try_draw_raster_direct(layer: &Layer, accumulator: &mut Pixmap, context: &RenderContext) -> bool {
+    let LayerContent::Raster(raster) = &layer.content else { return false };
+    if layer.mask.is_some() && layer.mask_enabled {
+        return false;
+    }
+    if layer.blend_mode == LayerBlendMode::Dissolve {
+        return false;
+    }
+    let Some(blend) = layer.blend_mode.to_skia() else { return false };
+    let alpha = layer.opacity * layer.fill_opacity;
+    let area = context.area;
+    if alpha <= 0.0 || !raster.surface_bounds().intersects_with(area) {
+        return true;
+    }
+    draw(accumulator, raster.surface.pixmap(), raster.offset.x - area.left, raster.offset.y - area.top, blend, paint_alpha(alpha.clamp(0.0, 1.0)));
+    true
+}
+
+/// Layers clipped to the layer below them: each is cut to that layer's alpha and blended keeping the base's alpha
+/// (`RenderClippedRun`).
+fn render_clipped_run(clipped: &[&Layer], base_content: &mut Pixmap, context: &RenderContext) {
+    let clip_alpha = base_content.clone();
+    let full = RectI::new(0, 0, base_content.width() as i32, base_content.height() as i32);
+    for layer in clipped.iter().filter(|l| l.visible) {
+        let mut content = render_layer_content(layer, context, true);
+        draw(&mut content, &clip_alpha, 0, 0, SkBlend::DstIn, 255);
+        blend::blend_bitmaps(base_content, &content, layer.blend_mode, layer.opacity, full, true);
+    }
+}
+
+/// A pass-through group renders its children into what is below it; with partial opacity or a mask the result is
+/// mixed back by that weight (`RenderPassThrough`).
+fn render_pass_through(layer: &Layer, group: &GroupContent, accumulator: &mut Pixmap, context: &RenderContext) {
+    let children: Vec<&Layer> = group.children.iter().collect();
+    let mask = layer.mask.as_ref().filter(|_| layer.mask_enabled);
+    if layer.opacity >= 1.0 && mask.is_none() {
+        render_children(&children, accumulator, context);
+        return;
+    }
+    let mut result = accumulator.clone();
+    render_children(&children, &mut result, context);
+    lerp_into(accumulator, &result, |x, y| layer.opacity * mask_weight(mask, context, x, y));
+}
+
+fn mask_weight(mask: Option<&Mask>, context: &RenderContext, x: i32, y: i32) -> f32 {
+    match mask {
+        None => 1.0,
+        Some(m) => m.get(x + context.area.left, y + context.area.top) as f32 / 255.0,
+    }
+}
+
+fn lerp_into(destination: &mut Pixmap, source: &Pixmap, weight: impl Fn(i32, i32) -> f32) {
+    let width = destination.width() as i32;
+    let src = source.data();
+    for (i, px) in destination.data_mut().chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i as i32 % width, i as i32 / width);
+        let w = weight(x, y);
+        if w <= 0.0 {
+            continue;
+        }
+        let s = color::load(&src[i * 4..i * 4 + 4]);
+        color::store(px, color::lerp_premul(color::load(px), s, w));
+    }
+}
+
+/// Every pixel scaled by a weight below 1 (`ScaleAlpha`).
+fn scale_alpha(pixmap: &mut Pixmap, weight: impl Fn(i32, i32) -> f32) {
+    let width = pixmap.width() as i32;
+    for (i, px) in pixmap.data_mut().chunks_exact_mut(4).enumerate() {
+        let w = weight(i as i32 % width, i as i32 / width);
+        if w < 1.0 {
+            color::store(px, color::scale_pixel(color::load(px), (w.clamp(0.0, 1.0) * 255.0) as i32));
+        }
+    }
+}
+
+/// Draws rendered layer content onto what is below, with Skia where it has the mode (`Composite`).
+fn composite(destination: &mut Pixmap, source: &Pixmap, mode: LayerBlendMode, opacity: f32) {
+    if opacity <= 0.0 {
+        return;
+    }
+    match mode.to_skia().filter(|_| mode != LayerBlendMode::Dissolve) {
+        Some(blend) => draw(destination, source, 0, 0, blend, paint_alpha(opacity)),
+        None => {
+            let full = RectI::new(0, 0, destination.width() as i32, destination.height() as i32);
+            blend::blend_bitmaps(destination, source, mode, opacity, full, false);
+        }
+    }
+}
+
+/// A layer's content as an area-sized bitmap, with fill opacity and its mask (`RenderLayerContent`).
+fn render_layer_content(layer: &Layer, context: &RenderContext, apply_mask: bool) -> Pixmap {
+    let area = context.area;
+    let render_area = area;
+    let mut content = new_pixmap(render_area.width(), render_area.height());
+    match &layer.content {
+        LayerContent::Group(group) => render_group_isolated(group, &mut content, context, render_area),
+        // Source-over onto transparent pixels is a copy.
+        LayerContent::Raster(raster) => {
+            copy_into(&mut content, raster.surface.pixmap(), raster.offset.x - render_area.left, raster.offset.y - render_area.top)
+        }
+    }
+
+    let mut result = content;
+    if layer.fill_opacity < 1.0 && !layer.is_group() {
+        scale_alpha(&mut result, |_, _| layer.fill_opacity);
+    }
+
+    if apply_mask
+        && layer.mask_enabled
+        && let Some(mask) = &layer.mask
+    {
+        draw(&mut result, &mask.to_alpha_pixmap(), -area.left, -area.top, SkBlend::DstIn, 255);
+    }
+    result
+}
+
+fn render_group_isolated(group: &GroupContent, target: &mut Pixmap, context: &RenderContext, render_area: RectI) {
+    let inner = RenderContext { area: render_area, ..*context };
+    let children: Vec<&Layer> = group.children.iter().collect();
+    if let Some(artboard) = group.artboard_bounds {
+        let mut content = new_pixmap(target.width() as i32, target.height() as i32);
+        if let Some(rect) = SkRect::from_xywh(
+            (artboard.left - render_area.left) as f32,
+            (artboard.top - render_area.top) as f32,
+            artboard.width() as f32,
+            artboard.height() as f32,
+        ) {
+            let c = group.artboard_background;
+            let mut paint = tiny_skia::Paint::default();
+            paint.set_color_rgba8(c.r, c.g, c.b, c.a);
+            paint.anti_alias = false;
+            content.fill_rect(rect, &paint, Transform::identity(), None);
+        }
+        render_children(&children, &mut content, &inner);
+        // Draw clipped to the artboard rectangle.
+        let clip = RectI::intersection(
+            RectI::from_xywh(artboard.left - render_area.left, artboard.top - render_area.top, artboard.width(), artboard.height()),
+            RectI::new(0, 0, target.width() as i32, target.height() as i32),
+        );
+        if clip.width() > 0 && clip.height() > 0 {
+            let part = crate::surface::crop(&content, clip);
+            draw(target, &part, clip.left, clip.top, SkBlend::SrcOver, 255);
+        }
+        return;
+    }
+    render_children(&children, target, &inner);
+}
