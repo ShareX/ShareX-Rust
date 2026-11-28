@@ -2,15 +2,14 @@
 //! from the recipe a project stores, and running them on a smart object's source.
 //!
 //! A C# smart filter holds a delegate built from its recipe; here [`apply`] reads the recipe each time. The Image
-//! Editor's effects (`library` recipes) come in the next part of PE-03: until then they are kept as stored and leave
-//! the image as it is.
+//! Editor's effects (`library` recipes) are [`crate::imaging::library_effects`].
 
 use tiny_skia::Pixmap;
 
 use crate::adjustment::AdjustmentSettings;
 use crate::color::Color;
 use crate::geometry::RectI;
-use crate::imaging::adjustments;
+use crate::imaging::{adjustments, library_effects};
 use crate::imaging::filters::{self, FilterContext, FilterDefinition, FilterValues, dotnet_float};
 use crate::kinds::{SmartFilter, SmartFilterRecipe};
 
@@ -69,8 +68,8 @@ pub fn restore(name: &str, key: &str, enabled: bool, recipe: Option<&SmartFilter
             SmartFilter { name: name.into(), key: key.into(), enabled: true, recipe: Some(recipe.clone()) }
         }
         ADJUSTMENT_KIND if recipe.adjustment.is_some() => SmartFilter { name: name.into(), key: key.into(), enabled: true, recipe: Some(recipe.clone()) },
-        // The Image Editor's effects: checked against their library in the next part.
-        LIBRARY_KIND => SmartFilter { name: name.into(), key: key.into(), enabled: true, recipe: Some(recipe.clone()) },
+        // An Image Editor effect: its type must exist and every stored value must read back.
+        LIBRARY_KIND if library_effects::restorable(recipe) => SmartFilter { name: name.into(), key: key.into(), enabled: true, recipe: Some(recipe.clone()) },
         _ => return None,
     };
     restored.enabled = enabled;
@@ -89,8 +88,8 @@ fn merged_values(definition: &FilterDefinition, stored: Option<&FilterValues>) -
     values
 }
 
-/// Runs a smart filter on an image: its filter, its adjustment, or (for now) nothing for an Image Editor effect or a
-/// filter without a recipe.
+/// Runs a smart filter on an image: its filter, its adjustment or its Image Editor effect; nothing for a filter
+/// without a recipe.
 pub fn apply(filter: &SmartFilter, source: &Pixmap) -> Pixmap {
     let Some(recipe) = &filter.recipe else { return source.clone() };
     match recipe.kind.as_str() {
@@ -111,6 +110,7 @@ pub fn apply(filter: &SmartFilter, source: &Pixmap) -> Pixmap {
             }
             None => source.clone(),
         },
+        LIBRARY_KIND => library_effects::apply(recipe, source),
         _ => source.clone(),
     }
 }

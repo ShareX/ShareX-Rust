@@ -168,5 +168,14 @@ static class Part9Bench
             for (int i = 0; i < runs; i++) f.Apply(source, values, Part9.Context).Dispose();
             Console.WriteLine($"{f.Category}|{f.Name}: {sw.Elapsed.TotalMilliseconds / runs:F1} ms");
         }
+        // What a library smart filter adds around its effect: ToUnpremul and ImageOps.Convert.
+        System.Diagnostics.Stopwatch convert = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < 3; i++)
+        {
+            using SKBitmap unpremul = new(new SKImageInfo(source.Width, source.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul));
+            using (SKPixmap pixmap = source.PeekPixels()) pixmap.ReadPixels(unpremul.Info, unpremul.GetPixels(), unpremul.RowBytes);
+            ImageOps.Convert(unpremul).Dispose();
+        }
+        Console.WriteLine($"Library round trip: {convert.Elapsed.TotalMilliseconds / 3:F1} ms");
     }
 }

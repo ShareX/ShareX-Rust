@@ -753,12 +753,34 @@ pub fn number_box(
     p: &Palette,
     d: &sharex_theme::Density,
 ) -> gpui::Div {
+    number_box_spin(id, enabled, (true, true), width, input, up, down, p, d)
+}
+
+/// [`number_box`] whose spinner buttons can be disabled on their own (`spin`: up, down), as `NumericUpDown` disables
+/// a button at its end of the range and both while the typed text isn't a number it takes (`SetValidSpinDirection`):
+/// such a button is filled and its chevron dimmed as in a disabled box (measured on the C# app, dark: 88 fill over
+/// 46, chevrons about 151), and takes no press.
+#[allow(clippy::too_many_arguments)]
+pub fn number_box_spin(
+    id: &str,
+    enabled: bool,
+    spin: (bool, bool),
+    width: f32,
+    input: impl IntoElement,
+    up: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    down: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    p: &Palette,
+    d: &sharex_theme::Density,
+) -> gpui::Div {
     let look = number_spinner_look(enabled, p);
+    let off = number_spinner_look(false, p);
+    let (up_on, down_on) = (enabled && spin.0, enabled && spin.1);
     let hover = hsla(p.control_background_hover);
     let frame = settings_text_box(enabled, p, d).w(px(width)).h(px(d.settings_number_box_height)).pr(px(0.0));
     // Without its border the box keeps the text where the border left it.
     let frame = if look.text_border { frame } else { frame.border_0().pl(px(d.settings_control_padding.left + TEXT_BOX_BORDER)) };
-    let button = |suffix: &str, glyph: &'static str| {
+    let button = |suffix: &str, glyph: &'static str, on: bool| {
+        let look = if on { &look } else { &off };
         div()
             .id(SharedString::from(format!("{id}-{suffix}")))
             .h_full()
@@ -770,18 +792,18 @@ pub fn number_box(
     };
     let (up_button, down_button) = if look.text_border {
         (
-            button("up", sharex_icons::app::CHEVRON_UP).w(px(34.0)).border_l_1().border_color(hsla(p.border)),
-            button("down", sharex_icons::app::CHEVRON_DOWN).w(px(34.0)).border_l_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
+            button("up", sharex_icons::app::CHEVRON_UP, up_on).w(px(34.0)).border_l_1().border_color(hsla(p.border)),
+            button("down", sharex_icons::app::CHEVRON_DOWN, down_on).w(px(34.0)).border_l_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
         )
     } else {
         // The frame has no border here: the buttons draw the spinner's own on the top, right and bottom.
         (
-            button("up", sharex_icons::app::CHEVRON_UP).w(px(34.0 - TEXT_BOX_BORDER)).border_t_1().border_b_1().border_color(hsla(p.border)),
-            button("down", sharex_icons::app::CHEVRON_DOWN).w(px(34.0 + TEXT_BOX_BORDER)).border_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
+            button("up", sharex_icons::app::CHEVRON_UP, false).w(px(34.0 - TEXT_BOX_BORDER)).border_t_1().border_b_1().border_color(hsla(p.border)),
+            button("down", sharex_icons::app::CHEVRON_DOWN, false).w(px(34.0 + TEXT_BOX_BORDER)).border_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
         )
     };
-    let up_button = up_button.when(enabled, |b| b.hover(move |s| s.bg(hover)).on_click(up));
-    let down_button = down_button.when(enabled, |b| b.hover(move |s| s.bg(hover)).on_click(down));
+    let up_button = up_button.when(up_on, |b| b.hover(move |s| s.bg(hover)).on_click(up));
+    let down_button = down_button.when(down_on, |b| b.hover(move |s| s.bg(hover)).on_click(down));
     frame.child(div().flex_1().child(input)).child(crate::text_menu::keeps_press(div().h_full().flex()).child(up_button).child(down_button))
 }
 
