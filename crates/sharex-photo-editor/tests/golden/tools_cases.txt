@@ -1,0 +1,22 @@
+tools 0|doc 300 200; viewport 800 600 1; dumpview; fit; dumpview; initial; dumpview; fill; dumpview; actual; dumpview
+tools 1|doc 3000 2000; viewport 800 600 1.25; initial; dumpview; zoomstep 1 400 300; dumpview; zoomstep 1 10 10; dumpview; zoomstep 0 700 500; dumpview; zoomat 3.7 123.5 456.25; dumpview
+tools 2|doc 64 48; viewport 640 480 1.5; view 3 90 12.5 -7.25; dumpview; view 2.5 45 0 0; dumpview; view 0.37 270 3 4; dumpview; view 1 180 0.5 0.5; dumpview
+tools 3|doc 64 48; viewport 640 480 1; tool Hand; options; down 100 100 - 1 1; move 130 90 - 1 1; move 160 120 - 1 1; up 160 120 - 1 1; down 10 10 - 2 1; up 10 10 - 2 1
+tools 4|doc 64 48; viewport 640 480 1; tool Hand; option actual 0 click; option fit 1 click; option fill 2 click
+tools 5|doc 64 48; viewport 640 480 1; tool RotateView; options; down 400 240 - 1 1; move 320 340 - 1 1; options; move 250 200 S 1 1; up 250 200 S 1 1; options; key Escape -
+tools 6|doc 64 48; viewport 640 480 1; tool RotateView; option rotation 1 n:30; option rotation 1 n:-200; option reset 4 click; key Enter -
+tools 7|doc 64 48; viewport 640 480 1; tool Zoom; options; down 300 200 - 1 1; up 301 201 - 1 1; down 300 200 A 1 1; up 300 200 A 1 1; down 200 200 - 1 1; move 260 220 - 1 1; move 150 220 - 1 1; up 150 220 - 1 1
+tools 8|doc 64 48; viewport 640 480 1; tool Zoom; option scrubby 2 b:0; options; down 250 150 - 1 1; move 400 300 - 1 1; up 400 300 - 1 1; option in 0 click; option out 1 click; option actual 3 click
+tools 9|doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Eyedropper; options; down 100 100 - 1 1; move 130 120 - 1 1; up 130 120 - 1 1; down 160 120 A 1 1; up 160 120 A 1 1; down 5 5 - 1 1; down 100 100 - 1 0
+tools 10|doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Eyedropper; option size 1 i:2; option layers 3 i:0; option ring 4 b:0; options; down 150 110 - 1 1; up 150 110 - 1 1; option size 1 i:6; down 150 110 - 1 1
+tools 11|doc 32 24; viewport 320 240 1; view 4 0 0 0; tool ColorSampler; options; down 100 100 - 1 1; up 100 100 - 1 1; down 200 150 - 1 1; up 200 150 - 1 1; down 102 99 - 1 1; move 120 140 - 1 1; up 120 140 - 1 1; down 120 141 A 1 1; options; option clear 2 click; option clear 2 click
+tools 12|doc 32 24; viewport 320 240 1; view 4 0 0 0; tool ColorSampler; down 10 10 - 1 1; down 30 10 - 1 1; down 50 10 - 1 1; down 70 10 - 1 1; down 90 10 - 1 1; down 110 10 - 1 1; down 130 10 - 1 1; down 150 10 - 1 1; down 170 10 - 1 1; down 190 10 - 1 1; down 210 10 - 1 1; option size 1 i:2; options
+tools 13|doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Note; options; down 100 100 - 1 1; answer Hello; down 104 104 - 1 1; up 104 104 - 1 1; answer Edited; down 104 104 - 1 1; move 160 140 - 1 1; up 160 140 - 1 1; down 30 30 - 1 1; cancel; down 162 142 A 1 1
+tools 14|doc 32 24; viewport 320 240 2; view 4 0 0 0; tool Note; option author 1 t:Someone; down 60 60 - 1 1; answer First; down 61 61 - 1 1; up 61 61 - 1 1; cancel; option clear 3 click; options
+tools 15|doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Count; options; down 100 100 - 1 1; up 100 100 - 1 1; down 140 100 - 1 1; up 140 100 - 1 1; down 101 101 - 1 1; move 180 180 - 1 1; up 180 180 - 1 1; options; option add 3 click; options; down 60 60 - 1 1; options; option group 2 i:0; options; option marker 6 n:7; option label 10 n:20; options; option clear 13 click; options; down 140 100 A 1 1; options
+manager 0|dump; select Zoom; dump; select Hand; dump; select Zoom; dump
+manager 1|shortcut I -; dump; shortcut I -; dump; shortcut I S; dump; shortcut I S; dump; shortcut I S; dump; shortcut I S; dump; shortcut I S; dump; shortcut I S; dump
+manager 2|shortcut B -; dump; shortcut M S; dump; shortcut M S; dump; shortcut M S; dump; shortcut X -; dump; shortcut B C; dump; shortcut H -; dump; shortcut R -; dump; shortcut Z -; dump; shortcut H S; dump
+manager 3|select Pencil; dump; shortcut E -; dump; shortcut B -; dump; select Lasso; shortcut L S; dump; shortcut L -; dump
+manager 4|layout Zoom,Hand/Eyedropper,Count,Nope,Zoom/Brush | Ruler,Note; dump; shortcut I -; dump; shortcut I S; dump
+manager 5|layout | Hand,RotateView,Zoom,Move; dump; layout | ; dump; layout Brush | ; dump

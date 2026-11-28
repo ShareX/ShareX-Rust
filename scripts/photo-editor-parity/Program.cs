@@ -28,6 +28,7 @@ if (args.Length > 1 && args[1] == "bench")
     else if (args.Length > 2 && args[2] == "filters") Part9Bench.Run();
     else if (args.Length > 2 && args[2] == "brushes") Part11Bench.Run();
     else if (args.Length > 2 && args[2] == "retouch") Part12Bench.Run();
+    else if (args.Length > 2 && args[2] == "tools") Part13Bench.Run();
     else Bench.Run();
     return;
 }
@@ -57,6 +58,7 @@ Part9.Write(output);
 Part10.Write(output);
 Part11.Write(output);
 Part12.Write(output);
+Part13.Write(output);
 Console.WriteLine($"wrote {output}");
 
 static class Cases
