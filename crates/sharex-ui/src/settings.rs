@@ -170,21 +170,6 @@ impl Row {
         }
     }
 
-    /// Whether the row's control is enabled now. Rows without an enabled state always are.
-    pub fn is_enabled(&self, cx: &App) -> bool {
-        match self {
-            Row::Check { enabled, .. }
-            | Row::Combo { enabled, .. }
-            | Row::Menu { enabled, .. }
-            | Row::Text { enabled, .. }
-            | Row::TextArea { enabled, .. }
-            | Row::Number { enabled, .. }
-            | Row::Buttons { enabled, .. } => enabled.as_ref().is_none_or(|e| e(cx)),
-            Row::Visible { row, .. } => row.is_enabled(cx),
-            _ => true,
-        }
-    }
-
     pub fn password(self) -> Self {
         match self {
             Row::Text { label, get, set, code_menu, enabled, .. } => Row::Text { label, get, set, password: true, code_menu, enabled },
@@ -479,6 +464,18 @@ impl SettingsView {
         state
     }
 
+    /// Whether the stored value of the box at `key` changed since its last render while the box doesn't have the
+    /// focus (its section was turned on, so it shows the hotkey's own value, or another row wrote it), so the box
+    /// should show it. What is typed in the box is stored as it is typed, so it doesn't count.
+    fn stored_changed(&mut self, key: &str, value: &str, focused: bool) -> bool {
+        let synced = self.synced.entry(key.to_string()).or_insert_with(|| value.to_string());
+        if *synced == value {
+            return false;
+        }
+        *synced = value.to_string();
+        !focused
+    }
+
     /// The state of a [`Row::TextArea`] box, made on its first render: wrapping, and as tall as its lines so the box
     /// can centre them and grow with them ([`crate::text_area::centred`]).
     fn text_area(&mut self, key: &str, value: String, set: Set<String>, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
@@ -586,7 +583,10 @@ impl SettingsView {
             Row::Text { label, get, set, password, code_menu, enabled } => {
                 let value = get(cx);
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
-                let state = self.input(&key, value, set.clone(), *password, window, cx);
+                let state = self.input(&key, value.clone(), set.clone(), *password, window, cx);
+                if self.stored_changed(&key, &value, state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != value.as_str() {
+                    state.update(cx, |s, cx| s.set_value(value, window, cx));
+                }
                 // A disabled box takes no input and no pointer, so neither its menu nor its variables open, and Tab
                 // passes it by.
                 crate::focus::skip_input(&state, !enabled, cx);
@@ -601,7 +601,10 @@ impl SettingsView {
             Row::TextArea { label, get, set, min_height, enabled } => {
                 let value = get(cx);
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
-                let state = self.text_area(&key, value, set.clone(), window, cx);
+                let state = self.text_area(&key, value.clone(), set.clone(), window, cx);
+                if self.stored_changed(&key, &value, state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != value.as_str() {
+                    state.update(cx, |s, cx| s.set_value(value, window, cx));
+                }
                 crate::focus::skip_input(&state, !enabled, cx);
                 let size = gpui::component::Size::XSmall;
                 // `TextBox` text: Inter 14, at its own line height (ascent and descent), as Avalonia lays the lines.
@@ -640,6 +643,9 @@ impl SettingsView {
                     })
                 };
                 let state = self.input(&key, format_number(value), set_text, false, window, cx);
+                if self.stored_changed(&key, &format_number(value), state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != format_number(value) {
+                    state.update(cx, |s, cx| s.set_value(format_number(value), window, cx));
+                }
                 crate::focus::skip_input(&state, !enabled, cx);
                 let step = |delta: f64| {
                     let set = set.clone();
