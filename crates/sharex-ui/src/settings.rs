@@ -817,24 +817,17 @@ impl Render for SettingsView {
                     .flex()
                     .items_center()
                     .relative()
-                    // `TreeViewItemBackground*` at rest, with the pointer over it and pressed. Selected, the solid accent
-                    // fill (not the gradient) is outlined inside in `Accent.Border` (`ShareX.BoxShadow.Accent.Outline`,
-                    // which shows when the fill is close to the background). The 1px border replaces 1px of padding.
-                    .map(|d| {
-                        let d = if selected {
-                            let inner = sharex_theme::Thickness::ltrb(item.left - 1.0, item.top - 1.0, item.right - 1.0, item.bottom - 1.0);
-                            crate::flyout::thickness_padding(d, inner).border_1().border_color(hsla(p.accent_border))
-                        } else {
-                            crate::flyout::thickness_padding(d, item)
-                        };
-                        crate::list_item::item(d, &brushes, selected, n, &held, cx)
-                    })
-                    .when(is_parent, |d| d.child(div().absolute().left(px(if selected { 9.0 } else { 10.0 })).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::CHEVRON_DOWN, 16.0, chevron))))
+                    // `TreeViewItemBackground*` at rest, with the pointer over it and pressed; selected, the solid accent
+                    // fill, not the gradient.
+                    .map(|d| crate::list_item::item(crate::flyout::thickness_padding(d, item), &brushes, selected, n, &held, cx))
+                    // Selected, the fill is outlined inside in `Accent.Border` (`ShareX.BoxShadow.Accent.Outline`, which
+                    // shows when the fill is close to the background). A child rather than a border, so the focus ring
+                    // drawn after it covers it, as Avalonia's adorner covers the item: GPUI paints a border over children.
+                    .when(selected, |d| d.child(div().absolute().inset_0().rounded(px(4.0)).border_1().border_color(hsla(p.accent_border))))
+                    .when(is_parent, |d| d.child(div().absolute().left(px(10.0)).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::CHEVRON_DOWN, 16.0, chevron))))
                     .child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
-                    // Over the item's bounds, as Avalonia's adorner: the selected item's 1px outline would put an
-                    // absolute child 1px inside them.
-                    .when(ring && selected, |d| d.child(div().absolute().top(px(-1.0)).bottom(px(-1.0)).left(px(-1.0)).right(px(-1.0)).child(crate::combo::focus_ring(&p))))
+                    .when(ring && selected, |d| d.child(crate::combo::focus_ring(&p)))
                     .map(|d| {
                         let view = cx.entity().downgrade();
                         crate::focus::select_on_press(d, &focus, n, current, move |_, cx| {
