@@ -173,7 +173,7 @@ fn box_blur_v(src: &[u8], dst: &mut [u8], width: usize, height: usize, r: i32) {
         return;
     }
     let h = height as i32;
-    let columns = par_map(width, |x| {
+    let columns = par_map(width, height, |x| {
         let window = r * 2 + 1;
         let mut sum = 0i32;
         for y in -r - 1..r {
@@ -202,7 +202,7 @@ pub fn distance_transform(mask: &MaskData, to_selected: bool, threshold: u8) -> 
     let mut grid: Vec<f32> =
         mask.data().iter().map(|&v| if (v >= threshold) == to_selected { 0.0 } else { INF }).collect();
     // Down each column, then across each row.
-    let columns = par_map(width, |x| {
+    let columns = par_map(width, height, |x| {
         let f: Vec<f32> = (0..height).map(|y| grid[y * width + x]).collect();
         transform_1d(&f)
     });

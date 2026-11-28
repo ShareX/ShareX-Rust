@@ -63,18 +63,14 @@ impl HdrPreset {
     }
 }
 
-const fn preset(name_key: Key, radius: f32, strength: f32, smooth_edges: bool, gamma: f32, exposure: f32, detail: f32, shadow: f32, highlight: f32, vibrance: f32, saturation: f32) -> HdrPreset {
-    HdrPreset { name_key, radius, strength, smooth_edges, gamma, exposure, detail, shadow, highlight, vibrance, saturation }
-}
-
 /// `HdrToning.Presets`, in the dialog's order.
 pub const PRESETS: [HdrPreset; 6] = [
-    preset(s::HdrToning_PresetDefault, 300.0, 0.52, false, 1.0, 0.0, 30.0, 0.0, 0.0, 0.0, 20.0),
-    preset(s::HdrToning_PresetFlat, 300.0, 0.52, true, 1.4, 0.0, 0.0, 20.0, -20.0, 0.0, 0.0),
-    preset(s::HdrToning_PresetMonochromatic, 300.0, 0.52, false, 1.0, 0.0, 30.0, 0.0, 0.0, 0.0, -100.0),
-    preset(s::HdrToning_PresetPhotorealistic, 300.0, 0.8, true, 1.1, 0.0, 30.0, 10.0, -10.0, 10.0, 10.0),
-    preset(s::HdrToning_PresetSaturated, 300.0, 0.52, false, 1.0, 0.0, 30.0, 0.0, 0.0, 40.0, 40.0),
-    preset(s::HdrToning_PresetSurrealistic, 40.0, 2.0, false, 1.0, 0.0, 120.0, 30.0, -30.0, 20.0, 40.0),
+    HdrPreset { name_key: s::HdrToning_PresetDefault, radius: 300.0, strength: 0.52, smooth_edges: false, gamma: 1.0, exposure: 0.0, detail: 30.0, shadow: 0.0, highlight: 0.0, vibrance: 0.0, saturation: 20.0 },
+    HdrPreset { name_key: s::HdrToning_PresetFlat, radius: 300.0, strength: 0.52, smooth_edges: true, gamma: 1.4, exposure: 0.0, detail: 0.0, shadow: 20.0, highlight: -20.0, vibrance: 0.0, saturation: 0.0 },
+    HdrPreset { name_key: s::HdrToning_PresetMonochromatic, radius: 300.0, strength: 0.52, smooth_edges: false, gamma: 1.0, exposure: 0.0, detail: 30.0, shadow: 0.0, highlight: 0.0, vibrance: 0.0, saturation: -100.0 },
+    HdrPreset { name_key: s::HdrToning_PresetPhotorealistic, radius: 300.0, strength: 0.8, smooth_edges: true, gamma: 1.1, exposure: 0.0, detail: 30.0, shadow: 10.0, highlight: -10.0, vibrance: 10.0, saturation: 10.0 },
+    HdrPreset { name_key: s::HdrToning_PresetSaturated, radius: 300.0, strength: 0.52, smooth_edges: false, gamma: 1.0, exposure: 0.0, detail: 30.0, shadow: 0.0, highlight: 0.0, vibrance: 40.0, saturation: 40.0 },
+    HdrPreset { name_key: s::HdrToning_PresetSurrealistic, radius: 40.0, strength: 2.0, smooth_edges: false, gamma: 1.0, exposure: 0.0, detail: 120.0, shadow: 30.0, highlight: -30.0, vibrance: 20.0, saturation: 40.0 },
 ];
 
 /// `HdrToning.ApplyPreset`: sets a preset's sliders and resets the toning curve; the method is left as it is.
@@ -288,7 +284,7 @@ impl ToneGrid {
                 box_line(&source[y * width..(y + 1) * width], 1, width, radius, |i, v| row[i] = v);
             }
         });
-        let columns = par_map(width, |x| {
+        let columns = par_map(width, height, |x| {
             let mut column = vec![0f32; height];
             box_line(&rows[x..], width, height, radius, |i, v| column[i] = v);
             column

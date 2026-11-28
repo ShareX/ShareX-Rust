@@ -4,7 +4,9 @@
 use tiny_skia::Pixmap;
 
 use crate::color::{self, Color};
+use crate::imaging::adjustments::rows_per_chunk;
 use crate::imaging::color_math::{self as cm, clamp, max_nan};
+use crate::imaging::par_chunks_mut;
 use crate::surface::{Mask, MaskData};
 
 /// `FloodFill.Select`: a mask of the pixels within `tolerance` (0..255, the largest channel difference) of the seed
@@ -64,13 +66,14 @@ pub fn select_color(source: &Pixmap, color: u32, tolerance: i32, seed: Option<(i
             }
         }
     } else {
-        for y in 0..height {
-            for x in 0..width {
-                if matches(x, y) {
-                    m[(y * width + x) as usize] = 255;
+        par_chunks_mut(m, w * rows_per_chunk(height), |start, chunk| {
+            for (i, v) in chunk.iter_mut().enumerate() {
+                let i = (start + i) as i32;
+                if matches(i % width, i / width) {
+                    *v = 255;
                 }
             }
-        }
+        });
     }
     if anti_alias {
         antialias_edges(mask.make_mut());
@@ -137,14 +140,15 @@ fn unpremul(p: u32) -> u32 {
 pub fn color_range(source: &Pixmap, samples: &[Color], fuzziness: f32) -> Mask {
     let (width, height) = (source.width() as i32, source.height() as i32);
     let range = max_nan(1.0, fuzziness);
-    let data: Vec<u8> = source
-        .data()
-        .chunks_exact(4)
-        .map(|px| {
-            let (r, g, b, _) = cm::unpack(color::load(px));
-            (color_coverage(r, g, b, samples, range) * 255.0) as u8
-        })
-        .collect();
+    let mut data = vec![0u8; width as usize * height as usize];
+    let pixels = source.data();
+    par_chunks_mut(&mut data, width as usize * rows_per_chunk(height), |start, chunk| {
+        for (i, v) in chunk.iter_mut().enumerate() {
+            let at = (start + i) * 4;
+            let (r, g, b, _) = cm::unpack(color::load(&pixels[at..at + 4]));
+            *v = (color_coverage(r, g, b, samples, range) * 255.0) as u8;
+        }
+    });
     Mask::from_data(width, height, data)
 }
 
