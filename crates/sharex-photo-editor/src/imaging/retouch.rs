@@ -207,12 +207,7 @@ impl LiveWire {
     /// The live wire over an image's edges: a Sobel gradient of its luminance after a 1.5 px Gaussian blur.
     pub fn new(image: &Pixmap) -> LiveWire {
         let (width, height) = (image.width() as i32, image.height() as i32);
-        Self::from_gradient(width, height, compute_gradient(image, width, height))
-    }
-
-    /// The live wire over a gradient already worked out, row by row (`width * height` values).
-    pub fn from_gradient(width: i32, height: i32, gradient: Vec<f32>) -> LiveWire {
-        assert_eq!(gradient.len(), (width * height) as usize, "gradient size");
+        let gradient = compute_gradient(image, width, height);
         // `Enumerable.Max`.
         let max = gradient.iter().copied().reduce(|a, b| if b > a || b.is_nan() { b } else { a }).unwrap_or(0.0);
         let max = max_nan(1e-3, max);

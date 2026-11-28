@@ -8,6 +8,7 @@
 #   scripts/photo-editor-parity/regenerate.sh bench adjustments   # the same for the adjustments and flood fill
 #   scripts/photo-editor-parity/regenerate.sh bench filters   # the same for the Filter menu
 #   scripts/photo-editor-parity/regenerate.sh bench brushes   # the same for brush strokes
+#   scripts/photo-editor-parity/regenerate.sh bench retouch   # the same for healing, selection and fill
 #
 # Needs the .NET SDK and Windows (the legacy project targets net11.0-windows). The cases are in Program.cs and
 # Commands.cs; the Rust side builds the same documents in crates/sharex-photo-editor/tests.
@@ -18,6 +19,11 @@ EXE="$OUT/PhotoEditorRef"; [ -f "$EXE.exe" ] && EXE="$EXE.exe"
 mkdir -p "$OUT"
 dotnet build "$ROOT/scripts/photo-editor-parity/PhotoEditorRef.csproj" -c Release -o "$OUT" -v q > "$OUT/build.log" 2>&1 || { cat "$OUT/build.log"; exit 1; }
 EXE="$OUT/PhotoEditorRef"; [ -f "$EXE.exe" ] && EXE="$EXE.exe"
+if [ "${1:-}" = bench ] && [ "${2:-}" = retouch ]; then
+    echo "C#:";   "$EXE" . bench retouch
+    echo "Rust:"; cargo run -q --release -p sharex-photo-editor --example bench_retouch --manifest-path "$ROOT/Cargo.toml"
+    exit
+fi
 if [ "${1:-}" = bench ] && [ "${2:-}" = brushes ]; then
     echo "C#:";   "$EXE" . bench brushes
     echo "Rust:"; cargo run -q --release -p sharex-photo-editor --example bench_brushes --manifest-path "$ROOT/Cargo.toml"
