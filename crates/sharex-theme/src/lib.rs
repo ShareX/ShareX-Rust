@@ -362,10 +362,6 @@ pub struct ListItemBrushes {
     pub selected: Rgba8,
     pub selected_pointer_over: Rgba8,
     pub selected_pressed: Rgba8,
-    /// Whether the pressed look needs the pointer over the item too. `TreeViewItem`'s pressed setters are on
-    /// `:pressed /template/ Border#PART_LayoutRoot:pointerover`, so an item whose press was dragged off it (the press
-    /// holds the pointer) shows its rest look until the pointer comes back.
-    pub pressed_needs_pointer: bool,
 }
 
 /// A list item's state, as Avalonia's `:selected`, `:pointerover` and `:pressed` pseudo-classes.
@@ -377,10 +373,11 @@ pub struct ListItemState {
 }
 
 impl ListItemBrushes {
-    /// The background of an item in `state`. A press wins over the pointer being over the item, as Fluent's
-    /// `:pressed` setters come after its `:pointerover` ones.
+    /// The background of an item in `state`. A press shows only while the pointer is over the item, as `TreeViewItem`'s
+    /// pressed setters are on `:pressed /template/ Border#PART_LayoutRoot:pointerover` (a press dragged off the item,
+    /// which holds the pointer, shows its rest look), and then wins, as they come after the `:pointerover` ones.
     pub fn background(&self, state: ListItemState) -> Rgba8 {
-        let pressed = state.pressed && (state.pointer_over || !self.pressed_needs_pointer);
+        let pressed = state.pressed && state.pointer_over;
         match (state.selected, pressed, state.pointer_over) {
             (false, false, false) => self.rest,
             (false, false, true) => self.pointer_over,
@@ -411,7 +408,6 @@ impl Palette {
             selected: self.accent_start,
             selected_pointer_over: self.accent_light1,
             selected_pressed: self.accent_dark1,
-            pressed_needs_pointer: true,
         }
     }
 }
@@ -501,8 +497,6 @@ mod tests {
             // A press dragged off the item (held) shows the item at rest.
             assert_eq!(b.background(state(true, false, true)), b.selected);
             assert_eq!(b.background(state(false, false, true)), b.rest);
-            let held_anywhere = ListItemBrushes { pressed_needs_pointer: false, ..b };
-            assert_eq!(held_anywhere.background(state(true, false, true)), b.selected_pressed);
         }
     }
 }

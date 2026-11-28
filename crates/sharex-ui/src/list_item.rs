@@ -1,63 +1,80 @@
 //! A list item's background at rest, with the pointer over it and pressed, for the lists that take Fluent's item looks
 //! ([`sharex_theme::ListItemBrushes`], #697).
 //!
-//! A left press on an Avalonia item holds the pointer until it is released, so while it is held no other item shows
-//! the pointer over it, and a `TreeViewItem` dragged off shows its rest look. GPUI's `active()` stays on wherever the
-//! pointer goes and its `hover()` follows the pointer during a press, so the held item is tracked here instead.
+//! Avalonia's `:pointerover` follows the pointer whatever the keyboard does, and a left press on an item holds the
+//! pointer until it is released: while it is held no other item shows the pointer over it, and a `TreeViewItem` dragged
+//! off shows its rest look. GPUI's `hover()` drops after any key press until the pointer moves, `active()` stays on
+//! wherever the pointer goes, and `hover()` follows the pointer during a press, so both are tracked here instead.
 
-use gpui::{App, Entity, InteractiveElement, MouseButton, MouseMoveEvent, SharedString, Styled, Window};
+use gpui::{App, Context, Entity, HoverListenerMode, MouseButton, SharedString, StatefulInteractiveElement, Styled, Window};
 use sharex_theme::{ListItemBrushes, ListItemState, Rgba8};
 
-/// Which item of the list `list` a left press is held on, kept across frames.
-pub fn held(list: &str, window: &mut Window, cx: &mut App) -> Entity<Option<usize>> {
-    window.use_keyed_state(SharedString::from(format!("{list}-held")), cx, |_, _| None)
+/// Which item of a list the pointer is over, and which one a left press is held on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ListPointer {
+    pub over: Option<usize>,
+    pub held: Option<usize>,
 }
 
-/// The backgrounds of item `index`: at rest, and with the pointer over it. `None` for the second while a press is
-/// held on another item, which holds the pointer.
-pub fn looks(brushes: &ListItemBrushes, selected: bool, index: usize, held: Option<usize>) -> (Rgba8, Option<Rgba8>) {
-    let look = |pointer_over, pressed| brushes.background(ListItemState { selected, pointer_over, pressed });
-    let over = match held {
-        Some(h) if h == index => Some(look(true, true)),
-        Some(_) => None,
-        None => Some(look(true, false)),
-    };
-    let rest = look(false, held == Some(index));
-    (rest, over)
+/// The pointer state of the list `list`, kept across frames. A press ends when the window is deactivated, as the
+/// press's pointer capture does in Avalonia.
+pub fn pointer(list: &str, window: &mut Window, cx: &mut App) -> Entity<ListPointer> {
+    let state = window.use_keyed_state(SharedString::from(format!("{list}-pointer")), cx, |_, _| ListPointer::default());
+    if !window.is_window_active() && state.read(cx).held.is_some() {
+        state.update(cx, |s, _| s.held = None);
+    }
+    state
 }
 
-/// Gives `element`, item `index` of the list whose press is tracked in `held`, its backgrounds in each state.
-pub fn item<E: InteractiveElement + Styled>(element: E, brushes: &ListItemBrushes, selected: bool, index: usize, held: &Entity<Option<usize>>, cx: &App) -> E {
-    let (rest, over) = looks(brushes, selected, index, *held.read(cx));
-    let (down, up, out, moved) = (held.clone(), held.clone(), held.clone(), held.clone());
-    let element = element.bg(crate::hsla(rest));
-    let element = match over {
-        Some(over) => element.hover(move |s| s.bg(crate::hsla(over))),
-        None => element,
-    };
+/// The background of item `index`.
+pub fn background(brushes: &ListItemBrushes, selected: bool, index: usize, p: ListPointer) -> Rgba8 {
+    // A held press keeps the pointer: no other item is under it until the press ends.
+    let pointer_over = p.over == Some(index) && p.held.is_none_or(|h| h == index);
+    brushes.background(ListItemState { selected, pointer_over, pressed: p.held == Some(index) })
+}
+
+/// Gives `element`, item `index` of the list whose pointer is tracked in `state`, its background, and tracks the pointer
+/// over it and a left press on it.
+pub fn item<E: StatefulInteractiveElement + Styled>(
+    element: E,
+    brushes: &ListItemBrushes,
+    selected: bool,
+    index: usize,
+    state: &Entity<ListPointer>,
+    window: &Window,
+    cx: &App,
+) -> E {
+    let mut p = *state.read(cx);
+    // Windows sends no event when the pointer leaves the window (X11, Wayland and macOS do, and `on_hover` ends there).
+    if crate::sys::pointer_left_window(window) {
+        p.over = None;
+    }
+    let (hover, down, up, out) = (state.clone(), state.clone(), state.clone(), state.clone());
     element
-        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-            down.update(cx, |h, cx| {
-                *h = Some(index);
+        .bg(crate::hsla(background(brushes, selected, index, p)))
+        .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+        .on_hover(move |&over, _, cx| {
+            hover.update(cx, |s, cx| {
+                if over {
+                    s.over = Some(index);
+                } else if s.over == Some(index) {
+                    s.over = None;
+                } else {
+                    return;
+                }
                 cx.notify();
             })
         })
-        .on_mouse_up(MouseButton::Left, move |_, _, cx| release(&up, cx))
-        .on_mouse_up_out(MouseButton::Left, move |_, _, cx| release(&out, cx))
-        // A release GPUI never delivered (the window lost the pointer while it was held) ends the press on the next move.
-        .on_mouse_move(move |e: &MouseMoveEvent, _, cx| {
-            if e.pressed_button != Some(MouseButton::Left) {
-                release(&moved, cx);
-            }
-        })
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| down.update(cx, |s, cx| set_held(s, Some(index), cx)))
+        .on_mouse_up(MouseButton::Left, move |_, _, cx| up.update(cx, |s, cx| set_held(s, None, cx)))
+        .on_mouse_up_out(MouseButton::Left, move |_, _, cx| out.update(cx, |s, cx| set_held(s, None, cx)))
 }
 
-fn release(held: &Entity<Option<usize>>, cx: &mut App) {
-    held.update(cx, |h, cx| {
-        if h.take().is_some() {
-            cx.notify();
-        }
-    });
+fn set_held(s: &mut ListPointer, held: Option<usize>, cx: &mut Context<ListPointer>) {
+    if s.held != held {
+        s.held = held;
+        cx.notify();
+    }
 }
 
 #[cfg(test)]
@@ -67,18 +84,15 @@ mod tests {
     #[test]
     fn a_held_press_shows_on_its_item_only_while_the_pointer_is_over_it_and_stops_the_others_hovering() {
         let b = sharex_theme::Palette::dark().tree_view_item();
-        // Nothing held: the pointer over an item shows its pointer-over look.
-        assert_eq!(looks(&b, false, 1, None), (b.rest, Some(b.pointer_over)));
-        assert_eq!(looks(&b, true, 0, None), (b.selected, Some(b.selected_pointer_over)));
+        let at = |over, held| ListPointer { over, held };
+        // Nothing held: the item under the pointer shows its pointer-over look, the others their rest look.
+        assert_eq!(background(&b, false, 1, at(Some(1), None)), b.pointer_over);
+        assert_eq!(background(&b, true, 0, at(Some(0), None)), b.selected_pointer_over);
+        assert_eq!(background(&b, true, 0, at(Some(1), None)), b.selected);
         // Held on item 0 (a left press selects it at once): pressed while the pointer is over it, at rest off it.
-        assert_eq!(looks(&b, true, 0, Some(0)), (b.selected, Some(b.selected_pressed)));
-        // The other items show nothing under the pointer while the press is held.
-        assert_eq!(looks(&b, false, 2, Some(0)), (b.rest, None));
-    }
-
-    #[test]
-    fn an_item_whose_press_needs_no_pointer_keeps_its_pressed_look_off_it() {
-        let b = ListItemBrushes { pressed_needs_pointer: false, ..sharex_theme::Palette::light().tree_view_item() };
-        assert_eq!(looks(&b, true, 3, Some(3)), (b.selected_pressed, Some(b.selected_pressed)));
+        assert_eq!(background(&b, true, 0, at(Some(0), Some(0))), b.selected_pressed);
+        assert_eq!(background(&b, true, 0, at(Some(2), Some(0))), b.selected);
+        // The item the held press was dragged onto shows nothing under the pointer.
+        assert_eq!(background(&b, false, 2, at(Some(2), Some(0))), b.rest);
     }
 }
