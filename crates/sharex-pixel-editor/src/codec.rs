@@ -236,7 +236,7 @@ fn without_png_profiles(format: image::ImageFormat, file: &[u8]) -> Result<std::
 }
 
 /// The CRC-32 a PNG chunk ends with.
-fn crc32(data: &[u8]) -> u32 {
+pub(crate) fn crc32(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &byte in data {
         crc ^= u32::from(byte);
