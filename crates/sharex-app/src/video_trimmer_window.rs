@@ -358,9 +358,12 @@ impl VideoTrimmerWindow {
     }
 
     /// `ShowErrorRequested`: a message box over this window.
+    /// Deferred: a failed load is found while the window draws, and the box disables this window.
     fn show_error(&self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        let mb = crate::message_box::MessageBox::new(text, tr(t::VideoTrimmer_Title).to_owned(), crate::message_box::Buttons::Ok).icon(crate::message_box::Icon::Error);
-        crate::message_box::show_over(Some(window.window_handle()), mb, |_, _, _| {}, cx);
+        cx.defer_in(window, move |_, window, cx| {
+            let mb = crate::message_box::MessageBox::new(text, tr(t::VideoTrimmer_Title).to_owned(), crate::message_box::Buttons::Ok).icon(crate::message_box::Icon::Error);
+            crate::message_box::show_over(Some(window.window_handle()), mb, |_, _, _| {}, cx);
+        });
     }
 
     /// Takes in what the player did: the load, the newest frame, the position, playing.
