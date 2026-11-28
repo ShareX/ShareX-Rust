@@ -318,7 +318,7 @@ fn produce_text_layout() -> String {
 fn fonts_available() -> bool {
     let ok = Font::family_exists("Segoe UI") && Font::family_exists("Arial") && Font::family_exists("Candara");
     if !ok {
-        println!("Segoe UI or Arial is not installed: skipping the text comparison");
+        println!("Segoe UI, Arial or Candara is not installed: skipping the text comparison");
     }
     ok
 }
