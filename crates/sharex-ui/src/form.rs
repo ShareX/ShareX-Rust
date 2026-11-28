@@ -619,7 +619,8 @@ type SwitchToggle = Rc<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>;
 struct SwitchClicks {
     /// The knob's release is not a click: set by the knob before the switch's click for that release comes.
     suppress: Cell<bool>,
-    /// A key or a screen reader toggled the switch: a press on the knob is over, as the next frame would see.
+    /// A key (or a touch tap) toggled the switch while its knob was pressed: the press is over, as the next frame
+    /// would see. A new press clears it. A screen reader's click comes as a mouse click.
     toggled: Cell<bool>,
 }
 
@@ -864,12 +865,13 @@ impl Element for SwitchKnob {
         let on = self.on;
         let origin = frame.pill.origin;
         window.on_mouse_event({
-            let state = frame.state.clone();
+            let (state, clicks) = (frame.state.clone(), self.clicks.clone());
             move |e: &MouseDownEvent, phase, window, cx| {
                 if e.button != MouseButton::Left {
                     return;
                 }
                 if phase == DispatchPhase::Capture {
+                    clicks.toggled.set(false);
                     if state.read(cx).cancelled {
                         state.update(cx, |s, _| s.cancelled = false);
                     }
