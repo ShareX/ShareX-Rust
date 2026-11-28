@@ -7998,7 +7998,6 @@ dependencies = [
  "sharex-theme",
  "sharex-ui",
  "tiny-skia",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

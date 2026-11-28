@@ -9,6 +9,7 @@ use gpui::{canvas, fill, point, px, size, Bounds, ContentMask, Corners, Hsla, In
 use sharex_photo_editor::geometry::RectI;
 use sharex_photo_editor::items::Guide;
 use sharex_theme::Rgba8;
+use sharex_ui::hairline::line;
 use sharex_ui::hsla;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -58,33 +59,6 @@ pub struct CanvasFrame {
 
 fn rgba(c: Rgba8) -> Hsla {
     hsla(c)
-}
-
-/// A 1px line centred on `center` (window coordinates across the line) from `start` for `length` along it, as
-/// Avalonia's `DrawLine` with a 1px pen antialiases it: each device pixel it overlaps gets the color at the part it
-/// covers, so a line on a whole coordinate shows as two pixels at half strength.
-fn line(window: &mut Window, vertical: bool, center: f32, start: f32, length: f32, color: Rgba8) {
-    if length <= 0.0 {
-        return;
-    }
-    let scale = window.scale_factor();
-    let (lo, hi) = ((center - 0.5) * scale, (center + 0.5) * scale);
-    let mut pixel = lo.floor();
-    while pixel < hi {
-        let cover = (hi.min(pixel + 1.0) - lo.max(pixel)).clamp(0.0, 1.0);
-        if cover > 0.0 {
-            let c = Rgba8 { a: (color.a as f32 * cover).round() as u8, ..color };
-            let across = px(pixel / scale);
-            let width = px(1.0 / scale);
-            let b = if vertical {
-                Bounds::new(point(across, px(start)), size(width, px(length)))
-            } else {
-                Bounds::new(point(px(start), across), size(px(length), width))
-            };
-            window.paint_quad(fill(b, rgba(c)));
-        }
-        pixel += 1.0;
-    }
 }
 
 /// A screen rectangle from document coordinates through the view (axis-aligned; the view is not rotated).

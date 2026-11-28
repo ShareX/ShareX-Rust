@@ -26,6 +26,7 @@ mod settings_nav;
 pub mod size_to_content;
 pub mod slider;
 pub mod tool_grid;
+pub mod hairline;
 pub mod icon;
 pub mod menu;
 pub mod message_box;

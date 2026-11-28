@@ -16,6 +16,7 @@ use sharex_pixel_editor::argb;
 use sharex_pixel_editor::settings::EditorSettings;
 use sharex_theme::Rgba8;
 use sharex_theme::pixel_editor::{colors as pc, metrics as pm};
+use sharex_ui::hairline::line;
 use sharex_ui::hsla;
 
 use crate::picture::{self, Checker, Picture, Placement, Updated};
@@ -316,40 +317,15 @@ impl PixelEditorWindow {
     }
 }
 
-/// A 1px line centred on `center` (canvas coordinates across the line) from `start` for `length` along it, as
-/// Avalonia's `DrawLine` with a 1px pen antialiases it: each device pixel it overlaps gets the colour at the part it
-/// covers, so a line on a whole coordinate shows as two pixels at half strength.
-fn line(window: &mut Window, origin: Point<Pixels>, vertical: bool, center: f32, start: f32, length: f32, color: Rgba8) {
-    if length <= 0.0 {
-        return;
-    }
-    let scale = window.scale_factor();
-    let (lo, hi) = ((center - 0.5) * scale, (center + 0.5) * scale);
-    let mut pixel = lo.floor();
-    while pixel < hi {
-        let cover = (hi.min(pixel + 1.0) - lo.max(pixel)).clamp(0.0, 1.0);
-        if cover > 0.0 {
-            let c = Rgba8 { a: (color.a as f32 * cover).round() as u8, ..color };
-            let (across, width) = (px(pixel / scale), px(1.0 / scale));
-            let b = if vertical {
-                Bounds::new(point(origin.x + across, origin.y + px(start)), size(width, px(length)))
-            } else {
-                Bounds::new(point(origin.x + px(start), origin.y + across), size(px(length), width))
-            };
-            window.paint_quad(fill(b, hsla(c)));
-        }
-        pixel += 1.0;
-    }
-}
-
 fn paint_grid(window: &mut Window, origin: Point<Pixels>, lines: &GridLines, color: Rgba8) {
+    let (ox, oy) = (f32::from(origin.x), f32::from(origin.y));
     let (sy0, sy1) = (lines.y_span.0 as f32, lines.y_span.1 as f32);
     for &x in &lines.xs {
-        line(window, origin, true, x as f32, sy0, sy1 - sy0, color);
+        line(window, true, ox + x as f32, oy + sy0, sy1 - sy0, color);
     }
     let (sx0, sx1) = (lines.x_span.0 as f32, lines.x_span.1 as f32);
     for &y in &lines.ys {
-        line(window, origin, false, y as f32, sx0, sx1 - sx0, color);
+        line(window, false, oy + y as f32, ox + sx0, sx1 - sx0, color);
     }
 }
 

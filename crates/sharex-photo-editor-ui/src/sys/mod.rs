@@ -4,16 +4,5 @@
 /// title bar leaves room for on the left instead.
 pub const DRAWS_CAPTION_BUTTONS: bool = !cfg!(target_os = "macos");
 
-#[cfg(windows)]
-mod windows;
-#[cfg(windows)]
-pub use windows::wheel_amounts;
-
-/// How many lines and characters GPUI scrolls per wheel notch. Outside Windows GPUI reports a notch as one line.
-#[cfg(not(windows))]
-pub fn wheel_amounts() -> (f32, f32) {
-    (1.0, 1.0)
-}
-
 /// Room on the left of the title bar for the system's window buttons (macOS's traffic lights).
 pub const SYSTEM_BUTTONS_INSET: f32 = if cfg!(target_os = "macos") { 70.0 } else { 0.0 };
