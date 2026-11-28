@@ -1,10 +1,11 @@
-//! Times every filter of the Filter menu at its defaults on a 1920 x 1080 layer, as `scripts/photo-editor-parity`'s
-//! `bench filters` mode does in C#: `cargo run --release -p sharex-photo-editor --example bench_filters`.
+//! Times every filter of the Filter menu at its defaults on a 1920 x 1080 layer, and the conversion a library smart
+//! filter adds, as `scripts/photo-editor-parity`'s `bench filters` mode does in C#: `cargo run --release -p sharex-photo-editor --example bench_filters`.
 
 use std::hint::black_box;
 use std::time::Instant;
 
 use sharex_photo_editor::imaging::filters::{self, FilterContext};
+use sharex_photo_editor::imaging::library_effects;
 use sharex_photo_editor::tiny_skia::Pixmap;
 use sharex_photo_editor::{Color, color};
 
@@ -34,4 +35,10 @@ fn main() {
         }
         println!("{}|{}: {:.1} ms", f.category, f.name, start.elapsed().as_secs_f64() * 1000.0 / RUNS as f64);
     }
+    // What a library smart filter adds around its effect: the straight copy and the premultiplied result.
+    let start = Instant::now();
+    for _ in 0..3 {
+        black_box(library_effects::premultiply(&library_effects::unpremultiply(&source)));
+    }
+    println!("Library round trip: {:.1} ms", start.elapsed().as_secs_f64() * 1000.0 / 3.0);
 }
