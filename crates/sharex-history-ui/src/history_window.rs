@@ -1623,13 +1623,17 @@ impl HistoryView {
             Some((state, keys)) => edit_combo::list(&state, keys, list, cx).into_any_element(),
             None => list,
         };
-        // Fluent's `ComboBox` popup is `Placement="Bottom"`: 2px below the 40px box and centred on it, so a list wider
-        // than the box (a long host) sticks out on both sides. The list sits in a box that doesn't shrink, so it keeps
-        // its content width instead of the box's.
-        let list = div().w(px(min_width)).flex().justify_center().child(div().flex_none().child(list));
+        // Fluent's `ComboBox` popup is `Placement="Bottom"`: 2px below the 40px box and centred on it, so a Host list
+        // wider than the box (a long host) sticks out on both sides; GPUI measures the whole list and keeps it in the
+        // window. `min_width` is the Host box's laid-out width; the Type list is at least as wide as its box, so it
+        // starts at the box's left edge.
         // The `anchored` element is absolutely positioned. Left at its static place in the combo's (block) parent, it
         // would sit below the box and the 42px would come on top of that; at the parent's top left it starts at the box.
-        gpui::deferred(div().absolute().top_0().left_0().child(gpui::anchored().child(div().pt(px(42.0)).child(list)))).with_priority(2)
+        let anchored = match popup {
+            Popup::Host => gpui::anchored().anchor(gpui::Anchor::TopCenter).offset(gpui::point(px(min_width / 2.0), px(0.0))),
+            _ => gpui::anchored(),
+        };
+        gpui::deferred(div().absolute().top_0().left_0().child(anchored.child(div().pt(px(42.0)).child(list)))).with_priority(2)
     }
 
     /// A `DatePicker` (`FromDatePicker` or `ToDatePicker`).

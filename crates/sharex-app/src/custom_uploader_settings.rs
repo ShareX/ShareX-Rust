@@ -1659,8 +1659,8 @@ impl Render for CustomUploaderSettings {
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
             .flex()
-            .child(library)
-            .child(editor)
+            // Before the content: deferred layers of the same priority stack in the order they are laid out, so an
+            // open combo list in the editor stays above the layer that closes it and takes the press on its rows.
             .when(self.open_combo.is_some() || self.open_syntax_menu.is_some(), |d| {
                 let e = cx.entity().downgrade();
                 d.child(dismiss_layer(move |_, cx| {
@@ -1671,6 +1671,8 @@ impl Render for CustomUploaderSettings {
                     });
                 }))
             })
+            .child(library)
+            .child(editor)
             .children(modal)
             // A message box over the window, where the system does not disable it: the window takes no clicks.
             .children(crate::message_box::owner_blocker(window.window_handle(), cx))
