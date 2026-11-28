@@ -390,9 +390,19 @@ fn drop_down_list(
         .py(px(g.padding_y))
         .bg(hsla(p.background_menu))
         .border_1()
-        .border_color(hsla(p.border))
+        .border_color(hsla(list_border(p)))
         .rounded(px(6.0))
         .into_any_element()
+}
+
+/// The border of a drop-down list as it looks on screen. Fluent's `ComboBoxDropDownBorderBrush` and
+/// `AutoCompleteBoxSuggestionsListBorderBrush` are `SystemControlTransientBorderBrush`, black at 36% (dark) or 14%
+/// (light), over an edge pixel that is half the list's background and half the window under the popup. Measured on the
+/// reference's History and Application settings, real screen: #1B1B1B between the list's #2B2B2B and the window's
+/// #272727 (dark), #D2D2D3 between #F2F2F2 and #F5F5F7 (light). A GPUI list is drawn over its own background, so it
+/// takes those colours, as the menus do (D047).
+fn list_border(p: &Palette) -> Rgba8 {
+    if p.is_dark() { Rgba8::rgb(0x1B1B1B) } else { Rgba8::rgb(0xD2D2D3) }
 }
 
 #[cfg(test)]
@@ -427,6 +437,12 @@ mod list_tests {
         // 2048 / 2724 * 18 is exactly 18px of Segoe UI line, or a hair over in floating point.
         let spacing = if crate::default_font_family() == "Segoe UI" { 2724.0 / 2048.0 } else { crate::fonts::INTER_LINE_HEIGHT };
         assert_eq!(text_block_line(18.0 / spacing), 18.0);
+    }
+
+    #[test]
+    fn the_list_border_is_the_transient_border_measured_on_screen() {
+        assert_eq!(list_border(&Palette::dark()), Rgba8::rgb(0x1B1B1B));
+        assert_eq!(list_border(&Palette::light()), Rgba8::rgb(0xD2D2D3));
     }
 
     #[test]
