@@ -176,7 +176,8 @@ fn pattern_fill(target: &mut Pixmap, tile: &Pixmap, scale: f32, document_width: 
     let (ox, oy) = (offset.tx as i32, offset.ty as i32);
     let (x0, x1, y0, y1) = (ox.max(0), (document_width + ox).min(w), oy.max(0), (document_height + oy).min(h));
     let data = target.data_mut();
-    if !scale.is_finite() || scale == 0.0 {
+    let inv = 1.0f32 / scale;
+    if !scale.is_finite() || !inv.is_finite() || scale == 0.0 {
         for y in y0..y1 {
             for x in x0..x1 {
                 let d = ((y * w + x) * 4) as usize;
@@ -186,19 +187,27 @@ fn pattern_fill(target: &mut Pixmap, tile: &Pixmap, scale: f32, document_width: 
         return;
     }
     let (tw, th) = (tile.width() as i32, tile.height() as i32);
-    let inv = 1.0f32 / scale;
+    if tw == 1 || th == 1 {
+        return pattern_fill_float(data, w, tile, inv, (x0, x1, y0, y1), (ox, oy));
+    }
     let (sx, sy) = (inv * (1.0f32 / tw as f32), inv * (1.0f32 / th as f32));
     let (tx, ty) = ((-(ox as f32) * inv) * (1.0f32 / tw as f32), (-(oy as f32) * inv) * (1.0f32 / th as f32));
     let fractional = |v: f32| (v as f64 * 4294967296.0) as i64;
     const BIAS: i64 = 1 << 16;
+    // The pixels `SkBitmapProcShader` maps per buffer for a scaled, unfiltered image.
+    const SPAN: i32 = 254;
     let texel = |fixed: i64, n: i32| ((((fixed as i32) & 0xFFFF) as u32 * n as u32) >> 16) as i32;
     let dx = fractional(sx);
     let src = tile.data();
     for y in y0..y1 {
-        let fy = fractional((y as f32 + 0.5) * sy + ty) - BIAS;
+        let fy = fractional((y as f32 + 0.5) * sy + ty).wrapping_sub(BIAS);
         let ly = texel(fy >> 16, th);
-        let mut fx = fractional((x0 as f32 + 0.5) * sx + tx) - BIAS;
+        let mut fx = 0i64;
         for x in x0..x1 {
+            // Skia's shader context maps the first pixel of every buffer's worth of the span again.
+            if (x - x0) % SPAN == 0 {
+                fx = fractional((x as f32 + 0.5) * sx + tx).wrapping_sub(BIAS);
+            }
             let lx = texel(fx >> 16, tw);
             fx = fx.wrapping_add(dx);
             let s = ((ly * tw + lx) * 4) as usize;
@@ -214,6 +223,29 @@ fn pattern_fill(target: &mut Pixmap, tile: &Pixmap, scale: f32, document_width: 
                 (ch(24) << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0)
             };
             crate::color::store(&mut data[d..d + 4], out);
+        }
+    }
+}
+
+/// A tile with a one-pixel axis goes through Skia's raster pipeline instead: each pixel center mapped in floats, wrapped
+/// with `x - floor(x / n) * n`, truncated.
+fn pattern_fill_float(data: &mut [u8], w: i32, tile: &Pixmap, inv: f32, (x0, x1, y0, y1): (i32, i32, i32, i32), (ox, oy): (i32, i32)) {
+    let (tw, th) = (tile.width() as i32, tile.height() as i32);
+    let wrap = |v: f32, n: i32| {
+        let n = n as f32;
+        ((v - (v * (1.0 / n)).floor() * n) as i32).clamp(0, n as i32 - 1)
+    };
+    let src = tile.data();
+    for y in y0..y1 {
+        let ly = wrap(((y - oy) as f32 + 0.5) * inv, th);
+        for x in x0..x1 {
+            let lx = wrap(((x - ox) as f32 + 0.5) * inv, tw);
+            let s = ((ly * tw + lx) * 4) as usize;
+            let d = ((y * w + x) * 4) as usize;
+            let (sp, dp) = (crate::color::load(&src[s..s + 4]), crate::color::load(&data[d..d + 4]));
+            let k = 256 - (sp >> 24);
+            let ch = |sh: u32| ((sp >> sh) & 0xFF) + ((((dp >> sh) & 0xFF) * k) >> 8);
+            crate::color::store(&mut data[d..d + 4], (ch(24) << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0));
         }
     }
 }

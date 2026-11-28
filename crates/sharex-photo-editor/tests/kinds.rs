@@ -23,7 +23,11 @@ fn flat(layers: Vec<Layer>) -> Pixmap {
 }
 
 fn flat_sized(size: i32, layers: Vec<Layer>) -> Pixmap {
-    let mut doc = PhotoDocument::with_options(size, size, 72.0, false, None);
+    flat_wh(size, size, layers)
+}
+
+fn flat_wh(width: i32, height: i32, layers: Vec<Layer>) -> Pixmap {
+    let mut doc = PhotoDocument::with_options(width, height, 72.0, false, None);
     let root = doc.root().id();
     for l in layers {
         doc.add_to_group(root, l, None);
@@ -59,6 +63,15 @@ fn styled(set: impl Fn(&mut LayerStyle)) -> Layer {
     shape
 }
 
+/// A one-pixel-high tile: the first row of a pattern two pixels high (`Fixtures.Row`).
+fn row(kind: i32, w: i32) -> Pixmap {
+    let mut p = Pixmap::new(w as u32, 1).unwrap();
+    for x in 0..w {
+        sharex_photo_editor::color::store(&mut p.data_mut()[(x * 4) as usize..(x * 4 + 4) as usize], pattern(kind, x, 0, w, 2));
+    }
+    p
+}
+
 type StyleCase = (&'static str, Box<dyn Fn(&mut LayerStyle)>);
 
 fn produce() -> HashMap<String, Pixmap> {
@@ -82,11 +95,19 @@ fn produce() -> HashMap<String, Pixmap> {
         stops: vec![GradientStop::new(0.0, Color::rgb(255, 0, 0)), GradientStop::new(0.0, Color::rgb(0, 0, 255)), GradientStop::new(1.0, Color::rgb(0, 255, 0))],
         ..GradientDefinition::default()
     };
+    let mut turned = hard.clone();
+    turned.angle = 45.0;
     out.insert("fill/Angle/hard_stop".into(), flat_sized(31, vec![fill(FillContent { fill_kind: FillKind::Gradient, gradient: hard, ..FillContent::default() })]));
+    out.insert("fill/Angle/hard_stop_45".into(), flat_sized(64, vec![fill(FillContent { fill_kind: FillKind::Gradient, gradient: turned, ..FillContent::default() })]));
+    let wide_tile = PatternDefinition { name: "Tile".into(), tile: std::sync::Arc::new(pixmap(2, 12, 12)) };
+    let wide = FillContent { fill_kind: FillKind::Pattern, pattern: Some(wide_tile), pattern_scale: 0.5, ..FillContent::default() };
+    out.insert("fill/pattern_wide".into(), flat_wh(600, 2, vec![fill(wide)]));
     for (name, tile, scale) in [
         ("fill/pattern_tiny", pixmap(2, 6, 5), 0.01f32),
         ("fill/pattern_stripe_half", pixmap(1, 3, 2), 0.5),
         ("fill/pattern_zero", pixmap(2, 6, 5), 0.0),
+        ("fill/pattern_column", pixmap(2, 1, 5), 0.01),
+        ("fill/pattern_row", row(2, 5), 0.01),
     ] {
         let pattern = PatternDefinition { name: "Tile".into(), tile: std::sync::Arc::new(tile) };
         let f = FillContent { fill_kind: FillKind::Pattern, pattern: Some(pattern), pattern_scale: scale, ..FillContent::default() };
@@ -219,7 +240,7 @@ fn produce() -> HashMap<String, Pixmap> {
 /// - solid and pattern fills (also at 50% and 75%), rectangle frames, strokes, color overlays, inner shadows and
 ///   styles without effects: the same pixels;
 /// - gradients: 1 level in about 750 of 4096 channels (Skia interpolates in its float pipeline); a hard stop on the
-///   sweep's start ray is exact;
+///   sweep's start ray is exact, and rotated by 45 degrees one pixel of 4096 lands on the other side of the seam;
 /// - an ellipse frame: 3 levels on its antialiased edge (tiny-skia supersamples, Skia computes coverage); a frame at
 ///   its content's size: 1 level in up to 8 channels, also at a fractional position;
 /// - smart objects: 1 level in up to 40 channels (the cubic resampler); through perspective, 16 levels in 37
@@ -228,6 +249,8 @@ fn produce() -> HashMap<String, Pixmap> {
 #[test]
 fn kinds_and_styles_match_csharp() {
     compare_all("kinds.bin", &produce(), &|name| match name {
+        "fill/Angle/hard_stop" => None,
+        "fill/Angle/hard_stop_45" => Some((255, 4)),
         n if n.starts_with("fill/") && !n.contains("pattern") && n != "fill/solid" => Some((1, 800)),
         "frame/ellipse" => Some((3, 250)),
         "frame/native" => Some((1, 4)),

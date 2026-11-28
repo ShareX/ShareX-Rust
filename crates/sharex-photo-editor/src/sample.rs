@@ -45,10 +45,23 @@ fn sample(source: &Pixmap, x: f32, y: f32) -> [f32; 4] {
     [out[0].clamp(0.0, a), out[1].clamp(0.0, a), out[2].clamp(0.0, a), a]
 }
 
-/// Whether a source point is inside the image and in front of the perspective horizon (`w > 0`).
+/// Skia clips perspective geometry at this distance in front of the horizon (`SkPathPriv`'s `kW0PlaneDistance`).
+const W0_PLANE: f32 = 1.0 / 16384.0;
+
+/// A target point mapped back into the source, or `None` behind the horizon (the inverse's divisor is not positive).
+fn map_front(inverse: &Matrix, q: Point) -> Option<Point> {
+    let v = &inverse.values;
+    let iw = v[6] * q.x + v[7] * q.y + v[8];
+    if iw <= 0.0 {
+        return None;
+    }
+    Some(Point::new((v[0] * q.x + v[1] * q.y + v[2]) / iw, (v[3] * q.x + v[4] * q.y + v[5]) / iw))
+}
+
+/// Whether a source point is inside the image and in front of Skia's clip plane.
 fn visible(matrix: &Matrix, p: Point, w: f32, h: f32) -> bool {
     let v = &matrix.values;
-    p.x >= 0.0 && p.x < w && p.y >= 0.0 && p.y < h && v[6] * p.x + v[7] * p.y + v[8] > 0.0
+    p.x >= 0.0 && p.x < w && p.y >= 0.0 && p.y < h && v[6] * p.x + v[7] * p.y + v[8] > W0_PLANE
 }
 
 /// How much of a target pixel the mapped image rectangle covers: exact for a move, 4 x 4 samples otherwise; without
@@ -63,8 +76,8 @@ fn coverage(matrix: &Matrix, inverse: &Matrix, translate_only: bool, anti_alias:
             let inside = x >= round(left) && x < round(left + w) && y >= round(top) && y < round(top + h);
             return if inside { 1.0 } else { 0.0 };
         }
-        let p = inverse.map_point(Point::new(x as f32 + 0.5, y as f32 + 0.5));
-        return if visible(matrix, p, w, h) { 1.0 } else { 0.0 };
+        let p = map_front(inverse, Point::new(x as f32 + 0.5, y as f32 + 0.5));
+        return if p.is_some_and(|p| visible(matrix, p, w, h)) { 1.0 } else { 0.0 };
     }
     if translate_only {
         let v = &inverse.values;
@@ -76,8 +89,8 @@ fn coverage(matrix: &Matrix, inverse: &Matrix, translate_only: bool, anti_alias:
     let mut inside = 0;
     for j in 0..4 {
         for i in 0..4 {
-            let p = inverse.map_point(Point::new(x as f32 + (i as f32 + 0.5) / 4.0, y as f32 + (j as f32 + 0.5) / 4.0));
-            if visible(matrix, p, w, h) {
+            let p = map_front(inverse, Point::new(x as f32 + (i as f32 + 0.5) / 4.0, y as f32 + (j as f32 + 0.5) / 4.0));
+            if p.is_some_and(|p| visible(matrix, p, w, h)) {
                 inside += 1;
             }
         }
@@ -94,7 +107,11 @@ pub fn draw_image(target: &mut Pixmap, source: &Pixmap, matrix: &Matrix, clip: O
     let (tw, th) = (target.width() as i32, target.height() as i32);
     let v = &matrix.values;
     let raw = [Point::new(0.0, 0.0), Point::new(w, 0.0), Point::new(w, h), Point::new(0.0, h)];
-    let behind = raw.iter().any(|p| v[6] * p.x + v[7] * p.y + v[8] <= 0.0);
+    let clipped = |p: &Point| v[6] * p.x + v[7] * p.y + v[8] <= W0_PLANE;
+    if raw.iter().all(clipped) {
+        return;
+    }
+    let behind = raw.iter().any(clipped);
     let (x0, x1, y0, y1) = if behind {
         // The corners do not bound the image across the horizon: look at the whole target.
         (0, tw, 0, th)
@@ -119,7 +136,7 @@ pub fn draw_image(target: &mut Pixmap, source: &Pixmap, matrix: &Matrix, clip: O
             if cov <= 0.0 {
                 continue;
             }
-            let p = inverse.map_point(Point::new(x as f32 + 0.5, y as f32 + 0.5));
+            let Some(p) = map_front(&inverse, Point::new(x as f32 + 0.5, y as f32 + 0.5)) else { continue };
             let s = sample(source, p.x, p.y);
             let i = ((y * tw + x) * 4) as usize;
             let d = color::load(&data[i..i + 4]);

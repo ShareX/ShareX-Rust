@@ -24,6 +24,14 @@ static class Part3
         w.Add(name, flat);
     }
 
+    static void AddWH(PixelWriter w, string name, int width, int height, params Layer[] layers)
+    {
+        using PhotoDocument doc = new(width, height, 72, createBackground: false) { Title = "Test" };
+        foreach (Layer l in layers) doc.Root.Add(l);
+        using SKBitmap flat = Compositor.Flatten(doc);
+        w.Add(name, flat);
+    }
+
     static void Add(PixelWriter w, string name, params Layer[] layers)
     {
         using PhotoDocument doc = Doc32(layers);
@@ -64,6 +72,9 @@ static class Part3
             hard.Stops.Add(new GradientStop(0, new SKColor(0, 0, 255)));
             hard.Stops.Add(new GradientStop(1, new SKColor(0, 255, 0)));
             AddSized(w, "fill/Angle/hard_stop", 31, new FillLayer("Fill") { FillKind = FillKind.Gradient, Gradient = hard });
+            GradientDefinition turned = hard.Clone();
+            turned.Angle = 45;
+            AddSized(w, "fill/Angle/hard_stop_45", 64, new FillLayer("Fill") { FillKind = FillKind.Gradient, Gradient = turned });
         }
         {
             PixelSurface tile = Surface(2, 6, 5);
@@ -71,6 +82,10 @@ static class Part3
             PixelSurface stripe = Surface(1, 3, 2);
             Add(w, "fill/pattern_stripe_half", new FillLayer("Fill") { FillKind = FillKind.Pattern, Pattern = new PatternDefinition("Stripe", stripe.Bitmap), PatternScale = 0.5f });
             Add(w, "fill/pattern_zero", new FillLayer("Fill") { FillKind = FillKind.Pattern, Pattern = new PatternDefinition("Tile", tile.Bitmap), PatternScale = 0 });
+            PixelSurface big = Surface(2, 12, 12);
+            AddWH(w, "fill/pattern_wide", 600, 2, new FillLayer("Fill") { FillKind = FillKind.Pattern, Pattern = new PatternDefinition("Tile", big.Bitmap), PatternScale = 0.5f });
+            Add(w, "fill/pattern_column", new FillLayer("Fill") { FillKind = FillKind.Pattern, Pattern = new PatternDefinition("Column", Surface(2, 1, 5).Bitmap), PatternScale = 0.01f });
+            Add(w, "fill/pattern_row", new FillLayer("Fill") { FillKind = FillKind.Pattern, Pattern = new PatternDefinition("Row", Row(2, 5).Bitmap), PatternScale = 0.01f });
         }
         foreach (bool ellipse in new[] { false, true })
         {

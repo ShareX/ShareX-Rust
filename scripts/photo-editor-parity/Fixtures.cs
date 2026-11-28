@@ -49,6 +49,15 @@ static class Fixtures
         return s;
     }
 
+    /// <summary>A one-pixel-high tile: the first row of a pattern two pixels high.</summary>
+    public static PixelSurface Row(int kind, int w)
+    {
+        PixelSurface s = PixelSurface.CreateColor(w, 1);
+        Span<uint> px = s.GetPixelSpan();
+        for (int x = 0; x < w; x++) px[x] = Pattern(kind, x, 0, w, 2);
+        return s;
+    }
+
     public static PixelSurface Mask(int kind, int w = Size, int h = Size)
     {
         PixelSurface m = PixelSurface.CreateMask(w, h);

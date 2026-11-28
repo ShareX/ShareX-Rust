@@ -289,7 +289,8 @@ fn sweep_fill(target: &mut Pixmap, rect: Rect, center: Point, angle: f32, colors
     let local = rotation_about(angle, center.x, center.y);
     let total = Matrix::concat(&Matrix::translation(offset.tx, offset.ty), &local);
     let Some(inverse) = skia_invert(&total) else { return };
-    let m = inverse.values;
+    // The sweep's own points-to-unit matrix (centered on `center`) composed after the inverse, as Skia does.
+    let m = Matrix::concat(&Matrix::translation(-center.x, -center.y), &inverse).values;
     let (w, h) = (target.width() as i32, target.height() as i32);
     let (ox, oy) = (offset.tx, offset.ty);
     let x0 = ((rect.left + ox).floor() as i32).max(0);
@@ -300,8 +301,8 @@ fn sweep_fill(target: &mut Pixmap, rect: Rect, center: Point, angle: f32, colors
     for y in y0..y1 {
         for x in x0..x1 {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            let lx = px.mul_add(m[0], py.mul_add(m[1], m[2])) - center.x;
-            let ly = px.mul_add(m[3], py.mul_add(m[4], m[5])) - center.y;
+            let lx = px.mul_add(m[0], py.mul_add(m[1], m[2]));
+            let ly = px.mul_add(m[3], py.mul_add(m[4], m[5]));
             let c = gradient_at(colors, positions, unit_angle(lx, ly));
             let i = ((y * w + x) * 4) as usize;
             let d = color::load(&data[i..i + 4]);
