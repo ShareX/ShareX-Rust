@@ -1097,10 +1097,12 @@ fn tree_item_margins(level: usize, next: Option<usize>, scale: f32) -> (f32, f32
 
 /// The expanded chevron's outline in the toggle whose top left corner is `origin`, at `device` device pixels a pixel:
 /// the `Path` has `Stretch="Uniform"` and is centred, so the path's 20 x 10 bounds are scaled to 12 x 6 in the 12px
-/// square, 3px down (rounded to device pixels as Avalonia arranges it).
+/// square, centred as Avalonia arranges it: the path's 6px height rounded up to device pixels (a desired size), then
+/// its offset rounded.
 fn tree_chevron_points(origin: (f32, f32), device: f32) -> [(f32, f32); 6] {
     let scale = TREE_CHEVRON_SIZE / 20.0;
-    let top = origin.1 + layout_round((TREE_CHEVRON_SIZE - 10.0 * scale) / 2.0, device);
+    let height = (10.0 * scale * device).ceil() / device;
+    let top = origin.1 + layout_round((TREE_CHEVRON_SIZE - height) / 2.0, device);
     TREE_CHEVRON_EXPANDED.map(|(x, y)| (origin.0 + x * scale, top + y * scale))
 }
 
@@ -1147,6 +1149,8 @@ mod tests {
         assert_eq!(pts[1], (18.0, 19.0));
         // At 150% the 3px offset is 4.5 device pixels, which Avalonia arranges at 4.
         assert_eq!(tree_chevron_points((0.0, 0.0), 1.5)[3].1, 4.0 / 1.5);
+        // At 225% the path is 13.5 device pixels tall, laid out as 14, so it sits (27 - 14) / 2 = 6.5, rounded to 6, down.
+        assert_eq!(tree_chevron_points((0.0, 0.0), 2.25)[3].1, 6.0 / 2.25);
         // The toggle is centred on the item and rounded as Avalonia rounds: halves go to even.
         assert_eq!(tree_chevron_top(32.0, 1.0), 10.0);
         assert_eq!(tree_chevron_top(29.0, 1.0), 8.0);
