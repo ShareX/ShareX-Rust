@@ -45,3 +45,7 @@ impl Player {
         0
     }
 }
+
+pub fn thumbnails(_path: &Path, _duration: f64, _count: usize, _max: (u32, u32), _cancel: &std::sync::atomic::AtomicBool) -> Result<Vec<Frame>> {
+    bail!("video thumbnails are not available on this system yet")
+}

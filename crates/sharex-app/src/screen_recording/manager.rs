@@ -789,7 +789,7 @@ fn start_recording(
     match start_method {
         ScreenRecordStartMethod::Region => {
             cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::SelectingRegion;
-            let screenshot = match sharex_capture::capture_all() {
+            let screenshot = match crate::jobs::capture_screen(&task) {
                 Ok(s) => s,
                 Err(e) => {
                     log::error!("capture for region selection failed: {e:#}");

@@ -402,8 +402,8 @@ impl EditorView {
 
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        if let Some(p) = self.popup {
-            sharex_ui::dismiss::closed_by_press(format!("{p:?}"), e.position);
+        // A popup that lets the press through (a context menu's) is already closed; the others' layers take it.
+        if self.popup.is_some() {
             self.popup = None;
             cx.notify();
         }
@@ -1483,7 +1483,7 @@ impl CanvasFrame {
 
 impl EditorView {
 
-    fn bottom_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn bottom_toolbar(&mut self, viewport: gpui::Size<Pixels>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         let zoom_text = format!("{} %", (self.zoom * 100.0).round() as i32);
         let zoom_open = self.popup == Some(Popup::Zoom);
@@ -1511,11 +1511,7 @@ impl EditorView {
             .min_width(80.0)
             .open(zoom_open)
             .tooltip(tr(s::EditorView_ZoomCtrlWheel))
-            .on_click(cx.listener(|v, e, _, cx| {
-                // The press that closed the open popup does not open it again.
-                if v.popup.is_none() && sharex_ui::dismiss::just_closed("Zoom", e) {
-                    return;
-                }
+            .on_click(cx.listener(|v, _, _, cx| {
                 v.popup = if v.popup == Some(Popup::Zoom) { None } else { Some(Popup::Zoom) };
                 cx.notify();
             })),
@@ -1554,6 +1550,14 @@ impl EditorView {
                 v.popup = None;
                 v.zoom_to_fit(window, cx);
             })));
+            // `IsLightDismissEnabled`: a press outside only closes the picker; the layer under it takes the press.
+            let close = entity.downgrade();
+            zoom = zoom.child(sharex_ui::dismiss::window_layer("zoom-dismiss", sharex_ui::dismiss::Kind::Popup, 0, viewport, move |_, cx| {
+                let _ = close.update(cx, |v, cx| {
+                    v.popup = None;
+                    cx.notify();
+                });
+            }));
             zoom = zoom.child(gpui::deferred(
                 div()
                     .absolute()
@@ -1572,11 +1576,6 @@ impl EditorView {
                         .rounded(px(4.0))
                         .p(px(8.0))
                         .shadow(toolbar::popup_shadow())
-                        .on_mouse_down_out(move |e, _, cx| entity.update(cx, |v, cx| {
-                            sharex_ui::dismiss::closed_by_press("Zoom", e.position);
-                            v.popup = None;
-                            cx.notify();
-                        }))
                         .child(list),
                     )
                     // `popup-surface zoom-upward`: fades in while it rises 8px over 0.18 s.
@@ -1864,7 +1863,7 @@ impl Render for EditorView {
         .inset_0();
 
         let show_toolbars = !self.toolbars_hidden;
-        let options = toolbar::options_toolbar(self, cx);
+        let options = toolbar::options_toolbar(self, window.viewport_size(), cx);
         let handle = crate::top_toolbar::drag_handle(&p, |this: &mut Self, e, _, cx| {
             if this.top_toolbar.mouse_down(e) {
                 this.save_top_toolbar_offset();
@@ -1874,7 +1873,8 @@ impl Render for EditorView {
         let main = toolbar::main_toolbar(self, Some(handle), self.config.show_file_menu, window, cx);
         let drawn = self.top_toolbar.clamped(window.viewport_size());
         let measured = self.top_toolbar.bounds.clone();
-        let bottom = self.config.show_bottom_toolbar.then(|| self.bottom_toolbar(cx));
+        let viewport = window.viewport_size();
+        let bottom = self.config.show_bottom_toolbar.then(|| self.bottom_toolbar(viewport, cx));
 
         div()
             .id("editor-view")
