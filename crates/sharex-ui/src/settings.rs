@@ -846,7 +846,6 @@ impl Render for SettingsView {
         let nav = div().id("settings-nav").role(gpui::Role::Tree).track_scroll(&scroll);
         let mut nav = crate::focus::list_keys(nav, &focus, visible.len(), current, crate::focus::ListKind::Tree, select).flex_1().overflow_y_scroll().flex().flex_col();
         let brushes = p.tree_view_item();
-        let levels: Vec<usize> = visible.iter().map(|pg| usize::from(pg.level)).collect();
         for (n, page) in visible.iter().enumerate() {
             let selected = page.id == self.selected;
             let id = page.id;
@@ -870,7 +869,7 @@ impl Render for SettingsView {
                 crate::focus::list_item(tree_item)
                     .min_h(px(d.settings_nav_item_min_height))
                     .map(|d| {
-                        let (top, bottom) = tree_item_margins(&levels, n);
+                        let (top, bottom) = tree_item_margins(usize::from(page.level), visible.get(n + 1).map(|next| usize::from(next.level)));
                         d.mt(px(top)).mb(px(bottom))
                     })
                     .rounded(px(4.0))
@@ -884,7 +883,7 @@ impl Render for SettingsView {
                     // shows when the fill is close to the background). A child rather than a border, so the focus ring
                     // drawn after it covers it, as Avalonia's adorner covers the item: GPUI paints a border over children.
                     .when(selected, |d| d.child(div().absolute().inset_0().rounded(px(4.0)).border_1().border_color(hsla(p.accent_border))))
-                    .when(is_parent, |d| d.child(tree_chevron(true, chevron)))
+                    .when(is_parent, |d| d.child(tree_chevron(chevron)))
                     .child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
                     .when(ring && selected, |d| d.child(crate::combo::focus_ring(&p)))
@@ -908,11 +907,12 @@ impl Render for SettingsView {
             .flex_col()
             .gap(px(d.settings_nav_spacing))
             // The search icon sits 8px in, over the text box whose text starts 30px in (`SearchPadding` 30,8,8,8). Its
-            // height follows the padding's top and bottom: 40 at the default spacing.
+            // height follows the padding's top and bottom, but ShareX's `TextBox` style keeps it at least 40 tall
+            // (`MinHeight`), whatever the spacing.
             .child(
                 text_box_frame_for(&self.search.focus_handle(cx), true, &p)
                     .relative()
-                    .h(px(24.0 + d.settings_search_padding.top + d.settings_search_padding.bottom))
+                    .h(px((24.0 + d.settings_search_padding.top + d.settings_search_padding.bottom).max(40.0)))
                     .pl(px(21.0))
                     .font_weight(FontWeight::NORMAL)
                     .child(div().absolute().left(px(7.0)).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::SEARCH, 16.0, p.text)))
@@ -1068,11 +1068,9 @@ pub fn follow_window_width(handle: gpui::WindowHandle<SettingsView>, old: &share
     });
 }
 
-/// Fluent's `TreeViewItemExpandedChevronPathData` (`M0,1 L10,10 20,1 19,0 10,8 1,0 Z`): a down chevron.
+/// Fluent's `TreeViewItemExpandedChevronPathData` (`M0,1 L10,10 20,1 19,0 10,8 1,0 Z`): a down chevron. The list has
+/// no collapsed items (#761), whose toggle swaps in `TreeViewItemCollapsedChevronPathData`.
 const TREE_CHEVRON_EXPANDED: [(f32, f32); 6] = [(0.0, 1.0), (10.0, 10.0), (20.0, 1.0), (19.0, 0.0), (10.0, 8.0), (1.0, 0.0)];
-/// Fluent's `TreeViewItemCollapsedChevronPathData` (`M 1,0 10,10 l -9,10 -1,-1 L 8,10 -0,1 Z`): a right chevron. The
-/// toggle swaps the path data on `:checked`; nothing rotates it.
-const TREE_CHEVRON_COLLAPSED: [(f32, f32); 6] = [(1.0, 0.0), (10.0, 10.0), (1.0, 20.0), (0.0, 19.0), (8.0, 10.0), (0.0, 1.0)];
 /// `TreeViewItemExpandCollapseChevronSize`: the toggle's width and height.
 const TREE_CHEVRON_SIZE: f32 = 12.0;
 /// `TreeViewItemExpandCollapseChevronMargin` (12,0,12,0) around the toggle.
@@ -1080,42 +1078,38 @@ const TREE_CHEVRON_MARGIN: f32 = 12.0;
 /// Where a level-0 item's content starts: the chevron's column, as wide on an item without children.
 const TREE_CHEVRON_COLUMN: f32 = TREE_CHEVRON_MARGIN + TREE_CHEVRON_SIZE + TREE_CHEVRON_MARGIN;
 
-/// The top and bottom margins of the `n`th shown item, whose levels are `levels`. Each `TreeViewItem` has `Margin`
-/// 0,1 around its header and its children, so a parent's bottom margin comes after its last child: 1px from a parent
-/// to its first child, 2 between siblings, 3 from a last child to the next parent.
-fn tree_item_margins(levels: &[usize], n: usize) -> (f32, f32) {
-    let level = levels[n];
-    let next = levels.get(n + 1).copied().unwrap_or(0);
+/// The top and bottom margins of an item at `level` followed by one at `next` (`None` at the end). Each `TreeViewItem`
+/// has `Margin` 0,1 around its header and its children, so a parent's bottom margin comes after its last child: 1px
+/// from a parent to its first child, 2 between siblings, 3 from a last child to the next parent.
+fn tree_item_margins(level: usize, next: Option<usize>) -> (f32, f32) {
+    let next = next.unwrap_or(0);
     let bottom = if next > level { 0 } else { 1 + level - next };
     (1.0, bottom as f32)
 }
 
-/// The chevron's outline in the toggle whose top left corner is `origin`: the `Path` has `Stretch="Uniform"` and is
-/// centred, so the path's bounds are scaled to fit the 12px square (12 x 6 expanded, 6 x 12 collapsed).
-fn tree_chevron_points(expanded: bool, origin: (f32, f32)) -> [(f32, f32); 6] {
-    let pts = if expanded { TREE_CHEVRON_EXPANDED } else { TREE_CHEVRON_COLLAPSED };
-    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-    for (x, y) in pts {
-        min_x = min_x.min(x);
-        min_y = min_y.min(y);
-        max_x = max_x.max(x);
-        max_y = max_y.max(y);
-    }
-    let scale = (TREE_CHEVRON_SIZE / (max_x - min_x)).min(TREE_CHEVRON_SIZE / (max_y - min_y));
-    let left = origin.0 + (TREE_CHEVRON_SIZE - (max_x - min_x) * scale) / 2.0;
-    let top = origin.1 + (TREE_CHEVRON_SIZE - (max_y - min_y) * scale) / 2.0;
-    pts.map(|(x, y)| (left + (x - min_x) * scale, top + (y - min_y) * scale))
+/// The expanded chevron's outline in the toggle whose top left corner is `origin`: the `Path` has `Stretch="Uniform"`
+/// and is centred, so the path's 20 x 10 bounds are scaled to 12 x 6 in the 12px square.
+fn tree_chevron_points(origin: (f32, f32)) -> [(f32, f32); 6] {
+    let scale = TREE_CHEVRON_SIZE / 20.0;
+    let top = origin.1 + (TREE_CHEVRON_SIZE - 10.0 * scale) / 2.0;
+    TREE_CHEVRON_EXPANDED.map(|(x, y)| (origin.0 + x * scale, top + y * scale))
 }
 
-/// A tree item's expand/collapse chevron (`PART_ExpandCollapseChevron`), filled in `color`: the toggle is 12px from
-/// the item's left edge and centred on its height, at whole pixels as Avalonia lays it out.
-fn tree_chevron(expanded: bool, color: Rgba8) -> impl IntoElement {
+/// How far below the item's top the toggle is, in an item `height` tall at `scale` device pixels a pixel: centred, and
+/// rounded to device pixels as Avalonia's layout rounding does (`Math.Round`, halves to even).
+fn tree_chevron_top(height: f32, scale: f32) -> f32 {
+    ((height - TREE_CHEVRON_SIZE) / 2.0 * scale).round_ties_even() / scale
+}
+
+/// A tree item's expanded chevron (`PART_ExpandCollapseChevron`), filled in `color`: the toggle is 12px from the item's
+/// left edge and centred on its height.
+fn tree_chevron(color: Rgba8) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
             let x = f32::from(bounds.origin.x);
-            let y = f32::from(bounds.origin.y) + ((f32::from(bounds.size.height) - TREE_CHEVRON_SIZE) / 2.0).round();
-            let pts = tree_chevron_points(expanded, (x, y)).map(|(x, y)| gpui::point(px(x), px(y)));
+            let y = f32::from(bounds.origin.y) + tree_chevron_top(f32::from(bounds.size.height), window.scale_factor());
+            let pts = tree_chevron_points((x, y)).map(|(x, y)| gpui::point(px(x), px(y)));
             let mut path = gpui::PathBuilder::fill();
             path.add_polygon(&pts, true);
             if let Ok(path) = path.build() {
@@ -1136,17 +1130,16 @@ mod tests {
 
     #[test]
     fn the_tree_chevron_fills_the_12px_toggle_as_fluents_uniform_path_does() {
-        let bounds = |pts: [(f32, f32); 6]| {
-            pts.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(a, b, c, d), &(x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)))
-        };
-        // Expanded: 20 x 10 scaled to 12 x 6, centred vertically in the square at (12, 10).
-        assert_eq!(bounds(tree_chevron_points(true, (12.0, 10.0))), (12.0, 13.0, 24.0, 19.0));
-        // Its tip is at the middle, on the bottom edge; the inner edge meets 1.2px above it.
-        let e = tree_chevron_points(true, (0.0, 0.0));
-        assert_eq!((e[1], e[4]), ((6.0, 9.0), (6.0, 7.8)));
-        // Collapsed: 10 x 20 scaled to 6 x 12, centred horizontally; its tip points right.
-        assert_eq!(bounds(tree_chevron_points(false, (12.0, 10.0))), (15.0, 10.0, 21.0, 22.0));
-        assert_eq!(tree_chevron_points(false, (0.0, 0.0))[1], (9.0, 6.0));
+        let pts = tree_chevron_points((12.0, 10.0));
+        let bounds = pts.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(a, b, c, d), &(x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)));
+        // 20 x 10 scaled to 12 x 6, centred vertically in the square at (12, 10); the tip at the middle of the bottom.
+        assert_eq!(bounds, (12.0, 13.0, 24.0, 19.0));
+        assert_eq!(pts[1], (18.0, 19.0));
+        // The toggle is centred on the item and rounded as Avalonia rounds: halves go to even.
+        assert_eq!(tree_chevron_top(32.0, 1.0), 10.0);
+        assert_eq!(tree_chevron_top(29.0, 1.0), 8.0);
+        assert_eq!(tree_chevron_top(31.0, 1.0), 10.0);
+        assert_eq!(tree_chevron_top(30.0, 1.5), 14.0 / 1.5);
         // A level-0 item's content starts after the 12 + 12 + 12 chevron column.
         assert_eq!(TREE_CHEVRON_COLUMN, 36.0);
     }
@@ -1155,12 +1148,14 @@ mod tests {
     fn a_parents_margin_comes_after_its_children() {
         // General, Notifications, Image, Effects, Thumbnail, Capture (Task settings).
         let levels = [0, 1, 0, 1, 1, 0];
-        let gaps: Vec<f32> = (0..levels.len() - 1).map(|n| tree_item_margins(&levels, n).1 + tree_item_margins(&levels, n + 1).0).collect();
+        let margins = |n: usize| tree_item_margins(levels[n], levels.get(n + 1).copied());
+        let gaps: Vec<f32> = (0..levels.len() - 1).map(|n| margins(n).1 + margins(n + 1).0).collect();
         assert_eq!(gaps, [1.0, 3.0, 1.0, 2.0, 3.0]);
         // A flat list (Application settings): 2px between items, 1 at either end.
-        assert_eq!(tree_item_margins(&[0, 0, 0], 0), (1.0, 1.0));
+        assert_eq!(tree_item_margins(0, Some(0)), (1.0, 1.0));
+        assert_eq!(tree_item_margins(0, None), (1.0, 1.0));
         // The last child closes its parent too.
-        assert_eq!(tree_item_margins(&[0, 1], 1), (1.0, 2.0));
+        assert_eq!(tree_item_margins(1, None), (1.0, 2.0));
     }
 
     #[test]
