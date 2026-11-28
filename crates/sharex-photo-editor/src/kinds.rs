@@ -281,8 +281,8 @@ impl Default for SmartFilterRecipe {
     }
 }
 
-/// A filter stored on a smart object (`SmartFilter`). Applying it is part of the imaging port (PE-03,
-/// `SmartFilterFactory`); until then a smart object draws its unfiltered source.
+/// A filter stored on a smart object (`SmartFilter`). [`crate::imaging::smart_filters`] makes, restores and runs
+/// them from their recipes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SmartFilter {
     pub name: String,
@@ -291,17 +291,54 @@ pub struct SmartFilter {
     pub recipe: Option<SmartFilterRecipe>,
 }
 
-/// A smart object's content (`SmartObjectLayer`): source pixels drawn through a transform.
+/// A smart object's content (`SmartObjectLayer`): source pixels drawn through a transform, after its filters.
 #[derive(Clone, Debug)]
 pub struct SmartObjectContent {
     pub source: Surface,
     pub transform: Matrix,
     pub filters: Vec<SmartFilter>,
+    filtered: FilteredSource,
+}
+
+/// The source with the filters applied, kept until the source or the filters change (C# `_filtered` and
+/// `_filterKey`). A copy of the content starts without it.
+#[derive(Default)]
+struct FilteredSource(std::sync::Mutex<Option<(String, Surface)>>);
+
+impl Clone for FilteredSource {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for FilteredSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FilteredSource")
+    }
 }
 
 impl SmartObjectContent {
     pub fn new(source: Surface) -> Self {
-        Self { source, transform: Matrix::IDENTITY, filters: Vec::new() }
+        Self { source, transform: Matrix::IDENTITY, filters: Vec::new(), filtered: FilteredSource::default() }
+    }
+
+    /// The source with its enabled filters applied in order (`GetFilteredSource`); the source itself without
+    /// filters.
+    pub fn filtered_source(&self) -> Surface {
+        if self.filters.is_empty() {
+            return self.source.clone();
+        }
+        // The filters' whole state and the source's identity, where C# keys on the filter keys and the source.
+        let key = format!("{:?}|{}", self.filters, self.source.addr());
+        let mut cache = self.filtered.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_key, surface)) = cache.as_ref()
+            && *cached_key == key
+        {
+            return surface.clone();
+        }
+        let surface = Surface::from_pixmap(crate::imaging::smart_filters::apply_all(&self.filters, self.source.pixmap()));
+        *cache = Some((key, surface.clone()));
+        surface
     }
 
     /// The source's corners through the transform (`GetCorners`).
@@ -322,17 +359,18 @@ impl SmartObjectContent {
     /// cubic as C# does: through tiny-skia for scaled, rotated and skewed transforms, through [`crate::sample`] for
     /// moves (tiny-skia samples those with nearest neighbour) and perspective (tiny-skia has none).
     pub fn render(&self, target: &mut Pixmap, offset: Transform) {
+        let source = self.filtered_source();
         let matrix = Matrix::translation(offset.tx, offset.ty).post_concat(&Matrix::IDENTITY);
         let full_matrix = Matrix::concat(&matrix, &self.transform);
         let v = &full_matrix.values;
         let moves_only = v[0] == 1.0 && v[1] == 0.0 && v[3] == 0.0 && v[4] == 1.0;
         let Some(t) = self.transform.to_transform().filter(|_| !moves_only) else {
-            crate::sample::draw_image(target, self.source.pixmap(), &full_matrix, None, true);
+            crate::sample::draw_image(target, source.pixmap(), &full_matrix, None, true);
             return;
         };
         let full = offset.pre_concat(t);
-        let (w, h) = (self.source.width() as f32, self.source.height() as f32);
-        let shader = Pattern::new(self.source.pixmap().as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, 1.0, Transform::identity());
+        let (w, h) = (source.width() as f32, source.height() as f32);
+        let shader = Pattern::new(source.pixmap().as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, 1.0, Transform::identity());
         let paint = Paint { shader, anti_alias: true, ..Paint::default() };
         if let Some(r) = tiny_skia::Rect::from_xywh(0.0, 0.0, w, h) {
             target.fill_rect(r, &paint, full, None);

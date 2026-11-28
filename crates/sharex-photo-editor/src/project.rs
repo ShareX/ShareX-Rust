@@ -22,7 +22,7 @@ use crate::document::PhotoDocument;
 use crate::geometry::{Matrix, Point, PointI, Rect, RectI, Size};
 use crate::items::{AlphaChannel, ColorSamplerPoint, CountGroup, CountItem, Guide, NoteItem, SliceItem};
 use crate::json::{self, Json};
-use crate::kinds::{FillContent, FillKind, FrameContent, SmartFilter, SmartFilterRecipe, SmartObjectContent};
+use crate::kinds::{FillContent, FillKind, FrameContent, SmartFilterRecipe, SmartObjectContent};
 use crate::layer::{Layer, LayerContent, LayerKind};
 use crate::resources::{GradientDefinition, GradientStop, GradientType, PatternDefinition};
 use crate::shape::{ShapeContent, StrokePosition};
@@ -756,15 +756,13 @@ impl<R: Read + Seek> Reader<R> {
                 let mut smart = SmartObjectContent::new(Surface::from_pixmap(self.png(&file)?));
                 smart.transform = matrix_value(d, "Transform")?.unwrap_or(Matrix::IDENTITY);
                 for f in nullable_objects(d, "SmartFilters")? {
-                    // C# restores each recipe through its filter registry (`SmartFilterFactory.Restore`, the imaging
-                    // port, #123) and drops recipes it does not know; here every stored recipe is kept.
-                    let recipe = f.value("Recipe").map(recipe_value).transpose()?.unwrap_or_default();
-                    smart.filters.push(SmartFilter {
-                        name: text_value(f, "Name")?.unwrap_or_default(),
-                        key: text_value(f, "Key")?.unwrap_or_default(),
-                        enabled: boolean(f, "Enabled", true)?,
-                        recipe: Some(recipe),
-                    });
+                    // Each recipe is rebuilt through the filters (`SmartFilterFactory.Restore`); one whose filter no
+                    // longer exists is left out, as in C#.
+                    let recipe = f.value("Recipe").map(recipe_value).transpose()?;
+                    let name = text_value(f, "Name")?.unwrap_or_default();
+                    let key = text_value(f, "Key")?.unwrap_or_default();
+                    let enabled = boolean(f, "Enabled", true)?;
+                    smart.filters.extend(crate::imaging::smart_filters::restore(&name, &key, enabled, recipe.as_ref()));
                 }
                 Layer::smart_object(name, smart)
             }
