@@ -1154,6 +1154,11 @@ pub fn upload_resolved_with_secrets(
                 Err(e) => return UploadResult::error(format!("{e} Nothing was sent.")),
             };
             let mut instance_cfg = instance_cfg;
+            if inst.secret_ref.is_some() {
+                // The instance sends its own credentials, not the legacy account's: an empty one is its own choice
+                // (anonymous FTP, a guest paste), not a value that could not be read.
+                instance_cfg.legacy_secrets = Default::default();
+            }
             // A credential still encrypted by legacy ShareX is never sent, not even to refresh a token.
             if let Some(refused) = crate::legacy_secrets::refuse(&instance_cfg, uploader) {
                 return refused;
