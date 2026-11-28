@@ -365,15 +365,81 @@ pub fn find_cli_workflow(name: &str, state: &AppState) -> Option<TaskSettings> {
         .map(|h| h.task_settings.clone())
 }
 
-/// `TaskHelpers.ImportCustomUploader`: reads a `.sxcu` file, appends it to `custom_uploaders_list`, updates the
-/// selected custom uploader index(es) and default task destinations, and saves settings.
+/// `TaskHelpers.ImportCustomUploader`'s confirmation: the destinations it would be active for (`images/texts/files/urls`),
+/// or `None` for an uploader with no destination type, which is only offered to be added.
+pub fn custom_uploader_destinations_text(dest: CustomUploaderDestinationType) -> Option<String> {
+    let mut list = Vec::new();
+    if dest.contains(CustomUploaderDestinationType::ImageUploader) {
+        list.push("images");
+    }
+    if dest.contains(CustomUploaderDestinationType::TextUploader) {
+        list.push("texts");
+    }
+    if dest.contains(CustomUploaderDestinationType::FileUploader) {
+        list.push("files");
+    }
+    if dest.contains(CustomUploaderDestinationType::URLShortener) || dest.contains(CustomUploaderDestinationType::URLSharingService) {
+        list.push("urls");
+    }
+    (!list.is_empty()).then(|| list.join("/"))
+}
+
+/// `TaskHelpers.ImportCustomUploader`: reads a `.sxcu` file and asks first, as ShareX does: "add it?" for an uploader
+/// with no destination type, else "set it as the active custom uploader for images/texts/...?" (Yes adds and
+/// activates it, No only adds it, Cancel does nothing). A file that can't be read shows the error.
+pub fn import_custom_uploader(path: &Path, cx: &mut App) {
+    use crate::message_box::{Buttons, DialogResult, Icon, MessageBox};
+    use sharex_l10n::{main as m, tr};
+    let item = match std::fs::read_to_string(path).map_err(anyhow::Error::from).and_then(|t| CustomUploaderItem::from_json(&t)) {
+        Ok(item) => item,
+        Err(e) => {
+            log::error!("importing custom uploader {} failed: {e:#}", path.display());
+            crate::message_box::show_error(format!("{e:#}"), "ShareX".into(), |_| {}, cx);
+            return;
+        }
+    };
+    let name = item.display_name();
+    let destinations = custom_uploader_destinations_text(item.destination_type);
+    let (text, buttons) = match &destinations {
+        None => (tr(m::TaskHelpers_AddCustomUploaderConfirmation).replace("{0}", &name), Buttons::YesNo),
+        Some(d) => (tr(m::TaskHelpers_SetActiveCustomUploaderConfirmation).replace("{0}", &name).replace("{1}", d), Buttons::YesNoCancel),
+    };
+    let mb = MessageBox::new(text, tr(m::TaskHelpers_CustomUploaderConfirmationTitle).to_owned(), buttons).icon(Icon::Question);
+    let path = path.to_path_buf();
+    crate::message_box::show_over_active(
+        mb,
+        move |result, _, cx| {
+            let activate = match (result, destinations.is_some()) {
+                (DialogResult::Yes, true) => true,
+                (DialogResult::No, true) | (DialogResult::Yes, false) => false,
+                _ => return,
+            };
+            let index = add_custom_uploader(item, activate, AppState::get_mut(cx));
+            log::info!("imported custom uploader #{index} from {}", path.display());
+            main_window::refresh(cx);
+        },
+        cx,
+    );
+}
+
+/// [`import_custom_uploader_into_state`] for a file, adding it as active (the tests' shortcut past the question).
 pub fn import_custom_uploader_into_state(path: &Path, state: &mut AppState) -> anyhow::Result<usize> {
     let text = std::fs::read_to_string(path)?;
     let item = CustomUploaderItem::from_json(&text)?;
+    Ok(add_custom_uploader(item, true, state))
+}
+
+/// Appends `item` to the custom uploaders and, with `activate`, makes it the selected custom uploader and the default
+/// task's destination for each of its types; then saves.
+pub fn add_custom_uploader(item: CustomUploaderItem, activate: bool, state: &mut AppState) -> usize {
     let dest = item.destination_type;
     state.uploaders.custom_uploaders_list.push(item);
     let index = state.uploaders.custom_uploaders_list.len() - 1;
     let idx = index as i32;
+    if !activate {
+        state.save();
+        return index;
+    }
 
     if dest.contains(CustomUploaderDestinationType::ImageUploader) {
         state.uploaders.custom_image_uploader_selected = idx;
@@ -397,7 +463,7 @@ pub fn import_custom_uploader_into_state(path: &Path, state: &mut AppState) -> a
     }
 
     state.save();
-    Ok(index)
+    index
 }
 
 fn check_custom_uploader(cmd: &CliCommand, cx: &mut App) -> bool {
@@ -406,13 +472,7 @@ fn check_custom_uploader(cmd: &CliCommand, cx: &mut App) -> bool {
     }
     if let Some(raw) = cmd.parameter.as_deref().filter(|s| has_extension_ignore_case(s, "sxcu")) {
         match resolve_cli_file_path(raw) {
-            Some(path) => match import_custom_uploader_into_state(&path, AppState::get_mut(cx)) {
-                Ok(idx) => {
-                    log::info!("imported custom uploader #{idx} from {}", path.display());
-                    main_window::refresh(cx);
-                }
-                Err(e) => log::error!("importing custom uploader {} failed: {e:#}", path.display()),
-            },
+            Some(path) => import_custom_uploader(&path, cx),
             None => log::warn!("custom uploader file not found: {raw}"),
         }
     }
@@ -1104,6 +1164,14 @@ mod tests {
         assert_eq!(state.config.default_task_settings.image_destination, "CustomImageUploader");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_import_question_names_the_destinations() {
+        use CustomUploaderDestinationType as D;
+        assert_eq!(custom_uploader_destinations_text(D::ImageUploader), Some("images".into()));
+        assert_eq!(custom_uploader_destinations_text(D::ImageUploader | D::FileUploader | D::URLShortener | D::URLSharingService), Some("images/files/urls".into()));
+        assert_eq!(custom_uploader_destinations_text(D::None), None);
     }
 
     #[test]
