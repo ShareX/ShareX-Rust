@@ -21,5 +21,7 @@ if [ "${1:-}" = bench ]; then
 fi
 # The Rust-written project the C# core opens (project_rs.sxpe), from the same document Part5.Build makes.
 cargo run -q -p sharex-photo-editor --example write_project_golden --manifest-path "$ROOT/Cargo.toml" -- "$ROOT/crates/sharex-photo-editor/tests/golden/project_rs.sxpe"
+# The Rust-written images the C# core decodes (io/rs_*).
+cargo run -q -p sharex-photo-editor --example write_image_goldens --manifest-path "$ROOT/Cargo.toml" -- "$ROOT/crates/sharex-photo-editor/tests/golden/io"
 "$EXE" "$ROOT/crates/sharex-photo-editor/tests/golden"
 cargo test -q -p sharex-photo-editor --manifest-path "$ROOT/Cargo.toml"
