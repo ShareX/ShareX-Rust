@@ -73,6 +73,9 @@ pub struct BrushBase {
     pub(crate) last_stroke_end: Option<Point>,
     pub(crate) last_pressure: f32,
     pub(crate) timer: bool,
+    /// The document's state and layer tree generations when the stroke started
+    /// ([`crate::document::PhotoDocument::state_generation`], [`crate::document::PhotoDocument::layers_generation`]).
+    pub(crate) stroke_generation: (u64, u64),
 }
 
 impl Default for BrushBase {
@@ -94,6 +97,7 @@ impl Default for BrushBase {
             last_stroke_end: None,
             last_pressure: 1.0,
             timer: false,
+            stroke_generation: (0, 0),
         }
     }
 }
@@ -129,6 +133,10 @@ pub trait BrushKind: Any {
     fn brush_outline_size(&self, base: &BrushBase, _host: &dyn EditorHost) -> f32 {
         base.size
     }
+    /// After the brush base has finished a release (`SourceBrushToolBase.PointerUp`).
+    fn after_pointer_up(&mut self, _base: &mut BrushBase, _host: &mut dyn EditorHost) {}
+    /// The result of a busy job the kind started.
+    fn busy_finished(&mut self, _base: &mut BrushBase, _host: &mut dyn EditorHost, _result: super::BusyResult) {}
     fn draw_overlay(&self, base: &BrushBase, _host: &dyn EditorHost, overlay: &mut Overlay) {
         base.draw_outline(overlay);
     }
@@ -193,6 +201,32 @@ impl BrushBase {
         })
     }
 
+    /// True when the stroke's surface was replaced since the stroke started: a restored state (an undo, say) replaces
+    /// layers and channels, a new layer tree (Flatten Image) only layers. C#'s stroke kept the surface it started on,
+    /// which is no longer in the document, so the rest of the stroke must not write into what replaced it. The quick
+    /// mask is the stroke's own copy in C# too, and goes on being painted and shown.
+    fn state_replaced(&self, host: &dyn EditorHost) -> bool {
+        let Some(doc) = host.document() else { return true };
+        match self.target.as_ref().map(|t| &t.surface) {
+            Some(PaintSurface::QuickMask) => false,
+            Some(PaintSurface::Channel(_)) => doc.state_generation() != self.stroke_generation.0,
+            _ => doc.layers_generation() != self.stroke_generation.1,
+        }
+    }
+
+    /// Drops a stroke a restored state replaced the surface of (see [`Self::state_replaced`]): the rest of it would
+    /// have gone to the surface C# kept, out of the document. True when it was dropped.
+    fn drop_stale_stroke(&mut self, host: &mut dyn EditorHost, id: ToolId) -> bool {
+        if self.stroke.is_none() || !self.state_replaced(host) {
+            return false;
+        }
+        self.stop_timer(host, id);
+        self.stroke = None;
+        self.target = None;
+        self.quick_mask = None;
+        true
+    }
+
     /// `PaintTarget.Apply`: the quick mask shown as the selection.
     pub(crate) fn apply_target(&mut self, host: &mut dyn EditorHost) {
         if self.target.as_ref().is_some_and(|t| t.surface == PaintSurface::QuickMask)
@@ -240,6 +274,7 @@ impl BrushBase {
         });
         let dirty = stroke.dirty();
         self.stroke = Some(stroke);
+        self.stroke_generation = host.document().map_or((0, 0), |d| (d.state_generation(), d.layers_generation()));
         self.apply_target(host);
         host.invalidate_canvas(Some(dirty));
         if self.airbrush {
@@ -248,9 +283,9 @@ impl BrushBase {
         }
     }
 
-    fn pointer_move(&mut self, host: &mut dyn EditorHost, input: &ToolInput) -> bool {
+    fn pointer_move(&mut self, host: &mut dyn EditorHost, input: &ToolInput, id: ToolId) -> bool {
         self.hover = Some(input.doc);
-        if self.stroke.is_none() {
+        if self.stroke.is_none() || self.drop_stale_stroke(host, id) {
             host.invalidate_overlay();
             return false;
         }
@@ -280,7 +315,7 @@ impl BrushBase {
 
     fn pointer_up(&mut self, host: &mut dyn EditorHost, kind: &mut dyn BrushKind) {
         self.stop_timer(host, kind.id());
-        if self.stroke.is_none() || self.target.is_none() {
+        if self.stroke.is_none() || self.target.is_none() || self.drop_stale_stroke(host, kind.id()) {
             return;
         }
         let mut stroke = self.stroke.take().unwrap();
@@ -307,7 +342,10 @@ impl BrushBase {
     }
 
     /// The airbrush timer: another dab where the brush is.
-    fn timer_tick(&mut self, host: &mut dyn EditorHost) {
+    fn timer_tick(&mut self, host: &mut dyn EditorHost, id: ToolId) {
+        if self.drop_stale_stroke(host, id) {
+            return;
+        }
         let Some(mut stroke) = self.stroke.take() else { return };
         let (p, pressure) = (self.smoothed, self.last_pressure);
         self.with_target(host, |t| if stroke.fits(t) { stroke.dab(t, p, pressure) });
@@ -509,11 +547,17 @@ impl<K: BrushKind> Tool for Painting<K> {
     }
 
     fn pointer_move(&mut self, host: &mut dyn EditorHost, input: &ToolInput) {
-        self.base.pointer_move(host, input);
+        let id = self.kind.id();
+        self.base.pointer_move(host, input, id);
     }
 
     fn pointer_up(&mut self, host: &mut dyn EditorHost, _input: &ToolInput) {
         self.base.pointer_up(host, &mut self.kind);
+        self.kind.after_pointer_up(&mut self.base, host);
+    }
+
+    fn busy_finished(&mut self, host: &mut dyn EditorHost, result: super::BusyResult) {
+        self.kind.busy_finished(&mut self.base, host, result);
     }
 
     fn key_down(&mut self, host: &mut dyn EditorHost, key: Key, modifiers: Modifiers) -> bool {
@@ -524,7 +568,8 @@ impl<K: BrushKind> Tool for Painting<K> {
     }
 
     fn timer_tick(&mut self, host: &mut dyn EditorHost) {
-        self.base.timer_tick(host);
+        let id = self.kind.id();
+        self.base.timer_tick(host, id);
     }
 
     fn draw_overlay(&self, host: &dyn EditorHost, overlay: &mut Overlay) {

@@ -83,6 +83,8 @@ pub struct PhotoDocument {
     pub is_dirty: bool,
     pub(crate) history: History,
     changes: Changes,
+    state_generation: u64,
+    layers_generation: u64,
 }
 
 impl PhotoDocument {
@@ -126,6 +128,8 @@ impl PhotoDocument {
             is_dirty: false,
             history: History::new(),
             changes: Changes::default(),
+            state_generation: 0,
+            layers_generation: 0,
         };
         if create_background {
             let fill = background.unwrap_or(Color::WHITE);
@@ -385,8 +389,22 @@ impl PhotoDocument {
         result
     }
 
+    /// Goes up whenever a captured state replaces the document's: an undo, redo, history jump or snapshot restore
+    /// ([`Self::restore_state`]). In C# that swaps in new layer and channel objects, so anything a tool held from
+    /// before (a brush stroke's surface) no longer belongs to the document.
+    pub fn state_generation(&self) -> u64 {
+        self.state_generation
+    }
+
+    /// Goes up whenever the layer tree is replaced: with the state ([`Self::restore_state`]) or on its own
+    /// ([`Self::replace_root`], which leaves the channels and the selection).
+    pub fn layers_generation(&self) -> u64 {
+        self.layers_generation
+    }
+
     /// Replaces the whole layer tree, making the top layer active (`ReplaceRoot`).
     pub fn replace_root(&mut self, root: Layer) {
+        self.layers_generation += 1;
         self.root = root;
         self.active_layer = self.root.children().last().map(|l| l.id());
         self.selected_layer_ids.clear();
@@ -474,6 +492,8 @@ impl PhotoDocument {
     /// Restores a captured state (`RestoreState`). The active layer falls back to the top layer, and only the
     /// active layer stays selected.
     pub fn restore_state(&mut self, state: &DocumentState) {
+        self.state_generation += 1;
+        self.layers_generation += 1;
         let active_path_name = self.active_path_name();
         let active_was_work = self.active_path == Some(ActivePath::Work) && self.work_path.is_some();
         self.width = state.width;
