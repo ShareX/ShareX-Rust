@@ -303,7 +303,29 @@ fn to_argb(raw: &[u8], color: image::ColorType, pixels: usize) -> Result<Vec<u32
 /// the `image` crate counts its allocations (GIF and TIFF); the others allocate rows or planes within it. Another
 /// thread could in theory take the probed memory before the decoder does; the probe makes that unlikely, not
 /// impossible.
+///
+/// Data that ends early keeps the rows read before it, the rest transparent, as Skia's `IncompleteInput` does.
 pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
+    decode_image(bytes, false)
+}
+
+/// How a decoded image's colours go through premultiplication on the way out of Skia.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Premultiply {
+    /// As `SKBitmap.Decode` gives them: premultiplied (by libwebp for WebP, by Skia for the rest) and back.
+    AsSkia,
+    /// Straight, as Skia decodes into an unpremultiplied bitmap (animation frames).
+    Straight,
+}
+
+/// [`decode_bitmap`], turned upright by its EXIF orientation when `orient` is set, as ShareX's `SkiaImageHelpers.Decode`
+/// does. Skia reads the orientation of JPEG and WebP files only (not a PNG's `eXIf`), so only those turn.
+pub(crate) fn decode_image(bytes: &[u8], orient: bool) -> Result<Option<PixelBuffer>> {
+    decode_with(bytes, orient, Premultiply::AsSkia)
+}
+
+/// [`decode_image`] with the premultiplication chosen.
+pub(crate) fn decode_with(bytes: &[u8], orient: bool, premultiply: Premultiply) -> Result<Option<PixelBuffer>> {
     let Some(format) = image::guess_format(bytes).ok() else {
         anyhow::bail!("not an image");
     };
@@ -340,18 +362,70 @@ pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
         Err(e) => return Err(anyhow::Error::new(e).context("the image's header cannot be read")),
     }
     let color = image::ImageDecoder::color_type(&decoder);
+    let orientation = if orient && matches!(format, image::ImageFormat::Jpeg | image::ImageFormat::WebP) {
+        image::ImageDecoder::orientation(&mut decoder).unwrap_or(image::metadata::Orientation::NoTransforms)
+    } else {
+        image::metadata::Orientation::NoTransforms
+    };
     let mut raw = reserve_for_decode(total, probe)?;
     match image::ImageDecoder::read_image(decoder, &mut raw) {
         Ok(()) => {}
         Err(image::ImageError::Limits(e)) => return Err(too_large(e)),
+        // Cut short: the rows read so far are kept, the rest stays transparent.
+        Err(image::ImageError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {}
         Err(_) => return Ok(None),
     }
     let mut pixels = to_argb(&raw, color, w as usize * h as usize)?;
     drop(raw);
-    for p in &mut pixels {
-        *p = skia_premultiply_round_trip(*p);
+    match premultiply {
+        Premultiply::Straight => {}
+        // Skia has libwebp premultiply WebP pixels as it decodes them, with libwebp's own arithmetic.
+        Premultiply::AsSkia if format == image::ImageFormat::WebP => pixels.iter_mut().for_each(|p| *p = libwebp_premultiply_round_trip(*p)),
+        Premultiply::AsSkia => pixels.iter_mut().for_each(|p| *p = skia_premultiply_round_trip(*p)),
     }
-    Ok(Some(PixelBuffer::from_pixels(w as i32, h as i32, pixels)))
+    Ok(Some(oriented(PixelBuffer::from_pixels(w as i32, h as i32, pixels), orientation)?))
+}
+
+/// A straight colour premultiplied as libwebp does it for premultiplied output (`ApplyAlphaMultiply`:
+/// `(x * a * 32897) >> 23`), then unpremultiplied as Skia reads it back.
+pub(crate) fn libwebp_premultiply_round_trip(c: u32) -> u32 {
+    let a = c >> 24;
+    if a == 0 {
+        return 0;
+    }
+    if a == 255 {
+        return c;
+    }
+    let channel = |shift: u32| unpremultiply_channel((((c >> shift) & 0xFF) * a * 32897) >> 23, a);
+    (a << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0)
+}
+
+/// The buffer turned by an EXIF orientation: the pixels moved, never resampled, as Skia's integer matrices draw them.
+pub(crate) fn oriented(buffer: PixelBuffer, orientation: image::metadata::Orientation) -> Result<PixelBuffer> {
+    use image::metadata::Orientation::*;
+    let (w, h) = (buffer.width(), buffer.height());
+    // Where the pixel at (x, y) goes, and the turned size.
+    type Place = fn(i32, i32, i32, i32) -> (i32, i32);
+    let (size, place): ((i32, i32), Place) = match orientation {
+        NoTransforms => return Ok(buffer),
+        FlipHorizontal => ((w, h), |x, y, w, _| (w - 1 - x, y)),
+        Rotate180 => ((w, h), |x, y, w, h| (w - 1 - x, h - 1 - y)),
+        FlipVertical => ((w, h), |x, y, _, h| (x, h - 1 - y)),
+        Rotate90FlipH => ((h, w), |x, y, _, _| (y, x)),
+        Rotate90 => ((h, w), |x, y, _, h| (h - 1 - y, x)),
+        Rotate270FlipH => ((h, w), |x, y, w, h| (h - 1 - y, w - 1 - x)),
+        Rotate270 => ((h, w), |x, y, w, _| (y, w - 1 - x)),
+    };
+    let mut out = Vec::new();
+    out.try_reserve_exact(buffer.pixels().len()).ok().context(NOT_ENOUGH_MEMORY)?;
+    out.resize(buffer.pixels().len(), 0u32);
+    for y in 0..h {
+        for x in 0..w {
+            let (dx, dy) = place(x, y, w, h);
+            out[(dy * size.0 + dx) as usize] = buffer.pixels()[(y * w + x) as usize];
+        }
+    }
+    Ok(PixelBuffer::from_pixels(size.0, size.1, out))
 }
 
 /// A PNG of the buffer (straight alpha, 8 bits per channel). C# writes it with Skia, so the bytes differ; the pixels
