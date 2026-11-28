@@ -198,8 +198,8 @@ pub fn is_checked(id: &str, doc: Option<&PhotoDocument>) -> Option<bool> {
     }
 }
 
-/// .NET's `OutOfMemoryException` message, the reason the reference gives when a bitmap can't be made.
-const OUT_OF_MEMORY: &str = "Insufficient memory to continue the execution of the program.";
+/// The reason the reference gives when a bitmap can't be made (SkiaSharp's `SKBitmap` constructor).
+const ALLOC_FAILED: &str = "Unable to allocate pixels for the bitmap.";
 
 /// Whether a bitmap of `width` x `height` can be made (tiny-skia's limits: a row and the whole image within
 /// `i32::MAX` bytes); past them the reference's allocation fails and the command says so.
@@ -207,9 +207,15 @@ pub fn fits_bitmap(width: i32, height: i32) -> bool {
     width > 0 && height > 0 && (width as u64) * 4 <= i32::MAX as u64 && (width as u64) * (height as u64) * 4 <= i32::MAX as u64
 }
 
-/// `EditorCommands_CouldNotActionReason` for a bitmap that can't be made.
+/// `EditorCommands_CouldNotActionReason` for a bitmap that can't be made, as a whole-document edit reports it.
 fn could_not(action: &str) -> String {
-    tr(s::EditorCommands_CouldNotActionReason).replacen("{0}", action, 1).replacen("{1}", OUT_OF_MEMORY, 1)
+    tr(s::EditorCommands_CouldNotActionReason).replacen("{0}", action, 1).replacen("{1}", ALLOC_FAILED, 1)
+}
+
+/// `PhotoEditorWindow_CouldNotComplete` for a bitmap that can't be made, as `Execute` reports a command that throws.
+fn could_not_complete(id: &str) -> String {
+    let text = crate::commands::get(id).map(|c| c.text.replace("...", "")).unwrap_or_default();
+    tr(s::PhotoEditorWindow_CouldNotComplete).replacen("{0}", &text, 1).replacen("{1}", ALLOC_FAILED, 1)
 }
 
 /// Whether a bitmap covering both rectangles (left, top, width, height, in wide arithmetic: a layer's offset can be
@@ -328,9 +334,7 @@ impl PhotoEditorWindow {
                     // growth no bitmap can hold is reported before anything is taken or changed.
                     let cut = id == "layer.newViaCut";
                     if cut && doc.active().is_some_and(|l| l.is_raster() && l.can_edit_pixels() && !can_cover(doc, l.id())) {
-                        let text = crate::commands::get(id).map(|c| c.text.replace("...", "")).unwrap_or_default();
-                        let message = tr(s::PhotoEditorWindow_CouldNotComplete).replacen("{0}", &text, 1).replacen("{1}", OUT_OF_MEMORY, 1);
-                        return self.show_message(message, window, cx);
+                        return self.show_message(could_not_complete(id), window, cx);
                     }
                     doc.layer_via(cut, background)
                 }
@@ -353,8 +357,7 @@ impl PhotoEditorWindow {
                 "layer.mask.delete" => doc.delete_mask(),
                 "layer.mask.apply" => {
                     if doc.active().is_some_and(|l| !can_cover(doc, l.id())) {
-                        let message = could_not(&tr(s::EditorCommands_ApplyLayerMask).to_lowercase());
-                        return self.show_message(message, window, cx);
+                        return self.show_message(could_not_complete(id), window, cx);
                     }
                     doc.apply_mask()
                 }
@@ -443,15 +446,15 @@ impl PhotoEditorWindow {
                     doc.notify_structure_changed();
                     CommandOutcome::Nothing
                 }
-                "image.mode.grayscale" => return self.adjust_directly(AdjustmentSettings::new(AdjustmentKind::Desaturate), tr(s::EditorCommands_Grayscale), window, cx),
+                "image.mode.grayscale" => return self.adjust_directly(id, AdjustmentSettings::new(AdjustmentKind::Desaturate), tr(s::EditorCommands_Grayscale), window, cx),
                 "image.adjust.Invert" | "image.adjust.Desaturate" => {
                     let kind = if id == "image.adjust.Invert" { AdjustmentKind::Invert } else { AdjustmentKind::Desaturate };
-                    return self.adjust_directly(AdjustmentSettings::new(kind), kind.name(), window, cx);
+                    return self.adjust_directly(id, AdjustmentSettings::new(kind), kind.name(), window, cx);
                 }
-                "image.adjust.equalize" => return self.equalize(window, cx),
-                "image.autoTone" => return self.auto_levels(true, tr(s::EditorCommands_AutoTone), window, cx),
-                "image.autoContrast" => return self.auto_levels(false, tr(s::EditorCommands_AutoContrast), window, cx),
-                "image.autoColor" => return self.auto_levels(true, tr(s::EditorCommands_AutoColor), window, cx),
+                "image.adjust.equalize" => return self.equalize(id, window, cx),
+                "image.autoTone" => return self.auto_levels(id, true, tr(s::EditorCommands_AutoTone), window, cx),
+                "image.autoContrast" => return self.auto_levels(id, false, tr(s::EditorCommands_AutoContrast), window, cx),
+                "image.autoColor" => return self.auto_levels(id, true, tr(s::EditorCommands_AutoColor), window, cx),
                 "image.rotate180" | "image.rotate90cw" | "image.rotate90ccw" => {
                     let degrees: f32 = match id {
                         "image.rotate180" => 180.0,
@@ -489,7 +492,7 @@ impl PhotoEditorWindow {
                         // The canvas it would make has to be one a bitmap can hold: checked before anything moves.
                         let (l, t) = (bounds.left as i64, bounds.top as i64);
                         if !union_fits((l, t, bounds.right as i64 - l, bounds.bottom as i64 - t), (l, t, 1, 1)) {
-                            return Err(OUT_OF_MEMORY.to_string());
+                            return Err(ALLOC_FAILED.to_string());
                         }
                         let matrix = Matrix::translation(-bounds.left as f32, -bounds.top as f32);
                         transforms::apply_matrix(d, &matrix, bounds.width(), bounds.height(), sharex_photo_editor::ResampleMethod::NearestNeighbor, Some(background), true);
@@ -505,7 +508,7 @@ impl PhotoEditorWindow {
 
     /// `ApplyAdjustmentDirect`: an adjustment on the active layer within the selection, without a dialog; on a smart
     /// object it becomes a smart filter.
-    fn adjust_directly(&mut self, settings: AdjustmentSettings, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn adjust_directly(&mut self, id: &str, settings: AdjustmentSettings, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.active_entry() else { return };
         let doc = &mut entry.doc;
         if let Some(layer) = doc.active_mut() {
@@ -522,7 +525,7 @@ impl PhotoEditorWindow {
             }
         }
         match editable_raster(doc, &name.to_lowercase()) {
-            Ok(layer) if !can_cover(doc, layer) => self.show_message(could_not(&name.to_lowercase()), window, cx),
+            Ok(layer) if !can_cover(doc, layer) => self.show_message(could_not_complete(id), window, cx),
             Ok(layer) => {
                 edit_in_selection(doc, layer, |pixmap, area, weight| adjustments::apply(&settings, pixmap, area, weight));
                 doc.commit(name);
@@ -533,11 +536,11 @@ impl PhotoEditorWindow {
     }
 
     /// `Equalize`.
-    fn equalize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn equalize(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.active_entry() else { return };
         let doc = &mut entry.doc;
         match editable_raster(doc, tr(s::EditorCommands_ActionEqualize)) {
-            Ok(layer) if !can_cover(doc, layer) => self.show_message(could_not(tr(s::EditorCommands_ActionEqualize)), window, cx),
+            Ok(layer) if !can_cover(doc, layer) => self.show_message(could_not_complete(id), window, cx),
             Ok(layer) => {
                 edit_in_selection(doc, layer, |pixmap, area, weight| adjustments::equalize(pixmap, area, weight));
                 doc.commit(tr(s::EditorCommands_Equalize));
@@ -548,7 +551,7 @@ impl PhotoEditorWindow {
     }
 
     /// `AutoLevels`: Auto Tone and Auto Color clip 0.1% per channel, Auto Contrast 0.5% of the luminosity.
-    fn auto_levels(&mut self, per_channel: bool, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn auto_levels(&mut self, id: &str, per_channel: bool, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.active_entry() else { return };
         let doc = &entry.doc;
         let layer = match editable_raster(doc, &name.to_lowercase()) {
@@ -557,7 +560,7 @@ impl PhotoEditorWindow {
         };
         let Some(LayerContent::Raster(raster)) = doc.find_layer(layer).map(|l| &l.content) else { return };
         let settings = adjustments::auto_levels(raster.surface.pixmap(), per_channel, if per_channel { 0.001 } else { 0.005 });
-        self.adjust_directly(settings, name, window, cx);
+        self.adjust_directly(id, settings, name, window, cx);
     }
 
     /// `EditDocumentAsync`: a whole-document edit on a copy, swapped in only when it did something, the view fitted to

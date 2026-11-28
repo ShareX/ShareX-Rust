@@ -77,6 +77,22 @@ impl SelectionEdges {
     }
 }
 
+/// Edges that land on the same screen line (one device pixel) and overlap or touch are drawn as one: zoomed out, many
+/// document edges share a line, and drawing each would cost a draw per dash per edge where the reference draws one
+/// geometry. A merged run is dashed from its first edge's start.
+fn merge_runs(mut runs: Vec<(bool, f32, f32, f32, f32)>, scale: f32) -> Vec<(bool, f32, f32, f32, f32)> {
+    let key = |r: &(bool, f32, f32, f32, f32)| (r.0, (r.1 * scale).round() as i64);
+    runs.sort_by(|a, b| key(a).cmp(&key(b)).then(a.3.total_cmp(&b.3)));
+    let mut out: Vec<(bool, f32, f32, f32, f32)> = Vec::with_capacity(runs.len());
+    for run in runs {
+        match out.last_mut() {
+            Some(last) if key(last) == key(&run) && run.3 <= last.4 => last.4 = last.4.max(run.4),
+            _ => out.push(run),
+        }
+    }
+    out
+}
+
 /// `MaxAnimatedSegments`: a selection with more edges than this is drawn without dashes and doesn't animate.
 pub const MAX_ANIMATED_SEGMENTS: usize = 5000;
 
@@ -106,6 +122,7 @@ fn paint_selection(f: &CanvasFrame, edges: &SelectionEdges, clip: Bounds<Pixels>
             Some((vertical, center, start, start.max(low), end.min(high)))
         })
         .collect();
+    let visible = merge_runs(visible, window.scale_factor());
     // The whole outline in black first, then the white over it, as the reference draws the two pens.
     let black = Rgba8::rgb(0x000000);
     for &(vertical, center, _, from, to) in &visible {
@@ -367,5 +384,25 @@ fn paint_ruler(f: &RulerFrame, bounds: Bounds<Pixels>, window: &mut Window) {
         line(window, true, bx + m, by, ruler::SIZE, f.marker);
     } else {
         line(window, false, by + m, bx, ruler::SIZE, f.marker);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge_runs;
+
+    #[test]
+    fn edges_on_one_screen_line_merge_and_others_stay_apart() {
+        let runs = vec![
+            // Two document rows that land on the same screen line, overlapping.
+            (false, 10.0, 0.0, 0.0, 50.0),
+            (false, 10.2, 40.0, 40.0, 90.0),
+            // The same line, apart from them.
+            (false, 10.0, 120.0, 120.0, 130.0),
+            // Another line.
+            (false, 11.0, 0.0, 0.0, 50.0),
+        ];
+        let merged = merge_runs(runs, 1.0);
+        assert_eq!(merged, vec![(false, 10.0, 0.0, 0.0, 90.0), (false, 10.0, 120.0, 120.0, 130.0), (false, 11.0, 0.0, 0.0, 50.0)]);
     }
 }

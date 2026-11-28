@@ -385,21 +385,24 @@ impl PhotoEditorWindow {
         if doc.selection().is_none() || !self.settings.show_selection_edges || doc.quick_mask {
             return;
         }
-        // No redraw for ants that don't move or can't be seen: too many edges, none, or all off the canvas.
-        let Some((_, edges)) = self.outline.as_ref() else { return };
-        if edges.segments.is_empty() || edges.segments.len() > canvas::MAX_ANIMATED_SEGMENTS {
+        // Past the edge limit the ants stand still; otherwise the phase moves on, and the canvas is redrawn only when
+        // there are edges to see.
+        let edges = self.outline.as_ref().map(|(_, e)| e);
+        if edges.is_some_and(|e| e.segments.len() > canvas::MAX_ANIMATED_SEGMENTS) {
             return;
         }
-        let (l, t, r, b) = edges.bounds;
-        let (x, y, w, h) = entry.view.doc_to_screen().transform_rect((l as f64, t as f64, (r - l) as f64, (b - t) as f64));
-        let (vw, vh) = entry.view.viewport;
-        if x > vw + 1.0 || y > vh + 1.0 || x + w < -1.0 || y + h < -1.0 {
-            return;
-        }
+        let visible = edges.is_some_and(|e| {
+            let (l, t, r, b) = e.bounds;
+            let (x, y, w, h) = entry.view.doc_to_screen().transform_rect((l as f64, t as f64, (r - l) as f64, (b - t) as f64));
+            let (vw, vh) = entry.view.viewport;
+            !e.segments.is_empty() && x <= vw + 1.0 && y <= vh + 1.0 && x + w >= -1.0 && y + h >= -1.0
+        });
         if let Some(i) = self.active {
             self.docs[i].ants_phase = (self.docs[i].ants_phase + 1) % 8;
         }
-        cx.notify();
+        if visible {
+            cx.notify();
+        }
     }
 
     /// `RefreshStartScreen`: reads the recent files again.
