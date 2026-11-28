@@ -63,6 +63,9 @@ pub struct MoveTool {
     floating: Option<LayerId>,
     floating_source: Option<LayerId>,
     selection_at_start: Option<Mask>,
+    /// The document's layer tree generation at the press: C#'s drag holds the layer objects, which an undo takes out
+    /// of the document, so it then changes nothing the user sees.
+    layers_generation: u64,
 }
 
 impl MoveTool {
@@ -141,12 +144,26 @@ impl MoveTool {
         doc.add_layer(floating, Some(raster));
     }
 
+    /// Whether an undo replaced the layers since the press.
+    fn stale(&self, host: &dyn EditorHost) -> bool {
+        host.document().is_none_or(|d| d.layers_generation() != self.layers_generation)
+    }
+
     /// `PointerUp`'s work, also run by a floating nudge.
     fn finish(&mut self, host: &mut dyn EditorHost, alt: bool) {
         if !self.moving || host.document().is_none() {
             return;
         }
         self.moving = false;
+        if self.guide_index < 0 && self.stale(host) {
+            // The layers (and any floating pixels) it moved are no longer the document's; C# still records the step.
+            (self.floating, self.floating_source, self.selection_at_start) = (None, None, None);
+            self.layers.clear();
+            if self.applied != Point::default() || alt {
+                push_history(host, tr(s::RetouchTools_Move));
+            }
+            return;
+        }
         let doc = host.document_mut().unwrap();
         if self.guide_index >= 0 {
             let i = self.guide_index as usize;
@@ -283,6 +300,7 @@ impl Tool for MoveTool {
         self.start = input.doc;
         self.applied = Point::default();
         self.moving = true;
+        self.layers_generation = host.document().map_or(0, |d| d.layers_generation());
     }
 
     fn pointer_move(&mut self, host: &mut dyn EditorHost, input: &ToolInput) {
@@ -296,7 +314,7 @@ impl Tool for MoveTool {
             host.invalidate_overlay();
             return;
         }
-        if self.layers.is_empty() {
+        if self.layers.is_empty() || doc.layers_generation() != self.layers_generation {
             return;
         }
         let mut delta = input.doc - self.start;
@@ -364,6 +382,7 @@ impl Tool for MoveTool {
             doc.set_selection_live(Some(moved));
             self.moving = true;
             self.applied = delta;
+            self.layers_generation = doc.layers_generation();
             self.finish(host, false);
         } else {
             let mut targets: Vec<LayerId> = doc.move_targets().into_iter().filter(|&t| doc.find_layer(t).is_some_and(Layer::can_move)).collect();

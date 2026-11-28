@@ -186,7 +186,9 @@ impl TransformTool {
     }
 
     /// `Abandon`: drops the pending transform without changing the document, because the document changed under it.
-    pub fn abandon(&mut self, host: &mut dyn EditorHost) {
+    /// The window calls [`super::ToolManager::abandon_transform`] after an undo or redo, which also goes back to the
+    /// tool the session came from.
+    pub(crate) fn abandon(&mut self, host: &mut dyn EditorHost) {
         if !self.active {
             return;
         }
@@ -271,6 +273,10 @@ impl TransformTool {
 
     /// `UpdatePreview`: the original layer through the box's matrix, in the place of the current one.
     fn update_preview(&mut self, host: &mut dyn EditorHost, final_pass: bool) {
+        // C#'s `IndexOf(_current) < 0`: the layer an undo replaced is not touched.
+        if self.is_stale(host) {
+            return;
+        }
         let (Some(original), Some(current)) = (&self.original, self.current) else { return };
         let matrix = self.current_matrix();
         let Some(doc) = host.document_mut() else { return };

@@ -17,7 +17,7 @@ use sharex_photo_editor::resources::{FOREGROUND_TO_BACKGROUND, GradientDefinitio
 use sharex_photo_editor::items::AlphaChannel;
 use sharex_photo_editor::commands::LayerAlignment;
 use sharex_photo_editor::items::Guide;
-use sharex_photo_editor::{BrushPreset, Layer, LayerContent, Matrix, PhotoDocument, Point, RectI, compositor};
+use sharex_photo_editor::{BrushPreset, Layer, LayerContent, Matrix, PhotoDocument, Point, PointI, RectI, compositor};
 
 fn d(v: f64) -> String {
     format!("d{:016x}", v.to_bits())
@@ -1346,4 +1346,40 @@ fn move_aligns_through_the_window_and_draws_its_controls() {
     manager.select(&mut host, ToolId::Brush);
     assert_eq!((manager.active_id(), manager.previous()), (ToolId::Brush, Some(ToolId::Move)));
     assert_eq!(host.document.as_ref().unwrap().history().current().unwrap().name, "Free Transform");
+}
+
+/// After an undo the window abandons a Free Transform session through the manager: the document stays as the undo
+/// left it and the tool the session came from is active again, so the next press reaches it. An undo during a Move
+/// drag leaves the restored layers where the undo put them.
+#[test]
+fn an_undo_abandons_a_transform_and_stops_a_move() {
+    let mut host = one_layer_host();
+    let mut view = DocumentView::new(32, 24);
+    (view.viewport_width, view.viewport_height, view.zoom) = (320.0, 240.0, 4.0);
+    host.view = Some(view);
+    let mut manager = ToolManager::new(&host);
+    // The view centres the document: (0, 0) is at (96, 72) on the screen.
+    let at = |x: f32, y: f32| ToolInput {
+        doc: Point::new(x, y),
+        screen: ScreenPoint::new(96.0 + 4.0 * x as f64, 72.0 + 4.0 * y as f64),
+        left_button: true,
+        ..ToolInput::default()
+    };
+    let offset = |h: &TestHost| h.document.as_ref().unwrap().active().unwrap().as_raster().unwrap().offset;
+    manager.key_down(&mut host, Key::Right, Modifiers::default());
+    assert!(manager.begin_transform(&mut host, TransformMode::Free, None));
+    manager.key_down(&mut host, Key::Down, Modifiers::default());
+    host.document.as_mut().unwrap().undo();
+    manager.abandon_transform(&mut host);
+    assert_eq!(manager.active_id(), ToolId::Move);
+    assert_eq!(offset(&host), PointI::new(0, 0), "as the undo left it");
+    // A Move drag that an undo interrupts.
+    manager.key_down(&mut host, Key::Right, Modifiers::default());
+    manager.pointer_down(&mut host, &at(10.0, 10.0));
+    manager.pointer_move(&mut host, &at(14.0, 10.0));
+    assert_eq!(offset(&host), PointI::new(5, 0));
+    host.document.as_mut().unwrap().undo();
+    manager.pointer_move(&mut host, &at(18.0, 10.0));
+    manager.pointer_up(&mut host, &at(18.0, 10.0));
+    assert_eq!(offset(&host), PointI::new(0, 0));
 }

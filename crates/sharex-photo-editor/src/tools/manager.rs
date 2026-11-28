@@ -289,6 +289,17 @@ impl ToolManager {
         true
     }
 
+    /// `TransformTool.Abandon`: drops a Free Transform session whose layer an undo or redo replaced, without changing
+    /// the document, and goes back to the tool it came from. The window calls it after each undo and redo, as C#'s
+    /// does.
+    pub fn abandon_transform(&mut self, host: &mut dyn EditorHost) {
+        self.with_tool(host, ToolId::FreeTransform, |t, h| {
+            if let Some(transform) = t.as_any_mut().downcast_mut::<TransformTool>() {
+                transform.abandon(h);
+            }
+        });
+    }
+
     /// `TransformTool.ApplyImmediate`: a matrix over the layer's (or selection's) bounds applied at once and recorded
     /// as `history_name` (rotate 90, flip and the other Edit > Transform commands).
     pub fn apply_transform(&mut self, host: &mut dyn EditorHost, matrix_for_bounds: &dyn Fn(Rect) -> Matrix, history_name: &str) {
