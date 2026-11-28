@@ -213,7 +213,7 @@ impl Tool for ObjectSelectionTool {
         let mut mask = *mask;
         if let Some(limit) = &pending.limit {
             let lasso = mask_ops::from_path(Some(limit), FillType::Winding, doc.width(), doc.height(), true);
-            mask = mask_ops::combine(Some(&mask), &lasso, SelectionMode::Intersect).unwrap_or(mask);
+            mask = mask_ops::combine(Some(&mask), &lasso, SelectionMode::Intersect).expect("an intersection with a mask");
         }
         self.base.apply_selection(host, mask, pending.mode, tr(s::AutoSelectionTools_ObjectSelection));
     }

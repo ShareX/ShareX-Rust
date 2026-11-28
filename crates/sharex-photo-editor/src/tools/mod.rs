@@ -274,6 +274,8 @@ pub struct BusyJob {
 /// What the editor gives its tools (`IEditorHost`). The window implements it; tests use a plain struct.
 pub trait EditorHost {
     fn document(&self) -> Option<&PhotoDocument>;
+    /// The document for writing. Tools edit its masks in place between events (the Selection Brush), so the window
+    /// should not keep clones of them across pointer events, or each edit copies the whole mask.
     fn document_mut(&mut self) -> Option<&mut PhotoDocument>;
     fn view(&self) -> Option<&DocumentView>;
     fn view_mut(&mut self) -> Option<&mut DocumentView>;
