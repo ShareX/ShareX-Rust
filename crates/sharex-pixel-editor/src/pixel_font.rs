@@ -117,11 +117,14 @@ pub struct SystemTextLayout {
 /// width: a line height of ceil(descent - ascent + leading), half the font size of margin on the left and right, 2
 /// pixels above and below. `None` when the canvas would be empty or larger than [`crate::Sprite::MAX_SIZE`].
 pub fn system_text_layout(line_widths: &[f32], ascent: f32, descent: f32, leading: f32, size: i32) -> Option<SystemTextLayout> {
+    if line_widths.is_empty() {
+        return None;
+    }
     let line_height = (descent - ascent + leading).ceil();
     let widest = line_widths.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let width = widest.ceil() as i32 + size;
     let height = (line_height * line_widths.len() as f32) as i32 + 4;
-    if line_widths.is_empty() || width <= 0 || height <= 0 || width > crate::Sprite::MAX_SIZE || height > crate::Sprite::MAX_SIZE {
+    if width <= 0 || height <= 0 || width > crate::Sprite::MAX_SIZE || height > crate::Sprite::MAX_SIZE {
         return None;
     }
     let origins = (0..line_widths.len()).map(|i| (size as f32 / 2.0, 2.0 + i as f32 * line_height - ascent)).collect();
