@@ -310,12 +310,6 @@ fn row_fill(selected: bool, over: bool, held: bool, hover: Rgba8, pressed: Rgba8
     }
 }
 
-/// A left press on one of a row's buttons: the button's alone (Avalonia's `Button` handles it), so the row doesn't
-/// select. The row's pointer tracking still sees it, as the reference's `ListBoxItem` shows it pressed.
-fn button_press(_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App) {
-    cx.stop_propagation();
-}
-
 /// The hotkey button's padding (`Button.hotkey-capture`, 16 each side) and border (ShareX's `Button`, 1 each side).
 const HOTKEY_BUTTON_CHROME: f32 = 2.0 * 16.0 + 2.0 * 1.0;
 /// The column spacing in a row's hotkey cell and the status icon's width after it.
@@ -494,7 +488,6 @@ impl Render for HotkeySettingsWindow {
                 .child(div().flex_1().whitespace_nowrap().overflow_hidden().child(sharex_core::text::hotkey_type_description(job)))
                 .children(customized.then(|| icon(i::EDIT, 14.0, p.accent_icon)))
                 .child(sharex_ui::controls::button_icon(i::CHEVRON_DOWN, 14.0, false, true, &p))
-                .on_mouse_down(gpui::MouseButton::Left, button_press)
                 .on_click(cx.listener(move |v, _, _, cx| {
                     v.selected = Some(index);
                     v.open_task_menu(index, cx);
@@ -520,8 +513,9 @@ impl Render for HotkeySettingsWindow {
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    // The `ListBox` selects as the button goes down; a press on one of the row's buttons is the
-                    // button's (they stop it here), and its click does what the button does.
+                    // The `ListBox` selects as the button goes down; a left press on one of the row's buttons is the
+                    // button's (it takes the focus, `select_on_press` leaves it), and its click does what the button
+                    // does. The row's pointer tracking still sees it, as the reference's `ListBoxItem` shows it pressed.
                     .map(|d| {
                         sharex_ui::focus::select_on_press(d, &focus, index, current, move |_, cx| {
                             let _ = view.update(cx, |v, cx| {
@@ -540,7 +534,6 @@ impl Render for HotkeySettingsWindow {
                             .items_center()
                             .justify_center()
                             .child(sharex_ui::controls::button_icon(i::EDIT, 17.0, false, true, &p))
-                            .on_mouse_down(gpui::MouseButton::Left, button_press)
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 v.selected = Some(index);
                                 crate::task_settings::open_for_hotkey(index, cx);
@@ -560,7 +553,6 @@ impl Render for HotkeySettingsWindow {
                             .whitespace_nowrap()
                             .text_color(hsla(p.text))
                             .child(hotkey_text)
-                            .on_mouse_down(gpui::MouseButton::Left, button_press)
                             .on_click(cx.listener(move |v, _, _, cx| v.toggle_capture(index, cx))),
                     )
                     .child(

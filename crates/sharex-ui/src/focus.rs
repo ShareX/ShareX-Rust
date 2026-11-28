@@ -396,7 +396,9 @@ fn item_press(button: MouseButton) -> ItemPress {
 /// Makes `element`, item `index` of a list with `handle` ([`list_focus`]) whose keyboard item is `active`, select as a
 /// `ListBoxItem` or `TreeViewItem` does with a mouse: a left press gives the list the focus
 /// ([`list_clicked`]) and calls `select`, a right press calls `select` and leaves the focus where it is, and other
-/// buttons do nothing. The release does nothing, so a press that drags off the item has still selected it. A screen
+/// buttons do nothing. The release does nothing, so a press that drags off the item has still selected it. A left press
+/// that a focusable control in the item took (a button: GPUI focuses it and prevents the default, as its parents
+/// would otherwise take the focus) is the control's, as Avalonia's `Button` handles it, and selects nothing. A screen
 /// reader's click selects the item without moving the focus, as UI Automation's `Select` does.
 pub fn select_on_press<E: StatefulInteractiveElement>(
     element: E,
@@ -411,6 +413,9 @@ pub fn select_on_press<E: StatefulInteractiveElement>(
     element
         .on_any_mouse_down(move |e: &MouseDownEvent, window, cx| {
             let press = item_press(e.button);
+            if press.focus && window.default_prevented() {
+                return;
+            }
             if press.focus {
                 list_clicked(&handle, index, active, window, cx);
             } else {
