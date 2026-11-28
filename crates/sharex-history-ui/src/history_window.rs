@@ -1178,12 +1178,14 @@ impl HistoryView {
     fn search_popup(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         let items: Vec<SharedString> = self.search_suggestions().into_iter().map(SharedString::from).collect();
-        let list = sharex_ui::form::combo_list(
+        // The `AutoCompleteBox` gets the process names as strings, so they are SemiBold `TextBlock`s too.
+        let list = sharex_ui::form::combo_list_weighted(
             "search-suggestions",
             items.clone(),
             self.search_selected.unwrap_or(usize::MAX),
             250.0,
             sharex_ui::combo::ListKeys { highlight: None, ring: false, scroll: self.search_scroll.clone() },
+            FontWeight::SEMIBOLD,
             &p,
             by_value(cx, move |this, i: usize, window, cx| {
                 if let Some(text) = items.get(i) {
@@ -1192,7 +1194,8 @@ impl HistoryView {
                 this.close_search(cx);
             }),
         );
-        gpui::deferred(gpui::anchored().child(div().pt(px(42.0)).child(list))).with_priority(2)
+        // At the search box's top left, as for the filter lists ([`Self::list_popup`]).
+        gpui::deferred(div().absolute().top_0().left_0().child(gpui::anchored().child(div().pt(px(42.0)).child(list)))).with_priority(2)
     }
 
     fn header(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1447,8 +1450,12 @@ impl HistoryView {
                     .cursor_pointer()
                     .child(icon(i::CHEVRON_DOWN, 14.0, p.text))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        // A press on the combo focuses it, and it gives the focus to its text box (`OnGotFocus`).
-                        this.adv.host.update(cx, |s, cx| s.focus(window, cx));
+                        // A press on the combo focuses it, and it gives the focus to its text box and selects the text
+                        // (`ComboBox.OnGotFocus`: `_inputTextBox.Focus(); _inputTextBox.SelectAll();`).
+                        this.adv.host.update(cx, |s, cx| {
+                            s.focus(window, cx);
+                            s.select_all(window, cx);
+                        });
                         this.popup = if this.popup == Some(Popup::Host) { None } else { Some(Popup::Host) };
                         cx.notify();
                     })),
@@ -1595,12 +1602,14 @@ impl HistoryView {
             _ => editable.as_ref().and_then(|(_, keys)| edit_combo::matching_item(&keys.items, &self.adv.host.read(cx).value())).unwrap_or(usize::MAX),
         };
         let labels: Vec<SharedString> = items.iter().cloned().map(SharedString::from).collect();
-        let list = sharex_ui::form::combo_list(
+        // `TypeFilterComboBox` and `HostFilterComboBox` get plain strings as items, so they are SemiBold `TextBlock`s.
+        let list = sharex_ui::form::combo_list_weighted(
             "filter-list",
             labels,
             selected,
             min_width,
             keys,
+            FontWeight::SEMIBOLD,
             &p,
             by_value(cx, move |this, i: usize, window, cx| match items.get(i) {
                 Some(v) => this.pick_from_list(popup, v, window, cx),
@@ -1615,7 +1624,18 @@ impl HistoryView {
             Some((state, keys)) => edit_combo::list(&state, keys, list, cx).into_any_element(),
             None => list,
         };
-        gpui::deferred(gpui::anchored().child(div().pt(px(42.0)).child(list))).with_priority(2)
+        // Fluent's `ComboBox` popup is `Placement="Bottom"`: 2px below the 40px box and centred on it, so a Host list
+        // wider than the box (a long host) sticks out on both sides; GPUI measures the whole list and keeps it in the
+        // window. `min_width` is the Host box's laid-out width. The Type list starts at its box's left edge: its 96 is
+        // not the box's width (the box is as wide as its text), so centring on it would be off.
+        // The `anchored` element is absolutely positioned. Left at its static place in the combo's (block) parent, it
+        // would sit below the box and the 42px would come on top of that; at the parent's top left it starts at the box.
+        let anchored = match popup {
+            // Snapped to the window, not switched to another anchor, which would drop the centring offset.
+            Popup::Host => gpui::anchored().anchor(gpui::Anchor::TopCenter).offset(gpui::point(px(min_width / 2.0), px(0.0))).snap_to_window(),
+            _ => gpui::anchored(),
+        };
+        gpui::deferred(div().absolute().top_0().left_0().child(anchored.child(div().pt(px(42.0)).child(list)))).with_priority(2)
     }
 
     /// A `DatePicker` (`FromDatePicker` or `ToDatePicker`).

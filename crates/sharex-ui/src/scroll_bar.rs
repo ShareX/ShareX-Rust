@@ -527,12 +527,24 @@ pub struct ScrollBar {
     horizontal: bool,
     /// The viewer's border, which GPUI clips its children inside of.
     border: f32,
+    /// How far down from the viewer's padding edge the bar's layout anchor sits ([`ScrollBar::content_top`]).
+    anchor_top: f32,
 }
 
 impl ScrollBar {
     #[track_caller]
     fn new<H: ScrollbarHandle + Clone>(handle: &H, vertical: bool, horizontal: bool) -> Self {
-        Self { id: ElementId::CodeLocation(*std::panic::Location::caller()), handle: Rc::new(handle.clone()), vertical, horizontal, border: 0.0 }
+        Self { id: ElementId::CodeLocation(*std::panic::Location::caller()), handle: Rc::new(handle.clone()), vertical, horizontal, border: 0.0, anchor_top: 0.0 }
+    }
+
+    /// Puts the bar's zero-size layout anchor `top` down from the viewer's padding edge. GPUI measures a viewer's
+    /// content as the span of its children's border boxes plus its padding, leaving out the outer margins and the
+    /// border, so with the anchor at the padding edge a padded viewer whose content fits still scrolled a little
+    /// (a combo box's three-item drop-down showed a collapsed thumb). The value makes the measured content equal the
+    /// real one: for [`crate::form::combo_list`] (1px border, 4px padding, 1px item margins) it is 1.
+    pub fn content_top(mut self, top: f32) -> Self {
+        self.anchor_top = top;
+        self
     }
 
     /// Puts the bar inside a viewer's border `width` wide, as the template puts the `ScrollViewer` inside the `Border`.
@@ -651,7 +663,7 @@ impl Element for ScrollBar {
         // A zero-size absolute child at the top left: it takes no room in the viewer's content and adds nothing to its
         // extent (left at its static place, it would sit below the last child's bottom margin).
         let mut style = Style { position: gpui::Position::Absolute, ..Style::default() };
-        style.inset.top = px(0.0).into();
+        style.inset.top = px(self.anchor_top).into();
         style.inset.left = px(0.0).into();
         (window.request_layout(style, [], cx), ())
     }
