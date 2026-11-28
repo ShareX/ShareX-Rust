@@ -254,17 +254,46 @@ fn path_case(index: i32) -> SkPath {
             p.cubic_to(cx - r, cy - k, cx - k, cy - r, cx, cy - r);
             p.cubic_to(cx + k, cy - r, cx + r, cy - k, cx + r, cy);
         }
-        _ => {
+        4 => {
             p.move_to(1.0, 1.0);
             p.line_to(15.0, 2.0);
             p.line_to(15.0, 2.4);
+        }
+        5 => {
+            p.move_to(-0.6923077, 10.347826);
+            p.cubic_to(9.307693, 0.347826, 29.636364, 15.166667, 35.636364, 13.347826);
+            p.line_to(30.166666, 22.363636);
+            p.line_to(23.636364, 32.347824);
+        }
+        6 => {
+            p.move_to(-5.0, -3.0);
+            p.line_to(20.5, 4.25);
+            p.line_to(37.0, -2.0);
+            p.line_to(30.3, 40.0);
+            p.line_to(-4.0, 28.6);
+        }
+        _ => {
+            for i in 0..40 {
+                let angle = i as f32 * std::f32::consts::PI * 2.0 / 40.0;
+                let radius = if i % 2 == 0 { 21.3 } else { 12.7 };
+                let (x, y) = (16.2 + radius * angle.cos(), 15.7 + radius * angle.sin());
+                if i == 0 {
+                    p.move_to(x, y);
+                } else {
+                    p.line_to(x, y);
+                }
+            }
         }
     }
     p.close();
     p.finish().unwrap()
 }
 
-const PATH_FILLS: [(i32, FillType); 9] = [
+fn path_size(index: i32) -> i32 {
+    if index >= 5 { 32 } else { SIZE }
+}
+
+const PATH_FILLS: [(i32, FillType); 14] = [
     (0, FillType::Winding),
     (1, FillType::Winding),
     (2, FillType::Winding),
@@ -274,6 +303,11 @@ const PATH_FILLS: [(i32, FillType); 9] = [
     (3, FillType::Winding),
     (3, FillType::InverseEvenOdd),
     (4, FillType::Winding),
+    (5, FillType::Winding),
+    (6, FillType::Winding),
+    (6, FillType::InverseWinding),
+    (7, FillType::Winding),
+    (7, FillType::EvenOdd),
 ];
 
 fn mask_hash(m: &Mask) -> String {
@@ -318,7 +352,7 @@ fn ops_cases() -> (HashMap<String, Pixmap>, HashMap<String, Mask>, String) {
             writeln!(s, "sample {x},{y} {size}: {}", c(image_ops::sample_average(&source, x, y, size))).unwrap();
         }
     }
-    for threshold in [0u8, 100, 200, 254, 255] {
+    for threshold in [-1, 0, 100, 200, 254, 255] {
         let b = image_ops::opaque_bounds_above(&source, threshold);
         let mb = image_ops::mask_bounds_above(blobs().as_data(), threshold);
         writeln!(s, "bounds {threshold}: {},{},{},{} mask {},{},{},{}", b.left, b.top, b.right, b.bottom, mb.left, mb.top, mb.right, mb.bottom).unwrap();
@@ -327,7 +361,7 @@ fn ops_cases() -> (HashMap<String, Pixmap>, HashMap<String, Mask>, String) {
     for (index, fill) in PATH_FILLS {
         for aa in [true, false] {
             let path = path_case(index);
-            masks.insert(format!("fromPath/{index}/{}/{}", fill.id(), if aa { "aa" } else { "aliased" }), mask_ops::from_path(Some(&path), fill, SIZE, SIZE, aa));
+            masks.insert(format!("fromPath/{index}/{}/{}", fill.id(), if aa { "aa" } else { "aliased" }), mask_ops::from_path(Some(&path), fill, path_size(index), path_size(index), aa));
         }
     }
     masks.insert("fromPath/empty".into(), mask_ops::from_path(None, FillType::Winding, SIZE, SIZE, true));
@@ -386,9 +420,14 @@ fn ops_cases() -> (HashMap<String, Pixmap>, HashMap<String, Mask>, String) {
             writeln!(s, "contour {name}: {}", contour.iter().map(|&p| pt(p)).collect::<Vec<_>>().join(" ")).unwrap();
         }
         for tolerance in [0.75f32, 1.5, 4.0] {
-            let points: Vec<String> = mask_ops::to_polygons(m.as_data(), tolerance).into_iter().flatten().map(pt).collect();
-            assert_eq!(mask_ops::to_path(m.as_data(), tolerance).is_some(), !points.is_empty());
-            writeln!(s, "toPath {name} {tolerance}: EvenOdd {}", points.join(" ")).unwrap();
+            let polygons = mask_ops::to_polygons(m.as_data(), tolerance);
+            let path = mask_ops::to_path(m.as_data(), tolerance);
+            // The path has each polygon's points, the closing repeat of the first merged into it.
+            let anchors: Vec<_> = path.anchors().map(|a| a.point).collect();
+            let open: Vec<_> = polygons.iter().flat_map(|p| p[..p.len() - 1].iter().copied()).collect();
+            assert_eq!(anchors, open, "toPath {name} {tolerance}");
+            let points: Vec<String> = polygons.into_iter().flatten().map(pt).collect();
+            writeln!(s, "toPath {name} {tolerance}: {} {}", path.fill_type.id(), points.join(" ")).unwrap();
         }
     }
     for (w, h, ox, oy, fill) in [(20, 18, 2, 1, 0u8), (10, 8, -3, -5, 255), (16, 16, 0, 0, 7), (24, 20, 30, 2, 99)] {
@@ -400,7 +439,17 @@ fn ops_cases() -> (HashMap<String, Pixmap>, HashMap<String, Mask>, String) {
 /// The largest level difference and the number of differing values allowed for an image or mask case (`None`:
 /// exact).
 fn ops_tolerance(name: &str) -> Option<(u8, usize)> {
-    // tiny-skia's antialiased path edges against Skia's scan converter (#732).
+    // tiny-skia fills paths where C# uses Skia's scan converters. Up to 28 pixels across, Skia supersamples, as
+    // tiny-skia does, and they agree within a level; above that Skia uses its analytic rasterizer for simple paths
+    // (#765). The 40-point star (7) is complex enough that Skia supersamples it too, and it matches exactly.
+    if name.starts_with("mask/fromPath/5/") || name.starts_with("mask/fromPath/6/") {
+        return Some(if name.ends_with("/aliased") {
+            // One pixel on the curve where Skia clips it at the canvas edge.
+            (255, 1)
+        } else {
+            (50, 83)
+        });
+    }
     if name.starts_with("mask/fromPath/") && name.ends_with("/aa") {
         return Some((1, 40));
     }

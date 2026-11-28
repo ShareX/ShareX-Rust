@@ -185,8 +185,9 @@ impl ColorLut {
     /// The table decoded for [`LutSampler::sample`]. `None` when the data does not hold `size³` triples (C# would
     /// read past its array).
     pub fn sampler(&self) -> Option<LutSampler> {
-        let n = self.size as usize;
-        if self.size < 2 || self.data.len() < n * n * n * 6 {
+        let n = usize::try_from(self.size).ok()?;
+        let needed = n.checked_mul(n).and_then(|v| v.checked_mul(n)).and_then(|v| v.checked_mul(6))?;
+        if self.size < 2 || self.data.len() < needed {
             return None;
         }
         let table = self.data.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]) as f32 / 65535.0).collect();
@@ -256,10 +257,35 @@ fn parse_int(text: &str) -> Result<i32, LutError> {
     })
 }
 
-/// `File.ReadAllLines`' decoding: UTF-8 (a byte order mark is dropped), invalid bytes replaced.
+/// `File.ReadAllLines`' decoding: UTF-8 unless a byte order mark says UTF-16 or UTF-32 (either byte order), as
+/// `StreamReader` detects them. Invalid sequences become U+FFFD.
 fn decode_text(bytes: &[u8]) -> String {
-    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    String::from_utf8_lossy(bytes).into_owned()
+    fn utf16(rest: &[u8], read: fn([u8; 2]) -> u16) -> String {
+        let chunks = rest.chunks_exact(2);
+        let partial = !chunks.remainder().is_empty();
+        let mut text: String = char::decode_utf16(chunks.map(|c| read([c[0], c[1]]))).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect();
+        if partial {
+            text.push(char::REPLACEMENT_CHARACTER);
+        }
+        text
+    }
+    fn utf32(rest: &[u8], read: fn([u8; 4]) -> u32) -> String {
+        let chunks = rest.chunks_exact(4);
+        let partial = !chunks.remainder().is_empty();
+        let mut text: String = chunks.map(|c| char::from_u32(read([c[0], c[1], c[2], c[3]])).unwrap_or(char::REPLACEMENT_CHARACTER)).collect();
+        if partial {
+            text.push(char::REPLACEMENT_CHARACTER);
+        }
+        text
+    }
+    match bytes {
+        [0x00, 0x00, 0xFE, 0xFF, rest @ ..] => utf32(rest, u32::from_be_bytes),
+        [0xFF, 0xFE, 0x00, 0x00, rest @ ..] => utf32(rest, u32::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
 }
 
 /// Lines split at `\r\n`, `\n` or `\r`, as `StreamReader.ReadLine` splits them.

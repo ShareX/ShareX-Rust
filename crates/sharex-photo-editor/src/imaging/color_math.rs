@@ -33,8 +33,8 @@ pub fn luminance_of(c: Color) -> f32 {
 
 /// `ColorMath.RgbToHsl`: hue in degrees, saturation and lightness in 0..1.
 pub fn rgb_to_hsl(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
-    let max = r.max(g.max(b));
-    let min = r.min(g.min(b));
+    let max = max_nan(r, max_nan(g, b));
+    let min = min_nan(r, min_nan(g, b));
     let l = (max + min) / 2.0;
     let d = max - min;
     if d < 1e-6 {
@@ -88,8 +88,8 @@ fn hue_to_rgb(p: f32, q: f32, mut t: f32) -> f32 {
 
 /// `ColorMath.RgbToHsv`: hue in degrees, saturation and value in 0..1.
 pub fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
-    let max = r.max(g.max(b));
-    let min = r.min(g.min(b));
+    let max = max_nan(r, max_nan(g, b));
+    let min = min_nan(r, min_nan(g, b));
     let v = max;
     let d = max - min;
     let s = if max <= 0.0 { 0.0 } else { d / max };
@@ -182,10 +182,16 @@ pub(crate) fn clamp(value: f32, min: f32, max: f32) -> f32 {
     }
 }
 
-/// `Math.Max` on floats: NaN wins, as in .NET (Rust's `f32::max` ignores it).
+/// `Math.Max` and `MathF.Max` on floats: NaN wins, as in .NET (Rust's `f32::max` ignores it).
 #[inline]
 pub(crate) fn max_nan(a: f32, b: f32) -> f32 {
     if a.is_nan() || b.is_nan() { f32::NAN } else { a.max(b) }
+}
+
+/// `Math.Min` and `MathF.Min` on floats: NaN wins, as in .NET.
+#[inline]
+pub(crate) fn min_nan(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() { f32::NAN } else { a.min(b) }
 }
 
 /// `ColorMath.ToHex`.
@@ -217,6 +223,14 @@ mod tests {
             let (r2, g2, b2) = hsv_to_rgb(h, s, v);
             assert!((r - r2).abs() < 1e-5 && (g - g2).abs() < 1e-5 && (b - b2).abs() < 1e-5, "hsv {r} {g} {b}");
         }
+    }
+
+    #[test]
+    fn nan_spreads_through_hsl_and_hsv_as_in_dotnet() {
+        let (h, s, l) = rgb_to_hsl(f32::NAN, 0.4, 0.4);
+        assert!(h.is_nan() && s.is_nan() && l.is_nan());
+        let (h, _, v) = rgb_to_hsv(0.4, f32::NAN, 0.4);
+        assert!(h.is_nan() && v.is_nan());
     }
 
     #[test]

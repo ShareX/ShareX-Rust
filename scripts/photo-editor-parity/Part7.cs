@@ -122,8 +122,23 @@ static class Part7
             ("signed.cube", "LUT_3D_SIZE 2\n" + string.Concat(Enumerable.Repeat("-Infinity 1e3 -NaN\n", 4)) + string.Concat(Enumerable.Repeat("+0.25 .5 1.\n", 4))),
             ("plusnan.cube", "LUT_3D_SIZE 2\n" + string.Concat(Enumerable.Repeat("+NaN 0 0\n", 8))),
             ("twosizes.cube", "LUT_3D_SIZE 2\nLUT_3D_SIZE 2\n" + string.Concat(Enumerable.Repeat("0.5 0.5 0.5\n", 8))),
+            // Written in the encoding their name gives, with its byte order mark (see Encode).
+            ("utf16le.cube", crlf.ToString().TrimStart('\uFEFF')),
+            ("utf16be.3dl", unit3dl.ToString()),
+            ("utf32le.cube", crlf.ToString().TrimStart('\uFEFF')),
+            ("utf32be.cube", crlf.ToString().TrimStart('\uFEFF')),
         ];
     }
+
+    /// <summary>The encoding a table file is written in: the one its name starts with, else UTF-8 without a byte order mark.</summary>
+    static Encoding Encode(string name) => name.Split('.')[0] switch
+    {
+        "utf16le" => new UnicodeEncoding(false, true),
+        "utf16be" => new UnicodeEncoding(true, true),
+        "utf32le" => new UTF32Encoding(false, true),
+        "utf32be" => new UTF32Encoding(true, true),
+        _ => new UTF8Encoding(false)
+    };
 
     static string LutCases(string folder)
     {
@@ -132,7 +147,7 @@ static class Part7
         foreach ((string name, string text) in LutFiles())
         {
             string path = Path.Combine(folder, name);
-            File.WriteAllText(path, text, new UTF8Encoding(false));
+            File.WriteAllText(path, text, Encode(name));
             ColorLut lut;
             try
             {
@@ -203,18 +218,39 @@ static class Part7
                     p.Close();
                     break;
                 }
-            default:
+            case 4:
                 p.MoveTo(1, 1); p.LineTo(15, 2); p.LineTo(15, 2.4f); p.Close();
+                break;
+            // Paths that leave the canvas (32 x 32), as a lasso dragged past the edge does.
+            case 5:
+                p.MoveTo(-0.6923077f, 10.347826f); p.CubicTo(9.307693f, 0.347826f, 29.636364f, 15.166667f, 35.636364f, 13.347826f);
+                p.LineTo(30.166666f, 22.363636f); p.LineTo(23.636364f, 32.347824f); p.Close();
+                break;
+            case 6:
+                p.MoveTo(-5, -3); p.LineTo(20.5f, 4.25f); p.LineTo(37, -2); p.LineTo(30.3f, 40); p.LineTo(-4, 28.6f); p.Close();
+                break;
+            default:
+                for (int i = 0; i < 40; i++)
+                {
+                    float angle = i * MathF.PI * 2 / 40, radius = i % 2 == 0 ? 21.3f : 12.7f;
+                    float x = 16.2f + radius * MathF.Cos(angle), y = 15.7f + radius * MathF.Sin(angle);
+                    if (i == 0) p.MoveTo(x, y); else p.LineTo(x, y);
+                }
+                p.Close();
                 break;
         }
         return p;
     }
 
+    /// <summary>The mask size a path case fills.</summary>
+    public static int PathSize(int index) => index >= 5 ? 32 : Size;
+
     public static readonly (int Path, SKPathFillType Fill)[] PathFills =
     [
         (0, SKPathFillType.Winding), (1, SKPathFillType.Winding), (2, SKPathFillType.Winding), (2, SKPathFillType.EvenOdd),
         (2, SKPathFillType.InverseWinding), (2, SKPathFillType.InverseEvenOdd), (3, SKPathFillType.Winding), (3, SKPathFillType.InverseEvenOdd),
-        (4, SKPathFillType.Winding),
+        (4, SKPathFillType.Winding), (5, SKPathFillType.Winding), (6, SKPathFillType.Winding), (6, SKPathFillType.InverseWinding),
+        (7, SKPathFillType.Winding), (7, SKPathFillType.EvenOdd),
     ];
 
     static string OpsCases(PixelWriter w)
@@ -257,7 +293,7 @@ static class Part7
             foreach ((int x, int y) in new[] { (0, 0), (5, 7), (15, 15), (-1, 3), (8, 20), (17, 0) })
                 foreach (int size in new[] { 1, 2, 3, 5, 11 })
                     sb.Append($"sample {x},{y} {size}: {C(ImageOps.SampleAverage(source, x, y, size))}\n");
-            foreach (int threshold in new[] { 0, 100, 200, 254, 255 })
+            foreach (int threshold in new[] { -1, 0, 100, 200, 254, 255 })
             {
                 SKRectI b = ImageOps.GetOpaqueBounds(source, threshold);
                 SKRectI mb = ImageOps.GetOpaqueBounds(Blobs().Bitmap, threshold);
@@ -272,7 +308,7 @@ static class Part7
             {
                 using SKPath path = PathCase(index);
                 path.FillType = fill;
-                AddMask(w, $"fromPath/{index}/{fill}/{(aa ? "aa" : "aliased")}", MaskOps.FromPath(path, Size, Size, aa));
+                AddMask(w, $"fromPath/{index}/{fill}/{(aa ? "aa" : "aliased")}", MaskOps.FromPath(path, PathSize(index), PathSize(index), aa));
             }
         }
         using (SKPath empty = new()) AddMask(w, "fromPath/empty", MaskOps.FromPath(empty, Size, Size));

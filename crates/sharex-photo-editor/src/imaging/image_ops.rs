@@ -25,13 +25,13 @@ pub fn to_premul_array(pixmap: &Pixmap) -> Vec<u32> {
 }
 
 /// `ImageOps.GetOpaqueBounds(bitmap, threshold)`: bounds of the pixels whose alpha is above `threshold`, or empty.
-pub fn opaque_bounds_above(pixmap: &Pixmap, threshold: u8) -> RectI {
-    bounds_where(pixmap.width() as i32, pixmap.height() as i32, pixmap.data().chunks_exact(4).map(|px| px[3] > threshold))
+pub fn opaque_bounds_above(pixmap: &Pixmap, threshold: i32) -> RectI {
+    bounds_where(pixmap.width() as i32, pixmap.height() as i32, pixmap.data().chunks_exact(4).map(|px| px[3] as i32 > threshold))
 }
 
 /// `ImageOps.GetOpaqueBounds` on an `Alpha8` bitmap: bounds of the mask values above `threshold`, or empty.
-pub fn mask_bounds_above(mask: &MaskData, threshold: u8) -> RectI {
-    bounds_where(mask.width(), mask.height(), mask.data().iter().map(|&v| v > threshold))
+pub fn mask_bounds_above(mask: &MaskData, threshold: i32) -> RectI {
+    bounds_where(mask.width(), mask.height(), mask.data().iter().map(|&v| v as i32 > threshold))
 }
 
 fn bounds_where(width: i32, height: i32, hits: impl Iterator<Item = bool>) -> RectI {

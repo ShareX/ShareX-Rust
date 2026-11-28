@@ -43,7 +43,7 @@ impl SelectionMode {
 /// `SKPath`) fills nothing, or everything for an inverse fill type.
 ///
 /// tiny-skia rasterizes the path, where C# uses Skia's scan converter; their antialiased edges differ by a few levels
-/// (the same as shape layers, #732).
+/// (#765; Skia supersamples up to 28 pixels across, where they agree within a level).
 pub fn from_path(path: Option<&Path>, fill: FillType, width: i32, height: i32, anti_alias: bool) -> Mask {
     let mut result = Mask::new(width, height, 0);
     if let Some(path) = path {
@@ -127,13 +127,18 @@ pub fn blur(mask: &mut MaskData, radius: f32) {
 /// `MaskOps.BoxesForGauss`: the widths of `n` box blurs that together approximate a Gaussian of `sigma`.
 pub fn boxes_for_gauss(sigma: f32, n: i32) -> Vec<i32> {
     let w_ideal = (12.0 * sigma * sigma / n as f32 + 1.0).sqrt();
+    // .NET's float to int conversion saturates, as `as` does, and its integer arithmetic wraps.
     let mut wl = w_ideal.floor() as i32;
     if wl % 2 == 0 {
-        wl -= 1;
+        wl = wl.wrapping_sub(1);
     }
-    let wu = wl + 2;
+    let wu = wl.wrapping_add(2);
     // The integer terms are each converted to float on their own, as C# does.
-    let m_ideal = (12.0 * sigma * sigma - (n * wl * wl) as f32 - (4 * n * wl) as f32 - (3 * n) as f32) / (-4 * wl - 4) as f32;
+    let m_ideal = (12.0 * sigma * sigma
+        - n.wrapping_mul(wl).wrapping_mul(wl) as f32
+        - 4i32.wrapping_mul(n).wrapping_mul(wl) as f32
+        - 3i32.wrapping_mul(n) as f32)
+        / (-4i32).wrapping_mul(wl).wrapping_sub(4) as f32;
     let m = m_ideal.round_ties_even() as i32;
     (0..n).map(|i| (if i < m { wl } else { wu }).max(1)).collect()
 }
@@ -271,7 +276,8 @@ pub fn morph(mask: &Mask, radius: f32) -> Mask {
     let grow = radius > 0.0;
     let r2 = radius * radius;
     let distance = distance_transform(mask.as_data(), grow, 128);
-    let data = distance.iter().map(|&d| if grow == (d <= r2) { 255 } else { 0 }).collect();
+    // `d <= r2` to grow and `d > r2` to shrink, so a NaN radius selects nothing, as in C#.
+    let data = distance.iter().map(|&d| if (grow && d <= r2) || (!grow && d > r2) { 255 } else { 0 }).collect();
     Mask::from_data(mask.width(), mask.height(), data)
 }
 
@@ -431,9 +437,9 @@ pub fn to_polygons(mask: &MaskData, tolerance: f32) -> Vec<Vec<Point>> {
         .collect()
 }
 
-/// `MaskOps.ToPath`: the selection's outline as a path, filled even-odd (Edit > Stroke, Make Work Path). `None`
-/// when nothing is selected.
-pub fn to_path(mask: &MaskData, tolerance: f32) -> Option<Path> {
+/// `MaskOps.ToPath` as Make Work Path reads it (`VectorPath.FromSKPath`): the selection's outline as an editable
+/// path filled even-odd, empty when nothing is selected.
+pub fn to_path(mask: &MaskData, tolerance: f32) -> VectorPath {
     let mut pb = tiny_skia::PathBuilder::new();
     for polygon in to_polygons(mask, tolerance) {
         pb.move_to(polygon[0].x, polygon[0].y);
@@ -442,7 +448,10 @@ pub fn to_path(mask: &MaskData, tolerance: f32) -> Option<Path> {
         }
         pb.close();
     }
-    pb.finish()
+    match pb.finish() {
+        Some(path) => VectorPath::from_path(&path, FillType::EvenOdd),
+        None => VectorPath { fill_type: FillType::EvenOdd, ..VectorPath::default() },
+    }
 }
 
 /// `MaskOps.Reframe`: the mask on a canvas of a new size, placed at an offset, with `fill` where it does not reach.
