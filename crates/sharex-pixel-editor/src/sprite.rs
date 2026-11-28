@@ -370,13 +370,26 @@ impl Sprite {
         })
     }
 
-    /// Puts a layer taken out of this sprite back into a group at an index (clamped). Its images go back into the table
-    /// unless the table still has them, shared with cels that stayed. Panics where [`Sprite::insert_layer`] does.
+    /// Puts a layer taken out of this sprite back into a group at an index (clamped). Its cels get new image ids, linked
+    /// to each other as before, so the layer keeps its own pixels even when an undo since brought back images with the
+    /// old ids (C# cels only share images within one layer tree, so nothing outside it is unlinked). Panics where
+    /// [`Sprite::insert_layer`] does.
     pub fn reattach_layer(&mut self, detached: DetachedLayer, parent: LayerId, index: i32) {
-        for (id, image) in detached.images {
-            self.images.entry(id).or_insert(image);
+        let DetachedLayer { mut layer, images } = detached;
+        let mut map: HashMap<CelImageId, CelImageId> = HashMap::new();
+        for (old, image) in images {
+            map.insert(old, self.add_image(image));
         }
-        self.insert_layer(detached.layer, parent, index);
+        layer.visit_mut(&mut |l| {
+            if let Some(p) = l.as_pixel_mut() {
+                for cel in p.cels.iter_mut().flatten() {
+                    if let Some(&id) = map.get(&cel.image) {
+                        cel.image = id;
+                    }
+                }
+            }
+        });
+        self.insert_layer(layer, parent, index);
     }
 
     /// Gives a copied layer tree fresh ids so it can live next to the original.
@@ -684,5 +697,28 @@ mod tests {
         sprite.push_history("Pencil");
         sprite.undo();
         assert!(sprite.find_layer(id).is_none(), "the layer was out when the history started");
+    }
+
+    #[test]
+    fn a_layer_detached_across_an_undo_keeps_its_own_pixels() {
+        // B white; A is a copy of B sharing its image until both are painted black. Detach A, undo to the white B and
+        // put A back: A stays black and is not linked to B, as in C#, where the restore gave B a new image object.
+        let mut sprite = Sprite::create(2, 2, "Undo", "B", 0xFFFF_FFFF);
+        let b = sprite.active_layer().unwrap();
+        sprite.init_history("New");
+        let copy = sprite.find_layer(b).unwrap().clone();
+        let mut a = sprite.clone_layer(copy);
+        sprite.assign_new_ids(&mut a);
+        let a_id = a.id;
+        sprite.add_layer(a, None);
+        sprite.get_writable(a_id, 0).fill(0xFF00_0000);
+        sprite.get_writable(b, 0).fill(0xFF00_0000);
+        sprite.push_history("Paint");
+        let detached = sprite.remove_layer(a_id).unwrap();
+        sprite.undo();
+        sprite.reattach_layer(detached, LayerId::ROOT, 1);
+        assert_eq!(sprite.get_buffer(a_id, 0).unwrap().get(0, 0), 0xFF00_0000);
+        assert_eq!(sprite.get_buffer(b, 0).unwrap().get(0, 0), 0xFFFF_FFFF);
+        assert_ne!(sprite.get_cel(a_id, 0).unwrap().image, sprite.get_cel(b, 0).unwrap().image);
     }
 }

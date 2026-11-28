@@ -577,9 +577,12 @@ public static class DocumentScenarios
         shortLayer.Cels.Add(new Cel(new CelImage(rng.Buffer(6, 5))));
         shortLayer.Parent = root;
         root.Children.Add(shortLayer);
-        linked.Adopt(root, [new FrameInfo { Duration = 80 }, new FrameInfo(), new FrameInfo { Duration = 250 }, new FrameInfo { Duration = 1 }], [new Tag { Name = "Run", From = 1, To = 2 }]);
-        linked.Slices.Add(new Slice { Name = "Head", Bounds = new SKRectI(1, 0, 5, 3), Color = 0xFF123456, Center = SKRectI.Create(1, 1, 2, 1), Pivot = new SKPointI(2, 2) });
-        linked.Slices.Add(new Slice { Name = "Feet", Bounds = new SKRectI(0, 3, 6, 5) });
+        List<Slice> slices =
+        [
+            new() { Name = "Head", Bounds = new SKRectI(1, 0, 5, 3), Color = 0xFF123456, Center = SKRectI.Create(1, 1, 2, 1), Pivot = new SKPointI(2, 2) },
+            new() { Name = "Feet", Bounds = new SKRectI(0, 3, 6, 5) },
+        ];
+        linked.Adopt(root, [new FrameInfo { Duration = 80 }, new FrameInfo(), new FrameInfo { Duration = 250 }, new FrameInfo { Duration = 1 }], [new Tag { Name = "Run", From = 1, To = 2 }], slices);
         linked.History.Initialize("Open");
         g.Add("linked", Dump(linked));
         Paint(linked, walk, 3, rng, 6);

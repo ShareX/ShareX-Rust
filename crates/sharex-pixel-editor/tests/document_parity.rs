@@ -667,17 +667,18 @@ fn sprite_and_history_match_csharp() {
         root,
         vec![FrameInfo { duration: 80 }, FrameInfo::default(), FrameInfo { duration: 250 }, FrameInfo { duration: 1 }],
         vec![Tag { name: "Run".to_owned(), from: 1, to: 2, ..Tag::default() }],
-        Vec::new(),
+        vec![
+            Slice {
+                name: "Head".to_owned(),
+                bounds: RectI::new(1, 0, 5, 3),
+                color: 0xFF12_3456,
+                center: Some(RectI::from_xywh(1, 1, 2, 1)),
+                pivot: Some(PointI::new(2, 2)),
+            },
+            Slice { name: "Feet".to_owned(), bounds: RectI::new(0, 3, 6, 5), ..Slice::default() },
+        ],
     );
     let walk = linked.root().children[0].id;
-    linked.slices.push(Slice {
-        name: "Head".to_owned(),
-        bounds: RectI::new(1, 0, 5, 3),
-        color: 0xFF12_3456,
-        center: Some(RectI::from_xywh(1, 1, 2, 1)),
-        pivot: Some(PointI::new(2, 2)),
-    });
-    linked.slices.push(Slice { name: "Feet".to_owned(), bounds: RectI::new(0, 3, 6, 5), ..Slice::default() });
     linked.init_history("Open");
     g.check("linked", dump(&linked));
     paint(&mut linked, walk, 3, &mut rng, 6);
