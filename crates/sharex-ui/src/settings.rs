@@ -464,16 +464,12 @@ impl SettingsView {
         state
     }
 
-    /// Whether the stored value of the box at `key` changed since its last render while the box doesn't have the
-    /// focus (its section was turned on, so it shows the hotkey's own value, or another row wrote it), so the box
-    /// should show it. What is typed in the box is stored as it is typed, so it doesn't count.
-    fn stored_changed(&mut self, key: &str, value: &str, focused: bool) -> bool {
-        let synced = self.synced.entry(key.to_string()).or_insert_with(|| value.to_string());
-        if *synced == value {
-            return false;
-        }
-        *synced = value.to_string();
-        !focused
+    /// Whether the box at `key` should show its stored value because it changed since the box last showed it (its
+    /// section was turned on, so it shows the hotkey's own value, or another row or window wrote it). While the box is
+    /// being edited (focused in the active window) the change waits, so it is applied once the box loses the focus or
+    /// its window is deactivated; what is typed is stored as typed, so by then it matches the box and nothing moves.
+    fn stored_changed(&mut self, key: &str, value: &str, editing: bool) -> bool {
+        stored_changed(&mut self.synced, key, value, editing)
     }
 
     /// The state of a [`Row::TextArea`] box, made on its first render: wrapping, and as tall as its lines so the box
@@ -584,7 +580,7 @@ impl SettingsView {
                 let value = get(cx);
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
                 let state = self.input(&key, value.clone(), set.clone(), *password, window, cx);
-                if self.stored_changed(&key, &value, state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != value.as_str() {
+                if self.stored_changed(&key, &value, window.is_window_active() && state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != value.as_str() {
                     state.update(cx, |s, cx| s.set_value(value, window, cx));
                 }
                 // A disabled box takes no input and no pointer, so neither its menu nor its variables open, and Tab
@@ -602,7 +598,7 @@ impl SettingsView {
                 let value = get(cx);
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
                 let state = self.text_area(&key, value.clone(), set.clone(), window, cx);
-                if self.stored_changed(&key, &value, state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != value.as_str() {
+                if self.stored_changed(&key, &value, window.is_window_active() && state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != value.as_str() {
                     state.update(cx, |s, cx| s.set_value(value, window, cx));
                 }
                 crate::focus::skip_input(&state, !enabled, cx);
@@ -643,7 +639,7 @@ impl SettingsView {
                     })
                 };
                 let state = self.input(&key, format_number(value), set_text, false, window, cx);
-                if self.stored_changed(&key, &format_number(value), state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != format_number(value) {
+                if self.stored_changed(&key, &format_number(value), window.is_window_active() && state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != format_number(value) {
                     state.update(cx, |s, cx| s.set_value(format_number(value), window, cx));
                 }
                 crate::focus::skip_input(&state, !enabled, cx);
@@ -864,6 +860,16 @@ fn button(
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     crate::flyout::thickness_padding(compact_button(id, label, enabled, p, on_click).h(px(d.settings_control_min_height)), d.settings_button_padding)
+}
+
+/// [`SettingsView::stored_changed`], over the values each box last showed.
+fn stored_changed(synced: &mut HashMap<String, String>, key: &str, value: &str, editing: bool) -> bool {
+    let shown = synced.entry(key.to_string()).or_insert_with(|| value.to_string());
+    if *shown == value || editing {
+        return false;
+    }
+    *shown = value.to_string();
+    true
 }
 
 fn format_number(v: f64) -> String {
@@ -1143,6 +1149,16 @@ pub fn follow_window_width(handle: gpui::WindowHandle<SettingsView>, old: &share
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stored_value_that_changed_while_its_box_was_edited_is_shown_once_the_box_is_left() {
+        let mut synced = HashMap::new();
+        assert!(!stored_changed(&mut synced, "k", "a", false), "the first render shows the value it made the box with");
+        assert!(!stored_changed(&mut synced, "k", "b", true), "no change while the box is being edited");
+        assert!(stored_changed(&mut synced, "k", "b", false), "the change waits until the box is left");
+        assert!(!stored_changed(&mut synced, "k", "b", false));
+        assert!(stored_changed(&mut synced, "k", "c", false), "a box that isn't being edited shows a change at once");
+    }
 
     #[test]
     fn a_settings_control_is_named_after_its_label() {
