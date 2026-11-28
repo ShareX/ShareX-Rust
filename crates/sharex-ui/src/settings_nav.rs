@@ -93,14 +93,21 @@ pub(crate) enum TreeKey {
     None,
 }
 
-/// What `key` ("left", "right" or "enter") does on focused page `focused`, with `expanded` telling which parents are
-/// expanded:
+/// What `key` ("left", "right", "enter", or the numeric keypad's "add", "subtract", "multiply" and "divide") does on
+/// focused page `focused`, with `expanded` telling which parents are expanded. A key no item takes bubbles to the parent
+/// item, then to the `TreeView`:
 /// - Left collapses an expanded parent; on a child it moves to its parent (the parent's `FocusAwareCollapseItem`
 ///   focuses it when it isn't focused); on a collapsed parent or a page without children at the top it does nothing.
 /// - Right expands a collapsed parent; otherwise it moves as Down does (no item takes it, so the `TreeView` moves in
 ///   the `Right` direction, which is `Down`'s), which on an expanded parent is its first child.
 /// - Enter collapses or expands a parent; on a child it collapses the parent (`Return` bubbles to it), and on a page
 ///   without children at the top it does nothing.
+/// - The keypad's - (`Key.Subtract`) does what Left does, without Left's move: `FocusAwareCollapseItem` too.
+/// - The keypad's + and * (`Key.Add`, `Key.Multiply`: expand the item, or its subtree) expand a collapsed parent and
+///   do nothing anywhere else: an expanded parent's children have none, and a child's parent is expanded.
+/// - The keypad's / (`Key.Divide`, collapse the subtree) collapses an expanded parent, and on a child its parent (the
+///   key bubbles to it); on a collapsed parent at the top, or a page without children there, it does nothing.
+/// The main keyboard's +, -, * and / do nothing (`Key.OemPlus` and the rest).
 pub(crate) fn tree_key(key: &str, levels: &[u8], focused: usize, expanded: impl Fn(usize) -> bool) -> TreeKey {
     let parent_of = parent(levels, focused);
     match key {
@@ -116,6 +123,11 @@ pub(crate) fn tree_key(key: &str, levels: &[u8], focused: usize, expanded: impl 
             }
         }
         "enter" => parent_of.map_or(TreeKey::None, TreeKey::Collapse),
+        "subtract" if has_children(levels, focused) && expanded(focused) => TreeKey::Collapse(focused),
+        "subtract" => parent_of.map_or(TreeKey::None, TreeKey::Focus),
+        "add" | "multiply" if has_children(levels, focused) && !expanded(focused) => TreeKey::Expand(focused),
+        "divide" if has_children(levels, focused) && expanded(focused) => TreeKey::Collapse(focused),
+        "divide" => parent_of.map_or(TreeKey::None, TreeKey::Collapse),
         _ => TreeKey::None,
     }
 }
@@ -225,5 +237,35 @@ mod tests {
         assert_eq!(tree_key("right", &LEVELS, ACTIONS, expanded), TreeKey::Down);
         assert_eq!(tree_key("enter", &LEVELS, ACTIONS, expanded), TreeKey::None);
         assert_eq!(tree_key("up", &LEVELS, ACTIONS, expanded), TreeKey::None);
+    }
+
+    #[test]
+    fn the_keypads_keys_expand_and_collapse_as_the_tree_view_item_does() {
+        let expanded = |p: usize| p != IMAGE;
+        // An expanded parent: - and / collapse it, + and * do nothing.
+        assert_eq!(tree_key("subtract", &LEVELS, CAPTURE, expanded), TreeKey::Collapse(CAPTURE));
+        assert_eq!(tree_key("divide", &LEVELS, CAPTURE, expanded), TreeKey::Collapse(CAPTURE));
+        assert_eq!(tree_key("add", &LEVELS, CAPTURE, expanded), TreeKey::None);
+        assert_eq!(tree_key("multiply", &LEVELS, CAPTURE, expanded), TreeKey::None);
+        // A collapsed parent: + and * expand it, - and / do nothing.
+        assert_eq!(tree_key("add", &LEVELS, IMAGE, expanded), TreeKey::Expand(IMAGE));
+        assert_eq!(tree_key("multiply", &LEVELS, IMAGE, expanded), TreeKey::Expand(IMAGE));
+        assert_eq!(tree_key("subtract", &LEVELS, IMAGE, expanded), TreeKey::None);
+        assert_eq!(tree_key("divide", &LEVELS, IMAGE, expanded), TreeKey::None);
+        // A child: - goes to its parent, / collapses its parent, + and * do nothing.
+        assert_eq!(tree_key("subtract", &LEVELS, REGION, expanded), TreeKey::Focus(CAPTURE));
+        assert_eq!(tree_key("divide", &LEVELS, REGION, expanded), TreeKey::Collapse(CAPTURE));
+        assert_eq!(tree_key("add", &LEVELS, REGION, expanded), TreeKey::None);
+        assert_eq!(tree_key("multiply", &LEVELS, REGION, expanded), TreeKey::None);
+        // A page without children at the top: nothing.
+        for key in ["add", "subtract", "multiply", "divide"] {
+            assert_eq!(tree_key(key, &LEVELS, ACTIONS, expanded), TreeKey::None, "{key}");
+        }
+        // The main keyboard's keys: nothing, on any page.
+        for key in ["+", "-", "*", "/", "="] {
+            for page in [IMAGE, CAPTURE, REGION, ACTIONS] {
+                assert_eq!(tree_key(key, &LEVELS, page, expanded), TreeKey::None, "{key} on {page}");
+            }
+        }
     }
 }

@@ -139,7 +139,8 @@ pub fn card() -> Card {
                         cx.refresh_windows();
                     }))
                     .into_any_element()
-            })),
+            }))
+            .search_text([tr(m::ApplicationSettingsWindow_Reset)]),
             Row::combo(
                 tr(m::ApplicationSettingsWindow_SpacingPreviewLabel),
                 preview_names,

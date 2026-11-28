@@ -8,7 +8,28 @@ mod windows_thumbnail;
 mod windows_drag;
 #[cfg(windows)]
 mod windows_drop;
+#[cfg(windows)]
+mod windows_keypad;
 pub mod native;
+
+/// The numeric keypad's +, -, * or / (Avalonia's `Key.Add`, `Key.Subtract`, `Key.Multiply`, `Key.Divide`) as GPUI names
+/// them on X11 and Wayland ("add", "subtract", "multiply", "divide": the keysym's name without `KP_`), from a key event's
+/// `key` while the event is being dispatched, where GPUI names them otherwise; `None` for any other key.
+/// - X11 and Wayland: GPUI's names already tell them from the main keyboard's +, -, * and /, so this is `None`.
+/// - Windows: GPUI names them "+", "-", "*" and "/" like the main keyboard's, so the thread's key state tells them apart.
+/// - macOS: GPUI names them like the main keyboard's and keeps the `NSEvent`'s keypad flag to itself; reading it means
+///   asking AppKit for the current event, which isn't done yet, so the keypad keys are left alone there.
+pub(crate) fn keypad_operator(key: &str) -> Option<&'static str> {
+    #[cfg(windows)]
+    {
+        windows_keypad::keypad_operator(key)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = key;
+        None
+    }
+}
 
 /// Whether ShareX can drag files out of a window here ([`crate::file_drag`]): Windows only so far (#422).
 pub(crate) const FILE_DRAG: bool = cfg!(windows);
