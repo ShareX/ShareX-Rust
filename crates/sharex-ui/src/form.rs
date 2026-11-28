@@ -561,6 +561,13 @@ pub fn switch_pill(on: bool, enabled: bool, p: &Palette) -> gpui::Div {
 /// `ToggleSwitch` style), laid out as Avalonia does ([`crate::rounded_text`]); measured on the reference (#575),
 /// "Remember search text" is 142x54. Fluent's `ToggleSwitch` is left aligned, so in a column it is as wide as its
 /// header, not the column. The knob follows a drag ([`KnobPress`]).
+///
+/// Only the header's text ([`crate::rounded_text::RoundedText::report_hit_bounds`]) and `SwitchAreaGrid`, the 52x22
+/// around the pill, take the pointer (#687): a click on either toggles the switch and focuses it, and the pointer on
+/// either gives the pill its pointer-over look. The rest of the control passes the pointer to what is under it, as
+/// the 6px under the header, the 5px rows above and below the switch area, and the column right of it do in the
+/// reference ([`switch_dead_zones`]). The focus adorner outlines the switch area, as Fluent's `IsTemplateFocusTarget`
+/// puts it there, and the screen reader's switch is the whole control, as Avalonia's peer is.
 pub fn toggle_switch(
     id: impl Into<ElementId>,
     header: impl Into<SharedString>,
@@ -568,24 +575,124 @@ pub fn toggle_switch(
     p: &Palette,
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    let toggle: SwitchToggle = Rc::new(move |_, w, cx| on_toggle(!on, w, cx));
+    let on_toggle = Rc::new(on_toggle);
+    let toggle: SwitchToggle = {
+        let on_toggle = on_toggle.clone();
+        Rc::new(move |_, w, cx| on_toggle(!on, w, cx))
+    };
     let clicks = Rc::new(SwitchClicks::default());
     let pill = drag_pill(on, true, p, toggle.clone(), clicks.clone());
     let header: SharedString = header.into();
+    let header_hit = Rc::new(Cell::new(None));
+    let a11y_clicks = clicks.clone();
     crate::a11y::switch(div().id(id), header.clone(), on)
         .self_start()
         .flex()
         .flex_col()
+        .min_w(px(SWITCH_AREA.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(p.text))
         // Fluent's `ToggleSwitchTopHeaderMargin` (0,0,0,6) under the 16px header: 54 high in all, as measured.
-        .child(content_text(div().mb(px(6.0)).flex()).child(crate::rounded_text::rounded_text(header)))
-        .child(div().h(px(32.0)).flex().items_center().child(pill))
+        .child(
+            content_text(div().mb(px(6.0)).flex())
+                .child(crate::rounded_text::rounded_text(header).report_hit_bounds(header_hit.clone())),
+        )
+        .child(div().h(px(SWITCH_PILL.1 + 2.0 * SWITCH_ROW_MARGIN)).flex().items_center().child(pill))
+        // After the header and the pill, whose hitboxes and text it needs, and over the control's own hitbox.
+        .child(SwitchDeadZones { header: header_hit })
         // The header takes the pointer too, so pointing at it or pressing it shows the switch's looks.
         .group(SWITCH_GROUP)
         .cursor_pointer()
         .on_click(click_unless_dragged(toggle, clicks))
-        .map(|d| crate::focus::tab_stop(d, true, p))
+        // GPUI clicks an element for a screen reader with a press at its centre, which is in no part that takes the
+        // pointer here (it's right of the switch area): toggle the switch directly instead, as a key does.
+        .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
+            a11y_clicks.toggled.set(true);
+            on_toggle(!on, w, cx)
+        })
+        .map(|d| crate::focus::tab_stop_ring_on(d, true, p, header_switch_area))
+}
+
+/// `SwitchAreaGrid`'s size: the pill and the 12px column after it (empty On and Off content), and the pill's row less
+/// its 5px top and bottom margins.
+const SWITCH_AREA: (f32, f32) = (SWITCH_PILL.0 + SWITCH_CONTENT_GAP, SWITCH_PILL.1 + 2.0 * (SWITCH_ROW_MARGIN - SWITCH_AREA_MARGIN));
+
+/// Where `SwitchAreaGrid` is in a header [`toggle_switch`] laid out in `control`: at the left of the 32px row at the
+/// bottom, 5px down. Measured on the reference's History settings (#687): "Remember window size and position" at
+/// 449,347 (230x54) takes clicks in 449..500 by 374..395.
+fn header_switch_area(control: Bounds<Pixels>) -> Bounds<Pixels> {
+    let top = control.bottom() - px(SWITCH_PILL.1 + 2.0 * SWITCH_ROW_MARGIN - SWITCH_AREA_MARGIN);
+    Bounds::new(gpui::point(control.left(), top), gpui::size(px(SWITCH_AREA.0), px(SWITCH_AREA.1)))
+}
+
+/// The parts of `control` that pass the pointer through: all of it but the `hits` (each cut to the control), as
+/// rectangles in bands from the top down. GPUI hitboxes are rectangles, so the rest of a control that takes the
+/// pointer in a few parts of it is covered by these.
+pub(crate) fn switch_dead_zones(control: Bounds<Pixels>, hits: &[Bounds<Pixels>]) -> Vec<Bounds<Pixels>> {
+    let hits: Vec<Bounds<Pixels>> = hits.iter().map(|h| h.intersect(&control)).filter(|h| h.size.width > px(0.0) && h.size.height > px(0.0)).collect();
+    let mut ys: Vec<Pixels> = vec![control.top(), control.bottom()];
+    ys.extend(hits.iter().flat_map(|h| [h.top(), h.bottom()]));
+    ys.sort();
+    ys.dedup();
+    let mut zones = Vec::new();
+    for band in ys.windows(2) {
+        let (top, bottom) = (band[0], band[1]);
+        let mut covered: Vec<(Pixels, Pixels)> = hits.iter().filter(|h| h.top() <= top && h.bottom() >= bottom).map(|h| (h.left(), h.right())).collect();
+        covered.sort();
+        let mut x = control.left();
+        for (left, right) in covered.into_iter().chain([(control.right(), control.right())]) {
+            if left > x {
+                zones.push(Bounds::new(gpui::point(x, top), gpui::size(left - x, bottom - top)));
+            }
+            x = x.max(right);
+        }
+    }
+    zones
+}
+
+/// Laid over a header [`toggle_switch`] (absolute, inset 0): covers the parts of it that don't take the pointer
+/// ([`switch_dead_zones`]) with hitboxes that block the pointer but not the scroll wheel, so the control's own hitbox,
+/// which GPUI makes as big as the control, isn't hovered or pressed there: no click, no focus, no pointer-over or
+/// pressed look, no hand cursor. What is under the control doesn't get the pointer there either (nothing under the
+/// History windows' switches takes it).
+struct SwitchDeadZones {
+    /// Where the header's text takes the pointer, reported by the text's prepaint, which comes before this one.
+    header: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl IntoElement for SwitchDeadZones {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for SwitchDeadZones {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        let style = Style { position: gpui::Position::Absolute, inset: Edges::all(gpui::Length::Definite(px(0.0).into())), ..Style::default() };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, _: &mut App) {
+        let hits: Vec<Bounds<Pixels>> = self.header.take().into_iter().chain([header_switch_area(bounds)]).collect();
+        for zone in switch_dead_zones(bounds, &hits) {
+            window.insert_hitbox(zone, HitboxBehavior::BlockMouseExceptScroll);
+        }
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), _: &mut Window, _: &mut App) {}
 }
 
 /// The GPUI group whose pointer-over and pressed state a switch's pill shows: the part of a switch that takes the
@@ -1336,6 +1443,72 @@ mod tests {
         let layout = switch_layout(90.0);
         assert_eq!(layout.size, (142.0, 32.0));
         assert_eq!(layout.area, (0.0, 5.0, 142.0, 22.0));
+    }
+
+    fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h)))
+    }
+
+    /// Whether a press at the pixel `(x, y)` reaches a header switch laid out in `control` whose header text takes
+    /// the pointer in `header`: it is in the control and in none of its dead zones.
+    fn header_switch_takes(control: Bounds<Pixels>, header: Bounds<Pixels>, (x, y): (f32, f32)) -> bool {
+        let at = gpui::point(px(x), px(y));
+        control.contains(&at) && !switch_dead_zones(control, &[header, header_switch_area(control)]).iter().any(|z| z.contains(&at))
+    }
+
+    #[test]
+    fn a_header_switch_takes_clicks_on_its_header_text_and_its_switch_area_only() {
+        // Measured on the reference's History settings, light (#687): "Remember window size and position" is 230x54
+        // at 449,347 with posted clicks. Its header's ink takes rows 3 to 15 of its 16px line (`text_hit_rows`: the
+        // baseline at 12.73, so its top at 2.73), the switch area 449..500 by 374..395.
+        let control = bounds(449.0, 347.0, 230.0, 54.0);
+        let header = bounds(449.0, 347.0 + 2.725, 230.0, 16.0 - 2.725);
+        assert_eq!(header_switch_area(control), bounds(449.0, 374.0, 52.0, 22.0));
+        let takes = [(469.0, 385.0), (495.0, 385.0), (500.0, 385.0), (449.0, 385.0), (449.0, 355.0), (678.0, 355.0), (500.0, 350.0), (500.0, 362.0), (470.0, 374.0), (470.0, 395.0)];
+        for at in takes {
+            assert!(header_switch_takes(control, header, at), "{at:?} takes the click");
+        }
+        // Right of the switch area on its row (the issue's x 420 for a pill at 291), left of the control, above the
+        // ink, in the 6px under the header, and in the 5px rows above and below the switch area.
+        let passes = [
+            (501.0, 385.0),
+            (503.0, 385.0),
+            (600.0, 385.0),
+            (676.0, 385.0),
+            (448.0, 385.0),
+            (448.0, 355.0),
+            (500.0, 347.0),
+            (500.0, 349.0),
+            (500.0, 363.0),
+            (500.0, 366.0),
+            (500.0, 368.0),
+            (470.0, 372.0),
+            (470.0, 373.0),
+            (470.0, 396.0),
+            (470.0, 398.0),
+        ];
+        for at in passes {
+            assert!(!header_switch_takes(control, header, at), "{at:?} passes the click on");
+        }
+    }
+
+    #[test]
+    fn the_dead_zones_and_the_hits_tile_the_control() {
+        // "Remember search text": 142x54, its ink in rows 3 to 13, so the header's last two rows pass the pointer too.
+        let control = bounds(449.0, 279.0, 142.0, 54.0);
+        let hits = [bounds(449.0, 281.725, 142.0, 11.0), header_switch_area(control)];
+        let zones = switch_dead_zones(control, &hits);
+        let area = |b: &Bounds<Pixels>| f32::from(b.size.width).max(0.0) * f32::from(b.size.height).max(0.0);
+        let total: f32 = zones.iter().chain(&hits).map(area).sum();
+        assert!((total - area(&control)).abs() < 1e-2, "{total}");
+        for (i, a) in zones.iter().chain(&hits).enumerate() {
+            for b in zones.iter().chain(&hits).skip(i + 1) {
+                assert_eq!(area(&a.intersect(b)), 0.0, "{a:?} overlaps {b:?}");
+            }
+        }
+        // A hit that spills out of the control is cut to it; with none, the whole control passes the pointer on.
+        assert_eq!(switch_dead_zones(control, &[]), vec![control]);
+        assert_eq!(switch_dead_zones(control, &[bounds(400.0, 200.0, 400.0, 400.0)]), vec![]);
     }
 
     // Points below are from the pill's top left. Measured on the reference's Borderless window (pill at x 499) and
