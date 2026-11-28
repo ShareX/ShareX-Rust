@@ -116,7 +116,8 @@ pub fn show(task: Option<TaskSettings>, cx: &mut App) {
     let cfg = DropWindowConfig::from_app_config(&AppState::get(cx).config);
     let area = cx
         .primary_display()
-        .map(|d| d.bounds())
+        // `PositionWindow`: within the primary screen's working area, so the taskbar never covers it.
+        .map(|d| d.visible_bounds())
         .unwrap_or_else(|| Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(720.0))));
     let (ox, oy) = compute_window_origin(
         cfg.alignment,
